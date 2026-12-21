@@ -1087,20 +1087,29 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 				return s.changeIssue(ctx, q, a, acc, &is, change)
 			})
 		}
-		if err == nil {
-			out.Changed++
-			continue
+		if err := s.tally(ctx, &out, id, err); err != nil {
+			return out, err
 		}
-		if ctx.Err() != nil {
-			return out, ctx.Err()
-		}
-		status, code, detail := StatusOf(err)
-		if status >= 500 {
-			s.Log.Error("bulk change failed", "issue", id, "err", err)
-		}
-		out.Failed = append(out.Failed, BulkFailure{id, code, detail})
 	}
 	return out, nil
+}
+
+// tally counts one issue of a bulk change. It fails only when the request was
+// given up, so that the others are not tried.
+func (s *Service) tally(ctx context.Context, out *BulkResult, id string, err error) error {
+	if err == nil {
+		out.Changed++
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	status, code, detail := StatusOf(err)
+	if status >= 500 {
+		s.Log.Error("bulk change failed", "issue", id, "err", err)
+	}
+	out.Failed = append(out.Failed, BulkFailure{id, code, detail})
+	return nil
 }
 
 // Transfer to another project

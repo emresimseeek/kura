@@ -237,6 +237,18 @@ func registerIssueActions(r *router) {
 	route(r, "POST", "/issues/bulk", "Change many issues", func(ctx context.Context, a service.Actor, in *struct{ Body service.BulkInput }) (service.BulkResult, error) {
 		return r.s.BulkIssues(ctx, a, in.Body)
 	})
+	route(r, "POST", "/projects/{id}/issues/archive-done", "Archive finished issues", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.ArchiveDone
+	}) (service.BulkResult, error) {
+		return r.s.ArchiveDone(ctx, a, in.ID, in.Body)
+	})
+	route(r, "POST", "/projects/{id}/issues/move-all", "Move all issues of a status", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.MoveAll
+	}) (service.BulkResult, error) {
+		return r.s.MoveAll(ctx, a, in.ID, in.Body)
+	})
 	route(r, "POST", "/issues/{issue}/transfer", "Transfer an issue", func(ctx context.Context, a service.Actor, in *struct {
 		IssuePath
 		Body service.TransferInput
