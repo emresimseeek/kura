@@ -69,23 +69,29 @@ function readSections(markdown: string, wanted: ReadonlySet<string>): Section[] 
 const keysOf = (sections: StandardSection[]) =>
   new Set(sections.map((section) => sectionKey(section.heading)));
 
-/** A line without its list mark and checkbox, and without the ID of a file, which copies change. */
-function bareLine(line: string): string {
-  return line
-    .replace(/^\s*(?:(?:[-+*]|\d{1,9}[.)])\s+)*/, "")
-    .replace(/^(?:[-+*]|\d{1,9}[.)])$/, "")
-    .replace(/^\[[ xX]\](?=\s|$)/, "")
-    .replace(/(\/api\/v1\/files\/)[^/)\s"'>]+/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
+/**
+ * A line in the form in which it is compared with the guidance: without list marks, checkboxes,
+ * spaces, signs of formatting, which the editor may write in another way, and the ID of a file,
+ * which copies change. Empty when no letter or digit is left.
+ */
+function statement(line: string): string {
+  if (/^\s*(?:(?:[-+*]|\d{1,9}[.)])\s+)*(?:`{3,}[^`]*|~{3,}.*)$/.test(line)) return "";
+  const text = line
+    .trim()
+    .replace(/^(?:(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$))*(?:\[[ xX]?\](?:[ \t]+|$))?/, "")
+    .replace(/\/api\/v1\/files\/[A-Za-z0-9-]+/g, "/files");
+  return /[\p{L}\p{Nd}]/u.test(text) ? text.replace(/[\s\\*_`]+/g, "") : "";
 }
 
-function hasOwnText(source: string, guidance: string): boolean {
-  const known = new Set(guidance.split(/\r\n?|\n/).map(bareLine));
-  return source
+const statements = (source: string) =>
+  source
     .split(/\r\n?|\n/)
-    .map(bareLine)
-    .some((line) => /[\p{L}\p{Nd}]/u.test(line) && !known.has(line));
+    .map(statement)
+    .filter(Boolean);
+
+function hasOwnText(source: string, guidance: string): boolean {
+  const known = new Set(statements(guidance));
+  return statements(source).some((line) => !known.has(line));
 }
 
 /** The text of a section without any heading in it. */
