@@ -1,0 +1,155 @@
+// Command kura is the Kura server and its administration tool.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/api"
+	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/jobs"
+	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/web"
+)
+
+// version is set by the release build.
+var version = ""
+
+const usage = `Kura is an issue tracker and wiki.
+
+Usage: kura [command]
+
+  serve                             run the server (default)
+  migrate                           update the database and exit
+  user create [--admin] EMAIL NAME  add an account
+  user reset-password EMAIL         set a new password
+  user disable-2fa EMAIL            turn two-factor sign-in off
+  import                            import issues and pages from a file
+  backup                            write the database and files to one archive
+  version                           print the version
+
+Settings are read from the environment, see the documentation.
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "kura:", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	command := "serve"
+	if len(args) > 0 {
+		command, args = args[0], args[1:]
+	}
+	switch command {
+	case "serve":
+		return serve(ctx)
+	case "migrate":
+		s, err := open(ctx)
+		if err != nil {
+			return err
+		}
+		defer s.DB.Close()
+		fmt.Fprintln(out, "The database is up to date.")
+		return nil
+	case "user":
+		return userCommand(ctx, args, in, out)
+	case "import":
+		return importCommand(ctx, args, out)
+	case "backup":
+		return backupCommand(ctx, args, out)
+	case "version", "--version":
+		fmt.Fprintln(out, "kura", versionName())
+		return nil
+	case "help", "--help", "-h":
+		fmt.Fprint(out, usage)
+		return nil
+	}
+	return fmt.Errorf("unknown command %q, see kura help", command)
+}
+
+func versionName() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
+
+// open reads the settings, opens the database and applies migrations. The
+// caller closes the database.
+func open(ctx context.Context) (*service.Service, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	db, err := store.Open(ctx, cfg.DatabaseURL, cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	s, err := service.New(db, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)), versionName())
+	if err == nil {
+		err = db.Migrate(ctx)
+	}
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func serve(ctx context.Context) error {
+	s, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.DB.Close()
+
+	handler := api.New(s, web.Files())
+	server := &http.Server{
+		Addr: s.Cfg.Addr, Handler: handler,
+		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+		ErrorLog: slog.NewLogLogger(s.Log.Handler(), slog.LevelWarn),
+	}
+	// Background work must end before the database closes.
+	work, stopWork := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer stopWork()
+	running.Go(func() { jobs.Run(work, s) })
+
+	failed := make(chan error, 1)
+	go func() { failed <- server.ListenAndServe() }()
+	s.Log.Info("Kura is running", "url", s.Cfg.BaseURL, "address", s.Cfg.Addr, "database", s.DB.Dialect, "version", s.Version)
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	s.Log.Info("stopping")
+	handler.Shutdown()
+	timeout, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := server.Shutdown(timeout); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
