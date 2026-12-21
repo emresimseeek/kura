@@ -25,7 +25,7 @@ type env struct {
 func ptr[T any](v T) *T { return &v }
 
 // each runs fn on every database.
-func each(t *testing.T, fn func(e *env)) {
+func each(t *testing.T, fn func(t *testing.T, e *env)) {
 	t.Helper()
 	storetest.Each(t, func(t *testing.T, db *store.DB) {
 		s := newService(t, db)
@@ -33,7 +33,7 @@ func each(t *testing.T, fn func(e *env)) {
 		e.owner = e.person("Olga Owner")
 		e.ws = must(s.CreateWorkspace(t.Context(), e.owner, WorkspaceInput{Name: ptr("Nova Works")}))(t)
 		e.p = e.project("Nova", "NOVA")
-		fn(e)
+		fn(t, e)
 	})
 }
 

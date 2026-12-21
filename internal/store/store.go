@@ -172,7 +172,7 @@ func (q *Q) Get(ctx context.Context, dest any, query string, args ...any) error 
 	return q.x.GetContext(ctx, dest, q.x.Rebind(query), clean(args)...)
 }
 
-// Select scans all rows into the slice dest.
+// Select scans all rows into the slice dest and replaces what it held.
 func (q *Q) Select(ctx context.Context, dest any, query string, args ...any) error {
 	return q.x.SelectContext(ctx, dest, q.x.Rebind(query), clean(args)...)
 }

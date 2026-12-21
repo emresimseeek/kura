@@ -37,7 +37,7 @@ func (e *env) gaps(got []StandardMissing, names ...string) {
 
 // With standards off nothing is asked for, whatever the texts look like.
 func TestStandardsOff(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		is := e.issue("Bug", IssueInput{TypeID: ptr(e.p.kind("Bug")), StatusID: ptr(e.p.status("In Progress"))})
 		e.gaps(is.StandardMissing)
@@ -60,7 +60,7 @@ func TestStandardsOff(t *testing.T) {
 // Every way to an incomplete issue outside of the backlog, or to one of an
 // agent, is closed.
 func TestStandardsOn(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		old := e.issue("Old bug", IssueInput{TypeID: ptr(e.p.kind("Bug")), StatusID: ptr(e.p.status("In Progress"))})
 		before := e.load(old.ID)
@@ -145,7 +145,7 @@ func TestStandardsOn(t *testing.T) {
 
 // Ways that take an issue somewhere without a plain change.
 func TestStandardsForCopiesAndTransfers(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		lax, strict := e.p, e.project("Strict", "STR")
 		must(e.UpdateProject(ctx, e.owner, strict.ID, ProjectInput{Standards: ptr("on")}))(t)
@@ -179,7 +179,7 @@ func TestStandardsForCopiesAndTransfers(t *testing.T) {
 }
 
 func TestStandardsOfPages(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.standards(true)
 		sp := e.space(e.p.ID)
@@ -208,7 +208,7 @@ func TestStandardsOfPages(t *testing.T) {
 // A project replaces the standard of the workspace, custom fields count, and
 // changes of the standard reach the marks.
 func TestOwnStandard(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.standards(true)
 		size := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Size"), Type: ptr("select"), Options: &[]string{"S", "L"}}))(t)

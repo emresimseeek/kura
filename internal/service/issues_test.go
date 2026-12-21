@@ -1,0 +1,418 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+func TestRevisions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is := e.issue("One", IssueInput{})
+		is = must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Title: ptr("Two"), Revision: ptr(int64(1))}))(t)
+		if is.Revision != 2 {
+			t.Fatalf("revision %d", is.Revision)
+		}
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr("Late"), Revision: ptr(int64(1))})), "stale")
+		// Other fields do not count as text, whatever revision they come with.
+		is = must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Priority: ptr("high"), Title: ptr("Two"), Revision: ptr(int64(1))}))(t)
+		if is.Revision != 2 || is.Priority != "high" || is.Description != "" {
+			t.Errorf("after a change of the priority: %+v", is.Issue)
+		}
+		n := race(8, func() error {
+			return skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr(store.NewID()), Revision: ptr(int64(2))}))
+		})
+		if n != 1 {
+			t.Errorf("%d of 8 writers saved on the same revision", n)
+		}
+
+		p := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Page"}))(t)
+		n = race(8, func() error {
+			return skip(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Body: ptr(store.NewID()), Revision: ptr(int64(1))}))
+		})
+		if n != 1 {
+			t.Errorf("%d of 8 writers saved the page on the same revision", n)
+		}
+		e.refused(skip(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Title: ptr("Late"), Revision: ptr(int64(1))})), "stale")
+		if got := must(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Icon: ptr("star"), Revision: ptr(int64(1))}))(t); got.Revision != 2 {
+			t.Errorf("an icon made revision %d", got.Revision)
+		}
+	})
+}
+
+// order lists the titles of a project by rank.
+func (e *env) order() string {
+	e.t.Helper()
+	var out []string
+	for _, is := range must(e.Issues(e.t.Context(), e.owner, e.ws.ID, IssueFilter{ProjectID: []string{e.p.ID}}))(e.t).Items {
+		out = append(out, is.Title)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestOrder(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		ids := map[string]string{}
+		for _, name := range []string{"a", "b", "c", "d"} {
+			ids[name] = e.issue(name, IssueInput{}).ID
+		}
+		for _, step := range []struct {
+			move string
+			in   MoveInput
+			want string
+		}{
+			{"d", MoveInput{AfterID: ptr("")}, "d a b c"},
+			{"a", MoveInput{AfterID: ptr(ids["c"])}, "d b c a"},
+			{"b", MoveInput{AfterID: ptr(ids["b"])}, "d b c a"},
+			{"d", MoveInput{AfterID: ptr("NOVA-2")}, "b d c a"},
+			{"c", MoveInput{StatusID: ptr(e.p.status("Done"))}, "b d c a"},
+			{"a", MoveInput{AfterID: ptr("0190-gone"), StatusID: ptr(e.p.status("In Progress"))}, "b d c a"},
+		} {
+			must(e.MoveIssue(ctx, e.owner, ids[step.move], step.in))(t)
+			if got := e.order(); got != step.want {
+				t.Fatalf("after moving %s: %s, want %s", step.move, got, step.want)
+			}
+		}
+		if e.load(ids["a"]).StatusID != e.p.status("In Progress") {
+			t.Error("a neighbour that is gone stopped the change of status")
+		}
+	})
+}
+
+func TestParallelWork(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		const people, rounds = 8, 6
+		first := e.issue("first", IssueInput{})
+		var all sync.WaitGroup
+		fail := func(what string, err error) {
+			if err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		for p := range people {
+			all.Go(func() {
+				for r := range rounds {
+					is, err := e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr(fmt.Sprintf("%d-%d", p, r)), Description: ptr("After " + first.Key)})
+					if fail("create", err); err != nil {
+						return
+					}
+					_, err = e.MoveIssue(ctx, e.owner, is.ID, MoveInput{AfterID: &first.ID, StatusID: ptr(e.p.status("In Progress"))})
+					fail("move", err)
+					_, err = e.UpdateIssue(ctx, e.owner, first.ID, IssueInput{ParentID: ptr(""), Description: ptr("See " + is.Key)})
+					fail("update", err)
+					_, err = e.AddComment(ctx, e.owner, first.ID, "", "Hello", "")
+					fail("comment", err)
+				}
+			})
+		}
+		all.Wait()
+		list := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{}))(t).Items
+		numbers, ranks := map[int64]bool{}, map[string]bool{}
+		for _, is := range list {
+			numbers[is.Number], ranks[is.Rank] = true, true
+		}
+		if want := people*rounds + 1; len(list) != want || len(numbers) != want || !numbers[int64(want)] {
+			t.Errorf("%d issues with %d numbers, want %d without gaps", len(list), len(numbers), want)
+		}
+		// Two issues with one rank could not be put between each other.
+		if len(ranks) != len(list) {
+			t.Errorf("%d issues share %d ranks", len(list), len(ranks))
+		}
+		if list[0].ID != first.ID {
+			t.Error("an issue came before the one it was put after")
+		}
+	})
+}
+
+func TestTransitions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		todo, progress, done := e.p.status("Todo"), e.p.status("In Progress"), e.p.status("Done")
+		must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{{FromStatusID: todo, ToStatusID: progress}, {ToStatusID: done, MinRole: "admin"}}))(t)
+		member := e.join("Mia Member", "member")
+		is := e.issue("One", IssueInput{})
+		place := is.Rank
+		e.refused(skip(e.MoveIssue(ctx, member, is.ID, MoveInput{StatusID: &done, AfterID: ptr("")})), "transition")
+		res := must(e.BulkIssues(ctx, member, BulkInput{IDs: []string{is.ID}, Change: &IssueInput{StatusID: &done}}))(t)
+		if res.Changed != 0 || res.Failed[0].Code != "transition" {
+			t.Errorf("bulk answered %+v", res)
+		}
+		must(e.MoveIssue(ctx, member, is.ID, MoveInput{StatusID: &progress}))(t)
+		e.refused(skip(e.UpdateIssue(ctx, member, is.ID, IssueInput{StatusID: &todo})), "transition")
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &todo})), "transition")
+		if now := must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: &done}))(t); now.Rank != place || now.ResolvedAt == nil {
+			t.Error("the issue is not resolved in its old place")
+		}
+	})
+}
+
+func TestOneActiveSprint(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		var sprints []string
+		for i := range 6 {
+			sp := must(e.CreateSprint(ctx, e.owner, e.p.ID, SprintInput{Name: ptr(fmt.Sprint("Sprint ", i)), StartDate: ptr(day(0)), EndDate: ptr(day(13))}))(t)
+			sprints = append(sprints, sp.ID)
+		}
+		var mu sync.Mutex
+		next := 0
+		won := race(len(sprints), func() error {
+			mu.Lock()
+			id := sprints[next]
+			next++
+			mu.Unlock()
+			_, err := e.StartSprint(ctx, e.owner, id, nil, nil)
+			if err != nil && codeOf(err) != "exists" {
+				t.Errorf("starting answered %v", err)
+			}
+			return err
+		})
+		if won != 1 {
+			t.Fatalf("%d sprints were started", won)
+		}
+		list := must(e.Sprints(ctx, e.owner, e.p.ID))(t)
+		active := list[slices.IndexFunc(list, func(sp Sprint) bool { return sp.State == "active" })].ID
+		planned := list[slices.IndexFunc(list, func(sp Sprint) bool { return sp.State == "planned" })].ID
+		e.refused(skip(e.StartSprint(ctx, e.owner, active, nil, nil)), "wrong_state")
+		e.refused(skip(e.CloseSprint(ctx, e.owner, planned, "")), "wrong_state")
+		e.refused(skip(e.CloseSprint(ctx, e.owner, active, active)), "invalid")
+
+		open := e.issue("Open", IssueInput{SprintID: &active, Estimate: ptr(3.0)})
+		done := e.issue("Done", IssueInput{SprintID: &active, Estimate: ptr(2.0)})
+		must(e.MoveIssue(ctx, e.owner, done.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		time.Sleep(3 * time.Millisecond) // Closing counts what was done before.
+		closed := must(e.CloseSprint(ctx, e.owner, active, planned))(t)
+		if closed.State != "closed" || closed.IssueCount != 1 || closed.DonePoints != 2 {
+			t.Errorf("closed: %+v", closed)
+		}
+		if got := e.load(open.ID); deref(got.SprintID) != planned || got.StatusID != open.StatusID {
+			t.Error("the open issue did not carry over")
+		}
+		e.refused(skip(e.UpdateSprint(ctx, e.owner, active, SprintInput{Name: ptr("x")})), "wrong_state")
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, open.ID, IssueInput{SprintID: &active})), "invalid")
+		must(e.StartSprint(ctx, e.owner, planned, nil, nil))(t)
+		// Without an estimate at its start, a sprint is counted in issues.
+		if v := must(e.Velocity(ctx, e.owner, e.p.ID))(t); len(v) != 1 || v[0].Completed != 1 {
+			t.Errorf("velocity: %+v", v)
+		}
+		if b := must(e.Burndown(ctx, e.owner, planned))(t); b.Unit != "points" || b.Total != 3 || len(b.Days) != 14 {
+			t.Errorf("burndown: %+v", b)
+		}
+		// Another project has a sprint of its own.
+		other := e.project("Atlas", "ATL")
+		sp := must(e.CreateSprint(ctx, e.owner, other.ID, SprintInput{Name: ptr("x"), StartDate: ptr(day(0)), EndDate: ptr(day(1))}))(t)
+		must(e.StartSprint(ctx, e.owner, sp.ID, nil, nil))(t)
+	})
+}
+
+func TestRecurring(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		label := must(e.Labels(ctx, e.owner, e.ws.ID))(t)[0].ID
+		field := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Area"), Type: ptr("text")}))(t)
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("Water the plants", IssueInput{Description: ptr("All of them"), Recurrence: ptr("1w"), StartDate: ptr(day(-3)), DueDate: ptr(day(-1)),
+			LabelIDs: &[]string{label}, Fields: map[string]any{field.ID: "Office"}, AssigneeID: &bot.UserID, Estimate: ptr(1.5), Priority: ptr("low")})
+		done := ptr(e.p.status("Done"))
+		if n := race(5, func() error { return skip(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: done})) }); n == 0 {
+			t.Fatal("no move succeeded")
+		}
+		list := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{}))(t).Items
+		if len(list) != 2 {
+			t.Fatalf("%d issues after finishing, want 2", len(list))
+		}
+		old, next := e.load(list[0].ID), e.load(list[1].ID)
+		if old.Recurrence != nil || deref(next.Recurrence) != "1w" {
+			t.Error("the rule did not move on")
+		}
+		if deref(next.DueDate) != day(6) || deref(next.StartDate) != day(4) {
+			t.Errorf("next is from %s to %s", deref(next.StartDate), deref(next.DueDate))
+		}
+		if next.StatusID != e.p.status("Todo") || next.ResolvedAt != nil || next.Description != "All of them" || next.Priority != "low" || *next.Estimate != 1.5 ||
+			!slices.Equal(next.LabelIDs, []string{label}) || next.Fields[field.ID] != "Office" || deref(next.AssigneeID) != bot.UserID {
+			t.Errorf("the copy differs: %+v", next)
+		}
+		if next.AgentState != nil {
+			t.Error("the copy started an agent")
+		}
+		// Reopening and finishing the old one makes nothing new.
+		must(e.MoveIssue(ctx, e.owner, old.ID, MoveInput{StatusID: ptr(e.p.status("Todo"))}))(t)
+		must(e.MoveIssue(ctx, e.owner, old.ID, MoveInput{StatusID: done}))(t)
+		// Neither does a rule that ends in the same request.
+		must(e.UpdateIssue(ctx, e.owner, next.ID, IssueInput{StatusID: done, Recurrence: ptr("")}))(t)
+		if got := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{}))(t); got.Total != 2 {
+			t.Errorf("%d issues, want 2", got.Total)
+		}
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, next.ID, IssueInput{Recurrence: ptr("0d")})), "invalid")
+	})
+}
+
+func TestTrash(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		sub := ptr(e.p.kind("Subtask"))
+		epic := e.issue("Epic", IssueInput{TypeID: ptr(e.p.kind("Epic"))})
+		task := e.issue("Task", IssueInput{ParentID: &epic.ID})
+		part := e.issue("Part", IssueInput{TypeID: sub, ParentID: &task.ID})
+		earlier := e.issue("Earlier", IssueInput{TypeID: sub, ParentID: &task.ID})
+		must(e.StartTimer(ctx, e.owner, part.ID, ""))(t)
+		e.ok(e.DeleteIssue(ctx, e.owner, earlier.ID, false))
+		time.Sleep(2 * time.Millisecond)
+		e.ok(e.DeleteIssue(ctx, e.owner, task.ID, false))
+		if timer := must(e.Timer(ctx, e.owner))(t); timer != nil {
+			t.Error("a timer runs on in the trash")
+		}
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, part.ID, IssueInput{Title: ptr("x")})), "deleted")
+		e.refused(skip(e.RestoreIssue(ctx, e.owner, part.ID)), "parent_deleted")
+		e.refused(e.DeleteIssue(ctx, e.owner, epic.ID, true), "not_deleted")
+		must(e.RestoreIssue(ctx, e.owner, task.ID))(t)
+		if e.load(part.ID).DeletedAt != nil || e.load(earlier.ID).DeletedAt == nil {
+			t.Error("restoring did not bring back exactly what went together")
+		}
+		e.ok(e.DeleteIssue(ctx, e.owner, epic.ID, false))
+		if got := e.load(task.ID); got.ParentID != nil || got.DeletedAt != nil {
+			t.Error("the child of an epic did not stay without a parent")
+		}
+		must(e.RestoreIssue(ctx, e.owner, epic.ID))(t)
+		if got := e.load(task.ID); deref(got.ParentID) != epic.ID {
+			t.Error("the child did not get its epic back")
+		}
+		// Nothing can be below itself.
+		other := e.issue("Other", IssueInput{ParentID: &task.ID})
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, task.ID, IssueInput{ParentID: &other.ID})), "invalid")
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, task.ID, IssueInput{TypeID: sub})), "invalid")
+	})
+}
+
+func TestKeysKeepWorking(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		other := e.project("Atlas", "ATL")
+		is := e.issue("One", IssueInput{})
+		must(e.TransferIssue(ctx, e.owner, is.ID, TransferInput{ProjectID: other.ID}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Key: ptr("NEW")}))(t)
+		for _, key := range []string{"NOVA-1", "NEW-1", "ATL-1", "atl-1"} {
+			if got := e.load(key); got.ID != is.ID || got.Key != "ATL-1" {
+				t.Errorf("%s is %s", key, got.Key)
+			}
+		}
+		if got := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{Key: []string{"NOVA-1", "x"}}))(t); len(got.Items) != 1 {
+			t.Errorf("the list finds %d by the old key", len(got.Items))
+		}
+		// The same key in a second workspace is ambiguous until one is named.
+		ws := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Second")}))(t)
+		p := must(e.CreateProject(ctx, e.owner, ws.ID, ProjectInput{Name: ptr("Atlas"), Key: ptr("ATL")}))(t)
+		must(e.CreateIssue(ctx, e.owner, p.ID, IssueInput{Title: ptr("Two")}))(t)
+		e.refused(skip(e.Issue(ctx, e.owner, "ATL-1")), "ambiguous")
+		a := e.owner
+		a.WorkspaceID = ws.ID
+		if got := must(e.Issue(ctx, a, "ATL-1"))(t); got.Title != "Two" {
+			t.Errorf("found %s", got.Title)
+		}
+	})
+}
+
+// Every filter runs on both databases and finds what it should.
+func TestIssueFilters(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		label := must(e.Labels(ctx, e.owner, e.ws.ID))(t)[0].ID
+		field := func(name, kind string, options ...string) string {
+			return must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: &name, Type: &kind, Options: &options}))(t).ID
+		}
+		text, number, check, many := field("Text", "text"), field("Number", "number"), field("Check", "checkbox"), field("Many", "multi_select", "a,b", "c")
+		rel := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("v1")}))(t)
+		one := e.issue("Işık açılmıyor", IssueInput{Priority: ptr("urgent"), DueDate: ptr("2026-05-02"), StartDate: ptr("2026-05-01"), LabelIDs: &[]string{label},
+			AssigneeID: &e.owner.UserID, ReleaseIDs: &[]string{rel.ID}, StatusID: ptr(e.p.status("Done")),
+			Fields: map[string]any{text: "50% \"off\"", number: 2.5, check: true, many: []any{"a,b", "c"}}})
+		two := e.issue("Zebra", IssueInput{ParentID: nil, Priority: ptr("low"), Fields: map[string]any{number: 10.0}})
+		e.issue("Child", IssueInput{TypeID: ptr(e.p.kind("Subtask")), ParentID: &two.ID})
+		e.sql(`UPDATE issues SET created_at = number, updated_at = number + 10`)
+		for i, x := range []struct {
+			in   IssueFilter
+			want string
+		}{
+			{IssueFilter{Q: "isik ACIL"}, "1"},
+			{IssueFilter{Q: "nova-2"}, "2"},
+			{IssueFilter{Q: "!!"}, ""},
+			{IssueFilter{StatusID: []string{e.p.status("Done")}}, "1"},
+			{IssueFilter{StatusID: []string{"!" + e.p.status("Done")}}, "2 3"},
+			{IssueFilter{Category: []string{"!done"}}, "2 3"},
+			{IssueFilter{TypeID: []string{e.p.kind("Subtask")}}, "3"},
+			{IssueFilter{Priority: []string{"low", "urgent"}}, "1 2"},
+			{IssueFilter{AssigneeID: []string{"me"}}, "1"},
+			{IssueFilter{AssigneeID: []string{"none"}}, "2 3"},
+			{IssueFilter{AssigneeID: []string{"!me"}}, "2 3"},
+			{IssueFilter{LabelID: []string{label}}, "1"},
+			{IssueFilter{LabelID: []string{"!" + label}}, "2 3"},
+			{IssueFilter{SprintID: []string{"none"}}, "1 2 3"},
+			{IssueFilter{SprintID: []string{"active", "none"}}, "1 2 3"},
+			{IssueFilter{ParentID: []string{"none"}}, "1 2"},
+			{IssueFilter{ParentID: []string{two.ID}}, "3"},
+			{IssueFilter{ReleaseID: []string{rel.ID}}, "1"},
+			{IssueFilter{DueFrom: "2026-05-02", DueTo: "2026-05-02"}, "1"},
+			{IssueFilter{DueDate: "none"}, "2 3"},
+			{IssueFilter{StartDate: "any"}, "1"},
+			{IssueFilter{UpdatedSince: 1}, "1 2 3"},
+			{IssueFilter{Fields: map[string]string{text: "0% \"OFF"}}, "1"},
+			{IssueFilter{Fields: map[string]string{text: "5_%"}}, ""},
+			{IssueFilter{Fields: map[string]string{number: "2.5,10"}}, "1 2"},
+			{IssueFilter{FieldFrom: map[string]string{number: "3"}}, "2"},
+			{IssueFilter{FieldTo: map[string]string{number: "9"}}, "1"},
+			{IssueFilter{Fields: map[string]string{check: "false"}}, "2 3"},
+			{IssueFilter{Fields: map[string]string{many: `a\,b`}}, "1"},
+			{IssueFilter{Fields: map[string]string{many: "!c"}}, "2 3"},
+			{IssueFilter{FieldEmpty: map[string]string{number: "true"}}, "3"},
+			{IssueFilter{Standard: "complete"}, "1 2 3"},
+			{IssueFilter{Sort: "created"}, "3 2 1"},
+			{IssueFilter{Sort: "updated", Order: "asc"}, "1 2 3"},
+			{IssueFilter{Sort: "due", Order: "desc"}, "1 2 3"},
+			{IssueFilter{Sort: "priority"}, "1 2 3"},
+			{IssueFilter{Sort: "title"}, "3 1 2"},
+			{IssueFilter{Sort: "number", Order: "desc"}, "3 2 1"},
+			{IssueFilter{Sort: "rank", Order: "desc", Limit: 1, Offset: 1}, "2"},
+		} {
+			got, err := e.Issues(ctx, e.owner, e.ws.ID, x.in)
+			if err != nil {
+				t.Errorf("filter %d: %v", i, err)
+				continue
+			}
+			var numbers []string
+			for _, is := range got.Items {
+				numbers = append(numbers, fmt.Sprint(is.Number))
+			}
+			if s := strings.Join(numbers, " "); s != x.want {
+				t.Errorf("filter %d found %q, want %q", i, s, x.want)
+			}
+			if x.in.Limit > 0 && got.Total != 3 {
+				t.Errorf("filter %d: total %d", i, got.Total)
+			}
+		}
+		if got := e.load(one.ID); got.Fields[number] != 2.5 || got.Fields[text] != "50% \"off\"" {
+			t.Errorf("fields came back as %v", got.Fields)
+		}
+	})
+}
+
+// A request that is given up leaves nothing behind.
+func TestCancelled(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := skip(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("x")})); err == nil {
+			t.Error("a cancelled request succeeded")
+		}
+		if e.order() != "" {
+			t.Error("a cancelled request left an issue")
+		}
+	})
+}

@@ -53,7 +53,7 @@ func (e *env) token(text string) string {
 }
 
 func TestSetupOnce(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		in := SetupInput{Name: "A", Email: "a@example.com", Password: password, Workspace: "W"}
 		_, _, err := e.Setup(t.Context(), in, "", "")
 		e.refused(err, "already_set_up")
@@ -61,7 +61,7 @@ func TestSetupOnce(t *testing.T) {
 }
 
 func TestTwoFactor(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		u := must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
 		_, err := e.login("tina@example.com", "wrong password", "")
@@ -137,7 +137,7 @@ func race(n int, fn func() error) int {
 }
 
 func TestLoginLimit(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		must(e.AddUser(t.Context(), "Tina", "tina@example.com", password, false))(t)
 		for range 10 {
 			_, err := e.login("tina@example.com", "wrong password", "")
@@ -152,7 +152,7 @@ func TestLoginLimit(t *testing.T) {
 }
 
 func TestPasswordReset(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		admin := must(e.AddUser(ctx, "Ada", "ada@example.com", password, true))(t)
 		boss := Actor{UserID: admin.ID, Kind: "human", Via: "web", IsAdmin: true, SessionID: "s"}
@@ -203,7 +203,7 @@ func TestPasswordReset(t *testing.T) {
 }
 
 func TestEmailVerification(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
 		boss := e.person("Ada")
@@ -235,7 +235,7 @@ func TestEmailVerification(t *testing.T) {
 }
 
 func TestInvitations(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		invite := func(email, role string, projects *[]string) (Invitation, string) {
 			inv, link, err := e.Invite(ctx, e.owner, e.ws.ID, InvitationInput{Email: email, Role: role, ProjectIDs: projects})
@@ -296,7 +296,7 @@ type roundTrip func(r *http.Request) (*http.Response, error)
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestProviderSignIn(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		e.Cfg.Google = config.OAuthApp{ClientID: "id", ClientSecret: "secret"}
 		profile := ""
@@ -346,7 +346,7 @@ func TestProviderSignIn(t *testing.T) {
 }
 
 func TestAPIKeysEnd(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		k, token, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "Key", ProjectIDs: []string{e.p.ID}})
 		e.ok(err)

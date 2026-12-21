@@ -232,10 +232,12 @@ func (s *Service) issueID(ctx context.Context, q *store.Q, a Actor, workspaceID,
 	}
 	var found []string
 	for _, p := range projects {
-		if err := q.Select(ctx, &found, `SELECT id FROM issues WHERE project_id = ? AND number = ?
+		var here []string
+		if err := q.Select(ctx, &here, `SELECT id FROM issues WHERE project_id = ? AND number = ?
 			UNION SELECT issue_id FROM issue_keys WHERE project_id = ? AND number = ?`, p, number, p, number); err != nil {
 			return "", err
 		}
+		found = append(found, here...)
 	}
 	if len(found) > 1 {
 		// An issue may have moved on to a project the caller cannot see.
@@ -793,10 +795,12 @@ func issuesByKey(ctx context.Context, q *store.Q, projects, keys []string) ([]st
 		n := numbers[p.Key]
 		list := strings.TrimSuffix(strings.Repeat("?, ", len(n)), ", ")
 		args := append([]any{p.ID}, n...)
-		if err := q.Select(ctx, &out, `SELECT id FROM issues WHERE project_id = ? AND number IN (`+list+`)
+		var here []string
+		if err := q.Select(ctx, &here, `SELECT id FROM issues WHERE project_id = ? AND number IN (`+list+`)
 			UNION SELECT issue_id FROM issue_keys WHERE project_id = ? AND number IN (`+list+`)`, append(args, args...)...); err != nil {
 			return nil, err
 		}
+		out = append(out, here...)
 	}
 	return out, nil
 }
@@ -1804,6 +1808,11 @@ func (s *Service) MoveIssue(ctx context.Context, a Actor, ref string, in MoveInp
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var acc projectAccess
 		var err error
+		if in.AfterID != nil {
+			if ref, err = s.lockOrder(ctx, q, a, ref); err != nil {
+				return err
+			}
+		}
 		if is, acc, err = s.issue(ctx, q, a, ref, canWrite); err != nil {
 			return err
 		}
@@ -1836,6 +1845,20 @@ func (s *Service) MoveIssue(ctx context.Context, a Actor, ref string, in MoveInp
 		return err
 	})
 	return is, err
+}
+
+// lockOrder makes other moves and new issues in the project of an issue wait,
+// because two that find the same place would get the same rank. The project is
+// locked before the issue, as when a sprint closes. It returns the ID.
+func (s *Service) lockOrder(ctx context.Context, q *store.Q, a Actor, ref string) (string, error) {
+	is, acc, err := s.issue(ctx, q, a, ref, canRead)
+	if err != nil {
+		return "", err
+	}
+	if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
+		return "", err
+	}
+	return is.ID, q.Lock(ctx, "projects", is.ProjectID)
 }
 
 // DeleteIssue moves an issue and its subtasks to the trash. With permanent it

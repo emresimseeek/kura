@@ -253,7 +253,7 @@ func written(d Download, err error) error {
 }
 
 func TestAccessToProject(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		elsewhere := e.project("Atlas", "ATL")
 		f := e.fixture()
@@ -327,7 +327,7 @@ func TestAccessToProject(t *testing.T) {
 
 // What somebody cannot see must not show up in lists either.
 func TestListsHideOtherProjects(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.fixture()
 		visible := e.project("Atlas", "ATL")
@@ -401,7 +401,7 @@ func TestListsHideOtherProjects(t *testing.T) {
 
 // Drafts exist only for those who can write.
 func TestDraftsAreHidden(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx, sp := t.Context(), e.space(e.p.ID)
 		draft := must(e.CreatePage(ctx, e.owner, sp, NewPageInput{Title: "Draft", Body: ptr("unfinished words"), State: ptr("draft")}))(e.t)
 		file := must(e.AddFile(ctx, e.owner, "", draft.ID, "a.txt", strings.NewReader("x")))(e.t)
@@ -423,7 +423,7 @@ func TestDraftsAreHidden(t *testing.T) {
 }
 
 func TestWorkspaceRoles(t *testing.T) {
-	each(t, func(e *env) {
+	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		admin, member := e.join("Ada Admin", "admin"), e.join("Mia Member", "member")
 		id := e.ws.ID
