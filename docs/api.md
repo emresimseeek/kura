@@ -102,7 +102,7 @@ session is over.
   deleted by their owner or someone with manage; time entries can also be changed by them.
 - Keys need the scope `write` for everything but GET, and also `delete` for bulk deletion and
   every DELETE except unwatching and removing an issue from a page. What needs manage, `/live`,
-  administration and `/me/*` need a browser session; of `/me/*`, keys may use only GET
+  administration, making workspaces and agents, accepting invitations and `/me/*` need a browser session; of `/me/*`, keys may use only GET
   `/me`, `/me/timer` and `/me/notifications`. Two things that need manage also work with a key
   whose user has that level: changing only `name`, `description` and `icon` of a project (scope
   `write`), and deleting a label (scope `delete`).
@@ -161,7 +161,10 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 ```
 
 - Sign-in: failed attempts within 15 minutes are limited to 10 per account and address
-  together, 50 per address and 100 per account. Two-factor sign-in protects the password.
+  together, 50 per address and 100 per account. In the same time an address can register 20
+  times and ask for 10 password resets, 5 for one email, and an account can enter its password 10
+  times, ask for 5 verification mails and change its email 4 times. A disabled account is refused
+  with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked Google or GitHub account is a sign-in of its own and does not ask for the code.
 - Providers: the callback always redirects, to `/` after sign-in, to
   `/settings/account/security?linked=PROVIDER` after linking, or to the same page (signed
@@ -552,7 +555,7 @@ TimeEntry = {id, issue_id, user_id, note, started_at, ended_at, seconds}
   comment. `queued` becomes `not_started` after ten minutes, and people with write access can
   resend from both. The state is cleared when the assignee changes or the issue is `done`.
   Any other approve or resend answers 409 `wrong_state`.
-- Time: starting a timer stops the caller's running one. A running entry has
+- Time: `started_at` is not in the future. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and
   `seconds`, which can be changed on finished entries. When an issue is archived or moved to the trash,
   in any way and with the subtasks that go along, or its project is archived, running timers on
@@ -817,7 +820,7 @@ Requests carry `X-Kura-Event`, `X-Kura-Delivery` and
 never text that people wrote:
 
 ```ts
-{event_id, kind, project_key, issue_key, assignee, actor, sent_at,
+WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
   workspace_id, project_id, issue_id, page_id, comment_id, sprint_id, release_id,
   mentioned, status_id, status_category, fields: string[]}
 ```
