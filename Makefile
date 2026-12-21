@@ -4,7 +4,7 @@ VERSION := dev
 endif
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: dev dev-server dev-web web build test lint
+.PHONY: dev dev-server dev-web web build test e2e lint
 
 # Server on :8080 and web app with hot reload on :5173. Open http://localhost:5173.
 dev:
@@ -31,6 +31,11 @@ build: web
 test: web/node_modules
 	go test -race ./...
 	pnpm -C web test
+
+# Browser tests against the built program. Needs a browser once:
+# pnpm -C web exec playwright install chromium
+e2e: build
+	pnpm -C web e2e
 
 lint: web/node_modules
 	@out="$$(gofmt -l cmd internal web/*.go 2>/dev/null)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
