@@ -5,9 +5,11 @@ CREATE TABLE users (
   kind TEXT NOT NULL DEFAULT 'human' CHECK (kind IN ('human', 'agent')),
   owner_id TEXT REFERENCES users (id) ON DELETE CASCADE,
   email TEXT UNIQUE,
+  email_verified_at BIGINT,
   name TEXT NOT NULL,
   avatar_file_id TEXT,
   locale TEXT NOT NULL DEFAULT 'en',
+  time_zone TEXT NOT NULL DEFAULT 'UTC',
   is_admin BOOLEAN NOT NULL DEFAULT FALSE,
   disabled_at BIGINT,
   created_at BIGINT NOT NULL,
@@ -26,6 +28,15 @@ CREATE TABLE password_resets (
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   expires_at BIGINT NOT NULL
 );
+
+-- email differs from the address of the user while a change is pending.
+CREATE TABLE email_verifications (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  expires_at BIGINT NOT NULL
+);
+CREATE INDEX email_verifications_user ON email_verifications (user_id);
 
 CREATE TABLE identities (
   id TEXT PRIMARY KEY,
@@ -78,6 +89,8 @@ CREATE TABLE workspace_members (
   workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member', 'viewer')),
+  -- Limited members see only the projects they have a role in.
+  limited BOOLEAN NOT NULL DEFAULT FALSE,
   joined_at BIGINT NOT NULL,
   PRIMARY KEY (workspace_id, user_id)
 );
@@ -88,12 +101,16 @@ CREATE TABLE invitations (
   workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
   email TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('admin', 'member', 'viewer')),
+  -- A JSON list, or null when the invitation is not limited to projects.
+  project_ids TEXT,
   token_hash TEXT NOT NULL UNIQUE,
   invited_by TEXT REFERENCES users (id) ON DELETE SET NULL,
   expires_at BIGINT NOT NULL,
   accepted_at BIGINT,
   created_at BIGINT NOT NULL
 );
+CREATE INDEX invitations_workspace ON invitations (workspace_id);
+CREATE INDEX invitations_email ON invitations (email);
 
 -- Projects and workflow
 
@@ -224,6 +241,8 @@ CREATE TABLE issues (
   recurrence TEXT,
   agent_state TEXT CHECK (agent_state IN ('needs_approval', 'queued', 'working', 'not_started')),
   agent_state_at BIGINT,
+  checklist_total BIGINT NOT NULL DEFAULT 0,
+  checklist_done BIGINT NOT NULL DEFAULT 0,
   rank TEXT {bytewise} NOT NULL,
   revision BIGINT NOT NULL DEFAULT 1,
   resolved_at BIGINT,
@@ -260,6 +279,19 @@ CREATE TABLE issue_links (
   CHECK (source_id <> target_id)
 );
 CREATE INDEX issue_links_target ON issue_links (target_id);
+
+CREATE TABLE issue_urls (
+  id TEXT PRIMARY KEY,
+  issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'link' CHECK (kind IN ('link', 'pull_request')),
+  url TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  state TEXT CHECK (state IN ('open', 'draft', 'merged', 'closed')),
+  created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  CHECK ((kind = 'pull_request') = (state IS NOT NULL))
+);
+CREATE INDEX issue_urls_issue ON issue_urls (issue_id);
 
 CREATE TABLE releases (
   id TEXT PRIMARY KEY,
@@ -301,6 +333,7 @@ CREATE TABLE custom_fields (
   name TEXT NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('text', 'number', 'date', 'checkbox', 'select', 'multi_select', 'user', 'url')),
   options TEXT NOT NULL DEFAULT '[]',
+  hidden_options TEXT NOT NULL DEFAULT '[]',
   default_value TEXT,
   required BOOLEAN NOT NULL DEFAULT FALSE,
   rank TEXT {bytewise} NOT NULL,
@@ -499,6 +532,17 @@ CREATE TABLE notification_settings (
   due_reminder_minutes BIGINT NOT NULL DEFAULT 1440
 );
 
+-- Replaces the settings above for one workspace. project_ids is a JSON list,
+-- or null for all projects.
+CREATE TABLE notification_rules (
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  email BOOLEAN NOT NULL DEFAULT FALSE,
+  project_ids TEXT,
+  PRIMARY KEY (user_id, workspace_id)
+);
+
 -- System
 
 CREATE TABLE settings (
@@ -520,7 +564,7 @@ CREATE INDEX jobs_due ON jobs (run_at);
 
 CREATE TABLE calendar_feeds (
   id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL UNIQUE REFERENCES users (id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
   project_id TEXT REFERENCES projects (id) ON DELETE CASCADE,
   created_at BIGINT NOT NULL
@@ -543,7 +587,8 @@ CREATE TABLE webhooks (
 CREATE TABLE webhook_deliveries (
   id TEXT PRIMARY KEY,
   webhook_id TEXT NOT NULL REFERENCES webhooks (id) ON DELETE CASCADE,
-  event_id TEXT NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+  -- Null for a test.
+  event_id TEXT REFERENCES events (id) ON DELETE CASCADE,
   payload TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'delivered', 'failed')),
   attempts BIGINT NOT NULL DEFAULT 0,
@@ -558,9 +603,12 @@ CREATE INDEX webhook_deliveries_due ON webhook_deliveries (state, next_attempt_a
 CREATE TABLE audit_log (
   id TEXT PRIMARY KEY,
   actor_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  -- The names stay when the account or the target is deleted.
+  actor_name TEXT NOT NULL DEFAULT '',
   action TEXT NOT NULL,
   target_type TEXT NOT NULL DEFAULT '',
   target_id TEXT NOT NULL DEFAULT '',
+  target_name TEXT NOT NULL DEFAULT '',
   details TEXT NOT NULL DEFAULT '{}',
   ip TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL

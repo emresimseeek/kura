@@ -22,21 +22,26 @@ type Workspace struct {
 }
 
 type Member struct {
-	User     User   `db:"user" json:"user"`
-	Role     string `db:"role" json:"role" enum:"owner,admin,member,viewer"`
-	JoinedAt int64  `db:"joined_at" json:"joined_at"`
+	User       User     `db:"user" json:"user"`
+	Role       string   `db:"role" json:"role" enum:"owner,admin,member,viewer"`
+	Limited    bool     `db:"limited" json:"limited"`
+	ProjectIDs []string `db:"-" json:"project_ids"`
+	JoinedAt   int64    `db:"joined_at" json:"joined_at"`
 }
 
 type Invitation struct {
-	ID          string  `db:"id" json:"id"`
-	WorkspaceID string  `db:"workspace_id" json:"-"`
-	Email       string  `db:"email" json:"email"`
-	Role        string  `db:"role" json:"role" enum:"admin,member,viewer"`
-	TokenHash   string  `db:"token_hash" json:"-"`
-	InvitedBy   *string `db:"invited_by" json:"invited_by"`
-	ExpiresAt   int64   `db:"expires_at" json:"expires_at"`
-	AcceptedAt  *int64  `db:"accepted_at" json:"-"`
-	CreatedAt   int64   `db:"created_at" json:"created_at"`
+	ID          string   `db:"id" json:"id"`
+	WorkspaceID string   `db:"workspace_id" json:"-"`
+	Email       string   `db:"email" json:"email"`
+	Role        string   `db:"role" json:"role" enum:"admin,member,viewer"`
+	Limited     bool     `db:"-" json:"limited"`
+	ProjectIDs  []string `db:"-" json:"project_ids"`
+	ProjectsRaw *string  `db:"project_ids" json:"-"`
+	TokenHash   string   `db:"token_hash" json:"-"`
+	InvitedBy   *string  `db:"invited_by" json:"invited_by"`
+	ExpiresAt   int64    `db:"expires_at" json:"expires_at"`
+	AcceptedAt  *int64   `db:"accepted_at" json:"-"`
+	CreatedAt   int64    `db:"created_at" json:"created_at"`
 }
 
 const invitationLifetime = 14 * 24 * time.Hour
@@ -231,8 +236,8 @@ func (s *Service) DeleteWorkspace(ctx context.Context, a Actor, id string) error
 // Members and agents
 
 const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.email AS "user.email", u.name AS "user.name",
-	u.avatar_file_id AS "user.avatar_file_id", u.locale AS "user.locale", u.is_admin AS "user.is_admin", u.disabled_at AS "user.disabled_at",
-	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.joined_at
+	u.avatar_file_id AS "user.avatar_file_id", u.locale AS "user.locale", u.time_zone AS "user.time_zone", u.is_admin AS "user.is_admin", u.disabled_at AS "user.disabled_at",
+	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
 	FROM workspace_members wm JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ?`
 
 func (s *Service) Members(ctx context.Context, a Actor, workspaceID string) ([]Member, error) {

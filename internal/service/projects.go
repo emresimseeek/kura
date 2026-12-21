@@ -75,6 +75,8 @@ type CustomField struct {
 	Type         string   `db:"type" json:"type" enum:"text,number,date,checkbox,select,multi_select,user,url"`
 	OptionsRaw   string   `db:"options" json:"-"`
 	Options      []string `db:"-" json:"options"`
+	HiddenRaw    string   `db:"hidden_options" json:"-"`
+	Hidden       []string `db:"-" json:"hidden_options"`
 	DefaultRaw   *string  `db:"default_value" json:"-"`
 	DefaultValue any      `db:"-" json:"default_value"`
 	Required     bool     `db:"required" json:"required"`
@@ -894,6 +896,7 @@ func projectFields(ctx context.Context, q *store.Q, projectID string) ([]CustomF
 
 func (f *CustomField) decode() {
 	f.Options = orEmpty(fromJSON[[]string](f.OptionsRaw))
+	f.Hidden = orEmpty(fromJSON[[]string](f.HiddenRaw))
 	f.DefaultValue = nil
 	if f.DefaultRaw != nil {
 		f.DefaultValue = fromJSON[any](*f.DefaultRaw)

@@ -322,11 +322,50 @@ func (s *Service) wakeJobs() {
 	}
 }
 
-// audit records security-relevant actions for administrators. Never pass secrets.
+// audit records security-relevant actions for administrators. Never pass
+// secrets. The names of the actor and the target are stored with it, so call it
+// before a target is deleted, or give details a "name".
 func (s *Service) audit(ctx context.Context, q *store.Q, a Actor, action, targetType, targetID string, details any) error {
 	if details == nil {
 		details = struct{}{}
 	}
-	return q.Insert(ctx, "audit_log", "id, actor_id, action, target_type, target_id, details, ip, created_at",
-		store.NewID(), optional(a.UserID), action, targetType, targetID, toJSON(details), a.IP, store.Now())
+	actorName := a.Name
+	if actorName == "" && a.UserID != "" {
+		var err error
+		if actorName, err = targetName(ctx, q, "user", a.UserID); err != nil {
+			return err
+		}
+	}
+	name, err := targetName(ctx, q, targetType, targetID)
+	if err != nil {
+		return err
+	}
+	if m, ok := details.(map[string]any); ok && name == "" {
+		name, _ = m["name"].(string)
+	}
+	return q.Insert(ctx, "audit_log", "id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at",
+		store.NewID(), optional(a.UserID), actorName, action, targetType, targetID, name, toJSON(details), a.IP, store.Now())
+}
+
+var targetNames = map[string]string{
+	"user":       `SELECT name FROM users WHERE id = ?`,
+	"workspace":  `SELECT name FROM workspaces WHERE id = ?`,
+	"project":    `SELECT name FROM projects WHERE id = ?`,
+	"api_key":    `SELECT name FROM api_keys WHERE id = ?`,
+	"webhook":    `SELECT name FROM webhooks WHERE id = ?`,
+	"invitation": `SELECT email FROM invitations WHERE id = ?`,
+}
+
+// targetName is empty when the target is gone or has no name.
+func targetName(ctx context.Context, q *store.Q, kind, id string) (string, error) {
+	query, ok := targetNames[kind]
+	if !ok || id == "" {
+		return "", nil
+	}
+	var name string
+	err := q.Get(ctx, &name, query, id)
+	if store.NotFound(err) {
+		return "", nil
+	}
+	return name, err
 }
