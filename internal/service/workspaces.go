@@ -248,15 +248,19 @@ func (s *Service) DeleteWorkspace(ctx context.Context, a Actor, id string) error
 		if w.Role != "owner" {
 			return errForbidden
 		}
-		// Announced before the delete, while the members are still known.
-		if err := s.announce(ctx, q, a, Event{WorkspaceID: id, Kind: "workspace.deleted"}); err != nil {
-			return err
-		}
-		if err := s.audit(ctx, q, a, "workspace.deleted", "workspace", id, map[string]any{"name": w.Name}); err != nil {
-			return err
-		}
-		return q.Exec(ctx, `DELETE FROM workspaces WHERE id = ?`, id)
+		return s.eraseWorkspace(ctx, q, a, id)
 	})
+}
+
+func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id string) error {
+	// Announced before the delete, while the members are still known.
+	if err := s.announce(ctx, q, a, Event{WorkspaceID: id, Kind: "workspace.deleted"}); err != nil {
+		return err
+	}
+	if err := s.audit(ctx, q, a, "workspace.deleted", "workspace", id, nil); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `DELETE FROM workspaces WHERE id = ?`, id)
 }
 
 // Members and agents
@@ -590,29 +594,33 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, workspaceID, userID
 		} else if userID != a.UserID && deref(m.User.OwnerID) != a.UserID && workspaceLevel(caller) < canManage {
 			return errForbidden
 		}
-		var gone []string
-		if err := q.Select(ctx, &gone, `SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`,
-			workspaceID, userID, userID); err != nil {
-			return err
-		}
-		for _, id := range gone {
-			for _, query := range []string{
-				`DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`,
-				`DELETE FROM watchers WHERE user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
-				`DELETE FROM watchers WHERE user_id = ? AND page_id IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.workspace_id = ?)`,
-				`DELETE FROM workspace_members WHERE user_id = ? AND workspace_id = ?`,
-			} {
-				if err := q.Exec(ctx, query, id, workspaceID); err != nil {
-					return err
-				}
-			}
-			q.AfterCommit(func() { s.Live.Disconnect(id) })
-		}
-		if err := s.audit(ctx, q, a, "member.removed", "user", userID, map[string]any{"workspace_id": workspaceID}); err != nil {
-			return err
-		}
-		return s.record(ctx, q, a, Event{WorkspaceID: workspaceID, Kind: "member.deleted", OldValue: &userID})
+		return s.dropMember(ctx, q, a, workspaceID, userID)
 	})
+}
+
+func (s *Service) dropMember(ctx context.Context, q *store.Q, a Actor, workspaceID, userID string) error {
+	var gone []string
+	if err := q.Select(ctx, &gone, `SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`,
+		workspaceID, userID, userID); err != nil {
+		return err
+	}
+	for _, id := range gone {
+		for _, query := range []string{
+			`DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`,
+			`DELETE FROM watchers WHERE user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
+			`DELETE FROM watchers WHERE user_id = ? AND page_id IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.workspace_id = ?)`,
+			`DELETE FROM workspace_members WHERE user_id = ? AND workspace_id = ?`,
+		} {
+			if err := q.Exec(ctx, query, id, workspaceID); err != nil {
+				return err
+			}
+		}
+		q.AfterCommit(func() { s.Live.Disconnect(id) })
+	}
+	if err := s.audit(ctx, q, a, "member.removed", "user", userID, map[string]any{"workspace_id": workspaceID}); err != nil {
+		return err
+	}
+	return s.record(ctx, q, a, Event{WorkspaceID: workspaceID, Kind: "member.deleted", OldValue: &userID})
 }
 
 // CreateAgent adds an agent that belongs to the caller.

@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/emresimseeek/kura/internal/files"
@@ -472,32 +471,6 @@ func (s *Service) DeleteFile(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		return s.touched(ctx, q, a, c)
-	})
-}
-
-// cleanFiles removes uploads that no text has used within a day, and content
-// that no row points to any more. It is for the scheduled cleaning.
-func (s *Service) cleanFiles(ctx context.Context) error {
-	q := s.DB.Q()
-	if err := q.Exec(ctx, `DELETE FROM files WHERE workspace_id IS NOT NULL AND issue_id IS NULL AND page_id IS NULL AND created_at < ?`,
-		store.Now()-dayMilli); err != nil {
-		return err
-	}
-	var used []string
-	if err := q.Select(ctx, &used, `SELECT DISTINCT sha256 FROM files`); err != nil {
-		return err
-	}
-	keep := make(map[string]bool, len(used))
-	for _, sha := range used {
-		keep[sha] = true
-	}
-	disk := files.New(s.filesDir())
-	return disk.List(func(sha string, modified time.Time, _ int64) error {
-		// New content is on disk before its row is written.
-		if keep[sha] || time.Since(modified) < 24*time.Hour {
-			return nil
-		}
-		return disk.Remove(sha)
 	})
 }
 

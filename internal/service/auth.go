@@ -111,34 +111,42 @@ func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
 	return n == 0, err
 }
 
-type SetupInput struct{ Name, Email, Password, Workspace, Locale string }
+type SetupInput struct{ Name, Email, Password, Workspace, Locale, TimeZone string }
 
 // Setup creates the first account, which administers the installation.
 func (s *Service) Setup(ctx context.Context, in SetupInput, ip, agent string) (User, string, error) {
 	var u User
 	var token string
+	done := fail(409, "already_set_up", "Kura is already set up")
 	if err := validPassword(in.Password); err != nil {
 		return u, "", err
 	}
+	if open, err := s.NeedsSetup(ctx); err != nil {
+		return u, "", err
+	} else if !open {
+		return u, "", done
+	}
 	hash := s.hashPassword(in.Password)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		if q.Dialect == store.Postgres {
-			if err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(727373)`); err != nil {
-				return err
-			}
+		// Writing the same row makes a second setup wait for this one.
+		if err := saveSetting(ctx, q, "registration", "closed"); err != nil {
+			return err
 		}
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM users WHERE kind = 'human'`); err != nil {
 			return err
 		}
 		if n > 0 {
-			return fail(409, "already_set_up", "Kura is already set up")
+			return done
 		}
 		var err error
-		if u, err = createUser(ctx, q, in.Name, in.Email, hash, in.Locale, true); err != nil {
+		if u, err = createUser(ctx, q, newUser{Name: in.Name, Email: in.Email, Hash: hash, Locale: in.Locale, TimeZone: in.TimeZone, Admin: true}); err != nil {
 			return err
 		}
 		if _, err = createWorkspace(ctx, q, u.ID, in.Workspace); err != nil {
+			return err
+		}
+		if err := s.mailVerification(ctx, q, u, deref(u.Email)); err != nil {
 			return err
 		}
 		token, err = createSession(ctx, q, u.ID, ip, agent)
@@ -147,95 +155,149 @@ func (s *Service) Setup(ctx context.Context, in SetupInput, ip, agent string) (U
 	return u, token, err
 }
 
-func createUser(ctx context.Context, q *store.Q, name, email, passwordHash, locale string, admin bool) (User, error) {
+type newUser struct {
+	Name, Email, Hash, Locale, TimeZone string
+	Admin, Verified                     bool
+}
+
+func createUser(ctx context.Context, q *store.Q, in newUser) (User, error) {
 	now := store.Now()
-	u := User{ID: store.NewID(), Kind: "human", Locale: "en", TimeZone: "UTC", IsAdmin: admin, CreatedAt: now, UpdatedAt: now}
+	u := User{ID: store.NewID(), Kind: "human", Locale: "en", TimeZone: "UTC", IsAdmin: in.Admin, CreatedAt: now, UpdatedAt: now}
 	var err error
-	if u.Name, err = text("Name", name, 1, 80); err != nil {
+	if u.Name, err = text("Name", in.Name, 1, 80); err != nil {
 		return u, err
 	}
-	if email, err = normalEmail(email); err != nil {
+	email, err := normalEmail(in.Email)
+	if err != nil {
 		return u, err
 	}
 	u.Email = &email
-	if locale == "tr" {
+	if in.Verified {
+		u.VerifiedAt = &now
+	}
+	if in.Locale == "tr" {
 		u.Locale = "tr"
 	}
-	err = q.Insert(ctx, "users", "id, kind, email, name, locale, is_admin, created_at, updated_at", u.ID, u.Kind, u.Email, u.Name, u.Locale, u.IsAdmin, now, now)
+	// The browser suggests the zone. One this server does not know must not
+	// keep anybody out; it can be changed later.
+	if validTimeZone(in.TimeZone) == nil {
+		u.TimeZone = in.TimeZone
+	}
+	err = q.Insert(ctx, "users", "id, kind, email, email_verified_at, name, locale, time_zone, is_admin, created_at, updated_at",
+		u.ID, u.Kind, u.Email, u.VerifiedAt, u.Name, u.Locale, u.TimeZone, u.IsAdmin, now, now)
 	if err != nil {
 		return u, orConflict(err, "An account with this email already exists")
 	}
-	if passwordHash != "" {
-		err = q.Insert(ctx, "passwords", "user_id, hash, updated_at", u.ID, passwordHash, now)
+	if in.Hash != "" {
+		err = q.Insert(ctx, "passwords", "user_id, hash, updated_at", u.ID, in.Hash, now)
 	}
 	return u, err
 }
 
+func validTimeZone(name string) error {
+	if name == "" || name == "Local" || len(name) > 64 {
+		return invalid("Unknown time zone")
+	}
+	if _, err := time.LoadLocation(name); err != nil {
+		return invalid("Unknown time zone")
+	}
+	return nil
+}
+
 func createSession(ctx context.Context, q *store.Q, userID, ip, agent string) (string, error) {
 	token, now := randomToken(""), store.Now()
-	if len(agent) > 300 {
-		agent = strings.ToValidUTF8(agent[:300], "")
-	}
+	agent = strings.ToValidUTF8(agent[:min(len(agent), 300)], "")
 	return token, q.Insert(ctx, "sessions", "id, user_id, token_hash, ip, user_agent, last_seen_at, expires_at, created_at",
 		store.NewID(), userID, hashToken(token), ip, agent, now, now+SessionLifetime.Milliseconds(), now)
+}
+
+var errUnverified = fail(403, "email_unverified", "Open the link that was sent to your email address first")
+
+// signIn opens a session. When the address has to be verified first, it mails
+// the link and returns no token; the caller then answers errUnverified, after
+// the commit that sends the link.
+func (s *Service) signIn(ctx context.Context, q *store.Q, u User, ip, agent string) (string, error) {
+	set, err := s.settings(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	if s.mustVerify(set, u) {
+		return "", s.mailVerification(ctx, q, u, deref(u.Email))
+	}
+	return createSession(ctx, q, u.ID, ip, agent)
+}
+
+func (s *Service) mustVerify(set Settings, u User) bool {
+	return set.RequireEmailVerification && s.Cfg.SMTPURL != "" && u.VerifiedAt == nil && !u.IsAdmin
 }
 
 type LoginInput struct{ Email, Password, Code string }
 
 func (s *Service) Login(ctx context.Context, in LoginInput, ip, agent string) (User, string, error) {
-	email := strings.ToLower(strings.TrimSpace(in.Email))
-	byAccount, byIP := "login:"+email, "login-ip:"+ip
-	if err := s.limits.check(byAccount, 10); err != nil {
-		return User{}, "", err
-	}
-	if err := s.limits.check(byIP, 50); err != nil {
-		return User{}, "", err
-	}
+	email, address := strings.ToLower(strings.TrimSpace(in.Email)), addressKey(ip)
 	bad := fail(401, "bad_credentials", "The email or password is not right")
+	if len(email) > 254 {
+		return User{}, "", bad
+	}
+	undo, err := s.limits.take(limit{"login:" + email + " " + address, 10}, limit{"login-ip:" + address, 50}, limit{"login:" + email, 100})
+	if err != nil {
+		return User{}, "", err
+	}
 	var row struct {
 		User
 		Hash string `db:"hash"`
 	}
-	err := s.DB.Q().Get(ctx, &row, `SELECT u.*, p.hash FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.email = ? AND u.kind = 'human'`, email)
-	if err != nil && !store.NotFound(err) {
-		return User{}, "", err
-	}
-	if err != nil {
+	const query = `SELECT u.*, p.hash FROM users u JOIN passwords p ON p.user_id = u.id WHERE u.email = ? AND u.kind = 'human'`
+	err = s.DB.Q().Get(ctx, &row, query, email)
+	if store.NotFound(err) {
 		s.hashPassword(in.Password) // Take as long as for a real account.
-	}
-	if err != nil || !s.checkPassword(row.Hash, in.Password) || row.DisabledAt != nil {
-		s.limits.hit(byAccount)
-		s.limits.hit(byIP)
 		return User{}, "", bad
 	}
-	token, err := s.finishLogin(ctx, row.User, in.Code, ip, agent, byAccount)
-	return row.User, token, err
-}
-
-// finishLogin asks for a second factor when the account has one, then opens a session.
-func (s *Service) finishLogin(ctx context.Context, u User, code, ip, agent, limitKey string) (string, error) {
+	if err != nil {
+		return User{}, "", err
+	}
+	checked := row.Hash
+	if !s.checkPassword(checked, in.Password) {
+		return User{}, "", bad
+	}
 	var token string
-	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		on, err := twoFactorOn(ctx, q, u.ID)
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		// The account may have been disabled or got another password since.
+		if err := q.Lock(ctx, "users", row.ID); err != nil {
+			return err
+		}
+		if err := q.Get(ctx, &row, query, email); store.NotFound(err) {
+			return bad
+		} else if err != nil {
+			return err
+		}
+		if row.Hash != checked || row.DisabledAt != nil {
+			return bad
+		}
+		on, err := twoFactorOn(ctx, q, row.ID)
 		if err != nil {
 			return err
 		}
+		if on && in.Code == "" {
+			undo()
+			return fail(401, "two_factor_required", "Enter the code from your authenticator app")
+		}
 		if on {
-			if code == "" {
-				return fail(401, "two_factor_required", "Enter the code from your authenticator app")
-			}
-			if err := s.useCode(ctx, q, u.ID, code); err != nil {
-				s.limits.hit(limitKey)
+			if err := s.useCode(ctx, q, row.ID, in.Code); err != nil {
 				return err
 			}
 		}
-		token, err = createSession(ctx, q, u.ID, ip, agent)
+		token, err = s.signIn(ctx, q, row.User, ip, agent)
 		return err
 	})
-	if err == nil {
-		s.limits.clear(limitKey)
+	if err != nil {
+		return User{}, "", err
 	}
-	return token, err
+	undo()
+	if token == "" {
+		return User{}, "", errUnverified
+	}
+	return row.User, token, nil
 }
 
 // SessionActor resolves a session cookie.
@@ -263,20 +325,42 @@ func (s *Service) SessionActor(ctx context.Context, token, ip string) (Actor, er
 	return Actor{UserID: row.ID, Name: row.Name, Kind: row.Kind, IsAdmin: row.IsAdmin, Via: "web", IP: ip, SessionID: row.SessionID}, nil
 }
 
-func (s *Service) Logout(ctx context.Context, token string) error {
+func (s *Service) Logout(ctx context.Context, a Actor, token string) error {
+	// The live connection of this browser ends too. Others connect again.
+	defer s.Live.Disconnect(a.UserID)
 	return s.DB.Q().Exec(ctx, `DELETE FROM sessions WHERE token_hash = ?`, hashToken(token))
+}
+
+func sessionsOf(ctx context.Context, q *store.Q, userID, currentID string) ([]Session, error) {
+	var out []Session
+	err := q.Select(ctx, &out, `SELECT * FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY id DESC`, userID, store.Now())
+	for i := range out {
+		out[i].Current = out[i].ID == currentID
+	}
+	return orEmpty(out), err
 }
 
 func (s *Service) Sessions(ctx context.Context, a Actor) ([]Session, error) {
 	if err := a.Person(); err != nil {
 		return nil, err
 	}
-	var out []Session
-	err := s.DB.Q().Select(ctx, &out, `SELECT * FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY last_seen_at DESC`, a.UserID, store.Now())
-	for i := range out {
-		out[i].Current = out[i].ID == a.SessionID
+	return sessionsOf(ctx, s.DB.Q(), a.UserID, a.SessionID)
+}
+
+// endSessions ends one session of a user, or all but the one to keep when id
+// is empty.
+func (s *Service) endSessions(ctx context.Context, q *store.Q, userID, id, keep string) error {
+	if id == "" {
+		if err := q.Exec(ctx, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, keep); err != nil {
+			return err
+		}
+	} else if n, err := q.ExecN(ctx, `DELETE FROM sessions WHERE user_id = ? AND id = ?`, userID, id); err != nil {
+		return err
+	} else if n == 0 {
+		return errNotFound
 	}
-	return orEmpty(out), err
+	q.AfterCommit(func() { s.Live.Disconnect(userID) })
+	return nil
 }
 
 // RevokeSession ends one session, or every other session when id is empty.
@@ -284,20 +368,18 @@ func (s *Service) RevokeSession(ctx context.Context, a Actor, id string) error {
 	if err := a.Person(); err != nil {
 		return err
 	}
-	defer s.Live.Disconnect(a.UserID)
-	if id == "" {
-		return s.DB.Q().Exec(ctx, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, a.UserID, a.SessionID)
-	}
-	return s.DB.Q().Exec(ctx, `DELETE FROM sessions WHERE user_id = ? AND id = ?`, a.UserID, id)
+	return s.endSessions(ctx, s.DB.Q(), a.UserID, id, a.SessionID)
 }
 
 // Account
 
 type Account struct {
 	User
-	HasPassword bool     `json:"has_password"`
-	TwoFactor   bool     `json:"two_factor"`
-	Providers   []string `json:"providers"`
+	HasPassword   bool     `json:"has_password"`
+	TwoFactor     bool     `json:"two_factor"`
+	Providers     []string `json:"providers"`
+	EmailVerified bool     `json:"email_verified"`
+	PendingEmail  *string  `json:"pending_email"`
 }
 
 func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
@@ -318,42 +400,74 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 	if out.TwoFactor, err = twoFactorOn(ctx, q, a.UserID); err != nil {
 		return out, err
 	}
+	out.EmailVerified = out.VerifiedAt != nil
+	if out.PendingEmail, err = pendingEmail(ctx, q, out.User); err != nil {
+		return out, err
+	}
 	err = q.Select(ctx, &out.Providers, `SELECT provider FROM identities WHERE user_id = ? ORDER BY provider`, a.UserID)
 	return out, err
 }
 
-type ProfileInput struct{ Name, Email, Locale, AvatarFileID, Password *string }
+type ProfileInput struct {
+	Name         *string `json:"name,omitempty"`
+	Email        *string `json:"email,omitempty"`
+	Locale       *string `json:"locale,omitempty"`
+	TimeZone     *string `json:"time_zone,omitempty"`
+	AvatarFileID *string `json:"avatar_file_id,omitempty"`
+	Password     *string `json:"password,omitempty" doc:"The current password, to change the email address"`
+}
+
+// lockUser loads an account that is about to change.
+func lockUser(ctx context.Context, q *store.Q, id string) (User, error) {
+	var u User
+	if err := q.Lock(ctx, "users", id); err != nil {
+		return u, err
+	}
+	err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, id)
+	return u, orNotFound(err)
+}
 
 func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Account, error) {
 	if err := a.Person(); err != nil {
 		return Account{}, err
 	}
+	var email string
+	if in.Email != nil {
+		var err error
+		if email, err = normalEmail(*in.Email); err != nil {
+			return Account{}, err
+		}
+		me, err := s.Me(ctx, a)
+		if err != nil {
+			return Account{}, err
+		}
+		if email != deref(me.Email) {
+			if err := s.confirmPassword(ctx, a, deref(in.Password)); err != nil {
+				return Account{}, err
+			}
+		}
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		var u User
-		if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, a.UserID); err != nil {
+		u, err := lockUser(ctx, q, a.UserID)
+		if err != nil {
 			return err
 		}
-		var err error
 		if in.Name != nil {
 			if u.Name, err = text("Name", *in.Name, 1, 80); err != nil {
 				return err
 			}
-		}
-		if in.Email != nil && !strings.EqualFold(*in.Email, deref(u.Email)) {
-			if err := s.confirmPassword(ctx, q, a, deref(in.Password)); err != nil {
-				return err
-			}
-			email, err := normalEmail(*in.Email)
-			if err != nil {
-				return err
-			}
-			u.Email = &email
 		}
 		if in.Locale != nil {
 			if !oneOf(*in.Locale, "en", "tr") {
 				return invalid("Unknown language")
 			}
 			u.Locale = *in.Locale
+		}
+		if in.TimeZone != nil {
+			if err := validTimeZone(*in.TimeZone); err != nil {
+				return err
+			}
+			u.TimeZone = *in.TimeZone
 		}
 		if in.AvatarFileID != nil {
 			if *in.AvatarFileID != "" {
@@ -367,8 +481,14 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			}
 			u.AvatarFileID = optional(*in.AvatarFileID)
 		}
-		return orConflict(q.Exec(ctx, `UPDATE users SET name = ?, email = ?, locale = ?, avatar_file_id = ?, updated_at = ? WHERE id = ?`,
-			u.Name, u.Email, u.Locale, u.AvatarFileID, store.Now(), u.ID), "An account with this email already exists")
+		if err := q.Exec(ctx, `UPDATE users SET name = ?, locale = ?, time_zone = ?, avatar_file_id = ?, updated_at = ? WHERE id = ?`,
+			u.Name, u.Locale, u.TimeZone, u.AvatarFileID, store.Now(), u.ID); err != nil {
+			return err
+		}
+		if in.Email == nil {
+			return nil
+		}
+		return s.requestEmail(ctx, q, a, u, email)
 	})
 	if err != nil {
 		return Account{}, err
@@ -377,24 +497,22 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 }
 
 // confirmPassword protects sensitive account changes. Accounts that sign in
-// only through a provider have no password to confirm.
-func (s *Service) confirmPassword(ctx context.Context, q *store.Q, a Actor, password string) error {
-	key := "confirm:" + a.UserID
-	if err := s.limits.check(key, 10); err != nil {
-		return err
-	}
-	var hash string
-	err := q.Get(ctx, &hash, `SELECT hash FROM passwords WHERE user_id = ?`, a.UserID)
-	if store.NotFound(err) {
-		return nil
-	}
+// only through a provider have no password to confirm. Call it before a
+// transaction, because checking takes a while.
+func (s *Service) confirmPassword(ctx context.Context, a Actor, password string) error {
+	undo, err := s.limits.take(limit{"confirm:" + a.UserID, 10})
 	if err != nil {
 		return err
 	}
-	if !s.checkPassword(hash, password) {
-		s.limits.hit(key)
+	var hash string
+	err = s.DB.Q().Get(ctx, &hash, `SELECT hash FROM passwords WHERE user_id = ?`, a.UserID)
+	if err != nil && !store.NotFound(err) {
+		return err
+	}
+	if err == nil && !s.checkPassword(hash, password) {
 		return fail(403, "bad_password", "The current password is not right")
 	}
+	undo()
 	return nil
 }
 
@@ -410,19 +528,29 @@ func (s *Service) ChangePassword(ctx context.Context, a Actor, current, next str
 	if err := validPassword(next); err != nil {
 		return err
 	}
-	if err := s.confirmPassword(ctx, s.DB.Q(), a, current); err != nil {
+	if err := s.confirmPassword(ctx, a, current); err != nil {
 		return err
 	}
 	hash := s.hashPassword(next)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := setPassword(ctx, q, a.UserID, hash); err != nil {
+		if err := s.replacePassword(ctx, q, a.UserID, hash, a.SessionID); err != nil {
 			return err
 		}
-		if err := s.audit(ctx, q, a, "password.changed", "user", a.UserID, nil); err != nil {
-			return err
-		}
-		return q.Exec(ctx, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, a.UserID, a.SessionID)
+		return s.audit(ctx, q, a, "password.changed", "user", a.UserID, nil)
 	})
+}
+
+// Links to choose a password. The prefix says how the link travelled: only a
+// mailed one proves that the address belongs to the person.
+const (
+	mailedReset = "m-"
+	handedReset = "h-"
+)
+
+func (s *Service) resetLink(ctx context.Context, q *store.Q, userID, kind string, lifetime time.Duration) (string, error) {
+	token := randomToken(kind)
+	return s.Cfg.BaseURL + "/reset-password?token=" + url.QueryEscape(token),
+		q.Insert(ctx, "password_resets", "token_hash, user_id, expires_at", hashToken(token), userID, store.Now()+lifetime.Milliseconds())
 }
 
 // RequestPasswordReset sends a link when the account exists. The caller is
@@ -431,54 +559,83 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email, ip string) er
 	if s.Cfg.SMTPURL == "" {
 		return fail(409, "no_email", "This server does not send email. Ask an administrator to reset your password")
 	}
-	key := "reset-ip:" + ip
-	if err := s.limits.check(key, 10); err != nil {
-		return err
-	}
-	s.limits.hit(key)
-	var u User
-	err := s.DB.Q().Get(ctx, &u, `SELECT * FROM users WHERE email = ? AND kind = 'human' AND disabled_at IS NULL`, strings.ToLower(strings.TrimSpace(email)))
-	if store.NotFound(err) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if len(email) > 254 {
 		return nil
 	}
-	if err != nil {
+	if _, err := s.limits.take(limit{"reset-ip:" + addressKey(ip), 10}, limit{"reset:" + email, 5}); err != nil {
 		return err
 	}
-	token := randomToken("")
-	if err := s.DB.Q().Insert(ctx, "password_resets", "token_hash, user_id, expires_at", hashToken(token), u.ID, store.Now()+time.Hour.Milliseconds()); err != nil {
-		return err
-	}
-	return s.enqueue(ctx, s.DB.Q(), "mail", Mail{To: deref(u.Email), Subject: "Reset your Kura password",
-		Text: "Open this link within one hour to choose a new password:\n\n" + s.Cfg.BaseURL + "/reset-password?token=" + url.QueryEscape(token) + "\n\nIf you did not ask for this, ignore this message."})
-}
-
-func (s *Service) ResetPassword(ctx context.Context, token, next string) error {
-	if err := validPassword(next); err != nil {
-		return err
-	}
-	hash := s.hashPassword(next)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		var userID string
-		err := q.Get(ctx, &userID, `SELECT user_id FROM password_resets WHERE token_hash = ? AND expires_at > ?`, hashToken(token), store.Now())
+		var u User
+		err := q.Get(ctx, &u, `SELECT * FROM users WHERE email = ? AND kind = 'human' AND disabled_at IS NULL`, email)
 		if store.NotFound(err) {
-			return fail(410, "expired", "This link has expired. Ask for a new one")
+			return nil
 		}
 		if err != nil {
 			return err
 		}
-		return s.replacePassword(ctx, q, userID, hash)
+		link, err := s.resetLink(ctx, q, u.ID, mailedReset, time.Hour)
+		if err != nil {
+			return err
+		}
+		return s.mailLink(ctx, q, "reset", email, u.Locale, link)
 	})
 }
 
-func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash string) error {
+func (s *Service) ResetPassword(ctx context.Context, token, next, ip string) error {
+	if err := validPassword(next); err != nil {
+		return err
+	}
+	expired := fail(410, "expired", "This link has expired. Ask for a new one")
+	var userID string
+	find := func(q *store.Q) error {
+		err := q.Get(ctx, &userID, `SELECT r.user_id FROM password_resets r JOIN users u ON u.id = r.user_id
+			WHERE r.token_hash = ? AND r.expires_at > ? AND u.disabled_at IS NULL`, hashToken(token), store.Now())
+		if store.NotFound(err) {
+			return expired
+		}
+		return err
+	}
+	// Hashing is slow, so nobody without a link gets that far.
+	if err := find(s.DB.Q()); err != nil {
+		return err
+	}
+	hash := s.hashPassword(next)
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := find(q); err != nil {
+			return err
+		}
+		if n, err := q.ExecN(ctx, `DELETE FROM password_resets WHERE token_hash = ?`, hashToken(token)); err != nil {
+			return err
+		} else if n == 0 {
+			return expired
+		}
+		if strings.HasPrefix(token, mailedReset) {
+			if err := q.Exec(ctx, `UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, store.Now(), userID); err != nil {
+				return err
+			}
+		}
+		if err := s.replacePassword(ctx, q, userID, hash, ""); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, Actor{UserID: userID, Via: "web", IP: ip}, "password.reset", "user", userID, nil)
+	})
+}
+
+// replacePassword also ends open links and all sessions but the one to keep.
+func (s *Service) replacePassword(ctx context.Context, q *store.Q, userID, hash, keepSession string) error {
+	// Waits for a sign-in with the old password, whose session must end too.
+	if err := q.Lock(ctx, "users", userID); err != nil {
+		return err
+	}
 	if err := setPassword(ctx, q, userID, hash); err != nil {
 		return err
 	}
 	if err := q.Exec(ctx, `DELETE FROM password_resets WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
-	q.AfterCommit(func() { s.Live.Disconnect(userID) })
-	return q.Exec(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+	return s.endSessions(ctx, q, userID, "", keepSession)
 }
 
 // SetPasswordByEmail is for the command line on the server.
@@ -489,10 +646,10 @@ func (s *Service) SetPasswordByEmail(ctx context.Context, email, next string) er
 	hash := s.hashPassword(next)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var id string
-		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, strings.ToLower(email)); err != nil {
+		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, strings.ToLower(strings.TrimSpace(email))); err != nil {
 			return orNotFound(err)
 		}
-		return s.replacePassword(ctx, q, id, hash)
+		return s.replacePassword(ctx, q, id, hash, "")
 	})
 }
 
@@ -504,7 +661,7 @@ func (s *Service) AddUser(ctx context.Context, name, email, password string, adm
 	hash := s.hashPassword(password)
 	var u User
 	err := s.DB.Tx(ctx, func(q *store.Q) (err error) {
-		u, err = createUser(ctx, q, name, email, hash, "", admin)
+		u, err = createUser(ctx, q, newUser{Name: name, Email: email, Hash: hash, Admin: admin})
 		return err
 	})
 	return u, err
@@ -513,7 +670,7 @@ func (s *Service) AddUser(ctx context.Context, name, email, password string, adm
 func (s *Service) DisableTwoFactorByEmail(ctx context.Context, email string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var id string
-		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, strings.ToLower(email)); err != nil {
+		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, strings.ToLower(strings.TrimSpace(email))); err != nil {
 			return orNotFound(err)
 		}
 		return dropTwoFactor(ctx, q, id)
@@ -545,6 +702,8 @@ func totp(secret []byte, step int64) string {
 	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[off:])&0x7fffffff)%1_000_000)
 }
 
+var errTwoFactorOn = fail(409, "already_on", "Two-factor sign-in is already on")
+
 type TwoFactorSetup struct {
 	Secret string `json:"secret"`
 	URI    string `json:"uri"`
@@ -555,23 +714,23 @@ func (s *Service) StartTwoFactor(ctx context.Context, a Actor, password string) 
 	if err := a.Person(); err != nil {
 		return out, err
 	}
+	if err := s.confirmPassword(ctx, a, password); err != nil {
+		return out, err
+	}
 	raw := make([]byte, 20)
 	rand.Read(raw)
 	out.Secret = base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := s.confirmPassword(ctx, q, a, password); err != nil {
+		u, err := lockUser(ctx, q, a.UserID)
+		if err != nil {
 			return err
 		}
 		if on, err := twoFactorOn(ctx, q, a.UserID); err != nil {
 			return err
 		} else if on {
-			return fail(409, "already_on", "Two-factor sign-in is already on")
+			return errTwoFactorOn
 		}
-		var email string
-		if err := q.Get(ctx, &email, `SELECT email FROM users WHERE id = ?`, a.UserID); err != nil {
-			return err
-		}
-		out.URI = "otpauth://totp/" + url.PathEscape("Kura:"+email) + "?secret=" + out.Secret + "&issuer=Kura"
+		out.URI = "otpauth://totp/" + url.PathEscape("Kura:"+deref(u.Email)) + "?secret=" + out.Secret + "&issuer=Kura"
 		if err := dropTwoFactor(ctx, q, a.UserID); err != nil {
 			return err
 		}
@@ -585,8 +744,18 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, a Actor, code string) ([
 	if err := a.Person(); err != nil {
 		return nil, err
 	}
+	undo, err := s.limits.take(limit{"confirm:" + a.UserID, 10})
+	if err != nil {
+		return nil, err
+	}
 	var codes []string
-	err := s.DB.Tx(ctx, func(q *store.Q) error {
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		// Checked first, or this would tell whether a guessed code is right.
+		if on, err := twoFactorOn(ctx, q, a.UserID); err != nil {
+			return err
+		} else if on {
+			return errTwoFactorOn
+		}
 		if err := s.useCode(ctx, q, a.UserID, code); err != nil {
 			return err
 		}
@@ -595,7 +764,7 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, a Actor, code string) ([
 			return err
 		}
 		if n == 0 {
-			return fail(409, "already_on", "Two-factor sign-in is already on")
+			return errTwoFactorOn
 		}
 		for range 10 {
 			raw := make([]byte, 8)
@@ -612,6 +781,7 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, a Actor, code string) ([
 	if err != nil {
 		return nil, err
 	}
+	undo()
 	return codes, nil
 }
 
@@ -619,10 +789,10 @@ func (s *Service) DisableTwoFactor(ctx context.Context, a Actor, password string
 	if err := a.Person(); err != nil {
 		return err
 	}
+	if err := s.confirmPassword(ctx, a, password); err != nil {
+		return err
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := s.confirmPassword(ctx, q, a, password); err != nil {
-			return err
-		}
 		if err := s.audit(ctx, q, a, "two_factor.disabled", "user", a.UserID, nil); err != nil {
 			return err
 		}
@@ -634,8 +804,9 @@ func (s *Service) DisableTwoFactor(ctx context.Context, a Actor, password string
 // Each works once.
 func (s *Service) useCode(ctx context.Context, q *store.Q, userID, code string) error {
 	bad := fail(401, "bad_code", "The code is not right")
-	code = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(code), " ", ""))
-	if len(code) == 17 {
+	code = strings.ToLower(strings.NewReplacer(" ", "", "-", "").Replace(strings.TrimSpace(code)))
+	if len(code) == 16 {
+		code = code[:8] + "-" + code[8:]
 		n, err := q.ExecN(ctx, `UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`, store.Now(), userID, hashToken(code))
 		if err == nil && n == 0 {
 			return bad
@@ -647,7 +818,10 @@ func (s *Service) useCode(ctx context.Context, q *store.Q, userID, code string) 
 		Last   int64  `db:"last_used_step"`
 	}
 	if err := q.Get(ctx, &row, `SELECT secret, last_used_step FROM two_factor WHERE user_id = ?`, userID); err != nil {
-		return orNotFound(err)
+		if store.NotFound(err) {
+			return fail(409, "wrong_state", "Start two-factor sign-in first")
+		}
+		return err
 	}
 	secret, err := s.unseal("totp:"+userID, row.Secret)
 	if err != nil {
@@ -675,7 +849,7 @@ type APIKey struct {
 	Prefix     string   `db:"prefix" json:"prefix"`
 	KeyHash    string   `db:"key_hash" json:"-"`
 	ScopesRaw  string   `db:"scopes" json:"-"`
-	Limited    bool     `db:"limited" json:"-"`
+	Limited    bool     `db:"limited" json:"limited"`
 	Scopes     []string `db:"-" json:"scopes"`
 	ProjectIDs []string `db:"-" json:"project_ids"`
 	LastUsedAt *int64   `db:"last_used_at" json:"last_used_at"`
@@ -710,6 +884,10 @@ func (s *Service) APIKeys(ctx context.Context, a Actor, userID string) ([]APIKey
 	if err != nil {
 		return nil, err
 	}
+	return keysOf(ctx, q, userID)
+}
+
+func keysOf(ctx context.Context, q *store.Q, userID string) ([]APIKey, error) {
 	var keys []APIKey
 	if err := q.Select(ctx, &keys, `SELECT * FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC`, userID); err != nil {
 		return nil, err
@@ -724,15 +902,20 @@ func (s *Service) APIKeys(ctx context.Context, a Actor, userID string) ([]APIKey
 }
 
 type APIKeyInput struct {
-	UserID, Name string
-	Scopes       []string
-	ProjectIDs   []string
-	ExpiresAt    *int64
+	UserID     string   `json:"user_id,omitempty" doc:"An agent of the caller"`
+	Name       string   `json:"name"`
+	Scopes     []string `json:"scopes,omitempty" enum:"read,write,delete"`
+	ProjectIDs []string `json:"project_ids,omitempty" doc:"Empty means every project"`
+	ExpiresAt  *int64   `json:"expires_at,omitempty"`
 }
 
 // CreateAPIKey returns the key text once. Only its hash is stored.
 func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (APIKey, string, error) {
-	k := APIKey{ID: store.NewID(), ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(in.ProjectIDs), Limited: len(in.ProjectIDs) > 0}
+	slices.Sort(in.ProjectIDs)
+	k := APIKey{ID: store.NewID(), ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(slices.Compact(in.ProjectIDs)), Limited: len(in.ProjectIDs) > 0}
+	if k.ExpiresAt != nil && *k.ExpiresAt <= k.CreatedAt {
+		return k, "", invalid("The key would already be expired")
+	}
 	var err error
 	if k.Name, err = text("Name", in.Name, 1, 60); err != nil {
 		return k, "", err
@@ -748,7 +931,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 	if !slices.Contains(in.Scopes, ScopeRead) {
 		return k, "", invalid("A key needs at least the read scope")
 	}
-	k.Scopes = in.Scopes
+	k.Scopes = slices.DeleteFunc([]string{ScopeRead, ScopeWrite, ScopeDelete}, func(sc string) bool { return !slices.Contains(in.Scopes, sc) })
 	token := randomToken("kura_")
 	k.Prefix = token[:10]
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
@@ -781,11 +964,15 @@ func (s *Service) RevokeAPIKey(ctx context.Context, a Actor, id string) error {
 		if _, err := s.managedUser(ctx, q, a, userID); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ?`, store.Now(), id); err != nil {
-			return err
-		}
-		return s.audit(ctx, q, a, "api_key.revoked", "api_key", id, nil)
+		return s.revokeKey(ctx, q, a, id)
 	})
+}
+
+func (s *Service) revokeKey(ctx context.Context, q *store.Q, a Actor, id string) error {
+	if err := q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ?`, store.Now(), id); err != nil {
+		return err
+	}
+	return s.audit(ctx, q, a, "api_key.revoked", "api_key", id, nil)
 }
 
 // KeyActor resolves a bearer API key.

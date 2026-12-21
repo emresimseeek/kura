@@ -24,6 +24,7 @@ import (
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/webhook"
 )
 
 type Service struct {
@@ -39,6 +40,7 @@ type Service struct {
 	Wake chan struct{}
 
 	aead    cipher.AEAD
+	hooks   *http.Client
 	limits  *limiter
 	hashing chan struct{}
 }
@@ -56,7 +58,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		DB: db, Cfg: cfg, Live: live.NewHub(), Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1),
-		aead: aead, limits: newLimiter(), hashing: make(chan struct{}, 2),
+		aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(), hashing: make(chan struct{}, 2),
 	}, nil
 }
 

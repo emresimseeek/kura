@@ -1,11 +1,12 @@
 package service
 
 import (
+	"net/netip"
 	"sync"
 	"time"
 )
 
-// limiter counts failed attempts in a sliding window.
+// limiter counts attempts in a sliding window.
 type limiter struct {
 	mu   sync.Mutex
 	hits map[string][]time.Time
@@ -30,17 +31,15 @@ func (l *limiter) recent(key string, now time.Time) []time.Time {
 	return kept
 }
 
-// check fails when key already has max recent hits.
-func (l *limiter) check(key string, max int) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.recent(key, time.Now())) >= max {
-		return fail(429, "rate_limited", "Too many attempts. Try again in a few minutes")
-	}
-	return nil
+type limit struct {
+	key string
+	max int
 }
 
-func (l *limiter) hit(key string) {
+// take counts one attempt against every limit, or against none and fails when
+// one is reached. It counts before the outcome is known, so that parallel
+// requests cannot get past a limit; undo takes the attempt back.
+func (l *limiter) take(limits ...limit) (undo func(), err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -49,11 +48,31 @@ func (l *limiter) hit(key string) {
 			l.recent(k, now)
 		}
 	}
-	l.hits[key] = append(l.recent(key, now), now)
+	for _, x := range limits {
+		if len(l.recent(x.key, now)) >= x.max {
+			return nil, fail(429, "rate_limited", "Too many attempts. Try again in a few minutes")
+		}
+	}
+	for _, x := range limits {
+		l.hits[x.key] = append(l.hits[x.key], now)
+	}
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		for _, x := range limits {
+			if n := len(l.hits[x.key]); n > 0 {
+				l.hits[x.key] = l.hits[x.key][:n-1]
+			}
+		}
+	}, nil
 }
 
-func (l *limiter) clear(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.hits, key)
+// addressKey names a client. One IPv6 customer usually has a whole /64.
+func addressKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil || addr.Unmap().Is4() {
+		return ip
+	}
+	p, _ := addr.WithZone("").Prefix(64)
+	return p.String()
 }

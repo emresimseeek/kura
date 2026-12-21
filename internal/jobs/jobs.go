@@ -3,27 +3,74 @@ package jobs
 
 import (
 	"context"
+	"fmt"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
 
-const pollEvery = 10 * time.Second
+const (
+	deliverEvery = 10 * time.Second
+	remindEvery  = time.Minute
+	cleanEvery   = time.Hour
+)
 
-// Run does due work until ctx ends: at once when something is queued, and
-// otherwise at a steady pace for retries and reminders.
+// Run does due work until ctx ends, and returns when nothing runs any more.
+// Mails and webhooks go out at once when something is queued. The upkeep has a
+// loop of its own, because a backup can take long.
 func Run(ctx context.Context, s *service.Service) {
-	tick := time.NewTicker(pollEvery)
+	var running sync.WaitGroup
+	running.Go(func() { deliver(ctx, s) })
+	running.Go(func() { upkeep(ctx, s) })
+	running.Wait()
+}
+
+func deliver(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(deliverEvery)
 	defer tick.Stop()
-	for {
-		if err := s.RunDue(ctx); err != nil && ctx.Err() == nil {
-			s.Log.Error("background work failed", "err", err)
-		}
+	for ctx.Err() == nil {
+		try(ctx, s, "deliveries", s.DeliverDue)
 		select {
 		case <-ctx.Done():
-			return
 		case <-tick.C:
 		case <-s.Wake:
 		}
+	}
+}
+
+func upkeep(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(remindEvery)
+	defer tick.Stop()
+	var cleaned time.Time
+	for ctx.Err() == nil {
+		try(ctx, s, "agents", s.MarkIdleAgents)
+		try(ctx, s, "reminders", s.RemindDue)
+		if time.Since(cleaned) >= cleanEvery {
+			cleaned = time.Now()
+			try(ctx, s, "cleaning", s.CleanUp)
+			try(ctx, s, "backup", s.NightlyBackup)
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
+}
+
+// try keeps one broken task from stopping the others or the server. It runs
+// again in the next round.
+func try(ctx context.Context, s *service.Service, task string, fn func(context.Context) error) {
+	defer func() {
+		if v := recover(); v != nil {
+			s.Log.Error("panic in background work", "task", task, "value", fmt.Sprint(v), "stack", string(debug.Stack()))
+		}
+	}()
+	if ctx.Err() != nil {
+		return
+	}
+	if err := fn(ctx); err != nil && ctx.Err() == nil {
+		s.Log.Error("background work failed", "task", task, "err", err)
 	}
 }

@@ -32,6 +32,10 @@ type Config struct {
 	// AllowPrivateWebhooks permits webhook URLs on local networks.
 	AllowPrivateWebhooks bool
 	SecretKey            []byte
+	// BackupDir receives a backup every night, unless it is empty. The last
+	// BackupKeep of them are kept.
+	BackupDir  string
+	BackupKeep int
 }
 
 func env(name, fallback string) string {
@@ -41,9 +45,12 @@ func env(name, fallback string) string {
 	return fallback
 }
 
+// Addr is where the server listens.
+func Addr() string { return env("KURA_ADDR", "127.0.0.1:8080") }
+
 func Load() (Config, error) {
 	c := Config{
-		Addr:                 env("KURA_ADDR", "127.0.0.1:8080"),
+		Addr:                 Addr(),
 		DataDir:              env("KURA_DATA_DIR", "./data"),
 		DatabaseURL:          env("KURA_DATABASE_URL", ""),
 		SMTPURL:              env("KURA_SMTP_URL", ""),
@@ -52,6 +59,11 @@ func Load() (Config, error) {
 		GitHub:               OAuthApp{env("KURA_GITHUB_CLIENT_ID", ""), env("KURA_GITHUB_CLIENT_SECRET", "")},
 		TrustProxy:           env("KURA_TRUST_PROXY", "false") == "true",
 		AllowPrivateWebhooks: env("KURA_ALLOW_PRIVATE_WEBHOOKS", "false") == "true",
+		BackupDir:            env("KURA_BACKUP_DIR", ""),
+	}
+	var err error
+	if c.BackupKeep, err = strconv.Atoi(env("KURA_BACKUP_KEEP", "7")); err != nil || c.BackupKeep < 1 {
+		return c, errors.New("KURA_BACKUP_KEEP must be a number from 1")
 	}
 	mb, err := strconv.ParseInt(env("KURA_MAX_UPLOAD_MB", "25"), 10, 64)
 	if err != nil || mb < 1 || mb > 2048 {
