@@ -163,6 +163,15 @@ func (q *Q) Insert(ctx context.Context, table, columns string, args ...any) erro
 	return q.Exec(ctx, "INSERT INTO "+table+" ("+columns+") VALUES ("+marks+")", args...)
 }
 
+// Lock makes other transactions that lock the same row wait until this one
+// ends. SQLite already runs one writing transaction at a time.
+func (q *Q) Lock(ctx context.Context, table, id string) error {
+	if q.Dialect == SQLite {
+		return nil
+	}
+	return q.Exec(ctx, "SELECT 1 FROM "+table+" WHERE id = ? FOR UPDATE", id)
+}
+
 func NotFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }
 
 // Conflict reports whether err is a unique constraint violation.

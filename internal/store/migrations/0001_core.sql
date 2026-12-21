@@ -115,6 +115,14 @@ CREATE TABLE projects (
   UNIQUE (workspace_id, key)
 );
 
+-- Former keys, so links made before a project's key changed keep working.
+CREATE TABLE project_keys (
+  workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+  PRIMARY KEY (workspace_id, key)
+);
+
 CREATE TABLE project_members (
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -130,6 +138,9 @@ CREATE TABLE api_keys (
   prefix TEXT NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
   scopes TEXT NOT NULL,
+  -- Stays true after the listed projects are deleted, so a key limited to
+  -- projects never becomes an unlimited one.
+  limited BOOLEAN NOT NULL DEFAULT FALSE,
   last_used_at BIGINT,
   expires_at BIGINT,
   revoked_at BIGINT,
@@ -494,6 +505,18 @@ CREATE TABLE settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE jobs (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}',
+  run_at BIGINT NOT NULL,
+  attempts BIGINT NOT NULL DEFAULT 0,
+  locked_until BIGINT,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX jobs_due ON jobs (run_at);
 
 CREATE TABLE calendar_feeds (
   id TEXT PRIMARY KEY,

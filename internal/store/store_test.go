@@ -33,13 +33,17 @@ func TestRankBetween(t *testing.T) {
 	if !sort.StringsAreSorted(ranks) {
 		t.Fatal("ranks are not sorted")
 	}
-	last, longest := "", 0
-	for range 1000 {
-		last, _ = store.RankBetween(last, "")
-		longest = max(longest, len(last))
+	first, last, longest := "V", "V", 0
+	for range 10_000 {
+		after, err1 := store.RankBetween(last, "")
+		before, err2 := store.RankBetween("", first)
+		if err1 != nil || err2 != nil || after <= last || before >= first {
+			t.Fatalf("%q after %q, %q before %q", after, last, before, first)
+		}
+		first, last, longest = before, after, max(longest, len(before), len(after))
 	}
-	if longest > 40 {
-		t.Fatalf("appending 1000 items made a rank of %d bytes", longest)
+	if longest > 6 {
+		t.Fatalf("adding at the ends made a rank of %d bytes", longest)
 	}
 	if _, err := store.RankBetween("b", "a"); err == nil {
 		t.Fatal("reversed bounds were accepted")

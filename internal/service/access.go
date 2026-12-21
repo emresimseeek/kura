@@ -23,8 +23,10 @@ type Actor struct {
 	Via string
 	IP  string
 	// Set for API keys only.
-	KeyID    string
-	Scopes   []string
+	KeyID  string
+	Scopes []string
+	// Limited keys work only on Projects, which can be empty.
+	Limited  bool
 	Projects []string
 	// Set for browser sessions only.
 	SessionID string
@@ -35,7 +37,7 @@ func (a Actor) allows(scope string) bool {
 }
 
 // limited reports whether the key works only on chosen projects.
-func (a Actor) limited() bool { return a.KeyID != "" && len(a.Projects) > 0 }
+func (a Actor) limited() bool { return a.KeyID != "" && a.Limited }
 
 func (a Actor) reaches(projectID string) bool {
 	return !a.limited() || slices.Contains(a.Projects, projectID)

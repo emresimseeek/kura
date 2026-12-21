@@ -493,6 +493,20 @@ func (s *Service) SetPasswordByEmail(ctx context.Context, email, next string) er
 	})
 }
 
+// AddUser is for the command line on the server.
+func (s *Service) AddUser(ctx context.Context, name, email, password string, admin bool) (User, error) {
+	if err := validPassword(password); err != nil {
+		return User{}, err
+	}
+	hash := s.hashPassword(password)
+	var u User
+	err := s.DB.Tx(ctx, func(q *store.Q) (err error) {
+		u, err = createUser(ctx, q, name, email, hash, "", admin)
+		return err
+	})
+	return u, err
+}
+
 func (s *Service) DisableTwoFactorByEmail(ctx context.Context, email string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var id string
@@ -658,6 +672,7 @@ type APIKey struct {
 	Prefix     string   `db:"prefix" json:"prefix"`
 	KeyHash    string   `db:"key_hash" json:"-"`
 	ScopesRaw  string   `db:"scopes" json:"-"`
+	Limited    bool     `db:"limited" json:"-"`
 	Scopes     []string `db:"-" json:"scopes"`
 	ProjectIDs []string `db:"-" json:"project_ids"`
 	LastUsedAt *int64   `db:"last_used_at" json:"last_used_at"`
@@ -714,7 +729,7 @@ type APIKeyInput struct {
 
 // CreateAPIKey returns the key text once. Only its hash is stored.
 func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (APIKey, string, error) {
-	k := APIKey{ID: store.NewID(), ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(in.ProjectIDs)}
+	k := APIKey{ID: store.NewID(), ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(in.ProjectIDs), Limited: len(in.ProjectIDs) > 0}
 	var err error
 	if k.Name, err = text("Name", in.Name, 1, 60); err != nil {
 		return k, "", err
@@ -737,8 +752,8 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		if k.UserID, err = s.managedUser(ctx, q, a, in.UserID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, expires_at, created_at",
-			k.ID, k.UserID, k.Name, k.Prefix, hashToken(token), strings.Join(k.Scopes, ","), k.ExpiresAt, k.CreatedAt); err != nil {
+		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, limited, expires_at, created_at",
+			k.ID, k.UserID, k.Name, k.Prefix, hashToken(token), strings.Join(k.Scopes, ","), k.Limited, k.ExpiresAt, k.CreatedAt); err != nil {
 			return err
 		}
 		for _, p := range k.ProjectIDs {
@@ -774,15 +789,14 @@ func (s *Service) RevokeAPIKey(ctx context.Context, a Actor, id string) error {
 func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, error) {
 	var row struct {
 		User
-		KeyID  string `db:"key_id"`
-		Scopes string `db:"scopes"`
-		UsedAt int64  `db:"used_at"`
-		// ScopedAtCreation stays true after the listed projects are deleted, so
-		// a limited key never becomes an unlimited one.
+		KeyID   string `db:"key_id"`
+		Scopes  string `db:"scopes"`
+		Limited bool   `db:"limited"`
+		UsedAt  int64  `db:"used_at"`
 	}
 	now := store.Now()
 	q := s.DB.Q()
-	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, COALESCE(k.last_used_at, 0) AS used_at FROM api_keys k JOIN users u ON u.id = k.user_id
+	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited, COALESCE(k.last_used_at, 0) AS used_at FROM api_keys k JOIN users u ON u.id = k.user_id
 		LEFT JOIN users o ON o.id = u.owner_id
 		WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
 			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, hashToken(token), now)
@@ -792,7 +806,7 @@ func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, e
 	if err != nil {
 		return Actor{}, err
 	}
-	a := Actor{UserID: row.ID, Name: row.Name, Kind: row.Kind, Via: via, IP: ip, KeyID: row.KeyID, Scopes: strings.Split(row.Scopes, ",")}
+	a := Actor{UserID: row.ID, Name: row.Name, Kind: row.Kind, Via: via, IP: ip, KeyID: row.KeyID, Scopes: strings.Split(row.Scopes, ","), Limited: row.Limited}
 	if err := q.Select(ctx, &a.Projects, `SELECT project_id FROM api_key_projects WHERE api_key_id = ?`, row.KeyID); err != nil {
 		return Actor{}, err
 	}
