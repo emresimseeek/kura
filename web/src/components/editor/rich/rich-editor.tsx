@@ -53,12 +53,13 @@ function createOptions(getLatest: () => Latest) {
     },
   });
 
-  const { placeholder, compact } = getLatest().props;
+  const { placeholder, compact, autoFocus } = getLatest().props;
   const placeholderText = () => getLatest().props.placeholder ?? t("editor.placeholder");
 
   return {
     syncs,
     options: {
+      autofocus: autoFocus ? "end" : false,
       extensions: [
         ...contentExtensions(placeholderText),
         Keys,

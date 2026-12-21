@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { openIssue } from "@/features/issues";
+import { useActiveItem } from "@/hooks/use-active-item";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { formatBytes } from "@/lib/format";
@@ -166,6 +167,7 @@ function LinkIssue({ page }: { page: Page }) {
   const q = useDebounced(search.trim());
   const matches = useIssueMatches(wiki.workspaceId, q);
   const link = usePageIssueLink(page.id);
+  const active = useActiveItem((matches.data?.items ?? []).map((issue) => issue.id));
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -175,7 +177,7 @@ function LinkIssue({ page }: { page: Page }) {
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-0">
-        <Command shouldFilter={false}>
+        <Command {...active} shouldFilter={false} loop>
           <CommandInput
             value={search}
             onValueChange={setSearch}

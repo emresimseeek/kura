@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useActiveItem } from "@/hooks/use-active-item";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -167,7 +168,12 @@ export function LinkedIssues({ issue, lookup, editable }: SectionProps) {
                 <Plus aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuContent
+              align="end"
+              className="w-48"
+              // The list of issues opens next and takes the focus.
+              onCloseAutoFocus={(event) => kind && event.preventDefault()}
+            >
               {linkKinds.map((item) => (
                 <DropdownMenuItem key={item} onSelect={() => setKind(item)}>
                   {t(`issues.links.${item}`)}
@@ -200,22 +206,21 @@ export function LinkedIssues({ issue, lookup, editable }: SectionProps) {
         <div className="flex items-center gap-2">
           <span className="text-muted-foreground">{t(`issues.links.${kind}`)}</span>
           <IssuePicker
+            key={kind}
+            defaultOpen
+            onOpenChange={(open) => !open && setKind(null)}
             label={t("issues.links.choose")}
             exclude={[issue.id, ...links.map((link) => link.issue.id)]}
             onSelect={(target) => {
               if (target) add.mutate({ id: issue.id, kind, target: target.id });
-              setKind(null);
             }}
             trigger={
-              <Button autoFocus variant="outline" pending={add.isPending}>
+              <Button variant="outline">
                 <Link2 aria-hidden="true" />
                 {t("issues.links.choose")}
               </Button>
             }
           />
-          <Button variant="ghost" onClick={() => setKind(null)}>
-            {t("common.cancel")}
-          </Button>
         </div>
       )}
     </Section>
@@ -288,6 +293,9 @@ function PagePicker({
   const q = useDebounced(text.trim());
   const pages = useSearchResults(workspaceId, { q, kind: "page" }, 2);
   const label = t("issues.pages.add");
+  const found =
+    q.length >= 2 ? (pages.data ?? []).filter((page) => !exclude.includes(page.id)) : [];
+  const active = useActiveItem(found.map((page) => page.id));
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -297,7 +305,7 @@ function PagePicker({
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-0" aria-label={label}>
-        <Command shouldFilter={false} loop>
+        <Command {...active} shouldFilter={false} loop>
           <CommandInput
             value={text}
             onValueChange={setText}
@@ -315,22 +323,20 @@ function PagePicker({
                 ? t("issues.pages.typeMore")
                 : t(pages.isFetching ? "common.loading" : "common.noResults")}
             </CommandEmpty>
-            {(q.length >= 2 ? (pages.data ?? []) : [])
-              .filter((page) => !exclude.includes(page.id))
-              .map((page) => (
-                <CommandItem
-                  key={page.id}
-                  value={page.id}
-                  onSelect={() => {
-                    onSelect(page.id);
-                    setOpen(false);
-                    setText("");
-                  }}
-                >
-                  <FileText aria-hidden="true" />
-                  <span className="truncate">{page.title}</span>
-                </CommandItem>
-              ))}
+            {found.map((page) => (
+              <CommandItem
+                key={page.id}
+                value={page.id}
+                onSelect={() => {
+                  onSelect(page.id);
+                  setOpen(false);
+                  setText("");
+                }}
+              >
+                <FileText aria-hidden="true" />
+                <span className="truncate">{page.title}</span>
+              </CommandItem>
+            ))}
           </CommandList>
         </Command>
       </PopoverContent>

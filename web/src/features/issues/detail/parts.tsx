@@ -51,7 +51,7 @@ export function Section({ title, detail, action, children }: SectionProps) {
   const id = useId();
   const Heading = use(SurfaceContext) === "page" ? "h2" : "h3";
   return (
-    <section aria-labelledby={id} className="grid gap-1.5">
+    <section aria-labelledby={id} className="grid grid-cols-1 gap-1.5">
       <div className="flex min-h-7 items-center gap-2">
         <Heading id={id} className="font-medium">
           {title}

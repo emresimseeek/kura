@@ -19,8 +19,9 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useWorkspace } from "@/features/shell";
+import { useActiveItem } from "@/hooks/use-active-item";
 import { useDebounced } from "@/hooks/use-debounced";
-import type { PopupProps } from "@/hooks/use-popup";
+import { type PopupProps, usePopup } from "@/hooks/use-popup";
 import { t } from "@/i18n";
 import { colors } from "@/lib/colors";
 import { priorities } from "./filters";
@@ -203,7 +204,7 @@ export function ReleasePicker(props: {
   );
 }
 
-interface IssuePickerProps {
+interface IssuePickerProps extends PopupProps {
   label: string;
   /** Limits the choice, for example to one project. */
   query?: IssueQuery;
@@ -216,13 +217,14 @@ interface IssuePickerProps {
 }
 
 /** Finds an issue by key or words. Shows the latest ones before anything is typed. */
-export function IssuePicker({ trigger, ...content }: IssuePickerProps) {
-  const [open, setOpen] = useState(false);
+export function IssuePicker({ trigger, defaultOpen, onOpenChange, ...content }: IssuePickerProps) {
+  const { open, setOpen, instant } = usePopup({ defaultOpen, onOpenChange });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
         align="start"
+        instant={instant}
         className="w-96 max-w-[calc(100vw-2rem)] p-0"
         aria-label={content.label}
       >
@@ -239,7 +241,7 @@ function IssueSearch({
   noneLabel,
   onSelect,
   onDone,
-}: Omit<IssuePickerProps, "trigger"> & { onDone: () => void }) {
+}: Omit<IssuePickerProps, "trigger" | keyof PopupProps> & { onDone: () => void }) {
   const workspace = useWorkspace();
   const [text, setText] = useState("");
   const q = useDebounced(text.trim());
@@ -251,13 +253,16 @@ function IssueSearch({
   });
   const found = issues.data?.items.filter((issue) => !exclude.includes(issue.id)) ?? [];
 
+  const withNone = noneLabel !== undefined && !q;
+  const active = useActiveItem([...(withNone ? ["none"] : []), ...found.map((issue) => issue.id)]);
+
   const choose = (issue: Issue | null) => {
     onSelect(issue);
     onDone();
   };
 
   return (
-    <Command shouldFilter={false} loop>
+    <Command {...active} shouldFilter={false} loop>
       <CommandInput
         value={text}
         onValueChange={setText}
@@ -271,7 +276,7 @@ function IssueSearch({
         )}
         {issues.data && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
         <CommandGroup>
-          {noneLabel && !q && (
+          {withNone && (
             <CommandItem value="none" onSelect={() => choose(null)}>
               <CircleSlash aria-hidden="true" className="text-muted-foreground" />
               {noneLabel}

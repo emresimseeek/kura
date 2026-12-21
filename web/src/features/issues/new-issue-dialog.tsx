@@ -367,7 +367,9 @@ function NewIssueForm({
       }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
-        if (event.defaultPrevented) return;
+        // The checkbox refuses Enter by itself and has no other use for it.
+        const refused = event.target instanceof Element && event.target.role === "checkbox";
+        if (event.defaultPrevented && !refused) return;
         event.preventDefault();
         submit();
       }}

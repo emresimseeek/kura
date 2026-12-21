@@ -96,7 +96,10 @@ export function OptionList({
               </CommandItem>
             );
           })}
-          {onCreate && isNew && (
+        </CommandGroup>
+        {onCreate && isNew && (
+          // A group of its own: one without a match is hidden, whatever its items say.
+          <CommandGroup forceMount>
             <CommandItem
               value="create"
               forceMount
@@ -108,8 +111,8 @@ export function OptionList({
               <Plus aria-hidden="true" />
               <span className="truncate">{t("issues.picker.create", { name })}</span>
             </CommandItem>
-          )}
-        </CommandGroup>
+          </CommandGroup>
+        )}
       </CommandList>
     </Command>
   );

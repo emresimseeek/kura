@@ -109,7 +109,12 @@ function Thread({
           ))}
           {replying && (
             <li>
-              <CommentForm {...props} parentId={first.id} onDone={() => setAnswering(false)} />
+              <CommentForm
+                {...props}
+                parentId={first.id}
+                autoFocus={answering}
+                onDone={() => setAnswering(false)}
+              />
             </li>
           )}
         </ul>
@@ -141,6 +146,8 @@ function CommentItem({
   const remove = useDeleteComment(owner);
   const upload = useAttach(owner);
   const [editing, setEditing, editSent] = useDraft<string>(`comment-edit.${comment.id}`);
+  /** Edit was just pressed. An edit that waited from an earlier visit leaves the focus alone. */
+  const [started, setStarted] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const own = comment.author_id === account.id;
 
@@ -170,7 +177,14 @@ function CommentItem({
         {editable && editing === null && (own || canModerate) && (
           <span className="ml-auto flex">
             {own && (
-              <Button variant="ghost" size="xs" onClick={() => setEditing(comment.body)}>
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setStarted(true);
+                  setEditing(comment.body);
+                }}
+              >
                 {t("common.edit")}
               </Button>
             )}
@@ -186,6 +200,7 @@ function CommentItem({
         <div className="grid gap-2">
           <Editor
             compact
+            autoFocus={started}
             value={editing}
             onChange={setEditing}
             onSubmit={save}
@@ -225,8 +240,9 @@ function CommentForm({
   owner,
   workspaceId,
   parentId,
+  autoFocus,
   onDone,
-}: CommentsProps & { parentId?: string; onDone?: () => void }) {
+}: CommentsProps & { parentId?: string; autoFocus?: boolean; onDone?: () => void }) {
   const add = useAddComment(owner);
   const upload = useAttach(owner);
   const [draft, setDraft, draftSent] = useDraft<string>(replyDraft(parentId ?? owner.id));
@@ -253,6 +269,7 @@ function CommentForm({
       <Editor
         key={sent}
         compact
+        autoFocus={autoFocus || sent > 0}
         value={body}
         onChange={(next) => setDraft(next || null)}
         onSubmit={send}

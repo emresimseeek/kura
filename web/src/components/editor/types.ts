@@ -14,6 +14,8 @@ export interface EditorProps {
   onSubmit?: () => void;
   placeholder?: string;
   readOnly?: boolean;
+  /** Starts with the cursor at the end of the text. */
+  autoFocus?: boolean;
   /** Lower and without block controls, for comments. */
   compact?: boolean;
   /** Stores a pasted or dropped file and returns its URL and name. */

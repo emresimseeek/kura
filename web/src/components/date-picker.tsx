@@ -86,11 +86,9 @@ export function DatePicker({
           today={parseDay(day)}
           selected={selected}
           defaultMonth={selected}
-          onSelect={(date) => {
-            if (date) choose(toDay(date));
-            else if (clearable) choose(null);
-            else setOpen(false);
-          }}
+          // Choosing the same day again keeps it. "No date" removes it.
+          required
+          onSelect={(date) => choose(toDay(date))}
         />
         <QuickDates
           day={day}

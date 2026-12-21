@@ -9,12 +9,14 @@ export default function PlainEditor({
   onSubmit,
   placeholder,
   compact,
+  autoFocus,
 }: EditorProps) {
   return (
     <Textarea
       aria-label={placeholder ?? t("editor.label")}
       value={value}
       placeholder={placeholder}
+      autoFocus={autoFocus}
       rows={compact ? 3 : 12}
       onChange={(event) => onChange?.(event.target.value)}
       onKeyDown={(event) => {
