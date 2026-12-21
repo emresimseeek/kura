@@ -39,7 +39,10 @@ Usage: kura [command]
   user reset-password EMAIL         set a new password
   user disable-2fa EMAIL            turn two-factor sign-in off
   backup ARCHIVE                    write the database and files to one archive
+  backup --to s3                    send the archive to the bucket for backups
+  backup --list                     list the archives in that bucket
   restore [--new-key] ARCHIVE       fill an empty installation from a backup
+  restore --from s3 NAME            the same with an archive in the bucket
   files copy --to s3|disk           copy all files to or from the S3 bucket
   health                            check that the server answers
   mcp                               serve MCP over stdio for a remote server

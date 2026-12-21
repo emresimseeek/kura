@@ -154,7 +154,8 @@ What is known:
   nightly backups and the database copies made before upgrades. Each backup is
   a full one.
 - A backup also needs temporary room next to its target for a copy of the
-  database and the new archive.
+  database and the new archive. A backup that goes only to a bucket needs room
+  in the data folder for the copy of the database.
 - Uploads are limited to `KURA_MAX_UPLOAD_MB` each.
 
 Settings, Administration, System shows memory in use, database size, free disk
@@ -175,6 +176,9 @@ docker compose exec kura /usr/local/bin/kura backup /data/kura-backup.tar.gz
 docker compose cp kura:/data/kura-backup.tar.gz ./kura-$(date +%F).tar.gz
 ```
 
+The archive is **not encrypted**. It holds all issues, pages, files and email
+addresses, so keep it where only administrators can read it.
+
 The secret key is **not** in the archive. Keep `secret.key` from the data folder
 (with Compose: `docker compose cp kura:/data/secret.key .`), or your
 `KURA_SECRET_KEY`, in another safe place. Keep copies on another machine, and
@@ -192,7 +196,49 @@ KURA_BACKUP_KEEP=7
 ```
 
 A folder inside the data volume does not protect against losing that disk. Copy
-the files elsewhere.
+the files elsewhere, or let Kura send them to a bucket.
+
+### Backups in a bucket
+
+The nightly backup can go to a bucket of any S3-compatible storage, besides the
+folder or instead of it. These settings are separate from the `KURA_S3_` ones for
+[uploaded files](#object-storage), so the storage can be another one. Create a
+**private** bucket, because the archives are not encrypted, and an access key
+that may list the bucket and its multipart uploads, and read, write and delete
+its objects. Then set:
+
+```sh
+KURA_BACKUP_S3_ENDPOINT=https://s3.example.com
+KURA_BACKUP_S3_BUCKET=team-backups
+KURA_BACKUP_S3_PREFIX=kura
+KURA_BACKUP_S3_ACCESS_KEY_ID=...
+KURA_BACKUP_S3_SECRET_ACCESS_KEY=...
+```
+
+- `KURA_BACKUP_S3_REGION` and `KURA_BACKUP_S3_PATH_STYLE` are needed in the same
+  cases as for [uploaded files](#object-storage). With incomplete settings Kura
+  does not start and says what is missing.
+- Kura does not connect to this bucket at start. Send one backup to check the
+  settings: `kura backup --to s3`.
+- An archive is sent in parts and appears under its name only when it is
+  complete. The rest of a failed upload is removed, at the latest after three
+  days.
+- `KURA_BACKUP_KEEP` counts in the folder and in the bucket separately. Only
+  files named `kura-nightly-YYYY-MM-DD.tar.gz` are ever deleted. In a bucket with
+  versioning, a deleted archive stays as an old version until a rule of the
+  storage removes it.
+- Give every installation a bucket or a prefix of its own.
+- When one place fails, the other one still gets its backup. The failed one is
+  tried again every hour. Settings, Administration, System shows the last success
+  and the last error of each place, and the log has the errors too.
+
+Send, list and restore by hand:
+
+```sh
+./kura backup --to s3        # kura-backup-YYYY-MM-DD-HHMMSS.tar.gz, kept until you delete it
+./kura backup --list
+./kura restore --from s3 kura-nightly-2026-01-31.tar.gz
+```
 
 ### Restore
 
@@ -221,6 +267,10 @@ docker run --rm -v kura_data:/data -v "$PWD":/backup:ro alpine sh -c \
 docker compose run --rm kura restore /data/kura-backup.tar.gz
 docker compose up -d
 ```
+
+With the archive in a [bucket](#backups-in-a-bucket), set the
+`KURA_BACKUP_S3_` variables, copy only `secret.key` and run
+`docker compose run --rm kura restore --from s3 NAME` instead.
 
 Without `secret.key`, leave it out of the commands (or set `KURA_SECRET_KEY` in
 `.env`). If the key is lost, add `--new-key` after `restore`: two-factor sign-in
@@ -290,7 +340,10 @@ Run these on the server with the same settings as Kura. With Compose, put
 | `./kura user disable-2fa EMAIL` | Turn two-factor sign-in off |
 | `./kura files copy --to s3` or `--to disk` | Copy all files between the data folder and the [bucket](#object-storage) |
 | `./kura backup ARCHIVE` | Write the database and files into one archive |
+| `./kura backup --to s3` | Send one archive to the [bucket for backups](#backups-in-a-bucket) |
+| `./kura backup --list` | List the archives in that bucket |
 | `./kura restore [--new-key] ARCHIVE` | Fill an empty installation from a backup |
+| `./kura restore [--new-key] --from s3 NAME` | The same with an archive in the bucket |
 | `./kura health` | Exit with an error if the server does not answer |
 | `./kura version` | Print the version |
 

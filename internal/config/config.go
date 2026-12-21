@@ -22,7 +22,7 @@ type OAuthApp struct{ ClientID, ClientSecret string }
 
 func (a OAuthApp) Enabled() bool { return a.ClientID != "" && a.ClientSecret != "" }
 
-// S3 is where files are kept instead of the data folder.
+// S3 is a bucket for files or for backups.
 type S3 struct {
 	Endpoint, Bucket, Region, Prefix, AccessKeyID, SecretAccessKey string
 	// PathStyle is "true", "false" or empty, meaning by the endpoint.
@@ -40,16 +40,18 @@ type Config struct {
 	SMTPFrom       string
 	MaxUploadBytes int64
 	Google, GitHub OAuthApp
-	S3             S3
+	// S3 is where files are kept instead of the data folder.
+	S3 S3
 	// TrustProxy makes X-Forwarded-For the client address. Set it only behind
 	// a reverse proxy that overwrites the header.
 	TrustProxy bool
 	// AllowPrivateWebhooks permits webhook URLs on local networks.
 	AllowPrivateWebhooks bool
 	SecretKey            []byte
-	// BackupDir receives a backup every night, unless it is empty. The last
-	// BackupKeep of them are kept.
+	// BackupDir and BackupS3 each receive a backup every night, unless they are
+	// empty. The last BackupKeep of them are kept in each place.
 	BackupDir  string
+	BackupS3   S3
 	BackupKeep int
 }
 
@@ -113,7 +115,10 @@ func Load() (Config, error) {
 	if c.BaseURL, err = baseURL(env("KURA_BASE_URL", "http://"+net.JoinHostPort(host, port))); err != nil {
 		return c, err
 	}
-	if c.S3, err = loadS3(); err != nil {
+	if c.S3, err = loadS3("KURA_S3_", "to keep files in the data folder"); err != nil {
+		return c, err
+	}
+	if c.BackupS3, err = loadS3("KURA_BACKUP_S3_", "to send no backups to a bucket"); err != nil {
 		return c, err
 	}
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
@@ -142,38 +147,40 @@ func baseURL(raw string) (string, error) {
 	return u.Scheme + "://" + strings.TrimSuffix(strings.ToLower(u.Host), defaultPort), nil
 }
 
-func loadS3() (S3, error) {
+// loadS3 reads the settings that begin with prefix. without says what it means
+// to have none of them.
+func loadS3(prefix, without string) (S3, error) {
 	s := S3{
-		Endpoint:        strings.TrimSuffix(env("KURA_S3_ENDPOINT", ""), "/"),
-		Bucket:          env("KURA_S3_BUCKET", ""),
-		Region:          env("KURA_S3_REGION", ""),
-		Prefix:          strings.Trim(env("KURA_S3_PREFIX", ""), "/"),
-		AccessKeyID:     env("KURA_S3_ACCESS_KEY_ID", ""),
-		SecretAccessKey: env("KURA_S3_SECRET_ACCESS_KEY", ""),
-		PathStyle:       env("KURA_S3_PATH_STYLE", ""),
+		Endpoint:        strings.TrimSuffix(env(prefix+"ENDPOINT", ""), "/"),
+		Bucket:          env(prefix+"BUCKET", ""),
+		Region:          env(prefix+"REGION", ""),
+		Prefix:          strings.Trim(env(prefix+"PREFIX", ""), "/"),
+		AccessKeyID:     env(prefix+"ACCESS_KEY_ID", ""),
+		SecretAccessKey: env(prefix+"SECRET_ACCESS_KEY", ""),
+		PathStyle:       env(prefix+"PATH_STYLE", ""),
 	}
 	if s == (S3{}) {
 		return s, nil
 	}
 	var missing []string
 	for _, x := range []struct{ name, value string }{
-		{"KURA_S3_ENDPOINT", s.Endpoint}, {"KURA_S3_BUCKET", s.Bucket},
-		{"KURA_S3_ACCESS_KEY_ID", s.AccessKeyID}, {"KURA_S3_SECRET_ACCESS_KEY", s.SecretAccessKey},
+		{prefix + "ENDPOINT", s.Endpoint}, {prefix + "BUCKET", s.Bucket},
+		{prefix + "ACCESS_KEY_ID", s.AccessKeyID}, {prefix + "SECRET_ACCESS_KEY", s.SecretAccessKey},
 	} {
 		if x.value == "" {
 			missing = append(missing, x.name)
 		}
 	}
 	if missing != nil {
-		return s, fmt.Errorf("the S3 settings are incomplete, set %s, or remove all KURA_S3_ settings to keep files in the data folder", strings.Join(missing, ", "))
+		return s, fmt.Errorf("the %[1]s settings are incomplete, set %[2]s, or remove all %[1]s settings %[3]s", prefix, strings.Join(missing, ", "), without)
 	}
 	// The value is not repeated, because it could contain a password.
 	u, err := url.Parse(s.Endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || s.Endpoint != u.Scheme+"://"+u.Host {
-		return s, errors.New("KURA_S3_ENDPOINT must look like https://s3.example.com, without the bucket and without a path")
+		return s, errors.New(prefix + "ENDPOINT must look like https://s3.example.com, without the bucket and without a path")
 	}
 	if s.PathStyle != "" {
-		on, err := flag("KURA_S3_PATH_STYLE")
+		on, err := flag(prefix + "PATH_STYLE")
 		if err != nil {
 			return s, err
 		}
@@ -181,7 +188,7 @@ func loadS3() (S3, error) {
 	}
 	for part := range strings.SplitSeq(s.Prefix, "/") {
 		if s.Prefix != "" && (part == "" || part == "." || part == "..") {
-			return s, errors.New("KURA_S3_PREFIX must look like kura or team/kura")
+			return s, errors.New(prefix + "PREFIX must look like kura or team/kura")
 		}
 	}
 	return s, nil

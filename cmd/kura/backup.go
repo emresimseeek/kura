@@ -15,9 +15,24 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
+var (
+	errBackupUsage  = errors.New("use kura backup ARCHIVE, for example kura backup kura.tar.gz, or kura backup --to s3, or kura backup --list")
+	errRestoreUsage = errors.New("use kura restore [--new-key] ARCHIVE, or kura restore [--new-key] --from s3 NAME")
+)
+
 func backupCommand(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) != 1 {
-		return errors.New("use kura backup ARCHIVE, for example kura backup kura.tar.gz")
+	flags := flag.NewFlagSet("kura backup", flag.ContinueOnError)
+	flags.SetOutput(out)
+	to := flags.String("to", "", "s3 sends the archive to the bucket for backups")
+	list := flags.Bool("list", false, "list the archives in the bucket for backups")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	toFile := *to == "" && !*list && flags.NArg() == 1
+	toS3 := *to == "s3" && !*list && flags.NArg() == 0
+	onlyList := *to == "" && *list && flags.NArg() == 0
+	if !toFile && !toS3 && !onlyList {
+		return errBackupUsage
 	}
 	// A backup is what one makes before an update, so it must not start one.
 	s, err := connect(ctx)
@@ -25,15 +40,39 @@ func backupCommand(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer s.DB.Close()
-	done, err := s.Backup(ctx, args[0])
+	if onlyList {
+		return listBackups(ctx, s, out)
+	}
+	var done service.BackupResult
+	name := flags.Arg(0)
+	if toS3 {
+		name, done, err = s.BackupToS3(ctx)
+	} else {
+		done, err = s.Backup(ctx, name)
+	}
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Wrote %s with %d files, %.1f MB.\n", args[0], done.Files, float64(done.Bytes)/1e6)
+	fmt.Fprintf(out, "Wrote %s with %d files, %.1f MB.\n", name, done.Files, float64(done.Bytes)/1e6)
 	if done.Missing > 0 {
 		fmt.Fprintf(out, "Warning: %d uploaded files are missing in the file storage.\n", done.Missing)
 	}
+	fmt.Fprintln(out, "The archive is not encrypted, so keep it private.")
 	fmt.Fprintln(out, "The secret key is not part of it. Keep secret.key or KURA_SECRET_KEY in another safe place.")
+	return nil
+}
+
+func listBackups(ctx context.Context, s *service.Service, out io.Writer) error {
+	list, err := s.BackupList(ctx)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Fprintf(out, "There are no backups in the bucket %s.\n", s.Cfg.BackupS3.Bucket)
+	}
+	for _, a := range list {
+		fmt.Fprintf(out, "%s  %.1f MB\n", a.Name, float64(a.Size)/1e6)
+	}
 	return nil
 }
 
@@ -41,18 +80,23 @@ func restoreCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("kura restore", flag.ContinueOnError)
 	flags.SetOutput(out)
 	newKey := flags.Bool("new-key", false, "accept a backup whose secret key is lost")
+	from := flags.String("from", "", "s3 reads the archive from the bucket for backups")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 1 {
-		return errors.New("use kura restore [--new-key] ARCHIVE")
+	if flags.NArg() != 1 || (*from != "" && *from != "s3") {
+		return errRestoreUsage
 	}
 	s, err := connect(ctx)
 	if err != nil {
 		return err
 	}
 	defer s.DB.Close()
-	err = s.Restore(ctx, flags.Arg(0), *newKey)
+	if *from == "s3" {
+		err = s.RestoreFromS3(ctx, flags.Arg(0), *newKey)
+	} else {
+		err = s.Restore(ctx, flags.Arg(0), *newKey)
+	}
 	if errors.Is(err, service.ErrOtherKey) {
 		return fmt.Errorf("%w.\nPut the old key into %s or KURA_SECRET_KEY and try again.\n"+
 			"If it is lost, use --new-key: two-factor sign-in and webhooks are then switched off", err, filepath.Join(s.Cfg.DataDir, "secret.key"))

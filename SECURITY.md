@@ -20,7 +20,8 @@ Fixes go into the latest release. Update before reporting if you can.
   proxy that sets or appends to `X-Forwarded-For`.
 - Create the first account right after starting. It becomes the administrator.
 - Give API keys only the scopes and projects they need.
-- Protect the data folder and backups. Both hold your content. The data folder
+- Protect the data folder and backups. Both hold your content, and backups are
+  not encrypted, so a bucket for them must be private. The data folder
   also holds `secret.key`, which encrypts two-factor and webhook secrets;
   backups do not include it, so keep it separately.
 - Check the signature of every webhook, and rotate the secret if it may have

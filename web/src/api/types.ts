@@ -1096,6 +1096,16 @@ export interface AuditEntry {
   created_at: number;
 }
 
+export interface BackupPlace {
+  place: "disk" | "s3";
+  /** The path of the folder or the name of the bucket. */
+  name: string;
+  last_success_at: number | null;
+  /** Empty when the last attempt went well. */
+  last_error: string;
+  last_error_at: number | null;
+}
+
 export interface System {
   checked_at: number;
   version: string;
@@ -1118,6 +1128,8 @@ export interface System {
     files_bytes: number;
     free_bytes: number;
     last_backup_at: number | null;
+    /** The places of the nightly backups. */
+    backups: BackupPlace[];
   };
   jobs: { waiting: number; failed: number };
   webhooks: { waiting: number; failed: number };

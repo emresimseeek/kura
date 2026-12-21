@@ -28,9 +28,19 @@ services:
       KURA_TRUST_PROXY: ${KURA_TRUST_PROXY:-}
       KURA_ALLOW_PRIVATE_WEBHOOKS: ${KURA_ALLOW_PRIVATE_WEBHOOKS:-}
       # A folder for nightly backups, for example /data/backups, and how many
-      # to keep. See docs/install.md.
+      # to keep in each place. See docs/install.md.
       KURA_BACKUP_DIR: ${KURA_BACKUP_DIR:-}
       KURA_BACKUP_KEEP: ${KURA_BACKUP_KEEP:-}
+      # An S3-compatible bucket for nightly backups, besides or instead of the
+      # folder. It must be private, because the archives are not encrypted.
+      # Endpoint, bucket and both keys belong together.
+      KURA_BACKUP_S3_ENDPOINT: ${KURA_BACKUP_S3_ENDPOINT:-}
+      KURA_BACKUP_S3_BUCKET: ${KURA_BACKUP_S3_BUCKET:-}
+      KURA_BACKUP_S3_REGION: ${KURA_BACKUP_S3_REGION:-}
+      KURA_BACKUP_S3_PREFIX: ${KURA_BACKUP_S3_PREFIX:-}
+      KURA_BACKUP_S3_ACCESS_KEY_ID: ${KURA_BACKUP_S3_ACCESS_KEY_ID:-}
+      KURA_BACKUP_S3_SECRET_ACCESS_KEY: ${KURA_BACKUP_S3_SECRET_ACCESS_KEY:-}
+      KURA_BACKUP_S3_PATH_STYLE: ${KURA_BACKUP_S3_PATH_STYLE:-}
       # Files in an S3-compatible bucket instead of the volume, see docs/install.md.
       # Empty means the volume. Endpoint, bucket and both keys belong together.
       KURA_S3_ENDPOINT: ${KURA_S3_ENDPOINT:-}

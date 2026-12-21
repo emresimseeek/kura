@@ -28,6 +28,8 @@ All notable changes are listed here. The format follows
   issues, comments, mentions, pages, sprints and releases.
 - Export to CSV, JSON and Markdown, and import from CSV and JSON.
 - Backup, restore and nightly backups; command line account recovery.
+- Nightly backups to any S3-compatible bucket, besides or instead of a folder;
+  `kura backup --to s3`, `kura backup --list` and `kura restore --from s3`.
 - English and Turkish interface.
 - Files in the data folder or in any S3-compatible bucket, and
   `kura files copy` to move them.

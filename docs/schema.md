@@ -148,7 +148,7 @@ burndown and velocity, so reports need no separate counters.
 
 | Table | Columns |
 |---|---|
-| `settings` | key (PK), value. Keys: `name`, `registration`, `google`, `github`, `workspace_creation`, `require_email_verification`, `last_backup_at` (written by `kura backup`), `reminded_until` (how far due reminders have been sent) |
+| `settings` | key (PK), value. Keys: `name`, `registration`, `google`, `github`, `workspace_creation`, `require_email_verification`, `last_backup_at` (written by every backup), `backup_disk` and `backup_s3` (JSON, how the nightly backup to the folder and to the bucket went), `reminded_until` (how far due reminders have been sent) |
 | `calendar_feeds` | id, user_id (unique), token_hash (unique), project_id (null = all), created_at |
 | `jobs` | id, kind, payload, run_at, attempts, locked_until, last_error, created_at. A job that used up its attempts counts as failed and is kept for 30 days |
 | `webhooks` | id, workspace_id, project_id (nullable), agent_id (nullable), name, url, secret (encrypted), event_kinds, enabled, created_by, created_at |

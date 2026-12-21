@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -35,6 +36,8 @@ type Service struct {
 	Log     *slog.Logger
 	Started time.Time
 	Version string
+	// Archives keeps backups in a bucket. It is nil unless that is set up.
+	Archives *files.Archives
 	// HTTP calls OAuth providers.
 	HTTP *http.Client
 	// Wake receives a value when there is new background work.
@@ -61,8 +64,14 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 			return nil, err
 		}
 	}
+	var archives *files.Archives
+	if cfg.BackupS3.Enabled() {
+		if archives, err = files.NewArchives(files.S3(cfg.BackupS3)); err != nil {
+			return nil, fmt.Errorf("the bucket for backups: %w", err)
+		}
+	}
 	return &Service{
-		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Log: log, Started: time.Now(), Version: version,
+		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1),
 		aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(), hashing: make(chan struct{}, 2),

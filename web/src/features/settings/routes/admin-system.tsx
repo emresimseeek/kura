@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
+import type { ReactNode } from "react";
 import { useSystem, useTestEmail } from "@/api/admin";
-import type { System } from "@/api/types";
+import type { BackupPlace, System } from "@/api/types";
 import { FormError } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { getLocale, t } from "@/i18n";
@@ -22,6 +23,22 @@ function uptime(seconds: number) {
     unitDisplay: "long",
     maximumFractionDigits: 0,
   }).format(Math.floor(seconds / size));
+}
+
+function BackupState({ place }: { place: BackupPlace }) {
+  return (
+    <>
+      {place.last_success_at ? formatDateTime(place.last_success_at) : t("settings.never")}
+      {place.last_error_at !== null && (
+        <span className="block text-destructive">
+          {t("settings.system.backupFailed", {
+            time: formatDateTime(place.last_error_at),
+            error: place.last_error,
+          })}
+        </span>
+      )}
+    </>
+  );
 }
 
 export default function AdminSystemRoute() {
@@ -87,6 +104,12 @@ function State({ system }: { system: System }) {
               t("settings.system.backup"),
               storage.last_backup_at ? formatDateTime(storage.last_backup_at) : t("settings.never"),
             ],
+            ...storage.backups.map((place): [string, ReactNode] => [
+              place.place === "s3"
+                ? t("settings.system.backupBucket", { name: place.name })
+                : t("settings.system.backupFolder", { name: place.name }),
+              <BackupState key={place.place} place={place} />,
+            ]),
           ]}
         />
       </Section>

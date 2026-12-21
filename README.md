@@ -158,8 +158,11 @@ and similar choices are under Settings, Administration.
 | `KURA_S3_PATH_STYLE` | empty, meaning by the endpoint | `true` for `https://host/bucket`, `false` for `https://bucket.host` |
 | `KURA_TRUST_PROXY` | `false` | `true` behind a [reverse proxy](docs/install.md#reverse-proxy) that sets `X-Forwarded-For` |
 | `KURA_ALLOW_PRIVATE_WEBHOOKS` | `false` | `true` to allow webhooks to local addresses and plain HTTP |
-| `KURA_BACKUP_DIR` | empty, meaning none | Folder for a [nightly backup](docs/install.md#nightly-backups); not passed on by `compose.yaml` |
-| `KURA_BACKUP_KEEP` | `7` | How many nightly backups to keep |
+| `KURA_BACKUP_DIR` | empty, meaning none | Folder for a [nightly backup](docs/install.md#nightly-backups) |
+| `KURA_BACKUP_KEEP` | `7` | How many nightly backups to keep in each place |
+| `KURA_BACKUP_S3_ENDPOINT`, `KURA_BACKUP_S3_BUCKET` | empty, meaning none | URL and private bucket of an S3-compatible storage for [nightly backups](docs/install.md#backups-in-a-bucket), besides or instead of the folder |
+| `KURA_BACKUP_S3_ACCESS_KEY_ID`, `KURA_BACKUP_S3_SECRET_ACCESS_KEY` | empty | Access to that bucket, needed with it |
+| `KURA_BACKUP_S3_REGION`, `KURA_BACKUP_S3_PREFIX`, `KURA_BACKUP_S3_PATH_STYLE` | empty | Same meaning as the `KURA_S3_` settings |
 | `KURA_VERSION` | `latest` | Compose only: the image tag |
 
 ## Agents and MCP

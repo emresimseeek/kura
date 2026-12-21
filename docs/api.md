@@ -801,7 +801,8 @@ Only administrators, only with a browser session.
 AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[], email_verified: boolean}
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
-  storage: {ok, backend: "disk"|"s3", bucket, files_bytes, free_bytes, last_backup_at},
+  storage: {ok, backend: "disk"|"s3", bucket, files_bytes, free_bytes, last_backup_at,
+    backups: [{place: "disk"|"s3", name, last_success_at, last_error, last_error_at}]},
   jobs: {waiting, failed}, webhooks: {waiting, failed},
   email: {configured}, sign_in: {password, google, github, registration}}
 Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: WebhookKind[], enabled, created_at}

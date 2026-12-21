@@ -34,7 +34,7 @@ CLI ──────┘             ▲              │
 | `internal/live` | In-process hub for live updates |
 | `internal/jobs` | Scheduled work |
 | `internal/config` | Settings from the environment |
-| `internal/files` | Content-addressed file storage, on disk or in an S3-compatible bucket |
+| `internal/files` | Content-addressed file storage, on disk or in an S3-compatible bucket, and the bucket for backups |
 | `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
 | `internal/mailer` | Plain-text mail over SMTP |
 | `internal/refs` | Finds issue, person and page references in Markdown |

@@ -646,6 +646,8 @@ type Storage struct {
 	FilesBytes   int64  `json:"files_bytes"`
 	FreeBytes    int64  `json:"free_bytes"`
 	LastBackupAt *int64 `json:"last_backup_at"`
+	// Backups has one entry for each place of the nightly backups.
+	Backups []BackupPlace `json:"backups"`
 }
 
 type Backlog struct {
@@ -714,6 +716,9 @@ func (s *Service) System(ctx context.Context, a Actor) (System, error) {
 	}
 	if at, err := strconv.ParseInt(backup, 10, 64); err == nil {
 		out.Storage.LastBackupAt = &at
+	}
+	if out.Storage.Backups, err = s.backupPlaces(ctx); err != nil {
+		return out, err
 	}
 	out.Storage.OK, out.Storage.Backend, out.Storage.Bucket = writable(s.Cfg.DataDir) == nil, "disk", s.Cfg.S3.Bucket
 	if s.Cfg.S3.Enabled() {

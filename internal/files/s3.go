@@ -38,8 +38,8 @@ type S3 struct {
 	PathStyle string
 }
 
-// bucket keeps blobs in an object storage, under a prefix that ends with a
-// slash unless it is empty.
+// bucket keeps blobs or archives in an object storage, under a prefix that ends
+// with a slash unless it is empty.
 type bucket struct {
 	endpoint, name, prefix string
 	// client repeats failed requests. Uploads are among them, because a key
@@ -53,6 +53,14 @@ type bucket struct {
 // NewS3 returns a store that keeps blobs in a bucket and temporary files in
 // dir. It does not connect yet.
 func NewS3(dir string, c S3) (*Store, error) {
+	b, err := newBucket(c)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{dir: dir, storage: b}, nil
+}
+
+func newBucket(c S3) (*bucket, error) {
 	if err := s3utils.CheckValidBucketName(c.Bucket); err != nil {
 		return nil, fmt.Errorf("the bucket name is not valid: %w", err)
 	}
@@ -97,7 +105,7 @@ func NewS3(dir string, c S3) (*Store, error) {
 	if prefix != "" {
 		prefix += "/"
 	}
-	return &Store{dir: dir, storage: &bucket{endpoint: c.Endpoint, name: c.Bucket, prefix: prefix, client: *client, once: once}}, nil
+	return &bucket{endpoint: c.Endpoint, name: c.Bucket, prefix: prefix, client: *client, once: once}, nil
 }
 
 // failure explains what the storage answered to an attempt to do something.
