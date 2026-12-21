@@ -189,6 +189,11 @@ func resolve(from, name string) (string, bool) {
 	}
 }
 
+// removed are packages that web/pnpm-workspace.yaml takes out of what needs
+// them, because of their license. If one is installed after all, it is checked
+// like every other.
+var removed = map[string]bool{"elkjs": true}
+
 // webComponents walks the installed production dependencies of the web app.
 func webComponents(web string) ([]component, error) {
 	root, err := filepath.Abs(web)
@@ -208,7 +213,7 @@ func webComponents(web string) ([]component, error) {
 		dir, ok := resolve(from, name)
 		if !ok {
 			// Optional packages for other platforms are not installed.
-			if !optional {
+			if !optional && !removed[name] {
 				problems = append(problems, fmt.Errorf("%s is not installed; run pnpm -C web install --frozen-lockfile", name))
 			}
 			return
@@ -228,8 +233,15 @@ func webComponents(web string) ([]component, error) {
 			return
 		}
 		id, _ := m.License.(string)
+		if id == "" && len(texts) == 1 {
+			id = identify(texts[0])
+		}
 		if !permitted(id) {
 			problems = append(problems, fmt.Errorf("%s %s: license %q is not permissive", m.Name, m.Version, id))
+		}
+		if strings.Contains(id, " OR ") && permitted(id) {
+			// Kura takes the permissive one of the choices, so the others do not apply.
+			texts = slices.DeleteFunc(texts, func(text string) bool { return forbidden(text) != "" })
 		}
 		for _, text := range texts {
 			if bad := forbidden(text); bad != "" {
