@@ -45,6 +45,21 @@ describe("guards", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme/inbox"));
   });
 
+  it("return to sign-in when the session ends", async () => {
+    const calls = mockApi(signedIn);
+    const { router, queryClient } = renderApp("/w/acme/inbox");
+    await screen.findByRole("navigation", { name: "Main navigation" });
+    expect(calls.length).toBeGreaterThan(0);
+    mockApi({
+      "GET /instance": instance,
+      "GET /me": problem(401, "unauthenticated"),
+      "GET /workspaces": problem(401, "unauthenticated"),
+    });
+    void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(router.state.location.search).toEqual({ redirect: "/w/acme/inbox" });
+  });
+
   it("hide administration from other people", async () => {
     mockApi(signedIn);
     renderApp("/settings/admin/users");
@@ -70,6 +85,45 @@ describe("shell", () => {
     expect(await within(sidebar).findByRole("link", { name: "Website" })).toBeInTheDocument();
     expect(within(sidebar).queryByText("Old site")).not.toBeInTheDocument();
     expect(await within(sidebar).findByText("2 unread notifications")).toBeInTheDocument();
+  });
+
+  it("switches the workspace and opens the account menu", async () => {
+    mockApi({
+      ...signedIn,
+      "GET /workspaces": [
+        makeWorkspace(),
+        makeWorkspace({ id: "w2", slug: "north", name: "North" }),
+      ],
+      "GET /workspaces/w2/projects": [],
+    });
+    const { router } = renderApp("/w/acme");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Account menu: Mira Stone" }));
+    await user.click(await screen.findByRole("menuitemradio", { name: "Dark" }));
+    expect(document.documentElement).toHaveClass("dark");
+    await user.click(screen.getByRole("button", { name: "Switch workspace: Acme" }));
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: "North" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/w/north"));
+    expect(await screen.findAllByText("No projects yet")).not.toHaveLength(0);
+  });
+
+  it("shows the four groups of settings to an administrator", async () => {
+    mockApi({ ...signedIn, "GET /me": makeAccount({ is_admin: true }) });
+    renderApp("/settings/w/acme/p/WEB/fields");
+    const menu = await screen.findByRole("navigation", { name: "Settings menu" });
+    for (const name of ["Account", "Workspace", "Project", "Administration"]) {
+      expect(await within(menu).findByRole("region", { name })).toBeInTheDocument();
+    }
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Custom fields" }),
+    ).toBeInTheDocument();
+  });
+
+  it("speaks the language of the account", async () => {
+    mockApi({ ...signedIn, "GET /me": makeAccount({ locale: "tr" }) });
+    renderApp("/w/acme/my-issues");
+    expect(await screen.findByRole("link", { name: "Issue'larım" })).toBeInTheDocument();
+    expect(document.documentElement).toHaveAttribute("lang", "tr");
   });
 
   it("expands the open project and shows sprints only when they are on", async () => {

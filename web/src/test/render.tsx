@@ -7,6 +7,7 @@ import { createQueryClient } from "@/api/query-client";
 import { App } from "@/app";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createAppRouter } from "@/router";
+import { watchSession } from "@/session";
 
 /** A socket that never connects, so tests need no server. */
 class QuietSocket {
@@ -35,5 +36,6 @@ export function renderApp(path: string) {
   vi.stubGlobal("WebSocket", QuietSocket);
   const queryClient = testClient();
   const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: [path] }));
+  watchSession(queryClient, router);
   return { ...render(<App router={router} queryClient={queryClient} />), router, queryClient };
 }

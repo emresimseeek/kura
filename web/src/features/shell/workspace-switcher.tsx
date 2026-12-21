@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronsUpDown, Plus, Settings } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaces } from "@/api/workspaces";
@@ -18,6 +18,7 @@ import { navItem } from "./nav-item";
 import { useWorkspace } from "./scope";
 
 export function WorkspaceSwitcher() {
+  const navigate = useNavigate();
   const current = useWorkspace();
   const workspaces = useWorkspaces();
   const [creating, setCreating] = useState(false);
@@ -44,11 +45,9 @@ export function WorkspaceSwitcher() {
             <DropdownMenuCheckboxItem
               key={workspace.id}
               checked={workspace.id === current.id}
-              asChild
+              onSelect={() => void navigate({ to: "/w/$slug", params: { slug: workspace.slug } })}
             >
-              <Link to="/w/$slug" params={{ slug: workspace.slug }}>
-                <span className="truncate">{workspace.name}</span>
-              </Link>
+              <span className="truncate">{workspace.name}</span>
             </DropdownMenuCheckboxItem>
           ))}
           <DropdownMenuSeparator />
