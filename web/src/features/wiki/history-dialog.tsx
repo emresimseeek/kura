@@ -23,7 +23,7 @@ import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { collapseDiff, diffLines } from "./diff";
-import { useWiki } from "./space";
+import { useCanEdit, useWiki } from "./space";
 
 interface HistoryDialogProps {
   page: Page;
@@ -156,7 +156,7 @@ interface ComparisonProps {
 }
 
 function Comparison({ page, revision, previous, onDone }: ComparisonProps) {
-  const wiki = useWiki();
+  const editable = useCanEdit(page);
   const current = revision.revision === page.revision;
   const [mode, setMode] = useState<"previous" | "current">("previous");
   const [confirming, setConfirming] = useState(false);
@@ -191,7 +191,7 @@ function Comparison({ page, revision, previous, onDone }: ComparisonProps) {
           <ToggleGroupItem value="previous">{t("wiki.history.changes")}</ToggleGroupItem>
           <ToggleGroupItem value="current">{t("wiki.history.sinceThen")}</ToggleGroupItem>
         </ToggleGroup>
-        {wiki.canWrite && !current && (
+        {editable && !current && (
           <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
             {t("wiki.history.restore")}
           </Button>

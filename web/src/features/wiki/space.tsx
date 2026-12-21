@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { createContext, use, useCallback } from "react";
+import type { PageNode } from "@/api/types";
 
 /** The wiki in the address. */
 export interface WikiSpace {
@@ -21,6 +22,11 @@ export function useWiki(): WikiSpace {
   const space = use(WikiContext);
   if (!space) throw new Error("useWiki needs a wiki screen");
   return space;
+}
+
+/** A page in the trash can only be read, restored or removed. */
+export function useCanEdit(page: Pick<PageNode, "deleted_at">) {
+  return useWiki().canWrite && page.deleted_at === null;
 }
 
 /** Link props of a page in this wiki, or of its start without an ID. */

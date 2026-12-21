@@ -530,13 +530,13 @@ func insertRevision(ctx context.Context, q *store.Q, a Actor, p Page, note strin
 		p.ID, p.Revision, p.Title, p.Body, optional(a.UserID), note, store.Now())
 }
 
-// mergeWindow is how long the saves of one person count as one version.
-const mergeWindow = 10 * 60 * 1000
+// quietWindow is how long the saves of one person count as one change of the
+// text, so that saving often does not fill the history and the inboxes.
+const quietWindow = 10 * 60 * 1000
 
-// savePage stores a changed page. New text becomes a new version, or with merge
-// part of the caller's latest one. The number rises in both cases, so that a
-// save based on older text is noticed. merged reports what happened.
-func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, before Page, p *Page, note string, merge bool) (merged bool, err error) {
+// savePage stores a changed page. New text always becomes a new version. follows
+// says that it goes on with a version the caller saved a moment ago.
+func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, before Page, p *Page, note string) (follows bool, err error) {
 	p.UpdatedBy, p.UpdatedAt = optional(a.UserID), store.Now()
 	changed := p.Title != before.Title || p.Body != before.Body
 	if changed {
@@ -552,25 +552,22 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 		}
 		return false, q.Exec(ctx, `UPDATE page_revisions SET note = ? WHERE page_id = ? AND revision = ?`, note, p.ID, p.Revision)
 	}
-	if merge && note == "" {
-		// A version with a note was kept on purpose.
-		n, err := q.ExecN(ctx, `UPDATE page_revisions SET revision = ?, title = ?, body = ?
+	if note == "" {
+		var n int
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM page_revisions
 			WHERE page_id = ? AND revision = ? AND author_id = ? AND note = '' AND created_at > ?`,
-			p.Revision, p.Title, p.Body, p.ID, before.Revision, a.UserID, store.Now()-mergeWindow)
-		if err != nil {
+			p.ID, before.Revision, a.UserID, store.Now()-quietWindow); err != nil {
 			return false, err
 		}
-		merged = n > 0
+		follows = n > 0
 	}
-	if !merged {
-		if err := insertRevision(ctx, q, a, *p, note); err != nil {
-			return false, err
-		}
+	if err := insertRevision(ctx, q, a, *p, note); err != nil {
+		return false, err
 	}
 	if err := indexPage(ctx, q, sp, *p); err != nil {
 		return false, err
 	}
-	return merged, s.linkMentions(ctx, q, a, sp, p.ID, before.Body, p.Body)
+	return follows, s.linkMentions(ctx, q, a, sp, p.ID, before.Body, p.Body)
 }
 
 func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInput) (PageDetail, error) {
@@ -653,16 +650,16 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			i := slices.IndexFunc(events, func(e Event) bool { return e.Field == "state" })
 			events[i].Mentions = slices.DeleteFunc(newMentions("", p.Body), func(user string) bool { return told[user] })
 		}
-		merged, err := s.savePage(ctx, q, a, sp, before, &p, note, true)
+		follows, err := s.savePage(ctx, q, a, sp, before, &p, note)
 		if err != nil {
 			return err
 		}
 		if p.Body != before.Body {
 			e := pageEvent(sp, id, "page.updated").changed("body", nil, nil)
-			// Saves that become one version are one entry in the history, unless a
+			// Saves that follow each other are one entry in the history, unless a
 			// webhook has to hear of each.
 			e.Mentions = mentions
-			told := !merged || len(mentions) > 0
+			told := !follows || len(mentions) > 0
 			if !told && p.State != "draft" {
 				if told, err = webhookWants(ctx, q, sp.WorkspaceID, sp.ProjectID, "page.updated"); err != nil {
 					return err
@@ -1037,7 +1034,7 @@ func (s *Service) restoreRevision(ctx context.Context, q *store.Q, a Actor, sp S
 	if err := meetTemplate(ctx, q, &before, &p); err != nil {
 		return err
 	}
-	if _, err := s.savePage(ctx, q, a, sp, before, &p, "", false); err != nil {
+	if _, err := s.savePage(ctx, q, a, sp, before, &p, ""); err != nil {
 		return err
 	}
 	e := pageEvent(sp, p.ID, "page.updated").changed("revision", optional(strconv.FormatInt(before.Revision, 10)), optional(strconv.FormatInt(n, 10)))

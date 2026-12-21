@@ -26,7 +26,7 @@ import { t } from "@/i18n";
 import { formatBytes } from "@/lib/format";
 import { commandFilter } from "@/lib/text";
 import { PageIcon } from "./page-icon";
-import { useWiki } from "./space";
+import { useCanEdit, useWiki } from "./space";
 
 export function Section({
   title,
@@ -52,6 +52,7 @@ const nothing = (text: string) => <p className="text-muted-foreground">{text}</p
 
 export function PageLabels({ page }: { page: Page }) {
   const wiki = useWiki();
+  const editable = useCanEdit(page);
   const labels = useLabels(wiki.workspaceId);
   const update = useUpdatePage(page.id);
   const chosen = labels.data?.filter((label) => page.label_ids.includes(label.id)) ?? [];
@@ -62,17 +63,17 @@ export function PageLabels({ page }: { page: Page }) {
         : [...page.label_ids, id],
     });
 
-  if (!wiki.canWrite && chosen.length === 0) return null;
+  if (!editable && chosen.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {chosen.map((label) => (
         <LabelBadge
           key={label.id}
           label={label}
-          onRemove={wiki.canWrite ? () => toggle(label.id) : undefined}
+          onRemove={editable ? () => toggle(label.id) : undefined}
         />
       ))}
-      {wiki.canWrite && (
+      {editable && (
         <Popover>
           <PopoverTrigger asChild>
             <Button variant="ghost" size="xs">
@@ -107,13 +108,13 @@ export function PageLabels({ page }: { page: Page }) {
 type LinkedIssue = Page["issues"][number];
 
 export function LinkedIssues({ page }: { page: Page }) {
-  const wiki = useWiki();
+  const editable = useCanEdit(page);
   return (
-    <Section title={t("wiki.issues.title")} action={wiki.canWrite && <LinkIssue page={page} />}>
+    <Section title={t("wiki.issues.title")} action={editable && <LinkIssue page={page} />}>
       {page.issues.length === 0 && nothing(t("wiki.issues.empty"))}
       <ul>
         {page.issues.map((issue) => (
-          <IssueRow key={issue.id} pageId={page.id} issue={issue} />
+          <IssueRow key={issue.id} pageId={page.id} issue={issue} editable={editable} />
         ))}
       </ul>
     </Section>
@@ -123,8 +124,13 @@ export function LinkedIssues({ page }: { page: Page }) {
 /** A link that comes from the text stays until the mention is removed. */
 const removable = (origin: PageIssueOrigin) => origin !== "mention";
 
-function IssueRow({ pageId, issue }: { pageId: string; issue: LinkedIssue }) {
-  const wiki = useWiki();
+interface IssueRowProps {
+  pageId: string;
+  issue: LinkedIssue;
+  editable: boolean;
+}
+
+function IssueRow({ pageId, issue, editable }: IssueRowProps) {
   const project = useProjectDetail(issue.project_id);
   const link = usePageIssueLink(pageId);
   const status = project.data?.statuses.find((item) => item.id === issue.status_id);
@@ -140,7 +146,7 @@ function IssueRow({ pageId, issue }: { pageId: string; issue: LinkedIssue }) {
         <span className="min-w-0 flex-1 truncate">{issue.title}</span>
         {status && <span className="shrink-0 text-muted-foreground text-xs">{status.name}</span>}
       </button>
-      {wiki.canWrite && removable(issue.origin) && (
+      {editable && removable(issue.origin) && (
         <IconButton
           size="icon-xs"
           label={t("wiki.issues.unlink", { key: issue.key })}
@@ -224,7 +230,7 @@ export function LinkedFrom({ page }: { page: Page }) {
 }
 
 export function PageFiles({ page }: { page: Page }) {
-  const wiki = useWiki();
+  const editable = useCanEdit(page);
   const { upload, remove } = usePageFiles(page.id);
   const [removing, setRemoving] = useState<StoredFile | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -232,7 +238,7 @@ export function PageFiles({ page }: { page: Page }) {
     <Section
       title={t("wiki.files.title")}
       action={
-        wiki.canWrite && (
+        editable && (
           <>
             <input
               ref={input}
@@ -273,7 +279,7 @@ export function PageFiles({ page }: { page: Page }) {
             <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
               {formatBytes(file.size)}
             </span>
-            {wiki.canWrite && (
+            {editable && (
               <IconButton
                 size="icon-xs"
                 label={t("wiki.files.remove", { name: file.name })}

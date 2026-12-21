@@ -28,7 +28,7 @@ import { PageActions } from "./page-actions";
 import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
 import { LinkedFrom, LinkedIssues, PageFiles, PageLabels, Section } from "./page-meta";
-import { useWiki } from "./space";
+import { useCanEdit, useWiki } from "./space";
 import { type PageDraft, usePageDraft } from "./use-page-draft";
 
 export function PageView({ pageId }: { pageId: string }) {
@@ -49,20 +49,24 @@ export function PageView({ pageId }: { pageId: string }) {
       <div className="mx-auto max-w-[72ch] p-4">
         <ErrorState error={page.error} onRetry={() => void page.refetch()} />
         {lost && (
-          <div className="grid gap-1.5">
-            <p>{t("wiki.save.lost")}</p>
-            <Textarea
-              readOnly
-              rows={10}
-              aria-label={t("wiki.save.lost")}
-              value={[lost.title, lost.text].filter((part) => part !== undefined).join("\n\n")}
-            />
-          </div>
+          <LostText
+            value={[lost.title, lost.text].filter((part) => part !== undefined).join("\n\n")}
+          />
         )}
       </div>
     );
   }
   return <TextSkeleton lines={10} className="mx-auto max-w-[72ch] p-6" />;
+}
+
+/** Text that was typed here and cannot be saved, for copying it. */
+function LostText({ value }: { value: string }) {
+  return (
+    <div className="grid gap-1.5">
+      <p>{t("wiki.save.lost")}</p>
+      <Textarea readOnly rows={10} aria-label={t("wiki.save.lost")} value={value} />
+    </div>
+  );
 }
 
 /** The first line of the selection without Markdown marks. */
@@ -89,7 +93,7 @@ function LoadedPage({ page }: { page: Page }) {
   const navigate = useNavigate();
   const content = useRef<HTMLDivElement>(null);
   const trashed = page.deleted_at !== null;
-  const editable = wiki.canWrite && !trashed;
+  const editable = useCanEdit(page);
   const headings = outline(draft.text);
 
   useShortcut("save", draft.save, { enabled: editable });
@@ -220,6 +224,8 @@ function LoadedPage({ page }: { page: Page }) {
           </header>
 
           {editable && <SaveBar draft={draft} />}
+
+          {!editable && draft.dirty && <LostText value={draft.mine} />}
 
           <div ref={content} className="min-w-0">
             {editable ? (

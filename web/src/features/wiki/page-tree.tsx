@@ -11,7 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Download, ListX, Plus } from "lucide-react";
+import { Archive, ChevronRight, Download, ListX, type LucideIcon, Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { apiUrl } from "@/api/client";
 import type { PageNode } from "@/api/types";
@@ -143,7 +143,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
           onDragCancel={() => setTarget(null)}
           onDragEnd={drop}
         >
-          <ul className="grid gap-px">
+          <ul className="grid grid-cols-1 gap-px">
             {tree.map((node) => (
               <TreeItem
                 key={node.page.id}
@@ -252,6 +252,7 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         <Link
           {...link(page.id)}
           draggable={false}
+          title={page.title}
           aria-current={page.id === currentId ? "page" : undefined}
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
@@ -259,7 +260,9 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           <span className="truncate">{page.title}</span>
           {page.state === "draft" && <Mark>{t("wiki.state.draft")}</Mark>}
           {page.standard_missing.length > 0 && <IncompleteMark page={page} />}
-          {page.archived_at !== null && <Mark>{t("wiki.state.archived")}</Mark>}
+          {page.archived_at !== null && (
+            <IconMark icon={Archive} label={t("wiki.state.archived")} />
+          )}
         </Link>
         {wiki.canWrite && (
           <PageActions
@@ -270,7 +273,7 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         )}
       </div>
       {open && children.length > 0 && (
-        <ul className="ml-3 grid gap-px border-l pl-1">
+        <ul className="ml-3 grid grid-cols-1 gap-px border-l pl-1">
           {children.map((child) => (
             <TreeItem
               key={child.page.id}
@@ -286,13 +289,17 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
   );
 }
 
-/** An icon only, because the row is narrow. It names what is missing. */
+/** It names what is missing. */
 function IncompleteMark({ page }: { page: PageNode }) {
   const names = page.standard_missing.map((item) => missingName(item)).join(", ");
-  const label = t("issues.mark.missing", { names });
+  return <IconMark icon={ListX} label={t("issues.mark.missing", { names })} />;
+}
+
+/** An icon only, because the row is narrow and the title needs the room. */
+function IconMark({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
   return (
     <span title={label} className="shrink-0 text-muted-foreground">
-      <ListX aria-hidden="true" className="size-3.5" />
+      <Icon aria-hidden="true" className="size-3.5" />
       <span className="sr-only">{label}</span>
     </span>
   );
