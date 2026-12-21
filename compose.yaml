@@ -36,7 +36,7 @@ services:
 
   # PostgreSQL:
   # db:
-  #   image: postgres:18-alpine
+  #   image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
   #   restart: unless-stopped
   #   environment:
   #     POSTGRES_USER: kura
