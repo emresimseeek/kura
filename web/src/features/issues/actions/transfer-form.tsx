@@ -76,7 +76,8 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
         messages={{ in_use: t("issues.transfer.hasChildren") }}
       />
       <DialogFooter>
-        {backlog && (
+        {/* An agent gets nothing incomplete, not even there. */}
+        {backlog && !transfer.variables?.status_id && (
           <Button
             type="button"
             variant="outline"
