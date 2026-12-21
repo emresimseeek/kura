@@ -18,14 +18,17 @@ interface TopBarProps {
   title: string;
   /** What lies between the project and the screen, usually links. */
   crumbs?: { id: string; node: ReactNode }[];
+  /** The title is the h1 of the screen. Off when the screen has its own, such as a PageHeader. */
+  heading?: boolean;
   /** Buttons on the right. */
   actions?: ReactNode;
 }
 
 /** Fills the bar at the top of the window. Render it once, anywhere in a screen. */
-export function TopBar({ title, crumbs = [], actions }: TopBarProps) {
+export function TopBar({ title, crumbs = [], heading = true, actions }: TopBarProps) {
   const slots = use(TopBarContext);
   const project = useOptionalProject();
+  const Title = heading ? "h1" : "span";
 
   useEffect(() => {
     document.title = `${title} · Kura`;
@@ -47,8 +50,8 @@ export function TopBar({ title, crumbs = [], actions }: TopBarProps) {
                   {crumb.node}
                 </Crumb>
               ))}
-              <li aria-current="page" className="min-w-0 truncate font-medium text-foreground">
-                {title}
+              <li aria-current="page" className="flex min-w-0 font-medium text-foreground">
+                <Title className="truncate">{title}</Title>
               </li>
             </ol>
           </nav>,

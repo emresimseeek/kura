@@ -15,6 +15,7 @@ import { useUnreadCount } from "@/api/notifications";
 import { useProjects } from "@/api/projects";
 import type { Project } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
 import { ProjectIcon } from "@/components/project-icon";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -51,15 +52,14 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
           <WorkspaceSwitcher />
         </div>
         {workspace.role !== "viewer" && (
-          <Button
+          <IconButton
             variant="outline"
-            size="icon-sm"
-            aria-label={t("common.palette.newIssue")}
-            aria-keyshortcuts="C"
+            label={t("common.palette.newIssue")}
+            shortcut="C"
             onClick={onNewIssue}
           >
             <SquarePen aria-hidden="true" />
-          </Button>
+          </IconButton>
         )}
       </div>
       <nav aria-label={t("common.nav.main")} className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -119,15 +119,14 @@ function ProjectList() {
       <div className="mb-0.5 flex h-7 items-center pl-2">
         <h2 className="font-medium text-muted-foreground text-xs">{t("common.nav.projects")}</h2>
         {workspace.role !== "viewer" && (
-          <Button
-            variant="ghost"
+          <IconButton
             size="icon-xs"
             className="ml-auto"
-            aria-label={t("common.project.new")}
+            label={t("common.project.new")}
             onClick={() => setCreating(true)}
           >
             <Plus aria-hidden="true" />
-          </Button>
+          </IconButton>
         )}
       </div>
       {projects.isPending && <ListSkeleton rows={3} className="divide-y-0" />}

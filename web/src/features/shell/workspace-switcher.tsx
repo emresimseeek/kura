@@ -28,11 +28,11 @@ export function WorkspaceSwitcher() {
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label={`${t("common.workspace.switch")}: ${current.name}`}
-          className={cn(navItem, "h-8 text-foreground")}
+          className={cn(navItem, "text-foreground")}
         >
           <span
             aria-hidden="true"
-            className="flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-primary font-semibold text-[11px] text-primary-foreground"
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-foreground/10 font-semibold text-xs"
           >
             {current.name.slice(0, 1).toLocaleUpperCase()}
           </span>

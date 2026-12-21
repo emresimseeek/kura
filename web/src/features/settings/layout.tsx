@@ -16,7 +16,6 @@ import { Frame } from "@/features/shell/frame";
 import { navItem } from "@/features/shell/nav-item";
 import { lastWorkspace } from "@/features/shell/scope";
 import { t } from "@/i18n";
-import { cn } from "@/lib/utils";
 import { accountPages, adminPages, projectPages, type SettingsPage, workspacePages } from "./nav";
 
 export default function SettingsLayout() {
@@ -42,7 +41,7 @@ function SettingsMenu() {
   return (
     <>
       <div className="flex h-11 shrink-0 items-center px-2">
-        <Link to="/" className={cn(navItem, "h-8")}>
+        <Link to="/" className={navItem}>
           <ArrowLeft aria-hidden="true" />
           {t("settings.back")}
         </Link>

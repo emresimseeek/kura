@@ -79,7 +79,7 @@ function WorkspaceForm({ onDone }: { onDone: () => void }) {
       <FormError error={create.error} />
       <DialogFooter>
         <Button type="submit" pending={create.isPending}>
-          {t("common.create")}
+          {t("common.workspace.create")}
         </Button>
       </DialogFooter>
     </form>
@@ -142,7 +142,7 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
       <FormError error={create.error} />
       <DialogFooter>
         <Button type="submit" pending={create.isPending}>
-          {t("common.create")}
+          {t("common.project.create")}
         </Button>
       </DialogFooter>
     </form>

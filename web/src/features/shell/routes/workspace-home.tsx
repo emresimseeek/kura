@@ -18,7 +18,7 @@ export default function WorkspaceHome() {
   const [creating, setCreating] = useState(false);
 
   const newProject = workspace.role !== "viewer" && (
-    <Button size="sm" onClick={() => setCreating(true)}>
+    <Button onClick={() => setCreating(true)}>
       <Plus aria-hidden="true" />
       {t("common.project.new")}
     </Button>
@@ -26,7 +26,10 @@ export default function WorkspaceHome() {
 
   return (
     <>
-      <TopBar title={t("common.nav.projects")} actions={newProject} />
+      <TopBar
+        title={t("common.nav.projects")}
+        actions={projects.data?.length ? newProject : null}
+      />
       {projects.isPending && <ListSkeleton />}
       {projects.isError && (
         <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />
@@ -45,11 +48,11 @@ export default function WorkspaceHome() {
             <Link
               to="/w/$slug/p/$projectKey/board"
               params={{ slug: workspace.slug, projectKey: project.key }}
-              className="flex h-11 items-center gap-3 rounded-none px-4 hover:bg-muted/60 focus-visible:ring-inset"
+              className="flex h-9 items-center gap-3 rounded-none px-4 hover:bg-muted/60 focus-visible:ring-inset"
             >
               <ProjectIcon project={project} />
               <span className="truncate font-medium">{project.name}</span>
-              <span className="text-muted-foreground text-xs">{project.key}</span>
+              <span className="text-muted-foreground text-xs tabular-nums">{project.key}</span>
               <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums max-sm:hidden">
                 {t("common.project.progress", {
                   done: project.done_count,

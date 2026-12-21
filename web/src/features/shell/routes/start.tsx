@@ -18,15 +18,8 @@ export default function Start() {
         description={t("common.workspace.emptyDescription")}
         action={
           <>
-            <Button size="sm" onClick={() => setCreating(true)}>
-              {t("common.workspace.new")}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              pending={signOut.isPending}
-              onClick={() => signOut.mutate()}
-            >
+            <Button onClick={() => setCreating(true)}>{t("common.workspace.new")}</Button>
+            <Button variant="outline" pending={signOut.isPending} onClick={() => signOut.mutate()}>
               {t("common.user.signOut")}
             </Button>
           </>

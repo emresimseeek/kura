@@ -1,6 +1,7 @@
 import { useLocation } from "@tanstack/react-router";
 import { PanelLeft } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
+import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -66,17 +67,14 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
             >
               <PanelLeft aria-hidden="true" />
             </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
+            <IconButton
               className="max-md:hidden"
-              aria-expanded={open}
-              aria-keyshortcuts="["
-              aria-label={t(open ? "common.nav.closeSidebar" : "common.nav.openSidebar")}
+              label={t(open ? "common.nav.closeSidebar" : "common.nav.openSidebar")}
+              shortcut="["
               onClick={toggle}
             >
               <PanelLeft aria-hidden="true" />
-            </Button>
+            </IconButton>
             <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />
             <div ref={setActions} className="flex shrink-0 items-center gap-1.5" />
           </header>

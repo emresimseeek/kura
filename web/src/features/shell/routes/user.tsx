@@ -30,7 +30,7 @@ export default function UserRoute() {
   }
 
   return (
-    <main className="mx-auto flex max-w-sm flex-col items-center gap-3 px-4 py-20 text-center">
+    <main className="mx-auto flex max-w-sm flex-col items-start gap-3 px-4 py-20">
       <UserAvatar user={user} size="xl" decorative />
       <h1 className="font-semibold text-lg tracking-tight">{user.name}</h1>
       <Badge variant="outline">

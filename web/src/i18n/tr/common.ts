@@ -69,6 +69,7 @@ export const common: Translation<typeof english> = {
 
   "workspace.switch": "Workspace değiştir",
   "workspace.new": "Yeni workspace",
+  "workspace.create": "Workspace oluştur",
   "workspace.settings": "Workspace ayarları",
   "workspace.name": "Ad",
   "workspace.namePlaceholder": "Acme",
@@ -79,6 +80,7 @@ export const common: Translation<typeof english> = {
     "Yeni bir tane oluştur ya da mevcut bir workspace için birinden davet iste.",
 
   "project.new": "Yeni proje",
+  "project.create": "Proje oluştur",
   "project.name": "Ad",
   "project.namePlaceholder": "Web sitesi",
   "project.key": "Key",

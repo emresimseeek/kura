@@ -30,6 +30,7 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
+import { Kbd } from "@/components/ui/kbd";
 import { openIssue } from "@/features/issues";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
@@ -98,7 +99,11 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
     >
       {icon}
       <span className="truncate">{label}</span>
-      {shortcut && <CommandShortcut>{shortcut}</CommandShortcut>}
+      {shortcut && (
+        <CommandShortcut>
+          <Kbd>{shortcut}</Kbd>
+        </CommandShortcut>
+      )}
     </CommandItem>
   );
 

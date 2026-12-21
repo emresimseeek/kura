@@ -14,7 +14,6 @@ import {
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { setTheme, type Theme, themes, useTheme } from "@/lib/theme";
-import { cn } from "@/lib/utils";
 import { navItem } from "./nav-item";
 
 export const themeIcons = { system: Monitor, light: Sun, dark: Moon };
@@ -28,7 +27,7 @@ export function UserMenu() {
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={`${t("common.user.menu")}: ${account.name}`}
-        className={cn(navItem, "h-8")}
+        className={navItem}
       >
         <UserAvatar user={account} size="sm" decorative />
         <span className="truncate">{account.name}</span>

@@ -14,7 +14,11 @@ interface SettingsPageProps {
 export function SettingsPage({ title, description, actions, children }: SettingsPageProps) {
   return (
     <>
-      <TopBar title={title} crumbs={[{ id: "settings", node: t("common.nav.settings") }]} />
+      <TopBar
+        title={title}
+        heading={false}
+        crumbs={[{ id: "settings", node: t("common.nav.settings") }]}
+      />
       <PageHeader title={title} description={description} actions={actions} />
       {children}
     </>

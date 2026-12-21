@@ -66,6 +66,7 @@ export const common = {
 
   "workspace.switch": "Switch workspace",
   "workspace.new": "New workspace",
+  "workspace.create": "Create workspace",
   "workspace.settings": "Workspace settings",
   "workspace.name": "Name",
   "workspace.namePlaceholder": "Acme",
@@ -75,6 +76,7 @@ export const common = {
     "Create one, or ask someone to send you an invitation to an existing workspace.",
 
   "project.new": "New project",
+  "project.create": "Create project",
   "project.name": "Name",
   "project.namePlaceholder": "Website",
   "project.key": "Key",
