@@ -15,24 +15,35 @@ import (
 // Each runs fn on SQLite, and on PostgreSQL when KURA_TEST_POSTGRES_URL points
 // at a server where databases may be created.
 func Each(t *testing.T, fn func(t *testing.T, db *store.DB)) {
-	t.Run("sqlite", func(t *testing.T) {
-		t.Parallel()
-		db, err := store.Open(t.Context(), "", t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		migrate(t, db)
-		fn(t, db)
-	})
-	t.Run("postgres", func(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			db := Empty(t, d)
+			if err := db.Migrate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			fn(t, db)
+		})
+	}
+}
+
+// Empty makes a database without tables, and skips the test when there is no
+// server for it.
+func Empty(t *testing.T, d store.Dialect) *store.DB {
+	t.Helper()
+	if d == store.Postgres {
 		admin := os.Getenv("KURA_TEST_POSTGRES_URL")
 		if admin == "" {
 			t.Skip("KURA_TEST_POSTGRES_URL is not set")
 		}
-		t.Parallel()
-		fn(t, postgres(t, admin))
-	})
+		return postgres(t, admin)
+	}
+	db, err := store.Open(t.Context(), "", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
 }
 
 func postgres(t *testing.T, admin string) *store.DB {
@@ -61,13 +72,5 @@ func postgres(t *testing.T, admin string) *store.DB {
 		}
 		root.Close()
 	})
-	migrate(t, db)
 	return db
-}
-
-func migrate(t *testing.T, db *store.DB) {
-	t.Helper()
-	if err := db.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 }
