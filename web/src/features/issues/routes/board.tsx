@@ -31,10 +31,11 @@ import { type IssueGroup, useGroups } from "../groups";
 import { CardFace, cardHeight, IssueCard } from "../issue-card";
 import { GroupHeading } from "../issue-list";
 import { known } from "../list-view";
-import { canChangeStatus, type Lookup, useLookup } from "../lookup";
+import { canChangeStatus, type Lookup, useLookup, useParents } from "../lookup";
 import { type NewIssueOptions, openNewIssue } from "../new-issue";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
+import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
 
 const lanes = ["none", "epic", "assignee", "priority"] as const;
 type LaneBy = (typeof lanes)[number];
@@ -62,7 +63,10 @@ export default function BoardRoute() {
   const hasBoard = !project.sprints_enabled || active !== undefined;
   const issues = useIssues(workspace.id, query, { enabled: hasBoard });
   const projects = useMemo(() => [project], [project]);
-  const lookup = useLookup(workspace.id, projects);
+  const fields = useShownFields("board", project.id, project);
+  const epics = useEpics(workspace.id, project).data?.items;
+  const parents = useParents(fields.shown.has("parent"), issues.data?.items, epics);
+  const lookup = useLookup(workspace.id, projects, { sprints: sprints.data, parents });
   const create = canWriteProject(project) ? { projectId: project.id, sprintId: active?.id } : null;
 
   let content: ReactNode;
@@ -91,8 +95,10 @@ export default function BoardRoute() {
         <Board
           project={project}
           issues={issues.data.items}
+          epics={epics}
           laneBy={laneBy}
           lookup={lookup}
+          shown={fields.shown}
           create={create}
         />
       </>
@@ -119,6 +125,7 @@ export default function BoardRoute() {
               options={lanes.map((item) => ({ value: item, label: t(`issues.group.${item}`) }))}
               onChange={storedLanes.set}
             />
+            <FieldsMenu label={t("issues.display.cardFields")} choice={fields} />
           </DisplayMenu>
         </>
       }
@@ -192,12 +199,14 @@ const cellId = (laneId: string, statusId: string) => `${laneId}/${statusId}`;
 interface BoardProps {
   project: ProjectDetail;
   issues: Issue[];
+  epics: Issue[] | undefined;
   laneBy: LaneBy;
   lookup: Lookup;
+  shown: ShownFields;
   create: NewIssueOptions | null;
 }
 
-function Board({ project, issues, laneBy, lookup, create }: BoardProps) {
+function Board({ project, issues, epics, laneBy, lookup, shown: fields, create }: BoardProps) {
   const workspace = useWorkspace();
   const area = useRef<DragAreaHandle>(null);
   const move = useMoveIssue();
@@ -207,7 +216,6 @@ function Board({ project, issues, laneBy, lookup, create }: BoardProps) {
   const columns = project.statuses.filter((status) => status.category !== "backlog");
   const columnIds = new Set(columns.map((status) => status.id));
   const shown = issues.filter((issue) => columnIds.has(issue.status_id));
-  const epics = useEpics(workspace.id, project).data?.items;
   const groups = useGroups(shown, laneBy, lookup, { project, epics });
   const byStatus = new Map(
     groups.map((lane) => [
@@ -224,7 +232,9 @@ function Board({ project, issues, laneBy, lookup, create }: BoardProps) {
     byStatus.get(lane.id)?.get(status.id) ?? noItems;
   const openLanes = groups.filter((lane) => !collapsed.has(lane.id));
   const order = openLanes.flatMap((lane) => columns.flatMap((status) => cellItems(lane, status)));
-  const { selection, itemProps } = useIssueItems(order, lookup, (id) => area.current?.reveal(id));
+  const { selection, itemProps } = useIssueItems(order, lookup, fields, (id) =>
+    area.current?.reveal(id),
+  );
 
   const readCell = (cell: string) => {
     const [laneId = "", statusId = ""] = cell.split("/");

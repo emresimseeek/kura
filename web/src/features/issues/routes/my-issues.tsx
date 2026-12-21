@@ -13,6 +13,7 @@ import { useGroups } from "../groups";
 import { GroupChoice, known, ListView, SortChoice } from "../list-view";
 import { useLookup, useProjectDetails } from "../lookup";
 import { IssueScreen, NoIssues } from "../screen";
+import { FieldsMenu, useShownFields } from "../shown-fields";
 
 const groupings = ["category", "project", "priority", "due", "none"] as const;
 const sorts = ["priority", "due", "updated", "created", "title"] as const;
@@ -43,6 +44,7 @@ export default function MyIssuesRoute() {
   const projectIds = useMemo(() => (items ?? []).map((issue) => issue.project_id), [items]);
   const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
   const groups = useGroups(items ?? noItems, groupBy, lookup);
+  const fields = useShownFields("my-issues", workspace.id);
   const create = canWriteWorkspace(workspace) ? { assigneeId: account.id } : null;
 
   return (
@@ -65,6 +67,7 @@ export default function MyIssuesRoute() {
               checked={done}
               onChange={showDone.set}
             />
+            <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
           </DisplayMenu>
         </>
       }
@@ -73,6 +76,7 @@ export default function MyIssuesRoute() {
         issues={issues}
         groups={groups}
         lookup={lookup}
+        shown={fields.shown}
         label={t("common.nav.myIssues")}
         empty={
           <NoIssues

@@ -7,18 +7,19 @@ import { LabelBadge } from "@/components/label-badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { UserAvatar } from "@/components/user-avatar";
 import { UserPicker } from "@/components/user-picker";
-import { ChecklistCount, PullRequestMark } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { type DragLink, useIssueDrag } from "./drag";
 import { assigneeName } from "./issue-row";
 import type { Lookup } from "./lookup";
-import { AgentMark, BlockedMark, ChildProgress, Controls, DueMark, PanelLink } from "./marks";
+import { Controls, DueMark, FieldMarks, PanelLink } from "./marks";
+import type { ShownFields } from "./shown-fields";
 import { TitleInput } from "./title-input";
 
 interface IssueCardProps {
   issue: Issue;
   lookup: Lookup;
+  shown: ShownFields;
   selected: boolean;
   /** Marks the issue that is open beside the board. */
   open: boolean;
@@ -43,6 +44,7 @@ export const IssueCard = memo(function IssueCard(props: IssueCardProps) {
 export function CardFace({
   issue,
   lookup,
+  shown,
   selected,
   open,
   editing,
@@ -52,16 +54,9 @@ export function CardFace({
   link,
 }: IssueCardProps & { link?: DragLink }) {
   const type = lookup.type(issue);
-  const labels = lookup.labels(issue);
+  const labels = shown.has("labels") ? lookup.labels(issue) : [];
   const editable = lookup.canWrite(issue);
   const assignee = lookup.user(issue.assignee_id);
-  const hasMarks =
-    issue.due_date !== null ||
-    issue.child_count > 0 ||
-    issue.checklist_total > 0 ||
-    issue.pull_request_state !== null ||
-    issue.agent_state !== null ||
-    (issue.blocked && issue.resolved_at === null);
 
   return (
     <div
@@ -73,8 +68,10 @@ export function CardFace({
       )}
     >
       <div className="flex h-5 items-center gap-1.5">
-        {type && <IssueTypeIcon type={type} />}
-        <span className="truncate text-muted-foreground text-xs tabular-nums">{issue.key}</span>
+        {type && shown.has("type") && <IssueTypeIcon type={type} />}
+        {shown.has("key") && (
+          <span className="truncate text-muted-foreground text-xs tabular-nums">{issue.key}</span>
+        )}
         <span className="ml-auto flex items-center gap-1.5">
           <Controls>
             <Checkbox
@@ -87,27 +84,31 @@ export function CardFace({
               }}
             />
           </Controls>
-          {issue.priority !== "none" && <PriorityIcon priority={issue.priority} />}
-          <Controls>
-            {editable ? (
-              <UserPicker
-                workspaceId={lookup.workspaceId}
-                value={issue.assignee_id}
-                onChange={(next) => onUpdate({ id: issue.id, assignee_id: next ?? "" })}
-                label={t("issues.field.assignee")}
-                trigger={
-                  <IconButton
-                    size="icon-xs"
-                    label={`${t("issues.field.assignee")}: ${assigneeName(issue, lookup)}`}
-                  >
-                    <UserAvatar user={assignee} size="sm" decorative />
-                  </IconButton>
-                }
-              />
-            ) : (
-              <UserAvatar user={assignee} size="sm" />
-            )}
-          </Controls>
+          {shown.has("priority") && issue.priority !== "none" && (
+            <PriorityIcon priority={issue.priority} />
+          )}
+          {shown.has("assignee") && (
+            <Controls>
+              {editable ? (
+                <UserPicker
+                  workspaceId={lookup.workspaceId}
+                  value={issue.assignee_id}
+                  onChange={(next) => onUpdate({ id: issue.id, assignee_id: next ?? "" })}
+                  label={t("issues.field.assignee")}
+                  trigger={
+                    <IconButton
+                      size="icon-xs"
+                      label={`${t("issues.field.assignee")}: ${assigneeName(issue, lookup)}`}
+                    >
+                      <UserAvatar user={assignee} size="sm" decorative />
+                    </IconButton>
+                  }
+                />
+              ) : (
+                <UserAvatar user={assignee} size="sm" />
+              )}
+            </Controls>
+          )}
         </span>
       </div>
       {editing ? (
@@ -131,16 +132,10 @@ export function CardFace({
           ))}
         </div>
       )}
-      {hasMarks && (
-        <div className="flex flex-wrap items-center gap-x-3">
-          <BlockedMark issue={issue} />
-          <AgentMark state={issue.agent_state} />
-          <DueMark issue={issue} lookup={lookup} />
-          <PullRequestMark issue={issue} />
-          <ChecklistCount issue={issue} />
-          <ChildProgress issue={issue} />
-        </div>
-      )}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 empty:hidden">
+        {shown.has("due") && <DueMark issue={issue} lookup={lookup} />}
+        <FieldMarks issue={issue} lookup={lookup} shown={shown} />
+      </div>
     </div>
   );
 }

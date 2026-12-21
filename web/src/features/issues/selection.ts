@@ -5,6 +5,7 @@ import type { Issue } from "@/api/types";
 import { useShortcut } from "@/hooks/use-shortcut";
 import type { Lookup } from "./lookup";
 import { openIssue } from "./open-issue";
+import type { ShownFields } from "./shown-fields";
 
 export interface Selection {
   /** The selected issues that are still on screen, in screen order. */
@@ -69,7 +70,12 @@ export function focusIssue(id: string): boolean {
  * J and K move, X selects, E edits the title and Esc clears the selection. Enter follows the link.
  * reveal scrolls an issue into the rendered range.
  */
-export function useIssueItems(order: Issue[], lookup: Lookup, reveal: (id: string) => void) {
+export function useIssueItems(
+  order: Issue[],
+  lookup: Lookup,
+  shown: ShownFields,
+  reveal: (id: string) => void,
+) {
   const update = useUpdateIssue();
   const selection = useSelection(order);
   const [editing, setEditing] = useState<string | null>(null);
@@ -114,6 +120,7 @@ export function useIssueItems(order: Issue[], lookup: Lookup, reveal: (id: strin
   const itemProps = (issue: Issue) => ({
     issue,
     lookup,
+    shown,
     selected: selection.has(issue.id),
     open: openRef === issue.key || openRef === issue.id,
     editing: editing === issue.id,

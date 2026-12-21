@@ -1,11 +1,26 @@
 import { Link } from "@tanstack/react-router";
-import { Bot, CalendarDays, CircleSlash2, ListTree } from "lucide-react";
+import {
+  Bot,
+  CalendarArrowUp,
+  CalendarDays,
+  Check,
+  CircleSlash2,
+  CornerLeftUp,
+  Gauge,
+  IterationCw,
+  ListTree,
+  ListX,
+  MessageSquare,
+} from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
-import type { AgentState, Issue } from "@/api/types";
+import type { AgentState, CustomField, FieldValue, Issue, ProjectDetail } from "@/api/types";
+import { UserAvatar } from "@/components/user-avatar";
+import { ChecklistCount, PullRequestMark } from "@/features/issue-extras";
 import { t } from "@/i18n";
-import { formatDay } from "@/lib/format";
+import { formatDateTime, formatDay, formatNumber, toDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "./lookup";
+import type { ShownFields } from "./shown-fields";
 
 function Mark({ className, ...props }: ComponentProps<"span">) {
   return (
@@ -70,6 +85,171 @@ export function AgentMark({ state }: { state: AgentState | null }) {
       <Bot aria-hidden="true" />
       {t(`issues.agent.${state}`)}
     </Mark>
+  );
+}
+
+/** What the standard of the type asks for and the issue lacks, by name on hover. */
+function IncompleteMark({ issue, project }: { issue: Issue; project?: ProjectDetail }) {
+  if (issue.standard_missing.length === 0) return null;
+  const names = issue.standard_missing.map(({ kind, name }) =>
+    kind === "section" ? name : fieldName(name, project),
+  );
+  const label = t("issues.mark.missing", { names: names.join(", ") });
+  return (
+    <Mark title={label}>
+      <ListX aria-hidden="true" />
+      <span aria-hidden="true">{t("issues.mark.incomplete")}</span>
+      <span className="sr-only">{label}</span>
+    </Mark>
+  );
+}
+
+/** The name of a field that a standard can ask for. */
+function fieldName(name: string, project: ProjectDetail | undefined): string {
+  switch (name) {
+    case "assignee_id":
+      return t("issues.field.assignee");
+    case "priority":
+      return t("issues.field.priority");
+    case "due_date":
+      return t("issues.field.due");
+    case "start_date":
+      return t("issues.field.start");
+    case "estimate":
+      return t("issues.field.estimate");
+    case "label_ids":
+      return t("issues.field.labels");
+    default:
+      return project?.fields.find((field) => name === `field:${field.id}`)?.name ?? name;
+  }
+}
+
+/** A custom field as text, or null when it has nothing to show. */
+function fieldText(field: CustomField, value: FieldValue | undefined, lookup: Lookup) {
+  if (value === undefined || value === null || value === "" || value === false) return null;
+  if (Array.isArray(value)) return value.join(", ") || null;
+  if (typeof value === "number") return formatNumber(value);
+  if (typeof value === "boolean") return null;
+  if (field.type === "date") return formatDay(value);
+  if (field.type === "user") return lookup.user(value)?.name ?? t("common.unknownUser");
+  return field.type === "url" ? value.replace(/^https?:\/\//i, "") : value;
+}
+
+function CustomFieldMark({
+  field,
+  value,
+  lookup,
+}: {
+  field: CustomField;
+  value: FieldValue | undefined;
+  lookup: Lookup;
+}) {
+  const text = fieldText(field, value, lookup);
+  if (text === null && value !== true) return null;
+  return (
+    <Mark className="min-w-0 max-w-48 shrink" title={text ? `${field.name}: ${text}` : field.name}>
+      <span className="shrink-0">{field.name}</span>
+      {text === null ? (
+        <Check aria-hidden="true" className="shrink-0" />
+      ) : (
+        <span className="truncate text-foreground">{text}</span>
+      )}
+    </Mark>
+  );
+}
+
+/**
+ * Everything about an issue that has no place of its own on a card or row, as far as it is
+ * switched on. What blocks it and what its agent does always show. Renders nothing when empty.
+ */
+export function FieldMarks({
+  issue,
+  lookup,
+  shown,
+}: {
+  issue: Issue;
+  lookup: Lookup;
+  shown: ShownFields;
+}) {
+  const project = lookup.project(issue);
+  const sprint = shown.has("sprint") ? lookup.sprint(issue) : undefined;
+  const parent = shown.has("parent") ? lookup.parent(issue) : undefined;
+  const reporter = shown.has("reporter") ? lookup.user(issue.reporter_id) : undefined;
+  return (
+    <>
+      <BlockedMark issue={issue} />
+      <AgentMark state={issue.agent_state} />
+      {shown.has("standard") && <IncompleteMark issue={issue} project={project} />}
+      {shown.has("start") && issue.start_date && (
+        <Mark title={t("issues.field.start")}>
+          <CalendarArrowUp aria-hidden="true" />
+          <span className="sr-only">{t("issues.field.start")}</span>
+          {formatDay(issue.start_date)}
+        </Mark>
+      )}
+      {shown.has("estimate") && issue.estimate !== null && (
+        <Mark title={t("issues.field.estimate")}>
+          <Gauge aria-hidden="true" />
+          <span className="sr-only">{t("issues.field.estimate")}</span>
+          {formatNumber(issue.estimate)}
+        </Mark>
+      )}
+      {shown.has("pull_request") && <PullRequestMark issue={issue} />}
+      {shown.has("checklist") && <ChecklistCount issue={issue} />}
+      {shown.has("children") && <ChildProgress issue={issue} />}
+      {shown.has("comments") && issue.comment_count > 0 && (
+        <Mark title={t("issues.comments.title")}>
+          <MessageSquare aria-hidden="true" />
+          <span className="sr-only">{t("issues.comments.title")}</span>
+          {formatNumber(issue.comment_count)}
+        </Mark>
+      )}
+      {sprint && (
+        <Mark className="min-w-0 max-w-40 shrink" title={t("issues.field.sprint")}>
+          <IterationCw aria-hidden="true" className="shrink-0" />
+          <span className="truncate">{sprint.name}</span>
+        </Mark>
+      )}
+      {parent && (
+        <Mark
+          className="min-w-0 max-w-48 shrink"
+          title={`${t("issues.field.parent")}: ${parent.key} ${parent.title}`}
+        >
+          <CornerLeftUp aria-hidden="true" className="shrink-0" />
+          <span className="truncate">{parent.title}</span>
+        </Mark>
+      )}
+      {project?.fields.map(
+        (field) =>
+          shown.has(`field:${field.id}`) && (
+            <CustomFieldMark
+              key={field.id}
+              field={field}
+              value={issue.fields[field.id]}
+              lookup={lookup}
+            />
+          ),
+      )}
+      {reporter && (
+        <Mark
+          className="min-w-0 max-w-40 shrink"
+          title={`${t("issues.field.reporter")}: ${reporter.name}`}
+        >
+          <UserAvatar user={reporter} size="sm" decorative />
+          <span className="truncate">{reporter.name}</span>
+        </Mark>
+      )}
+      {shown.has("created") && (
+        <Mark title={formatDateTime(issue.created_at)}>
+          {t("issues.mark.created", { date: formatDay(toDay(new Date(issue.created_at))) })}
+        </Mark>
+      )}
+      {shown.has("updated") && (
+        <Mark title={formatDateTime(issue.updated_at)}>
+          {t("issues.mark.updated", { date: formatDay(toDay(new Date(issue.updated_at))) })}
+        </Mark>
+      )}
+    </>
   );
 }
 

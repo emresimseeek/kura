@@ -11,8 +11,9 @@ import { IssueFilterBar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
 import { useGroups } from "../groups";
 import { GroupChoice, known, ListView, SortChoice } from "../list-view";
-import { useLookup } from "../lookup";
+import { useLookup, useParents } from "../lookup";
 import { IssueScreen, NoIssues } from "../screen";
+import { FieldsMenu, useShownFields } from "../shown-fields";
 
 const groupings = ["none", "status", "assignee", "priority", "type", "epic", "sprint"] as const;
 const sorts = ["rank", "priority", "due", "updated", "created", "title"] as const;
@@ -41,8 +42,10 @@ export default function ListRoute() {
   const epics = useEpics(workspace.id, project).data?.items;
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined).data;
   const projects = useMemo(() => [project], [project]);
-  const lookup = useLookup(workspace.id, projects);
   const items = issues.data?.items;
+  const fields = useShownFields("list", project.id, project);
+  const parents = useParents(fields.shown.has("parent"), items, epics);
+  const lookup = useLookup(workspace.id, projects, { sprints, parents });
   const groups = useGroups(items ?? noItems, groupBy, lookup, { project, epics, sprints });
   const create = canWriteProject(project) ? { projectId: project.id } : null;
 
@@ -75,6 +78,7 @@ export default function ListRoute() {
               checked={archived}
               onChange={setArchived}
             />
+            <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
           </DisplayMenu>
         </>
       }
@@ -83,6 +87,7 @@ export default function ListRoute() {
         issues={issues}
         groups={groups}
         lookup={lookup}
+        shown={fields.shown}
         label={t("common.nav.list")}
         empty={
           <NoIssues

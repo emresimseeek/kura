@@ -11,16 +11,18 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { BulkBar } from "../bulk-bar";
+import { DisplayMenu } from "../display-menu";
 import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag";
-import { IssueFilterBar } from "../filter-bar";
+import { IssueFilterBar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
 import { CardFace } from "../issue-card";
 import { DraggableRow, rowHeight } from "../issue-row";
-import { canChangeStatus, type Lookup, useLookup } from "../lookup";
+import { canChangeStatus, type Lookup, useLookup, useParents } from "../lookup";
 import { type NewIssueOptions, openNewIssue } from "../new-issue";
 import { openSprints } from "../property-pickers";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
+import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
 
 /** The cell of issues without a sprint. */
 const backlogId = "backlog";
@@ -47,7 +49,10 @@ export default function BacklogRoute() {
     { enabled: open.length > 0 },
   );
   const projects = useMemo(() => [project], [project]);
-  const lookup = useLookup(workspace.id, projects);
+  const fields = useShownFields("backlog", project.id, project);
+  const epics = useEpics(workspace.id, project).data?.items;
+  const parents = useParents(fields.shown.has("parent"), waiting.data?.items, epics);
+  const lookup = useLookup(workspace.id, projects, { sprints: sprints.data, parents });
   const create = canWriteProject(project) ? { projectId: project.id } : null;
 
   const waitingItems = waiting.data?.items;
@@ -67,13 +72,18 @@ export default function BacklogRoute() {
       title={t("common.nav.backlog")}
       create={create && { ...create, statusId: backlogStatus(project)?.id }}
       tools={
-        <IssueFilterBar
-          workspaceId={workspace.id}
-          projectId={project.id}
-          filters={filters}
-          onChange={setFilters}
-          without={without}
-        />
+        <>
+          <IssueFilterBar
+            workspaceId={workspace.id}
+            projectId={project.id}
+            filters={filters}
+            onChange={setFilters}
+            without={without}
+          />
+          <DisplayMenu>
+            <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
+          </DisplayMenu>
+        </>
       }
     >
       <CutOffNotice list={waiting.data} />
@@ -89,7 +99,13 @@ export default function BacklogRoute() {
         />
       )}
       {!failed && !loading && !(empty && (open.length === 0 || hasFilters(filters))) && (
-        <Backlog project={project} sections={sections} lookup={lookup} create={create} />
+        <Backlog
+          project={project}
+          sections={sections}
+          lookup={lookup}
+          shown={fields.shown}
+          create={create}
+        />
       )}
     </IssueScreen>
   );
@@ -132,11 +148,13 @@ function Backlog({
   project,
   sections,
   lookup,
+  shown,
   create,
 }: {
   project: ProjectDetail;
   sections: BacklogSection[];
   lookup: Lookup;
+  shown: ShownFields;
   create: NewIssueOptions | null;
 }) {
   const area = useRef<DragAreaHandle>(null);
@@ -146,7 +164,9 @@ function Backlog({
     () => sections.flatMap((section) => (collapsed.has(section.id) ? [] : section.items)),
     [sections, collapsed],
   );
-  const { selection, itemProps } = useIssueItems(order, lookup, (id) => area.current?.reveal(id));
+  const { selection, itemProps } = useIssueItems(order, lookup, shown, (id) =>
+    area.current?.reveal(id),
+  );
 
   /** An issue in a sprint is ready to start, and one that leaves it waits again. */
   const statusFor = (issue: Issue, sprintId: string): string | undefined => {

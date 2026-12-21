@@ -12,24 +12,29 @@ import { IssueList } from "./issue-list";
 import type { Lookup } from "./lookup";
 import { CutOffNotice } from "./screen";
 import { useIssueItems } from "./selection";
+import type { ShownFields } from "./shown-fields";
 
 /** The rows of the list and of "My issues", with selection, keys and the bulk bar. */
 export function ListView({
   issues,
   groups,
   lookup,
+  shown,
   label,
   empty,
 }: {
   issues: UseQueryResult<IssueListData>;
   groups: IssueGroup[];
   lookup: Lookup;
+  shown: ShownFields;
   label: string;
   empty: ReactNode;
 }) {
   const list = useRef<DragAreaHandle>(null);
   const order = useMemo(() => groups.flatMap((group) => group.items), [groups]);
-  const { selection, itemProps } = useIssueItems(order, lookup, (id) => list.current?.reveal(id));
+  const { selection, itemProps } = useIssueItems(order, lookup, shown, (id) =>
+    list.current?.reveal(id),
+  );
 
   if (issues.isPending) return <ListSkeleton />;
   if (issues.isError && !issues.data) {
