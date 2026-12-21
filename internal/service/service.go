@@ -33,6 +33,8 @@ type Service struct {
 	Version string
 	// HTTP calls OAuth providers.
 	HTTP *http.Client
+	// Wake receives a value when there is new background work.
+	Wake chan struct{}
 
 	aead    cipher.AEAD
 	limits  *limiter
@@ -51,6 +53,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 	return &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
+		Wake: make(chan struct{}, 1),
 		aead: aead, limits: newLimiter(), hashing: make(chan struct{}, 2),
 	}, nil
 }
@@ -228,3 +231,29 @@ func rankAfter(ctx context.Context, q *store.Q, table, movingID, afterID, where 
 	}
 	return store.RankBetween(prev, next)
 }
+
+// filter collects conditions for a WHERE clause.
+type filter struct {
+	parts []string
+	args  []any
+}
+
+func (f *filter) add(sql string, args ...any) {
+	f.parts = append(f.parts, "("+sql+")")
+	f.args = append(f.args, args...)
+}
+
+// in adds column IN (values). No values match nothing.
+func (f *filter) in(column string, values []string) {
+	if len(values) == 0 {
+		f.add("1 = 0")
+		return
+	}
+	args := make([]any, len(values))
+	for i, v := range values {
+		args[i] = v
+	}
+	f.add(column+" IN ("+strings.TrimSuffix(strings.Repeat("?, ", len(values)), ", ")+")", args...)
+}
+
+func (f *filter) String() string { return strings.Join(f.parts, " AND ") }

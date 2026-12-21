@@ -43,8 +43,8 @@ func (a Actor) reaches(projectID string) bool {
 	return !a.limited() || slices.Contains(a.Projects, projectID)
 }
 
-// person rejects API keys, for account and administration actions.
-func (a Actor) person() error {
+// Person rejects API keys, for account and administration actions.
+func (a Actor) Person() error {
 	if a.UserID == "" {
 		return errSignIn
 	}

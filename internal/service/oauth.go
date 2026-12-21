@@ -169,7 +169,7 @@ func (s *Service) signInWith(ctx context.Context, provider string, who oauthIden
 }
 
 func (s *Service) UnlinkProvider(ctx context.Context, a Actor, provider string) error {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return err
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {

@@ -266,7 +266,7 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 }
 
 func (s *Service) Sessions(ctx context.Context, a Actor) ([]Session, error) {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return nil, err
 	}
 	var out []Session
@@ -279,7 +279,7 @@ func (s *Service) Sessions(ctx context.Context, a Actor) ([]Session, error) {
 
 // RevokeSession ends one session, or every other session when id is empty.
 func (s *Service) RevokeSession(ctx context.Context, a Actor, id string) error {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return err
 	}
 	defer s.Live.Disconnect(a.UserID)
@@ -316,13 +316,14 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 	if out.TwoFactor, err = twoFactorOn(ctx, q, a.UserID); err != nil {
 		return out, err
 	}
-	return out, q.Select(ctx, &out.Providers, `SELECT provider FROM identities WHERE user_id = ? ORDER BY provider`, a.UserID)
+	err = q.Select(ctx, &out.Providers, `SELECT provider FROM identities WHERE user_id = ? ORDER BY provider`, a.UserID)
+	return out, err
 }
 
 type ProfileInput struct{ Name, Email, Locale, AvatarFileID, Password *string }
 
 func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Account, error) {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return Account{}, err
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -401,7 +402,7 @@ func setPassword(ctx context.Context, q *store.Q, userID, hash string) error {
 }
 
 func (s *Service) ChangePassword(ctx context.Context, a Actor, current, next string) error {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return err
 	}
 	if err := validPassword(next); err != nil {
@@ -549,7 +550,7 @@ type TwoFactorSetup struct {
 
 func (s *Service) StartTwoFactor(ctx context.Context, a Actor, password string) (TwoFactorSetup, error) {
 	var out TwoFactorSetup
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return out, err
 	}
 	raw := make([]byte, 20)
@@ -579,7 +580,7 @@ func (s *Service) StartTwoFactor(ctx context.Context, a Actor, password string) 
 
 // ConfirmTwoFactor turns the second factor on and returns recovery codes once.
 func (s *Service) ConfirmTwoFactor(ctx context.Context, a Actor, code string) ([]string, error) {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return nil, err
 	}
 	var codes []string
@@ -613,7 +614,7 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, a Actor, code string) ([
 }
 
 func (s *Service) DisableTwoFactor(ctx context.Context, a Actor, password string) error {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return err
 	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
@@ -684,7 +685,7 @@ type APIKey struct {
 // managedUser checks that the caller may manage keys of userID: their own, or
 // those of an agent they own.
 func (s *Service) managedUser(ctx context.Context, q *store.Q, a Actor, userID string) (string, error) {
-	if err := a.person(); err != nil {
+	if err := a.Person(); err != nil {
 		return "", err
 	}
 	if userID == "" || userID == a.UserID {
