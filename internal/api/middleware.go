@@ -43,9 +43,11 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 || w.status < 200 {
-		w.status = code
+	// An answer that broke off, because the caller has gone, is not begun again.
+	if w.status >= 200 {
+		return
 	}
+	w.status = code
 	w.ResponseWriter.WriteHeader(code)
 }
 
