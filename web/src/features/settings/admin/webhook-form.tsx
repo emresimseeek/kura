@@ -3,6 +3,7 @@ import { useAdminWorkspace, useAdminWorkspaces, useSaveWebhook } from "@/api/adm
 import type { AgentWebhookKind, Webhook, WebhookKind } from "@/api/types";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { lastWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { CheckRow, CopyField, Form, SelectField } from "../components/form";
 
@@ -32,7 +33,8 @@ export function WebhookForm({ webhook, onDone }: { webhook: Webhook | null; onDo
   const save = useSaveWebhook();
   const workspaces = useAdminWorkspaces().data ?? [];
   const [chosen, setChosen] = useState(webhook?.workspace_id ?? "");
-  const workspaceId = chosen || (workspaces[0]?.id ?? "");
+  const last = workspaces.find((item) => item.slug === lastWorkspace.get());
+  const workspaceId = chosen || (last ?? workspaces[0])?.id || "";
   const [projectId, setProjectId] = useState(webhook?.project_id ?? "");
   const [agentId, setAgentId] = useState(webhook?.agent_id ?? "");
   const [name, setName] = useState(webhook?.name ?? "");

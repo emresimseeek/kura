@@ -1,6 +1,12 @@
 import { Webhook as WebhookIcon } from "lucide-react";
 import { useState } from "react";
-import { useDeleteWebhook, useRotateSecret, useTestWebhook, useWebhooks } from "@/api/admin";
+import {
+  useAdminWorkspaces,
+  useDeleteWebhook,
+  useRotateSecret,
+  useTestWebhook,
+  useWebhooks,
+} from "@/api/admin";
 import type { Webhook } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
@@ -14,6 +20,7 @@ import { SettingsPage } from "../settings-page";
 
 export default function AdminWebhooksRoute() {
   const webhooks = useWebhooks();
+  const workspaces = useAdminWorkspaces().data ?? [];
   const remove = useDeleteWebhook();
   const rotate = useRotateSecret();
   const test = useTestWebhook();
@@ -46,7 +53,13 @@ export default function AdminWebhooksRoute() {
               <>
                 <RowText
                   title={webhook.name}
-                  meta={`${webhook.enabled ? t("settings.on") : t("settings.off")} · ${webhook.url}`}
+                  meta={[
+                    webhook.enabled ? t("settings.on") : t("settings.off"),
+                    workspaces.find((item) => item.id === webhook.workspace_id)?.name,
+                    webhook.url,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 />
                 <Button variant="ghost" size="sm" onClick={() => setShowing(webhook)}>
                   {t("settings.webhooks.deliveries")}
