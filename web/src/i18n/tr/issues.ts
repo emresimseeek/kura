@@ -99,7 +99,7 @@ export const issues: Translation<typeof english> = {
   "group.sprint": "Sprint",
   "group.project": "Proje",
   "group.due": "Bitiş",
-  "sort.rank": "Board sırası",
+  "sort.rank": "Elle sıralama",
   "sort.priority": "Öncelik",
   "sort.due": "Bitiş",
   "sort.updated": "Son güncellenen",
@@ -137,6 +137,7 @@ export const issues: Translation<typeof english> = {
     "Issue'yu almak için boşluk, taşımak için ok tuşları, bırakmak için boşluk, vazgeçmek için Esc tuşuna bas.",
   "drag.started": "{key} alındı.",
   "drag.over": "{key}, {place} üzerinde, {position}. sırada.",
+  "drag.overPlace": "{key}, {place} üzerinde.",
   "drag.nowhere": "{key} buraya bırakılamaz.",
   "drag.dropped": "{key} bırakıldı.",
   "drag.cancelled": "{key} eski yerine döndü.",
@@ -318,6 +319,9 @@ export const issues: Translation<typeof english> = {
 
   // Board, sprint and backlog
   "board.add": "{status} sütununda yeni issue",
+  "board.sorted": "Board sıralı: {sort}",
+  "board.sortedDescription": "Issue'ları elle dizmek için elle sıralamaya geç.",
+  "board.useRank": "Elle sırala",
   "board.refused": "İzin yok",
   "board.inBacklog": "Bu sprint'in {count} issue'su hâlâ backlog durumunda.",
   "board.showBacklog": "Backlog'u aç",

@@ -96,7 +96,7 @@ export const issues = {
   "group.sprint": "Sprint",
   "group.project": "Project",
   "group.due": "Due date",
-  "sort.rank": "Board order",
+  "sort.rank": "Manual order",
   "sort.priority": "Priority",
   "sort.due": "Due date",
   "sort.updated": "Last updated",
@@ -134,6 +134,7 @@ export const issues = {
     "Press space to pick up the issue, the arrow keys to move it, space to drop it and escape to cancel.",
   "drag.started": "Picked up {key}.",
   "drag.over": "{key} is over {place}, position {position}.",
+  "drag.overPlace": "{key} is over {place}.",
   "drag.nowhere": "{key} cannot be dropped here.",
   "drag.dropped": "Dropped {key}.",
   "drag.cancelled": "{key} is back in its place.",
@@ -319,6 +320,9 @@ export const issues = {
 
   // Board, sprint and backlog
   "board.add": "New issue in {status}",
+  "board.sorted": "The board is sorted: {sort}",
+  "board.sortedDescription": "Issues can only be arranged by hand in manual order.",
+  "board.useRank": "Use manual order",
   "board.refused": "Not allowed",
   "board.inBacklog": {
     one: "{count} issue of this sprint still has a backlog status.",

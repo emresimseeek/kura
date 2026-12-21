@@ -60,6 +60,7 @@ interface Area {
   target: Target | null;
   active: string | null;
   allowed: (cell: string) => boolean;
+  ordered: boolean;
 }
 
 const AreaContext = createContext<Area | null>(null);
@@ -76,7 +77,9 @@ interface DragAreaProps {
   selection: Selection;
   /** Cells that refuse these issues are no drop targets. */
   canDrop: (cell: string, issues: Issue[]) => boolean;
-  /** after is the issue to follow, or null for the front. */
+  /** Off when the issues are sorted by a value: then only the cell counts, not the place in it. */
+  ordered?: boolean;
+  /** after is the issue to follow, or null for the front. It means nothing without an order. */
   onDrop: (cell: string, issues: Issue[], after: Issue | null) => void;
   /** Names a cell for screen readers. */
   cellName: (cell: string) => string;
@@ -100,6 +103,7 @@ export function DragArea({
   ref,
   selection,
   canDrop,
+  ordered = true,
   onDrop,
   cellName,
   renderOverlay,
@@ -150,7 +154,8 @@ export function DragArea({
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
     const found = [...cells].find(([, cell]) => contains(cell.box(), x, y));
-    aim(found && canDrop(found[0], moving) ? { cell: found[0], slot: found[1].slotAt(y) } : null);
+    const slot = ordered ? found?.[1].slotAt(y) : 0;
+    aim(found && canDrop(found[0], moving) ? { cell: found[0], slot: slot ?? 0 } : null);
   };
 
   const stop = () => {
@@ -167,7 +172,7 @@ export function DragArea({
       const after = cell.items.slice(0, place.slot).findLast((issue) => !ids.has(issue.id));
       const from = cell.items.findIndex((issue) => ids.has(issue.id));
       const unmoved = moving.length === 1 && from >= 0 && cell.items[from - 1] === after;
-      if (!unmoved) onDrop(place.cell, moving, after ?? null);
+      if (!ordered || !unmoved) onDrop(place.cell, moving, after ?? null);
     }
     stop();
   };
@@ -186,12 +191,12 @@ export function DragArea({
 
     let next = cell;
     let slot = place.slot;
-    if (vertical) {
+    if (vertical && ordered) {
       slot += step;
       // The places directly before and after the issue itself are the same.
       if (cell.items[slot - 1]?.id === id) slot += step;
     }
-    if (horizontal || slot < 0 || slot > cell.items.length) {
+    if (horizontal || !ordered || slot < 0 || slot > cell.items.length) {
       const line = [...cells].filter(([name, other]) => {
         const inLine = horizontal ? other.row === cell.row : other.column === cell.column;
         const ahead = horizontal ? other.column - cell.column : other.row - cell.row;
@@ -202,7 +207,8 @@ export function DragArea({
       const found = line.sort(([, a], [, b]) => distance(a) - distance(b))[0]?.[1];
       if (!found) return;
       next = found;
-      if (vertical) slot = step > 0 ? 0 : found.items.length;
+      if (!ordered) slot = 0;
+      else if (vertical) slot = step > 0 ? 0 : found.items.length;
       else slot = Math.min(slot, found.items.length);
     }
     const box = next.box();
@@ -232,6 +238,7 @@ export function DragArea({
     const place = latest.current;
     const cell = place && cells.get(place.cell);
     if (!place || !cell) return t("issues.drag.nowhere", { key });
+    if (!ordered) return t("issues.drag.overPlace", { key, place: cellName(place.cell) });
     return t("issues.drag.over", { key, place: cellName(place.cell), position: place.slot + 1 });
   };
   const announcements: Announcements = {
@@ -251,6 +258,7 @@ export function DragArea({
     target,
     active: activeId,
     allowed: (cell) => activeId === null || canDrop(cell, moving),
+    ordered,
   };
   const movingIds = useMemo(() => new Set(moving.map((issue) => issue.id)), [moving]);
 
@@ -389,12 +397,18 @@ export function IssueCell({
     return () => observer.unobserve(box);
   }, [observer]);
 
-  const slot = area.target?.cell === id ? area.target.slot : null;
+  const over = area.target?.cell === id;
+  const slot = over && area.ordered ? (area.target?.slot ?? null) : null;
   const end = virtualizer.getTotalSize();
   const before = slot === null ? undefined : virtualizer.measurementsCache[slot];
 
   return (
-    <div ref={boxRef} className={className}>
+    <div
+      ref={boxRef}
+      // Without an order the whole cell is the target, unless the issue is in it already.
+      data-over={(over && !area.ordered && activeIndex < 0) || undefined}
+      className={className}
+    >
       <ul
         ref={listRef}
         aria-label={label}

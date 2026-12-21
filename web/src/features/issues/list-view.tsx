@@ -50,7 +50,7 @@ export function ListView({
   );
 }
 
-type Sort = Exclude<IssueSort, "number">;
+export type Sort = Exclude<IssueSort, "number">;
 
 /** Takes a stored value only if the screen still offers it. */
 export function known<T extends string>(value: string, all: readonly T[]): T {

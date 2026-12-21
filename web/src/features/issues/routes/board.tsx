@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Ban, IterationCw, Plus } from "lucide-react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   aboveFirst,
   type IssueUpdate,
@@ -30,7 +31,7 @@ import { hasFilters, priorities, useIssueFilters } from "../filters";
 import { type IssueGroup, useGroups } from "../groups";
 import { CardFace, cardHeight, IssueCard } from "../issue-card";
 import { GroupHeading } from "../issue-list";
-import { known } from "../list-view";
+import { known, type Sort, SortChoice } from "../list-view";
 import { canChangeStatus, type Lookup, useLookup, useParents } from "../lookup";
 import { type NewIssueOptions, openNewIssue } from "../new-issue";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
@@ -40,6 +41,9 @@ import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
 const lanes = ["none", "epic", "assignee", "priority"] as const;
 type LaneBy = (typeof lanes)[number];
 
+const sorts = ["rank", "priority", "due", "updated", "created", "title"] as const;
+
+const storedSort = persisted<string>("board-sort", "rank");
 const storedLanes = persisted<string>("board-lanes", "none");
 const noItems: Issue[] = [];
 
@@ -50,12 +54,14 @@ export default function BoardRoute() {
   const without = project.sprints_enabled ? (["sprint_id"] as const) : (["category"] as const);
   const { filters, setFilters } = useIssueFilters(without);
   const laneBy = known(storedLanes.use(), lanes);
+  const sort = known(storedSort.use(), sorts);
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined);
   const active = sprints.data?.find((sprint) => sprint.state === "active");
 
   const query: IssueQuery = {
     ...filters,
     project_id: project.id,
+    ...(sort !== "rank" && { sort }),
     ...(project.sprints_enabled
       ? { sprint_id: ["active"] }
       : { category: ["todo", "in_progress", "done"] }),
@@ -97,6 +103,7 @@ export default function BoardRoute() {
           issues={issues.data.items}
           epics={epics}
           laneBy={laneBy}
+          sort={sort}
           lookup={lookup}
           shown={fields.shown}
           create={create}
@@ -125,6 +132,7 @@ export default function BoardRoute() {
               options={lanes.map((item) => ({ value: item, label: t(`issues.group.${item}`) }))}
               onChange={storedLanes.set}
             />
+            <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
             <FieldsMenu label={t("issues.display.cardFields")} choice={fields} />
           </DisplayMenu>
         </>
@@ -201,12 +209,22 @@ interface BoardProps {
   issues: Issue[];
   epics: Issue[] | undefined;
   laneBy: LaneBy;
+  sort: Sort;
   lookup: Lookup;
   shown: ShownFields;
   create: NewIssueOptions | null;
 }
 
-function Board({ project, issues, epics, laneBy, lookup, shown: fields, create }: BoardProps) {
+function Board({
+  project,
+  issues,
+  epics,
+  laneBy,
+  sort,
+  lookup,
+  shown: fields,
+  create,
+}: BoardProps) {
   const workspace = useWorkspace();
   const area = useRef<DragAreaHandle>(null);
   const move = useMoveIssue();
@@ -257,17 +275,28 @@ function Board({ project, issues, epics, laneBy, lookup, shown: fields, create }
     );
   };
 
+  const changeLane = (issue: Issue, lane: IssueGroup) => {
+    const change = isIn(lane, issue) ? null : laneChange(laneBy, lane.id);
+    if (change) update.mutate({ id: issue.id, ...change });
+  };
+
   const onDrop = (cell: string, moving: Issue[], after: Issue | null) => {
     const { lane, status } = readCell(cell);
     if (!lane || !status) return;
+    if (sort !== "rank") {
+      const changed = moving.filter((issue) => issue.status_id !== status.id || !isIn(lane, issue));
+      if (changed.length === 0) explainSort(sort);
+      for (const issue of changed) {
+        if (issue.status_id !== status.id) move.mutate({ id: issue.id, status_id: status.id });
+        changeLane(issue, lane);
+      }
+      return;
+    }
     let previous = after ?? aboveFirst(cellItems(lane, status), issues, moving);
     for (const issue of moving) {
       const status_id = issue.status_id === status.id ? undefined : status.id;
       move.mutate({ id: issue.id, after: previous, ...(status_id && { status_id }) });
-      if (!isIn(lane, issue)) {
-        const change = laneChange(laneBy, lane.id);
-        if (change) update.mutate({ id: issue.id, ...change });
-      }
+      changeLane(issue, lane);
       previous = issue;
     }
   };
@@ -305,6 +334,7 @@ function Board({ project, issues, epics, laneBy, lookup, shown: fields, create }
         ref={area}
         selection={selection}
         canDrop={canDrop}
+        ordered={sort === "rank"}
         onDrop={onDrop}
         cellName={cellName}
         renderOverlay={(issue) => <CardFace {...itemProps(issue)} />}
@@ -353,6 +383,15 @@ function Board({ project, issues, epics, laneBy, lookup, shown: fields, create }
       <BulkBar selection={selection} lookup={lookup} />
     </>
   );
+}
+
+/** Why an issue does not stay where it was dropped, with the way to change that. */
+function explainSort(sort: Sort) {
+  toast(t("issues.board.sorted", { sort: t(`issues.sort.${sort}`) }), {
+    id: "board-sorted",
+    description: t("issues.board.sortedDescription"),
+    action: { label: t("issues.board.useRank"), onClick: () => storedSort.set("rank") },
+  });
 }
 
 /** What an issue takes over from the lane it is dropped in. */
@@ -430,7 +469,7 @@ function BoardCell({
       gap={6}
       render={(issue) => <IssueCard {...itemProps(issue)} />}
       className={cn(
-        "min-h-20 w-72 shrink-0 rounded-lg bg-muted/50 p-1.5 pb-10",
+        "min-h-20 w-72 shrink-0 rounded-lg bg-muted/50 p-1.5 pb-10 data-over:ring-2 data-over:ring-ring",
         !allowed && "opacity-40",
       )}
     />
