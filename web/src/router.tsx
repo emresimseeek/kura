@@ -81,6 +81,13 @@ const resetPasswordRoute = createRoute({
   component: screen(() => import("@/features/auth/routes/reset-password")),
 });
 
+const verifyEmailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/verify-email",
+  validateSearch: (search): { token?: string } => ({ token: text(search.token) }),
+  component: screen(() => import("@/features/auth/routes/verify-email")),
+});
+
 /** Screens that make no sense with a session. */
 const guestRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -312,6 +319,21 @@ const securityRoute = createRoute({
   component: screen(() => import("@/features/settings/routes/security")),
 });
 
+/** The address the server links to after sign-in with a provider. */
+const accountSecurityRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/account/security",
+  beforeLoad: ({ location }) => {
+    throw redirect({ href: `/settings/security${location.searchStr}`, replace: true });
+  },
+});
+
+const calendarFeedRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/calendar",
+  component: screen(() => import("@/features/settings/routes/calendar-feed")),
+});
+
 const apiKeysRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/api-keys",
@@ -456,6 +478,7 @@ const routeTree = rootRoute.addChildren([
   setupRoute,
   inviteRoute,
   resetPasswordRoute,
+  verifyEmailRoute,
   guestRoute.addChildren([signInRoute, registerRoute, forgotPasswordRoute]),
   accountRoute.addChildren([
     startRoute,
@@ -488,6 +511,8 @@ const routeTree = rootRoute.addChildren([
       notificationsRoute,
       securityRoute,
       apiKeysRoute,
+      calendarFeedRoute,
+      accountSecurityRoute,
       workspaceSettingsRoute.addChildren([
         workspaceGeneralRoute,
         workspaceMembersRoute,

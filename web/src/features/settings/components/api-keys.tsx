@@ -1,0 +1,197 @@
+import { useQueries } from "@tanstack/react-query";
+import { KeyRound } from "lucide-react";
+import { useState } from "react";
+import { useApiKeys, useCreateApiKey, useRevokeApiKey } from "@/api/account";
+import { projectsQuery } from "@/api/projects";
+import type { ApiKey, ApiKeyScope, Project } from "@/api/types";
+import { useWorkspaces } from "@/api/workspaces";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
+import { FieldLegend, FieldSet } from "@/components/ui/field";
+import { t } from "@/i18n";
+import { formatDateTime } from "@/lib/format";
+import { CheckRow, CopyField, Form, Modal, SelectField } from "./form";
+import { Loaded, Rows, RowText } from "./layout";
+
+/** Every project the signed-in person can see, across workspaces. */
+function useAllProjects(): Project[] {
+  const workspaces = useWorkspaces().data ?? [];
+  const lists = useQueries({ queries: workspaces.map((item) => projectsQuery(item.id)) });
+  return lists.flatMap((list) => list.data ?? []);
+}
+
+/** API keys of the signed-in person, or of the agent with userId. */
+export function ApiKeys({ userId }: { userId?: string }) {
+  const keys = useApiKeys(userId);
+  const projects = useAllProjects();
+  const revoke = useRevokeApiKey();
+  const [creating, setCreating] = useState(false);
+  const [revoking, setRevoking] = useState<ApiKey | null>(null);
+
+  const create = (
+    <Button variant={userId ? "outline" : "default"} onClick={() => setCreating(true)}>
+      {t("settings.keys.create")}
+    </Button>
+  );
+  const projectNames = (key: ApiKey) => {
+    if (!key.limited) return t("settings.all");
+    const names = key.project_ids.map((id) => projects.find((item) => item.id === id)?.key ?? id);
+    return names.join(", ") || t("settings.keys.noProjects");
+  };
+
+  return (
+    <div className="grid gap-3">
+      <Loaded query={keys}>
+        {(data) => (
+          <>
+            {data.length > 0 && <div>{create}</div>}
+            <Rows
+              items={data}
+              rowKey={(key) => key.id}
+              empty={{
+                icon: KeyRound,
+                title: t("settings.keys.empty"),
+                description: t("settings.keys.emptyHint"),
+                action: create,
+              }}
+            >
+              {(key) => (
+                <>
+                  <RowText
+                    title={
+                      <>
+                        {key.name} <code className="text-muted-foreground">{key.prefix}…</code>
+                      </>
+                    }
+                    meta={
+                      <>
+                        {key.scopes.map((scope) => t(`settings.keys.scope.${scope}`)).join(", ")}
+                        {" · "}
+                        {t("settings.keys.projects")}: {projectNames(key)}
+                        {" · "}
+                        {t("settings.lastUsed")}:{" "}
+                        {key.last_used_at ? formatDateTime(key.last_used_at) : t("settings.never")}
+                        {" · "}
+                        {t("settings.expires")}:{" "}
+                        {key.expires_at ? formatDateTime(key.expires_at) : t("settings.never")}
+                      </>
+                    }
+                  />
+                  <Button variant="ghost" size="sm" onClick={() => setRevoking(key)}>
+                    {t("settings.revoke")}
+                  </Button>
+                </>
+              )}
+            </Rows>
+          </>
+        )}
+      </Loaded>
+      <Modal open={creating} onOpenChange={setCreating} title={t("settings.keys.create")}>
+        <NewKey userId={userId} projects={projects} onDone={() => setCreating(false)} />
+      </Modal>
+      <ConfirmDialog
+        open={revoking !== null}
+        onOpenChange={() => setRevoking(null)}
+        title={t("settings.keys.revokeTitle", { name: revoking?.name ?? "" })}
+        description={t("settings.keys.revokeHint")}
+        confirmLabel={t("settings.revoke")}
+        onConfirm={() => revoke.mutateAsync(revoking?.id ?? "")}
+      />
+    </div>
+  );
+}
+
+const scopeNames: ApiKeyScope[] = ["read", "write", "delete"];
+const expiryDays = [7, 30, 90, 365];
+
+function NewKey({
+  userId,
+  projects,
+  onDone,
+}: {
+  userId?: string;
+  projects: Project[];
+  onDone: () => void;
+}) {
+  const create = useCreateApiKey();
+  const [name, setName] = useState("");
+  const [scopes, setScopes] = useState<ApiKeyScope[]>(["read", "write"]);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [days, setDays] = useState("90");
+
+  if (create.data) {
+    return (
+      <div className="grid gap-4">
+        <CopyField label={t("settings.keys.token")} value={create.data.token} once />
+        <Button onClick={onDone}>{t("settings.done")}</Button>
+      </div>
+    );
+  }
+  const toggle = <T,>(list: T[], item: T, on: boolean) =>
+    on ? [...list, item] : list.filter((other) => other !== item);
+
+  return (
+    <Form
+      onSubmit={() =>
+        create.mutateAsync({
+          user_id: userId,
+          name,
+          scopes,
+          project_ids: chosen,
+          expires_at: days ? Date.now() + Number(days) * 86_400_000 : undefined,
+        })
+      }
+      submitLabel={t("settings.keys.create")}
+      pending={create.isPending}
+      error={create.error}
+    >
+      <TextField
+        label={t("settings.name")}
+        required
+        maxLength={60}
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+      />
+      <FieldSet className="gap-2">
+        <FieldLegend variant="label">{t("settings.keys.scopes")}</FieldLegend>
+        {scopeNames.map((scope) => (
+          <CheckRow
+            key={scope}
+            label={t(`settings.keys.scope.${scope}`)}
+            checked={scopes.includes(scope)}
+            // Every key can read.
+            disabled={scope === "read"}
+            onChange={(on) => setScopes(toggle(scopes, scope, on))}
+          />
+        ))}
+      </FieldSet>
+      {projects.length > 0 && (
+        <FieldSet className="max-h-40 gap-2 overflow-y-auto">
+          <FieldLegend variant="label">{t("settings.keys.projects")}</FieldLegend>
+          <p className="text-muted-foreground">{t("settings.keys.projectsHint")}</p>
+          {projects.map((project) => (
+            <CheckRow
+              key={project.id}
+              label={`${project.name} (${project.key})`}
+              checked={chosen.includes(project.id)}
+              onChange={(on) => setChosen(toggle(chosen, project.id, on))}
+            />
+          ))}
+        </FieldSet>
+      )}
+      <SelectField
+        label={t("settings.keys.expiry")}
+        value={days}
+        onChange={setDays}
+        options={[
+          ...expiryDays.map((value) => ({
+            value: String(value),
+            label: t("settings.keys.days", { count: value }),
+          })),
+          { value: "", label: t("settings.keys.noExpiry") },
+        ]}
+      />
+    </Form>
+  );
+}

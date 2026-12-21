@@ -1,11 +1,194 @@
-import { Placeholder } from "@/components/placeholder";
+import { useState } from "react";
+import {
+  useNotificationSettings,
+  useSaveNotificationRule,
+  useSaveNotificationSettings,
+} from "@/api/account";
+import { useInstance } from "@/api/instance";
+import { useProjects } from "@/api/projects";
+import type { NotificationRule, NotificationSettings, Workspace } from "@/api/types";
+import { useWorkspaces } from "@/api/workspaces";
+import { FormError } from "@/components/error-state";
+import { Button } from "@/components/ui/button";
+import { FieldGroup, FieldLegend, FieldSet } from "@/components/ui/field";
 import { t } from "@/i18n";
+import { CheckRow, Form, Modal, SelectField, SwitchRow } from "../components/form";
+import { Loaded, Row, RowText, Section } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
+const kinds = ["assigned", "mentioned", "commented", "status", "due"] as const;
+const reminders = [60, 240, 1440, 2880, 10080];
+
+function reminderLabel(minutes: number) {
+  if (minutes % 1440 === 0) return t("settings.notifications.days", { count: minutes / 1440 });
+  if (minutes % 60 === 0) return t("settings.notifications.hours", { count: minutes / 60 });
+  return t("settings.notifications.minutes", { count: minutes });
+}
+
 export default function NotificationsRoute() {
+  const settings = useNotificationSettings();
   return (
     <SettingsPage title={t("settings.page.notifications")}>
-      <Placeholder />
+      <Loaded query={settings}>
+        {(data) => (
+          <>
+            <Personal settings={data} />
+            <PerWorkspace rules={data.workspaces} />
+          </>
+        )}
+      </Loaded>
     </SettingsPage>
+  );
+}
+
+function Personal({ settings }: { settings: NotificationSettings }) {
+  const save = useSaveNotificationSettings();
+  const email = useInstance().data?.email ?? false;
+  const minutes = [...new Set([...reminders, settings.due_reminder_minutes])].sort((a, b) => a - b);
+
+  return (
+    <Section title={t("settings.notifications.kinds")}>
+      <FieldGroup className="max-w-md">
+        <FieldSet className="gap-2">
+          <FieldLegend className="sr-only">{t("settings.notifications.kinds")}</FieldLegend>
+          {kinds.map((kind) => (
+            <CheckRow
+              key={kind}
+              label={t(`settings.notifications.kind.${kind}`)}
+              checked={settings.kinds.includes(kind)}
+              disabled={save.isPending}
+              onChange={(on) =>
+                save.mutate({
+                  kinds: on
+                    ? [...settings.kinds, kind]
+                    : settings.kinds.filter((item) => item !== kind),
+                })
+              }
+            />
+          ))}
+        </FieldSet>
+        <SwitchRow
+          label={t("settings.notifications.email")}
+          description={email ? undefined : t("settings.notifications.noEmail")}
+          checked={settings.email}
+          disabled={!email || save.isPending}
+          onChange={(on) => save.mutate({ email: on })}
+        />
+        <SelectField
+          label={t("settings.notifications.reminder")}
+          value={String(settings.due_reminder_minutes)}
+          options={minutes.map((value) => ({ value: String(value), label: reminderLabel(value) }))}
+          onChange={(value) => save.mutate({ due_reminder_minutes: Number(value) })}
+        />
+        <FormError error={save.error} />
+      </FieldGroup>
+    </Section>
+  );
+}
+
+function PerWorkspace({ rules }: { rules: NotificationRule[] }) {
+  const workspaces = useWorkspaces().data ?? [];
+  const [editing, setEditing] = useState<Workspace | null>(null);
+  const ruleOf = (id: string) => rules.find((rule) => rule.workspace_id === id);
+  if (workspaces.length === 0) return null;
+
+  return (
+    <Section title={t("settings.notifications.perWorkspace")}>
+      <ul className="divide-y border-y">
+        {workspaces.map((workspace) => {
+          const rule = ruleOf(workspace.id);
+          const state = !rule ? "usesDefault" : rule.enabled ? "custom" : "silenced";
+          return (
+            <Row key={workspace.id}>
+              <RowText title={workspace.name} meta={t(`settings.notifications.${state}`)} />
+              <Button variant="outline" size="sm" onClick={() => setEditing(workspace)}>
+                {t("common.edit")}
+              </Button>
+            </Row>
+          );
+        })}
+      </ul>
+      <Modal
+        open={editing !== null}
+        onOpenChange={() => setEditing(null)}
+        title={editing?.name ?? ""}
+      >
+        {editing && (
+          <RuleForm
+            workspaceId={editing.id}
+            rule={ruleOf(editing.id)}
+            onDone={() => setEditing(null)}
+          />
+        )}
+      </Modal>
+    </Section>
+  );
+}
+
+function RuleForm({
+  workspaceId,
+  rule,
+  onDone,
+}: {
+  workspaceId: string;
+  rule: NotificationRule | undefined;
+  onDone: () => void;
+}) {
+  const save = useSaveNotificationRule(workspaceId);
+  const projects = useProjects(workspaceId).data ?? [];
+  const [enabled, setEnabled] = useState(rule?.enabled ?? true);
+  const [email, setEmail] = useState(rule?.email ?? false);
+  const [chosen, setChosen] = useState<string[] | null>(rule?.project_ids ?? null);
+
+  return (
+    <Form
+      onSubmit={async () => {
+        await save.mutateAsync({ enabled, email, project_ids: chosen });
+        onDone();
+      }}
+      submitLabel={t("common.save")}
+      pending={save.isPending}
+      error={save.error}
+    >
+      <SwitchRow
+        label={t("settings.notifications.enabled")}
+        checked={enabled}
+        onChange={setEnabled}
+      />
+      {enabled && (
+        <>
+          <SwitchRow
+            label={t("settings.notifications.ruleEmail")}
+            checked={email}
+            onChange={setEmail}
+          />
+          <CheckRow
+            label={t("settings.notifications.allProjects")}
+            checked={chosen === null}
+            onChange={(all) => setChosen(all ? null : [])}
+          />
+          {chosen &&
+            projects.map((project) => (
+              <CheckRow
+                key={project.id}
+                label={project.name}
+                checked={chosen.includes(project.id)}
+                onChange={(on) =>
+                  setChosen(on ? [...chosen, project.id] : chosen.filter((id) => id !== project.id))
+                }
+              />
+            ))}
+        </>
+      )}
+      {rule && (
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => save.mutate(null, { onSuccess: onDone })}
+        >
+          {t("settings.notifications.useDefault")}
+        </Button>
+      )}
+    </Form>
   );
 }

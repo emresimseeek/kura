@@ -1,11 +1,199 @@
-import { Placeholder } from "@/components/placeholder";
+import { useState } from "react";
+import {
+  useAccount,
+  useChangePassword,
+  useEndSession,
+  useSessions,
+  useUnlinkProvider,
+} from "@/api/account";
+import { ApiError, apiUrl } from "@/api/client";
+import { useInstance } from "@/api/instance";
+import type { ErrorCode, Provider, Session } from "@/api/types";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { FormError } from "@/components/error-state";
+import { TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { formatDateTime, formatRelative } from "@/lib/format";
+import { Form } from "../components/form";
+import { Loaded, Row, RowText, Section } from "../components/layout";
+import { TwoFactor } from "../components/two-factor";
 import { SettingsPage } from "../settings-page";
+
+const providerNames: Record<Provider, string> = { google: "Google", github: "GitHub" };
 
 export default function SecurityRoute() {
   return (
     <SettingsPage title={t("settings.page.security")}>
-      <Placeholder />
+      <Password />
+      <TwoFactor />
+      <Providers />
+      <Sessions />
     </SettingsPage>
+  );
+}
+
+function Password() {
+  const account = useAccount();
+  const change = useChangePassword();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const label = account.has_password
+    ? t("settings.security.changePassword")
+    : t("settings.security.setPassword");
+
+  return (
+    <Section title={t("settings.security.password")}>
+      <div className="max-w-md">
+        <Form
+          inline
+          onSubmit={async () => {
+            await change.mutateAsync({ current: current || undefined, next });
+            setCurrent("");
+            setNext("");
+          }}
+          submitLabel={label}
+          pending={change.isPending}
+          error={change.error}
+        >
+          {account.has_password && (
+            <TextField
+              label={t("settings.security.current")}
+              type="password"
+              autoComplete="current-password"
+              required
+              value={current}
+              onChange={(event) => setCurrent(event.target.value)}
+            />
+          )}
+          <TextField
+            label={t("auth.newPassword")}
+            type="password"
+            autoComplete="new-password"
+            description={t("auth.passwordHint")}
+            required
+            minLength={10}
+            value={next}
+            onChange={(event) => setNext(event.target.value)}
+          />
+          {change.isSuccess && <p role="status">{t("settings.security.passwordSaved")}</p>}
+        </Form>
+      </div>
+    </Section>
+  );
+}
+
+function Providers() {
+  const account = useAccount();
+  const offered = useInstance().data?.providers ?? [];
+  const unlink = useUnlinkProvider();
+  const [removing, setRemoving] = useState<Provider | null>(null);
+  // Set by the server when it sends the browser back from a provider.
+  const [result] = useState(() => new URLSearchParams(window.location.search));
+  const shown = [...new Set([...offered, ...account.providers])];
+  if (shown.length === 0) return null;
+  const linked = result.get("linked") as Provider | null;
+  const failure = result.get("error");
+  const name = removing ? providerNames[removing] : "";
+
+  return (
+    <Section title={t("settings.security.providers")}>
+      {linked && account.providers.includes(linked) && (
+        <p role="status" className="mb-2">
+          {t("settings.security.linked", { name: providerNames[linked] })}
+        </p>
+      )}
+      <FormError error={failure ? new ApiError(400, failure as ErrorCode, "") : null} />
+      <ul className="divide-y border-y">
+        {shown.map((provider) => (
+          <Row key={provider}>
+            <RowText title={providerNames[provider]} />
+            {account.providers.includes(provider) ? (
+              <Button variant="outline" size="sm" onClick={() => setRemoving(provider)}>
+                {t("settings.security.unlink", { name: providerNames[provider] })}
+              </Button>
+            ) : (
+              <Button variant="outline" size="sm" asChild>
+                <a href={apiUrl(`/auth/oauth/${provider}`)}>
+                  {t("settings.security.link", { name: providerNames[provider] })}
+                </a>
+              </Button>
+            )}
+          </Row>
+        ))}
+      </ul>
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={() => setRemoving(null)}
+        title={t("settings.security.unlink", { name })}
+        description={t("settings.security.unlinkHint", { name })}
+        confirmLabel={t("settings.security.unlink", { name })}
+        onConfirm={() => unlink.mutateAsync(removing ?? "")}
+      />
+    </Section>
+  );
+}
+
+function Sessions() {
+  const sessions = useSessions();
+  const end = useEndSession();
+  /** A session, or "others" for all but this one. */
+  const [ending, setEnding] = useState<Session | "others" | null>(null);
+  const label =
+    ending === "others" ? t("settings.security.endOthers") : t("settings.security.endSession");
+
+  return (
+    <Section
+      title={t("settings.security.sessions")}
+      actions={
+        (sessions.data?.length ?? 0) > 1 && (
+          <Button variant="outline" size="sm" onClick={() => setEnding("others")}>
+            {t("settings.security.endOthers")}
+          </Button>
+        )
+      }
+    >
+      <Loaded query={sessions}>
+        {(data) => (
+          <ul className="divide-y border-y">
+            {data.map((session) => (
+              <Row key={session.id}>
+                <RowText
+                  title={session.user_agent || t("settings.security.unknownDevice")}
+                  meta={
+                    <>
+                      {session.ip}
+                      {" · "}
+                      <span title={formatDateTime(session.last_seen_at)}>
+                        {t("settings.security.lastSeen", {
+                          time: formatRelative(session.last_seen_at),
+                        })}
+                      </span>
+                    </>
+                  }
+                />
+                {session.current ? (
+                  <span className="text-muted-foreground">
+                    {t("settings.security.thisSession")}
+                  </span>
+                ) : (
+                  <Button variant="ghost" size="sm" onClick={() => setEnding(session)}>
+                    {t("settings.security.endSession")}
+                  </Button>
+                )}
+              </Row>
+            ))}
+          </ul>
+        )}
+      </Loaded>
+      <ConfirmDialog
+        open={ending !== null}
+        onOpenChange={() => setEnding(null)}
+        title={label}
+        description={t("settings.security.endSessionHint")}
+        confirmLabel={label}
+        onConfirm={() => end.mutateAsync(ending === "others" ? null : (ending?.id ?? null))}
+      />
+    </Section>
   );
 }

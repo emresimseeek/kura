@@ -3,13 +3,13 @@ import {
   Bug,
   FlaskConical,
   Lightbulb,
+  ListTree,
   type LucideIcon,
   MessageCircleQuestion,
   Rocket,
   Shield,
   Sparkles,
   SquareCheck,
-  SquareStack,
   Wrench,
   Zap,
 } from "lucide-react";
@@ -136,28 +136,28 @@ export function StatusIcon({
   }
 }
 
-/** Names that can be stored in IssueType.icon. */
+/** Lucide names that can be stored in IssueType.icon. */
 export const issueTypeIcons: Record<string, LucideIcon> = {
-  epic: Zap,
-  story: Bookmark,
-  task: SquareCheck,
+  zap: Zap,
+  bookmark: Bookmark,
+  "square-check": SquareCheck,
   bug: Bug,
-  subtask: SquareStack,
-  feature: Sparkles,
-  improvement: Wrench,
-  idea: Lightbulb,
-  question: MessageCircleQuestion,
-  research: FlaskConical,
-  release: Rocket,
-  security: Shield,
+  "list-tree": ListTree,
+  sparkles: Sparkles,
+  wrench: Wrench,
+  lightbulb: Lightbulb,
+  "message-circle-question": MessageCircleQuestion,
+  "flask-conical": FlaskConical,
+  rocket: Rocket,
+  shield: Shield,
 };
 
-const levelIcons = { epic: "epic", standard: "task", subtask: "subtask" };
+const levelIcons = { epic: "zap", standard: "square-check", subtask: "list-tree" };
 const iconColors: Record<string, string> = {
-  epic: "purple",
-  story: "green",
+  zap: "purple",
+  bookmark: "green",
   bug: "red",
-  feature: "teal",
+  sparkles: "teal",
 };
 
 export function IssueTypeIcon({

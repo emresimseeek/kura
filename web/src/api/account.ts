@@ -2,6 +2,7 @@ import {
   type QueryClient,
   queryOptions,
   useMutation,
+  useQuery,
   useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
@@ -9,7 +10,20 @@ import { setLocale } from "@/i18n";
 import { clearDrafts } from "@/lib/drafts";
 import { api } from "./client";
 import { keys } from "./keys";
-import type { Account } from "./types";
+import type {
+  Account,
+  ApiKey,
+  ApiKeyScope,
+  CalendarFeed,
+  NewApiKey,
+  NotificationRule,
+  NotificationSettings,
+  OwnInvitation,
+  Session,
+  TwoFactorSetup,
+  Workspace,
+} from "./types";
+import { useAction } from "./use-action";
 
 export const accountQuery = queryOptions({
   queryKey: keys.account,
@@ -63,4 +77,171 @@ export function useSignOut() {
       window.location.assign("/sign-in");
     },
   });
+}
+
+/** Puts the account the server answered with into the cache. */
+function useAccountChange<Input>(mutationFn: (input: Input) => Promise<Account>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: (account) => queryClient.setQueryData(keys.account, account),
+    meta: { silent: true },
+  });
+}
+
+export function useUploadAvatar() {
+  return useAccountChange((file: File) => api.upload<Account>("/me/avatar", file));
+}
+
+export function useRemoveAvatar() {
+  return useAccountChange(() => api.patch<Account>("/me", { avatar_file_id: "" }));
+}
+
+export function useResendVerification() {
+  return useAction(() => api.post("/me/verify-email"));
+}
+
+export function useDeleteAccount() {
+  return useMutation({
+    mutationFn: (password: string) => api.post("/me/delete", { password }),
+    onSuccess: () => {
+      clearDrafts();
+      window.location.assign("/sign-in");
+    },
+    meta: { silent: true },
+  });
+}
+
+/** Open invitations to the verified address of the account. */
+export function useOwnInvitations() {
+  return useQuery({
+    queryKey: keys.ownInvitations,
+    queryFn: ({ signal }) => api.get<OwnInvitation[]>("/me/invitations", undefined, signal),
+  });
+}
+
+export function useAnswerInvitation() {
+  return useAction(
+    ({ id, accept }: { id: string; accept: boolean }) =>
+      api.post<Workspace | undefined>(`/me/invitations/${id}/${accept ? "accept" : "decline"}`),
+    [keys.ownInvitations, keys.workspaces],
+  );
+}
+
+export function useChangePassword() {
+  return useAction(
+    (input: { current?: string; next: string }) => api.post("/me/password", input),
+    [keys.account],
+  );
+}
+
+export function useSessions() {
+  return useQuery({
+    queryKey: keys.sessions,
+    queryFn: ({ signal }) => api.get<Session[]>("/me/sessions", undefined, signal),
+  });
+}
+
+/** Without an ID, every session but this one ends. */
+export function useEndSession() {
+  return useAction(
+    (id: string | null) => api.delete(id ? `/me/sessions/${id}` : "/me/sessions"),
+    [keys.sessions],
+  );
+}
+
+export function useStartTwoFactor() {
+  return useAction((password: string) => api.post<TwoFactorSetup>("/me/two-factor", { password }));
+}
+
+/** The account is loaded again by the caller, after the recovery codes were seen. */
+export function useConfirmTwoFactor() {
+  return useAction((code: string) =>
+    api.post<{ recovery_codes: string[] }>("/me/two-factor/confirm", { code }),
+  );
+}
+
+export function useDisableTwoFactor() {
+  return useAction(
+    (password: string) => api.post("/me/two-factor/disable", { password }),
+    [keys.account],
+  );
+}
+
+export function useUnlinkProvider() {
+  return useAction((provider: string) => api.delete(`/me/providers/${provider}`), [keys.account]);
+}
+
+/** The keys of the signed-in person, or of an agent they own. */
+export function useApiKeys(userId?: string) {
+  return useQuery({
+    queryKey: keys.apiKeys(userId),
+    queryFn: ({ signal }) => api.get<ApiKey[]>("/me/api-keys", { user_id: userId }, signal),
+  });
+}
+
+export interface ApiKeyInput {
+  user_id?: string;
+  name: string;
+  scopes: ApiKeyScope[];
+  project_ids: string[];
+  expires_at?: number;
+}
+
+/** The answer holds the token. The server shows it only this once. */
+export function useCreateApiKey() {
+  return useAction(
+    (input: ApiKeyInput) => api.post<NewApiKey>("/me/api-keys", input),
+    [["account", "api-keys"]],
+  );
+}
+
+export function useRevokeApiKey() {
+  return useAction((id: string) => api.delete(`/me/api-keys/${id}`), [["account", "api-keys"]]);
+}
+
+export function useNotificationSettings() {
+  return useQuery({
+    queryKey: keys.notificationSettings,
+    queryFn: ({ signal }) =>
+      api.get<NotificationSettings>("/me/notification-settings", undefined, signal),
+  });
+}
+
+export function useSaveNotificationSettings() {
+  return useAction(
+    (input: Partial<Omit<NotificationSettings, "workspaces">>) =>
+      api.patch("/me/notification-settings", input),
+    [keys.notificationSettings],
+  );
+}
+
+/** A rule replaces the personal settings for one workspace. Null removes it. */
+export function useSaveNotificationRule(workspaceId: string) {
+  const path = `/me/notification-settings/workspaces/${workspaceId}`;
+  return useAction(
+    (rule: Omit<NotificationRule, "workspace_id"> | null) =>
+      rule ? api.put(path, rule) : api.delete(path),
+    [keys.notificationSettings],
+  );
+}
+
+export function useCalendarFeed() {
+  return useQuery({
+    queryKey: keys.calendarFeed,
+    queryFn: ({ signal }) => api.get<CalendarFeed>("/me/calendar-feed", undefined, signal),
+  });
+}
+
+/** Creates or replaces the feed. Only this answer holds the address. */
+export function useCreateCalendarFeed() {
+  return useAction(
+    (projectId: string | undefined) =>
+      api.post<CalendarFeed>("/me/calendar-feed", { project_id: projectId }),
+    [keys.calendarFeed],
+  );
+}
+
+export function useDeleteCalendarFeed() {
+  return useAction(() => api.delete("/me/calendar-feed"), [keys.calendarFeed]);
 }

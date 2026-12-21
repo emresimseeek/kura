@@ -1,13 +1,49 @@
-import { Placeholder } from "@/components/placeholder";
+import { useForm } from "react-hook-form";
+import { api } from "@/api/client";
+import { useInstance } from "@/api/instance";
+import { useAction } from "@/api/use-action";
+import { FormError } from "@/components/error-state";
+import { TextSkeleton } from "@/components/skeletons";
+import { TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { rules } from "../fields";
+import { AuthShell, BackToSignIn } from "../shell";
 
 export default function ForgotPasswordRoute() {
+  const instance = useInstance().data;
+  const send = useAction((email: string) => api.post("/auth/forgot-password", { email }));
+  const form = useForm({ defaultValues: { email: "" } });
+  if (!instance) return <TextSkeleton />;
+
+  const submit = form.handleSubmit(({ email }) => send.mutate(email));
   return (
-    <main className="mx-auto flex min-h-full max-w-sm flex-col justify-center p-6">
-      <h1 className="text-center font-semibold text-lg tracking-tight">
-        {t("auth.forgotPassword.title")}
-      </h1>
-      <Placeholder />
-    </main>
+    <AuthShell
+      title={t("auth.forgot.title")}
+      description={instance.email ? t("auth.forgot.description") : t("auth.forgot.noEmail")}
+    >
+      {instance.email &&
+        (send.isSuccess ? (
+          <p role="status" className="text-center">
+            {t("auth.forgot.sent", { email: send.variables })}
+          </p>
+        ) : (
+          <form onSubmit={submit} noValidate className="grid gap-4">
+            <TextField
+              label={t("auth.email")}
+              type="email"
+              autoComplete="email"
+              autoFocus
+              error={form.formState.errors.email?.message}
+              {...form.register("email", rules().email)}
+            />
+            <FormError error={send.error} />
+            <Button type="submit" pending={send.isPending}>
+              {t("auth.forgot.submit")}
+            </Button>
+          </form>
+        ))}
+      <BackToSignIn />
+    </AuthShell>
   );
 }

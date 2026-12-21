@@ -1,13 +1,44 @@
-import { Placeholder } from "@/components/placeholder";
+import { Link, useSearch } from "@tanstack/react-router";
+import { useInstance } from "@/api/instance";
+import { TextSkeleton } from "@/components/skeletons";
 import { t } from "@/i18n";
+import { ProviderButtons } from "../providers";
+import { RegisterForm } from "../register-form";
+import { AuthShell, BackToSignIn, linkClass } from "../shell";
 
 export default function RegisterRoute() {
+  const instance = useInstance().data;
+  const { invite, redirect } = useSearch({ strict: false });
+  if (!instance) return <TextSkeleton />;
+
+  // An invitation works while sign-up is closed, and its own screen knows the address.
+  if (invite) {
+    return (
+      <AuthShell title={t("auth.register.title")}>
+        <p className="text-center">
+          <Link to="/invite/$token" params={{ token: invite }} className={linkClass}>
+            {t("auth.invite.title")}
+          </Link>
+        </p>
+      </AuthShell>
+    );
+  }
+  if (instance.registration !== "open") {
+    return (
+      <AuthShell title={t("auth.register.title")} description={t("auth.register.closed")}>
+        <BackToSignIn />
+      </AuthShell>
+    );
+  }
   return (
-    <main className="mx-auto flex min-h-full max-w-sm flex-col justify-center p-6">
-      <h1 className="text-center font-semibold text-lg tracking-tight">
-        {t("auth.register.title")}
-      </h1>
-      <Placeholder />
-    </main>
+    <AuthShell title={t("auth.register.title")}>
+      <RegisterForm submitLabel={t("auth.register.submit")} redirect={redirect} />
+      <ProviderButtons />
+      <p className="text-center">
+        <Link to="/sign-in" search={{ redirect }} className={linkClass}>
+          {t("auth.register.haveAccount")}
+        </Link>
+      </p>
+    </AuthShell>
   );
 }
