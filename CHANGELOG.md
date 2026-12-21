@@ -13,10 +13,16 @@ All notable changes are listed here. The format follows
 - Project and workspace wikis with nested pages, templates, revisions and links
   between pages and issues.
 - Search over issues, pages and comments.
-- Email and password sign-in, optional Google and GitHub sign-in and optional
-  two-factor sign-in.
+- Email and password sign-in, email verification, optional Google and GitHub
+  sign-in and optional two-factor sign-in.
+- Workspace roles, invitations and limits to chosen projects.
+- Public read-only projects.
+- Notifications in the app and by email, live updates and a calendar feed.
+- Burndown and velocity reports, status transition rules and recurring issues.
+- Administration: users, workspaces, settings, audit log and system state.
 - REST API, MCP server, scoped API keys, agent users and signed webhooks.
-- Export to CSV, JSON and Markdown, import from CSV and JSON, and backups.
+- Export to CSV, JSON and Markdown, and import from CSV and JSON.
+- Backup, restore and nightly backups; command line account recovery.
 - English and Turkish interface.
 - SQLite or PostgreSQL, one binary and a container image.
 

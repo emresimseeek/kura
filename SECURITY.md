@@ -16,11 +16,17 @@ Fixes go into the latest release. Update before reporting if you can.
 ## Running Kura safely
 
 - Serve it over HTTPS, and set `KURA_BASE_URL` to that address.
-- Set `KURA_TRUST_PROXY=true` only behind a reverse proxy that overwrites
-  `X-Forwarded-For`.
+- Set `KURA_TRUST_PROXY=true` only if every request comes through a reverse
+  proxy that sets or appends to `X-Forwarded-For`.
 - Create the first account right after starting. It becomes the administrator.
 - Give API keys only the scopes and projects they need.
-- Protect the data folder and backups. They hold your content and the key that
-  encrypts two-factor secrets.
+- Protect the data folder and backups. Both hold your content. The data folder
+  also holds `secret.key`, which encrypts two-factor and webhook secrets;
+  backups do not include it, so keep it separately.
+- Check the signature of every webhook, and rotate the secret if it may have
+  leaked.
+- Treat calendar feed addresses as secrets: anyone who has one can read it.
+- Before making a project public, read
+  [what that reveals](docs/install.md#public-projects).
 - Treat issue and page text as untrusted input to any agent that reads it. See
   [docs/agents.md](docs/agents.md).

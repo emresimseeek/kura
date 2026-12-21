@@ -1,11 +1,16 @@
 # Installation
 
 Start with the quick start in the [README](../README.md). This page covers what
-comes after. Run one Kura instance per database.
+comes after: [reverse proxy](#reverse-proxy), [PostgreSQL](#postgresql),
+[sizing](#sizing), [backups](#backups), [upgrading](#upgrading),
+[commands](#commands), [accounts](#accounts),
+[sign-in providers](#google-and-github-sign-in),
+[public projects](#public-projects), [import and export](#import-and-export)
+and the [calendar feed](#calendar-feed).
 
 ## Reverse proxy
 
-Run a proxy on the same machine to add HTTPS. Then tell Kura its public address
+Kura serves plain HTTP. Run a proxy on the same machine to add HTTPS. Then tell Kura its public address
 and that the proxy can be trusted for client addresses:
 
 ```sh
@@ -16,13 +21,14 @@ KURA_TRUST_PROXY=true
 With Compose, put these lines in `.env` and run `docker compose up -d`.
 
 Set `KURA_TRUST_PROXY=true` only if every request comes through the proxy and
-the proxy overwrites `X-Forwarded-For`. Otherwise a client can fake its address
+the proxy sets `X-Forwarded-For` or appends to it. Kura takes the last address
+in the header. If clients can reach Kura directly, they can fake their address
 and get around sign-in rate limits.
 
 ### Caddy
 
-Caddy gets a certificate, passes WebSocket connections and replaces
-`X-Forwarded-For` from untrusted clients by default.
+Caddy gets a certificate, passes WebSocket connections and by default ignores an
+`X-Forwarded-For` sent by an untrusted client.
 
 ```caddy
 kura.example.com {
@@ -64,9 +70,10 @@ server {
 
 ## PostgreSQL
 
-SQLite needs no setup and suits most teams. To use PostgreSQL instead, choose it
-before adding data: changing `KURA_DATABASE_URL` later does not move anything.
-Kura is tested with PostgreSQL 18.
+SQLite needs no setup. To use PostgreSQL instead, it is simplest to choose it
+before adding data: changing `KURA_DATABASE_URL` alone does not move anything.
+To move later, make a [backup](#backups) and restore it with the new setting.
+CI runs against PostgreSQL 18.
 
 With Compose, uncomment the blocks marked "PostgreSQL" in `compose.yaml`
 (replacing the first `KURA_DATABASE_URL` line), then:
@@ -84,9 +91,29 @@ KURA_DATABASE_URL='postgres://kura:PASSWORD@db.example.com:5432/kura?sslmode=ver
 
 Uploaded files stay in the data folder even with PostgreSQL.
 
+## Sizing
+
+No memory, processor or load figures have been measured, so none are given.
+What is known:
+
+- One Kura instance per database. It cannot be spread over several machines.
+- Keep the SQLite data folder on a local disk. SQLite's write-ahead log does not
+  work over a network file system.
+- With PostgreSQL, Kura opens at most 10 connections.
+- Disk holds the database, uploaded files (identical files are stored once),
+  nightly backups and the database copies made before upgrades. Each backup is
+  a full one.
+- A backup also needs temporary room next to its target for a copy of the
+  database and the new archive.
+- Uploads are limited to `KURA_MAX_UPLOAD_MB` each.
+
+Settings, Administration, System shows memory in use, database size, free disk
+space and the last backup.
+
 ## Backups
 
-`kura backup` writes the database and files into one archive, on both databases:
+`kura backup` writes the database and files into one archive, on both databases.
+The server can keep running.
 
 ```sh
 # binary, run with the same KURA_* settings as the server
@@ -97,14 +124,66 @@ docker compose exec kura /usr/local/bin/kura backup /data/kura-backup.tar.gz
 docker compose cp kura:/data/kura-backup.tar.gz ./kura-$(date +%F).tar.gz
 ```
 
-Keep copies on another machine, and test a restore now and then. Keep
-`secret.key` from the data folder (or your `KURA_SECRET_KEY`) with them; without
-it, two-factor secrets and webhook secrets cannot be decrypted.
+The secret key is **not** in the archive. Keep `secret.key` from the data folder
+(with Compose: `docker compose cp kura:/data/secret.key .`), or your
+`KURA_SECRET_KEY`, in another safe place. Keep copies on another machine, and
+test a restore now and then.
 
-### Full copy and restore
+### Nightly backups
 
-A copy of the stopped data folder is a complete SQLite backup. With a binary,
-stop the server and copy the folder; to restore, put it back. With Compose:
+With `KURA_BACKUP_DIR` set, the server writes `kura-nightly-YYYY-MM-DD.tar.gz`
+there once a day after 03:00 server time and keeps the last `KURA_BACKUP_KEEP`
+(7 by default). With Compose, add the lines under `environment` in
+`compose.yaml`; `.env` alone does not reach the container.
+
+```yaml
+      KURA_BACKUP_DIR: /data/backups
+      KURA_BACKUP_KEEP: "7"
+```
+
+A folder inside the data volume does not protect against losing that disk. Copy
+the files elsewhere.
+
+### Restore
+
+`kura restore ARCHIVE` fills an empty installation: a database without accounts.
+Use a new data folder (and, with PostgreSQL, a new database) on which the server
+has not been started. A SQLite backup can be restored into PostgreSQL and the
+other way round. A backup from a newer version of Kura is refused.
+
+Put the old secret key in place first, as `secret.key` in the data folder or as
+`KURA_SECRET_KEY`.
+
+```sh
+# binary
+mkdir -m 700 data && cp /safe/place/secret.key data/
+./kura restore kura-backup.tar.gz
+./kura serve
+```
+
+With Compose, on a new machine, with `kura-backup.tar.gz` and `secret.key` in
+the current folder:
+
+```sh
+docker compose create
+docker run --rm -v kura_data:/data -v "$PWD":/backup:ro alpine sh -c \
+  'cp /backup/kura-backup.tar.gz /backup/secret.key /data/ && chown 65532:65532 /data/kura-backup.tar.gz /data/secret.key'
+docker compose run --rm kura restore /data/kura-backup.tar.gz
+docker compose up -d
+```
+
+Without `secret.key`, leave it out of the commands (or set `KURA_SECRET_KEY` in
+`.env`). If the key is lost, add `--new-key` after `restore`: two-factor sign-in
+and webhooks are then switched off.
+
+After a restore everybody signs in again, and webhook deliveries and emails that
+were waiting are not sent.
+
+### Copy of the data folder
+
+A copy of the stopped data folder is also a complete SQLite backup, secret key
+included. With a binary, stop the server and copy the folder; to restore, put it
+back. With Compose:
 
 ```sh
 # copy
@@ -120,7 +199,7 @@ docker run --rm -v kura_data:/data -v "$PWD":/backup alpine \
 docker compose start kura
 ```
 
-With PostgreSQL, the copy above holds only files and the secret key. Dump the
+With PostgreSQL, this copy holds only files and the secret key. Dump the
 database at the same time, with Kura stopped:
 
 ```sh
@@ -130,35 +209,89 @@ docker compose exec db pg_dump -U kura -Fc kura > kura-db.dump
 docker compose exec -T db pg_restore -U kura -d kura --clean --if-exists < kura-db.dump
 ```
 
-## Updating
+## Upgrading
 
 1. Read the [changelog](../CHANGELOG.md).
-2. Back up.
+2. [Back up](#backups), and check that you have the secret key.
 3. Compose: `docker compose pull && docker compose up -d`. To stay on one
-   version, set `KURA_VERSION=0.1.0` in `.env` and raise it when you update.
-   Binary: stop, replace the file, start.
+   version, set `KURA_VERSION` in `.env` (for example `0.1.0`) and raise it when
+   you update. Binary: stop, replace the file, start.
 
-Database changes run at startup and only move forward. Before changing an
-existing SQLite database, Kura copies it to `kura.db.before-<change>` in the data
-folder. It does not do this for PostgreSQL. To go back to an older version,
-restore the backup made before the update.
+Database changes run at startup and only move forward. `kura migrate` applies
+them without starting the server. Before changing an existing SQLite database,
+Kura copies it to `kura.db.before-<change>` in the data folder; delete old copies
+when you no longer need them. It does not do this for PostgreSQL.
 
-## Lost access
+Do not start an older version on an upgraded database. To go back, restore the
+backup made before the update.
 
-Run these on the server, with the same settings as Kura. With Compose, put
+## Commands
+
+Run these on the server with the same settings as Kura. With Compose, put
 `docker compose exec kura /usr/local/bin/kura` in place of `./kura`.
 
-```sh
-./kura user reset-password person@example.com
-./kura user disable-2fa person@example.com
-```
+| Command | What it does |
+|---|---|
+| `./kura serve` | Run the server (the default) |
+| `./kura migrate` | Update the database and exit |
+| `./kura user create [--admin] EMAIL NAME` | Add an account; asks for a password |
+| `./kura user reset-password EMAIL` | Set a new password and end all sessions |
+| `./kura user disable-2fa EMAIL` | Turn two-factor sign-in off |
+| `./kura backup ARCHIVE` | Write the database and files into one archive |
+| `./kura restore [--new-key] ARCHIVE` | Fill an empty installation from a backup |
+| `./kura health` | Exit with an error if the server does not answer |
+| `./kura version` | Print the version |
+
+One more command runs on a client's computer instead: `kura mcp` serves MCP over
+stdio and reads `KURA_URL` and `KURA_API_KEY`. See
+[agents](agents.md#mcp).
+
+## Accounts
+
+### Invitations
+
+Workspace owners and admins invite people under Settings, Workspace, Members,
+with the role `admin`, `member` or `viewer`. A `member` or `viewer` can be limited
+to chosen projects. Limited people see those projects and, of the workspace,
+only its name, labels and the people in these projects: not the workspace wiki
+or its templates.
+
+An invitation link works once, for 14 days, and only for an account with the
+invited address. It is mailed when email is set up; it is also shown once, so
+you can hand it over yourself. A new link can be made, which ends the old one.
+An invited person can register even while sign-up is closed.
+
+### Email verification
+
+An address is verified by opening a mailed verification or password reset link,
+or by signing in with Google or GitHub with the same verified address. An
+invitation link does not verify it, because the inviter sees that link too.
+
+Unverified addresses get no notifications by mail and see no list of
+invitations. With email set up, a new account is mailed a link (valid for 24
+hours) and a changed address takes effect once its link is opened.
+
+An administrator can require verification before sign-in, under Settings,
+Administration, Settings. Administrators are exempt.
+
+### Lost access
+
+- **Password:** "Forgot password" on the sign-in page mails a link valid for one
+  hour. Without email, an administrator creates a link valid for 24 hours, or you
+  run `./kura user reset-password`.
+- **Two-factor:** use a recovery code. If those are lost too, the operator runs
+  `./kura user disable-2fa`. Password links do not turn two-factor sign-in off.
 
 ## Google and GitHub sign-in
 
 Both are optional. A provider account can sign in only if it is already linked
-to a Kura account, or if its verified email matches an invitation. It never
-opens sign-up. Set `KURA_BASE_URL` first, because the callback address is built
-from it. Restart Kura after adding the values.
+to a Kura account (under Settings, Account, Security), or if the sign-in starts
+from an invitation link and its verified email is the invited one. It never opens
+sign-up. A provider sign-in does not ask for Kura's two-factor code.
+
+Set `KURA_BASE_URL` first, because the callback address is built from it.
+Restart Kura after adding the values. An administrator can switch each provider
+off again under Settings, Administration, Settings.
 
 ### Google sign-in
 
@@ -176,3 +309,62 @@ from it. Restart Kura after adding the values.
    `https://kura.example.com/api/v1/auth/oauth/github/callback`.
 3. Create a client secret.
 4. Set `KURA_GITHUB_CLIENT_ID` and `KURA_GITHUB_CLIENT_SECRET`.
+
+## Public projects
+
+A project's visibility can be set to public under its access settings. Anyone
+with the link (`/public/PROJECT_ID`) can then read it without signing in. Nobody
+can change anything that way.
+
+| Visible | Not visible |
+|---|---|
+| Project key, name, description and icon | People |
+| Statuses, issue types, and the labels used in the project | Comments and history |
+| Issue keys, titles and descriptions | Time entries and custom fields |
+| Type, status, priority, labels, parent and subtask counts | Issue links, web links and attached files |
+| Start, due, created, updated and resolved dates | Wiki pages and agents |
+| | Archived and trashed issues |
+
+Mentions of people and pages, images and links that point into your Kura server
+are removed from descriptions. Ordinary text is not filtered, so check titles
+and descriptions for names and secrets before publishing. An archived project is
+no longer public.
+
+## Import and export
+
+Export needs read access to the project.
+
+| Format | Contents |
+|---|---|
+| CSV | The issues of a project |
+| JSON | A project: workflow, fields, labels, sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates |
+| Markdown (ZIP) | The pages of a wiki as folders of `.md` files, with their attached files |
+
+JSON leaves out attached files, issue history, archived members and trashed
+items, so it is not a backup. Email addresses are left out for viewers and
+limited members. Drafts are exported only for people who can write.
+
+Import under Settings, Workspace, Import and export:
+
+- **Kura JSON** always makes a new project. Issue numbers, dates and visibility
+  are kept, so a public project stays public. If the key is taken, choose another.
+- **CSV** adds issues to an existing project. The columns are
+  `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
+  with labels separated by commas. Only `title` is required; `key` serves to
+  match `parent_key`; unknown names fall back to the default. At most 5,000 rows.
+
+People are matched by email among those with access; others are left empty and
+listed. An import notifies nobody and starts no agent. The file may be about as
+large as the upload limit. Markdown cannot be imported. Cells that a spreadsheet
+would run as a formula get a leading apostrophe, which importing removes.
+
+## Calendar feed
+
+Under Settings, Account, Calendar feed, create a feed (ICS) to subscribe to in a
+calendar application. It lists the due dates of issues assigned to you, or of
+all issues of one project. Each entry has the key, title and link, not the
+description.
+
+The address contains a secret token and needs no sign-in. It is shown once, and
+you have one feed at a time: creating a new one or removing it ends the old
+address. It is built from `KURA_BASE_URL`.

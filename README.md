@@ -8,6 +8,8 @@
 <p align="center"><strong>A self-hosted issue tracker and wiki that people and agents work in together.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/emresimseeek/kura/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/emresimseeek/kura"></a>
+  <a href="https://github.com/emresimseeek/kura/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/emresimseeek/kura/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
   <img alt="Go 1.27" src="https://img.shields.io/badge/go-1.27-00ADD8">
 </p>
@@ -18,7 +20,9 @@
   <a href="#quickstart">Quickstart</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#agents-and-mcp">Agents and MCP</a> ·
-  <a href="#development">Development</a>
+  <a href="#development">Development</a> ·
+  <a href="#community">Community</a> ·
+  <a href="#license">License</a>
 </p>
 
 ![The Kura board](docs/images/board.png)
@@ -39,6 +43,7 @@ If you need one of these, another tool will serve you better today:
 - No plugins.
 - No mobile app.
 - No simultaneous editing of one page by several people.
+- No importer for other products' formats; issues can be imported from CSV.
 - No SAML or generic single sign-on; only Google and GitHub besides passwords.
 - No running several instances against one database, so no high availability.
 - No hosted service and no billing: you run it yourself.
@@ -53,6 +58,11 @@ long-established trackers, and keep backups.
 - One search over issues, pages and comments.
 - Agents have their own accounts and keys, and history names them.
 - Assigning an issue to an agent can start work on your computer.
+- Sprints with burndown and velocity reports, releases and custom fields.
+- Members and API keys can be limited to chosen projects.
+- A project can be [public and read-only](docs/install.md#public-projects).
+- [Export and import](docs/install.md#import-and-export), and a
+  [calendar feed](docs/install.md#calendar-feed) of due dates.
 - English and Turkish interface.
 
 ## Quickstart
@@ -66,7 +76,8 @@ docker compose up -d
 ```
 
 Open http://localhost:8080 and create the first account. It becomes the
-administrator; everyone else joins by invitation.
+administrator. Sign-up is then closed: others join by
+[invitation](docs/install.md#invitations) unless the administrator opens it.
 
 The port is open to this machine only. To let others in, put a
 [reverse proxy](docs/install.md#reverse-proxy) with HTTPS in front.
@@ -107,38 +118,52 @@ run `docker compose up -d --build`.
 docker compose exec kura /usr/local/bin/kura backup /data/kura-backup.tar.gz
 docker compose cp kura:/data/kura-backup.tar.gz .
 
+# the secret key is not in the archive; keep it in another safe place
+# (not needed if you set KURA_SECRET_KEY)
+docker compose cp kura:/data/secret.key .
+
 # update
 docker compose pull && docker compose up -d
 ```
 
 With a binary, run `./kura backup kura-backup.tar.gz`, and to update, stop the
 server, replace the binary and start it again. Database changes are applied at
-startup and only move forward, so back up first. Details and restoring:
-[docs/install.md](docs/install.md#backups).
+startup and only move forward, so back up first. See
+[backups and restore](docs/install.md#backups) and
+[upgrading](docs/install.md#upgrading).
 
 ## Configuration
 
-Everything is set with environment variables, and all have defaults. With
-Compose, put them in a file named `.env` next to `compose.yaml`.
+The server is set up with environment variables, and all have defaults. With
+Compose, put them in a file named `.env` next to `compose.yaml`; only the ones
+listed under `environment` there reach the container. Sign-up, sign-in methods
+and similar choices are under Settings, Administration.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `KURA_ADDR` | `127.0.0.1:8080` (image: `0.0.0.0:8080`) | Listen address |
 | `KURA_DATA_DIR` | `./data` (image: `/data`) | Database, files and secret key |
-| `KURA_DATABASE_URL` | empty, meaning SQLite in the data folder | `postgres://...` to use PostgreSQL |
-| `KURA_BASE_URL` | derived from the address (Compose: `http://localhost:8080`) | The address people type into the browser |
-| `KURA_SMTP_URL` | empty, meaning no email | `smtp://user:password@host:587` or `smtps://user:password@host:465` |
+| `KURA_DATABASE_URL` | empty, meaning SQLite in the data folder | `postgres://...` to use [PostgreSQL](docs/install.md#postgresql) |
+| `KURA_BASE_URL` | derived from the address (Compose: `http://localhost:8080`) | The address people type into the browser, without a path |
+| `KURA_SMTP_URL` | empty, meaning no email | `smtp://user:password@host:587` (STARTTLS) or `smtps://user:password@host:465` |
 | `KURA_SMTP_FROM` | empty | Sender address, needed for email |
 | `KURA_GOOGLE_CLIENT_ID`, `KURA_GOOGLE_CLIENT_SECRET` | empty, meaning no Google sign-in | [Setup](docs/install.md#google-sign-in) |
 | `KURA_GITHUB_CLIENT_ID`, `KURA_GITHUB_CLIENT_SECRET` | empty, meaning no GitHub sign-in | [Setup](docs/install.md#github-sign-in) |
 | `KURA_SECRET_KEY` | generated in the data folder | 64 hexadecimal characters; encrypts stored secrets |
 | `KURA_MAX_UPLOAD_MB` | `25` | Largest file upload, 1 to 2048 |
-| `KURA_TRUST_PROXY` | `false` | `true` behind a reverse proxy that sets `X-Forwarded-For` |
+| `KURA_TRUST_PROXY` | `false` | `true` behind a [reverse proxy](docs/install.md#reverse-proxy) that sets `X-Forwarded-For` |
 | `KURA_ALLOW_PRIVATE_WEBHOOKS` | `false` | `true` to allow webhooks to local addresses and plain HTTP |
+| `KURA_BACKUP_DIR` | empty, meaning none | Folder for a [nightly backup](docs/install.md#nightly-backups); not passed on by `compose.yaml` |
+| `KURA_BACKUP_KEEP` | `7` | How many nightly backups to keep |
+| `KURA_VERSION` | `latest` | Compose only: the image tag |
 
 ## Agents and MCP
 
 ### Connect an MCP client
+
+The MCP server is served over streamable HTTP at `/mcp` on the same address as
+the web app. A client that only starts local programs can run
+[`kura mcp`](docs/agents.md#mcp) instead.
 
 1. Create an API key under Settings, Account, API keys. For an agent with its
    own name in the history, create the key for an [agent user](docs/agents.md).
@@ -174,8 +199,8 @@ copies the signing secret into the receiver.
 
 ## Development
 
-`make dev` runs the server and web app with hot reload, `make test` and
-`make lint` run the checks. See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+`make dev` runs the server and web app with hot reload, `make test` runs the
+tests and `make lint` the other checks. See [CONTRIBUTING.md](CONTRIBUTING.md) and the
 [API contract](docs/api.md), also served at `/api/openapi.json`.
 
 ## Community

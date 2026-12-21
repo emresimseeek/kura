@@ -2,13 +2,14 @@
 
 An agent is a user of kind `agent`. It has a name, can be assigned and mentioned
 like anyone else, and appears in history as itself. It has no password, cannot
-sign in to the web app and works only through its API keys. The person who owns
-it manages those keys.
+sign in to the web app and works only through its API keys. The person who
+creates it owns it and manages those keys. An agent never has more access than
+its owner.
 
 ## Create an agent and a key
 
 1. Under Settings, Workspace, Agents, add an agent.
-2. Create an API key for it, choosing scopes and, ideally, projects.
+2. Open its keys there and create one, choosing scopes and, ideally, projects.
 3. Copy the key. It is shown once.
 
 | Scope | Allows |
@@ -17,8 +18,9 @@ it manages those keys.
 | `write` | Creating and changing |
 | `delete` | Deleting; off unless you choose it |
 
-A key limited to projects works only on those. Keys can expire and can be
-revoked at any time. Do not give an agent the `delete` scope unless it truly
+A key limited to projects sees only those, and not the workspace wiki. Keys
+never reach administration or settings that need the manage level, such as
+members and workflow. Keys can expire and can be revoked at any time. Do not give an agent the `delete` scope unless it truly
 needs it. Never commit a key to a repository.
 
 ## MCP
@@ -84,37 +86,63 @@ When an issue is assigned to an agent, Kura can notify a URL. An administrator
 adds it under Administration, Webhooks, choosing the workspace and optionally
 the project and agent. The signing secret is shown once.
 
-The request is a `POST` with this body. It never contains the title or
-description; the agent reads those over MCP.
+The request is a `POST` with a JSON body like this. It never contains the title
+or description; the agent reads those over MCP.
 
 ```json
 {
-  "event_id": "...",
+  "event_id": "0190d3c4-6f1a-7c3e-9b2d-2f5a8c1e4b7a",
   "kind": "agent.assigned",
   "project_key": "NOVA",
   "issue_key": "NOVA-12",
-  "assignee": "...",
-  "actor": "...",
-  "sent_at": "..."
+  "assignee": "0190d3c4-1a2b-7d4e-8f90-1234567890ab",
+  "actor": "0190d3c4-9c8d-7a6b-b5e4-abcdef012345",
+  "sent_at": 1767225600000
 }
 ```
 
-Headers: `X-Kura-Event`, `X-Kura-Delivery` and `X-Kura-Signature`.
+| Field | Value |
+|---|---|
+| `assignee`, `actor` | User IDs. `actor` is `null` when the system made the change |
+| `sent_at` | A number: milliseconds since 1970, UTC. A retry sends the same body, so it keeps the first value |
+
+| Header | Value |
+|---|---|
+| `X-Kura-Event` | The event ID, the same as `event_id` |
+| `X-Kura-Delivery` | The delivery ID |
+| `X-Kura-Signature` | `sha256=` and the signature, see below |
+
+"Test" on a webhook sends one request with `kind` `webhook.test`, empty keys and
+a `null` assignee. The receiver should not start work for it.
+
+### Delivery
 
 - The URL must use `https` and resolve to a public address. Set
   `KURA_ALLOW_PRIVATE_WEBHOOKS=true` to allow local addresses and `http`.
-- Redirects are not followed. Answer with a 2xx status within 10 seconds and do
-  the work afterwards.
-- Failed deliveries are retried after growing delays, up to six times. The same
-  event can therefore arrive more than once.
-- If the agent has not moved the issue within ten minutes, the issue shows "not
-  started" and offers to resend.
-- A project can require the agent owner's approval before anything is sent.
+- Redirects are not followed and no HTTP proxy is used. Answer with a 2xx status
+  within 10 seconds and do the work afterwards.
+- A failed delivery is retried up to six times, after 10 seconds, 1 minute,
+  5 minutes, 30 minutes, 2 hours and 6 hours. The same event can therefore
+  arrive more than once.
+- The deliveries list shows each result and can send one again. Finished
+  deliveries are removed after 30 days.
+- If the agent has not changed or commented on the issue within ten minutes, the
+  issue shows "not started" and can be resent.
+- A project can require approval by the agent's owner when someone else assigns
+  the agent. Nothing is sent before that.
+- Imported issues, duplicates and repeats of a recurring issue start no agent.
+
+### Rotate the secret
+
+"New secret" on a webhook (`POST /api/v1/admin/webhooks/{id}/rotate-secret`)
+shows a new secret once. The old one stops working at once, and retries are
+signed with the new one. Put it into the receiver right away; requests the
+receiver rejects in between are retried.
 
 ### Check the signature
 
 `X-Kura-Signature` is `sha256=` followed by the hex HMAC-SHA256 of the raw
-request body, keyed with the secret. Check it against the bytes received, before
+request body, keyed with the whole secret string, including its `whsec_` prefix. Check it against the bytes received, before
 parsing them, with a constant-time comparison.
 
 ```python
@@ -134,8 +162,9 @@ URL through a relay, your computer needs no open port or tunnel.
 2. Create a webhook-triggered task and copy its URL.
 3. In Kura, add that URL under Administration, Webhooks, for the agent.
 4. Give the task the signing secret and make it reject unsigned requests.
-5. Make it accept only your agent's ID and your project keys, and remember
-   `event_id` values so that a repeat does not start a second run.
+5. Make it act only on `agent.assigned` for your project keys (and your agent's
+   ID, if the webhook is not limited to one agent), and remember `event_id`
+   values so that a repeat does not start a second run.
 6. Give the task a fixed instruction, for example:
 
    > Read the issue named in the webhook using the Kura tools. Move it to In
