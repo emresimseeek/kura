@@ -351,7 +351,7 @@ func (s *Service) Members(ctx context.Context, a Actor, workspaceID string) ([]M
 	}
 	for i := range out {
 		me.hideEmail(a, &out[i].User)
-		if out[i].User.ID != a.UserID && workspaceLevel(me.Role) < canManage {
+		if out[i].User.ID != a.UserID && (me.Limited || workspaceLevel(me.Role) < canManage) {
 			out[i].Limited, out[i].ProjectIDs = false, []string{}
 		}
 	}
