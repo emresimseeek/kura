@@ -1,0 +1,320 @@
+package service
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/store/storetest"
+)
+
+// fill uses every table of the database, with rows that are hard to carry over:
+// parents younger than their children, all kinds of characters, numbers with and
+// without a fraction, empty and absent values.
+func (e *env) fill() {
+	t, ctx := e.t, e.t.Context()
+	person := must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+	e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, e.ws.ID, person.ID)
+	tina := must(e.login("tina@example.com", password, ""))(t)
+	must(e.StartTwoFactor(ctx, tina, password))(t)
+	limited := e.join("Lars Limited", "member", e.p.ID)
+	must(e.SetProjectMember(ctx, e.owner, e.p.ID, limited.UserID, "lead"))(t)
+	bot := e.agent(e.owner, "Bot")
+	_, _, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "One project", ProjectIDs: []string{e.p.ID}})
+	e.ok(err)
+	_, _, err = e.Invite(ctx, e.owner, e.ws.ID, InvitationInput{Email: "new@example.com", Role: "viewer"})
+	e.ok(err)
+	e.hook(nowhere, "", "", "issue.created", "comment.created")
+	must(e.CreateCalendarFeed(ctx, e.owner, e.p.ID))(t)
+
+	label := must(e.CreateLabel(ctx, e.owner, e.ws.ID, LabelInput{Name: ptr("Çağrı ğüşiöç"), Color: ptr("teal")}))(t)
+	number := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Weight"), Type: ptr("number")}))(t)
+	sprint := must(e.CreateSprint(ctx, e.owner, e.p.ID, SprintInput{Name: ptr("First")}))(t)
+	release := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.0"), ReleaseDate: ptr(day(3))}))(t)
+	must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{{ToStatusID: e.p.status("Done"), MinRole: "member"}, {ToStatusID: e.p.status("Todo")}}))(t)
+	must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
+	must(e.SetNotificationRule(ctx, e.owner, e.ws.ID, NotificationRuleInput{Enabled: true, ProjectIDs: []string{e.p.ID}}))(t)
+	must(e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("Mine"), Query: &map[string]string{"priority": "high"}, IsShared: ptr(true)}))(t)
+	must(e.CreateStandard(ctx, e.owner, e.ws.ID, WorkspaceStandardInput{TypeName: ptr("Incident"), StandardInput: StandardInput{Body: ptr("## Cause\n")}}))(t)
+
+	odd := "Tabs\there, \"quotes\", back\\slash, <b>&amp;</b>, a NUL \x00, \u2028 and 日本語 🎉 ? {bytewise} $1"
+	first := e.issue("Searchable čaj "+odd, IssueInput{Description: ptr(odd), Estimate: ptr(2.5), LabelIDs: &[]string{label.ID}, SprintID: &sprint.ID,
+		ReleaseIDs: &[]string{release.ID}, AssigneeID: &person.ID, Fields: map[string]any{number.ID: 0.1}, DueDate: ptr(day(-1)), Priority: ptr("high")})
+	second := e.issue("Second", IssueInput{Estimate: ptr(3.0), Fields: map[string]any{number.ID: 12345678901.0}})
+	// The parent is the youngest row.
+	epic := e.issue("Epic", IssueInput{TypeID: ptr(e.p.kind("Epic"))})
+	must(e.UpdateIssue(ctx, e.owner, first.ID, IssueInput{ParentID: &epic.ID}))(t)
+	must(e.LinkIssue(ctx, e.owner, first.ID, "blocks", second.ID))(t)
+	must(e.AddIssueURL(ctx, e.owner, first.ID, IssueURLInput{URL: "https://example.com/pull/1", Kind: "pull_request"}))(t)
+	must(e.AddTime(ctx, e.owner, first.ID, TimeInput{Seconds: ptr(int64(90)), StartedAt: ptr(store.Now() - 100_000)}))(t)
+	must(e.StartTimer(ctx, tina, second.ID, ""))(t)
+	must(e.StartSprint(ctx, e.owner, sprint.ID, ptr(day(0)), ptr(day(14))))(t)
+	question := must(e.AddComment(ctx, tina, first.ID, "", "A question about "+image(e.upload(tina, "picture")), ""))(t)
+	must(e.AddComment(ctx, e.owner, first.ID, "", "An answer", question.ID))(t)
+	must(e.AddComment(ctx, bot, first.ID, "", "From the agent", ""))(t)
+	// More rows than fit in one statement.
+	for i := range 130 {
+		e.sql(`INSERT INTO labels (id, workspace_id, name) VALUES (?, ?, ?)`, store.NewID(), e.ws.ID, "Label "+string(rune('一'+i)))
+	}
+
+	space := e.space(e.p.ID)
+	tpl := must(e.CreateTemplate(ctx, e.owner, e.ws.ID, TemplateInput{Name: ptr("Report"), Body: ptr("## Result\n")}))(t)
+	child := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Child", TemplateID: &tpl.ID}))(t)
+	parent := must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "Parent", Body: ptr("See /pages/" + child.ID + " and " + first.Key)}))(t)
+	must(e.MovePage(ctx, e.owner, child.ID, MovePageInput{ParentID: &parent.ID}))(t)
+	must(e.UpdatePage(ctx, e.owner, child.ID, PageInput{Body: ptr("## Result\nDone\n"), Note: ptr("Result"), LabelIDs: &[]string{label.ID}}))(t)
+	e.ok(e.LinkPageIssue(ctx, e.owner, parent.ID, first.ID))
+	e.ok(e.DeleteIssue(ctx, e.owner, second.ID, false))
+	other := e.project("Other", "OTHER")
+	must(e.TransferIssue(ctx, e.owner, e.issue("Leaves", IssueInput{}).ID, TransferInput{ProjectID: other.ID}))(t)
+	must(e.UpdateProject(ctx, e.owner, other.ID, ProjectInput{Key: ptr("STAR")}))(t)
+
+	now := store.Now()
+	for _, x := range []struct {
+		table, columns string
+		values         []any
+	}{
+		{"identities", "id, user_id, provider, subject, email, created_at", []any{store.NewID(), person.ID, "github", "42", "tina@example.com", now}},
+		{"password_resets", "token_hash, user_id, expires_at", []any{"a", person.ID, now}},
+		{"email_verifications", "token_hash, user_id, email, expires_at", []any{"b", person.ID, "t@example.com", now}},
+		{"recovery_codes", "id, user_id, code_hash", []any{store.NewID(), person.ID, "c"}},
+		{"page_links", "from_page_id, to_page_id", []any{child.ID, parent.ID}},
+		{"jobs", "id, kind, payload, run_at, created_at", []any{store.NewID(), "none", "{}", now, now}},
+		{"settings", "key, value", []any{"site_name", "Kura"}},
+	} {
+		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
+			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
+		}
+	}
+}
+
+// tables returns the rows of each table, sorted.
+func tables(t *testing.T, db *store.DB) map[string][]string {
+	t.Helper()
+	var raw bytes.Buffer
+	if err := db.Dump(t.Context(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	out, name := map[string][]string{}, ""
+	for line := range strings.Lines(raw.String()) {
+		var head struct{ Table string }
+		if json.Unmarshal([]byte(line), &head) == nil {
+			name = head.Table
+			out[name] = []string{line}
+			continue
+		}
+		out[name] = append(out[name], line)
+	}
+	for _, rows := range out {
+		slices.Sort(rows[1:])
+	}
+	return out
+}
+
+func compare(t *testing.T, got, want map[string][]string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("%d tables instead of %d", len(got), len(want))
+	}
+	for name, rows := range want {
+		if slices.Equal(got[name], rows) {
+			continue
+		}
+		t.Errorf("%s: %d rows instead of %d", name, len(got[name])-1, len(rows)-1)
+		for i, row := range rows {
+			if i < len(got[name]) && got[name][i] != row {
+				t.Errorf(" got %s want %s", got[name][i], row)
+				break
+			}
+		}
+	}
+}
+
+func others() []store.Dialect { return []store.Dialect{store.SQLite, store.Postgres} }
+
+func TestDumpAndLoad(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.fill()
+		want := tables(t, e.DB)
+		for name, rows := range want {
+			if len(rows) == 1 {
+				t.Errorf("the test has no rows of %s", name)
+			}
+		}
+		for _, d := range others() {
+			t.Run("to "+string(d), func(t *testing.T) {
+				db := storetest.Empty(t, d)
+				if err := db.Migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var raw bytes.Buffer
+				e.ok(e.DB.Dump(ctx, &raw))
+				half := raw.String()[:raw.Len()/2]
+				then := func(*store.Q) error { return nil }
+				// Broken input leaves nothing behind.
+				if err := db.Load(ctx, strings.NewReader(half), then); err == nil {
+					t.Fatal("half a dump was loaded")
+				}
+				if err := db.Load(ctx, strings.NewReader(`{"table":"users; DROP TABLE users","columns":["id"]}`), then); err == nil {
+					t.Fatal("an unknown table was accepted")
+				}
+				if err := db.Load(ctx, strings.NewReader(`{"table":"users","columns":["id) VALUES (1)--"]}`), then); err == nil {
+					t.Fatal("an unknown column was accepted")
+				}
+				if n := len(tables(t, db)["users"]); n != 1 {
+					t.Fatalf("%d users after a refused dump", n-1)
+				}
+				for range 2 { // The second one replaces the first.
+					if err := db.Load(ctx, bytes.NewReader(raw.Bytes()), then); err != nil {
+						t.Fatal(err)
+					}
+				}
+				compare(t, tables(t, db), want)
+
+				// The loaded data is alive: search, numbers and changes work.
+				s := newService(t, db)
+				hits := must(s.Search(ctx, e.owner, e.ws.ID, SearchInput{Q: "searchable caj"}))(t)
+				if len(hits) != 1 {
+					t.Errorf("search finds %d issues", len(hits))
+				}
+				is := must(s.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("After")}))(t)
+				if is.Key != "NOVA-5" {
+					t.Errorf("the next issue is %s", is.Key)
+				}
+			})
+		}
+	})
+}
+
+func TestBackupAndRestore(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.fill()
+		must(e.AddFile(ctx, e.owner, "NOVA-1", "", "notes.txt", strings.NewReader("attached")))(t)
+		target := filepath.Join(t.TempDir(), "kura.tar.gz")
+		done := must(e.Backup(ctx, target))(t)
+		if done.Files != e.blobs() || done.Missing != 0 || done.Bytes == 0 {
+			t.Errorf("the backup says %+v", done)
+		}
+		want := tables(t, e.DB)
+		for _, d := range others() {
+			t.Run("to "+string(d), func(t *testing.T) {
+				// A new installation has no tables, and one that was started once has.
+				for _, started := range []bool{false, true} {
+					db := storetest.Empty(t, d)
+					if started {
+						if err := db.Migrate(ctx); err != nil {
+							t.Fatal(err)
+						}
+					}
+					s := newService(t, db)
+					cut := filepath.Join(t.TempDir(), "cut.tar.gz")
+					raw := must(os.ReadFile(target))(t)
+					if err := os.WriteFile(cut, raw[:len(raw)-20], 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.Restore(ctx, cut, false); err == nil {
+						t.Fatal("a damaged backup was restored")
+					}
+					if err := s.Restore(ctx, target, false); err != nil {
+						t.Fatal(err)
+					}
+					got := tables(t, db)
+					for _, name := range []string{"jobs", "sessions", "password_resets", "email_verifications"} {
+						if len(got[name]) != 1 {
+							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
+						}
+						delete(got, name)
+					}
+					rest := map[string][]string{}
+					for name, rows := range want {
+						if _, ok := got[name]; ok && name != "settings" && name != "webhook_deliveries" {
+							rest[name] = rows
+						}
+					}
+					delete(got, "settings")
+					delete(got, "webhook_deliveries")
+					compare(t, got, rest)
+					o := &env{Service: s, t: t, owner: e.owner, ws: e.ws, p: e.p}
+					if n := o.count(`SELECT COUNT(*) FROM webhook_deliveries WHERE state = 'pending'`); n != 0 {
+						t.Errorf("%d deliveries would be sent again", n)
+					}
+					for _, f := range o.load("NOVA-1").Files {
+						if got := o.read(e.owner, f.ID); got != "attached" && got != "picture" {
+							t.Errorf("the file %s: %s", f.Name, got)
+						}
+					}
+					if err := s.Restore(ctx, target, false); err == nil {
+						t.Error("a backup replaced an installation in use")
+					}
+				}
+			})
+		}
+	})
+}
+
+// With another key the secrets cannot be read, so what depends on them is off.
+func TestRestoreWithOtherKey(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.fill()
+		e.sql(`UPDATE two_factor SET confirmed_at = 1`)
+		target := filepath.Join(t.TempDir(), "kura.tar.gz")
+		must(e.Backup(ctx, target))(t)
+		cfg := e.Cfg
+		cfg.DataDir, cfg.SecretKey = t.TempDir(), bytes.Repeat([]byte{8}, 32)
+		db := storetest.Empty(t, e.DB.Dialect)
+		s := must(New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		if err := s.Restore(ctx, target, false); err != ErrOtherKey {
+			t.Fatalf("got %v", err)
+		}
+		if v := must(db.Version(ctx))(t); v != "" {
+			t.Errorf("the refused restore left version %s", v)
+		}
+		if err := s.Restore(ctx, target, true); err != nil {
+			t.Fatal(err)
+		}
+		o := &env{Service: s, t: t}
+		if n := o.count(`SELECT COUNT(*) FROM webhooks WHERE enabled`) + o.count(`SELECT COUNT(*) FROM two_factor`); n != 0 {
+			t.Errorf("%d webhooks and second factors are still on", n)
+		}
+		must(o.login("tina@example.com", password, ""))(t)
+	})
+}
+
+func TestNightlyBackup(t *testing.T) {
+	if time.Now().Hour() < backupHour {
+		t.Skip("nightly backups start later")
+	}
+	each(t, func(t *testing.T, e *env) {
+		dir := filepath.Join(t.TempDir(), "backups")
+		e.Cfg.BackupDir = dir
+		e.ok(os.MkdirAll(dir, 0o700))
+		names := []string{"kura-nightly-2020-01-01.tar.gz", "kura-nightly-2020-01-02.tar.gz", "kura-nightly-2020-01-03.tar.gz",
+			"kura-backup-2020-01-01-101010.tar.gz", "kura-nightly-mine.tar.gz", "notes.txt"}
+		for _, n := range names {
+			e.ok(os.WriteFile(filepath.Join(dir, n), nil, 0o600))
+		}
+		for range 2 {
+			e.ok(e.NightlyBackup(t.Context()))
+		}
+		var got []string
+		for _, f := range must(os.ReadDir(dir))(t) {
+			got = append(got, f.Name())
+		}
+		want := append(names[1:], "kura-nightly-"+day(0)+".tar.gz")
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+	})
+}
