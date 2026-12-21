@@ -507,7 +507,6 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 	if a.limited() {
 		pages.in("sp.project_id", a.Projects)
 	}
-	err = q.Select(ctx, &out.Pages, `SELECT pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.updated_at
-		FROM pages pg `+pageJoins+` WHERE `+pages.String()+` ORDER BY pg.deleted_at DESC, pg.id`, pages.args...)
+	err = q.Select(ctx, &out.Pages, `SELECT `+nodeColumns+` FROM pages pg `+pageJoins+` WHERE `+pages.String()+` ORDER BY pg.deleted_at DESC, pg.id`, pages.args...)
 	return out, err
 }

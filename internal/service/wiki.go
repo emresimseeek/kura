@@ -2,7 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
 
+	"github.com/emresimseeek/kura/internal/refs"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -13,6 +18,9 @@ type Space struct {
 	Name        string  `db:"name" json:"name"`
 	CreatedAt   int64   `db:"created_at" json:"-"`
 	UpdatedAt   int64   `db:"updated_at" json:"-"`
+
+	// access is what the person or agent may do, whatever key they use.
+	access level
 }
 
 type PageNode struct {
@@ -24,10 +32,13 @@ type PageNode struct {
 	State      string  `db:"state" json:"state" enum:"draft,published"`
 	Rank       string  `db:"rank" json:"rank"`
 	ArchivedAt *int64  `db:"archived_at" json:"archived_at"`
+	DeletedAt  *int64  `db:"deleted_at" json:"deleted_at"`
 	UpdatedAt  int64   `db:"updated_at" json:"updated_at"`
 }
 
-// Page is a row of pages. The full answer of the API builds on it.
+const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at`
+
+// Page is a row of pages.
 type Page struct {
 	PageNode
 	Body      string  `db:"body" json:"body"`
@@ -35,8 +46,44 @@ type Page struct {
 	CreatedBy *string `db:"created_by" json:"created_by"`
 	UpdatedBy *string `db:"updated_by" json:"updated_by"`
 	CreatedAt int64   `db:"created_at" json:"created_at"`
-	DeletedAt *int64  `db:"deleted_at" json:"deleted_at"`
 }
+
+type PageDetail struct {
+	Page
+	LabelIDs   []string    `json:"label_ids"`
+	Files      []File      `json:"files"`
+	Watching   bool        `json:"watching"`
+	Issues     []PageIssue `json:"issues"`
+	LinkedFrom []PageNode  `json:"linked_from"`
+}
+
+// PageIssue is an issue that is linked to a page.
+type PageIssue struct {
+	Issue
+	Origin string `json:"origin" enum:"mention,manual,created_from"`
+}
+
+// Revision is a version of a page. Lists leave out the body.
+type Revision struct {
+	PageID    string  `db:"page_id" json:"page_id"`
+	Revision  int64   `db:"revision" json:"revision"`
+	Title     string  `db:"title" json:"title"`
+	Body      *string `db:"body" json:"body,omitempty"`
+	AuthorID  *string `db:"author_id" json:"author_id"`
+	Note      string  `db:"note" json:"note"`
+	CreatedAt int64   `db:"created_at" json:"created_at"`
+}
+
+type Template struct {
+	ID          string  `db:"id" json:"id"`
+	WorkspaceID string  `db:"workspace_id" json:"workspace_id"`
+	ProjectID   *string `db:"project_id" json:"project_id"`
+	Name        string  `db:"name" json:"name"`
+	Icon        string  `db:"icon" json:"icon"`
+	Body        string  `db:"body" json:"body"`
+}
+
+const templateColumns = "id, workspace_id, project_id, name, icon, body"
 
 // PageRef names a page that is linked to an issue.
 type PageRef struct {
@@ -46,8 +93,22 @@ type PageRef struct {
 	Origin  string `db:"origin" json:"origin" enum:"mention,manual,created_from"`
 }
 
-// space loads a space and checks access. The shared space of a workspace is
-// out of reach for members and keys that are limited to projects.
+// shared checks access to what belongs to a workspace but to no project: its
+// wiki and its templates. They do not exist for members and keys that are
+// limited to projects.
+func (s *Service) shared(ctx context.Context, q *store.Q, a Actor, workspaceID string, need level) (level, error) {
+	limited, err := s.limitedIn(ctx, q, a, workspaceID)
+	if err != nil {
+		return none, err
+	}
+	if limited {
+		return none, errNotFound
+	}
+	role, err := s.workspaceRole(ctx, q, a, workspaceID, need)
+	return workspaceLevel(role), err
+}
+
+// space loads a space and checks access.
 func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, need level) (Space, error) {
 	var sp Space
 	err := q.Get(ctx, &sp, `SELECT * FROM spaces WHERE id = ?`, id)
@@ -55,15 +116,11 @@ func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, nee
 		return Space{}, orNotFound(err)
 	}
 	if sp.ProjectID != nil {
-		_, err = s.project(ctx, q, a, *sp.ProjectID, need)
+		var acc projectAccess
+		acc, err = s.project(ctx, q, a, *sp.ProjectID, need)
+		sp.access = acc.Level
 	} else {
-		var limited bool
-		if limited, err = s.limitedIn(ctx, q, a, sp.WorkspaceID); err == nil && limited {
-			err = errNotFound
-		}
-		if err == nil {
-			_, err = s.workspaceRole(ctx, q, a, sp.WorkspaceID, need)
-		}
+		sp.access, err = s.shared(ctx, q, a, sp.WorkspaceID, need)
 	}
 	if err != nil {
 		return Space{}, err
@@ -71,14 +128,23 @@ func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, nee
 	return sp, nil
 }
 
-// anyPage loads a page, also from the trash. A draft does not exist for people
-// who cannot edit the wiki.
+// anyPage loads a page, also from the trash. Drafts are missing for people who
+// cannot write in the space.
 func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, need level) (Page, Space, error) {
-	var spaceID string
-	if err := q.Get(ctx, &spaceID, `SELECT space_id FROM pages WHERE id = ?`, id); err != nil {
+	var at struct {
+		SpaceID string `db:"space_id"`
+		State   string `db:"state"`
+	}
+	if err := q.Get(ctx, &at, `SELECT space_id, state FROM pages WHERE id = ?`, id); err != nil {
 		return Page{}, Space{}, orNotFound(err)
 	}
-	sp, err := s.space(ctx, q, a, spaceID, need)
+	sp, err := s.space(ctx, q, a, at.SpaceID, need)
+	if errors.Is(err, errForbidden) && at.State == "draft" {
+		// Only those who can see the draft may learn that they are not allowed to do this.
+		if sp, readErr := s.space(ctx, q, a, at.SpaceID, canRead); readErr != nil || sp.access < canWrite {
+			err = errNotFound
+		}
+	}
 	if err != nil {
 		return Page{}, Space{}, err
 	}
@@ -91,24 +157,40 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 	if err := q.Get(ctx, &p, `SELECT * FROM pages WHERE id = ?`, id); err != nil {
 		return Page{}, Space{}, orNotFound(err)
 	}
-	if p.State == "draft" && need < canWrite {
-		var n int
-		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM pages pg `+pageJoins+` WHERE pg.id = ? AND `+pageVisible, a.UserID, id); err != nil {
-			return Page{}, Space{}, err
-		}
-		if n == 0 {
-			return Page{}, Space{}, errNotFound
-		}
+	if p.State == "draft" && sp.access < canWrite {
+		return Page{}, Space{}, errNotFound
 	}
 	return p, sp, nil
 }
+
+var errPageDeleted = fail(409, "deleted", "The page is in the trash. Restore it first")
 
 // page loads a page and checks access. With canWrite the row is locked until
 // the transaction ends, and pages in the trash are refused.
 func (s *Service) page(ctx context.Context, q *store.Q, a Actor, id string, need level) (Page, Space, error) {
 	p, sp, err := s.anyPage(ctx, q, a, id, need)
 	if err == nil && need > canRead && p.DeletedAt != nil {
-		err = fail(409, "deleted", "The page is in the trash. Restore it first")
+		err = errPageDeleted
+	}
+	return p, sp, err
+}
+
+// lockPage loads a page for a change that others can depend on, also from the
+// trash. Its space and otherSpaces are locked before the page, always in the
+// same order, so trees change one at a time and nobody waits in a circle.
+func (s *Service) lockPage(ctx context.Context, q *store.Q, a Actor, id string, need level, otherSpaces ...string) (Page, Space, error) {
+	var spaceID string
+	if err := q.Get(ctx, &spaceID, `SELECT space_id FROM pages WHERE id = ?`, id); err != nil {
+		return Page{}, Space{}, orNotFound(err)
+	}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(append(otherSpaces, spaceID)))) {
+		if err := q.Lock(ctx, "spaces", id); err != nil {
+			return Page{}, Space{}, err
+		}
+	}
+	p, sp, err := s.anyPage(ctx, q, a, id, need)
+	if err == nil && p.SpaceID != spaceID {
+		err = errStale
 	}
 	return p, sp, err
 }
@@ -137,4 +219,944 @@ func (s *Service) issuePages(ctx context.Context, q *store.Q, a Actor, issueID s
 	err := q.Select(ctx, &out, `SELECT pg.id, pg.title, pg.space_id, pi.origin FROM page_issues pi JOIN pages pg ON pg.id = pi.page_id `+pageJoins+
 		` WHERE `+f.String()+` ORDER BY pg.title, pg.id`, f.args...)
 	return orEmpty(out), err
+}
+
+// Reading
+
+// Spaces lists the wiki of the workspace and those of its projects.
+func (s *Service) Spaces(ctx context.Context, a Actor, workspaceID string) ([]Space, error) {
+	q := s.DB.Q()
+	hidden, err := s.outsideReach(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Space
+	err = q.Select(ctx, &out, `SELECT sp.* FROM spaces sp LEFT JOIN projects p ON p.id = sp.project_id WHERE sp.workspace_id = ?
+		ORDER BY CASE WHEN p.id IS NULL THEN 0 ELSE 1 END, p.rank, sp.id`, workspaceID)
+	return orEmpty(slices.DeleteFunc(out, func(sp Space) bool { return hidden(sp.ProjectID) })), err
+}
+
+// outsideReach returns a test for things of a workspace that belong to a
+// project, or to all of the workspace when the project is nil.
+func (s *Service) outsideReach(ctx context.Context, q *store.Q, a Actor, workspaceID string) (func(projectID *string) bool, error) {
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return nil, err
+	}
+	_, sharedErr := s.shared(ctx, q, a, workspaceID, canRead)
+	if sharedErr != nil && !errors.Is(sharedErr, errNotFound) {
+		return nil, sharedErr
+	}
+	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+	return func(projectID *string) bool {
+		if projectID == nil {
+			return sharedErr != nil
+		}
+		return !slices.Contains(visible, *projectID)
+	}, err
+}
+
+// Pages lists the tree of a space in the order of its ranks.
+func (s *Service) Pages(ctx context.Context, a Actor, spaceID string, archived bool) ([]PageNode, error) {
+	q := s.DB.Q()
+	sp, err := s.space(ctx, q, a, spaceID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	var f filter
+	f.add("pg.space_id = ?", spaceID)
+	f.add("pg.deleted_at IS NULL")
+	if !archived {
+		f.add("pg.archived_at IS NULL")
+	}
+	if sp.access < canWrite {
+		f.add("pg.state <> 'draft'")
+	}
+	var out []PageNode
+	err = q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE `+f.String()+` ORDER BY pg.rank, pg.id`, f.args...)
+	return orEmpty(out), err
+}
+
+func (s *Service) Page(ctx context.Context, a Actor, id string) (PageDetail, error) {
+	q := s.DB.Q()
+	p, _, err := s.page(ctx, q, a, id, canRead)
+	if err != nil {
+		return PageDetail{}, err
+	}
+	d := PageDetail{Page: p, LabelIDs: []string{}, Issues: []PageIssue{}}
+	if err := q.Select(ctx, &d.LabelIDs, `SELECT label_id FROM page_labels WHERE page_id = ? ORDER BY label_id`, id); err != nil {
+		return d, err
+	}
+	if d.Files, err = filesOf(ctx, q, "page_id", id); err != nil {
+		return d, err
+	}
+	if err := q.Get(ctx, &d.Watching, `SELECT EXISTS (SELECT 1 FROM watchers WHERE page_id = ? AND user_id = ?)`, id, a.UserID); err != nil {
+		return d, err
+	}
+	var links []struct {
+		IssueID string `db:"issue_id"`
+		Origin  string `db:"origin"`
+	}
+	if err := q.Select(ctx, &links, `SELECT issue_id, origin FROM page_issues WHERE page_id = ?`, id); err != nil {
+		return d, err
+	}
+	ids, origins := make([]string, len(links)), map[string]string{}
+	for i, l := range links {
+		ids[i], origins[l.IssueID] = l.IssueID, l.Origin
+	}
+	issues, err := s.visibleIssues(ctx, q, a, ids)
+	if err != nil {
+		return d, err
+	}
+	for _, is := range issues {
+		d.Issues = append(d.Issues, PageIssue{is, origins[is.ID]})
+	}
+	d.LinkedFrom, err = s.linkedFrom(ctx, q, a, id)
+	return d, err
+}
+
+// linkedFrom lists the pages that mention a page and that the caller can read.
+func (s *Service) linkedFrom(ctx context.Context, q *store.Q, a Actor, id string) ([]PageNode, error) {
+	f := filter{args: []any{a.UserID}}
+	f.add("l.to_page_id = ?", id)
+	f.add("pg.deleted_at IS NULL")
+	f.add(pageVisible)
+	if a.limited() {
+		f.in("sp.project_id", a.Projects)
+	}
+	var out []PageNode
+	err := q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM page_links l JOIN pages pg ON pg.id = l.from_page_id `+pageJoins+
+		` WHERE `+f.String()+` ORDER BY pg.title, pg.id`, f.args...)
+	return orEmpty(out), err
+}
+
+const revisionColumns = "page_id, revision, title, author_id, note, created_at"
+
+func (s *Service) PageRevisions(ctx context.Context, a Actor, id string) ([]Revision, error) {
+	q := s.DB.Q()
+	if _, _, err := s.page(ctx, q, a, id, canRead); err != nil {
+		return nil, err
+	}
+	var out []Revision
+	err := q.Select(ctx, &out, `SELECT `+revisionColumns+` FROM page_revisions WHERE page_id = ? ORDER BY revision DESC`, id)
+	return orEmpty(out), err
+}
+
+func (s *Service) PageRevision(ctx context.Context, a Actor, id string, n int64) (Revision, error) {
+	q := s.DB.Q()
+	if _, _, err := s.page(ctx, q, a, id, canRead); err != nil {
+		return Revision{}, err
+	}
+	return loadRevision(ctx, q, id, n)
+}
+
+func loadRevision(ctx context.Context, q *store.Q, id string, n int64) (Revision, error) {
+	var r Revision
+	err := q.Get(ctx, &r, `SELECT `+revisionColumns+`, body FROM page_revisions WHERE page_id = ? AND revision = ?`, id, n)
+	return r, orNotFound(err)
+}
+
+// Writing
+
+func pageEvent(sp Space, id, kind string) Event {
+	return Event{WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, PageID: &id, Kind: kind}
+}
+
+// PageInput changes a page. Absent fields stay as they are.
+type PageInput struct {
+	Title    *string   `json:"title,omitempty"`
+	Icon     *string   `json:"icon,omitempty"`
+	Body     *string   `json:"body,omitempty"`
+	State    *string   `json:"state,omitempty" enum:"draft,published"`
+	Archived *bool     `json:"archived,omitempty" doc:"Applies to the pages below as well"`
+	Revision *int64    `json:"revision,omitempty" doc:"Rejects a change of title or body with 409 when it is not current"`
+	Note     *string   `json:"note,omitempty" doc:"Describes this version and keeps it apart from earlier saves"`
+	LabelIDs *[]string `json:"label_ids,omitempty"`
+}
+
+func (in PageInput) apply(p *Page) (err error) {
+	if in.Title != nil {
+		if p.Title, err = text("Title", strings.Join(strings.Fields(*in.Title), " "), 1, 300); err != nil {
+			return err
+		}
+	}
+	if in.Icon != nil {
+		if p.Icon, err = text("Icon", *in.Icon, 0, 40); err != nil {
+			return err
+		}
+	}
+	if in.Body != nil {
+		if p.Body, err = body(*in.Body); err != nil {
+			return err
+		}
+	}
+	if in.State != nil {
+		if !oneOf(*in.State, "draft", "published") {
+			return invalid("Unknown state")
+		}
+		p.State = *in.State
+	}
+	return nil
+}
+
+type NewPageInput struct {
+	Title      string  `json:"title"`
+	ParentID   *string `json:"parent_id,omitempty"`
+	Body       *string `json:"body,omitempty"`
+	TemplateID *string `json:"template_id,omitempty" doc:"Fills in the body and icon that are not given"`
+	Icon       *string `json:"icon,omitempty"`
+	State      *string `json:"state,omitempty" enum:"draft,published"`
+}
+
+func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in NewPageInput) (PageDetail, error) {
+	now := store.Now()
+	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, State: "published", UpdatedAt: now},
+		Revision: 1, CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "spaces", spaceID); err != nil {
+			return err
+		}
+		sp, err := s.space(ctx, q, a, spaceID, canWrite)
+		if err != nil {
+			return err
+		}
+		if id := deref(in.TemplateID); id != "" {
+			t, err := s.template(ctx, q, a, id, canRead)
+			if err != nil {
+				return err
+			}
+			if t.WorkspaceID != sp.WorkspaceID || (t.ProjectID != nil && *t.ProjectID != deref(sp.ProjectID)) {
+				return invalid("The template belongs to another wiki")
+			}
+			p.Body, p.Icon = t.Body, t.Icon
+		}
+		if err := (PageInput{Title: &in.Title, Icon: in.Icon, Body: in.Body, State: in.State}).apply(&p); err != nil {
+			return err
+		}
+		if p.ParentID = optional(deref(in.ParentID)); p.ParentID != nil {
+			if err := checkParentPage(ctx, q, spaceID, *p.ParentID); err != nil {
+				return err
+			}
+		}
+		where, args := siblings(spaceID, p.ParentID)
+		if p.Rank, err = nextRank(ctx, q, "pages", where, args...); err != nil {
+			return err
+		}
+		if err := q.Insert(ctx, "pages", "id, space_id, parent_id, title, icon, body, state, created_by, updated_by, rank, revision, created_at, updated_at",
+			p.ID, p.SpaceID, p.ParentID, p.Title, p.Icon, p.Body, p.State, p.CreatedBy, p.UpdatedBy, p.Rank, p.Revision, now, now); err != nil {
+			return err
+		}
+		if err := insertRevision(ctx, q, a, p, ""); err != nil {
+			return err
+		}
+		if err := indexPage(ctx, q, sp, p); err != nil {
+			return err
+		}
+		if err := s.linkMentions(ctx, q, a, sp, p.ID, "", p.Body); err != nil {
+			return err
+		}
+		if err := s.watch(ctx, q, a.UserID, nil, &p.ID); err != nil {
+			return err
+		}
+		created := pageEvent(sp, p.ID, "page.created")
+		created.Mentions = newMentions("", p.Body)
+		return s.record(ctx, q, a, created)
+	})
+	if err != nil {
+		return PageDetail{}, err
+	}
+	return s.Page(ctx, a, p.ID)
+}
+
+// siblings selects the pages that share a parent.
+func siblings(spaceID string, parentID *string) (where string, args []any) {
+	if parentID == nil {
+		return "space_id = ? AND parent_id IS NULL", []any{spaceID}
+	}
+	return "space_id = ? AND parent_id = ?", []any{spaceID, *parentID}
+}
+
+func checkParentPage(ctx context.Context, q *store.Q, spaceID, id string) error {
+	var deletedAt *int64
+	if err := q.Get(ctx, &deletedAt, `SELECT deleted_at FROM pages WHERE id = ? AND space_id = ?`, id, spaceID); err != nil {
+		return orNotFound(err)
+	}
+	if deletedAt != nil {
+		return fail(409, "deleted", "The parent page is in the trash")
+	}
+	return nil
+}
+
+func indexPage(ctx context.Context, q *store.Q, sp Space, p Page) error {
+	return q.IndexDoc(ctx, store.SearchDoc{Kind: "page", ID: p.ID, WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, PageID: &p.ID, Title: p.Title, Body: p.Body})
+}
+
+func insertRevision(ctx context.Context, q *store.Q, a Actor, p Page, note string) error {
+	return q.Insert(ctx, "page_revisions", "page_id, revision, title, body, author_id, note, created_at",
+		p.ID, p.Revision, p.Title, p.Body, optional(a.UserID), note, store.Now())
+}
+
+// mergeWindow is how long the saves of one person count as one version.
+const mergeWindow = 10 * 60 * 1000
+
+// savePage stores a changed page. New text becomes a new version, or with merge
+// part of the caller's latest one. The number rises in both cases, so that a
+// save based on older text is noticed. merged reports what happened.
+func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, before Page, p *Page, note string, merge bool) (merged bool, err error) {
+	p.UpdatedBy, p.UpdatedAt = optional(a.UserID), store.Now()
+	changed := p.Title != before.Title || p.Body != before.Body
+	if changed {
+		p.Revision++
+	}
+	if err := q.Exec(ctx, `UPDATE pages SET title = ?, icon = ?, body = ?, state = ?, revision = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
+		p.Title, p.Icon, p.Body, p.State, p.Revision, p.UpdatedBy, p.UpdatedAt, p.ID); err != nil {
+		return false, err
+	}
+	if !changed {
+		if note == "" {
+			return false, nil
+		}
+		return false, q.Exec(ctx, `UPDATE page_revisions SET note = ? WHERE page_id = ? AND revision = ?`, note, p.ID, p.Revision)
+	}
+	if merge && note == "" {
+		// A version with a note was kept on purpose.
+		n, err := q.ExecN(ctx, `UPDATE page_revisions SET revision = ?, title = ?, body = ?
+			WHERE page_id = ? AND revision = ? AND author_id = ? AND note = '' AND created_at > ?`,
+			p.Revision, p.Title, p.Body, p.ID, before.Revision, a.UserID, store.Now()-mergeWindow)
+		if err != nil {
+			return false, err
+		}
+		merged = n > 0
+	}
+	if !merged {
+		if err := insertRevision(ctx, q, a, *p, note); err != nil {
+			return false, err
+		}
+	}
+	if err := indexPage(ctx, q, sp, *p); err != nil {
+		return false, err
+	}
+	return merged, s.linkMentions(ctx, q, a, sp, p.ID, before.Body, p.Body)
+}
+
+func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInput) (PageDetail, error) {
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		p, sp, err := s.lockPage(ctx, q, a, id, canWrite)
+		if err != nil {
+			return err
+		}
+		if p.DeletedAt != nil {
+			return errPageDeleted
+		}
+		before := p
+		if err := in.apply(&p); err != nil {
+			return err
+		}
+		if in.Revision != nil && *in.Revision != p.Revision && (p.Title != before.Title || p.Body != before.Body) {
+			return errStale
+		}
+		note, err := text("Note", deref(in.Note), 0, 300)
+		if err != nil {
+			return err
+		}
+
+		var events []Event
+		add := func(field string, old, new *string) {
+			events = append(events, pageEvent(sp, id, "page.updated").changed(field, old, new))
+		}
+		for _, f := range []struct{ name, old, new string }{{"title", before.Title, p.Title}, {"icon", before.Icon, p.Icon}, {"state", before.State, p.State}} {
+			if f.old != f.new {
+				add(f.name, optional(f.old), optional(f.new))
+			}
+		}
+		if in.LabelIDs != nil {
+			old, new, err := setPageLabels(ctx, q, sp, id, *in.LabelIDs)
+			if err != nil {
+				return err
+			}
+			if old != new {
+				add("label_ids", optional(old), optional(new))
+			}
+		}
+		if in.Archived != nil && *in.Archived != (p.ArchivedAt != nil) {
+			var at *int64
+			if now := store.Now(); *in.Archived {
+				at = &now
+			}
+			ids, err := setBranch(ctx, q, p, "archived_at", p.ArchivedAt, at)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				events = append(events, pageEvent(sp, id, "page.updated").changed("archived_at", millis(p.ArchivedAt), millis(at)))
+			}
+		}
+		if len(events) == 0 && note == "" && p.Body == before.Body {
+			return nil
+		}
+		if p.State == "draft" && before.State != "draft" {
+			// Told now, because readers are no longer part of the audience afterwards.
+			if err := s.announce(ctx, q, a, pageEvent(sp, id, "page.updated")); err != nil {
+				return err
+			}
+		}
+		merged, err := s.savePage(ctx, q, a, sp, before, &p, note, true)
+		if err != nil {
+			return err
+		}
+		if p.Body != before.Body {
+			e := pageEvent(sp, id, "page.updated").changed("body", nil, nil)
+			// Saves that become one version are one entry in the history.
+			if e.Mentions = newMentions(before.Body, p.Body); !merged || len(e.Mentions) > 0 {
+				events = append(events, e)
+			}
+		}
+		if len(events) == 0 {
+			return s.announce(ctx, q, a, pageEvent(sp, id, "page.updated"))
+		}
+		return s.record(ctx, q, a, events...)
+	})
+	if err != nil {
+		return PageDetail{}, err
+	}
+	return s.Page(ctx, a, id)
+}
+
+func millis(t *int64) *string {
+	if t == nil {
+		return nil
+	}
+	return optional(strconv.FormatInt(*t, 10))
+}
+
+// setPageLabels replaces the labels of a page and returns both sets as text.
+func setPageLabels(ctx context.Context, q *store.Q, sp Space, id string, labels []string) (before, after string, err error) {
+	var old, allowed []string
+	if err := q.Select(ctx, &old, `SELECT label_id FROM page_labels WHERE page_id = ? ORDER BY label_id`, id); err != nil {
+		return "", "", err
+	}
+	if err := q.Select(ctx, &allowed, `SELECT id FROM labels WHERE workspace_id = ?`, sp.WorkspaceID); err != nil {
+		return "", "", err
+	}
+	now := slices.Compact(slices.Sorted(slices.Values(labels)))
+	if err := q.Exec(ctx, `DELETE FROM page_labels WHERE page_id = ?`, id); err != nil {
+		return "", "", err
+	}
+	for _, label := range now {
+		if !slices.Contains(allowed, label) {
+			return "", "", invalid("A label is not in this workspace")
+		}
+		if err := q.Insert(ctx, "page_labels", "page_id, label_id", id, label); err != nil {
+			return "", "", err
+		}
+	}
+	return strings.Join(old, ","), strings.Join(now, ","), nil
+}
+
+// linkMentions updates the links that a page body makes. The new body must be
+// saved already. Subjects the caller cannot see are not linked.
+func (s *Service) linkMentions(ctx context.Context, q *store.Q, a Actor, sp Space, pageID, before, after string) error {
+	old, now := refs.Parse(before), refs.Parse(after)
+	for _, key := range now.IssueKeys {
+		if slices.Contains(old.IssueKeys, key) {
+			continue
+		}
+		issueID, err := issueByKey(ctx, q, sp.WorkspaceID, key)
+		if err == nil {
+			_, _, err = s.issue(ctx, q, a, issueID, canRead)
+		}
+		if err == nil {
+			err = linkPageIssue(ctx, q, pageID, issueID, "mention")
+		}
+		if err != nil && !errors.Is(err, errNotFound) {
+			return err
+		}
+	}
+	for _, key := range old.IssueKeys {
+		if slices.Contains(now.IssueKeys, key) {
+			continue
+		}
+		issueID, err := issueByKey(ctx, q, sp.WorkspaceID, key)
+		if err == nil {
+			err = unlinkMention(ctx, q, pageID, issueID)
+		}
+		if err != nil && !errors.Is(err, errNotFound) {
+			return err
+		}
+	}
+	for _, id := range now.PageIDs {
+		if id == pageID || slices.Contains(old.PageIDs, id) {
+			continue
+		}
+		_, target, err := s.page(ctx, q, a, id, canRead)
+		if err == nil && target.WorkspaceID == sp.WorkspaceID {
+			err = q.Exec(ctx, `INSERT INTO page_links (from_page_id, to_page_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, pageID, id)
+		}
+		if err != nil && !errors.Is(err, errNotFound) {
+			return err
+		}
+	}
+	for _, id := range old.PageIDs {
+		if !slices.Contains(now.PageIDs, id) {
+			if err := q.Exec(ctx, `DELETE FROM page_links WHERE from_page_id = ? AND to_page_id = ?`, pageID, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// issueByKey finds an issue by a current or former key. It does not check access.
+func issueByKey(ctx context.Context, q *store.Q, workspaceID, ref string) (string, error) {
+	key, number, ok := splitKey(ref)
+	if !ok {
+		return "", errNotFound
+	}
+	const projects = `SELECT id FROM projects WHERE workspace_id = ? AND key = ? UNION SELECT project_id FROM project_keys WHERE workspace_id = ? AND key = ?`
+	var id string
+	err := q.Get(ctx, &id, `SELECT id FROM issues WHERE number = ? AND project_id IN (`+projects+`)
+		UNION SELECT issue_id FROM issue_keys WHERE number = ? AND project_id IN (`+projects+`)`,
+		number, workspaceID, key, workspaceID, key, number, workspaceID, key, workspaceID, key)
+	return id, orNotFound(err)
+}
+
+// Moving, trash and restoring
+
+// branch selects a page and everything below it. It takes the page and its space.
+const branch = `WITH RECURSIVE branch (id) AS (SELECT id FROM pages WHERE id = ?
+	UNION SELECT c.id FROM pages c JOIN branch b ON c.parent_id = b.id WHERE c.space_id = ?) `
+
+// setBranch changes archived_at or deleted_at of a page and of the pages below
+// that have the same value. So pages that went away together come back
+// together, and others stay as they are.
+func setBranch(ctx context.Context, q *store.Q, p Page, column string, from, to *int64) ([]string, error) {
+	where, args := column+" IS NULL", []any{p.ID, p.SpaceID}
+	if from != nil {
+		where, args = column+" = ?", append(args, *from)
+	}
+	var ids []string
+	if err := q.Select(ctx, &ids, branch+`SELECT pg.id FROM pages pg JOIN branch b ON b.id = pg.id WHERE pg.`+where, args...); err != nil {
+		return nil, err
+	}
+	f := filter{args: []any{to}}
+	f.in("id", ids)
+	return ids, q.Exec(ctx, `UPDATE pages SET `+column+` = ? WHERE `+f.String(), f.args...)
+}
+
+type MovePageInput struct {
+	ParentID *string `json:"parent_id,omitempty" doc:"An empty text is the top level. Absent keeps the parent, or means the top level in a new space"`
+	AfterID  *string `json:"after_id,omitempty" doc:"The page to follow, or an empty text for the front. Absent means the end"`
+	SpaceID  *string `json:"space_id,omitempty"`
+}
+
+// MovePage moves a page with all pages below it.
+func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageInput) (PageNode, error) {
+	var out PageNode
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var others []string
+		if deref(in.SpaceID) != "" {
+			others = append(others, *in.SpaceID)
+		}
+		p, from, err := s.lockPage(ctx, q, a, id, canWrite, others...)
+		if err != nil {
+			return err
+		}
+		if p.DeletedAt != nil {
+			return errPageDeleted
+		}
+		to, parent := from, p.ParentID
+		if len(others) > 0 && others[0] != from.ID {
+			if to, err = s.space(ctx, q, a, others[0], canWrite); err != nil {
+				return err
+			}
+			if to.WorkspaceID != from.WorkspaceID {
+				return invalid("A page cannot move to another workspace")
+			}
+			parent = nil
+		}
+		if in.ParentID != nil {
+			parent = optional(*in.ParentID)
+		}
+		var ids []string
+		if err := q.Select(ctx, &ids, branch+`SELECT id FROM branch`, p.ID, p.SpaceID); err != nil {
+			return err
+		}
+		if parent != nil {
+			if slices.Contains(ids, *parent) {
+				return invalid("A page cannot be moved below itself")
+			}
+			if err := checkParentPage(ctx, q, to.ID, *parent); err != nil {
+				return err
+			}
+		}
+		rank := ""
+		where, args := siblings(to.ID, parent)
+		if in.AfterID != nil {
+			rank, err = rankAfter(ctx, q, "pages", id, *in.AfterID, where, args...)
+		} else {
+			rank, err = nextRank(ctx, q, "pages", where, args...)
+		}
+		if err != nil {
+			return err
+		}
+
+		var events []Event
+		if to.ID != from.ID {
+			// Told now, because people without access to the new space are no longer
+			// part of the audience afterwards.
+			if err := s.announce(ctx, q, a, pageEvent(from, id, "page.updated")); err != nil {
+				return err
+			}
+			if err := moveToSpace(ctx, q, ids, to); err != nil {
+				return err
+			}
+			for _, id := range ids {
+				events = append(events, pageEvent(to, id, "page.updated").changed("space_id", &from.ID, &to.ID))
+			}
+		}
+		if err := q.Exec(ctx, `UPDATE pages SET parent_id = ?, rank = ? WHERE id = ?`, parent, rank, id); err != nil {
+			return err
+		}
+		if deref(parent) != deref(p.ParentID) {
+			events = append(events, pageEvent(to, id, "page.updated").changed("parent_id", p.ParentID, parent))
+		}
+		if len(events) == 0 {
+			err = s.announce(ctx, q, a, pageEvent(to, id, "page.updated"))
+		} else {
+			err = s.record(ctx, q, a, events...)
+		}
+		if err != nil {
+			return err
+		}
+		return q.Get(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE pg.id = ?`, id)
+	})
+	return out, err
+}
+
+// moveToSpace takes the search entries and the history along, which belong to a
+// project and would otherwise be deleted with the old one.
+func moveToSpace(ctx context.Context, q *store.Q, ids []string, to Space) error {
+	for _, t := range []struct {
+		set, column string
+		value       any
+	}{
+		{"pages SET space_id", "id", to.ID},
+		{"search_documents SET project_id", "page_id", to.ProjectID},
+		{"events SET project_id", "page_id", to.ProjectID},
+	} {
+		f := filter{args: []any{t.value}}
+		f.in(t.column, ids)
+		if err := q.Exec(ctx, "UPDATE "+t.set+" = ? WHERE "+f.String(), f.args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeletePage moves a page and those below it to the trash. With permanent it
+// removes a page that is already there, which needs management rights.
+func (s *Service) DeletePage(ctx context.Context, a Actor, id string, permanent bool) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		need := canWrite
+		if permanent {
+			need = canManage
+		}
+		p, sp, err := s.lockPage(ctx, q, a, id, need)
+		if err != nil {
+			return err
+		}
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		if permanent {
+			if p.DeletedAt == nil {
+				return fail(409, "not_deleted", "Move the page to the trash first")
+			}
+			if err := q.Exec(ctx, `DELETE FROM pages WHERE id = ?`, id); err != nil {
+				return err
+			}
+			// The history of the page is gone with it, so this belongs to the space.
+			return s.record(ctx, q, a, Event{WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, Kind: "page.deleted"}.changed("", &id, nil))
+		}
+		if p.DeletedAt != nil {
+			return nil
+		}
+		now := store.Now()
+		return s.trashBranch(ctx, q, a, sp, p, &now, "page.deleted")
+	})
+}
+
+func (s *Service) trashBranch(ctx context.Context, q *store.Q, a Actor, sp Space, p Page, at *int64, kind string) error {
+	ids, err := setBranch(ctx, q, p, "deleted_at", p.DeletedAt, at)
+	if err != nil {
+		return err
+	}
+	events := make([]Event, len(ids))
+	for i, id := range ids {
+		events[i] = pageEvent(sp, id, kind)
+	}
+	return s.record(ctx, q, a, events...)
+}
+
+// RestorePage takes a page out of the trash, or with revision saves an old
+// version of it again as the newest one.
+func (s *Service) RestorePage(ctx context.Context, a Actor, id string, revision *int64) (PageDetail, error) {
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		p, sp, err := s.lockPage(ctx, q, a, id, canWrite)
+		if err != nil {
+			return err
+		}
+		if revision != nil {
+			return s.restoreRevision(ctx, q, a, sp, p, *revision)
+		}
+		if p.DeletedAt == nil {
+			return nil
+		}
+		var orphan bool
+		if err := q.Get(ctx, &orphan, `SELECT EXISTS (SELECT 1 FROM pages c JOIN pages parent ON parent.id = c.parent_id
+			WHERE c.id = ? AND parent.deleted_at IS NOT NULL)`, id); err != nil {
+			return err
+		}
+		if orphan {
+			where, args := siblings(p.SpaceID, nil)
+			rank, err := nextRank(ctx, q, "pages", where, args...)
+			if err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `UPDATE pages SET parent_id = NULL, rank = ? WHERE id = ?`, rank, id); err != nil {
+				return err
+			}
+		}
+		return s.trashBranch(ctx, q, a, sp, p, nil, "page.restored")
+	})
+	if err != nil {
+		return PageDetail{}, err
+	}
+	return s.Page(ctx, a, id)
+}
+
+func (s *Service) restoreRevision(ctx context.Context, q *store.Q, a Actor, sp Space, p Page, n int64) error {
+	if p.DeletedAt != nil {
+		return errPageDeleted
+	}
+	r, err := loadRevision(ctx, q, p.ID, n)
+	if err != nil {
+		return err
+	}
+	before := p
+	if p.Title, p.Body = r.Title, deref(r.Body); p.Title == before.Title && p.Body == before.Body {
+		return nil
+	}
+	if _, err := s.savePage(ctx, q, a, sp, before, &p, "", false); err != nil {
+		return err
+	}
+	return s.record(ctx, q, a, pageEvent(sp, p.ID, "page.updated").changed("revision", optional(strconv.FormatInt(before.Revision, 10)), optional(strconv.FormatInt(n, 10))))
+}
+
+// Links to issues
+
+// LinkPageIssue links an issue by hand. A mention becomes such a link, so that
+// it stays when the text changes.
+func (s *Service) LinkPageIssue(ctx context.Context, a Actor, id, ref string) error {
+	return s.changePageIssue(ctx, a, id, ref, func(q *store.Q, is Issue) error {
+		if is.DeletedAt != nil {
+			return fail(409, "deleted", "The issue is in the trash. Restore it first")
+		}
+		return q.Exec(ctx, `INSERT INTO page_issues (page_id, issue_id, origin, created_at) VALUES (?, ?, 'manual', ?)
+			ON CONFLICT (page_id, issue_id) DO UPDATE SET origin = 'manual' WHERE page_issues.origin = 'mention'`, id, is.ID, store.Now())
+	})
+}
+
+// UnlinkPageIssue removes a link. While a text still mentions the other side, it
+// remains as a mention.
+func (s *Service) UnlinkPageIssue(ctx context.Context, a Actor, id, ref string) error {
+	return s.changePageIssue(ctx, a, id, ref, func(q *store.Q, is Issue) error {
+		n, err := q.ExecN(ctx, `UPDATE page_issues SET origin = 'mention' WHERE page_id = ? AND issue_id = ?`, id, is.ID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errNotFound
+		}
+		return unlinkMention(ctx, q, id, is.ID)
+	})
+}
+
+func (s *Service) changePageIssue(ctx context.Context, a Actor, id, ref string, fn func(q *store.Q, is Issue) error) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		_, sp, err := s.page(ctx, q, a, id, canWrite)
+		if err != nil {
+			return err
+		}
+		issueID, err := s.issueID(ctx, q, a, sp.WorkspaceID, ref)
+		if err != nil {
+			return err
+		}
+		is, acc, err := s.issue(ctx, q, a, issueID, canRead)
+		if err != nil {
+			return err
+		}
+		if acc.Project.WorkspaceID != sp.WorkspaceID {
+			return errNotFound
+		}
+		if err := fn(q, is); err != nil {
+			return err
+		}
+		return s.announce(ctx, q, a, pageEvent(sp, id, "page.updated"))
+	})
+}
+
+// Templates
+
+type TemplateInput struct {
+	Name      *string `json:"name,omitempty"`
+	Icon      *string `json:"icon,omitempty"`
+	Body      *string `json:"body,omitempty"`
+	ProjectID *string `json:"project_id,omitempty" doc:"An empty text offers the template in the whole workspace"`
+}
+
+func (in TemplateInput) apply(t *Template) (err error) {
+	if in.Name != nil {
+		if t.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+			return err
+		}
+	}
+	if in.Icon != nil {
+		if t.Icon, err = text("Icon", *in.Icon, 0, 40); err != nil {
+			return err
+		}
+	}
+	if in.Body != nil {
+		if t.Body, err = body(*in.Body); err != nil {
+			return err
+		}
+	}
+	if in.ProjectID != nil {
+		t.ProjectID = optional(*in.ProjectID)
+	}
+	return nil
+}
+
+// templateAccess checks access to where a template belongs.
+func (s *Service) templateAccess(ctx context.Context, q *store.Q, a Actor, t Template, need level) error {
+	if t.ProjectID == nil {
+		_, err := s.shared(ctx, q, a, t.WorkspaceID, need)
+		return err
+	}
+	acc, err := s.project(ctx, q, a, *t.ProjectID, need)
+	if err == nil && acc.Project.WorkspaceID != t.WorkspaceID {
+		err = errNotFound
+	}
+	return err
+}
+
+func (s *Service) template(ctx context.Context, q *store.Q, a Actor, id string, need level) (Template, error) {
+	if need > canRead {
+		if err := q.Lock(ctx, "page_templates", id); err != nil {
+			return Template{}, err
+		}
+	}
+	var t Template
+	if err := q.Get(ctx, &t, `SELECT `+templateColumns+` FROM page_templates WHERE id = ?`, id); err != nil {
+		return Template{}, orNotFound(err)
+	}
+	return t, s.templateAccess(ctx, q, a, t, need)
+}
+
+func (s *Service) announceTemplate(ctx context.Context, q *store.Q, a Actor, t Template) error {
+	return s.announce(ctx, q, a, Event{WorkspaceID: t.WorkspaceID, ProjectID: t.ProjectID, Kind: "template.updated"})
+}
+
+// Templates lists the templates of the workspace and of its projects.
+func (s *Service) Templates(ctx context.Context, a Actor, workspaceID string) ([]Template, error) {
+	q := s.DB.Q()
+	hidden, err := s.outsideReach(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var out []Template
+	err = q.Select(ctx, &out, `SELECT `+templateColumns+` FROM page_templates WHERE workspace_id = ? ORDER BY rank, id`, workspaceID)
+	return orEmpty(slices.DeleteFunc(out, func(t Template) bool { return hidden(t.ProjectID) })), err
+}
+
+func (s *Service) CreateTemplate(ctx context.Context, a Actor, workspaceID string, in TemplateInput) (Template, error) {
+	t := Template{ID: store.NewID(), WorkspaceID: workspaceID}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		t.ProjectID = optional(deref(in.ProjectID))
+		if err := s.templateAccess(ctx, q, a, t, canWrite); err != nil {
+			return err
+		}
+		if in.Name == nil {
+			return invalid("Name is required")
+		}
+		if err := in.apply(&t); err != nil {
+			return err
+		}
+		rank, err := nextRank(ctx, q, "page_templates", "workspace_id = ?", workspaceID)
+		if err != nil {
+			return err
+		}
+		now := store.Now()
+		if err := q.Insert(ctx, "page_templates", templateColumns+", rank, created_by, created_at, updated_at",
+			t.ID, t.WorkspaceID, t.ProjectID, t.Name, t.Icon, t.Body, rank, optional(a.UserID), now, now); err != nil {
+			return err
+		}
+		return s.announceTemplate(ctx, q, a, t)
+	})
+	return t, err
+}
+
+// UpdateTemplate changes a template. With afterID it moves directly after that
+// one, or to the front when afterID is empty.
+func (s *Service) UpdateTemplate(ctx context.Context, a Actor, id string, in TemplateInput, afterID *string) (Template, error) {
+	var t Template
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var err error
+		if t, err = s.template(ctx, q, a, id, canWrite); err != nil {
+			return err
+		}
+		before := t
+		if err := in.apply(&t); err != nil {
+			return err
+		}
+		if deref(t.ProjectID) != deref(before.ProjectID) {
+			if err := s.templateAccess(ctx, q, a, t, canWrite); err != nil {
+				return err
+			}
+			// Told now, because the old project is no longer known afterwards.
+			if err := s.announceTemplate(ctx, q, a, before); err != nil {
+				return err
+			}
+		}
+		if err := q.Exec(ctx, `UPDATE page_templates SET project_id = ?, name = ?, icon = ?, body = ?, updated_at = ? WHERE id = ?`,
+			t.ProjectID, t.Name, t.Icon, t.Body, store.Now(), id); err != nil {
+			return err
+		}
+		if afterID != nil {
+			rank, err := rankAfter(ctx, q, "page_templates", id, *afterID, "workspace_id = ? AND COALESCE(project_id, '') = ?", t.WorkspaceID, deref(t.ProjectID))
+			if err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `UPDATE page_templates SET rank = ? WHERE id = ?`, rank, id); err != nil {
+				return err
+			}
+		}
+		return s.announceTemplate(ctx, q, a, t)
+	})
+	return t, err
+}
+
+func (s *Service) DeleteTemplate(ctx context.Context, a Actor, id string) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		t, err := s.template(ctx, q, a, id, canWrite)
+		if err != nil {
+			return err
+		}
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `DELETE FROM page_templates WHERE id = ?`, id); err != nil {
+			return err
+		}
+		return s.announceTemplate(ctx, q, a, t)
+	})
 }

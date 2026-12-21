@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/emresimseeek/kura/internal/refs"
 	"github.com/emresimseeek/kura/internal/store"
@@ -55,16 +54,32 @@ func linkPageIssue(ctx context.Context, q *store.Q, pageID, issueID, origin stri
 // unlinkMention removes the link that a mention made, unless the page or the
 // issue still mentions the other one. Page saves use it as well.
 func unlinkMention(ctx context.Context, q *store.Q, pageID, issueID string) error {
-	var bodies []string
-	if err := q.Select(ctx, &bodies, `SELECT body FROM pages WHERE id = ?`, pageID); err != nil {
+	var page struct {
+		Body        string `db:"body"`
+		WorkspaceID string `db:"workspace_id"`
+	}
+	if err := q.Get(ctx, &page, `SELECT pg.body, sp.workspace_id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE pg.id = ?`, pageID); store.NotFound(err) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	is, err := loadIssue(ctx, q, issueID)
 	if err != nil {
 		return err
 	}
-	if slices.Contains(refs.Parse(strings.Join(bodies, "\n\n")).IssueKeys, is.Key) {
-		return nil
+	for _, key := range refs.Parse(page.Body).IssueKeys {
+		// The text may still use a former key.
+		id := issueID
+		if key != is.Key {
+			if id, err = issueByKey(ctx, q, page.WorkspaceID, key); errors.Is(err, errNotFound) {
+				continue
+			} else if err != nil {
+				return err
+			}
+		}
+		if id == issueID {
+			return nil
+		}
 	}
 	texts := []string{is.Description}
 	if err := q.Select(ctx, &texts, `SELECT body FROM comments WHERE issue_id = ?`, issueID); err != nil {
