@@ -147,6 +147,8 @@ into the same words. Ranking is each database's own.
 - SQL is handwritten with `?` placeholders; `store.Q` rebinds them.
 - IDs are UUIDv7 strings, timestamps are UTC milliseconds, calendar dates are
   `YYYY-MM-DD` text, fixed value sets are `TEXT` with a `CHECK`.
+- Where two writers could race, `Q.Lock` locks the row on PostgreSQL; SQLite
+  runs one writing transaction at a time.
 - Manual ordering uses a `rank` string (a fractional index), so a move updates
   one row.
 - Migrations only move forward. SQLite is backed up before they run.
