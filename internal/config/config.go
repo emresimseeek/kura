@@ -2,15 +2,20 @@
 package config
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/emresimseeek/kura/internal/mailer"
 )
 
 type OAuthApp struct{ ClientID, ClientSecret string }
@@ -50,32 +55,51 @@ func Addr() string { return env("KURA_ADDR", "127.0.0.1:8080") }
 
 func Load() (Config, error) {
 	c := Config{
-		Addr:                 Addr(),
-		DataDir:              env("KURA_DATA_DIR", "./data"),
-		DatabaseURL:          env("KURA_DATABASE_URL", ""),
-		SMTPURL:              env("KURA_SMTP_URL", ""),
-		SMTPFrom:             env("KURA_SMTP_FROM", ""),
-		Google:               OAuthApp{env("KURA_GOOGLE_CLIENT_ID", ""), env("KURA_GOOGLE_CLIENT_SECRET", "")},
-		GitHub:               OAuthApp{env("KURA_GITHUB_CLIENT_ID", ""), env("KURA_GITHUB_CLIENT_SECRET", "")},
-		TrustProxy:           env("KURA_TRUST_PROXY", "false") == "true",
-		AllowPrivateWebhooks: env("KURA_ALLOW_PRIVATE_WEBHOOKS", "false") == "true",
-		BackupDir:            env("KURA_BACKUP_DIR", ""),
+		Addr:        Addr(),
+		DataDir:     env("KURA_DATA_DIR", "./data"),
+		DatabaseURL: env("KURA_DATABASE_URL", ""),
+		SMTPURL:     env("KURA_SMTP_URL", ""),
+		SMTPFrom:    env("KURA_SMTP_FROM", ""),
+		Google:      OAuthApp{env("KURA_GOOGLE_CLIENT_ID", ""), env("KURA_GOOGLE_CLIENT_SECRET", "")},
+		GitHub:      OAuthApp{env("KURA_GITHUB_CLIENT_ID", ""), env("KURA_GITHUB_CLIENT_SECRET", "")},
+		BackupDir:   env("KURA_BACKUP_DIR", ""),
 	}
 	var err error
 	if c.BackupKeep, err = strconv.Atoi(env("KURA_BACKUP_KEEP", "7")); err != nil || c.BackupKeep < 1 {
 		return c, errors.New("KURA_BACKUP_KEEP must be a number from 1")
+	}
+	if c.TrustProxy, err = flag("KURA_TRUST_PROXY"); err != nil {
+		return c, err
+	}
+	if c.AllowPrivateWebhooks, err = flag("KURA_ALLOW_PRIVATE_WEBHOOKS"); err != nil {
+		return c, err
+	}
+	for name, app := range map[string]OAuthApp{"GOOGLE": c.Google, "GITHUB": c.GitHub} {
+		if (app.ClientID == "") != (app.ClientSecret == "") {
+			return c, fmt.Errorf("set both KURA_%[1]s_CLIENT_ID and KURA_%[1]s_CLIENT_SECRET, or neither", name)
+		}
+	}
+	if c.SMTPURL != "" {
+		// Without a sender one is made from the other settings.
+		if _, err := mailer.New(c.SMTPURL, cmp.Or(c.SMTPFrom, "kura@localhost")); err != nil {
+			return c, fmt.Errorf("KURA_SMTP_URL and KURA_SMTP_FROM: %w", err)
+		}
 	}
 	mb, err := strconv.ParseInt(env("KURA_MAX_UPLOAD_MB", "25"), 10, 64)
 	if err != nil || mb < 1 || mb > 2048 {
 		return c, errors.New("KURA_MAX_UPLOAD_MB must be a number from 1 to 2048")
 	}
 	c.MaxUploadBytes = mb << 20
-	base := env("KURA_BASE_URL", "http://"+strings.Replace(c.Addr, "0.0.0.0", "127.0.0.1", 1))
-	u, err := url.Parse(strings.TrimSuffix(base, "/"))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" {
-		return c, fmt.Errorf("KURA_BASE_URL must look like https://kura.example.com, got %q", base)
+	host, port, err := net.SplitHostPort(c.Addr)
+	if err != nil || port == "" {
+		return c, fmt.Errorf("KURA_ADDR must look like 127.0.0.1:8080, got %q", c.Addr)
 	}
-	c.BaseURL = u.String()
+	if ip, err := netip.ParseAddr(host); host == "" || err == nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	if c.BaseURL, err = baseURL(env("KURA_BASE_URL", "http://"+net.JoinHostPort(host, port))); err != nil {
+		return c, err
+	}
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return c, fmt.Errorf("create data folder: %w", err)
 	}
@@ -83,14 +107,43 @@ func Load() (Config, error) {
 	return c, err
 }
 
+func flag(name string) (bool, error) {
+	v, err := strconv.ParseBool(env(name, "false"))
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return v, nil
+}
+
+// baseURL returns raw the way browsers write it in the Origin header.
+func baseURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSuffix(raw, "/"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || u.Path != "" || strings.ContainsAny(raw, "?#") {
+		return "", errors.New("KURA_BASE_URL must look like https://kura.example.com, without a path or password")
+	}
+	defaultPort := map[string]string{"http": ":80", "https": ":443"}[u.Scheme]
+	return u.Scheme + "://" + strings.TrimSuffix(strings.ToLower(u.Host), defaultPort), nil
+}
+
 func secretKey(value, path string) ([]byte, error) {
 	if value == "" {
-		raw, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
+		// Creating the file fails if it exists, so that two programs starting
+		// together never use different keys.
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
 			key := make([]byte, 32)
 			rand.Read(key)
-			return key, os.WriteFile(path, []byte(hex.EncodeToString(key)+"\n"), 0o600)
+			_, err = f.WriteString(hex.EncodeToString(key) + "\n")
+			if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+				_ = os.Remove(path) // A partial key would stop every later start.
+			}
+			return key, err
 		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
