@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	// The image and Windows have no time zones of their own.
+	_ "time/tzdata"
 
 	"github.com/emresimseeek/kura/internal/api"
 	"github.com/emresimseeek/kura/internal/config"
@@ -36,7 +38,9 @@ Usage: kura [command]
   user reset-password EMAIL         set a new password
   user disable-2fa EMAIL            turn two-factor sign-in off
   import                            import issues and pages from a file
-  backup                            write the database and files to one archive
+  backup ARCHIVE                    write the database and files to one archive
+  restore [--new-key] ARCHIVE       fill an empty installation from a backup
+  health                            check that the server answers
   version                           print the version
 
 Settings are read from the environment, see the documentation.
@@ -73,6 +77,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return importCommand(ctx, args, out)
 	case "backup":
 		return backupCommand(ctx, args, out)
+	case "restore":
+		return restoreCommand(ctx, args, out)
+	case "health":
+		return healthCommand(ctx)
 	case "version", "--version":
 		fmt.Fprintln(out, "kura", versionName())
 		return nil
@@ -93,9 +101,21 @@ func versionName() string {
 	return "dev"
 }
 
-// open reads the settings, opens the database and applies migrations. The
-// caller closes the database.
+// open connects and applies migrations. The caller closes the database.
 func open(ctx context.Context) (*service.Service, error) {
+	s, err := connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.DB.Migrate(ctx); err != nil {
+		s.DB.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// connect reads the settings and opens the database as it is.
+func connect(ctx context.Context) (*service.Service, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, err
@@ -105,9 +125,6 @@ func open(ctx context.Context) (*service.Service, error) {
 		return nil, err
 	}
 	s, err := service.New(db, cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)), versionName())
-	if err == nil {
-		err = db.Migrate(ctx)
-	}
 	if err != nil {
 		db.Close()
 		return nil, err
