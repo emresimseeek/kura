@@ -338,7 +338,7 @@ func (s *Service) unpack(ctx context.Context, open func() (io.ReadCloser, error)
 	defer f.Close()
 	zipped, err := gzip.NewReader(f)
 	if err != nil {
-		return m, "", fmt.Errorf("read the archive: %w", err)
+		return m, "", fmt.Errorf("this is not a Kura backup: %w", err)
 	}
 	t := tar.NewReader(zipped)
 	for {
