@@ -14,8 +14,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 	"modernc.org/sqlite"
 )
@@ -46,12 +47,18 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
 		return nil, errors.New("KURA_DATABASE_URL must start with postgres://")
 	}
-	x, err := sqlx.Open("pgx", databaseURL)
+	c, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}
+	// Compiling the query for a long list takes longer than running it. This is
+	// not a startup parameter, because connection poolers refuse those.
+	x := sqlx.NewDb(stdlib.OpenDB(*c, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET jit = off")
+		return err
+	})), "pgx")
 	x.SetMaxOpenConns(10)
-	x.SetMaxIdleConns(2)
+	x.SetMaxIdleConns(10) // Those not needed any more close after a while.
 	x.SetConnMaxIdleTime(5 * time.Minute)
 	if err := x.PingContext(ctx); err != nil {
 		x.Close()
