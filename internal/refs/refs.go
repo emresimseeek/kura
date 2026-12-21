@@ -3,42 +3,41 @@ package refs
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-// Refs holds unique references in order of first appearance.
+// maxRefs bounds the work that saving one text can cause.
+const maxRefs = 500
+
+// Refs holds unique references in order of first appearance, at most maxRefs of
+// each kind.
 type Refs struct {
 	IssueKeys, UserIDs, PageIDs []string
 }
 
 var (
-	userRe = regexp.MustCompile(`\[@(?:\\.|[^\[\]\\])*\]\(/u/([A-Za-z0-9_-]+)\)`)
-	pageRe = regexp.MustCompile(`\[(?:\\.|\[[^\[\]]*\]|[^\[\]\\])*\]\(/p/([A-Za-z0-9_-]+)\)`)
+	userRe = regexp.MustCompile(`\[@[^\[\]]*\]\(/u/([A-Za-z0-9_-]+)\)`)
+	pageRe = regexp.MustCompile(`\[(?:\[[^\[\]]*\]|[^\[\]])*\]\(/p/([A-Za-z0-9_-]+)\)`)
 	// Link targets, autolinks, reference definitions and bare URLs.
-	skipRe  = regexp.MustCompile(`\]\((?:[^()\n]|\([^()\n]*\))*\)|<[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*>|(?m:^ {0,3}\[[^\]\n]+\]:[ \t]*\S+)|(?i:\b(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)[^\s<>\[\]()]*)`)
+	skipRe  = regexp.MustCompile(`\]\((?:[^()\n]|\([^()\n]*\))*\)|<[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*>|(?m:^ {0,3}\[[^\]\n]+\]:[ \t]*\S+)|(?i:\b(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)(?:[^\s<>\[\]()]|\([^\s<>\[\]()]*\))*)`)
 	issueRe = regexp.MustCompile(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
 )
 
 // Parse extracts the references of md, ignoring code blocks and code spans.
 func Parse(md string) Refs {
 	md = stripCode(md)
-	var r Refs
-	for _, m := range userRe.FindAllStringSubmatch(md, -1) {
-		r.UserIDs = appendUnique(r.UserIDs, m[1])
-	}
-	for _, loc := range pageRe.FindAllStringSubmatchIndex(md, -1) {
-		if loc[0] > 0 && md[loc[0]-1] == '!' {
-			continue // an image, not a link
-		}
-		r.PageIDs = appendUnique(r.PageIDs, md[loc[2]:loc[3]])
-	}
+	r := Refs{UserIDs: targets(userRe, md), PageIDs: targets(pageRe, md)}
 	prose := skipRe.ReplaceAllString(md, "] ")
+	seen := map[string]bool{}
 	for _, loc := range issueRe.FindAllStringIndex(prose, -1) {
-		if boundary(prose, loc[0], loc[1]) {
-			r.IssueKeys = appendUnique(r.IssueKeys, prose[loc[0]:loc[1]])
+		if len(r.IssueKeys) == maxRefs {
+			break
+		}
+		if key := prose[loc[0]:loc[1]]; !seen[key] && boundary(prose, loc[0], loc[1]) {
+			seen[key] = true
+			r.IssueKeys = append(r.IssueKeys, key)
 		}
 	}
 	return r
@@ -49,7 +48,7 @@ var checkRe = regexp.MustCompile(`^[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+\[([
 // Checklist counts the checkboxes in a text, outside of code.
 func Checklist(md string) (total, done int) {
 	for line := range strings.Lines(stripCode(md)) {
-		if m := checkRe.FindStringSubmatch(unquote(line)); m != nil {
+		if m := checkRe.FindStringSubmatch(line[len(quoteRe.FindString(line)):]); m != nil {
 			total++
 			if m[1] != " " {
 				done++
@@ -59,11 +58,22 @@ func Checklist(md string) (total, done int) {
 	return total, done
 }
 
-func appendUnique(list []string, s string) []string {
-	if slices.Contains(list, s) {
-		return list
+// targets returns the unique IDs of the links re matches, leaving out images.
+func targets(re *regexp.Regexp, md string) []string {
+	var ids []string
+	seen := map[string]bool{}
+	for _, loc := range re.FindAllStringSubmatchIndex(md, -1) {
+		if len(ids) == maxRefs {
+			break
+		}
+		id := md[loc[2]:loc[3]]
+		if seen[id] || (loc[0] > 0 && md[loc[0]-1] == '!') {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
 	}
-	return append(list, s)
+	return ids
 }
 
 // boundary reports whether s[start:end] is not part of a longer word or path.
@@ -91,35 +101,56 @@ func wordRune(r rune) bool {
 	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// stripCode replaces fenced blocks and code spans with blanks.
+// stripCode replaces code blocks and code spans with blanks and resolves
+// backslash escapes. Indented text after a list is taken as part of the list.
 func stripCode(md string) string {
 	var out, para strings.Builder
 	flush := func() {
 		out.WriteString(stripSpans(para.String()))
 		para.Reset()
 	}
-	fence := "" // the opening run while inside a fenced block
+	fence := ""     // the opening run while inside a fenced block
+	quoted := false // the open fence is inside a block quote
+	fresh := true   // no paragraph is open, so indented text is code
+	inList := false
 	for line := range strings.Lines(md) {
-		body := unquote(line)
+		body := line[len(quoteRe.FindString(line)):]
+		if fence != "" && quoted && len(body) == len(line) {
+			fence = "" // the quote ended, and its code block with it
+		}
 		if fence != "" {
-			if run := fenceRun(body); strings.HasPrefix(run, fence) && strings.TrimSpace(body[strings.Index(body, run)+len(run):]) == "" {
+			if !quoted {
+				body = line
+			}
+			if run, rest := fenceRun(body); strings.HasPrefix(run, fence) && strings.TrimSpace(rest) == "" {
 				fence = ""
 			}
 			out.WriteByte('\n')
 			continue
 		}
-		if run := fenceRun(body); run != "" && (run[0] == '~' || !strings.Contains(body[strings.Index(body, run)+len(run):], "`")) {
-			flush()
-			fence = run
+		blank := strings.TrimSpace(body) == ""
+		if fresh && !inList && !blank && indented.MatchString(body) {
 			out.WriteByte('\n')
 			continue
+		}
+		marker := listRe.FindString(body)
+		if run, rest := fenceRun(body[len(marker):]); run != "" && (run[0] == '~' || !strings.Contains(rest, "`")) {
+			flush()
+			fence, quoted, fresh = run, len(body) < len(line), true
+			out.WriteByte('\n')
+			continue
+		}
+		if marker != "" {
+			inList = true
+		} else if fresh && !blank && body[0] != ' ' && body[0] != '\t' {
+			inList = false
 		}
 		// Code spans never cross a paragraph, heading or list item.
 		if blockStart.MatchString(body) {
 			flush()
 		}
 		para.WriteString(line)
-		if strings.TrimSpace(body) == "" || heading.MatchString(body) {
+		if fresh = blank || heading.MatchString(body); fresh {
 			flush()
 		}
 	}
@@ -130,32 +161,27 @@ func stripCode(md string) string {
 var (
 	quoteRe    = regexp.MustCompile(`^(?: {0,3}> ?)+`)
 	listRe     = regexp.MustCompile(`^(?:[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+`)
+	indented   = regexp.MustCompile(`^(?: {4}| {0,3}\t)`)
 	heading    = regexp.MustCompile(`^ {0,3}#{1,6}(?:\s|$)`)
 	blockStart = regexp.MustCompile(`^(?: {0,3}#{1,6}(?:\s|$)|[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]|[ \t]*\|)`)
 )
 
-// unquote removes block quote markers so that quoted fences are recognised.
-func unquote(line string) string {
-	return line[len(quoteRe.FindString(line)):]
-}
-
-// fenceRun returns the backtick or tilde run opening or closing a fence.
-func fenceRun(line string) string {
-	s := strings.TrimLeft(line[len(listRe.FindString(line)):], " \t")
+// fenceRun splits line after the backtick or tilde run opening or closing a
+// fence. The run is empty if there is none.
+func fenceRun(line string) (run, rest string) {
+	s := strings.TrimLeft(line, " \t")
 	if s == "" || (s[0] != '`' && s[0] != '~') {
-		return ""
+		return "", ""
 	}
-	n := 1
-	for n < len(s) && s[n] == s[0] {
-		n++
-	}
+	n := len(s) - len(strings.TrimLeft(s, s[:1]))
 	if n < 3 {
-		return ""
+		return "", ""
 	}
-	return s[:n]
+	return s[:n], s[n:]
 }
 
-// stripSpans blanks code spans: a backtick run closed by a run of equal length.
+// stripSpans blanks code spans, a backtick run closed by a run of equal length,
+// and resolves backslash escapes.
 func stripSpans(s string) string {
 	var b strings.Builder
 	run := func(i int) int {
@@ -165,33 +191,38 @@ func stripSpans(s string) string {
 		}
 		return n
 	}
+	// The last run of each length tells at once that a run is never closed.
+	last := map[int]int{}
+	for i := 0; i < len(s); i++ {
+		if n := run(i); n > 0 {
+			last[n] = i
+			i += n
+		}
+	}
 	for i := 0; i < len(s); {
 		switch {
-		case s[i] == '\\' && i+1 < len(s):
-			b.WriteString(s[i : i+2])
+		case s[i] == '\\' && i+1 < len(s) && strings.IndexByte(punctuation, s[i+1]) >= 0:
+			c := s[i+1]
+			if strings.IndexByte("[]()<>!`", c) >= 0 {
+				c = 0 // must not be read as markup later
+			}
+			b.WriteByte(c)
 			i += 2
 		case s[i] == '`':
 			n := run(i)
-			end := -1
-			for j := i + n; j < len(s); {
-				if s[j] != '`' {
-					j++
-					continue
-				}
-				m := run(j)
-				if m == n {
-					end = j + m
-					break
-				}
-				j += m
-			}
-			if end < 0 {
+			if last[n] <= i {
 				b.WriteString(s[i : i+n])
 				i += n
 				continue
 			}
+			i += n
+			for m := 0; m != n; {
+				i += m
+				i += strings.IndexByte(s[i:], '`')
+				m = run(i)
+			}
+			i += n
 			b.WriteByte(' ')
-			i = end
 		default:
 			b.WriteByte(s[i])
 			i++
@@ -199,3 +230,5 @@ func stripSpans(s string) string {
 	}
 	return b.String()
 }
+
+const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"

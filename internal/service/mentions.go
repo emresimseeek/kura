@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/emresimseeek/kura/internal/refs"
 	"github.com/emresimseeek/kura/internal/store"
@@ -64,30 +65,29 @@ func unlinkMention(ctx context.Context, q *store.Q, pageID, issueID string) erro
 	} else if err != nil {
 		return err
 	}
-	is, err := loadIssue(ctx, q, issueID)
-	if err != nil {
+	// The page may still use a former key.
+	var keys []string
+	const numbers = ` JOIN (SELECT project_id, number FROM issues WHERE id = ? UNION SELECT project_id, number FROM issue_keys WHERE issue_id = ?) n`
+	if err := q.Select(ctx, &keys, `SELECT p.key || '-' || n.number FROM projects p`+numbers+` ON n.project_id = p.id WHERE p.workspace_id = ?
+		UNION SELECT k.key || '-' || n.number FROM project_keys k`+numbers+` ON n.project_id = k.project_id WHERE k.workspace_id = ?`,
+		issueID, issueID, page.WorkspaceID, issueID, issueID, page.WorkspaceID); err != nil {
 		return err
 	}
-	for _, key := range refs.Parse(page.Body).IssueKeys {
-		// The text may still use a former key.
-		id := issueID
-		if key != is.Key {
-			if id, err = issueByKey(ctx, q, page.WorkspaceID, key); errors.Is(err, errNotFound) {
-				continue
-			} else if err != nil {
-				return err
+	// Reading a long text takes a while, so first see whether it can match.
+	named := func(key string) bool { return strings.Contains(page.Body, key) }
+	if slices.ContainsFunc(keys, named) {
+		for _, key := range refs.Parse(page.Body).IssueKeys {
+			if slices.Contains(keys, key) {
+				return nil
 			}
 		}
-		if id == issueID {
-			return nil
-		}
 	}
-	texts := []string{is.Description}
-	if err := q.Select(ctx, &texts, `SELECT body FROM comments WHERE issue_id = ?`, issueID); err != nil {
+	var texts []string
+	if err := q.Select(ctx, &texts, `SELECT description FROM issues WHERE id = ? UNION ALL SELECT body FROM comments WHERE issue_id = ?`, issueID, issueID); err != nil {
 		return err
 	}
 	for _, t := range texts {
-		if slices.Contains(refs.Parse(t).PageIDs, pageID) {
+		if strings.Contains(t, pageID) && slices.Contains(refs.Parse(t).PageIDs, pageID) {
 			return nil
 		}
 	}
