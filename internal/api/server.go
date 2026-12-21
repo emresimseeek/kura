@@ -56,6 +56,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerAccount(r)
 	registerWorkspaces(r)
 	registerProjects(r)
+	registerStandards(r)
 	registerIssues(r)
 	registerDiscussion(r)
 	registerWiki(r)
