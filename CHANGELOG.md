@@ -4,9 +4,7 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - Unreleased
-
-First release.
+## [Unreleased]
 
 ### Added
 
@@ -21,3 +19,5 @@ First release.
 - Import from source, export to CSV, JSON and Markdown, and backups.
 - English and Turkish interface.
 - SQLite or PostgreSQL, one binary and a container image.
+
+[Unreleased]: https://github.com/emresimseeek/kura/commits/main

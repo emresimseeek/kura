@@ -43,4 +43,17 @@ KURA_TEST_POSTGRES_URL='postgres://user:password@localhost:5432/postgres?sslmode
   same commit.
 - Add user-visible changes to [CHANGELOG.md](CHANGELOG.md).
 
+## Commits and pull requests
+
+Write commit subjects as `scope: summary` in lower case, for example
+`wiki: keep manual links on save`. Do not put private names, addresses, hosts or
+project names in files, tests, screenshots or history.
+
+## Releasing
+
+In `CHANGELOG.md`, rename `[Unreleased]` to `[x.y.z] - YYYY-MM-DD`, add a new
+empty `[Unreleased]` section and update the compare links at the bottom. Then
+push the tag `vx.y.z`. The version comes only from the tag, and the release
+notes are that changelog section.
+
 Contributions are accepted under the [MIT License](LICENSE).
