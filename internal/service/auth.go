@@ -422,6 +422,8 @@ type ProfileInput struct {
 	Locale       *string `json:"locale,omitempty"`
 	TimeZone     *string `json:"time_zone,omitempty"`
 	AvatarFileID *string `json:"avatar_file_id,omitempty"`
+	WeekStart    *string `json:"week_start,omitempty" enum:"monday,sunday,saturday"`
+	ProjectView  *string `json:"project_view,omitempty" enum:"board,list,backlog,calendar,timeline"`
 	Password     *string `json:"password,omitempty" doc:"The current password, to change the email address"`
 }
 
@@ -477,6 +479,18 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			}
 			u.TimeZone = *in.TimeZone
 		}
+		if in.WeekStart != nil {
+			if !oneOf(*in.WeekStart, "monday", "sunday", "saturday") {
+				return invalid("Unknown first day of the week")
+			}
+			u.WeekStart = *in.WeekStart
+		}
+		if in.ProjectView != nil {
+			if !oneOf(*in.ProjectView, "board", "list", "backlog", "calendar", "timeline") {
+				return invalid("Unknown view")
+			}
+			u.ProjectView = *in.ProjectView
+		}
 		if in.AvatarFileID != nil {
 			if *in.AvatarFileID != "" {
 				var n int
@@ -489,8 +503,8 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			}
 			u.AvatarFileID = optional(*in.AvatarFileID)
 		}
-		if err := q.Exec(ctx, `UPDATE users SET name = ?, locale = ?, time_zone = ?, avatar_file_id = ?, updated_at = ? WHERE id = ?`,
-			u.Name, u.Locale, u.TimeZone, u.AvatarFileID, store.Now(), u.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE users SET name = ?, locale = ?, time_zone = ?, avatar_file_id = ?, week_start = ?, project_view = ?, updated_at = ? WHERE id = ?`,
+			u.Name, u.Locale, u.TimeZone, u.AvatarFileID, u.WeekStart, u.ProjectView, store.Now(), u.ID); err != nil {
 			return err
 		}
 		if in.Email == nil {

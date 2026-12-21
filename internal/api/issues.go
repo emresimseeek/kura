@@ -26,12 +26,27 @@ type IssueListInput struct {
 func (in *IssueListInput) Resolve(ctx huma.Context) []error {
 	at := ctx.URL()
 	for name, values := range at.Query() {
-		if id, ok := strings.CutPrefix(name, "field."); ok && id != "" && len(values) > 0 && values[0] != "" {
-			if in.Fields == nil {
-				in.Fields = map[string]string{}
-			}
-			in.Fields[id] = values[0]
+		prefix, id, ok := strings.Cut(name, ".")
+		if !ok || id == "" || len(values) == 0 || values[0] == "" {
+			continue
 		}
+		var into *map[string]string
+		switch prefix {
+		case "field":
+			into = &in.Fields
+		case "field_from":
+			into = &in.FieldFrom
+		case "field_to":
+			into = &in.FieldTo
+		case "field_empty":
+			into = &in.FieldEmpty
+		default:
+			continue
+		}
+		if *into == nil {
+			*into = map[string]string{}
+		}
+		(*into)[id] = values[0]
 	}
 	return nil
 }

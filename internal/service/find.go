@@ -364,10 +364,21 @@ type NotificationList struct {
 }
 
 type NotificationQuery struct {
-	Unread      bool   `query:"unread" doc:"Only unread ones"`
-	WorkspaceID string `query:"workspace_id"`
-	Before      string `query:"before" doc:"The ID of the last item received"`
-	Limit       int    `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
+	Unread      bool     `query:"unread" doc:"Only unread ones"`
+	WorkspaceID string   `query:"workspace_id"`
+	Kind        []string `query:"kind" doc:"assigned, mentioned, commented, status or due"`
+	Before      string   `query:"before" doc:"The ID of the last item received"`
+	Limit       int      `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
+}
+
+// notificationEvents tells the events behind each kind of notification, as
+// notify sorts them.
+var notificationEvents = map[string]string{
+	"assigned":  "e.field = 'assignee_id' OR e.kind = 'agent.approval_needed'",
+	"mentioned": "e.kind = 'mentioned'",
+	"commented": "e.kind = 'comment.created'",
+	"status":    "e.field = 'status_id'",
+	"due":       "e.kind IN ('issue.due', 'issue.overdue')",
 }
 
 // Notifications lists the caller's inbox, newest first. What they can no longer
@@ -404,6 +415,17 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	}
 	if in.Unread {
 		f.add("n.read_at IS NULL")
+	}
+	if len(in.Kind) > 0 {
+		kinds := make([]string, len(in.Kind))
+		for i, k := range in.Kind {
+			sql, ok := notificationEvents[k]
+			if !ok {
+				return out, invalid("Unknown kind " + k)
+			}
+			kinds[i] = "(" + sql + ")"
+		}
+		f.add(strings.Join(kinds, " OR "))
 	}
 	if in.Before != "" {
 		f.add("n.id < ?", in.Before)

@@ -415,6 +415,11 @@ type IssueFilter struct {
 	ReleaseID    []string `query:"release_id"`
 	DueFrom      string   `query:"due_from"`
 	DueTo        string   `query:"due_to"`
+	DueDate      string   `query:"due_date" enum:"none,any" doc:"Without or with a due date"`
+	StartFrom    string   `query:"start_from"`
+	StartTo      string   `query:"start_to"`
+	StartDate    string   `query:"start_date" enum:"none,any" doc:"Without or with a start date"`
+	Standard     string   `query:"standard" enum:"incomplete,complete"`
 	UpdatedSince int64    `query:"updated_since"`
 	Archived     bool     `query:"archived" doc:"Only archived issues"`
 	Deleted      bool     `query:"deleted" doc:"Only issues in the trash"`
@@ -423,8 +428,12 @@ type IssueFilter struct {
 	Limit        int      `query:"limit" minimum:"0" maximum:"5000" doc:"200 when not given"`
 	Offset       int      `query:"offset" minimum:"0"`
 
-	// Fields holds the values of field.FIELD_ID by the ID, as they were sent.
-	Fields map[string]string
+	// Fields holds the values of field.FIELD_ID by the ID, as they were sent,
+	// and the others those of field_from, field_to and field_empty.
+	Fields     map[string]string
+	FieldFrom  map[string]string
+	FieldTo    map[string]string
+	FieldEmpty map[string]string
 }
 
 type IssueList struct {
@@ -559,7 +568,51 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 			return err
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(in.Fields)) {
+	if err := in.fieldConditions(ctx, q, a, f, visible); err != nil {
+		return err
+	}
+	for _, d := range []struct{ name, column, op, value string }{
+		{"due_from", "i.due_date", ">=", in.DueFrom}, {"due_to", "i.due_date", "<=", in.DueTo},
+		{"start_from", "i.start_date", ">=", in.StartFrom}, {"start_to", "i.start_date", "<=", in.StartTo},
+	} {
+		if d.value != "" {
+			if err := date(d.name, d.value); err != nil {
+				return err
+			}
+			f.add(d.column+" "+d.op+" ?", d.value)
+		}
+	}
+	for _, p := range []struct{ name, column, value, empty, filled string }{
+		{"due_date", "i.due_date", in.DueDate, "none", "any"},
+		{"start_date", "i.start_date", in.StartDate, "none", "any"},
+		{"standard", "i.standard_missing", in.Standard, "complete", "incomplete"},
+	} {
+		switch p.value {
+		case "":
+		case p.empty:
+			f.add(p.column + " IS NULL")
+		case p.filled:
+			f.add(p.column + " IS NOT NULL")
+		default:
+			return invalid("Unknown " + p.name + " " + p.value)
+		}
+	}
+	if in.UpdatedSince > 0 {
+		f.add("i.updated_at >= ?", in.UpdatedSince)
+	}
+	return nil
+}
+
+// fieldConditions adds the filters on custom fields. A field the caller cannot
+// see matches nothing, and a field finds only issues of its project.
+func (in IssueFilter) fieldConditions(ctx context.Context, q *store.Q, a Actor, f *filter, visible []string) error {
+	ids := map[string]bool{}
+	for _, m := range []map[string]string{in.Fields, in.FieldFrom, in.FieldTo, in.FieldEmpty} {
+		for id := range m {
+			ids[id] = true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		var field CustomField
 		err := q.Get(ctx, &field, `SELECT * FROM custom_fields WHERE id = ?`, id)
 		if store.NotFound(err) || (err == nil && !slices.Contains(visible, field.ProjectID)) {
@@ -569,22 +622,78 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 		if err != nil {
 			return err
 		}
-		if err := f.choice(splitValues(in.Fields[id]), field.matches); err != nil {
-			return err
-		}
-	}
-	for _, d := range []struct{ name, op, value string }{{"due_from", ">=", in.DueFrom}, {"due_to", "<=", in.DueTo}} {
-		if d.value != "" {
-			if err := date(d.name, d.value); err != nil {
+		f.add("i.project_id = ?", field.ProjectID)
+		if raw, ok := in.Fields[id]; ok {
+			if err := f.choice(splitValues(raw), func(alt *filter, values []string) error {
+				if field.Type == "user" {
+					for i, v := range values {
+						if v == "me" {
+							values[i] = a.UserID
+						}
+					}
+				}
+				return field.matches(alt, values)
+			}); err != nil {
 				return err
 			}
-			f.add("i.due_date "+d.op+" ?", d.value)
+		}
+		if v, ok := in.FieldFrom[id]; ok {
+			if err := field.bound(f, ">=", v); err != nil {
+				return err
+			}
+		}
+		if v, ok := in.FieldTo[id]; ok {
+			if err := field.bound(f, "<=", v); err != nil {
+				return err
+			}
+		}
+		if v, ok := in.FieldEmpty[id]; ok {
+			const filled = "(SELECT v.issue_id FROM custom_field_values v WHERE v.field_id = ?)"
+			switch v {
+			case "true":
+				f.add("i.id NOT IN "+filled, field.ID)
+			case "false":
+				f.add("i.id IN "+filled, field.ID)
+			default:
+				return invalid("field_empty is true or false")
+			}
 		}
 	}
-	if in.UpdatedSince > 0 {
-		f.add("i.updated_at >= ?", in.UpdatedSince)
-	}
 	return nil
+}
+
+// bound adds one end of a range, the end included.
+func (f *CustomField) bound(to *filter, op, value string) error {
+	column, arg := "v.value", any(nil)
+	args := []any{f.ID}
+	switch f.Type {
+	case "number":
+		n, err := f.number(value)
+		if err != nil {
+			return err
+		}
+		// Only values of this field are certain to be numbers, and PostgreSQL
+		// keeps no order between the conditions.
+		column, arg = "CASE WHEN v.field_id = ? THEN CAST(v.value AS DOUBLE PRECISION) END", n
+		args = append(args, f.ID)
+	case "date":
+		if err := date(f.Name, value); err != nil {
+			return err
+		}
+		arg = toJSON(value)
+	default:
+		return invalid(f.Name + " has no range")
+	}
+	to.add("i.id IN (SELECT v.issue_id FROM custom_field_values v WHERE v.field_id = ? AND "+column+" "+op+" ?)", append(args, arg)...)
+	return nil
+}
+
+func (f *CustomField) number(value string) (float64, error) {
+	n, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, invalid(f.Name + " is compared with a number")
+	}
+	return n, nil
 }
 
 // splitValues splits at commas, except those written as \,.
@@ -606,6 +715,9 @@ func splitValues(raw string) []string {
 	return append(out, b.String())
 }
 
+// likeText keeps the signs of LIKE from matching anything but themselves.
+var likeText = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+
 // matches adds a condition for issues whose value of the field is one of values.
 func (f *CustomField) matches(alt *filter, values []string) error {
 	var c filter
@@ -613,9 +725,9 @@ func (f *CustomField) matches(alt *filter, values []string) error {
 	for _, v := range values {
 		switch f.Type {
 		case "number":
-			n, err := strconv.ParseFloat(v, 64)
-			if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-				return invalid(f.Name + " is compared with a number")
+			n, err := f.number(v)
+			if err != nil {
+				return err
 			}
 			c.add("v.value = ?", toJSON(n))
 		case "checkbox":
@@ -628,6 +740,11 @@ func (f *CustomField) matches(alt *filter, values []string) error {
 			// Quotes inside an option are escaped, so its JSON text is found
 			// only where it is a whole entry of the list.
 			c.add("REPLACE(v.value, ?, '') <> v.value", toJSON(v))
+		case "text", "url":
+			// The stored value is JSON text, so the part is written the same way.
+			// Both sides go through LOWER, which the two databases limit differently.
+			part := toJSON(v)
+			c.add(`LOWER(v.value) LIKE LOWER(?) ESCAPE '\'`, "%"+likeText.Replace(part[1:len(part)-1])+"%")
 		default:
 			c.add("v.value = ?", toJSON(v))
 		}
