@@ -39,6 +39,7 @@ export type ErrorCode =
   | "already_linked"
   | "already_set_up"
   | "no_email"
+  | "mail_failed"
   | "expired"
   | "too_large"
   | "invalid"

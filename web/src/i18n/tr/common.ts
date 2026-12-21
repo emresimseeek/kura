@@ -66,6 +66,7 @@ export const common: Translation<typeof english> = {
   "error.already_linked": "Bu hesap zaten başka birine bağlı.",
   "error.already_set_up": "Kura zaten kurulmuş. Giriş yap.",
   "error.no_email": "Bu sunucu e-posta göndermiyor.",
+  "error.mail_failed": "E-posta gönderilemedi. Sunucunun yanıtı: {detail}",
   "error.too_large": "Bu, sunucunun kabul ettiğinden büyük.",
   "error.oauth_expired": "Giriş çok uzun sürdü. Tekrar dene.",
   "error.oauth_failed": "Sağlayıcı girişi onaylamadı. Tekrar dene.",

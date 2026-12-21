@@ -14,6 +14,9 @@ export function codeMessage(code: ErrorCode, detail = ""): string {
     case "invalid":
       // The detail names the field. It is English, but the only text that says what to change.
       return detail ? t("common.error.invalid", { detail }) : t("common.error.invalidInput");
+    case "mail_failed":
+      // Only administrators see this, and need what the mail server said.
+      return t("common.error.mail_failed", { detail });
     case "unknown":
       return detail || t("common.error.unknown");
     default:
@@ -29,7 +32,7 @@ export function errorMessage(error: unknown, messages: ErrorMessages = {}): stri
 }
 
 const texts: Record<
-  Exclude<ErrorCode, "internal" | "bad_response" | "invalid" | "unknown">,
+  Exclude<ErrorCode, "internal" | "bad_response" | "invalid" | "mail_failed" | "unknown">,
   () => string
 > = {
   network: () => t("common.error.network"),

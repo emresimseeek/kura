@@ -65,6 +65,7 @@ export const common = {
   "error.already_linked": "This account is already linked to someone else.",
   "error.already_set_up": "Kura is already set up. Sign in instead.",
   "error.no_email": "This server does not send email.",
+  "error.mail_failed": "The email was not sent. The server says: {detail}",
   "error.too_large": "This is larger than the server accepts.",
   "error.oauth_expired": "The sign-in took too long. Try again.",
   "error.oauth_failed": "The provider did not confirm the sign-in. Try again.",
