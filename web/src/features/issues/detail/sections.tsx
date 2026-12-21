@@ -339,7 +339,7 @@ function PagePicker({
 }
 
 export function Files({ issue, editable }: SectionProps) {
-  const upload = useUploadFile(issue.id, { silent: true });
+  const upload = useUploadFile(issue.id);
   const remove = useDeleteFile();
   const [deleting, setDeleting] = useState<StoredFile | null>(null);
   const [over, setOver] = useState(false);

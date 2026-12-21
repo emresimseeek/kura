@@ -577,11 +577,11 @@ function useIssueChange<Input, Answer>(
   });
 }
 
-export function useUploadFile(issueId: string, options: { silent: boolean }) {
-  return useIssueChange(
-    (file: File) => api.upload<StoredFile>(`/issues/${issueId}/files`, file),
-    options,
-  );
+/** The list of files shows the error. */
+export function useUploadFile(issueId: string) {
+  return useIssueChange((file: File) => api.upload<StoredFile>(`/issues/${issueId}/files`, file), {
+    silent: true,
+  });
 }
 
 export function useDeleteFile() {

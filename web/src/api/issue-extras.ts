@@ -1,11 +1,8 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
-import { limits } from "./limits";
 import type {
-  BulkResult,
   IssueDetail,
-  IssueInput,
   IssueUrl,
   IssueUrlCreate,
   PullRequestState,
@@ -62,33 +59,12 @@ export function useDeleteIssueUrl() {
   return useIssueChange((id: string) => api.delete(`/issue-urls/${id}`), { silent: true });
 }
 
-// Copies and labels
+// Copies
 
 export function useDuplicateIssue() {
   return useIssueChange(({ id, title }: { id: string; title?: string }) =>
     api.post<IssueDetail>(`/issues/${id}/duplicate`, { title }),
   );
-}
-
-export type LabelChange = Pick<IssueInput, "add_label_ids" | "remove_label_ids">;
-
-/**
- * Adds and removes labels of many issues. Their other labels stay. The answer names the issues
- * that could not be changed.
- */
-export function useBulkLabels() {
-  return useIssueChange(async ({ ids, ...change }: LabelChange & { ids: string[] }) => {
-    const result: BulkResult = { changed: 0, failed: [] };
-    for (let start = 0; start < ids.length; start += limits.bulkIssues) {
-      const part = await api.post<BulkResult>("/issues/bulk", {
-        ids: ids.slice(start, start + limits.bulkIssues),
-        change,
-      });
-      result.changed += part.changed;
-      result.failed.push(...part.failed);
-    }
-    return result;
-  });
 }
 
 // The running timer

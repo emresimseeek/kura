@@ -26,10 +26,6 @@ export const limits = {
 
 /** Upper case it first, the server does the same. */
 export const projectKeyPattern = /^[A-Z][A-Z0-9]{1,9}$/;
-export const workspaceSlugPattern = /^[a-z0-9-]{1,40}$/;
-/** 1d, 2w, 1m, 1y or 1w:mon,thu, with a number from 1 to 999. */
-export const recurrencePattern =
-  /^[1-9]\d{0,2}(?:[dwmy]|w:(?:mon|tue|wed|thu|fri|sat|sun)(?:,(?:mon|tue|wed|thu|fri|sat|sun))*)$/;
 
 /** The size of a text as the server counts it. */
 export function byteLength(text: string): number {

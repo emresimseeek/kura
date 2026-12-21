@@ -2,7 +2,6 @@ import type { wiki as english } from "../en/wiki";
 import type { Translation } from "../types";
 
 export const wiki: Translation<typeof english> = {
-  "templates.title": "Sayfa şablonları",
   "templates.empty": "Henüz şablon yok",
   "templates.emptyDescription": "Şablon, yeni sayfanın başlangıç metnini belirler.",
   "templates.create": "Yeni şablon",

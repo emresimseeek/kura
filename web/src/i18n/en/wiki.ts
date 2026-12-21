@@ -1,5 +1,4 @@
 export const wiki = {
-  "templates.title": "Page templates",
   "templates.empty": "No templates yet",
   "templates.emptyDescription": "A template gives a new page its starting text.",
   "templates.create": "New template",

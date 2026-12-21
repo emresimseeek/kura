@@ -1,4 +1,7 @@
-import type { LabelChange } from "@/api/issue-extras";
+import type { IssueInput } from "@/api/types";
+
+export type LabelChange = Pick<IssueInput, "add_label_ids" | "remove_label_ids">;
+
 import type { Issue } from "@/api/types";
 
 /** Labels that every one of the issues has. A label picker for many issues starts with these. */
