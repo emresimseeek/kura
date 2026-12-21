@@ -1948,13 +1948,23 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 // state to show. Approving and resending call it too.
 func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
 	const kind = "agent.assigned"
-	hooks, err := webhooksFor(ctx, q, p, kind, is.AssigneeID)
+	hooks, err := webhooksOf(ctx, q, p.WorkspaceID, &p.ID)
 	if err != nil {
 		return err
 	}
 	is.AgentState = nil
-	if len(hooks) > 0 {
-		is.AgentState = optional("queued")
+	if slices.ContainsFunc(hooks, func(h hook) bool { return h.wants(kind) && (h.AgentID == nil || *h.AgentID == *is.AssigneeID) }) {
+		answer, err := s.mayWake(ctx, q, a, *is.AssigneeID, issueEvent(p, is.ID, kind))
+		if err != nil {
+			return err
+		}
+		switch answer {
+		case wake:
+			is.AgentState = optional("queued")
+		case wakeTooOften:
+			// People see that it does not run and can resend.
+			is.AgentState = optional("not_started")
+		}
 	}
 	// Always written, so resending restarts the clock for "not started".
 	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, is.AgentState, store.Now(), is.ID); err != nil {

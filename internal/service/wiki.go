@@ -619,8 +619,16 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		}
 		if p.Body != before.Body {
 			e := pageEvent(sp, id, "page.updated").changed("body", nil, nil)
-			// Saves that become one version are one entry in the history.
-			if e.Mentions = mentions; !merged || len(e.Mentions) > 0 {
+			// Saves that become one version are one entry in the history, unless a
+			// webhook has to hear of each.
+			e.Mentions = mentions
+			told := !merged || len(mentions) > 0
+			if !told && p.State != "draft" {
+				if told, err = webhookWants(ctx, q, sp.WorkspaceID, sp.ProjectID, "page.updated"); err != nil {
+					return err
+				}
+			}
+			if told {
 				events = append(events, e)
 			}
 		}
@@ -980,7 +988,14 @@ func (s *Service) restoreRevision(ctx context.Context, q *store.Q, a Actor, sp S
 	if _, err := s.savePage(ctx, q, a, sp, before, &p, "", false); err != nil {
 		return err
 	}
-	return s.record(ctx, q, a, pageEvent(sp, p.ID, "page.updated").changed("revision", optional(strconv.FormatInt(before.Revision, 10)), optional(strconv.FormatInt(n, 10))))
+	e := pageEvent(sp, p.ID, "page.updated").changed("revision", optional(strconv.FormatInt(before.Revision, 10)), optional(strconv.FormatInt(n, 10)))
+	if p.Title != before.Title {
+		e.Texts = append(e.Texts, "title")
+	}
+	if p.Body != before.Body {
+		e.Texts = append(e.Texts, "body")
+	}
+	return s.record(ctx, q, a, e)
 }
 
 // Links to issues

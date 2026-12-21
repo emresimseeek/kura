@@ -35,6 +35,10 @@ type Event struct {
 	Mentions []string `db:"-" json:"-"`
 	// Quiet events notify nobody.
 	Quiet bool `db:"-" json:"-"`
+	// Ref is the comment, sprint or release behind the event, and Texts are the
+	// texts it changed when Field does not say so. Only webhooks tell them.
+	Ref   string   `db:"-" json:"-"`
+	Texts []string `db:"-" json:"-"`
 }
 
 // systemActor is for scheduled work.
@@ -96,10 +100,10 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		if e, err = insertEvent(ctx, q, a, e); err != nil {
 			return err
 		}
-		if err := s.notify(ctx, q, a, e, audience); err != nil {
+		if err := s.collect(ctx, q, a, e); err != nil {
 			return err
 		}
-		if err := s.queueWebhooks(ctx, q, e); err != nil {
+		if err := s.notify(ctx, q, a, e, audience); err != nil {
 			return err
 		}
 		if m := e.message(); !sent[m] {
@@ -149,8 +153,11 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 	mentioned := reachable(e.Mentions)
 	for _, id := range mentioned {
 		m, err := insertEvent(ctx, q, a, Event{WorkspaceID: e.WorkspaceID, ProjectID: e.ProjectID, IssueID: e.IssueID, PageID: e.PageID,
-			Kind: "mentioned", NewValue: &id})
+			Kind: "mentioned", NewValue: &id, Ref: e.Ref})
 		if err != nil {
+			return err
+		}
+		if err := s.collect(ctx, q, a, m); err != nil {
 			return err
 		}
 		if err := s.addNotifications(ctx, q, m, "mentioned", []string{id}); err != nil {
@@ -269,65 +276,6 @@ func (s *Service) mailNotification(ctx context.Context, q *store.Q, e Event, kin
 func (s *Service) watch(ctx context.Context, q *store.Q, userID string, issueID, pageID *string) error {
 	return q.Exec(ctx, `INSERT INTO watchers (id, user_id, issue_id, page_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 		store.NewID(), userID, issueID, pageID, store.Now())
-}
-
-// Webhooks
-
-type webhookPayload struct {
-	EventID    string  `json:"event_id"`
-	Kind       string  `json:"kind"`
-	ProjectKey string  `json:"project_key"`
-	IssueKey   string  `json:"issue_key"`
-	Assignee   *string `json:"assignee"`
-	Actor      *string `json:"actor"`
-	SentAt     int64   `json:"sent_at"`
-}
-
-type hook struct {
-	ID      string  `db:"id"`
-	AgentID *string `db:"agent_id"`
-	Kinds   string  `db:"event_kinds"`
-}
-
-// webhooksFor returns the enabled webhooks that want this kind of event about
-// an issue with the given assignee.
-func webhooksFor(ctx context.Context, q *store.Q, p Project, kind string, assignee *string) ([]hook, error) {
-	var hooks []hook
-	err := q.Select(ctx, &hooks, `SELECT id, agent_id, event_kinds FROM webhooks
-		WHERE workspace_id = ? AND enabled AND (project_id IS NULL OR project_id = ?) ORDER BY id`, p.WorkspaceID, p.ID)
-	return slices.DeleteFunc(hooks, func(h hook) bool {
-		return !slices.Contains(fromJSON[[]string](h.Kinds), kind) || (h.AgentID != nil && *h.AgentID != deref(assignee))
-	}), err
-}
-
-// queueWebhooks creates deliveries for the one kind of event that webhooks can
-// ask for. The payload names the issue but never holds its text.
-func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, e Event) error {
-	if e.Kind != "agent.assigned" || e.IssueID == nil || e.ProjectID == nil {
-		return nil
-	}
-	var row struct {
-		Project
-		Number   int64   `db:"number"`
-		Assignee *string `db:"assignee_id"`
-	}
-	if err := q.Get(ctx, &row, `SELECT p.id, p.workspace_id, p.key, i.number, i.assignee_id FROM issues i JOIN projects p ON p.id = i.project_id
-		WHERE i.id = ?`, e.IssueID); err != nil {
-		return err
-	}
-	hooks, err := webhooksFor(ctx, q, row.Project, e.Kind, row.Assignee)
-	if err != nil || len(hooks) == 0 {
-		return err
-	}
-	payload := toJSON(webhookPayload{e.ID, e.Kind, row.Key, issueKey(row.Key, row.Number), row.Assignee, e.ActorID, e.CreatedAt})
-	for _, h := range hooks {
-		if err := q.Insert(ctx, "webhook_deliveries", "id, webhook_id, event_id, payload, next_attempt_at, created_at",
-			store.NewID(), h.ID, e.ID, payload, e.CreatedAt, e.CreatedAt); err != nil {
-			return err
-		}
-	}
-	q.AfterCommit(s.wakeJobs)
-	return nil
 }
 
 // Jobs and audit

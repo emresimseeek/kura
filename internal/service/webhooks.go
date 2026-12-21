@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/webhook"
@@ -44,7 +47,7 @@ type WebhookInput struct {
 	AgentID    *string   `json:"agent_id,omitempty"`
 	Name       *string   `json:"name,omitempty"`
 	URL        *string   `json:"url,omitempty"`
-	EventKinds *[]string `json:"event_kinds,omitempty" enum:"agent.assigned"`
+	EventKinds *[]string `json:"event_kinds,omitempty" enum:"agent.assigned,agent.approval_needed,issue.created,issue.assigned,issue.status,issue.updated,issue.deleted,issue.due,issue.overdue,comment.created,mentioned,page.published,page.updated,page.deleted,sprint.started,sprint.closed,release.released" doc:"With an agent only agent.assigned, comment.created and mentioned"`
 	Enabled    *bool     `json:"enabled,omitempty"`
 }
 
@@ -90,10 +93,22 @@ func (s *Service) applyWebhook(ctx context.Context, q *store.Q, w *Webhook, in W
 		w.AgentID = agent
 	}
 	if in.EventKinds != nil {
-		if len(*in.EventKinds) != 1 || (*in.EventKinds)[0] != "agent.assigned" {
-			return invalid("A webhook can only be about agent.assigned")
+		for _, kind := range *in.EventKinds {
+			if !slices.Contains(hookKinds, kind) {
+				return invalid("Unknown event kind " + kind)
+			}
 		}
-		w.KindsRaw = toJSON(*in.EventKinds)
+		if len(*in.EventKinds) == 0 {
+			return invalid("Choose at least one event")
+		}
+		w.KindsRaw = toJSON(slices.DeleteFunc(slices.Clone(hookKinds), func(kind string) bool { return !slices.Contains(*in.EventKinds, kind) }))
+	}
+	if w.AgentID != nil && (in.EventKinds != nil || agent != nil) {
+		for _, kind := range fromJSON[[]string](w.KindsRaw) {
+			if !slices.Contains(wakeKinds, kind) {
+				return invalid("A webhook for an agent can only be about agent.assigned, comment.created and mentioned")
+			}
+		}
 	}
 	if in.Enabled != nil {
 		w.Enabled = *in.Enabled
@@ -292,7 +307,8 @@ func (s *Service) TestWebhook(ctx context.Context, a Actor, id string) (Delivery
 		return d, orNotFound(err)
 	}
 	now := store.Now()
-	payload := webhookPayload{EventID: store.NewID(), Kind: "webhook.test", Actor: &a.UserID, SentAt: now}
+	payload := webhookPayload{EventID: store.NewID(), Kind: "webhook.test", Actor: &a.UserID, SentAt: now,
+		WorkspaceID: w.WorkspaceID, ProjectID: w.ProjectID, Fields: []string{}}
 	d = Delivery{ID: store.NewID(), WebhookID: id, Payload: toJSON(payload), State: "failed", Attempts: 1, NextAttemptAt: now, CreatedAt: now,
 		LastError: "The test was interrupted"}
 	// Stored as failed first, so that a crash does not send it again.
@@ -334,67 +350,135 @@ func (s *Service) saveDelivery(ctx context.Context, d Delivery) error {
 		d.State, d.NextAttemptAt, d.StatusCode, d.LastError, d.DeliveredAt, d.ID, d.Attempts)
 }
 
+const (
+	// sendersAtOnce is how many webhooks are served side by side, so that one
+	// slow receiver does not hold up the others.
+	sendersAtOnce = 4
+	// senderTurn is how long one webhook with many deliveries is served before
+	// the next ones get their turn.
+	senderTurn = 20 * time.Second
+	// A failed delivery holds back later ones about the same issue or page for
+	// its first tries, about six minutes. After that they no longer wait for it.
+	holdingTries = 4
+)
+
 func (s *Service) sendDeliveries(ctx context.Context) error {
 	q := s.DB.Q()
-	saving := context.WithoutCancel(ctx)
-	// Webhooks that failed in this round do not hold up the others.
-	var broken []string
+	// Webhooks that have nothing left, or that failed, are done for this round.
+	var done []string
 	for ctx.Err() == nil {
-		now := store.Now()
 		var f filter
-		f.add("state = 'pending' AND next_attempt_at <= ?", now)
-		if len(broken) > 0 {
+		f.add("state = 'pending' AND next_attempt_at <= ?", store.Now())
+		if len(done) > 0 {
 			var skip filter
-			skip.in("webhook_id", broken)
+			skip.in("webhook_id", done)
 			f.add("NOT "+skip.String(), skip.args...)
 		}
-		var d Delivery
-		err := q.Get(ctx, &d, `SELECT * FROM webhook_deliveries WHERE `+f.String()+` ORDER BY next_attempt_at, id LIMIT 1`, f.args...)
-		if store.NotFound(err) {
+		var ids []string
+		if err := q.Select(ctx, &ids, `SELECT webhook_id FROM webhook_deliveries WHERE `+f.String()+` GROUP BY webhook_id ORDER BY MIN(next_attempt_at)`, f.args...); err != nil {
+			return err
+		}
+		if len(ids) == 0 {
 			return nil
 		}
-		if err != nil {
+		more, failures := make([]bool, len(ids)), make([]error, len(ids))
+		slots := make(chan struct{}, sendersAtOnce)
+		var running sync.WaitGroup
+		for i, id := range ids {
+			running.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				more[i], failures[i] = s.sendTurn(ctx, id)
+			})
+		}
+		running.Wait()
+		if err := errors.Join(failures...); err != nil {
 			return err
 		}
-		n, err := q.ExecN(ctx, `UPDATE webhook_deliveries SET attempts = attempts + 1, next_attempt_at = ?, last_error = '' WHERE id = ? AND state = 'pending' AND attempts = ?`,
-			now+lease.Milliseconds(), d.ID, d.Attempts)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			continue
-		}
-		d.Attempts++
-		var w Webhook
-		if err := q.Get(ctx, &w, `SELECT * FROM webhooks WHERE id = ?`, d.WebhookID); store.NotFound(err) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		if !w.Enabled {
-			d.State, d.LastError = "failed", "The webhook is turned off"
-			if err := s.saveDelivery(saving, d); err != nil {
-				return err
+		for i, id := range ids {
+			if !more[i] {
+				done = append(done, id)
 			}
-			continue
-		}
-		status, failure := s.send(ctx, w, d)
-		if failure != nil && ctx.Err() != nil {
-			return q.Exec(saving, `UPDATE webhook_deliveries SET attempts = attempts - 1, next_attempt_at = ? WHERE id = ? AND attempts = ?`, now, d.ID, d.Attempts)
-		}
-		d.finish(status, failure)
-		if failure != nil {
-			if !slices.Contains(broken, w.ID) {
-				broken = append(broken, w.ID)
-			}
-			if delay, again := webhook.RetryDelay(d.Attempts); again {
-				d.State, d.NextAttemptAt = "pending", store.Now()+delay.Milliseconds()
-			}
-			s.Log.Warn("a webhook delivery failed", "webhook", w.ID, "delivery", d.ID, "attempt", d.Attempts, "status", status)
-		}
-		if err := s.saveDelivery(saving, d); err != nil {
-			return err
 		}
 	}
 	return nil
+}
+
+// sendTurn sends what is due for one webhook, oldest first. What is about one
+// issue or page arrives in the order in which it happened. more reports that
+// the turn ended before the work.
+func (s *Service) sendTurn(ctx context.Context, webhookID string) (more bool, err error) {
+	var waiting []struct {
+		ID            string `db:"id"`
+		Attempts      int    `db:"attempts"`
+		NextAttemptAt int64  `db:"next_attempt_at"`
+		Subject       string `db:"subject"`
+	}
+	if err := s.DB.Q().Select(ctx, &waiting, `SELECT d.id, d.attempts, d.next_attempt_at, COALESCE(e.issue_id, e.page_id, '') AS subject
+		FROM webhook_deliveries d LEFT JOIN events e ON e.id = d.event_id WHERE d.webhook_id = ? AND d.state = 'pending' ORDER BY d.id`, webhookID); err != nil {
+		return false, err
+	}
+	end := time.Now().Add(senderTurn)
+	held := map[string]bool{}
+	for _, d := range waiting {
+		switch {
+		case ctx.Err() != nil:
+			return false, nil
+		case held[d.Subject]:
+		case d.NextAttemptAt > store.Now():
+			held[d.Subject] = d.Subject != "" && d.Attempts < holdingTries
+		case time.Now().After(end):
+			return true, nil
+		default:
+			if ok, err := s.sendDelivery(ctx, d.ID, d.Attempts); err != nil || !ok {
+				return false, err
+			}
+		}
+	}
+	return false, nil
+}
+
+// sendDelivery tries one delivery. ok is false when the webhook should be left
+// alone for a while.
+func (s *Service) sendDelivery(ctx context.Context, id string, attempts int) (ok bool, err error) {
+	q := s.DB.Q()
+	saving := context.WithoutCancel(ctx)
+	now := store.Now()
+	n, err := q.ExecN(ctx, `UPDATE webhook_deliveries SET attempts = attempts + 1, next_attempt_at = ?, last_error = '' WHERE id = ? AND state = 'pending' AND attempts = ?`,
+		now+lease.Milliseconds(), id, attempts)
+	if err != nil || n == 0 {
+		return true, err
+	}
+	var d Delivery
+	if err := q.Get(ctx, &d, `SELECT * FROM webhook_deliveries WHERE id = ?`, id); err != nil {
+		return true, ignoreMissing(err)
+	}
+	var w Webhook
+	if err := q.Get(ctx, &w, `SELECT * FROM webhooks WHERE id = ?`, d.WebhookID); err != nil {
+		return true, ignoreMissing(err)
+	}
+	if !w.Enabled {
+		d.State, d.LastError = "failed", "The webhook is turned off"
+		return true, s.saveDelivery(saving, d)
+	}
+	status, failure := s.send(ctx, w, d)
+	if failure != nil && ctx.Err() != nil {
+		return false, q.Exec(saving, `UPDATE webhook_deliveries SET attempts = attempts - 1, next_attempt_at = ? WHERE id = ? AND attempts = ?`, now, d.ID, d.Attempts)
+	}
+	d.finish(status, failure)
+	if failure != nil {
+		if delay, again := webhook.RetryDelay(d.Attempts); again {
+			d.State, d.NextAttemptAt = "pending", store.Now()+delay.Milliseconds()
+		}
+		s.Log.Warn("a webhook delivery failed", "webhook", w.ID, "delivery", d.ID, "attempt", d.Attempts, "status", status)
+	}
+	return failure == nil, s.saveDelivery(saving, d)
+}
+
+// ignoreMissing is for rows that were deleted in the meantime.
+func ignoreMissing(err error) error {
+	if store.NotFound(err) {
+		return nil
+	}
+	return err
 }

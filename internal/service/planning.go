@@ -194,6 +194,7 @@ func (s *Service) UpdateSprint(ctx context.Context, a Actor, id string, in Sprin
 // where it was moved to.
 func sprintChanges(p Project, before, after Sprint, afterID *string) (events changes) {
 	e := projectEvent(p, "sprint.updated")
+	e.Ref = after.ID
 	events.add(e, "name", before.Name, after.Name)
 	events.add(e, "goal", before.Goal, after.Goal)
 	events.add(e, "state", before.State, after.State)
@@ -306,7 +307,9 @@ func (s *Service) CloseSprint(ctx context.Context, a Actor, id, moveTo string) (
 			return err
 		}
 		before, after := "active", "closed"
-		if err := s.record(ctx, q, a, append(events, projectEvent(p, "sprint.updated").changed("state", &before, &after))...); err != nil {
+		e := projectEvent(p, "sprint.updated").changed("state", &before, &after)
+		e.Ref = id
+		if err := s.record(ctx, q, a, append(events, e)...); err != nil {
 			return err
 		}
 		sp, err = loadSprint(ctx, q, id)
@@ -419,7 +422,9 @@ func (s *Service) CreateRelease(ctx context.Context, a Actor, projectID string, 
 			r.ID, r.ProjectID, r.Name, r.Notes, r.State, r.ReleaseDate, r.ReleasedAt, r.Rank, r.CreatedAt); err != nil {
 			return orConflict(err, releaseTaken)
 		}
-		return s.record(ctx, q, a, projectEvent(acc.Project, "release.created").changed("", nil, &r.Name))
+		created := projectEvent(acc.Project, "release.created").changed("", nil, &r.Name)
+		created.Ref = r.ID
+		return s.record(ctx, q, a, created)
 	})
 	return r, err
 }
@@ -459,6 +464,7 @@ func (s *Service) UpdateRelease(ctx context.Context, a Actor, id string, in Rele
 			}
 		}
 		e := projectEvent(p, "release.updated")
+		e.Ref = id
 		var events changes
 		events.add(e, "name", before.Name, r.Name)
 		events.addText(e, "notes", before.Notes, r.Notes)

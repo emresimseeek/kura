@@ -212,6 +212,9 @@ func (s *Service) RemindDue(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := s.queueDue(ctx, now, since); err != nil {
+		return err
+	}
 	return saveSetting(ctx, q, "reminded_until", strconv.FormatInt(now.UnixMilli(), 10))
 }
 
@@ -242,27 +245,31 @@ func (r reminder) due(now time.Time, since int64) string {
 
 func (s *Service) remind(ctx context.Context, r reminder, kind string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		// The issue may have been finished or moved in the meantime.
-		var open bool
-		if err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND due_date = ? AND resolved_at IS NULL AND deleted_at IS NULL)`,
-			r.IssueID, r.DueDate); err != nil || !open {
-			return err
-		}
-		var found []Event
-		err := q.Select(ctx, &found, `SELECT * FROM events WHERE issue_id = ? AND kind = ? AND new_value = ? ORDER BY id LIMIT 1`, r.IssueID, kind, r.DueDate)
-		if err != nil {
-			return err
-		}
-		var e Event
-		if len(found) > 0 {
-			e = found[0]
-			e.CreatedAt = store.Now()
-		} else if e, err = insertEvent(ctx, q, systemActor, Event{WorkspaceID: r.WorkspaceID, ProjectID: &r.ProjectID, IssueID: &r.IssueID,
-			Kind: kind, NewValue: &r.DueDate}); err != nil {
+		e, open, err := r.event(ctx, q, kind)
+		if err != nil || !open {
 			return err
 		}
 		return s.addNotifications(ctx, q, e, "due", []string{r.UserID})
 	})
+}
+
+// event finds or writes the entry of the history about a due date. open is
+// false when the issue was finished or moved in the meantime.
+func (r reminder) event(ctx context.Context, q *store.Q, kind string) (e Event, open bool, err error) {
+	if err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND due_date = ? AND resolved_at IS NULL AND deleted_at IS NULL)`,
+		r.IssueID, r.DueDate); err != nil || !open {
+		return e, false, err
+	}
+	var found []Event
+	if err := q.Select(ctx, &found, `SELECT * FROM events WHERE issue_id = ? AND kind = ? AND new_value = ? ORDER BY id LIMIT 1`, r.IssueID, kind, r.DueDate); err != nil {
+		return e, false, err
+	}
+	if len(found) > 0 {
+		found[0].CreatedAt = store.Now()
+		return found[0], true, nil
+	}
+	e, err = insertEvent(ctx, q, systemActor, Event{WorkspaceID: r.WorkspaceID, ProjectID: &r.ProjectID, IssueID: &r.IssueID, Kind: kind, NewValue: &r.DueDate})
+	return e, true, err
 }
 
 // wants says whether someone hears about a kind of event in a project. The

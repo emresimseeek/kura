@@ -91,6 +91,9 @@ type Q struct {
 	}
 	Dialect Dialect
 	after   *[]func()
+	// What Collect was given in this transaction, and who gets it.
+	collected []any
+	handle    func([]any) error
 }
 
 func (db *DB) Q() *Q { return &Q{x: db.x, Dialect: db.Dialect} }
@@ -104,8 +107,14 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 	}
 	defer tx.Rollback()
 	var after []func()
-	if err := fn(&Q{x: tx, Dialect: db.Dialect, after: &after}); err != nil {
+	q := &Q{x: tx, Dialect: db.Dialect, after: &after}
+	if err := fn(q); err != nil {
 		return err
+	}
+	if q.handle != nil {
+		if err := q.handle(q.collected); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -122,6 +131,20 @@ func (q *Q) AfterCommit(f func()) {
 		return
 	}
 	*q.after = append(*q.after, f)
+}
+
+// Collect keeps value until fn of the transaction is done. Then handle gets all
+// that was collected at once, while the transaction can still fail. The first
+// call decides on handle. Outside of a transaction nothing waits.
+func (q *Q) Collect(value any, handle func(all []any) error) error {
+	if q.after == nil {
+		return handle([]any{value})
+	}
+	q.collected = append(q.collected, value)
+	if q.handle == nil {
+		q.handle = handle
+	}
+	return nil
 }
 
 // clean makes texts storable. PostgreSQL refuses a NUL and bytes that are not
@@ -222,5 +245,8 @@ func Broken(err error) bool {
 }
 
 func NewID() string { return uuid.Must(uuid.NewV7()).String() }
+
+// IDAt comes directly before all IDs made at a time in milliseconds or later.
+func IDAt(ms int64) string { return fmt.Sprintf("%08x-%04x", ms>>16, ms&0xffff) }
 
 func Now() int64 { return time.Now().UnixMilli() }

@@ -160,7 +160,7 @@ func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, mark
 			return err
 		}
 		e := c.event("comment.created").changed("", nil, &cm.ID)
-		e.Mentions = newMentions("", cm.Body)
+		e.Mentions, e.Ref = newMentions("", cm.Body), cm.ID
 		if err := s.record(ctx, q, a, e); err != nil {
 			return err
 		}
@@ -196,7 +196,7 @@ func (s *Service) UpdateComment(ctx context.Context, a Actor, id string, in Comm
 			if cm.Body != before {
 				cm.EditedAt = &now
 				e := c.event("comment.updated").changed("body", nil, nil)
-				e.Mentions = newMentions(before, cm.Body)
+				e.Mentions, e.Ref = newMentions(before, cm.Body), cm.ID
 				events = append(events, e)
 			}
 		}
@@ -1466,6 +1466,9 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 			return err
 		}
 		if err := s.queueAgent(ctx, q, a, acc.Project, &is); err != nil {
+			return err
+		}
+		if err := s.agentWorked(ctx, q, a, &is); err != nil {
 			return err
 		}
 		is, err = s.shownIssue(ctx, q, a, is.ID)

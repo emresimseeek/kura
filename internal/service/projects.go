@@ -600,7 +600,7 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 		if err != nil {
 			return err
 		}
-		if out.Unassigned, err = unassignOthers(ctx, q, a, p, see); err != nil {
+		if out.Unassigned, err = s.unassignOthers(ctx, q, a, p, see); err != nil {
 			return err
 		}
 		if err := s.audit(ctx, q, a, "project.moved", "project", id, map[string]any{"from": from.WorkspaceID, "to": p.WorkspaceID}); err != nil {
@@ -675,7 +675,7 @@ func moveLabels(ctx context.Context, q *store.Q, projectID, from, to string) err
 
 // unassignOthers takes issues from people without access to their project, and
 // ends their watching. It returns how many issues lost their assignee.
-func unassignOthers(ctx context.Context, q *store.Q, a Actor, p Project, see map[string]bool) (int, error) {
+func (s *Service) unassignOthers(ctx context.Context, q *store.Q, a Actor, p Project, see map[string]bool) (int, error) {
 	var issues []struct {
 		ID         string `db:"id"`
 		AssigneeID string `db:"assignee_id"`
@@ -692,7 +692,11 @@ func unassignOthers(ctx context.Context, q *store.Q, a Actor, p Project, see map
 		if err := q.Exec(ctx, `UPDATE issues SET assignee_id = NULL, agent_state = NULL, agent_state_at = NULL, updated_at = ? WHERE id = ?`, store.Now(), is.ID); err != nil {
 			return n, err
 		}
-		if _, err := insertEvent(ctx, q, a, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", &is.AssigneeID, nil)); err != nil {
+		e, err := insertEvent(ctx, q, a, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", &is.AssigneeID, nil))
+		if err == nil {
+			err = s.collect(ctx, q, a, e)
+		}
+		if err != nil {
 			return n, err
 		}
 	}
