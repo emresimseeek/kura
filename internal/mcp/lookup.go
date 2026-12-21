@@ -20,6 +20,7 @@ type call struct {
 	names      map[string]map[string]string
 	labelList  map[string][]service.Label
 	sprintList map[string][]service.Sprint
+	full       map[string]service.ProjectDetail
 }
 
 func refuse(message string) error {
@@ -161,6 +162,22 @@ func (c *call) projectByID(ctx context.Context, id string) (service.Project, err
 		}
 	}
 	return service.Project{}, errNotFound
+}
+
+// fullProject loads a project with its custom fields and members.
+func (c *call) fullProject(ctx context.Context, id string) (service.ProjectDetail, error) {
+	if out, ok := c.full[id]; ok {
+		return out, nil
+	}
+	out, err := c.s.Project(ctx, c.a, id)
+	if err != nil {
+		return out, err
+	}
+	if c.full == nil {
+		c.full = map[string]service.ProjectDetail{}
+	}
+	c.full[id] = out
+	return out, nil
 }
 
 // people maps user IDs to names, former members included.

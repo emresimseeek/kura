@@ -25,12 +25,14 @@ type task struct {
 	Estimate   *float64 `json:"estimate,omitempty"`
 	StartDate  string   `json:"start_date,omitempty"`
 	DueDate    string   `json:"due_date,omitempty"`
+	Recurrence string   `json:"recurrence,omitempty"`
 	Blocked    bool     `json:"blocked,omitempty"`
 	AgentState string   `json:"agent_state,omitempty"`
 	Revision   int64    `json:"revision"`
 	UpdatedAt  string   `json:"updated_at"`
 	ResolvedAt string   `json:"resolved_at,omitempty"`
 	ArchivedAt string   `json:"archived_at,omitempty"`
+	Missing    []gap    `json:"missing,omitempty"`
 }
 
 type taskRef struct {
@@ -51,7 +53,7 @@ type taskDetail struct {
 	Children     []task         `json:"children,omitempty"`
 	Relations    []relation     `json:"relations,omitempty"`
 	Pages        []pageRef      `json:"pages,omitempty"`
-	URLs         []link         `json:"urls,omitempty"`
+	URLs         []taskLink     `json:"urls,omitempty"`
 	Files        []link         `json:"files,omitempty"`
 }
 
@@ -66,10 +68,23 @@ type pageRef struct {
 	Title string `json:"title"`
 }
 
+// link is a file.
 type link struct {
 	Title string `json:"title,omitempty"`
 	URL   string `json:"url"`
+}
+
+// taskLink is an address outside of Kura, such as a pull request.
+type taskLink struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Title string `json:"title,omitempty"`
+	URL   string `json:"url"`
 	State string `json:"state,omitempty"`
+}
+
+func linkView(u service.IssueURL) taskLink {
+	return taskLink{u.ID, u.Kind, u.Title, u.URL, deref(u.State)}
 }
 
 // view writes issues with names instead of IDs.
@@ -86,7 +101,7 @@ func (c *call) view(ctx context.Context, issues []service.Issue) ([]task, error)
 		}
 		v := task{ID: is.ID, Key: is.Key, Title: is.Title, ProjectID: is.ProjectID, Priority: is.Priority,
 			AssigneeID: deref(is.AssigneeID), Assignee: people[deref(is.AssigneeID)], ParentID: deref(is.ParentID), Estimate: is.Estimate,
-			StartDate: deref(is.StartDate), DueDate: deref(is.DueDate), Blocked: is.Blocked, AgentState: deref(is.AgentState),
+			StartDate: deref(is.StartDate), DueDate: deref(is.DueDate), Recurrence: deref(is.Recurrence), Blocked: is.Blocked, AgentState: deref(is.AgentState),
 			Revision: is.Revision, UpdatedAt: at(is.UpdatedAt), ResolvedAt: atPtr(is.ResolvedAt), ArchivedAt: atPtr(is.ArchivedAt)}
 		if i := slices.IndexFunc(p.Statuses, func(s service.Status) bool { return s.ID == is.StatusID }); i >= 0 {
 			v.Status, v.Category = p.Statuses[i].Name, p.Statuses[i].Category
@@ -113,6 +128,9 @@ func (c *call) view(ctx context.Context, issues []service.Issue) ([]task, error)
 			if i := slices.IndexFunc(sprints, func(s service.Sprint) bool { return s.ID == *is.SprintID }); i >= 0 {
 				v.Sprint = sprints[i].Name
 			}
+		}
+		if v.Missing, err = c.gaps(ctx, is.ProjectID, is.StandardMissing); err != nil {
+			return nil, err
 		}
 		out = append(out, v)
 	}
@@ -167,13 +185,13 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail) (any, error) {
 		out.Pages = append(out.Pages, pageRef{pg.ID, pg.Title})
 	}
 	for _, u := range d.URLs {
-		out.URLs = append(out.URLs, link{u.Title, u.URL, deref(u.State)})
+		out.URLs = append(out.URLs, linkView(u))
 	}
 	for _, f := range d.Files {
 		out.Files = append(out.Files, link{Title: f.Name, URL: f.URL})
 	}
 	if len(d.Fields) > 0 {
-		full, err := c.s.Project(ctx, c.a, d.ProjectID)
+		full, err := c.fullProject(ctx, d.ProjectID)
 		if err != nil {
 			return nil, err
 		}
@@ -228,6 +246,7 @@ type taskFields struct {
 	Estimate    *float64  `json:"estimate,omitempty" jsonschema:"story points; 0 clears"`
 	StartDate   *string   `json:"start_date,omitempty" jsonschema:"date as YYYY-MM-DD; empty clears"`
 	DueDate     *string   `json:"due_date,omitempty" jsonschema:"date as YYYY-MM-DD; empty clears"`
+	Recurrence  *string   `json:"recurrence,omitempty" jsonschema:"repeat after it is done: a number and a unit such as 1d, 2w, 1m, 1y or 1w:mon,thu; empty clears"`
 	// Projects can require custom fields, so tasks cannot be created without them.
 	Fields map[string]any `json:"custom_fields,omitempty" jsonschema:"values by custom field name or ID; null clears"`
 }
@@ -235,7 +254,7 @@ type taskFields struct {
 // input resolves the names against the project the task is in.
 func (c *call) input(ctx context.Context, p service.Project, f taskFields) (service.IssueInput, error) {
 	in := service.IssueInput{Description: f.Description, Priority: f.Priority, ParentID: f.Parent,
-		Estimate: f.Estimate, StartDate: f.StartDate, DueDate: f.DueDate}
+		Estimate: f.Estimate, StartDate: f.StartDate, DueDate: f.DueDate, Recurrence: f.Recurrence}
 	if f.Status != nil {
 		id, err := statusID(p, *f.Status)
 		if err != nil {
@@ -281,7 +300,7 @@ func (c *call) input(ctx context.Context, p service.Project, f taskFields) (serv
 
 // fields turns custom field names into IDs, and for user fields names of people.
 func (c *call) fields(ctx context.Context, p service.Project, values map[string]any) (map[string]any, error) {
-	full, err := c.s.Project(ctx, c.a, p.ID)
+	full, err := c.fullProject(ctx, p.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -338,6 +357,11 @@ type listTasks struct {
 	Parent    string `json:"parent,omitempty" jsonschema:"ID or key of the parent task, or none"`
 	DueFrom   string `json:"due_from,omitempty" jsonschema:"date as YYYY-MM-DD"`
 	DueTo     string `json:"due_to,omitempty" jsonschema:"date as YYYY-MM-DD"`
+	NoDue     bool   `json:"no_due_date,omitempty" jsonschema:"only tasks without a due date"`
+	StartFrom string `json:"start_from,omitempty" jsonschema:"date as YYYY-MM-DD"`
+	StartTo   string `json:"start_to,omitempty" jsonschema:"date as YYYY-MM-DD"`
+	NoStart   bool   `json:"no_start_date,omitempty" jsonschema:"only tasks without a start date"`
+	Missing   bool   `json:"incomplete,omitempty" jsonschema:"only tasks that lack something their standard asks for"`
 	Archived  bool   `json:"archived,omitempty" jsonschema:"list only archived tasks"`
 	Sort      string `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title or number"`
 	Order     string `json:"order,omitempty" jsonschema:"asc or desc"`
@@ -374,12 +398,21 @@ func matching[T any](what, ref string, projects []service.Project, items func(se
 
 func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	f := service.IssueFilter{Q: in.Query, Category: one(in.Category), Priority: one(in.Priority), ParentID: one(in.Parent),
-		DueFrom: in.DueFrom, DueTo: in.DueTo, Archived: in.Archived, Sort: in.Sort, Order: in.Order,
+		DueFrom: in.DueFrom, DueTo: in.DueTo, StartFrom: in.StartFrom, StartTo: in.StartTo, Archived: in.Archived, Sort: in.Sort, Order: in.Order,
 		Limit: in.Limit, Offset: in.Offset}
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
 	f.Limit = min(f.Limit, 200)
+	if in.NoDue {
+		f.DueDate = "none"
+	}
+	if in.NoStart {
+		f.StartDate = "none"
+	}
+	if in.Missing {
+		f.Standard = "incomplete"
+	}
 
 	var workspaceID string
 	var projects []service.Project
@@ -485,7 +518,7 @@ func (t *toolset) tasks() {
 		PageID    string `json:"page_id,omitempty" jsonschema:"wiki page this task was made from"`
 		taskFields
 	}
-	add(t, "create_task", adds, "Create a task in a project. Status and type default to the project's.",
+	add(t, "create_task", adds, "Create a task in a project. Status and type default to the project's. Where standards are on, a task without status that lacks something starts in the backlog, and missing in the answer says what to add before it can move on; see get_project_standards.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -518,6 +551,62 @@ func (t *toolset) tasks() {
 				input.Title, input.Archived, input.Revision = in.Title, in.Archived, in.Revision
 				return input, err
 			})
+		})
+
+	type duplicate struct {
+		TaskRef
+		Title string `json:"title,omitempty" jsonschema:"the title of the copy; that of the task when not given"`
+	}
+	add(t, "duplicate_task", adds, "Make a copy of a task in the same project, without its comments, time, relations and subtasks.",
+		func(ctx context.Context, c *call, in duplicate) (any, error) {
+			d, _, err := c.task(ctx, in.TaskRef)
+			if err != nil {
+				return nil, err
+			}
+			if d, err = c.s.DuplicateIssue(ctx, c.a, d.ID, &in.Title); err != nil {
+				return nil, err
+			}
+			return c.one(ctx, d.Issue)
+		})
+
+	type addLink struct {
+		TaskRef
+		URL   string  `json:"url" jsonschema:"starts with http or https"`
+		Title string  `json:"title,omitempty"`
+		Kind  string  `json:"kind,omitempty" jsonschema:"link or pull_request; link when not given"`
+		State *string `json:"state,omitempty" jsonschema:"only for a pull request: open, draft, merged or closed; open when not given"`
+	}
+	add(t, "add_task_link", adds, "Put a web address on a task, such as the pull request with your work. For relations between tasks use create_task_relation.",
+		func(ctx context.Context, c *call, in addLink) (any, error) {
+			d, _, err := c.task(ctx, in.TaskRef)
+			if err != nil {
+				return nil, err
+			}
+			u, err := c.s.AddIssueURL(ctx, c.a, d.ID, service.IssueURLInput{URL: in.URL, Title: in.Title, Kind: in.Kind, State: in.State})
+			if err != nil {
+				return nil, err
+			}
+			return linkView(u), nil
+		})
+	type editLink struct {
+		LinkID string  `json:"link_id" jsonschema:"id from urls of get_task"`
+		Title  *string `json:"title,omitempty"`
+		State  *string `json:"state,omitempty" jsonschema:"only for a pull request: open, draft, merged or closed"`
+	}
+	add(t, "update_task_link", changes, "Change the title of a web address on a task, or the state of a pull request, for example when it is merged.",
+		func(ctx context.Context, c *call, in editLink) (any, error) {
+			u, err := c.s.UpdateIssueURL(ctx, c.a, in.LinkID, service.IssueURLChange{Title: in.Title, State: in.State})
+			if err != nil {
+				return nil, err
+			}
+			return linkView(u), nil
+		})
+	type dropLink struct {
+		LinkID string `json:"link_id" jsonschema:"id from urls of get_task"`
+	}
+	add(t, "delete_task_link", deletes, "Remove a web address from a task.",
+		func(ctx context.Context, c *call, in dropLink) (any, error) {
+			return done, c.s.DeleteIssueURL(ctx, c.a, in.LinkID)
 		})
 
 	type setStatus struct {

@@ -168,6 +168,14 @@ func (t *toolset) discussion() {
 			return commentView(author, m), nil
 		})
 
+	type remove struct {
+		CommentID string `json:"comment_id"`
+	}
+	add(t, "delete_task_comment", deletes, "Delete your comment on a task or page.",
+		func(ctx context.Context, c *call, in remove) (any, error) {
+			return done, c.s.DeleteComment(ctx, c.a, in.CommentID)
+		})
+
 	type history struct {
 		TaskRef
 		Before string `json:"before,omitempty" jsonschema:"id of the last entry you have, to read older ones"`
@@ -240,6 +248,36 @@ func (t *toolset) discussion() {
 			}
 			return timeView(map[string]string{c.a.UserID: c.a.Name}, e), nil
 		})
+	type respent struct {
+		EntryID   string   `json:"time_entry_id" jsonschema:"id from list_task_time_entries"`
+		Minutes   *float64 `json:"minutes,omitempty" jsonschema:"time spent"`
+		StartedAt *string  `json:"started_at,omitempty" jsonschema:"ISO 8601 time"`
+		Note      *string  `json:"note,omitempty"`
+	}
+	add(t, "update_time_entry", changes, "Correct a time entry of yours that is finished.",
+		func(ctx context.Context, c *call, in respent) (any, error) {
+			input := service.TimeInput{Note: in.Note}
+			if in.StartedAt != nil {
+				ms, err := when("started_at", *in.StartedAt)
+				if err != nil {
+					return nil, err
+				}
+				input.StartedAt = &ms
+			}
+			if in.Minutes != nil {
+				seconds := int64(*in.Minutes * 60)
+				input.Seconds = &seconds
+			}
+			e, err := c.s.UpdateTime(ctx, c.a, in.EntryID, input)
+			if err != nil {
+				return nil, err
+			}
+			user := map[string]string{}
+			if deref(e.UserID) == c.a.UserID {
+				user[c.a.UserID] = c.a.Name
+			}
+			return timeView(user, e), nil
+		})
 	add(t, "list_task_time_entries", reads, "List the time logged on a task.",
 		func(ctx context.Context, c *call, ref TaskRef) (any, error) {
 			d, p, err := c.task(ctx, ref)
@@ -264,12 +302,13 @@ func (t *toolset) discussion() {
 	type inbox struct {
 		Workspace string `json:"workspace,omitempty"`
 		Unread    bool   `json:"unread,omitempty" jsonschema:"only unread ones"`
+		Kind      string `json:"kind,omitempty" jsonschema:"assigned, mentioned, commented, status or due"`
 		Before    string `json:"before,omitempty" jsonschema:"id of the last item you have"`
 		Limit     int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
 	}
 	add(t, "list_notifications", reads, "Your inbox: assignments, mentions and changes to what you watch.",
 		func(ctx context.Context, c *call, in inbox) (any, error) {
-			query := service.NotificationQuery{Unread: in.Unread, Before: in.Before, Limit: max(min(in.Limit, 200), 0)}
+			query := service.NotificationQuery{Unread: in.Unread, Kind: one(in.Kind), Before: in.Before, Limit: max(min(in.Limit, 200), 0)}
 			if in.Workspace != "" {
 				w, err := c.workspace(ctx, in.Workspace)
 				if err != nil {

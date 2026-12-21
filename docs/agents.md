@@ -68,17 +68,66 @@ sprints and people. `me` is the agent itself. Times are ISO 8601 in UTC.
 
 | Area | Tools |
 |---|---|
-| Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project` |
-| Tasks | `list_tasks`, `get_task`, `get_task_by_ticket_id`, `create_task`, `update_task`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
-| Relations and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `list_workspace_labels`, `create_label`, `attach_label_to_task`, `detach_label_from_task` |
-| Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `create_time_entry`, `list_task_time_entries` |
+| Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project` |
+| Tasks | `list_tasks`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
+| Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
+| Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |
+| Standards | `get_project_standards` |
 | Sprints | `list_sprints`, `create_sprint`, `start_sprint`, `close_sprint` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
 | Finding | `search`, `list_notifications` |
 
 The tools follow the same permissions as the web app, and history shows that a
-change came through MCP. `delete_task` and `delete_task_relation` are only listed
-for keys with the `delete` scope; deleting a task moves it to the trash.
+change came through MCP.
+
+- Tools whose name starts with `delete_` are only listed for keys with the
+  `delete` scope. Deleting a task moves it to the trash; comments, labels, links and
+  relations are gone at once.
+- `update_project` changes the name, description and icon, and `delete_label`
+  removes a label from the whole workspace. Both need a key whose user manages the
+  project or workspace.
+- `add_task_link` with `kind` `pull_request` shows the pull request on the issue
+  and its card. Set its `state` with `update_task_link` when it is merged.
+- `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
+  `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`.
+- `recurrence` of `create_task` and `update_task` repeats a task after it is
+  done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.
+
+### Work with standards
+
+A project can ask that issues and pages are complete: some sections in the text,
+some fields set. `standards_enabled` in `get_project` says whether it does. The
+server holds everyone to it, people and agents, in the web app, the API and MCP.
+
+1. Read `get_project_standards` before you write a task or page. For each type
+   it has the text to start from (`body`), the sections with their guidance, and
+   `required_fields` with the names of the inputs. `page_templates` has the same
+   for pages.
+2. Write each required section in `description` as a Markdown heading with your
+   own text below it. A copy of the guidance does not count. Set the required
+   fields in the same call.
+3. Look at `missing` in the answer. When it is absent, nothing is missing.
+   Otherwise it lists each `section`, `field` or `custom_field` by name.
+
+| What you do | What the server does with an incomplete one |
+|---|---|
+| Create a task without `status` | Puts it into the backlog and tells what is `missing` |
+| Create it in, or move it to, a status outside the backlog | Refuses |
+| Assign it to an agent, yourself included | Refuses, also in the backlog |
+| Change a task outside the backlog | Refuses only what leaves something new missing, so old tasks can be repaired step by step |
+| Create a page without `state` | Makes a draft |
+| Publish a page, or take a required section out of a published one | Refuses |
+
+A refusal is a tool error that says what to do, and changes nothing:
+
+```text
+standard_unmet: The task is not complete. Missing sections: "Steps to reproduce" (Start where anyone can start. Name every click and input). Missing fields: priority. Write each section in description as a Markdown heading with your own text below it, set the fields, and send them together with this change. get_project_standards has the full standard.
+```
+
+Repair the task from what you know and try again. `update_task` takes the
+description, the fields and the new status or assignee in one call. If you do
+not know something that is asked for, do not make it up: leave the task in the
+backlog and ask in a comment.
 
 ## Webhooks
 

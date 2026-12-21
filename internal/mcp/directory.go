@@ -14,13 +14,14 @@ type project struct {
 	WorkspaceID    string `json:"workspace_id"`
 	Access         string `json:"access"`
 	SprintsEnabled bool   `json:"sprints_enabled"`
+	Standards      bool   `json:"standards_enabled"`
 	IssueCount     int    `json:"task_count"`
 	DoneCount      int    `json:"done_count"`
 	ArchivedAt     string `json:"archived_at,omitempty"`
 }
 
 func projectView(p service.Project) project {
-	return project{p.ID, p.Key, p.Name, p.Description, p.WorkspaceID, p.Access, p.SprintsEnabled, p.IssueCount, p.DoneCount, atPtr(p.ArchivedAt)}
+	return project{p.ID, p.Key, p.Name, p.Description, p.WorkspaceID, p.Access, p.SprintsEnabled, p.StandardsEnabled, p.IssueCount, p.DoneCount, atPtr(p.ArchivedAt)}
 }
 
 type named struct {
@@ -198,6 +199,25 @@ func (t *toolset) directory() {
 			}
 			return c.projectDetail(ctx, d)
 		})
+	type edit struct {
+		Project     string  `json:"project" jsonschema:"project key, name or ID"`
+		Workspace   string  `json:"workspace,omitempty"`
+		Name        *string `json:"name,omitempty"`
+		Description *string `json:"description,omitempty"`
+		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon name"`
+	}
+	add(t, "update_project", changes, "Change the name, description or icon of a project you manage.",
+		func(ctx context.Context, c *call, in edit) (any, error) {
+			p, err := c.project(ctx, in.Project, in.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			d, err := c.s.UpdateProject(ctx, c.a, p.ID, service.ProjectInput{Name: in.Name, Description: in.Description, Icon: in.Icon})
+			if err != nil {
+				return nil, err
+			}
+			return projectView(d.Project), nil
+		})
 
 	add(t, "list_workspace_labels", reads, "List the labels of a workspace.",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
@@ -220,5 +240,21 @@ func (t *toolset) directory() {
 				return nil, err
 			}
 			return c.s.CreateLabel(ctx, c.a, w.ID, service.LabelInput{Name: &in.Name, Color: in.Color})
+		})
+	type dropLabel struct {
+		inWorkspace
+		Label string `json:"label" jsonschema:"label name or ID"`
+	}
+	add(t, "delete_label", deletes, "Delete a label from a workspace you manage, and so from every task and page. To take it off one task use detach_label_from_task.",
+		func(ctx context.Context, c *call, in dropLabel) (any, error) {
+			w, err := c.workspace(ctx, in.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			ids, err := c.labelIDs(ctx, w.ID, []string{in.Label})
+			if err != nil {
+				return nil, err
+			}
+			return done, c.s.DeleteLabel(ctx, c.a, ids[0])
 		})
 }

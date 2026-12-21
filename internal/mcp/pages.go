@@ -14,10 +14,11 @@ type pageNode struct {
 	State      string `json:"state"`
 	UpdatedAt  string `json:"updated_at"`
 	ArchivedAt string `json:"archived_at,omitempty"`
+	Missing    []gap  `json:"missing,omitempty"`
 }
 
 func nodeView(p service.PageNode) pageNode {
-	return pageNode{p.ID, deref(p.ParentID), p.Title, p.State, at(p.UpdatedAt), atPtr(p.ArchivedAt)}
+	return pageNode{p.ID, deref(p.ParentID), p.Title, p.State, at(p.UpdatedAt), atPtr(p.ArchivedAt), sectionGaps(p.StandardMissing)}
 }
 
 type pageDetail struct {
@@ -189,13 +190,13 @@ func (t *toolset) pages() {
 
 	type create struct {
 		inWiki
-		Title      string  `json:"title"`
-		Body       *string `json:"body,omitempty" jsonschema:"Markdown"`
-		ParentID   *string `json:"parent_page_id,omitempty" jsonschema:"page to put it below"`
-		State      *string `json:"state,omitempty" jsonschema:"draft or published"`
-		TemplateID *string `json:"template_id,omitempty"`
+		Title    string  `json:"title"`
+		Body     *string `json:"body,omitempty" jsonschema:"Markdown"`
+		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"page to put it below"`
+		State    *string `json:"state,omitempty" jsonschema:"draft or published"`
+		Template *string `json:"template,omitempty" jsonschema:"name or ID of a page template; get_project_standards lists them. It gives the text when there is no body"`
 	}
-	add(t, "create_page", adds, "Write a new wiki page. Goes below parent_page_id, or in the named wiki.",
+	add(t, "create_page", adds, "Write a new wiki page. Goes below parent_page_id, or in the named wiki. Without state, a page that lacks a section its template requires starts as a draft, and missing in the answer names the sections.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)
@@ -208,8 +209,15 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			p, err := c.s.CreatePage(ctx, c.a, sp.ID, service.NewPageInput{Title: in.Title, Body: in.Body, ParentID: in.ParentID,
-				State: in.State, TemplateID: in.TemplateID})
+			input := service.NewPageInput{Title: in.Title, Body: in.Body, ParentID: in.ParentID, State: in.State}
+			if deref(in.Template) != "" {
+				t, err := c.template(ctx, sp, *in.Template)
+				if err != nil {
+					return nil, err
+				}
+				input.TemplateID = &t.ID
+			}
+			p, err := c.s.CreatePage(ctx, c.a, sp.ID, input)
 			if err != nil {
 				return nil, err
 			}
