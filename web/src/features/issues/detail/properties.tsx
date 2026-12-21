@@ -93,7 +93,7 @@ export function Properties({
   );
 
   return (
-    <div className={cn("grid content-start gap-x-6 gap-y-0.5", className)}>
+    <div className={cn("grid grid-cols-1 content-start gap-x-6 gap-y-0.5", className)}>
       <Property label={t("issues.field.status")} field="status_id">
         {editable ? (
           <StatusPicker

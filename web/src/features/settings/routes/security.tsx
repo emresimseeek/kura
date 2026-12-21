@@ -14,6 +14,7 @@ import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { deviceName } from "@/lib/device";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { Form } from "../components/form";
 import { Loaded, Row, RowText, Section } from "../components/layout";
@@ -159,7 +160,7 @@ function Sessions() {
             {data.map((session) => (
               <Row key={session.id}>
                 <RowText
-                  title={session.user_agent || t("settings.security.unknownDevice")}
+                  title={deviceName(session.user_agent) || t("settings.security.unknownDevice")}
                   meta={
                     <>
                       {session.ip}

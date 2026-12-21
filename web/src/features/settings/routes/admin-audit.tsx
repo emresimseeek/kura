@@ -124,7 +124,7 @@ export default function AdminAuditRoute() {
                         />
                       </TableCell>
                       <TableCell>
-                        <span className="font-mono">{entry.action}</span>
+                        {known(`settings.audit.action.${entry.action}`) ?? entry.action}
                         <Details entry={entry} />
                       </TableCell>
                       <TableCell>
@@ -191,16 +191,39 @@ function FilterButton({
   );
 }
 
-/** What the server noted, in its own words. */
+/** The text of a key made from what the server sent, if there is one. */
+function known(key: string): string | undefined {
+  const text = (t as (key: string) => string)(key);
+  return text === key ? undefined : text;
+}
+
+const isId = (value: unknown) => typeof value === "string" && /^[0-9a-f-]{36}$/.test(value);
+
+function factText(value: unknown): string {
+  if (typeof value === "boolean") return t(value ? "settings.yes" : "settings.no");
+  if (Array.isArray(value)) return value.map(factText).join(", ");
+  return typeof value === "string"
+    ? (known(`common.role.${value}`) ?? value)
+    : JSON.stringify(value);
+}
+
+/** What the server noted. IDs tell a reader nothing, and the name stands in the target. */
 function Details({ entry }: { entry: AuditEntry }) {
   if (typeof entry.details !== "object" || entry.details === null) return null;
-  const facts = Object.entries(entry.details).filter(([, value]) => value !== null);
+  const facts = Object.entries(entry.details).filter(
+    ([name, value]) =>
+      value !== null &&
+      name !== "name" &&
+      value !== entry.target_name &&
+      !isId(value) &&
+      !(Array.isArray(value) && (value.length === 0 || value.some(isId))),
+  );
   if (facts.length === 0) return null;
   return (
     <ul className="max-w-80 whitespace-normal break-words text-muted-foreground text-xs">
       {facts.map(([name, value]) => (
         <li key={name}>
-          {name}: {typeof value === "string" ? value : JSON.stringify(value)}
+          {known(`settings.audit.detail.${name}`) ?? name}: {factText(value)}
         </li>
       ))}
     </ul>

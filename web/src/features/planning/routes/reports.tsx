@@ -44,8 +44,8 @@ export default function ReportsRoute() {
         />
       )}
       {sprint && (
-        <div className="grid max-w-4xl gap-8 p-4">
-          <section className="grid min-w-0 gap-3">
+        <div className="grid max-w-4xl grid-cols-1 gap-8 p-4">
+          <section className="grid min-w-0 grid-cols-1 gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-medium">{t("planning.report.burndown")}</h2>
               <Choice
@@ -88,7 +88,7 @@ export default function ReportsRoute() {
               </>
             )}
           </section>
-          <section className="grid min-w-0 gap-3">
+          <section className="grid min-w-0 grid-cols-1 gap-3">
             <h2 className="font-medium">{t("planning.report.velocity")}</h2>
             {velocity.data?.length === 0 && (
               <p className="text-muted-foreground">{t("planning.report.noVelocity")}</p>

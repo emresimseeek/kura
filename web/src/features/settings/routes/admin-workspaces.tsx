@@ -45,13 +45,15 @@ export default function AdminWorkspacesRoute() {
               <>
                 <RowText
                   title={workspace.name}
-                  meta={`${t("settings.workspaces.summary", {
-                    members: workspace.members,
-                    projects: workspace.projects,
-                  })} · ${t("settings.workspaces.owners", {
-                    names:
-                      workspace.owners.map((owner) => owner.name).join(", ") || t("common.none"),
-                  })}`}
+                  meta={`${t("settings.workspaces.members", {
+                    count: workspace.members,
+                  })}, ${t("settings.workspaces.projects", { count: workspace.projects })} · ${t(
+                    "settings.workspaces.owners",
+                    {
+                      names:
+                        workspace.owners.map((owner) => owner.name).join(", ") || t("common.none"),
+                    },
+                  )}`}
                 />
                 <Button variant="ghost" size="sm" onClick={() => setOpen(workspace)}>
                   {t("settings.page.members")}

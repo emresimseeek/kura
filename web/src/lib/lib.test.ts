@@ -23,7 +23,7 @@ describe("formatRelative", () => {
 
 describe("formatBytes", () => {
   it("scales the unit", () => {
-    expect(formatBytes(512)).toBe("512 byte");
+    expect(formatBytes(512)).toBe("512 bytes");
     expect(formatBytes(25 * 1024 * 1024)).toBe("25 MB");
   });
 });

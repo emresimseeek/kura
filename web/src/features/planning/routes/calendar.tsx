@@ -251,7 +251,8 @@ export default function CalendarRoute() {
               }
             />
           )}
-          <div className="overflow-x-auto">
+          {/* Relative, so hidden texts scroll along and do not widen the page. */}
+          <div className="relative overflow-x-auto">
             <div className="min-w-2xl">
               <div className="grid grid-cols-7">
                 {days.slice(0, 7).map((day) => (

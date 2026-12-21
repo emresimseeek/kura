@@ -91,7 +91,7 @@ export function Chart({ kind, title, labels, labelHeading, series }: ChartProps)
       .join("");
 
   return (
-    <div className="grid min-w-0 gap-2">
+    <div className="grid min-w-0 grid-cols-1 gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <ul className="flex flex-wrap gap-4 text-xs">
           {series.map((item) => (

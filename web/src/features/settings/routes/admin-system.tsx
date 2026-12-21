@@ -81,7 +81,10 @@ function State({ system }: { system: System }) {
         <Facts
           items={[
             [t("settings.system.state"), state(database.ok)],
-            [t("settings.system.engine"), `${database.engine} ${database.version}`],
+            [
+              t("settings.system.engine"),
+              `${database.engine === "sqlite" ? "SQLite" : "PostgreSQL"} ${database.version}`,
+            ],
             [t("settings.system.migrations"), formatNumber(database.migrations)],
             [t("settings.system.size"), formatBytes(database.size_bytes)],
             [t("settings.system.latency"), `${formatNumber(database.latency_ms)} ms`],

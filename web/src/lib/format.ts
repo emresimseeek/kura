@@ -64,7 +64,8 @@ export function formatBytes(bytes: number): string {
   return value.toLocaleString(getLocale(), {
     style: "unit",
     unit: units[unit],
-    unitDisplay: "short",
+    // The short form of bytes is "0 byte".
+    unitDisplay: unit === 0 ? "long" : "short",
     maximumFractionDigits: unit === 0 ? 0 : 1,
   });
 }

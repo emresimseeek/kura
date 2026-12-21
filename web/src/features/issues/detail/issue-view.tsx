@@ -90,12 +90,12 @@ function Loaded({
       // The panel says so itself, around its bar too.
       {...surfaceOf(page ? issue.id : undefined)}
       className={cn(
-        "mx-auto grid w-full gap-6 p-4",
+        "mx-auto grid w-full grid-cols-1 gap-6 p-4",
         page &&
           "max-w-6xl sm:p-6 lg:grid-cols-[minmax(0,1fr)_18rem] lg:grid-rows-[auto_1fr] lg:gap-x-8",
       )}
     >
-      <div className="grid min-w-0 content-start gap-3">
+      <div className="grid min-w-0 grid-cols-1 content-start gap-3">
         <Notices issue={issue} project={project} lookup={lookup} />
         <TitleField issue={issue} texts={texts} editable={editable} />
         <StandardCheck
@@ -115,7 +115,7 @@ function Loaded({
         onUpdate={update.mutate}
         className={cn(page ? "lg:col-start-2 lg:row-span-2 lg:row-start-1" : "sm:grid-cols-2")}
       />
-      <div className={cn("grid min-w-0 content-start gap-6", page && "lg:col-start-1")}>
+      <div className={cn("grid min-w-0 grid-cols-1 content-start gap-6", page && "lg:col-start-1")}>
         <DescriptionField
           issue={issue}
           texts={texts}

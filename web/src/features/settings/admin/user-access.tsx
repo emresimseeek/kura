@@ -4,6 +4,7 @@ import type { AdminUser } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { deviceName } from "@/lib/device";
 import { formatDateTime } from "@/lib/format";
 import { Loaded, Rows, RowText, Section } from "../components/layout";
 
@@ -47,7 +48,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
               {(session) => (
                 <>
                   <RowText
-                    title={session.user_agent || t("settings.security.unknownDevice")}
+                    title={deviceName(session.user_agent) || t("settings.security.unknownDevice")}
                     meta={`${session.ip} · ${formatDateTime(session.last_seen_at)}`}
                   />
                   <Button
