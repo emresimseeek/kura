@@ -1,0 +1,46 @@
+# Contributing
+
+## Before you start
+
+For anything larger than a small fix, open an issue first. These documents
+record the approved decisions; a change that departs from them needs that
+discussion:
+
+- [docs/design.md](docs/design.md): what Kura is and how it is built
+- [docs/api.md](docs/api.md): the contract between server and web app
+- [docs/schema.md](docs/schema.md): the data model
+
+## Setup
+
+You need Go (the version in `go.mod`), Node.js 26 and pnpm 12.
+
+| Command | What it does |
+|---|---|
+| `make dev` | Server and web app with hot reload, at http://localhost:5173 |
+| `make build` | Web app, then `bin/kura` with the app inside |
+| `make test` | Go tests with the race detector, then web tests |
+| `make lint` | `gofmt`, `go vet`, web type check and lint |
+| `make web` | Web app only |
+
+Tests run on SQLite. To run them on PostgreSQL as well, point
+`KURA_TEST_POSTGRES_URL` at a server where the user may create databases:
+
+```sh
+KURA_TEST_POSTGRES_URL='postgres://user:password@localhost:5432/postgres?sslmode=disable' make test
+```
+
+## Rules
+
+- `internal/api` and `internal/mcp` decode, call a service and encode. Rules and
+  permissions live in `internal/service`.
+- Every endpoint has a test for success, invalid input and denied access.
+- Store and service tests pass on both databases.
+- Migrations only move forward. Never edit a released one.
+- Interface texts exist in English and Turkish.
+- Test data is made up.
+- source is a reference for behaviour, not a source of code. If a piece of its
+  code is ever reused, its MIT notice goes into `THIRD_PARTY_NOTICES` in the
+  same commit.
+- Add user-visible changes to [CHANGELOG.md](CHANGELOG.md).
+
+Contributions are accepted under the [MIT License](LICENSE).

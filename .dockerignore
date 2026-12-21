@@ -1,0 +1,17 @@
+.git
+.github
+bin
+data
+dist
+tmp
+**/node_modules
+web/dist/*
+!web/dist/.gitkeep
+**/*.db
+**/*.db-*
+**/.env
+**/.env.*
+**/.DS_Store
+coverage
+test-results
+playwright-report

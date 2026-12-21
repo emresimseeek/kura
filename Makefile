@@ -1,0 +1,38 @@
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')
+ifeq ($(strip $(VERSION)),)
+VERSION := dev
+endif
+LDFLAGS := -s -w -X main.version=$(VERSION)
+
+.PHONY: dev dev-server dev-web web build test lint
+
+# Server on :8080 and web app with hot reload on :5173. Open http://localhost:5173.
+dev:
+	$(MAKE) -j2 dev-server dev-web
+
+dev-server:
+	KURA_BASE_URL=http://localhost:5173 go run ./cmd/kura serve
+
+dev-web: web/node_modules
+	pnpm -C web dev
+
+web/node_modules: web/package.json web/pnpm-lock.yaml
+	pnpm -C web install --frozen-lockfile
+	@touch $@
+
+web: web/node_modules
+	pnpm -C web build
+	@touch web/dist/.gitkeep
+
+build: web
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/kura ./cmd/kura
+
+# Set KURA_TEST_POSTGRES_URL to also run the tests on PostgreSQL.
+test: web/node_modules
+	go test -race ./...
+	pnpm -C web test
+
+lint: web/node_modules
+	@out="$$(gofmt -l cmd internal web/*.go 2>/dev/null)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	go vet ./...
+	pnpm -C web check

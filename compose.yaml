@@ -1,0 +1,57 @@
+# Kura with SQLite. For PostgreSQL, uncomment the marked blocks and set
+# POSTGRES_PASSWORD in a file named .env next to this one.
+name: kura
+
+services:
+  kura:
+    image: ghcr.io/emresimseeek/kura:${KURA_VERSION:-latest}
+    # To build from a source checkout instead, uncomment and run "docker compose build".
+    # build: .
+    restart: unless-stopped
+    ports:
+      # Reachable from this machine only. Put a reverse proxy in front for others.
+      - "127.0.0.1:8080:8080"
+    environment:
+      # The address people type into the browser.
+      KURA_BASE_URL: ${KURA_BASE_URL:-http://localhost:8080}
+      KURA_DATABASE_URL: ${KURA_DATABASE_URL:-}
+      # PostgreSQL: replace the line above with this one.
+      # KURA_DATABASE_URL: postgres://kura:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/kura?sslmode=disable
+      KURA_SMTP_URL: ${KURA_SMTP_URL:-}
+      KURA_SMTP_FROM: ${KURA_SMTP_FROM:-}
+      KURA_GOOGLE_CLIENT_ID: ${KURA_GOOGLE_CLIENT_ID:-}
+      KURA_GOOGLE_CLIENT_SECRET: ${KURA_GOOGLE_CLIENT_SECRET:-}
+      KURA_GITHUB_CLIENT_ID: ${KURA_GITHUB_CLIENT_ID:-}
+      KURA_GITHUB_CLIENT_SECRET: ${KURA_GITHUB_CLIENT_SECRET:-}
+      KURA_SECRET_KEY: ${KURA_SECRET_KEY:-}
+      KURA_MAX_UPLOAD_MB: ${KURA_MAX_UPLOAD_MB:-}
+      KURA_TRUST_PROXY: ${KURA_TRUST_PROXY:-}
+      KURA_ALLOW_PRIVATE_WEBHOOKS: ${KURA_ALLOW_PRIVATE_WEBHOOKS:-}
+    volumes:
+      - data:/data
+    # PostgreSQL:
+    # depends_on:
+    #   db:
+    #     condition: service_healthy
+
+  # PostgreSQL:
+  # db:
+  #   image: postgres:18-alpine
+  #   restart: unless-stopped
+  #   environment:
+  #     POSTGRES_USER: kura
+  #     POSTGRES_DB: kura
+  #     # Letters and digits only, because it is part of a URL: openssl rand -hex 24
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+  #   volumes:
+  #     - db:/var/lib/postgresql
+  #   healthcheck:
+  #     test: ["CMD", "pg_isready", "-U", "kura", "-d", "kura"]
+  #     interval: 5s
+  #     timeout: 5s
+  #     retries: 20
+
+volumes:
+  data:
+  # PostgreSQL:
+  # db:
