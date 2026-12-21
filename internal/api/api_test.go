@@ -1,0 +1,393 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"maps"
+	"mime/multipart"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/store/storetest"
+)
+
+const password = "correct horse battery"
+
+func ptr[T any](v T) *T { return &v }
+
+// world is a server with one thing of every kind, made by owner.
+type world struct {
+	t *testing.T
+	*Server
+	owner  service.Actor
+	ws, p  string
+	ids    map[string]string // By the part of the path that comes before the ID.
+	params map[string]string
+	tokens map[string]string // Sessions by name.
+}
+
+func each(t *testing.T, fn func(w *world)) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		cfg := config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", MaxUploadBytes: 1 << 20,
+			SecretKey: bytes.Repeat([]byte{7}, 32), AllowPrivateWebhooks: true}
+		s, err := service.New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := &world{t: t, Server: New(s, fstest.MapFS{"index.html": {Data: []byte("app")}}), tokens: map[string]string{}}
+		t.Cleanup(w.Shutdown)
+		w.build()
+		fn(w)
+	})
+}
+
+func must[T any](v T, err error) func(t *testing.T) T {
+	return func(t *testing.T) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+func (w *world) person(name string) service.Actor {
+	w.t.Helper()
+	ctx, email := w.t.Context(), strings.ToLower(name)+"@example.com"
+	must(w.s.AddUser(ctx, name, email, password, false))(w.t)
+	_, token, err := w.s.Login(ctx, service.LoginInput{Email: email, Password: password}, "192.0.2.1", "")
+	w.tokens[name] = token
+	must(token, err)(w.t)
+	return must(w.s.SessionActor(ctx, token, "192.0.2.1"))(w.t)
+}
+
+func (w *world) sql(query string, args ...any) {
+	w.t.Helper()
+	if err := w.s.DB.Q().Exec(w.t.Context(), query, args...); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) build() {
+	t, s, ctx := w.t, w.s, w.t.Context()
+	_, token, err := s.Setup(ctx, service.SetupInput{Name: "Olga", Email: "olga@example.com", Password: password, Workspace: "Nova", Locale: "en"}, "192.0.2.1", "")
+	w.tokens["Olga"] = must(token, err)(t)
+	w.owner = must(s.SessionActor(ctx, token, "192.0.2.1"))(t)
+	a := w.owner
+	w.ws = must(s.Workspaces(ctx, a))(t)[0].ID
+	p := must(s.CreateProject(ctx, a, w.ws, service.ProjectInput{Name: ptr("Nova"), Key: ptr("NOVA")}))(t)
+	w.p = p.ID
+	w.person("Oscar") // Belongs to no workspace.
+	viewer, member := w.person("Vera"), w.person("Mia")
+	w.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'viewer', 1), (?, ?, 'member', 1)`, w.ws, viewer.UserID, w.ws, member.UserID)
+	must(s.SetProjectMember(ctx, a, p.ID, member.UserID, "member"))(t)
+
+	one := must(s.CreateIssue(ctx, a, p.ID, service.IssueInput{Title: ptr("One")}))(t)
+	two := must(s.CreateIssue(ctx, a, p.ID, service.IssueInput{Title: ptr("Two")}))(t)
+	var space string
+	for _, sp := range must(s.Spaces(ctx, a, w.ws))(t) {
+		if sp.ProjectID != nil {
+			space = sp.ID
+		}
+	}
+	body := service.StandardInput{Body: ptr("## Cause\n")}
+	hook, _, err := s.CreateWebhook(ctx, a, w.ws, service.WebhookInput{Name: ptr("Hook"), URL: ptr("http://127.0.0.1:9/"), EventKinds: &[]string{"issue.created"}})
+	must(hook, err)(t)
+	must(s.CreateIssue(ctx, a, p.ID, service.IssueInput{Title: ptr("Sent")}))(t)
+	var delivery string
+	must(0, s.DB.Q().Get(ctx, &delivery, `SELECT id FROM webhook_deliveries`))(t)
+	invited, invite, err := s.Invite(ctx, a, w.ws, service.InvitationInput{Email: "new@example.com", Role: "viewer"})
+	must(invited, err)(t)
+	key, _, err := s.CreateAPIKey(ctx, a, service.APIKeyInput{Name: "Key"})
+	must(key, err)(t)
+	w.ids = map[string]string{
+		"workspaces": w.ws, "projects": p.ID, "issues": one.ID, "spaces": space, "users": a.UserID, "invitations": invited.ID,
+		"api-keys": key.ID, "sessions": a.SessionID, "statuses": p.Statuses[0].ID, "types": p.Types[1].ID, "webhooks": hook.ID, "deliveries": delivery,
+		"pages":       must(s.CreatePage(ctx, a, space, service.NewPageInput{Title: "Page"}))(t).ID,
+		"comments":    must(s.AddComment(ctx, a, one.ID, "", "A comment", ""))(t).ID,
+		"files":       must(s.AddFile(ctx, a, one.ID, "", "a.txt", strings.NewReader("x")))(t).ID,
+		"labels":      must(s.CreateLabel(ctx, a, w.ws, service.LabelInput{Name: ptr("Label")}))(t).ID,
+		"issue-links": must(s.LinkIssue(ctx, a, one.ID, "blocks", two.ID))(t).ID,
+		"issue-urls":  must(s.AddIssueURL(ctx, a, one.ID, service.IssueURLInput{URL: "https://example.com"}))(t).ID,
+		"time":        must(s.StartTimer(ctx, a, one.ID, ""))(t).ID,
+		"sprints":     must(s.CreateSprint(ctx, a, p.ID, service.SprintInput{Name: ptr("Sprint")}))(t).ID,
+		"releases":    must(s.CreateRelease(ctx, a, p.ID, service.ReleaseInput{Name: ptr("1.0")}))(t).ID,
+		"filters":     must(s.CreateFilter(ctx, a, w.ws, service.FilterInput{Name: ptr("Mine"), Query: &map[string]string{}, IsShared: ptr(true)}))(t).ID,
+		"fields":      must(s.CreateField(ctx, a, p.ID, service.FieldInput{Name: ptr("Field"), Type: ptr("text")}))(t).ID,
+		"standards":   must(s.CreateStandard(ctx, a, w.ws, service.WorkspaceStandardInput{TypeName: ptr("Incident"), StandardInput: body}))(t).ID,
+		"templates":   must(s.CreateTemplate(ctx, a, w.ws, service.TemplateInput{Name: ptr("Report"), Body: ptr("text")}))(t).ID,
+		"agents":      must(s.CreateAgent(ctx, a, w.ws, "Bot"))(t).User.ID,
+	}
+	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
+		"n": "1", "provider": "google", "token": invite[strings.LastIndex(invite, "/")+1:], "file": "unknown.ics"}
+}
+
+// endpoint is an operation with an address and a body that would be accepted.
+type endpoint struct {
+	method, path, url string
+	body              []byte
+	kind              string
+}
+
+func (ep endpoint) String() string { return ep.method + " " + ep.path }
+
+func (w *world) endpoints() []endpoint {
+	doc := w.API.OpenAPI()
+	var out []endpoint
+	for _, path := range slices.Sorted(maps.Keys(doc.Paths)) {
+		item := doc.Paths[path]
+		short := strings.TrimPrefix(path, prefix)
+		if short == "/live" {
+			continue // Never ends.
+		}
+		before, url := "", ""
+		for part := range strings.SplitSeq(strings.TrimPrefix(short, "/"), "/") {
+			if name, ok := strings.CutPrefix(part, "{"); ok {
+				name = strings.TrimSuffix(name, "}")
+				id := w.params[name]
+				if name == "id" {
+					id = w.ids[before]
+				}
+				if id == "" {
+					w.t.Errorf("the test has no ID for %s", path)
+				}
+				url += "/" + id
+				continue
+			}
+			before = part
+			url += "/" + part
+		}
+		if strings.HasSuffix(short, "/export") {
+			url += "?format=json"
+		}
+		for method, op := range map[string]*huma.Operation{"GET": item.Get, "POST": item.Post, "PATCH": item.Patch, "PUT": item.Put, "DELETE": item.Delete} {
+			if op == nil {
+				continue
+			}
+			ep := endpoint{method: method, path: short, url: prefix + url}
+			if op.RequestBody != nil {
+				raw, err := json.Marshal(example(doc.Components.Schemas, op.RequestBody.Content["application/json"].Schema))
+				must(raw, err)(w.t)
+				ep.body, ep.kind = raw, "application/json"
+			} else if method == "POST" && (strings.HasSuffix(short, "/files") || strings.HasSuffix(short, "/avatar") || strings.HasSuffix(short, "/import")) {
+				var raw bytes.Buffer
+				form := multipart.NewWriter(&raw)
+				must(must(form.CreateFormFile("file", "a.png"))(w.t).Write([]byte("\x89PNG\r\n\x1a\n")))(w.t)
+				form.Close()
+				ep.body, ep.kind = raw.Bytes(), form.FormDataContentType()
+			}
+			out = append(out, ep)
+		}
+	}
+	if len(out) < 150 {
+		w.t.Fatalf("only %d endpoints", len(out))
+	}
+	return out
+}
+
+// example gives a value with everything that is required, and a name.
+func example(all huma.Registry, s *huma.Schema) any {
+	if s.Ref != "" {
+		s = all.SchemaFromRef(s.Ref)
+	}
+	if len(s.Enum) > 0 {
+		return s.Enum[0]
+	}
+	switch s.Type {
+	case huma.TypeObject:
+		out := map[string]any{}
+		for name, p := range s.Properties {
+			if name == "url" {
+				out[name] = "https://example.com"
+			} else if name == "name" || slices.Contains(s.Required, name) {
+				out[name] = example(all, p)
+			}
+		}
+		return out
+	case huma.TypeArray:
+		if s.MinItems != nil && *s.MinItems > 0 {
+			return []any{example(all, s.Items)}
+		}
+		return []any{}
+	case huma.TypeBoolean:
+		return true
+	case huma.TypeInteger, huma.TypeNumber:
+		return 1
+	}
+	return "example text"
+}
+
+// call sends a request with the given headers.
+func (w *world) call(ep endpoint, headers map[string]string) (int, string) {
+	r := httptest.NewRequestWithContext(w.t.Context(), ep.method, "http://kura.test"+ep.url, bytes.NewReader(ep.body))
+	if ep.kind != "" {
+		r.Header.Set("Content-Type", ep.kind)
+	}
+	for name, value := range headers {
+		r.Header.Set(name, value)
+	}
+	out := httptest.NewRecorder()
+	w.ServeHTTP(out, r)
+	return out.Code, out.Body.String()
+}
+
+func (w *world) session(name string) map[string]string {
+	return map[string]string{"Cookie": sessionCookie + "=" + w.tokens[name]}
+}
+
+func (w *world) key(scopes ...string) map[string]string {
+	w.t.Helper()
+	_, token, err := w.s.CreateAPIKey(w.t.Context(), w.owner, service.APIKeyInput{Name: "Key", Scopes: scopes})
+	return map[string]string{"Authorization": "Bearer " + must(token, err)(w.t)}
+}
+
+// data is everything in the database but the times of the last visit.
+func (w *world) data() string {
+	w.t.Helper()
+	w.sql(`UPDATE sessions SET last_seen_at = 1, expires_at = 9000000000000`)
+	w.sql(`UPDATE api_keys SET last_used_at = 1`)
+	var out strings.Builder
+	must(0, w.s.DB.Dump(w.t.Context(), &out))(w.t)
+	lines := slices.Collect(strings.Lines(out.String()))
+	slices.Sort(lines)
+	return strings.Join(lines, "")
+}
+
+func (w *world) unchanged(who string, fn func()) {
+	w.t.Helper()
+	before := w.data()
+	fn()
+	if after := w.data(); after != before {
+		old := strings.Split(before, "\n")
+		for line := range strings.SplitSeq(after, "\n") {
+			if !slices.Contains(old, line) {
+				w.t.Errorf("%s changed or added %.200s", who, line)
+			}
+		}
+		if len(after) < len(before) {
+			w.t.Errorf("%s removed something", who)
+		}
+	}
+}
+
+func TestEveryEndpointRefuses(t *testing.T) {
+	each(t, func(w *world) {
+		all := w.endpoints()
+		w.unchanged("nobody", func() {
+			for _, ep := range all {
+				open := strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") ||
+					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}"}, ep.String())
+				if status, body := w.call(ep, nil); !open && status != 401 {
+					w.t.Errorf("nobody: %s answers %d %.150s", ep, status, body)
+				} else if strings.HasPrefix(ep.path, "/public/") && status != 404 {
+					w.t.Errorf("a project that is not public: %s answers %d", ep, status)
+				}
+			}
+		})
+		w.unchanged("an outsider", func() {
+			for _, ep := range all {
+				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") {
+					continue
+				}
+				if status, body := w.call(ep, w.session("Oscar")); status != 403 && status != 404 && ep.path != "/me/notification-settings/workspaces/{id}" {
+					w.t.Errorf("an outsider: %s answers %d %.150s", ep, status, body)
+				}
+			}
+		})
+		w.unchanged("a viewer", func() {
+			for _, ep := range all {
+				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
+					strings.HasSuffix(ep.path, "/watch") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" {
+					continue
+				}
+				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
+					w.t.Errorf("a viewer: %s answers %d %.150s", ep, status, body)
+				}
+			}
+		})
+		read, write := w.key("read"), w.key("read", "write")
+		w.unchanged("a read key", func() {
+			for _, ep := range all {
+				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" {
+					continue
+				}
+				if status, body := w.call(ep, read); status != 403 && status != 404 {
+					w.t.Errorf("a read key: %s answers %d %.150s", ep, status, body)
+				}
+			}
+		})
+		w.unchanged("a key without delete", func() {
+			for _, ep := range all {
+				if ep.method != "DELETE" || strings.HasSuffix(ep.path, "/watch") || ep.path == "/pages/{id}/issues/{issue}" {
+					continue
+				}
+				if status, body := w.call(ep, write); status != 403 && status != 404 {
+					w.t.Errorf("a key without delete: %s answers %d %.150s", ep, status, body)
+				}
+			}
+		})
+	})
+}
+
+func TestRequests(t *testing.T) {
+	each(t, func(w *world) {
+		me := endpoint{method: "PATCH", url: prefix + "/me", body: []byte(`{"name":"Changed"}`), kind: "application/json"}
+		with := func(more ...string) map[string]string {
+			h := w.session("Olga")
+			for i := 0; i < len(more); i += 2 {
+				h[more[i]] = more[i+1]
+			}
+			return h
+		}
+		w.unchanged("another site", func() {
+			for _, h := range []map[string]string{with("Sec-Fetch-Site", "cross-site"), with("Sec-Fetch-Site", "same-site"), with("Origin", "http://evil.test")} {
+				if status, body := w.call(me, h); status != 403 || !strings.Contains(body, "bad_origin") {
+					w.t.Errorf("a request from another site: %d %s", status, body)
+				}
+			}
+			for _, h := range []map[string]string{{"Authorization": "Bearer kura_wrong"}, {"Authorization": "Basic eDp5"}, with("Authorization", "Bearer wrong")} {
+				if status, _ := w.call(me, h); status != 401 {
+					w.t.Errorf("a wrong key: %d", status)
+				}
+			}
+			big := me
+			big.body = []byte(`{"name":"` + strings.Repeat("x", maxJSON) + `"}`)
+			if status, body := w.call(big, w.session("Olga")); status != 413 || !strings.Contains(body, "too_large") {
+				w.t.Errorf("a large request: %d %.100s", status, body)
+			}
+			bad := me
+			bad.body = []byte(`{"name":`)
+			if status, _ := w.call(bad, w.session("Olga")); status < 400 || status > 499 {
+				w.t.Errorf("broken JSON: %d", status)
+			}
+		})
+		if status, body := w.call(me, with("Sec-Fetch-Site", "same-origin")); status != 200 || !strings.Contains(body, "Changed") {
+			w.t.Errorf("a request from our pages: %d %s", status, body)
+		}
+		if status, body := w.call(endpoint{method: "GET", url: "/projects/some/page"}, nil); status != 200 || body != "app" {
+			w.t.Errorf("a page of the app: %d %s", status, body)
+		}
+		if status, _ := w.call(endpoint{method: "GET", url: "/api/v1/nothing"}, nil); status != 404 {
+			w.t.Errorf("an unknown endpoint: %d", status)
+		}
+		// GET for the owner works everywhere and never fails on the server.
+		for _, ep := range w.endpoints() {
+			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") {
+				continue
+			}
+			if status, body := w.call(ep, w.session("Olga")); status != 200 {
+				w.t.Errorf("the owner: %s answers %d %.150s", ep, status, body)
+			}
+		}
+	})
+}
