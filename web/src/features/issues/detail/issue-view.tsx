@@ -10,6 +10,7 @@ import { IssueUrls } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { surfaceOf } from "../actions/current";
 import { useLookup, useProjectDetails } from "../lookup";
 import { History } from "./history";
 import { Notices } from "./notices";
@@ -21,7 +22,7 @@ import { DescriptionField, TitleField, useIssueTexts } from "./texts";
 import { TimeSection } from "./time";
 
 /** Whether the fields of an issue can be changed. In the trash and in an archive nothing can. */
-export function canEditIssue(issue: IssueDetail, project: ProjectDetail | undefined): boolean {
+function canEditIssue(issue: IssueDetail, project: ProjectDetail | undefined): boolean {
   return project !== undefined && canWriteProject(project) && issue.deleted_at === null;
 }
 
@@ -86,6 +87,8 @@ function Loaded({
   return (
     <div
       ref={root}
+      // The panel says so itself, around its bar too.
+      {...surfaceOf(page ? issue.id : undefined)}
       className={cn(
         "mx-auto grid w-full gap-6 p-4",
         page &&

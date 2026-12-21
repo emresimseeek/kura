@@ -16,7 +16,7 @@ import {
   SquarePen,
   Trash2,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { useSignOut } from "@/api/account";
 import { useWorkspaceAccess } from "@/api/members";
 import { useSearchResults } from "@/api/planning";
@@ -34,7 +34,7 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
-import { openIssue } from "@/features/issues";
+import { currentIssues, openIssue, runIssueAction, useIssueActions } from "@/features/issues";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -53,6 +53,7 @@ interface CommandPaletteProps {
 }
 
 export function CommandPalette({ open, onOpenChange, onNewIssue }: CommandPaletteProps) {
+  const afterwards = useRef<() => void>(undefined);
   return (
     <CommandDialog
       open={open}
@@ -60,15 +61,37 @@ export function CommandPalette({ open, onOpenChange, onNewIssue }: CommandPalett
       title={t("common.palette.title")}
       description={t("common.palette.description")}
       className="sm:max-w-xl"
+      onCloseAutoFocus={() => {
+        // Once the focus is back where it was.
+        if (afterwards.current) setTimeout(afterwards.current);
+        afterwards.current = undefined;
+      }}
     >
-      <PaletteContent onClose={() => onOpenChange(false)} onNewIssue={onNewIssue} />
+      <PaletteContent
+        onClose={() => onOpenChange(false)}
+        onCloseThen={(run) => {
+          afterwards.current = run;
+          onOpenChange(false);
+        }}
+        onNewIssue={onNewIssue}
+      />
     </CommandDialog>
   );
 }
 
 const resultIcons = { issue: CircleDot, page: FileText, comment: MessageSquare };
 
-function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIssue: () => void }) {
+interface PaletteContentProps {
+  onClose: () => void;
+  /** For actions that go on where the focus was before. */
+  onCloseThen: (run: () => void) => void;
+  onNewIssue: () => void;
+}
+
+function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProps) {
+  // Taken while the focus is still where it was.
+  const [issues] = useState(currentIssues);
+  const issueActions = useIssueActions(issues).flat();
   const [text, setText] = useState("");
   const query = useDebounced(text.trim());
   const workspace = useWorkspace();
@@ -159,6 +182,32 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
               <Search aria-hidden="true" />
               <span className="truncate">{t("common.palette.all", { query })}</span>
             </CommandItem>
+          </CommandGroup>
+        )}
+        {issues.length > 0 && (
+          <CommandGroup
+            heading={
+              issues.length > 1
+                ? t("issues.bulk.selected", { count: issues.length })
+                : issues[0]?.key
+            }
+          >
+            {issueActions.map(({ id, label, icon: Icon, shortcut }) => (
+              <CommandItem
+                key={id}
+                value={`issue-${id}`}
+                keywords={[label]}
+                onSelect={() => onCloseThen(() => runIssueAction({ action: id, issues }))}
+              >
+                <Icon aria-hidden="true" />
+                <span className="truncate">{label}</span>
+                {shortcut && (
+                  <CommandShortcut>
+                    <ShortcutKeys id={shortcut} decorative />
+                  </CommandShortcut>
+                )}
+              </CommandItem>
+            ))}
           </CommandGroup>
         )}
         {access.write && (

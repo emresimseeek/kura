@@ -1,18 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { addDays, startOfWeek } from "date-fns";
 import { CalendarDays } from "lucide-react";
-import { type ReactElement, useState } from "react";
+import type { ReactElement } from "react";
 import { enUS, tr } from "react-day-picker/locale";
 import { accountQuery } from "@/api/account";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { type PopupProps, usePopup } from "@/hooks/use-popup";
 import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
 import { formatDay, parseDay, toDay, today } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-interface DatePickerProps {
+interface DatePickerProps extends PopupProps {
   /** YYYY-MM-DD, or null for no date. */
   value: string | null;
   onChange: (value: string | null) => void;
@@ -37,8 +38,9 @@ export function DatePicker({
   id,
   trigger,
   className,
+  ...popup
 }: DatePickerProps) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, instant } = usePopup(popup);
   const selected = value ? parseDay(value) : undefined;
   const weekStartsOn = useWeekStart();
   const timeZone = useQuery(accountQuery).data?.time_zone;
@@ -71,6 +73,7 @@ export function DatePicker({
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        instant={instant}
         className="w-auto flex-col-reverse gap-0 p-0 sm:flex-row"
         aria-label={label}
       >

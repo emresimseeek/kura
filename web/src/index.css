@@ -149,6 +149,11 @@
     cursor: pointer;
   }
 
+  /* Holding a finger on an issue opens its own menu instead of the one for links. */
+  [data-issue-item] {
+    -webkit-touch-callout: none;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,

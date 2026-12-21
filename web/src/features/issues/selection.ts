@@ -1,8 +1,9 @@
 import { useSearch } from "@tanstack/react-router";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useUpdateIssue } from "@/api/issues";
 import type { Issue } from "@/api/types";
 import { useShortcut } from "@/hooks/use-shortcut";
+import { useCurrentItems } from "./actions/current";
 import type { Lookup } from "./lookup";
 import { openIssue } from "./open-issue";
 import type { ShownFields } from "./shown-fields";
@@ -54,7 +55,7 @@ export function useSelection(order: Issue[]): Selection {
 }
 
 /** The issue whose card or row holds the focus. Its box has data-issue-item, its link data-issue. */
-function focusedIssue(): string | undefined {
+export function focusedIssue(): string | undefined {
   const holder = document.activeElement?.closest("[data-issue-item]");
   return holder?.querySelector<HTMLElement>("[data-issue]")?.dataset.issue;
 }
@@ -63,6 +64,30 @@ export function focusIssue(id: string): boolean {
   const link = document.querySelector<HTMLElement>(`[data-issue="${CSS.escape(id)}"]`);
   link?.focus();
   return link !== null;
+}
+
+/** How long an issue that was changed may take to reach its new place, in milliseconds. */
+const settleTime = 3000;
+
+/**
+ * Keeps the focus on an issue that moves to another column or group, where it is rendered anew, and
+ * gives it to the next one when the issue leaves the screen.
+ */
+function useFollow(order: Issue[], focus: (id: string) => void) {
+  const followed = useRef<{ id: string; index: number; until: number }>(undefined);
+  useEffect(() => {
+    const target = followed.current;
+    if (!target || performance.now() > target.until) return;
+    // Someone went on to something else meanwhile.
+    if (document.activeElement !== document.body) return;
+    const issue = order.find(({ id }) => id === target.id) ?? order[target.index] ?? order.at(-1);
+    if (issue) focus(issue.id);
+  }, [order, focus]);
+
+  return (id: string) => {
+    const index = order.findIndex((issue) => issue.id === id);
+    if (index >= 0) followed.current = { id, index, until: performance.now() + settleTime };
+  };
 }
 
 /**
@@ -82,6 +107,28 @@ export function useIssueItems(
   const onEditDone = useCallback(() => setEditing(null), []);
   const { issue: openRef } = useSearch({ strict: false });
   const cursor = useRef<string>(undefined);
+  const latestReveal = useRef(reveal);
+  useLayoutEffect(() => {
+    latestReveal.current = reveal;
+  });
+
+  const focus = useCallback((id: string) => {
+    if (focusIssue(id)) return;
+    latestReveal.current(id);
+    // The item is rendered in the frame after the scroll.
+    requestAnimationFrame(() => requestAnimationFrame(() => focusIssue(id)));
+  }, []);
+  const follow = useFollow(order, focus);
+
+  useCurrentItems({
+    current: () => {
+      if (selection.issues.length > 0) return selection.issues;
+      const id = focusedIssue();
+      return order.filter((issue) => issue.id === id);
+    },
+    pick: (id) => (selection.has(id) ? selection.issues : order.filter((item) => item.id === id)),
+    follow,
+  });
 
   const move = (step: number) => {
     const current = focusedIssue() ?? (openRef ? undefined : cursor.current);
@@ -91,11 +138,7 @@ export function useIssueItems(
     const next = order[from < 0 ? 0 : Math.min(order.length - 1, Math.max(0, from + step))];
     if (!next) return;
     cursor.current = next.id;
-    if (!focusIssue(next.id)) {
-      reveal(next.id);
-      // The item is rendered in the frame after the scroll.
-      requestAnimationFrame(() => requestAnimationFrame(() => focusIssue(next.id)));
-    }
+    focus(next.id);
     if (openRef) openIssue(next.key);
   };
 

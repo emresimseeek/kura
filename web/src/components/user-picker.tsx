@@ -1,4 +1,4 @@
-import { type ReactElement, useState } from "react";
+import type { ReactElement } from "react";
 import { useFindUser, useMembers } from "@/api/members";
 import type { User } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
@@ -14,14 +14,15 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { UserAvatar } from "@/components/user-avatar";
+import { type PopupProps, usePopup } from "@/hooks/use-popup";
 import { t } from "@/i18n";
 import { commandFilter } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
-interface UserPickerProps {
+interface UserPickerProps extends PopupProps {
   workspaceId: string;
-  /** A user ID, or null for nobody. */
-  value: string | null;
+  /** A user ID, null for nobody, or undefined when it differs between several issues. */
+  value: string | null | undefined;
   onChange: (userId: string | null) => void;
   /** What the person is chosen for, for example "Assignee". Read out by screen readers. */
   label: string;
@@ -49,13 +50,14 @@ export function UserPicker({
   id,
   trigger,
   className,
+  ...popup
 }: UserPickerProps) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, instant } = usePopup(popup);
   const members = useMembers(workspaceId);
   const users = (members.data ?? []).map((member) => member.user);
   const findUser = useFindUser(workspaceId);
   // Someone who left the workspace can still be chosen here, but is not offered again.
-  const selected = users.find((user) => user.id === value) ?? findUser(value);
+  const selected = users.find((user) => user.id === value) ?? findUser(value ?? null);
   const missing = members.isPending ? t("common.loading") : t("common.unknownUser");
   const name = value ? (selected?.name ?? missing) : noneLabel;
 
@@ -85,7 +87,7 @@ export function UserPicker({
           </Button>
         )}
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-64 p-0" aria-label={label}>
+      <PopoverContent align="start" instant={instant} className="w-64 p-0" aria-label={label}>
         <Command filter={commandFilter}>
           <CommandInput
             placeholder={t("common.userPicker.search")}

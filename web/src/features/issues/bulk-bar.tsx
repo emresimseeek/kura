@@ -1,19 +1,17 @@
 import { Archive, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { useBulkIssues } from "@/api/issues";
-import type { BulkIssues, Issue, Priority } from "@/api/types";
+import type { BulkIssues, Issue } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
-import { UserPicker } from "@/components/user-picker";
-import { commonLabelIds, labelChange } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
+import { ChangePicker, type IssueChange } from "./actions/change-picker";
+import { type ChangeAction, sharedProject } from "./actions/list";
 import { reportFailed } from "./bulk-result";
-import { canChangeStatus, type Lookup } from "./lookup";
-import { OptionPicker } from "./picker";
-import { LabelPicker, priorityOptions, SprintPicker, statusOptions } from "./property-pickers";
+import type { Lookup } from "./lookup";
 import type { Selection } from "./selection";
 
 /** Changes every selected issue at once. Shown while anything is selected. */
@@ -22,28 +20,30 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
   const [deleting, setDeleting] = useState(false);
   const [dating, setDating] = useState(false);
   const issues = selection.issues.filter(lookup.canWrite);
-  const [first] = issues;
   if (selection.issues.length === 0) return null;
 
   const ids = issues.map((issue) => issue.id);
   const count = selection.issues.length;
-  const project = first && lookup.project(first);
-  // Statuses and sprints belong to one project.
-  const shared = issues.every((issue) => issue.project_id === first?.project_id)
-    ? project
-    : undefined;
+  const shared = sharedProject(issues, lookup.project);
 
   const run = async (input: BulkIssues) => {
     reportFailed(await bulk.mutateAsync(input));
   };
-  const change = (input: Extract<BulkIssues, { change: unknown }>["change"]) => {
+  const change = (input: IssueChange) => {
     // A failure is shown as a toast by the query client.
     void run({ ids, change: input }).catch(() => {});
   };
 
-  const common = commonLabelIds(issues);
-  // Issues keep their other labels.
-  const changeLabels = (next: string[]) => change(labelChange(common, next));
+  const picker = (action: ChangeAction, label: string) => (
+    <ChangePicker
+      action={action}
+      issues={issues}
+      project={shared}
+      workspaceId={lookup.workspaceId}
+      onChange={change}
+      trigger={<Button variant="ghost">{label}</Button>}
+    />
+  );
 
   return (
     <section
@@ -55,47 +55,14 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
       </p>
       {issues.length > 0 && (
         <>
-          {shared && (
-            <OptionPicker
-              label={t("issues.field.status")}
-              options={statusOptions(shared).filter((option) =>
-                issues.every((issue) => canChangeStatus(shared, issue.status_id, option.value)),
-              )}
-              value={[]}
-              onChange={([status]) => change({ status_id: status })}
-              trigger={<Button variant="ghost">{t("issues.field.status")}</Button>}
-            />
-          )}
-          <OptionPicker
-            label={t("issues.field.priority")}
-            options={priorityOptions()}
-            value={[]}
-            onChange={([priority]) => change({ priority: priority as Priority })}
-            trigger={<Button variant="ghost">{t("issues.field.priority")}</Button>}
-          />
-          <UserPicker
-            workspaceId={lookup.workspaceId}
-            value={null}
-            onChange={(id) => change({ assignee_id: id ?? "" })}
-            label={t("issues.field.assignee")}
-            trigger={<Button variant="ghost">{t("issues.field.assignee")}</Button>}
-          />
-          <LabelPicker
-            value={common}
-            onChange={changeLabels}
-            trigger={<Button variant="ghost">{t("issues.field.labels")}</Button>}
-          />
+          {shared && picker("status", t("issues.field.status"))}
+          {picker("priority", t("issues.field.priority"))}
+          {picker("assignee", t("issues.field.assignee"))}
+          {picker("labels", t("issues.field.labels"))}
           <Button variant="ghost" onClick={() => setDating(true)}>
             {t("issues.field.due")}
           </Button>
-          {shared?.sprints_enabled && (
-            <SprintPicker
-              projectId={shared.id}
-              value={undefined}
-              onChange={(id) => change({ sprint_id: id })}
-              trigger={<Button variant="ghost">{t("issues.field.sprint")}</Button>}
-            />
-          )}
+          {shared?.sprints_enabled && picker("sprint", t("issues.field.sprint"))}
           <IconButton
             size="icon"
             label={t("issues.action.archive")}

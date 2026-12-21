@@ -186,6 +186,15 @@ export const issues: Translation<typeof english> = {
   "action.trash": "Çöpe taşı",
   "action.copyLink": "Bağlantıyı kopyala",
   "action.linkCopied": "Bağlantı kopyalandı",
+  "action.sprint": "Sprint'i değiştir",
+  "action.copyKey": "ID'yi kopyala",
+  "action.keyCopied": "ID kopyalandı",
+  "action.copyTitle": "Başlığı kopyala",
+  "action.titleCopied": "Başlık kopyalandı",
+  "action.copyBranch": "Branch adını kopyala",
+  "action.branchCopied": "Branch adı kopyalandı",
+  "action.copyMarkdown": "Markdown olarak kopyala",
+  "action.markdownCopied": "Markdown kopyalandı",
   "action.watch": "Takip et",
   "action.unwatch": "Takibi bırak",
   "action.transfer": "Başka projeye taşı",
@@ -203,6 +212,7 @@ export const issues: Translation<typeof english> = {
   "transfer.choose": "Proje seç",
   "transfer.empty": "Yazabildiğin başka bir proje yok.",
   "transfer.hasChildren": "İçinde issue olan bir epic taşınamaz. Önce issue'ları epic'ten çıkar.",
+  "transfer.done": "Taşındı. Yeni ID: {key}",
   "transfer.submit": "Issue'yu taşı",
 
   // New issue

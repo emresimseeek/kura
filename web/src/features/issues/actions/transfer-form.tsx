@@ -1,0 +1,95 @@
+import { useState } from "react";
+import { isApiError } from "@/api/client";
+import { useTransferIssue } from "@/api/issues";
+import { canWriteProject, useProjectDetail, useProjects } from "@/api/projects";
+import type { Issue } from "@/api/types";
+import { FormError } from "@/components/error-state";
+import { ProjectIcon } from "@/components/project-icon";
+import { Button } from "@/components/ui/button";
+import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useWorkspace } from "@/features/shell";
+import { t } from "@/i18n";
+import { OptionPicker } from "../picker";
+
+interface TransferFormProps {
+  issue: Issue;
+  onDone: (moved: Issue) => void;
+}
+
+export function TransferForm({ issue, onDone }: TransferFormProps) {
+  const workspace = useWorkspace();
+  const projects = useProjects(workspace.id);
+  const transfer = useTransferIssue();
+  const [target, setTarget] = useState("");
+  const others = (projects.data ?? []).filter(
+    (project) => project.id !== issue.project_id && canWriteProject(project),
+  );
+  const chosen = others.find((project) => project.id === target);
+  // The standards of the other project hold there, and its backlog takes what is incomplete.
+  const refused = isApiError(transfer.error, "standard_unmet");
+  const there = useProjectDetail(refused ? target : undefined).data;
+  const backlog = there?.statuses.find((status) => status.category === "backlog");
+  const send = (status_id?: string) =>
+    transfer.mutate({ id: issue.id, project_id: target, status_id }, { onSuccess: onDone });
+
+  return (
+    <form
+      className="grid gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        send();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>{t("issues.transfer.title", { key: issue.key })}</DialogTitle>
+        <DialogDescription>{t("issues.transfer.description")}</DialogDescription>
+      </DialogHeader>
+      {projects.data && others.length === 0 ? (
+        <p>{t("issues.transfer.empty")}</p>
+      ) : (
+        <OptionPicker
+          label={t("issues.field.project")}
+          options={others.map((project) => ({
+            value: project.id,
+            label: project.name,
+            icon: <ProjectIcon project={project} />,
+          }))}
+          value={[target]}
+          onChange={([next = ""]) => {
+            transfer.reset();
+            setTarget(next);
+          }}
+          trigger={
+            <Button
+              variant="outline"
+              className="justify-start font-normal"
+              aria-label={`${t("issues.field.project")}: ${chosen?.name ?? t("common.none")}`}
+            >
+              {chosen && <ProjectIcon project={chosen} />}
+              <span className="truncate">{chosen?.name ?? t("issues.transfer.choose")}</span>
+            </Button>
+          }
+        />
+      )}
+      <FormError
+        error={projects.error ?? transfer.error}
+        messages={{ in_use: t("issues.transfer.hasChildren") }}
+      />
+      <DialogFooter>
+        {backlog && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={transfer.isPending}
+            onClick={() => send(backlog.id)}
+          >
+            {t("standards.transfer.toBacklog", { status: backlog.name })}
+          </Button>
+        )}
+        <Button type="submit" pending={transfer.isPending} disabled={!chosen}>
+          {t("issues.transfer.submit")}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}

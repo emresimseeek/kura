@@ -204,6 +204,15 @@ export const issues = {
   "action.trash": "Move to trash",
   "action.copyLink": "Copy link",
   "action.linkCopied": "Link copied",
+  "action.sprint": "Change sprint",
+  "action.copyKey": "Copy ID",
+  "action.keyCopied": "ID copied",
+  "action.copyTitle": "Copy title",
+  "action.titleCopied": "Title copied",
+  "action.copyBranch": "Copy branch name",
+  "action.branchCopied": "Branch name copied",
+  "action.copyMarkdown": "Copy as Markdown",
+  "action.markdownCopied": "Markdown copied",
   "action.watch": "Watch",
   "action.unwatch": "Stop watching",
   "action.transfer": "Move to another project",
@@ -220,6 +229,7 @@ export const issues = {
   "transfer.choose": "Choose a project",
   "transfer.empty": "There is no other project you can write to.",
   "transfer.hasChildren": "An epic with issues cannot be moved. Take the issues out of it first.",
+  "transfer.done": "Moved. It is now {key}.",
   "transfer.submit": "Move issue",
 
   // New issue

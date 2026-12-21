@@ -99,6 +99,7 @@ export function CardFace({
                     <IconButton
                       size="icon-xs"
                       label={`${t("issues.field.assignee")}: ${assigneeName(issue, lookup)}`}
+                      shortcut="assignee"
                     >
                       <UserAvatar user={assignee} size="sm" decorative />
                     </IconButton>

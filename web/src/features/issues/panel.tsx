@@ -1,5 +1,6 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { IssueActionHost } from "./actions/host";
 import { type NewIssueRequest, serveNewIssue } from "./new-issue";
 import { serveOpenIssue } from "./open-issue";
 
@@ -7,7 +8,7 @@ import { serveOpenIssue } from "./open-issue";
 const IssuePanel = lazy(() => import("./detail/issue-panel"));
 const NewIssueDialog = lazy(() => import("./new-issue-dialog"));
 
-/** The side panel and the "new issue" dialog. The shell renders it once per workspace. */
+/** The side panel, the "new issue" dialog and the actions of issues. The shell renders it once per workspace. */
 export function IssuePanelHost() {
   const { issue } = useSearch({ strict: false });
   const navigate = useNavigate();
@@ -40,6 +41,7 @@ export function IssuePanelHost() {
           <IssuePanel issueRef={issue} onClose={() => show(undefined)} />
         </Suspense>
       )}
+      <IssueActionHost />
       {request && (
         <Suspense>
           <NewIssueDialog

@@ -20,6 +20,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useWorkspace } from "@/features/shell";
 import { useDebounced } from "@/hooks/use-debounced";
+import type { PopupProps } from "@/hooks/use-popup";
 import { t } from "@/i18n";
 import { colors } from "@/lib/colors";
 import { priorities } from "./filters";
@@ -114,22 +115,21 @@ export function TypePicker(props: {
   );
 }
 
-/** A missing label can be created on the spot. */
-export function LabelPicker(props: {
+interface LabelPickerProps extends PopupProps {
   value: string[];
   onChange: (labelIds: string[]) => void;
   trigger: ReactElement;
-}) {
+}
+
+/** A missing label can be created on the spot. */
+export function LabelPicker({ value, onChange, ...popup }: LabelPickerProps) {
   const workspace = useWorkspace();
   const access = useWorkspaceAccess(workspace);
   const labels = useLabels(workspace.id).data ?? [];
   const create = useCreateLabel(workspace.id);
   const add = (name: string) => {
     const color = colors[labels.length % colors.length] ?? "gray";
-    create.mutate(
-      { name, color },
-      { onSuccess: (label) => props.onChange([...props.value, label.id]) },
-    );
+    create.mutate({ name, color }, { onSuccess: (label) => onChange([...value, label.id]) });
   };
   return (
     <OptionPicker
@@ -140,10 +140,10 @@ export function LabelPicker(props: {
         label: label.name,
         icon: <ColorDot color={label.color} />,
       }))}
-      value={props.value}
-      onChange={props.onChange}
+      value={value}
+      onChange={onChange}
       onCreate={access.writeShared ? add : undefined}
-      trigger={props.trigger}
+      {...popup}
     />
   );
 }
@@ -154,16 +154,18 @@ export function openSprints(sprints: Sprint[] | undefined): Sprint[] {
   return open.sort((a, b) => Number(b.state === "active") - Number(a.state === "active"));
 }
 
-export function SprintPicker(props: {
+interface SprintPickerProps extends PopupProps {
   projectId: string;
   /** Undefined when several issues differ. */
   value: string | null | undefined;
   /** "" means no sprint. */
   onChange: (sprintId: string) => void;
   trigger: ReactElement;
-}) {
-  const sprints = useSprints(props.projectId);
-  const current = props.value === null ? "" : props.value;
+}
+
+export function SprintPicker({ projectId, value, onChange, ...popup }: SprintPickerProps) {
+  const sprints = useSprints(projectId);
+  const current = value === null ? "" : value;
   const options = openSprints(sprints.data).map((sprint) => ({
     value: sprint.id,
     label: sprint.name,
@@ -173,8 +175,8 @@ export function SprintPicker(props: {
       label={t("issues.field.sprint")}
       options={[none(t("issues.none.sprint")), ...options]}
       value={current === undefined ? [] : [current]}
-      onChange={([next = ""]) => next !== current && props.onChange(next)}
-      trigger={props.trigger}
+      onChange={([next = ""]) => next !== current && onChange(next)}
+      {...popup}
     />
   );
 }

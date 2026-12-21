@@ -117,7 +117,11 @@ export const IssueRow = memo(function IssueRow({
               value={issue.priority}
               onChange={(next) => onUpdate({ id: issue.id, priority: next })}
               trigger={
-                <IconButton size="icon-xs" label={`${t("issues.field.priority")}: ${priority}`}>
+                <IconButton
+                  size="icon-xs"
+                  label={`${t("issues.field.priority")}: ${priority}`}
+                  shortcut="priority"
+                >
                   <PriorityIcon priority={issue.priority} decorative className="size-4" />
                 </IconButton>
               }
@@ -140,7 +144,11 @@ export const IssueRow = memo(function IssueRow({
               value={issue.status_id}
               onChange={(next) => onUpdate({ id: issue.id, status_id: next })}
               trigger={
-                <IconButton size="icon-xs" label={`${t("issues.field.status")}: ${status.name}`}>
+                <IconButton
+                  size="icon-xs"
+                  label={`${t("issues.field.status")}: ${status.name}`}
+                  shortcut="status"
+                >
                   <StatusIcon status={status} decorative className="size-4" />
                 </IconButton>
               }
@@ -190,6 +198,7 @@ export const IssueRow = memo(function IssueRow({
                 <IconButton
                   size="icon-xs"
                   label={t("issues.field.labels")}
+                  shortcut="labels"
                   className="text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100"
                 >
                   <Tag aria-hidden="true" />
@@ -229,6 +238,7 @@ export const IssueRow = memo(function IssueRow({
                 <IconButton
                   size="icon-xs"
                   label={`${t("issues.field.assignee")}: ${assigneeName(issue, lookup)}`}
+                  shortcut="assignee"
                 >
                   <UserAvatar user={assignee} size="sm" decorative />
                 </IconButton>
@@ -263,6 +273,7 @@ function DueButton({
         {...props}
         size="icon-xs"
         label={label}
+        shortcut="due"
         className="text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100"
       >
         <CalendarPlus aria-hidden="true" />
@@ -275,6 +286,7 @@ function DueButton({
       {...props}
       size="xs"
       label={`${label}: ${text}${overdue ? `, ${t("issues.mark.overdue")}` : ""}`}
+      shortcut="due"
       className={cn("tabular-nums", overdue ? "text-destructive" : "text-muted-foreground")}
     >
       {text}

@@ -68,7 +68,7 @@ export function Section({ title, detail, action, children }: SectionProps) {
 
 interface PropertyProps {
   label: string;
-  /** What a standard calls the field, so that its checklist can lead here. */
+  /** What a standard calls the field, so that its checklist and changes by key can lead here. */
   field?: string;
   children: ReactNode;
 }

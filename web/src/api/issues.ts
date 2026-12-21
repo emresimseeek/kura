@@ -428,7 +428,9 @@ async function afterFilling<Answer>(
 export function useUpdateIssue() {
   return useIssueWrite({
     mutationFn: ({ id, ...input }: IssueUpdate) => api.patch<IssueDetail>(`/issues/${id}`, input),
-    patches: ({ id, ...input }) => [patchFrom(id, input)],
+    patches: ({ id, ...input }, queryClient) => [
+      patchFrom(id, input, cachedIssue(queryClient, id)),
+    ],
     answer: (issue) => [patchFromAnswer(issue)],
     // The next issue of a series was created.
     reload: (issue) => issue.resolved_at !== null,

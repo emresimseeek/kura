@@ -9,9 +9,10 @@ import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { surfaceOf } from "../actions/current";
 import { focusIssue } from "../selection";
 import { IssueActions } from "./issue-actions";
-import { canEditIssue, IssueView } from "./issue-view";
+import { IssueView } from "./issue-view";
 import { SurfaceContext } from "./parts";
 
 /**
@@ -49,6 +50,7 @@ export default function IssuePanel({
     <SurfaceContext value="panel">
       <aside
         ref={panel}
+        {...surfaceOf(issue?.id)}
         tabIndex={-1}
         aria-label={t("issues.panel.label", { key: issue?.key ?? issueRef })}
         className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l bg-background shadow-lg outline-none"
@@ -60,11 +62,7 @@ export default function IssuePanel({
           </span>
           {issue && (
             <>
-              <IssueActions
-                issue={issue}
-                editable={canEditIssue(issue, project)}
-                onTrashed={onClose}
-              />
+              <IssueActions issue={issue} />
               <Button asChild variant="ghost" size="icon-sm">
                 <Link
                   to="/w/$slug/issue/$key"

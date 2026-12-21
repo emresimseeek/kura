@@ -5,7 +5,7 @@ import { ProjectIcon } from "@/components/project-icon";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { IssueActions } from "../detail/issue-actions";
-import { canEditIssue, IssueView } from "../detail/issue-view";
+import { IssueView } from "../detail/issue-view";
 import { SurfaceContext } from "../detail/parts";
 
 export default function IssueRoute() {
@@ -56,7 +56,7 @@ export default function IssueRoute() {
         title={issue?.key ?? t("common.nav.issue")}
         heading={false}
         crumbs={crumbs}
-        actions={issue && <IssueActions issue={issue} editable={canEditIssue(issue, project)} />}
+        actions={issue && <IssueActions issue={issue} />}
       />
       <IssueView workspaceId={workspace.id} issueRef={key} />
     </SurfaceContext>

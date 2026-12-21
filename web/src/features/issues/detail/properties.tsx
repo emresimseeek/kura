@@ -94,7 +94,7 @@ export function Properties({
 
   return (
     <div className={cn("grid content-start gap-x-6 gap-y-0.5", className)}>
-      <Property label={t("issues.field.status")}>
+      <Property label={t("issues.field.status")} field="status_id">
         {editable ? (
           <StatusPicker
             project={project}
@@ -283,7 +283,7 @@ function SprintProperty({
   const sprint = sprints.data?.find((item) => item.id === issue.sprint_id);
   const value = <Value label={label} text={sprint?.name ?? null} editable={editable} />;
   return (
-    <Property label={label}>
+    <Property label={label} field="sprint_id">
       {editable ? (
         <SprintPicker
           projectId={issue.project_id}

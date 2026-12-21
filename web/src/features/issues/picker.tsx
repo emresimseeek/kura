@@ -9,6 +9,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { type PopupProps, usePopup } from "@/hooks/use-popup";
 import { t } from "@/i18n";
 import { commandFilter, fold } from "@/lib/text";
 
@@ -18,7 +19,7 @@ export interface Option {
   icon?: ReactNode;
 }
 
-interface OptionPickerProps {
+interface OptionPickerProps extends PopupProps {
   /** What is chosen, for example "Status". Names the list for screen readers. */
   label: string;
   options: Option[];
@@ -32,12 +33,18 @@ interface OptionPickerProps {
   trigger: ReactElement;
 }
 
-export function OptionPicker({ trigger, label, ...content }: OptionPickerProps) {
-  const [open, setOpen] = useState(false);
+export function OptionPicker({
+  trigger,
+  label,
+  defaultOpen,
+  onOpenChange,
+  ...content
+}: OptionPickerProps) {
+  const { open, setOpen, instant } = usePopup({ defaultOpen, onOpenChange });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="start" className="w-60 p-0" aria-label={label}>
+      <PopoverContent align="start" instant={instant} className="w-60 p-0" aria-label={label}>
         <OptionList {...content} label={label} onDone={() => setOpen(false)} />
       </PopoverContent>
     </Popover>
@@ -53,7 +60,7 @@ export function OptionList({
   onChange,
   onCreate,
   onDone,
-}: Omit<OptionPickerProps, "trigger"> & { onDone: () => void }) {
+}: Omit<OptionPickerProps, "trigger" | keyof PopupProps> & { onDone: () => void }) {
   const [text, setText] = useState("");
   const name = text.trim();
   const isNew = name !== "" && !options.some((option) => fold(option.label) === fold(name));
