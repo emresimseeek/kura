@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -640,7 +639,10 @@ type Database struct {
 }
 
 type Storage struct {
-	OK           bool   `json:"ok"`
+	OK bool `json:"ok"`
+	// Backend and Bucket tell where files are kept. Bucket is empty on disk.
+	Backend      string `json:"backend" enum:"disk,s3"`
+	Bucket       string `json:"bucket"`
 	FilesBytes   int64  `json:"files_bytes"`
 	FreeBytes    int64  `json:"free_bytes"`
 	LastBackupAt *int64 `json:"last_backup_at"`
@@ -713,8 +715,15 @@ func (s *Service) System(ctx context.Context, a Actor) (System, error) {
 	if at, err := strconv.ParseInt(backup, 10, 64); err == nil {
 		out.Storage.LastBackupAt = &at
 	}
-	out.Storage.OK = writable(s.Cfg.DataDir) == nil
-	if free, err := files.New(s.filesDir()).FreeBytes(); err != nil {
+	out.Storage.OK, out.Storage.Backend, out.Storage.Bucket = writable(s.Cfg.DataDir) == nil, "disk", s.Cfg.S3.Bucket
+	if s.Cfg.S3.Enabled() {
+		out.Storage.Backend = "s3"
+	}
+	if err := s.CheckFiles(ctx, 10*time.Second); err != nil {
+		s.Log.Error("file storage check failed", "err", err)
+		out.Storage.OK = false
+	}
+	if free, err := s.Files.FreeBytes(); err != nil {
 		out.Storage.OK = false
 	} else {
 		out.Storage.FreeBytes = int64(free)
@@ -727,6 +736,13 @@ func (s *Service) System(ctx context.Context, a Actor) (System, error) {
 	err = q.Get(ctx, &out.Webhooks, `SELECT (SELECT COUNT(*) FROM webhook_deliveries WHERE state = 'pending') AS waiting,
 		(SELECT COUNT(*) FROM webhook_deliveries WHERE state = 'failed') AS failed`)
 	return out, err
+}
+
+// CheckFiles reports why files cannot be stored and read, or nil when they can.
+func (s *Service) CheckFiles(ctx context.Context, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return s.Files.Check(ctx)
 }
 
 func writable(dir string) error {

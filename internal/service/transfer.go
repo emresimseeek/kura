@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"net/url"
@@ -21,7 +22,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/ics"
 	"github.com/emresimseeek/kura/internal/recurrence"
 	"github.com/emresimseeek/kura/internal/refs"
@@ -700,7 +700,6 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 		filePaths[f.ID] = path.Join("_files", strconv.Itoa(i+1), safeName(f.Name))
 	}
 
-	blobs := files.New(s.filesDir())
 	write := func(w io.Writer) error {
 		z := zip.NewWriter(w)
 		for _, p := range order {
@@ -728,10 +727,13 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 			}
 		}
 		for _, f := range attached {
-			in, err := blobs.Open(f.SHA256)
-			if err != nil {
-				s.Log.Error("export: a stored file cannot be read", "file", f.ID, "err", err)
+			in, err := s.Files.Open(ctx, f.SHA256)
+			if errors.Is(err, fs.ErrNotExist) {
+				s.Log.Error("export: the content of a file is missing", "file", f.ID, "sha256", f.SHA256)
 				continue
+			}
+			if err != nil {
+				return err
 			}
 			out, err := z.Create(filePaths[f.ID])
 			if err == nil {

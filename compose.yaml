@@ -27,6 +27,15 @@ services:
       KURA_MAX_UPLOAD_MB: ${KURA_MAX_UPLOAD_MB:-}
       KURA_TRUST_PROXY: ${KURA_TRUST_PROXY:-}
       KURA_ALLOW_PRIVATE_WEBHOOKS: ${KURA_ALLOW_PRIVATE_WEBHOOKS:-}
+      # Files in an S3-compatible bucket instead of the volume, see docs/install.md.
+      # Empty means the volume. Endpoint, bucket and both keys belong together.
+      KURA_S3_ENDPOINT: ${KURA_S3_ENDPOINT:-}
+      KURA_S3_BUCKET: ${KURA_S3_BUCKET:-}
+      KURA_S3_REGION: ${KURA_S3_REGION:-}
+      KURA_S3_PREFIX: ${KURA_S3_PREFIX:-}
+      KURA_S3_ACCESS_KEY_ID: ${KURA_S3_ACCESS_KEY_ID:-}
+      KURA_S3_SECRET_ACCESS_KEY: ${KURA_S3_SECRET_ACCESS_KEY:-}
+      KURA_S3_PATH_STYLE: ${KURA_S3_PATH_STYLE:-}
     volumes:
       - data:/data
     # PostgreSQL:

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/webhook"
@@ -31,6 +31,7 @@ type Service struct {
 	DB      *store.DB
 	Cfg     config.Config
 	Live    *live.Hub
+	Files   *files.Store
 	Log     *slog.Logger
 	Started time.Time
 	Version string
@@ -54,15 +55,19 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 	if err != nil {
 		return nil, err
 	}
+	blobs := files.New(cfg.FilesDir())
+	if cfg.S3.Enabled() {
+		if blobs, err = files.NewS3(cfg.FilesDir(), files.S3(cfg.S3)); err != nil {
+			return nil, err
+		}
+	}
 	return &Service{
-		DB: db, Cfg: cfg, Live: live.NewHub(), Log: log, Started: time.Now(), Version: version,
+		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1),
 		aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(), hashing: make(chan struct{}, 2),
 	}, nil
 }
-
-func (s *Service) filesDir() string { return filepath.Join(s.Cfg.DataDir, "files") }
 
 // Error is a failure the caller can act on. Anything else is a server error.
 type Error struct {

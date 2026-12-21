@@ -54,7 +54,7 @@ func TestSave(t *testing.T) {
 			if r == nil {
 				r = strings.NewReader(tt.body)
 			}
-			blob, err := s.Save(r, tt.limit)
+			blob, err := s.Save(t.Context(), r, tt.limit)
 			if !errors.Is(err, tt.err) {
 				t.Fatalf("err = %v, want %v", err, tt.err)
 			}
@@ -69,13 +69,13 @@ func TestSave(t *testing.T) {
 			if blob != want {
 				t.Fatalf("blob = %+v, want %+v", blob, want)
 			}
-			if again, err := s.Save(strings.NewReader(tt.body), tt.limit); err != nil || again != want {
+			if again, err := s.Save(t.Context(), strings.NewReader(tt.body), tt.limit); err != nil || again != want {
 				t.Fatalf("second save = %+v, %v", again, err)
 			}
 			if n := countFiles(t, dir); n != 1 {
 				t.Fatalf("files = %d, want 1", n)
 			}
-			f, err := s.Open(blob.SHA256)
+			f, err := s.Open(t.Context(), blob.SHA256)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,7 +85,8 @@ func TestSave(t *testing.T) {
 				t.Fatalf("content mismatch: %v", err)
 			}
 			if runtime.GOOS != "windows" {
-				for path, mode := range map[string]os.FileMode{f.Name(): 0o600, filepath.Dir(f.Name()): 0o700, dir: 0o700} {
+				name := f.(diskFile).Name()
+				for path, mode := range map[string]os.FileMode{name: 0o600, filepath.Dir(name): 0o700, dir: 0o700} {
 					info, err := os.Stat(path)
 					if err != nil || info.Mode().Perm() != mode {
 						t.Fatalf("%s mode = %v, %v", path, info.Mode().Perm(), err)
@@ -99,10 +100,10 @@ func TestSave(t *testing.T) {
 func TestInvalidHash(t *testing.T) {
 	s := New(t.TempDir())
 	for _, sha := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("g", 64), "../" + strings.Repeat("a", 61), strings.Repeat("a", 65)} {
-		if _, err := s.Open(sha); !errors.Is(err, ErrInvalidHash) {
+		if _, err := s.Open(t.Context(), sha); !errors.Is(err, ErrInvalidHash) {
 			t.Errorf("Open(%q) = %v", sha, err)
 		}
-		if err := s.Remove(sha); !errors.Is(err, ErrInvalidHash) {
+		if err := s.Remove(t.Context(), sha); !errors.Is(err, ErrInvalidHash) {
 			t.Errorf("Remove(%q) = %v", sha, err)
 		}
 	}
@@ -112,7 +113,7 @@ func TestListRemoveFree(t *testing.T) {
 	s := New(filepath.Join(t.TempDir(), "store"))
 	list := func() map[string]int64 {
 		got := map[string]int64{}
-		err := s.List(func(sha string, modified time.Time, size int64) error {
+		err := s.List(t.Context(), func(sha string, modified time.Time, size int64) error {
 			if modified.IsZero() {
 				t.Error("zero modification time")
 			}
@@ -127,11 +128,11 @@ func TestListRemoveFree(t *testing.T) {
 	if len(list()) != 0 {
 		t.Fatal("missing folder should list nothing")
 	}
-	a, err := s.Save(strings.NewReader("a"), 10)
+	a, err := s.Save(t.Context(), strings.NewReader("a"), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Save(strings.NewReader("bb"), 10)
+	b, err := s.Save(t.Context(), strings.NewReader("bb"), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,11 +140,11 @@ func TestListRemoveFree(t *testing.T) {
 		t.Fatalf("list = %v", got)
 	}
 	stop := errors.New("stop")
-	if err := s.List(func(string, time.Time, int64) error { return stop }); !errors.Is(err, stop) {
+	if err := s.List(t.Context(), func(string, time.Time, int64) error { return stop }); !errors.Is(err, stop) {
 		t.Fatalf("list error = %v", err)
 	}
 	for range 2 {
-		if err := s.Remove(a.SHA256); err != nil {
+		if err := s.Remove(t.Context(), a.SHA256); err != nil {
 			t.Fatal(err)
 		}
 	}

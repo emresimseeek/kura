@@ -1,17 +1,20 @@
-// Package files is a content-addressed blob store on the local filesystem.
+// Package files is a content-addressed blob store in a local folder or an
+// S3-compatible object storage.
 package files
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +24,12 @@ var ErrTooLarge = errors.New("file too large")
 // ErrInvalidHash is returned for names that are not 64 lowercase hex characters.
 var ErrInvalidHash = errors.New("invalid file hash")
 
+// ErrDamaged is returned by SaveAs when the content does not match its hash.
+var ErrDamaged = errors.New("the content does not match its hash")
+
+// tempPrefix marks files that are still being received.
+const tempPrefix = "tmp-"
+
 // Blob describes a stored file.
 type Blob struct {
 	SHA256 string
@@ -28,14 +37,39 @@ type Blob struct {
 	MIME   string
 }
 
-// Store keeps blobs under dir/<first two hex characters>/<sha256>.
-type Store struct {
-	dir string
+// Content is an open blob. Reading after Seek does not load what was skipped.
+type Content interface {
+	io.ReadSeekCloser
+	Size() int64
 }
 
-// New returns a store rooted at dir. The folder is created on first use.
+// storage keeps blobs under <first two hex characters>/<sha256>. A missing blob
+// is reported as fs.ErrNotExist, except by remove, which ignores it.
+type storage interface {
+	// put makes a complete and verified file visible under its hash. It may
+	// close the file.
+	put(ctx context.Context, sha string, f *os.File, size int64) error
+	open(ctx context.Context, sha string) (Content, error)
+	stat(ctx context.Context, sha string) (modified time.Time, size int64, err error)
+	remove(ctx context.Context, sha string) error
+	list(ctx context.Context, fn func(sha string, modified time.Time, size int64) error) error
+	// check fails when files cannot be written and read.
+	check(ctx context.Context) error
+}
+
+// Store saves and reads blobs. Whatever is received is first written to a
+// temporary file in dir, also when the blobs are kept elsewhere.
+type Store struct {
+	dir     string
+	storage storage
+	// placing keeps Sweep from removing a blob that Save has just stored again.
+	// Each lock covers the hashes with the same first two characters.
+	placing [256]sync.RWMutex
+}
+
+// New returns a store that keeps blobs in dir. The folder is created on first use.
 func New(dir string) *Store {
-	return &Store{dir: dir}
+	return &Store{dir: dir, storage: disk{dir}}
 }
 
 // head collects the first 512 bytes written to it for content sniffing.
@@ -50,18 +84,31 @@ func (h *head) Write(p []byte) (int, error) {
 
 // Save streams r into the store. It fails with ErrTooLarge when r holds more
 // than limit bytes.
-func (s *Store) Save(r io.Reader, limit int64) (Blob, error) {
+func (s *Store) Save(ctx context.Context, r io.Reader, limit int64) (Blob, error) {
+	return s.save(ctx, r, limit, "")
+}
+
+// SaveAs streams a blob with a known hash into the store. It fails with
+// ErrDamaged, and stores nothing, when r holds something else.
+func (s *Store) SaveAs(ctx context.Context, sha string, r io.Reader) (Blob, error) {
+	if !valid(sha) {
+		return Blob{}, ErrInvalidHash
+	}
+	return s.save(ctx, r, math.MaxInt64, sha)
+}
+
+func (s *Store) save(ctx context.Context, r io.Reader, limit int64, want string) (Blob, error) {
 	if limit < 0 {
 		return Blob{}, ErrTooLarge
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return Blob{}, fmt.Errorf("create store: %w", err)
 	}
-	tmp, err := os.CreateTemp(s.dir, "tmp-*")
+	tmp, err := os.CreateTemp(s.dir, tempPrefix+"*")
 	if err != nil {
 		return Blob{}, fmt.Errorf("create temp file: %w", err)
 	}
-	// After a successful rename both calls fail harmlessly.
+	// When put has closed and moved the file both calls fail harmlessly.
 	defer func() {
 		_ = tmp.Close()
 		_ = os.Remove(tmp.Name())
@@ -81,92 +128,58 @@ func (s *Store) Save(r io.Reader, limit int64) (Blob, error) {
 	if size > limit {
 		return Blob{}, ErrTooLarge
 	}
-	if err := tmp.Sync(); err != nil {
-		return Blob{}, fmt.Errorf("sync file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return Blob{}, fmt.Errorf("close file: %w", err)
-	}
-
 	blob := Blob{SHA256: hex.EncodeToString(hash.Sum(nil)), Size: size, MIME: http.DetectContentType(sniff.b)}
-	dst := s.path(blob.SHA256)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return Blob{}, fmt.Errorf("create folder: %w", err)
+	if want != "" && blob.SHA256 != want {
+		return Blob{}, ErrDamaged
 	}
-	placing.RLock()
-	defer placing.RUnlock()
-	if err := os.Rename(tmp.Name(), dst); err != nil {
-		// Windows refuses to replace a file that is open; the content is the same.
-		if info, statErr := os.Stat(dst); statErr != nil || info.Size() != size {
-			return Blob{}, fmt.Errorf("store file: %w", err)
-		}
-		// Counts as saved now, so that Sweep leaves it alone.
-		now := time.Now()
-		if err := os.Chtimes(dst, now, now); err != nil {
-			return Blob{}, fmt.Errorf("renew file: %w", err)
-		}
+	lock := s.lock(blob.SHA256)
+	lock.RLock()
+	defer lock.RUnlock()
+	if err := s.storage.put(ctx, blob.SHA256, tmp, size); err != nil {
+		return Blob{}, err
 	}
 	return blob, nil
 }
 
-// Open opens the blob with the given hash for reading.
-func (s *Store) Open(sha string) (*os.File, error) {
+// Open opens the blob with the given hash for reading. ctx must stay alive
+// until it is closed.
+func (s *Store) Open(ctx context.Context, sha string) (Content, error) {
 	if !valid(sha) {
 		return nil, ErrInvalidHash
 	}
-	return os.Open(s.path(sha))
+	return s.storage.open(ctx, sha)
 }
 
 // Remove deletes a blob. A missing blob is not an error.
-func (s *Store) Remove(sha string) error {
+func (s *Store) Remove(ctx context.Context, sha string) error {
 	if !valid(sha) {
 		return ErrInvalidHash
 	}
-	if err := os.Remove(s.path(sha)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
+	return s.storage.remove(ctx, sha)
 }
 
 // List calls fn for every stored blob and stops at the first error.
-func (s *Store) List(fn func(sha string, modified time.Time, size int64) error) error {
-	dirs, err := os.ReadDir(s.dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, d := range dirs {
-		if !d.IsDir() || len(d.Name()) != 2 {
-			continue
-		}
-		entries, err := os.ReadDir(filepath.Join(s.dir, d.Name()))
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if !valid(name) || name[:2] != d.Name() || !e.Type().IsRegular() {
-				continue
-			}
-			info, err := e.Info()
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if err := fn(name, info.ModTime(), info.Size()); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+func (s *Store) List(ctx context.Context, fn func(sha string, modified time.Time, size int64) error) error {
+	return s.storage.list(ctx, fn)
 }
 
-func (s *Store) path(sha string) string {
-	return filepath.Join(s.dir, sha[:2], sha)
+// Check reports why files cannot be stored and read, or nil when they can.
+func (s *Store) Check(ctx context.Context) error {
+	return s.storage.check(ctx)
+}
+
+func (s *Store) lock(sha string) *sync.RWMutex {
+	n, _ := strconv.ParseUint(sha[:2], 16, 8)
+	return &s.placing[n]
+}
+
+// key is the place of a blob in a storage, with slashes.
+func key(sha string) string { return sha[:2] + "/" + sha }
+
+// fromKey is the hash of the blob at a place, or false for anything else.
+func fromKey(k string) (string, bool) {
+	_, sha, _ := strings.Cut(k, "/")
+	return sha, valid(sha) && key(sha) == k
 }
 
 func valid(sha string) bool {

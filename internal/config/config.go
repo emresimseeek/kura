@@ -22,6 +22,15 @@ type OAuthApp struct{ ClientID, ClientSecret string }
 
 func (a OAuthApp) Enabled() bool { return a.ClientID != "" && a.ClientSecret != "" }
 
+// S3 is where files are kept instead of the data folder.
+type S3 struct {
+	Endpoint, Bucket, Region, Prefix, AccessKeyID, SecretAccessKey string
+	// PathStyle is "true", "false" or empty, meaning by the endpoint.
+	PathStyle string
+}
+
+func (s S3) Enabled() bool { return s.Bucket != "" }
+
 type Config struct {
 	Addr           string
 	DataDir        string
@@ -31,6 +40,7 @@ type Config struct {
 	SMTPFrom       string
 	MaxUploadBytes int64
 	Google, GitHub OAuthApp
+	S3             S3
 	// TrustProxy makes X-Forwarded-For the client address. Set it only behind
 	// a reverse proxy that overwrites the header.
 	TrustProxy bool
@@ -42,6 +52,9 @@ type Config struct {
 	BackupDir  string
 	BackupKeep int
 }
+
+// FilesDir holds the uploaded files, or only those on their way to S3.
+func (c Config) FilesDir() string { return filepath.Join(c.DataDir, "files") }
 
 func env(name, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
@@ -100,6 +113,9 @@ func Load() (Config, error) {
 	if c.BaseURL, err = baseURL(env("KURA_BASE_URL", "http://"+net.JoinHostPort(host, port))); err != nil {
 		return c, err
 	}
+	if c.S3, err = loadS3(); err != nil {
+		return c, err
+	}
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return c, fmt.Errorf("create data folder: %w", err)
 	}
@@ -124,6 +140,51 @@ func baseURL(raw string) (string, error) {
 	}
 	defaultPort := map[string]string{"http": ":80", "https": ":443"}[u.Scheme]
 	return u.Scheme + "://" + strings.TrimSuffix(strings.ToLower(u.Host), defaultPort), nil
+}
+
+func loadS3() (S3, error) {
+	s := S3{
+		Endpoint:        strings.TrimSuffix(env("KURA_S3_ENDPOINT", ""), "/"),
+		Bucket:          env("KURA_S3_BUCKET", ""),
+		Region:          env("KURA_S3_REGION", ""),
+		Prefix:          strings.Trim(env("KURA_S3_PREFIX", ""), "/"),
+		AccessKeyID:     env("KURA_S3_ACCESS_KEY_ID", ""),
+		SecretAccessKey: env("KURA_S3_SECRET_ACCESS_KEY", ""),
+		PathStyle:       env("KURA_S3_PATH_STYLE", ""),
+	}
+	if s == (S3{}) {
+		return s, nil
+	}
+	var missing []string
+	for _, x := range []struct{ name, value string }{
+		{"KURA_S3_ENDPOINT", s.Endpoint}, {"KURA_S3_BUCKET", s.Bucket},
+		{"KURA_S3_ACCESS_KEY_ID", s.AccessKeyID}, {"KURA_S3_SECRET_ACCESS_KEY", s.SecretAccessKey},
+	} {
+		if x.value == "" {
+			missing = append(missing, x.name)
+		}
+	}
+	if missing != nil {
+		return s, fmt.Errorf("the S3 settings are incomplete, set %s, or remove all KURA_S3_ settings to keep files in the data folder", strings.Join(missing, ", "))
+	}
+	// The value is not repeated, because it could contain a password.
+	u, err := url.Parse(s.Endpoint)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || s.Endpoint != u.Scheme+"://"+u.Host {
+		return s, errors.New("KURA_S3_ENDPOINT must look like https://s3.example.com, without the bucket and without a path")
+	}
+	if s.PathStyle != "" {
+		on, err := flag("KURA_S3_PATH_STYLE")
+		if err != nil {
+			return s, err
+		}
+		s.PathStyle = strconv.FormatBool(on)
+	}
+	for part := range strings.SplitSeq(s.Prefix, "/") {
+		if s.Prefix != "" && (part == "" || part == "." || part == "..") {
+			return s, errors.New("KURA_S3_PREFIX must look like kura or team/kura")
+		}
+	}
+	return s, nil
 }
 
 func secretKey(value, path string) ([]byte, error) {

@@ -151,6 +151,11 @@ and similar choices are under Settings, Administration.
 | `KURA_GITHUB_CLIENT_ID`, `KURA_GITHUB_CLIENT_SECRET` | empty, meaning no GitHub sign-in | [Setup](docs/install.md#github-sign-in) |
 | `KURA_SECRET_KEY` | generated in the data folder | 64 hexadecimal characters; encrypts stored secrets |
 | `KURA_MAX_UPLOAD_MB` | `25` | Largest file upload, 1 to 2048 |
+| `KURA_S3_ENDPOINT`, `KURA_S3_BUCKET` | empty, meaning files are kept in the data folder | URL and bucket of an S3-compatible [object storage](docs/install.md#object-storage) |
+| `KURA_S3_ACCESS_KEY_ID`, `KURA_S3_SECRET_ACCESS_KEY` | empty | Access to the bucket, needed with it |
+| `KURA_S3_REGION` | empty, meaning the storage is asked | Region of the bucket |
+| `KURA_S3_PREFIX` | empty | Path inside the bucket, such as `kura` |
+| `KURA_S3_PATH_STYLE` | empty, meaning by the endpoint | `true` for `https://host/bucket`, `false` for `https://bucket.host` |
 | `KURA_TRUST_PROXY` | `false` | `true` behind a [reverse proxy](docs/install.md#reverse-proxy) that sets `X-Forwarded-For` |
 | `KURA_ALLOW_PRIVATE_WEBHOOKS` | `false` | `true` to allow webhooks to local addresses and plain HTTP |
 | `KURA_BACKUP_DIR` | empty, meaning none | Folder for a [nightly backup](docs/install.md#nightly-backups); not passed on by `compose.yaml` |

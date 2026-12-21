@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/webhook"
 )
@@ -324,7 +323,7 @@ func (s *Service) sweepFiles(ctx context.Context) error {
 	for _, sha := range known {
 		used[sha] = true
 	}
-	removed, err := files.New(s.filesDir()).Sweep(time.Now().Add(-unusedFiles), func(sha string) (bool, error) {
+	removed, err := s.Files.Sweep(ctx, time.Now().Add(-unusedFiles), func(sha string) (bool, error) {
 		if used[sha] {
 			return true, nil
 		}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -309,9 +308,9 @@ func (f File) Inline() bool {
 	return oneOf(f.MimeType, "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
 }
 
-// saveFile stores content on disk. The row is written afterwards; content
+// saveFile stores content. The row is written afterwards; content
 // without a row is removed by the scheduled cleaning.
-func (s *Service) saveFile(name string, r io.Reader) (File, error) {
+func (s *Service) saveFile(ctx context.Context, name string, r io.Reader) (File, error) {
 	// A path or control character in a name is never intended.
 	name = name[strings.LastIndexAny(name, `/\`)+1:]
 	name = strings.Map(func(r rune) rune {
@@ -326,7 +325,7 @@ func (s *Service) saveFile(name string, r io.Reader) (File, error) {
 	}
 	in := bufio.NewReader(r)
 	head, _ := in.Peek(12)
-	blob, err := files.New(s.filesDir()).Save(in, s.Cfg.MaxUploadBytes)
+	blob, err := s.Files.Save(ctx, in, s.Cfg.MaxUploadBytes)
 	if errors.Is(err, files.ErrTooLarge) {
 		return File{}, fail(413, "too_large", "The file is too large")
 	}
@@ -348,11 +347,11 @@ func insertFile(ctx context.Context, q *store.Q, f File) error {
 
 // AddFile attaches a file to an issue or a page, whichever ID is given.
 func (s *Service) AddFile(ctx context.Context, a Actor, issueID, pageID, name string, r io.Reader) (File, error) {
-	// Checked before anything is written to disk, and again when it is attached.
+	// Checked before anything is stored, and again when it is attached.
 	if _, err := s.target(ctx, s.DB.Q(), a, issueID, pageID, canWrite); err != nil {
 		return File{}, err
 	}
-	f, err := s.saveFile(name, r)
+	f, err := s.saveFile(ctx, name, r)
 	if err != nil {
 		return File{}, err
 	}
@@ -380,7 +379,7 @@ func (s *Service) AddWorkspaceFile(ctx context.Context, a Actor, workspaceID, na
 	if err := s.writesSomewhere(ctx, q, a, workspaceID); err != nil {
 		return File{}, err
 	}
-	f, err := s.saveFile(name, r)
+	f, err := s.saveFile(ctx, name, r)
 	if err != nil {
 		return File{}, err
 	}
@@ -435,14 +434,14 @@ func (s *Service) file(ctx context.Context, q *store.Q, a Actor, id string, need
 }
 
 // OpenFile returns a file and its content, which the caller must close.
-func (s *Service) OpenFile(ctx context.Context, a Actor, id string) (File, *os.File, error) {
+func (s *Service) OpenFile(ctx context.Context, a Actor, id string) (File, files.Content, error) {
 	f, _, err := s.file(ctx, s.DB.Q(), a, id, canRead)
 	if err != nil {
 		return File{}, nil, err
 	}
-	content, err := files.New(s.filesDir()).Open(f.SHA256)
+	content, err := s.Files.Open(ctx, f.SHA256)
 	if errors.Is(err, fs.ErrNotExist) {
-		s.Log.Error("file is missing on disk", "file", f.ID, "sha256", f.SHA256)
+		s.Log.Error("the content of a file is missing", "file", f.ID, "sha256", f.SHA256)
 		return File{}, nil, fail(404, "not_found", "The content of this file is missing on the server")
 	}
 	return f, content, err
@@ -483,7 +482,7 @@ func (s *Service) SetAvatar(ctx context.Context, a Actor, name string, r io.Read
 	if err := a.Person(); err != nil {
 		return Account{}, err
 	}
-	f, err := s.saveFile(name, r)
+	f, err := s.saveFile(ctx, name, r)
 	if err != nil {
 		return Account{}, err
 	}

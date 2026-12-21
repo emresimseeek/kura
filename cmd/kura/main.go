@@ -41,6 +41,7 @@ Usage: kura [command]
   import                            import issues and pages from a file
   backup ARCHIVE                    write the database and files to one archive
   restore [--new-key] ARCHIVE       fill an empty installation from a backup
+  files copy --to s3|disk           copy all files to or from the S3 bucket
   health                            check that the server answers
   mcp                               serve MCP over stdio for a remote server
   version                           print the version
@@ -81,6 +82,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return backupCommand(ctx, args, out)
 	case "restore":
 		return restoreCommand(ctx, args, out)
+	case "files":
+		return filesCommand(ctx, args, out)
 	case "health":
 		return healthCommand(ctx)
 	case "mcp":
@@ -142,6 +145,9 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	defer s.DB.Close()
+	if err := s.CheckFiles(ctx, 30*time.Second); err != nil {
+		return fmt.Errorf("the file storage does not work: %w", err)
+	}
 
 	handler := api.New(s, web.Files())
 	handler.Mux.Handle("/mcp", mcp.Handler(s, api.ActorOf))

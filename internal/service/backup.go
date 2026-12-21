@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -51,7 +50,7 @@ type manifest struct {
 type BackupResult struct {
 	Files int
 	Bytes int64
-	// Missing files are listed in the database but not on disk.
+	// Missing files are listed in the database but not stored.
 	Missing int
 }
 
@@ -142,18 +141,18 @@ func addFile(t *tar.Writer, name, source string) error {
 		return err
 	}
 	defer f.Close()
-	return addOpen(t, name, f)
-}
-
-func addOpen(t *tar.Writer, name string, f *os.File) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	if err := t.WriteHeader(tarHeader(name, info.Size(), info.ModTime().UnixMilli())); err != nil {
+	return addContent(t, name, f, info.Size(), info.ModTime())
+}
+
+func addContent(t *tar.Writer, name string, r io.Reader, size int64, modified time.Time) error {
+	if err := t.WriteHeader(tarHeader(name, size, modified.UnixMilli())); err != nil {
 		return err
 	}
-	_, err = io.Copy(t, f)
+	_, err := io.Copy(t, r)
 	return err
 }
 
@@ -166,12 +165,8 @@ func (s *Service) addBlobs(ctx context.Context, t *tar.Writer, out *BackupResult
 	for _, sha := range used {
 		missing[sha] = true
 	}
-	disk := files.New(s.filesDir())
-	err := disk.List(func(sha string, _ time.Time, _ int64) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		f, err := disk.Open(sha)
+	err := s.Files.List(ctx, func(sha string, modified time.Time, _ int64) error {
+		f, err := s.Files.Open(ctx, sha)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -181,7 +176,7 @@ func (s *Service) addBlobs(ctx context.Context, t *tar.Writer, out *BackupResult
 		defer f.Close()
 		delete(missing, sha)
 		out.Files++
-		return addOpen(t, filesPrefix+sha[:2]+"/"+sha, f)
+		return addContent(t, filesPrefix+sha[:2]+"/"+sha, f, f.Size(), modified)
 	})
 	out.Missing = len(missing)
 	return err
@@ -244,7 +239,6 @@ func (s *Service) unpack(ctx context.Context, source, work string) (m manifest, 
 	if err != nil {
 		return m, "", fmt.Errorf("read the archive: %w", err)
 	}
-	disk := files.New(s.filesDir())
 	t := tar.NewReader(zipped)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -273,8 +267,8 @@ func (s *Service) unpack(ctx context.Context, source, work string) (m manifest, 
 				return err
 			})
 		case strings.HasPrefix(h.Name, filesPrefix):
-			var blob files.Blob
-			if blob, err = disk.Save(t, math.MaxInt64); err == nil && blob.SHA256 != path.Base(h.Name) {
+			_, err = s.Files.SaveAs(ctx, path.Base(h.Name), t)
+			if errors.Is(err, files.ErrDamaged) || errors.Is(err, files.ErrInvalidHash) {
 				err = fmt.Errorf("%s is damaged", h.Name)
 			}
 		}

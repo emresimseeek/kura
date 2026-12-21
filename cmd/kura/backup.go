@@ -31,7 +31,7 @@ func backupCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Wrote %s with %d files, %.1f MB.\n", args[0], done.Files, float64(done.Bytes)/1e6)
 	if done.Missing > 0 {
-		fmt.Fprintf(out, "Warning: %d uploaded files are missing on disk.\n", done.Missing)
+		fmt.Fprintf(out, "Warning: %d uploaded files are missing in the file storage.\n", done.Missing)
 	}
 	fmt.Fprintln(out, "The secret key is not part of it. Keep secret.key or KURA_SECRET_KEY in another safe place.")
 	return nil
