@@ -195,29 +195,20 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 		return nil
 	}
 	var people []struct {
-		ID       string  `db:"id"`
-		Address  *string `db:"email"`
-		Locale   string  `db:"locale"`
-		ByEmail  bool    `db:"by_email"`
-		Kinds    *string `db:"kinds"`
-		Projects *string `db:"project_ids"`
+		ID      string  `db:"id"`
+		Address *string `db:"email"`
+		Locale  string  `db:"locale"`
+		ByEmail bool    `db:"by_email"`
+		Kinds   *string `db:"kinds"`
 	}
-	// A rule for the workspace goes before the personal settings. Mail goes only
-	// to addresses that are known to belong to the person.
-	err := q.SelectIn(ctx, &people, `SELECT u.id, u.email, u.locale, n.kinds, r.project_ids,
-			COALESCE(r.email, n.email, FALSE) AND u.email_verified_at IS NOT NULL AS by_email
-		FROM users u LEFT JOIN notification_settings n ON n.user_id = u.id
-		LEFT JOIN notification_rules r ON r.user_id = u.id AND r.workspace_id = ?
-		WHERE u.disabled_at IS NULL AND COALESCE(r.enabled, TRUE) AND u.id IN (?)`, e.WorkspaceID, users)
+	err := q.SelectIn(ctx, &people, `SELECT u.id, u.email, u.locale, COALESCE(n.email, FALSE) AS by_email, n.kinds FROM users u
+		LEFT JOIN notification_settings n ON n.user_id = u.id WHERE u.disabled_at IS NULL AND u.id IN (?)`, users)
 	if err != nil {
 		return err
 	}
 	notified := map[string]bool{}
 	for _, p := range people {
 		if p.Kinds != nil && !slices.Contains(fromJSON[[]string](*p.Kinds), kind) {
-			continue
-		}
-		if p.Projects != nil && e.ProjectID != nil && !slices.Contains(fromJSON[[]string](*p.Projects), *e.ProjectID) {
 			continue
 		}
 		if err := q.Insert(ctx, "notifications", "id, user_id, event_id, created_at", store.NewID(), p.ID, e.ID, e.CreatedAt); err != nil {
@@ -238,9 +229,9 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 
 var mailReasons = map[string]map[string]string{
 	"en": {"assigned": "This was assigned to you.", "mentioned": "You were mentioned.", "commented": "There is a new comment.",
-		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue."},
+		"status": "The status changed.", "due": "This is due soon."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
-		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti."},
+		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor."},
 }
 
 func (s *Service) mailNotification(ctx context.Context, q *store.Q, e Event, kind, to, locale string) error {
@@ -256,9 +247,6 @@ func (s *Service) mailNotification(ctx context.Context, q *store.Q, e Event, kin
 			return err
 		}
 		path = "/p/" + *e.PageID
-	}
-	if e.Kind == "issue.overdue" {
-		kind = "overdue"
 	}
 	reasons := mailReasons[locale]
 	if reasons == nil {
