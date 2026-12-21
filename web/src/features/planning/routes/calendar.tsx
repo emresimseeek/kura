@@ -1,6 +1,8 @@
 import {
   DndContext,
+  type DragStartEvent,
   MouseSensor,
+  pointerWithin,
   TouchSensor,
   useDraggable,
   useDroppable,
@@ -17,10 +19,10 @@ import {
   startOfWeek,
 } from "date-fns";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import { type KeyboardEvent, useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject, useRef, useState } from "react";
 import { useIssues, useUpdateIssue } from "@/api/issues";
 import { canWriteProject } from "@/api/projects";
-import type { Issue } from "@/api/types";
+import type { Issue, Status } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -30,85 +32,141 @@ import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { CutOffNotice, IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { useToday } from "@/hooks/use-today";
+import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
 import { formatDay, parseDay, toDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
-import { groupBy } from "../group";
+import { type Bar, daySpan, weekBars } from "../calendar-model";
+import type { DateChange } from "../dates-dialog";
+import { type Mode, shifted } from "../timeline-model";
 
 type View = "month" | "week";
 const storedView = persisted<string>("calendar-view", "month");
-const monthLimit = 4;
-const week = { weekStartsOn: 1 } as const;
+/** How many bars a day of the month shows before "show more". */
+const limit = 3;
 const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+
+interface Drag {
+  issue: Issue;
+  mode: Mode;
+  /** The day the pointer was on when the drag began. */
+  origin: string | undefined;
+}
+
+const daysBetween = (from: string, to: string) =>
+  differenceInCalendarDays(parseDay(to), parseDay(from));
+
+/** The dates after dropping on a day, or null when nothing would change. */
+function dropped({ issue, mode, origin }: Drag, day: string): DateChange | null {
+  const span = daySpan(issue);
+  // An issue without dates gets the day as its due date.
+  if (!span) return { id: issue.id, due_date: day };
+  const anchor = mode === "start" ? span[0] : mode === "end" ? span[1] : (origin ?? span[1]);
+  const by = daysBetween(anchor, day);
+  return by === 0 ? null : shifted(issue, mode, by);
+}
+
+/** The day under the pointer where a drag began. Bars lie above the days they cover. */
+function dayUnder({ activatorEvent }: DragStartEvent): string | undefined {
+  const point =
+    activatorEvent instanceof MouseEvent
+      ? activatorEvent
+      : (activatorEvent as TouchEvent).touches?.[0];
+  if (!point) return undefined;
+  return document
+    .elementsFromPoint(point.clientX, point.clientY)
+    .map((element) => element.getAttribute("data-day"))
+    .find((day) => day !== null);
+}
+
+const rangeText = (start: string, end: string) =>
+  start === end ? formatDay(start) : `${formatDay(start)} – ${formatDay(end)}`;
 
 export default function CalendarRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const view: View = storedView.use() === "week" ? "week" : "month";
+  const weekStartsOn = useWeekStart();
+  const today = useToday();
   const [cursor, setCursor] = useState(() => new Date());
   const [announcement, setAnnouncement] = useState("");
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // The issue moved last by keyboard stays visible even below the limit.
+  const [pinned, setPinned] = useState<string>();
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [over, setOver] = useState<string>();
   const focusNext = useRef<string | null>(null);
   const { filters, setFilters } = useIssueFilters();
   const issues = useIssues(workspace.id, { ...filters, project_id: project.id });
   const reschedule = useUpdateIssue();
-  // A finger scrolls the page, and drags only after it rests on a card.
+  // A finger scrolls the page, and drags only after it rests on a bar.
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
   );
   const writable = canWriteProject(project);
 
+  const week = { weekStartsOn };
   const first = startOfWeek(view === "month" ? startOfMonth(cursor) : cursor, week);
   const last = endOfWeek(view === "month" ? endOfMonth(cursor) : cursor, week);
   const days = Array.from({ length: differenceInCalendarDays(last, first) + 1 }, (_, index) =>
     addDays(first, index),
   );
-  const items = issues.data?.items ?? [];
-  const byDay = groupBy(
-    items.filter((item) => item.due_date !== null),
-    (item) => item.due_date as string,
+  const weeks = Array.from({ length: days.length / 7 }, (_, index) =>
+    days.slice(index * 7, index * 7 + 7),
   );
-  const undated = items.filter((item) => item.due_date === null && item.resolved_at === null);
+  const items = issues.data?.items ?? [];
+  const undated = items.filter((item) => !daySpan(item) && item.resolved_at === null);
 
-  const move = (issue: Issue, due: string) => {
-    if (!writable || due === issue.due_date) return;
-    // A start after the new due date would be wrong, so it follows.
-    const start = issue.start_date && issue.start_date > due ? due : undefined;
-    reschedule.mutate({ id: issue.id, due_date: due, ...(start && { start_date: start }) });
-    setAnnouncement(t("planning.calendar.moved", { key: issue.key, date: formatDay(due) }));
+  // Where the dragged bar would end up.
+  const change = drag && over ? dropped(drag, over) : null;
+  const preview = drag && change ? daySpan({ ...drag.issue, ...change }) : null;
+
+  const save = (issue: Issue, next: DateChange) => {
+    const span = daySpan({ ...issue, ...next });
+    if (!writable || !span) return;
+    reschedule.mutate(next);
+    setAnnouncement(
+      t("planning.calendar.moved", { key: issue.key, date: rangeText(span[0], span[1]) }),
+    );
   };
 
   const onKeyDown = (event: KeyboardEvent, issue: Issue) => {
     const step = steps[event.key];
-    if (!event.shiftKey || step === undefined || !issue.due_date || !writable) return;
+    if (!event.shiftKey || event.metaKey || step === undefined || !writable) return;
+    if (!daySpan(issue)) return;
     event.preventDefault();
-    const next = addDays(parseDay(issue.due_date), step);
-    focusNext.current = issue.id;
+    const mode: Mode = event.altKey ? "end" : event.ctrlKey ? "start" : "move";
+    const next = shifted(issue, mode, step);
+    const span = daySpan({ ...issue, ...next });
+    if (!span) return;
+    const changed = parseDay(mode === "end" ? span[1] : span[0]);
+    focusNext.current = `${issue.id}:${span[0]}:${span[1]}`;
+    setPinned(issue.id);
     // The view follows an issue that leaves it, so the focus is not lost.
     const gone =
-      view === "month" ? next.getMonth() !== cursor.getMonth() : next < first || next > last;
-    if (gone) setCursor(next);
-    move(issue, toDay(next));
+      view === "month"
+        ? changed.getMonth() !== cursor.getMonth()
+        : changed < first || changed > last;
+    if (gone) setCursor(changed);
+    save(issue, next);
   };
 
-  const card = (issue: Issue) => (
-    <Card
-      key={issue.id}
-      issue={issue}
-      draggable={writable}
-      status={project.statuses.find((status) => status.id === issue.status_id)}
-      onKeyDown={onKeyDown}
-      focus={focusNext}
-    />
-  );
+  const shared = {
+    writable,
+    statuses: project.statuses,
+    onKeyDown,
+    focus: focusNext,
+  };
 
   const shift = (amount: number) =>
     setCursor(view === "month" ? addMonths(cursor, amount) : addDays(cursor, amount * 7));
   const heading =
     view === "month"
       ? cursor.toLocaleDateString(getLocale(), { month: "long", year: "numeric" })
-      : `${formatDay(toDay(first))} – ${formatDay(toDay(last))}`;
+      : rangeText(toDay(first), toDay(last));
 
   return (
     <div className="flex min-h-full flex-col">
@@ -120,7 +178,7 @@ export default function CalendarRoute() {
         <IconButton label={t("planning.calendar.next")} onClick={() => shift(1)}>
           <ChevronRight aria-hidden="true" />
         </IconButton>
-        <Button variant="outline" size="sm" onClick={() => setCursor(new Date())}>
+        <Button variant="outline" size="sm" onClick={() => setCursor(parseDay(today))}>
           {t("planning.today")}
         </Button>
         <h2 className="font-medium tabular-nums" aria-live="polite">
@@ -158,9 +216,19 @@ export default function CalendarRoute() {
       {issues.data && (
         <DndContext
           sensors={sensors}
-          onDragEnd={({ active, over }) => {
-            const issue = items.find((item) => item.id === active.id);
-            if (issue && over) move(issue, String(over.id));
+          collisionDetection={pointerWithin}
+          onDragStart={(event) => {
+            const data = event.active.data.current as { issueId: string; mode: Mode };
+            const issue = items.find((item) => item.id === data.issueId);
+            if (issue) setDrag({ issue, mode: data.mode, origin: dayUnder(event) });
+          }}
+          onDragOver={(event) => setOver(event.over ? String(event.over.id) : undefined)}
+          onDragCancel={() => setDrag(null)}
+          onDragEnd={(event) => {
+            const next = drag && event.over ? dropped(drag, String(event.over.id)) : null;
+            if (drag && next) save(drag.issue, next);
+            setDrag(null);
+            setOver(undefined);
           }}
         >
           {items.length === 0 && (
@@ -177,46 +245,43 @@ export default function CalendarRoute() {
               }
             />
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-7">
-            {days.slice(0, 7).map((day) => (
-              <div
-                key={day.getDay()}
-                className="border-b px-2 py-1 text-muted-foreground text-xs max-sm:hidden"
-              >
-                {day.toLocaleDateString(getLocale(), { weekday: "short" })}
+          <div className="overflow-x-auto">
+            <div className="min-w-2xl">
+              <div className="grid grid-cols-7">
+                {days.slice(0, 7).map((day) => (
+                  <div
+                    key={day.getDay()}
+                    className="border-b px-2 py-1 text-muted-foreground text-xs"
+                  >
+                    {day.toLocaleDateString(getLocale(), { weekday: "short" })}
+                  </div>
+                ))}
               </div>
-            ))}
-            {days.map((day) => {
-              const key = toDay(day);
-              const list = byDay.get(key) ?? [];
-              const outside = view === "month" && day.getMonth() !== cursor.getMonth();
-              const shown = view === "month" ? list.slice(0, monthLimit) : list;
-              return (
-                <Day
-                  key={key}
-                  day={day}
-                  outside={outside}
-                  tall={view === "week"}
-                  // On a narrow screen the month is an agenda of the days that have something.
-                  hideNarrow={view === "month" && (outside || list.length === 0)}
-                >
-                  {shown.map(card)}
-                  {list.length > shown.length && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      className="justify-start"
-                      onClick={() => {
-                        setCursor(day);
-                        storedView.set("week");
-                      }}
-                    >
-                      {t("planning.calendar.more", { count: list.length - shown.length })}
-                    </Button>
-                  )}
-                </Day>
-              );
-            })}
+              {weeks.map((weekDays) => {
+                const keys = weekDays.map(toDay);
+                const id = keys[0] as string;
+                return (
+                  <Week
+                    key={id}
+                    days={weekDays}
+                    bars={weekBars(items, keys)}
+                    month={view === "month" ? cursor.getMonth() : undefined}
+                    today={today}
+                    preview={preview}
+                    expanded={expanded.has(id)}
+                    pinned={pinned}
+                    first={id === toDay(first)}
+                    onToggle={() => {
+                      const next = new Set(expanded);
+                      if (!next.delete(id)) next.add(id);
+                      setPinned(undefined);
+                      setExpanded(next);
+                    }}
+                    {...shared}
+                  />
+                );
+              })}
+            </div>
           </div>
           {undated.length > 0 && (
             <section className="border-t px-4 py-3">
@@ -224,7 +289,9 @@ export default function CalendarRoute() {
                 {t("planning.calendar.noDue", { count: undated.length })}
               </h2>
               <div className="grid max-h-60 gap-1 overflow-auto sm:grid-cols-3 lg:grid-cols-4">
-                {undated.map(card)}
+                {undated.map((issue) => (
+                  <Undated key={issue.id} issue={issue} {...shared} />
+                ))}
               </div>
             </section>
           )}
@@ -234,90 +301,242 @@ export default function CalendarRoute() {
   );
 }
 
-function Day({
-  day,
-  outside,
-  tall,
-  hideNarrow,
-  children,
-}: {
-  day: Date;
-  outside: boolean;
-  tall: boolean;
-  hideNarrow: boolean;
-  children: React.ReactNode;
+interface Shared {
+  writable: boolean;
+  statuses: Status[];
+  onKeyDown: (event: KeyboardEvent, issue: Issue) => void;
+  /** The bar that takes the focus when it appears: ID, first and last day. */
+  focus: RefObject<string | null>;
+}
+
+function Week({
+  days,
+  bars,
+  month,
+  today,
+  preview,
+  expanded,
+  pinned,
+  first,
+  onToggle,
+  ...shared
+}: Shared & {
+  days: Date[];
+  bars: Bar[];
+  /** The month that is shown, or undefined in the week view, which has no limit. */
+  month: number | undefined;
+  today: string;
+  preview: [string, string] | null;
+  expanded: boolean;
+  pinned: string | undefined;
+  first: boolean;
+  onToggle: () => void;
 }) {
-  const key = toDay(day);
-  const { setNodeRef, isOver } = useDroppable({ id: key });
-  const today = key === toDay(new Date());
+  const lanes = Math.max(0, ...bars.map((bar) => bar.lane + 1));
+  const over = month !== undefined && lanes > limit;
+  const open = !over || expanded || bars.some((b) => b.issue.id === pinned && b.lane >= limit);
+  const shown = open ? bars : bars.filter((bar) => bar.lane < limit);
+  const rows = open ? lanes : limit;
   return (
-    <section
-      ref={setNodeRef}
-      aria-label={formatDay(key)}
-      className={cn(
-        "flex min-w-0 flex-col gap-1 border-b p-1 sm:border-r",
-        tall ? "sm:min-h-96" : "sm:min-h-28",
-        outside && "bg-muted/40",
-        isOver && "bg-accent",
-        hideNarrow && "max-sm:hidden",
-      )}
+    <div
+      className={cn("grid grid-cols-7 gap-y-1", month === undefined ? "min-h-96" : "min-h-28")}
+      style={{
+        gridTemplateRows: `1.25rem ${rows ? `repeat(${rows}, 1.75rem) ` : ""}${over ? "1.5rem " : ""}minmax(0.25rem, 1fr)`,
+      }}
     >
-      <p
-        className={cn(
-          "px-1 text-xs tabular-nums",
-          today ? "font-semibold text-foreground underline" : "text-muted-foreground",
-        )}
-      >
-        <span className="sm:hidden">{formatDay(key)}</span>
-        <span className="max-sm:hidden">{day.getDate()}</span>
-        {today && <span className="ml-1">{t("planning.today")}</span>}
-      </p>
-      {children}
-    </section>
+      {days.map((day, column) => (
+        <Day
+          key={toDay(day)}
+          day={day}
+          column={column}
+          today={toDay(day) === today}
+          outside={month !== undefined && day.getMonth() !== month}
+          preview={preview !== null && toDay(day) >= preview[0] && toDay(day) <= preview[1]}
+        />
+      ))}
+      {shown.map((bar) => (
+        <IssueBar key={bar.issue.id} bar={bar} first={first} {...shared} />
+      ))}
+      {over &&
+        days.map((day, column) => {
+          const hidden = bars.filter(
+            (bar) => bar.lane >= limit && bar.from <= column && bar.to >= column,
+          ).length;
+          if (!hidden) return null;
+          return (
+            <Button
+              key={toDay(day)}
+              variant="ghost"
+              size="xs"
+              className="z-10 mx-1 min-w-0 justify-start"
+              style={{ gridColumn: column + 1, gridRow: rows + 2 }}
+              aria-expanded={open}
+              aria-label={`${formatDay(toDay(day))}: ${t(
+                open ? "planning.calendar.less" : "planning.calendar.more",
+                { count: hidden },
+              )}`}
+              onClick={onToggle}
+            >
+              {t(open ? "planning.calendar.less" : "planning.calendar.more", { count: hidden })}
+            </Button>
+          );
+        })}
+    </div>
   );
 }
 
-function Card({
-  issue,
-  status,
-  draggable,
+function Day({
+  day,
+  column,
+  today,
+  outside,
+  preview,
+}: {
+  day: Date;
+  column: number;
+  today: boolean;
+  outside: boolean;
+  /** The dragged issue would cover this day. */
+  preview: boolean;
+}) {
+  const key = toDay(day);
+  const { setNodeRef } = useDroppable({ id: key });
+  return (
+    <div
+      ref={setNodeRef}
+      data-day={key}
+      className={cn(
+        "border-r border-b px-2 pt-0.5",
+        outside && "bg-muted/40",
+        preview && "bg-accent",
+      )}
+      style={{ gridColumn: column + 1, gridRow: "1 / -1" }}
+    >
+      <p
+        className={cn(
+          "text-xs tabular-nums",
+          today ? "font-semibold text-foreground underline" : "text-muted-foreground",
+        )}
+      >
+        <span aria-hidden="true">{day.getDate()}</span>
+        <span className="sr-only">{formatDay(key)}</span>
+        {today && <span className="ml-1">{t("planning.today")}</span>}
+      </p>
+    </div>
+  );
+}
+
+const barClass =
+  "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border bg-card px-1.5 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
+
+function BarText({ issue, statuses }: { issue: Issue; statuses: Status[] }) {
+  const status = statuses.find((item) => item.id === issue.status_id);
+  return (
+    <>
+      {status && <StatusIcon status={status} className="size-3.5" />}
+      <span className="shrink-0 text-muted-foreground tabular-nums">{issue.key}</span>
+      <span className={cn("truncate", issue.resolved_at && "line-through")}>{issue.title}</span>
+    </>
+  );
+}
+
+function IssueBar({
+  bar: { issue, lane, from, to, before, after },
+  first,
+  writable,
+  statuses,
   onKeyDown,
   focus,
-}: {
-  issue: Issue;
-  status: Parameters<typeof StatusIcon>[0]["status"] | undefined;
-  draggable: boolean;
-  onKeyDown: (event: KeyboardEvent, issue: Issue) => void;
-  focus: React.RefObject<string | null>;
-}) {
+}: Shared & { bar: Bar; first: boolean }) {
+  const span = daySpan(issue) as [string, string];
+  const move = useDraggable({
+    id: `${issue.id}:move:${span[0]}:${from}:${lane}:${first}`,
+    data: { issueId: issue.id, mode: "move" },
+    disabled: !writable,
+  });
+  const label = t("planning.calendar.bar", {
+    key: issue.key,
+    title: issue.title,
+    start: formatDay(span[0]),
+    end: formatDay(span[1]),
+  });
+  return (
+    <div
+      className={cn("group relative z-10 min-w-0", !before && "pl-1", !after && "pr-1")}
+      style={{ gridColumn: `${from + 1} / ${to + 2}`, gridRow: lane + 2 }}
+    >
+      <button
+        type="button"
+        ref={(element) => {
+          move.setNodeRef(element);
+          if (element && focus.current === `${issue.id}:${span[0]}:${span[1]}`) {
+            element.focus();
+            focus.current = null;
+          }
+        }}
+        {...move.listeners}
+        onKeyDown={(event) => onKeyDown(event, issue)}
+        onClick={() => openIssue(issue.key)}
+        // A bar that goes on from the week above is one stop for the keyboard, not two.
+        tabIndex={before && !first ? -1 : 0}
+        aria-label={label}
+        title={label}
+        className={cn(
+          barClass,
+          before && "rounded-l-none border-l-0",
+          after && "rounded-r-none border-r-0",
+          writable && "cursor-grab touch-manipulation",
+          move.isDragging && "opacity-50",
+        )}
+      >
+        <BarText issue={issue} statuses={statuses} />
+      </button>
+      {writable && !before && <Handle issueId={issue.id} mode="start" day={span[0]} />}
+      {writable && !after && <Handle issueId={issue.id} mode="end" day={span[1]} />}
+    </div>
+  );
+}
+
+/** An end of a bar, dragged with the pointer. The keyboard does the same on the bar itself. */
+function Handle({ issueId, mode, day }: { issueId: string; mode: Mode; day: string }) {
+  const { setNodeRef, listeners } = useDraggable({
+    id: `${issueId}:${mode}:${day}`,
+    data: { issueId, mode },
+  });
+  return (
+    <span
+      ref={setNodeRef}
+      {...listeners}
+      aria-hidden="true"
+      className={cn(
+        "absolute inset-y-1 w-1.5 cursor-ew-resize touch-none rounded-sm group-hover:bg-foreground/30",
+        mode === "start" ? "left-1" : "right-1",
+      )}
+    />
+  );
+}
+
+function Undated({ issue, writable, statuses }: Shared & { issue: Issue }) {
   const { setNodeRef, listeners, transform, isDragging } = useDraggable({
-    id: issue.id,
-    disabled: !draggable,
+    id: `${issue.id}:undated`,
+    data: { issueId: issue.id, mode: "move" },
+    disabled: !writable,
   });
   return (
     <button
       type="button"
-      ref={(element) => {
-        setNodeRef(element);
-        if (element && focus.current === issue.id) {
-          element.focus();
-          focus.current = null;
-        }
-      }}
+      ref={setNodeRef}
       {...listeners}
-      onKeyDown={(event) => onKeyDown(event, issue)}
       onClick={() => openIssue(issue.key)}
       title={issue.title}
       style={transform ? { transform: `translate(${transform.x}px, ${transform.y}px)` } : undefined}
       className={cn(
-        "flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-md border bg-card px-1.5 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
-        draggable && "cursor-grab touch-manipulation",
-        isDragging && "relative z-10 shadow-md",
+        barClass,
+        writable && "cursor-grab touch-manipulation",
+        isDragging && "relative z-20 shadow-md",
       )}
     >
-      {status && <StatusIcon status={status} className="size-3.5" />}
-      <span className="shrink-0 text-muted-foreground tabular-nums">{issue.key}</span>
-      <span className={cn("truncate", issue.resolved_at && "line-through")}>{issue.title}</span>
+      <BarText issue={issue} statuses={statuses} />
     </button>
   );
 }

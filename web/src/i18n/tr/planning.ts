@@ -18,11 +18,14 @@ export const planning: Translation<typeof english> = {
   "calendar.week": "Hafta",
   "calendar.moved": "{key}, {date} tarihine taşındı",
   "calendar.hint":
-    "Issue'yu başka bir güne sürükle ya da üzerine odaklanıp Shift ve ok tuşuna bas.",
+    "Issue'yu başka bir güne, tarihini değiştirmek için çubuğun ucunu sürükle. Klavyede: Shift ve ok taşır, Alt, Shift ve ok bitiş tarihini, Ctrl, Shift ve ok başlangıç tarihini değiştirir.",
   "calendar.more": "+{count} tane daha",
-  "calendar.noDue": "Bitiş tarihi yok ({count})",
+  "calendar.bar": "{key} {title}, {start} – {end}",
+  "calendar.less": "Daha az göster",
+  "calendar.noDue": "Tarihsiz ({count})",
   "calendar.emptyTitle": "Gösterilecek issue yok",
-  "calendar.emptyDescription": "Issue'lar burada bitiş tarihine göre görünür.",
+  "calendar.emptyDescription":
+    "Issue'lar burada başlangıç tarihinden bitiş tarihine kadar görünür.",
   "dates.title": "{key} tarihleri",
   "dates.due": "Bitiş tarihi",
   "dates.order": "Başlangıç tarihi bitiş tarihinden sonra.",
