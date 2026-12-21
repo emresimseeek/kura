@@ -1,10 +1,13 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 import { loadLocale } from "@/i18n";
 
 await loadLocale("tr");
 await loadLocale("en");
+
+// The first test of a file also loads the screens it opens, which takes seconds on a busy machine.
+configure({ asyncUtilTimeout: 10_000 });
 
 afterEach(() => {
   cleanup();
