@@ -1,7 +1,6 @@
-import type { IssueQuery, SearchKind } from "./types";
+import type { IssueQuery, NotificationQuery, SearchKind } from "./types";
 
 type SearchQuery = { q: string; project_id?: string; kind?: SearchKind };
-type NotificationQuery = { unread?: boolean; workspace_id?: string };
 type AuditQuery = { action?: string; actor_id?: string; target_type?: string; target_id?: string };
 
 /**
@@ -42,12 +41,18 @@ export const keys = {
   filters: (workspaceId: string) => ["workspace", workspaceId, "filters"],
   spaces: (workspaceId: string) => ["workspace", workspaceId, "spaces"],
   templates: (workspaceId: string) => ["workspace", workspaceId, "templates"],
+  /** The standards of the workspace. Those that hold in a project are projectStandards. */
+  standards: (workspaceId: string) => ["workspace", workspaceId, "standards"],
+  incomplete: (workspaceId: string) => ["workspace", workspaceId, "standards", "incomplete"],
+  home: (workspaceId: string) => ["workspace", workspaceId, "home"],
   trash: (workspaceId: string) => ["workspace", workspaceId, "trash"],
   search: (workspaceId: string, query: SearchQuery) => ["workspace", workspaceId, "search", query],
 
   project: (id: string) => ["project", id],
   sprints: (projectId: string) => ["project", projectId, "sprints"],
   releases: (projectId: string) => ["project", projectId, "releases"],
+  projectStandards: (projectId: string) => ["project", projectId, "standards"],
+  projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],
   velocity: (projectId: string) => ["project", projectId, "velocity"],
   burndown: (sprintId: string) => ["sprint", sprintId, "burndown"],
 

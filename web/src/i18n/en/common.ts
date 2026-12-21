@@ -53,6 +53,7 @@ export const common = {
   "error.parent_deleted": "Its parent is in the trash. Restore the parent first.",
   "error.in_use": "This is still in use.",
   "error.needed": "This is the last one of its kind and has to stay.",
+  "error.standard_unmet": "Fill in what the standard of the project asks for first.",
   "error.transition": "The rules of this project do not allow this change of status.",
   "error.wrong_state": "This is not possible any more. The state has changed.",
   "error.last_owner": "A workspace needs at least one owner. Make someone else an owner first.",

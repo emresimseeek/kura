@@ -43,6 +43,7 @@ export type ErrorCode =
   | "expired"
   | "too_large"
   | "invalid"
+  | "standard_unmet"
   | "rate_limited"
   | "internal"
   | "oauth_failed"
@@ -89,7 +90,14 @@ export interface Account extends User {
   email_verified: boolean;
   /** A new address that is used once its link was opened. */
   pending_email: string | null;
+  /** The first day of the week in calendars, date pickers and "this week". */
+  week_start: WeekStart;
+  /** What a project opens with. */
+  project_view: ProjectView;
 }
+
+export type WeekStart = "monday" | "sunday" | "saturday";
+export type ProjectView = "board" | "list" | "backlog" | "calendar" | "timeline";
 
 export interface Instance {
   needs_setup: boolean;
@@ -182,6 +190,8 @@ export interface Workspace {
   slug: string;
   name: string;
   description: string;
+  /** Holds for every project whose own setting is "inherit", and for the shared wiki. */
+  standards_enabled: boolean;
   role: WorkspaceRole;
   created_at: number;
   updated_at: number;
@@ -274,6 +284,10 @@ export interface Project {
   visibility: Visibility;
   sprints_enabled: boolean;
   agent_approval: boolean;
+  /** The project's own choice. */
+  standards: ProjectStandardsSetting;
+  /** What holds in the end. When false, nothing is checked or marked. */
+  standards_enabled: boolean;
   rank: string;
   archived_at: number | null;
   created_at: number;
@@ -365,6 +379,88 @@ export interface CustomField {
   rank: string;
 }
 
+// Standards
+
+export type ProjectStandardsSetting = "inherit" | "on" | "off";
+
+export interface StandardSection {
+  /** As written in the body, without marks. */
+  heading: string;
+  required: boolean;
+  /** The text below the heading in the body. */
+  guidance: string;
+}
+
+/** Sections come from the headings of the body. Those that are left out are not required. */
+export type StandardSectionInput = Pick<StandardSection, "heading" | "required">;
+
+/**
+ * A field that a standard can require. A custom field is "field:" and its ID in a project, and
+ * "field:" and its name in a workspace.
+ */
+export type StandardField =
+  | "assignee_id"
+  | "priority"
+  | "due_date"
+  | "start_date"
+  | "estimate"
+  | "label_ids"
+  | `field:${string}`;
+
+export interface Standard {
+  /** Markdown that a new issue starts with. */
+  body: string;
+  /** Every section of the body, in its order. */
+  sections: StandardSection[];
+  /** Required fields. */
+  fields: StandardField[];
+}
+
+/** Holds in every project that has a type of this name and no standard of its own for it. */
+export interface WorkspaceStandard extends Standard {
+  id: string;
+  workspace_id: string;
+  type_name: string;
+  created_at: number;
+  updated_at: number;
+}
+
+/** What holds for one issue type of a project. */
+export interface ProjectStandard extends Standard {
+  type_id: string;
+  /** null when neither the project nor the workspace has a standard for the type. */
+  source: "project" | "workspace" | null;
+}
+
+export interface StandardInput {
+  body?: string;
+  sections?: StandardSectionInput[];
+  fields?: StandardField[];
+}
+
+export interface WorkspaceStandardInput extends StandardInput {
+  /** Needed for a new one. */
+  type_name?: string;
+}
+
+/** Something a standard asks for that an issue or page lacks. */
+export interface StandardMissing {
+  kind: "section" | "field";
+  /** The heading, or the field. A custom field is "field:" and its ID. */
+  name: string;
+}
+
+/** How much would be marked as incomplete with standards on. */
+export interface IncompleteCount {
+  issues: number;
+  pages: number;
+}
+
+export interface WorkspaceIncompleteCount extends IncompleteCount {
+  /** Only projects that follow the workspace and have something incomplete. */
+  projects: (IncompleteCount & { project_id: string })[];
+}
+
 // Issues
 
 export type Priority = "none" | "low" | "medium" | "high" | "urgent";
@@ -408,6 +504,8 @@ export interface Issue {
   checklist_done: number;
   /** The state of the pull request added last. */
   pull_request_state: PullRequestState | null;
+  /** What the standard of the type asks for and the issue lacks. Empty while standards are off. */
+  standard_missing: StandardMissing[];
 }
 
 export type PullRequestState = "open" | "draft" | "merged" | "closed";
@@ -531,8 +629,20 @@ export interface IssueQuery {
   release_id?: string[];
   /** Values of a custom field, under "field." and its ID. */
   [field: `field.${string}`]: string[] | undefined;
+  /** The range of a number or date field, both ends included. */
+  [from: `field_from.${string}`]: string | undefined;
+  [to: `field_to.${string}`]: string | undefined;
+  /** true finds issues without a value of the field, false those with one. */
+  [empty: `field_empty.${string}`]: boolean | undefined;
   due_from?: string;
   due_to?: string;
+  /** "none" finds issues without a due date, "any" those with one. */
+  due_date?: "none" | "any";
+  start_from?: string;
+  start_to?: string;
+  start_date?: "none" | "any";
+  /** Whether standard_missing has something. While standards are off, everything is complete. */
+  standard?: "incomplete" | "complete";
   updated_since?: number;
   archived?: boolean;
   deleted?: boolean;
@@ -555,7 +665,21 @@ export type BulkIssues = { ids: string[] } & (
 
 export interface BulkResult {
   changed: number;
-  failed: { id: string; code: ErrorCode; detail: string }[];
+  /** missing comes with the code "standard_unmet". */
+  failed: { id: string; code: ErrorCode; detail: string; missing?: StandardMissing[] }[];
+}
+
+/** Archives every done issue of a project that these match. */
+export interface ArchiveDone {
+  status_id?: string;
+  /** Only issues that were done before this time. */
+  resolved_before?: number;
+}
+
+/** Moves every issue of one status to another. */
+export interface MoveAll {
+  from_status_id: string;
+  to_status_id: string;
 }
 
 export type IssueLinkKind = "blocks" | "blocked_by" | "relates" | "duplicates" | "duplicated_by";
@@ -710,11 +834,15 @@ export interface PageNode {
   archived_at: number | null;
   deleted_at: number | null;
   updated_at: number;
+  /** Required sections of the template that the page lacks. Empty while standards are off. */
+  standard_missing: StandardMissing[];
 }
 
 export interface Page extends PageNode {
   body: string;
   revision: number;
+  /** The template it was made from, which stays the one it is checked against. */
+  template_id: string | null;
   created_by: string | null;
   updated_by: string | null;
   created_at: number;
@@ -772,6 +900,19 @@ export interface Template {
   name: string;
   icon: string;
   body: string;
+  /** Every section of the body, in its order. */
+  sections: StandardSection[];
+}
+
+export interface TemplateInput {
+  /** Needed for a new one. */
+  name?: string;
+  icon?: string;
+  body?: string;
+  sections?: StandardSectionInput[];
+  /** "" offers it in the whole workspace. */
+  project_id?: string;
+  after_id?: string;
 }
 
 // Search, inbox, live updates
@@ -805,6 +946,26 @@ export interface NotificationList {
   items: Notification[];
 }
 
+export interface NotificationQuery {
+  unread?: boolean;
+  workspace_id?: string;
+  kind?: NotificationKind[];
+  before?: string;
+  limit?: number;
+}
+
+/** What the start page of a workspace shows. */
+export interface Home {
+  /** The current week of the signed-in person, both days included. */
+  week_from: string;
+  week_to: string;
+  /** Own open issues that are overdue or have a date in this week. */
+  this_week: Issue[];
+  /** The other own open issues, most pressing first. */
+  next: Issue[];
+  activity: ActivityEntry[];
+}
+
 export interface Trash {
   issues: Issue[];
   pages: PageNode[];
@@ -822,6 +983,8 @@ export interface LiveMessage {
 export interface ImportResult {
   project_id: string;
   created: number;
+  /** How many of the new issues and pages are marked as incomplete. */
+  incomplete: number;
   failed: { row?: number; id?: string; detail: string }[];
 }
 
@@ -971,6 +1134,27 @@ export interface AdminSettings {
   require_email_verification: boolean;
 }
 
+/** What a webhook can be about. */
+export type WebhookKind =
+  | AgentWebhookKind
+  | "agent.approval_needed"
+  | "issue.created"
+  | "issue.assigned"
+  | "issue.status"
+  | "issue.updated"
+  | "issue.deleted"
+  | "issue.due"
+  | "issue.overdue"
+  | "page.published"
+  | "page.updated"
+  | "page.deleted"
+  | "sprint.started"
+  | "sprint.closed"
+  | "release.released";
+
+/** What can wake an agent: the only kinds of a webhook with an agent_id. */
+export type AgentWebhookKind = "agent.assigned" | "comment.created" | "mentioned";
+
 export interface Webhook {
   id: string;
   workspace_id: string;
@@ -978,7 +1162,7 @@ export interface Webhook {
   agent_id: string | null;
   name: string;
   url: string;
-  event_kinds: string[];
+  event_kinds: WebhookKind[];
   enabled: boolean;
   created_at: number;
 }
@@ -990,7 +1174,7 @@ export interface WebhookInput {
   agent_id?: string;
   name?: string;
   url?: string;
-  event_kinds?: "agent.assigned"[];
+  event_kinds?: WebhookKind[];
   enabled?: boolean;
 }
 

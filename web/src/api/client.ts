@@ -1,4 +1,4 @@
-import type { ErrorCode } from "./types";
+import type { ErrorCode, StandardMissing } from "./types";
 
 const base = "/api/v1";
 
@@ -7,14 +7,17 @@ export class ApiError extends Error {
   readonly code: ErrorCode;
   /** English, for the codes that have no text of their own. */
   readonly detail: string;
+  /** What a standard asks for, with the code "standard_unmet". */
+  readonly missing: StandardMissing[];
 
   /** Status 0 with code "network" means the server could not be reached. */
-  constructor(status: number, code: ErrorCode, detail: string) {
+  constructor(status: number, code: ErrorCode, detail: string, missing: StandardMissing[] = []) {
     super(detail || code);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.missing = missing;
   }
 }
 
@@ -69,11 +72,16 @@ async function request<T>(method: string, path: string, init: RequestInit = {}):
   }
   if (response.ok) return body as T;
 
-  const problem = (body ?? {}) as { code?: ErrorCode; detail?: string };
+  const problem = (body ?? {}) as {
+    code?: ErrorCode;
+    detail?: string;
+    missing?: StandardMissing[];
+  };
   const error = new ApiError(
     response.status,
     problem.code ?? "unknown",
     problem.detail ?? response.statusText,
+    problem.missing,
   );
   if (error.code === "unauthenticated") onUnauthenticated();
   throw error;

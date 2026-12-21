@@ -48,6 +48,8 @@ export function makeAccount(values: Partial<Account> = {}): Account {
     providers: [],
     email_verified: true,
     pending_email: null,
+    week_start: "monday",
+    project_view: "board",
     ...values,
   };
 }
@@ -58,6 +60,7 @@ export function makeWorkspace(values: Partial<Workspace> = {}): Workspace {
     slug: "acme",
     name: "Acme",
     description: "",
+    standards_enabled: false,
     role: "owner",
     created_at: time,
     updated_at: time,
@@ -76,6 +79,8 @@ export function makeProject(values: Partial<Project> = {}): Project {
     visibility: "workspace",
     sprints_enabled: false,
     agent_approval: false,
+    standards: "inherit",
+    standards_enabled: false,
     rank: "a",
     archived_at: null,
     created_at: time,
@@ -163,6 +168,7 @@ export function makeIssue(values: Partial<Issue> = {}): Issue {
     checklist_total: 0,
     checklist_done: 0,
     pull_request_state: null,
+    standard_missing: [],
     ...values,
   };
 }

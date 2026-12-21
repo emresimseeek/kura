@@ -24,11 +24,12 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
 
   switch (kind) {
     case "issue.moved":
-      return [keys.issues(workspace), ...openItems];
+      return [keys.issues(workspace), keys.home(workspace), ...openItems];
     case "filter.updated":
       return [keys.filters(workspace)];
     case "template.updated":
-      return [keys.templates(workspace)];
+      // The template decides which of its pages are incomplete.
+      return [keys.templates(workspace), ["pages"], ["page"]];
     case "label.updated":
       // A deleted label also disappears from issues and pages.
       return [keys.labels(workspace), keys.issues(workspace), ...openItems];
@@ -36,6 +37,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
 
   const history: QueryKey[] = [
     [...keys.workspace(workspace), "activity"],
+    keys.home(workspace),
     [...keys.workspace(workspace), "search"],
   ];
   if (message.page_id) {

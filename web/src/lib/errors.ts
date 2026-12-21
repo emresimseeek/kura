@@ -72,6 +72,7 @@ const texts: Record<
   in_use: () => t("common.error.in_use"),
   needed: () => t("common.error.needed"),
   transition: () => t("common.error.transition"),
+  standard_unmet: () => t("common.error.standard_unmet"),
   wrong_state: () => t("common.error.wrong_state"),
   last_owner: () => t("common.error.last_owner"),
   last_admin: () => t("common.error.last_admin"),
