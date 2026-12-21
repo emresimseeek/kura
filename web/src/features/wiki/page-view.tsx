@@ -144,7 +144,7 @@ function LoadedPage({ page }: { page: Page }) {
               {editable ? (
                 <IconPicker value={page.icon} onChange={(icon) => update.mutate({ icon })} />
               ) : (
-                <PageIcon icon={page.icon} className="mt-1 size-5 text-lg" />
+                <PageIcon icon={page.icon} className="mt-1 size-5" />
               )}
               <h1 className="min-w-0 flex-1 font-semibold text-lg">
                 {editable ? (

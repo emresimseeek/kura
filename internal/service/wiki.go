@@ -380,7 +380,7 @@ func (in PageInput) apply(p *Page) (err error) {
 		}
 	}
 	if in.Icon != nil {
-		if p.Icon, err = text("Icon", *in.Icon, 0, 40); err != nil {
+		if p.Icon, err = iconName(*in.Icon); err != nil {
 			return err
 		}
 	}
@@ -872,7 +872,7 @@ func (s *Service) DeletePage(ctx context.Context, a Actor, id string, permanent 
 			if p.DeletedAt == nil {
 				return fail(409, "not_deleted", "Move the page to the trash first")
 			}
-			if err := q.Exec(ctx, `DELETE FROM pages WHERE id = ?`, id); err != nil {
+			if err := removeBranch(ctx, q, p); err != nil {
 				return err
 			}
 			// The history of the page is gone with it, so this belongs to the space.
@@ -884,6 +884,22 @@ func (s *Service) DeletePage(ctx context.Context, a Actor, id string, permanent 
 		now := store.Now()
 		return s.trashBranch(ctx, q, a, sp, p, &now, "page.deleted")
 	})
+}
+
+// removeBranch removes a page from the trash with those that went there together.
+// Pages below that went there on their own stay until their time is over.
+func removeBranch(ctx context.Context, q *store.Q, p Page) error {
+	var ids []string
+	if err := q.Select(ctx, &ids, branch+`SELECT pg.id FROM pages pg JOIN branch b ON b.id = pg.id WHERE pg.deleted_at = ?`, p.ID, p.SpaceID, *p.DeletedAt); err != nil {
+		return err
+	}
+	var f filter
+	f.in("parent_id", ids)
+	f.add("deleted_at <> ?", *p.DeletedAt)
+	if err := q.Exec(ctx, `UPDATE pages SET parent_id = NULL WHERE `+f.String(), f.args...); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `DELETE FROM pages WHERE id = ?`, p.ID)
 }
 
 func (s *Service) trashBranch(ctx context.Context, q *store.Q, a Actor, sp Space, p Page, at *int64, kind string) error {
@@ -1022,7 +1038,7 @@ func (in TemplateInput) apply(t *Template) (err error) {
 		}
 	}
 	if in.Icon != nil {
-		if t.Icon, err = text("Icon", *in.Icon, 0, 40); err != nil {
+		if t.Icon, err = iconName(*in.Icon); err != nil {
 			return err
 		}
 	}
