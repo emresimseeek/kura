@@ -15,6 +15,8 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -153,6 +155,29 @@ func body(value string) (string, error) {
 		return "", invalid("The text is too long")
 	}
 	return strings.ReplaceAll(value, "\r\n", "\n"), nil
+}
+
+// colors are the names a label, status or other colored thing can have.
+var colors = []string{"gray", "red", "orange", "amber", "green", "teal", "blue", "indigo", "purple", "pink"}
+
+func color(value string) (string, error) {
+	if value == "" {
+		return "gray", nil
+	}
+	if !slices.Contains(colors, value) {
+		return "", invalid("Unknown color")
+	}
+	return value, nil
+}
+
+var iconRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// iconName checks the name of a Lucide icon. An empty one is the default icon.
+func iconName(value string) (string, error) {
+	if value != "" && (len(value) > 40 || !iconRe.MatchString(value)) {
+		return "", invalid("The icon must be a name like circle-check")
+	}
+	return value, nil
 }
 
 func date(field, value string) error {

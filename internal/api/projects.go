@@ -37,6 +37,12 @@ func registerProjects(r *router) {
 	action(r, "DELETE", "/projects/{id}", "Delete a project", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteProject(ctx, a, in.ID)
 	})
+	route(r, "POST", "/projects/{id}/move", "Move a project", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.MoveProjectInput
+	}) (service.MovedProject, error) {
+		return r.s.MoveProject(ctx, a, in.ID, in.Body)
+	})
 	route(r, "PUT", "/projects/{id}/members/{user_id}", "Set a project member", func(ctx context.Context, a service.Actor, in *struct {
 		MemberPath
 		Body struct {

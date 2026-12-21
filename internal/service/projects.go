@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -28,12 +29,14 @@ type Project struct {
 	Access          string `db:"-" json:"access" enum:"read,write,manage"`
 	IssueCount      int    `db:"issue_count" json:"issue_count"`
 	DoneCount       int    `db:"done_count" json:"done_count"`
+	// NextDueDate is the earliest due date among open issues.
+	NextDueDate *string     `db:"next_due_date" json:"next_due_date"`
+	Statuses    []Status    `db:"-" json:"statuses"`
+	Types       []IssueType `db:"-" json:"types"`
 }
 
 type ProjectDetail struct {
 	Project
-	Statuses    []Status        `json:"statuses"`
-	Types       []IssueType     `json:"types"`
 	Transitions []Transition    `json:"transitions"`
 	Fields      []CustomField   `json:"fields"`
 	Members     []ProjectMember `json:"members"`
@@ -90,17 +93,15 @@ type ProjectMember struct {
 
 // Projects
 
-func (s *Service) Projects(ctx context.Context, a Actor, workspaceID string, archived bool) ([]Project, error) {
-	q := s.DB.Q()
-	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
-		return nil, err
-	}
-	f := filter{args: []any{a.UserID}}
-	f.add("p.workspace_id = ?", workspaceID)
+// projectCounts has one row per project with issues.
+const projectCounts = `(SELECT project_id, COUNT(*) AS total, COUNT(resolved_at) AS done,
+	MIN(CASE WHEN resolved_at IS NULL THEN due_date END) AS next_due
+	FROM issues WHERE deleted_at IS NULL AND archived_at IS NULL GROUP BY project_id)`
+
+// loadProjects lists projects p of the caller that match f, whose first
+// argument is the caller.
+func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filter) ([]Project, error) {
 	f.add(levelSQL + " > 0")
-	if !archived {
-		f.add("p.archived_at IS NULL")
-	}
 	if a.limited() {
 		f.in("p.id", a.Projects)
 	}
@@ -108,49 +109,77 @@ func (s *Service) Projects(ctx context.Context, a Actor, workspaceID string, arc
 		Project
 		AccessLevel int `db:"access_level"`
 	}
-	err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count
-		FROM projects p `+projectJoins+`
-		LEFT JOIN (SELECT project_id, COUNT(*) AS total, COUNT(resolved_at) AS done FROM issues
-			WHERE deleted_at IS NULL AND archived_at IS NULL GROUP BY project_id) c ON c.project_id = p.id
-		WHERE `+f.String()+` ORDER BY p.rank, p.id`, f.args...)
-	out := make([]Project, len(rows))
-	for i, r := range rows {
-		r.Access = level(r.AccessLevel).String()
-		out[i] = r.Project
+	if err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count,
+		c.next_due AS next_due_date FROM projects p `+projectJoins+` LEFT JOIN `+projectCounts+` c ON c.project_id = p.id
+		WHERE `+f.String()+` ORDER BY p.rank, p.id`, f.args...); err != nil {
+		return nil, err
 	}
-	return out, err
+	out := make([]Project, len(rows))
+	at := make(map[string]*Project, len(rows))
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		r.Access = a.usable(level(r.AccessLevel)).String()
+		r.Statuses, r.Types = []Status{}, []IssueType{}
+		out[i], ids[i] = r.Project, r.ID
+		at[r.ID] = &out[i]
+	}
+	var in filter
+	in.in("project_id", ids)
+	var statuses []Status
+	if err := q.Select(ctx, &statuses, `SELECT * FROM statuses WHERE `+in.String()+` ORDER BY rank, id`, in.args...); err != nil {
+		return nil, err
+	}
+	for _, st := range statuses {
+		at[st.ProjectID].Statuses = append(at[st.ProjectID].Statuses, st)
+	}
+	var types []IssueType
+	if err := q.Select(ctx, &types, `SELECT * FROM issue_types WHERE `+in.String()+` ORDER BY rank, id`, in.args...); err != nil {
+		return nil, err
+	}
+	for _, t := range types {
+		at[t.ProjectID].Types = append(at[t.ProjectID].Types, t)
+	}
+	return out, nil
+}
+
+func (s *Service) Projects(ctx context.Context, a Actor, workspaceID string, archived bool) ([]Project, error) {
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return nil, err
+	}
+	f := filter{args: []any{a.UserID}}
+	f.add("p.workspace_id = ?", workspaceID)
+	if !archived {
+		f.add("p.archived_at IS NULL")
+	}
+	return s.loadProjects(ctx, q, a, f)
 }
 
 func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetail, error) {
 	q := s.DB.Q()
-	acc, err := s.project(ctx, q, a, id, canRead)
+	if _, err := s.project(ctx, q, a, id, canRead); err != nil {
+		return ProjectDetail{}, err
+	}
+	f := filter{args: []any{a.UserID}}
+	f.add("p.id = ?", id)
+	found, err := s.loadProjects(ctx, q, a, f)
 	if err != nil {
 		return ProjectDetail{}, err
 	}
-	d := ProjectDetail{Project: acc.Project, Statuses: []Status{}, Types: []IssueType{}, Transitions: []Transition{}, Members: []ProjectMember{}}
-	d.Access = acc.Level.String()
+	if len(found) == 0 {
+		return ProjectDetail{}, errNotFound
+	}
+	d := ProjectDetail{Project: found[0], Transitions: []Transition{}, Members: []ProjectMember{}}
 	if d.Fields, err = projectFields(ctx, q, id); err != nil {
 		return d, err
 	}
-	for _, l := range []struct {
-		dest  any
-		query string
-	}{
-		{&d.Statuses, `SELECT * FROM statuses WHERE project_id = ? ORDER BY rank, id`},
-		{&d.Types, `SELECT * FROM issue_types WHERE project_id = ? ORDER BY rank, id`},
-		{&d.Transitions, `SELECT * FROM status_transitions WHERE project_id = ? ORDER BY id`},
-		{&d.Members, `SELECT user_id, role FROM project_members WHERE project_id = ? ORDER BY user_id`},
-	} {
-		if err := q.Select(ctx, l.dest, l.query, id); err != nil {
-			return d, err
-		}
-	}
-	if err := q.Get(ctx, &d.SpaceID, `SELECT id FROM spaces WHERE project_id = ?`, id); err != nil {
+	if err := q.Select(ctx, &d.Transitions, `SELECT * FROM status_transitions WHERE project_id = ? ORDER BY id`, id); err != nil {
 		return d, err
 	}
-	err = q.Get(ctx, &d, `SELECT COUNT(*) AS issue_count, COUNT(resolved_at) AS done_count FROM issues
-		WHERE project_id = ? AND deleted_at IS NULL AND archived_at IS NULL`, id)
-	return d, err
+	if err := q.Select(ctx, &d.Members, `SELECT user_id, role FROM project_members WHERE project_id = ? ORDER BY user_id`, id); err != nil {
+		return d, err
+	}
+	return d, q.Get(ctx, &d.SpaceID, `SELECT id FROM spaces WHERE project_id = ?`, id)
 }
 
 // ProjectInput creates or changes a project.
@@ -168,6 +197,14 @@ type ProjectInput struct {
 
 var keyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
+func projectKey(value string) (string, error) {
+	key := strings.ToUpper(strings.TrimSpace(value))
+	if !keyRe.MatchString(key) {
+		return "", invalid("The key must be 2 to 10 letters and digits and start with a letter")
+	}
+	return key, nil
+}
+
 func (in ProjectInput) apply(p *Project) (err error) {
 	if in.Name != nil {
 		if p.Name, err = text("Project name", *in.Name, 1, 80); err != nil {
@@ -175,17 +212,17 @@ func (in ProjectInput) apply(p *Project) (err error) {
 		}
 	}
 	if in.Key != nil {
-		if p.Key = strings.ToUpper(strings.TrimSpace(*in.Key)); !keyRe.MatchString(p.Key) {
-			return invalid("The key must be 2 to 10 letters and digits and start with a letter")
+		if p.Key, err = projectKey(*in.Key); err != nil {
+			return err
 		}
 	}
 	if in.Description != nil {
-		if p.Description, err = text("Description", *in.Description, 0, 5000); err != nil {
+		if p.Description, err = body(*in.Description); err != nil {
 			return err
 		}
 	}
 	if in.Icon != nil {
-		if p.Icon, err = text("Icon", *in.Icon, 0, 40); err != nil {
+		if p.Icon, err = iconName(*in.Icon); err != nil {
 			return err
 		}
 	}
@@ -296,7 +333,9 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "project_members", "project_id, user_id, role", p.ID, a.UserID, "lead"); err != nil {
+		// An agent has at most the access of its owner, so both lead the project.
+		if err := q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role)
+			SELECT CAST(? AS TEXT), o.id, 'lead' FROM users u JOIN users o ON o.id IN (u.id, u.owner_id) WHERE u.id = ?`, p.ID, a.UserID); err != nil {
 			return err
 		}
 		rank := ""
@@ -347,14 +386,35 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 				return err
 			}
 		}
-		if p.Key != acc.Project.Key {
+		before := acc.Project
+		e := projectEvent(p, "project.updated")
+		var events changes
+		events.add(e, "key", before.Key, p.Key)
+		events.add(e, "name", before.Name, p.Name)
+		events.addText(e, "description", before.Description, p.Description)
+		events.add(e, "icon", before.Icon, p.Icon)
+		events.add(e, "visibility", before.Visibility, p.Visibility)
+		events.add(e, "sprints_enabled", strconv.FormatBool(before.SprintsEnabled), strconv.FormatBool(p.SprintsEnabled))
+		events.add(e, "agent_approval", strconv.FormatBool(before.AgentApproval), strconv.FormatBool(p.AgentApproval))
+		events.add(e, "archived_at", timeText(before.ArchivedAt), timeText(p.ArchivedAt))
+		if p.Rank != before.Rank {
+			events = append(events, e.changed("after_id", nil, optional(*in.AfterID)))
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		saw, err := s.audience(ctx, q, p.WorkspaceID, id)
+		if err != nil {
+			return err
+		}
+		if p.Key != before.Key {
 			if err := claimKey(ctx, q, p); err != nil {
 				return err
 			}
 			if err := q.Exec(ctx, `DELETE FROM project_keys WHERE workspace_id = ? AND key = ?`, p.WorkspaceID, p.Key); err != nil {
 				return err
 			}
-			if err := q.Insert(ctx, "project_keys", "workspace_id, key, project_id", p.WorkspaceID, acc.Project.Key, id); err != nil {
+			if err := q.Insert(ctx, "project_keys", "workspace_id, key, project_id", p.WorkspaceID, before.Key, id); err != nil {
 				return err
 			}
 		}
@@ -367,17 +427,42 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {
 			return err
 		}
-		if p.Visibility != acc.Project.Visibility {
-			if err := s.audit(ctx, q, a, "project.visibility", "project", id, map[string]any{"from": acc.Project.Visibility, "to": p.Visibility}); err != nil {
+		if p.Visibility != before.Visibility {
+			if err := s.audit(ctx, q, a, "project.visibility", "project", id, map[string]any{"from": before.Visibility, "to": p.Visibility}); err != nil {
+				return err
+			}
+			if err := s.disconnectLost(ctx, q, p, saw); err != nil {
 				return err
 			}
 		}
-		return s.record(ctx, q, a, projectEvent(p, "project.updated"))
+		return s.record(ctx, q, a, events...)
 	})
 	if err != nil {
 		return ProjectDetail{}, err
 	}
 	return s.Project(ctx, a, id)
+}
+
+func timeText(t *int64) string {
+	if t == nil {
+		return ""
+	}
+	return strconv.FormatInt(*t, 10)
+}
+
+// disconnectLost closes the live connections of those in saw who cannot see the
+// project any more. Their browsers connect again and load what is left.
+func (s *Service) disconnectLost(ctx context.Context, q *store.Q, p Project, saw map[string]bool) error {
+	see, err := s.audience(ctx, q, p.WorkspaceID, p.ID)
+	if err != nil {
+		return err
+	}
+	for id := range saw {
+		if !see[id] {
+			q.AfterCommit(func() { s.Live.Disconnect(id) })
+		}
+	}
+	return nil
 }
 
 func (s *Service) DeleteProject(ctx context.Context, a Actor, id string) error {
@@ -390,16 +475,218 @@ func (s *Service) DeleteProject(ctx context.Context, a Actor, id string) error {
 		if err := s.announce(ctx, q, a, projectEvent(acc.Project, "project.deleted")); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `DELETE FROM projects WHERE id = ?`, id); err != nil {
+		if err := s.audit(ctx, q, a, "project.deleted", "project", id, map[string]any{"key": acc.Project.Key, "name": acc.Project.Name}); err != nil {
 			return err
 		}
-		return s.audit(ctx, q, a, "project.deleted", "project", id, map[string]any{"key": acc.Project.Key, "name": acc.Project.Name})
+		return q.Exec(ctx, `DELETE FROM projects WHERE id = ?`, id)
 	})
 }
 
-// changeProject runs fn for a project the caller manages and records the event
+type MoveProjectInput struct {
+	WorkspaceID string  `json:"workspace_id"`
+	Key         *string `json:"key,omitempty" doc:"Needed when the key is taken there"`
+}
+
+type MovedProject struct {
+	Project ProjectDetail `json:"project"`
+	// Unassigned counts the issues that lost their assignee.
+	Unassigned int `json:"unassigned"`
+}
+
+// MoveProject takes a project with its wiki, files, history, filters and
+// templates to another workspace. People and webhooks that do not fit there are
+// left behind.
+func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MoveProjectInput) (MovedProject, error) {
+	var out MovedProject
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		acc, err := s.project(ctx, q, a, id, canManage)
+		if err != nil {
+			return err
+		}
+		if _, err := s.workspaceRole(ctx, q, a, in.WorkspaceID, canWrite); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "projects", id); err != nil {
+			return err
+		}
+		from, p := acc.Project, acc.Project
+		if from.WorkspaceID == in.WorkspaceID {
+			return invalid("The project is already in this workspace")
+		}
+		p.WorkspaceID = in.WorkspaceID
+		if deref(in.Key) != "" {
+			if p.Key, err = projectKey(*in.Key); err != nil {
+				return err
+			}
+		}
+		if err := claimKey(ctx, q, p); err != nil {
+			return err
+		}
+		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", p.WorkspaceID); err != nil {
+			return err
+		}
+		saw, err := s.audience(ctx, q, from.WorkspaceID, id)
+		if err != nil {
+			return err
+		}
+		if err := moveLabels(ctx, q, id, from.WorkspaceID, p.WorkspaceID); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE projects SET workspace_id = ?, key = ?, rank = ?, updated_at = ? WHERE id = ?`,
+			p.WorkspaceID, p.Key, p.Rank, store.Now(), id); err != nil {
+			return orConflict(err, keyTaken)
+		}
+		for _, step := range []struct {
+			query string
+			args  []any
+		}{
+			{`UPDATE spaces SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			{`UPDATE files SET workspace_id = ? WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?)`, []any{p.WorkspaceID, id}},
+			{`UPDATE files SET workspace_id = ? WHERE page_id IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ?)`, []any{p.WorkspaceID, id}},
+			{`UPDATE events SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			{`UPDATE search_documents SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			{`UPDATE page_templates SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			{`UPDATE saved_filters SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			{`DELETE FROM webhooks WHERE project_id = ? AND agent_id IS NOT NULL AND agent_id NOT IN (SELECT user_id FROM workspace_members WHERE workspace_id = ?)`, []any{id, p.WorkspaceID}},
+			{`UPDATE webhooks SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			// Former keys come along, unless another project has them there.
+			{`DELETE FROM project_keys WHERE project_id = ? AND (key = ? OR key IN (SELECT key FROM projects WHERE workspace_id = ?)
+				OR key IN (SELECT k.key FROM project_keys k WHERE k.workspace_id = ?))`, []any{id, p.Key, p.WorkspaceID, p.WorkspaceID}},
+			{`UPDATE project_keys SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			{`DELETE FROM project_members WHERE project_id = ? AND user_id NOT IN (SELECT user_id FROM workspace_members WHERE workspace_id = ?)`, []any{id, p.WorkspaceID}},
+			// Whoever moves a project keeps managing it.
+			{`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead') ON CONFLICT (project_id, user_id) DO UPDATE SET role = 'lead'`, []any{id, a.UserID}},
+		} {
+			if err := q.Exec(ctx, step.query, step.args...); err != nil {
+				return err
+			}
+		}
+		if p.Key != from.Key {
+			if err := q.Exec(ctx, `INSERT INTO project_keys (workspace_id, key, project_id) SELECT CAST(? AS TEXT), CAST(? AS TEXT), id FROM projects
+				WHERE id = ? AND NOT EXISTS (SELECT 1 FROM projects o WHERE o.workspace_id = ? AND o.key = ?) ON CONFLICT DO NOTHING`,
+				p.WorkspaceID, from.Key, id, p.WorkspaceID, from.Key); err != nil {
+				return err
+			}
+		}
+		see, err := s.audience(ctx, q, p.WorkspaceID, id)
+		if err != nil {
+			return err
+		}
+		if out.Unassigned, err = unassignOthers(ctx, q, a, p, see); err != nil {
+			return err
+		}
+		if err := s.audit(ctx, q, a, "project.moved", "project", id, map[string]any{"from": from.WorkspaceID, "to": p.WorkspaceID}); err != nil {
+			return err
+		}
+		// People of the old workspace learn that the project left.
+		gone := projectEvent(from, "project.updated")
+		gone.ActorID = &a.UserID
+		s.publish(q, gone.message(), saw)
+		e := projectEvent(p, "project.updated")
+		events := changes{e.changed("workspace_id", &from.WorkspaceID, &p.WorkspaceID)}
+		events.add(e, "key", from.Key, p.Key)
+		return s.record(ctx, q, a, events...)
+	})
+	if err != nil {
+		return out, err
+	}
+	out.Project, err = s.Project(ctx, a, id)
+	return out, err
+}
+
+// moveLabels replaces the labels of a project's issues and pages by those with
+// the same name in another workspace, which are made when they are missing.
+func moveLabels(ctx context.Context, q *store.Q, projectID, from, to string) error {
+	const issues = `SELECT id FROM issues WHERE project_id = ?`
+	const pages = `SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ?`
+	var queries []string
+	if err := q.Select(ctx, &queries, `SELECT query FROM saved_filters WHERE project_id = ?`, projectID); err != nil {
+		return err
+	}
+	named := strings.Join(queries, " ")
+	var labels, there []Label
+	if err := q.Select(ctx, &labels, `SELECT * FROM labels WHERE workspace_id = ?`, from); err != nil {
+		return err
+	}
+	if err := q.Select(ctx, &there, `SELECT * FROM labels WHERE workspace_id = ?`, to); err != nil {
+		return err
+	}
+	var used []string
+	if err := q.Select(ctx, &used, `SELECT label_id FROM issue_labels WHERE issue_id IN (`+issues+`)
+		UNION SELECT label_id FROM page_labels WHERE page_id IN (`+pages+`)`, projectID, projectID); err != nil {
+		return err
+	}
+	for _, l := range labels {
+		if !slices.Contains(used, l.ID) && !strings.Contains(named, l.ID) {
+			continue
+		}
+		next := Label{ID: store.NewID()}
+		if i := slices.IndexFunc(there, func(o Label) bool { return o.Name == l.Name }); i >= 0 {
+			next = there[i]
+		} else if err := q.Insert(ctx, "labels", "id, workspace_id, name, color", next.ID, to, l.Name, l.Color); err != nil {
+			return err
+		}
+		for _, step := range []struct {
+			query string
+			args  []any
+		}{
+			{`UPDATE issue_labels SET label_id = ? WHERE label_id = ? AND issue_id IN (` + issues + `)`, []any{next.ID, l.ID, projectID}},
+			{`UPDATE page_labels SET label_id = ? WHERE label_id = ? AND page_id IN (` + pages + `)`, []any{next.ID, l.ID, projectID}},
+			// The history and saved filters name labels by ID.
+			{`UPDATE events SET old_value = REPLACE(old_value, ?, ?), new_value = REPLACE(new_value, ?, ?) WHERE project_id = ? AND field = 'label_ids'`,
+				[]any{l.ID, next.ID, l.ID, next.ID, projectID}},
+			{`UPDATE saved_filters SET query = REPLACE(query, ?, ?) WHERE project_id = ?`, []any{l.ID, next.ID, projectID}},
+		} {
+			if err := q.Exec(ctx, step.query, step.args...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// unassignOthers takes issues from people without access to their project, and
+// ends their watching. It returns how many issues lost their assignee.
+func unassignOthers(ctx context.Context, q *store.Q, a Actor, p Project, see map[string]bool) (int, error) {
+	var issues []struct {
+		ID         string `db:"id"`
+		AssigneeID string `db:"assignee_id"`
+	}
+	if err := q.Select(ctx, &issues, `SELECT id, assignee_id FROM issues WHERE project_id = ? AND assignee_id IS NOT NULL ORDER BY id`, p.ID); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, is := range issues {
+		if see[is.AssigneeID] {
+			continue
+		}
+		n++
+		if err := q.Exec(ctx, `UPDATE issues SET assignee_id = NULL, agent_state = NULL, agent_state_at = NULL, updated_at = ? WHERE id = ?`, store.Now(), is.ID); err != nil {
+			return n, err
+		}
+		if _, err := insertEvent(ctx, q, a, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", &is.AssigneeID, nil)); err != nil {
+			return n, err
+		}
+	}
+	const subjects = `(issue_id IN (SELECT id FROM issues WHERE project_id = ?)
+		OR page_id IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ?))`
+	var watching []string
+	if err := q.Select(ctx, &watching, `SELECT DISTINCT user_id FROM watchers WHERE `+subjects, p.ID, p.ID); err != nil {
+		return n, err
+	}
+	for _, id := range watching {
+		if !see[id] {
+			if err := q.Exec(ctx, `DELETE FROM watchers WHERE user_id = ? AND `+subjects, id, p.ID, p.ID); err != nil {
+				return n, err
+			}
+		}
+	}
+	return n, nil
+}
+
+// changeProject runs fn for a project the caller manages and records the events
 // fn returns.
-func (s *Service) changeProject(ctx context.Context, a Actor, id string, fn func(q *store.Q, p Project) (Event, error)) error {
+func (s *Service) changeProject(ctx context.Context, a Actor, id string, fn func(q *store.Q, p Project) (changes, error)) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, id, canManage)
 		if err != nil {
@@ -408,37 +695,48 @@ func (s *Service) changeProject(ctx context.Context, a Actor, id string, fn func
 		if err := q.Lock(ctx, "projects", id); err != nil {
 			return err
 		}
-		e, err := fn(q, acc.Project)
+		events, err := fn(q, acc.Project)
 		if err != nil {
 			return err
 		}
-		return s.record(ctx, q, a, e)
+		return s.record(ctx, q, a, events...)
 	})
 }
 
 func (s *Service) SetProjectMember(ctx context.Context, a Actor, id, userID, role string) (ProjectMember, error) {
-	err := s.changeProject(ctx, a, id, func(q *store.Q, p Project) (Event, error) {
-		e := projectEvent(p, "project.updated").changed("members", nil, &userID)
+	err := s.changeProject(ctx, a, id, func(q *store.Q, p Project) (events changes, err error) {
 		if !oneOf(role, "lead", "member", "viewer") {
-			return e, invalid("Unknown role")
+			return nil, invalid("Unknown role")
 		}
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ? AND user_id = ?`, p.WorkspaceID, userID); err != nil {
-			return e, err
+			return nil, err
 		}
 		if n == 0 {
-			return e, errNotFound
+			return nil, errNotFound
 		}
-		return e, q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)
+		events = changes{projectEvent(p, "project.updated").changed("members", nil, &userID)}
+		return events, q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)
 			ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role`, id, userID, role)
 	})
 	return ProjectMember{UserID: userID, Role: role}, err
 }
 
 func (s *Service) RemoveProjectMember(ctx context.Context, a Actor, id, userID string) error {
-	return s.changeProject(ctx, a, id, func(q *store.Q, p Project) (Event, error) {
-		return projectEvent(p, "project.updated").changed("members", &userID, nil),
-			q.Exec(ctx, `DELETE FROM project_members WHERE project_id = ? AND user_id = ?`, id, userID)
+	return s.changeProject(ctx, a, id, func(q *store.Q, p Project) (events changes, err error) {
+		saw, err := s.audience(ctx, q, p.WorkspaceID, id)
+		if err != nil {
+			return nil, err
+		}
+		n, err := q.ExecN(ctx, `DELETE FROM project_members WHERE project_id = ? AND user_id = ?`, id, userID)
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, errNotFound
+		}
+		events = changes{projectEvent(p, "project.updated").changed("members", &userID, nil)}
+		return events, s.disconnectLost(ctx, q, p, saw)
 	})
 }
 
@@ -475,12 +773,12 @@ func (in StatusInput) apply(st *Status) (err error) {
 		st.Category = *in.Category
 	}
 	if in.Color != nil {
-		if st.Color, err = text("Color", *in.Color, 0, 20); err != nil {
+		if st.Color, err = color(*in.Color); err != nil {
 			return err
 		}
 	}
 	if in.Icon != nil {
-		st.Icon, err = text("Icon", *in.Icon, 0, 40)
+		st.Icon, err = iconName(*in.Icon)
 	}
 	return err
 }
@@ -492,8 +790,8 @@ func statusSlug(ctx context.Context, q *store.Q, st Status) (string, error) {
 }
 
 func (s *Service) CreateStatus(ctx context.Context, a Actor, projectID string, in StatusInput) (Status, error) {
-	st := Status{ID: store.NewID(), ProjectID: projectID, Category: "todo"}
-	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	st := Status{ID: store.NewID(), ProjectID: projectID, Category: "todo", Color: "gray"}
+	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		if in.Name == nil {
 			return e, invalid("Status name is required")
 		}
@@ -521,7 +819,7 @@ func (s *Service) CreateStatus(ctx context.Context, a Actor, projectID string, i
 		if err != nil {
 			return e, err
 		}
-		return projectEvent(p, "status.created").changed("", nil, &st.Name),
+		return changes{projectEvent(p, "status.created").changed("", nil, &st.Name)},
 			q.Insert(ctx, "statuses", statusColumns, st.ID, st.ProjectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, st.Rank)
 	})
 	return st, err
@@ -533,7 +831,7 @@ func (s *Service) UpdateStatus(ctx context.Context, a Actor, id string, in Statu
 	if err != nil {
 		return st, err
 	}
-	err = s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	err = s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		if err := q.Get(ctx, &st, `SELECT * FROM statuses WHERE id = ?`, id); err != nil {
 			return e, orNotFound(err)
 		}
@@ -563,7 +861,15 @@ func (s *Service) UpdateStatus(ctx context.Context, a Actor, id string, in Statu
 				return e, err
 			}
 		}
-		return projectEvent(p, "status.updated").changed("", &before.Name, &st.Name), nil
+		event := projectEvent(p, "status.updated")
+		e.add(event, "name", before.Name, st.Name)
+		e.add(event, "category", before.Category, st.Category)
+		e.add(event, "color", before.Color, st.Color)
+		e.add(event, "icon", before.Icon, st.Icon)
+		if st.Rank != before.Rank {
+			e = append(e, event.changed("after_id", nil, optional(*in.AfterID)))
+		}
+		return e, nil
 	})
 	return st, err
 }
@@ -594,7 +900,8 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 		resolved = nil
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = CASE WHEN resolved_at IS NOT NULL AND ? = 'done' THEN resolved_at ELSE ? END,
-		revision = revision + 1, updated_at = ? WHERE project_id = ? AND status_id = ?`, to.ID, to.Category, resolved, now, p.ID, from); err != nil {
+		agent_state = CASE WHEN ? = 'done' THEN NULL ELSE agent_state END,
+		updated_at = ? WHERE project_id = ? AND status_id = ?`, to.ID, to.Category, resolved, to.Category, now, p.ID, from); err != nil {
 		return err
 	}
 	var events []Event
@@ -633,7 +940,7 @@ func (s *Service) DeleteStatus(ctx context.Context, a Actor, id, moveTo string) 
 	if err != nil {
 		return err
 	}
-	return s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	return s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		var st, to Status
 		if err := q.Get(ctx, &st, `SELECT * FROM statuses WHERE id = ?`, id); err != nil {
 			return e, orNotFound(err)
@@ -660,7 +967,7 @@ func (s *Service) DeleteStatus(ctx context.Context, a Actor, id, moveTo string) 
 		if err := q.Exec(ctx, `DELETE FROM statuses WHERE id = ?`, id); err != nil {
 			return e, err
 		}
-		return projectEvent(p, "status.deleted").changed("", &st.Name, nil), openAndDone(ctx, q, projectID)
+		return changes{projectEvent(p, "status.deleted").changed("", &st.Name, nil)}, openAndDone(ctx, q, projectID)
 	})
 }
 
@@ -688,7 +995,7 @@ func (in TypeInput) apply(t *IssueType) (err error) {
 		t.Level = *in.Level
 	}
 	if in.Icon != nil {
-		t.Icon, err = text("Icon", *in.Icon, 0, 40)
+		t.Icon, err = iconName(*in.Icon)
 	}
 	return err
 }
@@ -697,7 +1004,7 @@ const typeTaken = "This project already has a type with this name"
 
 func (s *Service) CreateType(ctx context.Context, a Actor, projectID string, in TypeInput) (IssueType, error) {
 	t := IssueType{ID: store.NewID(), ProjectID: projectID, Level: "standard"}
-	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		if in.Name == nil {
 			return e, invalid("Type name is required")
 		}
@@ -712,7 +1019,7 @@ func (s *Service) CreateType(ctx context.Context, a Actor, projectID string, in 
 		if err != nil {
 			return e, err
 		}
-		return projectEvent(p, "type.created").changed("", nil, &t.Name),
+		return changes{projectEvent(p, "type.created").changed("", nil, &t.Name)},
 			orConflict(q.Insert(ctx, "issue_types", typeColumns, t.ID, projectID, t.Name, t.Icon, t.Level, t.Rank), typeTaken)
 	})
 	return t, err
@@ -724,7 +1031,7 @@ func (s *Service) UpdateType(ctx context.Context, a Actor, id string, in TypeInp
 	if err != nil {
 		return t, err
 	}
-	err = s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	err = s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		if err := q.Get(ctx, &t, `SELECT * FROM issue_types WHERE id = ?`, id); err != nil {
 			return e, orNotFound(err)
 		}
@@ -750,7 +1057,14 @@ func (s *Service) UpdateType(ctx context.Context, a Actor, id string, in TypeInp
 		if err := q.Exec(ctx, `UPDATE issue_types SET name = ?, icon = ?, level = ?, rank = ? WHERE id = ?`, t.Name, t.Icon, t.Level, t.Rank, id); err != nil {
 			return e, orConflict(err, typeTaken)
 		}
-		return projectEvent(p, "type.updated").changed("", &before.Name, &t.Name), hasStandardType(ctx, q, projectID)
+		event := projectEvent(p, "type.updated")
+		e.add(event, "name", before.Name, t.Name)
+		e.add(event, "icon", before.Icon, t.Icon)
+		e.add(event, "level", before.Level, t.Level)
+		if t.Rank != before.Rank {
+			e = append(e, event.changed("after_id", nil, optional(*in.AfterID)))
+		}
+		return e, hasStandardType(ctx, q, projectID)
 	})
 	return t, err
 }
@@ -771,7 +1085,7 @@ func (s *Service) DeleteType(ctx context.Context, a Actor, id, moveTo string) er
 	if err != nil {
 		return err
 	}
-	return s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	return s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		var t IssueType
 		if err := q.Get(ctx, &t, `SELECT * FROM issue_types WHERE id = ?`, id); err != nil {
 			return e, orNotFound(err)
@@ -788,7 +1102,7 @@ func (s *Service) DeleteType(ctx context.Context, a Actor, id, moveTo string) er
 			if err := q.Select(ctx, &issues, `SELECT id FROM issues WHERE type_id = ?`, id); err != nil {
 				return e, err
 			}
-			if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, revision = revision + 1, updated_at = ? WHERE type_id = ?`, moveTo, store.Now(), id); err != nil {
+			if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, updated_at = ? WHERE type_id = ?`, moveTo, store.Now(), id); err != nil {
 				return e, err
 			}
 			events := make([]Event, len(issues))
@@ -809,14 +1123,14 @@ func (s *Service) DeleteType(ctx context.Context, a Actor, id, moveTo string) er
 		if err := q.Exec(ctx, `DELETE FROM issue_types WHERE id = ?`, id); err != nil {
 			return e, err
 		}
-		return projectEvent(p, "type.deleted").changed("", &t.Name, nil), hasStandardType(ctx, q, projectID)
+		return changes{projectEvent(p, "type.deleted").changed("", &t.Name, nil)}, hasStandardType(ctx, q, projectID)
 	})
 }
 
 // Transitions
 
 type TransitionInput struct {
-	FromStatusID string `json:"from_status_id,omitempty" doc:"Empty means any status"`
+	FromStatusID string `json:"from_status_id,omitempty" doc:"Null or empty means any status"`
 	ToStatusID   string `json:"to_status_id"`
 	MinRole      string `json:"min_role,omitempty" enum:"member,admin"`
 }
@@ -824,7 +1138,7 @@ type TransitionInput struct {
 // SetTransitions replaces the transition rules. An empty list allows every move.
 func (s *Service) SetTransitions(ctx context.Context, a Actor, projectID string, in []TransitionInput) ([]Transition, error) {
 	out := []Transition{}
-	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		var statuses []string
 		if err := q.Select(ctx, &statuses, `SELECT id FROM statuses WHERE project_id = ?`, projectID); err != nil {
 			return e, err
@@ -855,7 +1169,7 @@ func (s *Service) SetTransitions(ctx context.Context, a Actor, projectID string,
 			}
 			out = append(out, row)
 		}
-		return projectEvent(p, "project.updated").changed("transitions", nil, nil), nil
+		return changes{projectEvent(p, "project.updated").changed("transitions", nil, nil)}, nil
 	})
 	return out, err
 }
@@ -883,6 +1197,7 @@ type FieldInput struct {
 	Name         *string   `json:"name,omitempty"`
 	Type         *string   `json:"type,omitempty" enum:"text,number,date,checkbox,select,multi_select,user,url"`
 	Options      *[]string `json:"options,omitempty"`
+	Hidden       *[]string `json:"hidden_options,omitempty" doc:"Options that are not offered any more"`
 	DefaultValue any       `json:"default_value,omitempty" doc:"An empty text clears the default"`
 	Required     *bool     `json:"required,omitempty"`
 	AfterID      *string   `json:"after_id,omitempty"`
@@ -930,7 +1245,17 @@ func (in FieldInput) apply(f *CustomField) (err error) {
 		}
 		return invalid("Only select fields have options")
 	}
-	f.OptionsRaw = toJSON(f.Options)
+	f.OptionsRaw = toJSON(orEmpty(f.Options))
+	offered := func(o string) bool { return slices.Contains(f.Options, o) }
+	if in.Hidden != nil {
+		if !slices.ContainsFunc(*in.Hidden, func(o string) bool { return !offered(o) }) {
+			f.Hidden = slices.Compact(slices.Sorted(slices.Values(*in.Hidden)))
+		} else {
+			return invalid("Only options of the field can be hidden")
+		}
+	}
+	f.Hidden = slices.DeleteFunc(slices.Clone(f.Hidden), func(o string) bool { return !offered(o) })
+	f.HiddenRaw = toJSON(orEmpty(f.Hidden))
 	if in.DefaultValue != nil {
 		f.DefaultRaw = nil
 		if !isEmptyValue(in.DefaultValue) {
@@ -998,7 +1323,7 @@ const fieldTaken = "This project already has a field with this name"
 
 func (s *Service) CreateField(ctx context.Context, a Actor, projectID string, in FieldInput) (CustomField, error) {
 	f := CustomField{ID: store.NewID(), ProjectID: projectID, Type: deref(in.Type)}
-	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		if in.Name == nil {
 			return e, invalid("Field name is required")
 		}
@@ -1016,9 +1341,12 @@ func (s *Service) CreateField(ctx context.Context, a Actor, projectID string, in
 		if err != nil {
 			return e, err
 		}
-		return projectEvent(p, "field.created").changed("", nil, &f.Name),
-			orConflict(q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, default_value, required, rank",
-				f.ID, projectID, f.Name, f.Type, f.OptionsRaw, f.DefaultRaw, f.Required, f.Rank), fieldTaken)
+		if err := s.checkDefaultUser(ctx, q, p, f); err != nil {
+			return e, err
+		}
+		return changes{projectEvent(p, "field.created").changed("", nil, &f.Name)},
+			orConflict(q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, hidden_options, default_value, required, rank",
+				f.ID, projectID, f.Name, f.Type, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, f.Rank), fieldTaken)
 	})
 	return f, err
 }
@@ -1029,7 +1357,7 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, id string, in FieldI
 	if err != nil {
 		return f, err
 	}
-	err = s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	err = s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		if err := q.Get(ctx, &f, `SELECT * FROM custom_fields WHERE id = ?`, id); err != nil {
 			return e, orNotFound(err)
 		}
@@ -1049,11 +1377,37 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, id string, in FieldI
 				return e, err
 			}
 		}
-		return projectEvent(p, "field.updated").changed("", &before.Name, &f.Name),
-			orConflict(q.Exec(ctx, `UPDATE custom_fields SET name = ?, options = ?, default_value = ?, required = ?, rank = ? WHERE id = ?`,
-				f.Name, f.OptionsRaw, f.DefaultRaw, f.Required, f.Rank, id), fieldTaken)
+		if deref(f.DefaultRaw) != deref(before.DefaultRaw) {
+			if err := s.checkDefaultUser(ctx, q, p, f); err != nil {
+				return e, err
+			}
+		}
+		event := projectEvent(p, "field.updated")
+		e.add(event, "name", before.Name, f.Name)
+		e.add(event, "options", before.OptionsRaw, f.OptionsRaw)
+		e.add(event, "hidden_options", before.HiddenRaw, f.HiddenRaw)
+		e.add(event, "default_value", deref(before.DefaultRaw), deref(f.DefaultRaw))
+		e.add(event, "required", strconv.FormatBool(before.Required), strconv.FormatBool(f.Required))
+		if f.Rank != before.Rank {
+			e = append(e, event.changed("after_id", nil, optional(*in.AfterID)))
+		}
+		return e, orConflict(q.Exec(ctx, `UPDATE custom_fields SET name = ?, options = ?, hidden_options = ?, default_value = ?, required = ?, rank = ? WHERE id = ?`,
+			f.Name, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, f.Rank, id), fieldTaken)
 	})
 	return f, err
+}
+
+// checkDefaultUser makes sure that new issues can get the default of a user field.
+func (s *Service) checkDefaultUser(ctx context.Context, q *store.Q, p Project, f CustomField) error {
+	id, ok := f.DefaultValue.(string)
+	if f.Type != "user" || !ok {
+		return nil
+	}
+	people, err := s.audience(ctx, q, p.WorkspaceID, p.ID)
+	if err == nil && !people[id] {
+		return invalid(f.Name + " must be someone with access to this project")
+	}
+	return err
 }
 
 // optionsInUse fails when an option was removed that issues still have.
@@ -1085,11 +1439,11 @@ func (s *Service) DeleteField(ctx context.Context, a Actor, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e Event, err error) {
+	return s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (e changes, err error) {
 		var name string
 		if err := q.Get(ctx, &name, `SELECT name FROM custom_fields WHERE id = ?`, id); err != nil {
 			return e, orNotFound(err)
 		}
-		return projectEvent(p, "field.deleted").changed("", &name, nil), q.Exec(ctx, `DELETE FROM custom_fields WHERE id = ?`, id)
+		return changes{projectEvent(p, "field.deleted").changed("", &name, nil)}, q.Exec(ctx, `DELETE FROM custom_fields WHERE id = ?`, id)
 	})
 }
