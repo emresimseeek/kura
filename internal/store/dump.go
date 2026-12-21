@@ -344,6 +344,9 @@ func (l *loader) finish(ctx context.Context) error {
 
 // CopyTo writes a consistent copy of a SQLite database to a new file.
 func (db *DB) CopyTo(ctx context.Context, path string) error {
+	if err := private(path); err != nil {
+		return err
+	}
 	return db.Q().Exec(ctx, `VACUUM INTO ?`, path)
 }
 
