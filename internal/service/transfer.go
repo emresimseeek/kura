@@ -230,12 +230,11 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 		return Download{}, err
 	}
 	// Viewers, limited keys and limited members do not see addresses of other people.
-	var limited bool
-	if err := q.Get(ctx, &limited, `SELECT limited FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
-		acc.Project.WorkspaceID, a.UserID); err != nil {
-		return Download{}, orNotFound(err)
+	limited, err := s.limitedIn(ctx, q, a, acc.Project.WorkspaceID)
+	if err != nil {
+		return Download{}, err
 	}
-	emails := acc.WorkspaceRole != "viewer" && !a.limited() && !limited
+	emails := acc.WorkspaceRole != "viewer" && !limited
 	// Drafts are only for people who can write.
 	drafts := acc.Level >= canWrite
 	name := acc.Project.Key
