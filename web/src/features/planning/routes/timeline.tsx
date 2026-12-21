@@ -279,6 +279,8 @@ function TimelineRow({
     setDrag(null);
   };
   const onKeyDown = (event: KeyboardEvent) => {
+    // Enter also arrives as a click, and only the click that ends a drag must not open the issue.
+    moved.current = false;
     const by = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
     if (!by || !event.shiftKey || !writable) return;
     event.preventDefault();
