@@ -39,6 +39,7 @@ import { formatDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { FieldInput } from "./detail/field-input";
 import { Property, readNumber } from "./detail/parts";
+import { RepeatPicker, repeatText } from "./detail/repeat";
 import { useLookup } from "./lookup";
 import type { NewIssueOptions } from "./new-issue";
 import { openIssue } from "./open-issue";
@@ -214,8 +215,15 @@ function NewIssueForm({
   const points = readNumber(estimate);
   const estimateInvalid = estimate.trim() !== "" && !(points >= 0);
   const needsParent = type?.level === "subtask" && !values.parent_id;
+  const datesInvalid = Boolean(
+    values.start_date && values.due_date && values.start_date > values.due_date,
+  );
   const ready =
-    text.title.trim() !== "" && missing.length === 0 && !needsParent && !estimateInvalid;
+    text.title.trim() !== "" &&
+    missing.length === 0 &&
+    !needsParent &&
+    !estimateInvalid &&
+    !datesInvalid;
 
   const submit = () => {
     setTried(true);
@@ -378,6 +386,19 @@ function NewIssueForm({
               />
             </Property>
           )}
+          <Property label={t("issues.field.start")}>
+            <DatePicker
+              label={t("issues.field.start")}
+              value={values.start_date ?? null}
+              onChange={(day) => change({ start_date: day ?? undefined })}
+              trigger={
+                <Choice
+                  label={t("issues.field.start")}
+                  text={values.start_date && formatDay(values.start_date)}
+                />
+              }
+            />
+          </Property>
           <Property label={t("issues.field.due")}>
             <DatePicker
               label={t("issues.field.due")}
@@ -388,6 +409,18 @@ function NewIssueForm({
                 <Choice
                   label={t("issues.field.due")}
                   text={values.due_date && formatDay(values.due_date)}
+                />
+              }
+            />
+          </Property>
+          <Property label={t("issues.field.repeat")}>
+            <RepeatPicker
+              value={values.recurrence ?? null}
+              onChange={(rule) => change({ recurrence: rule || undefined })}
+              trigger={
+                <Choice
+                  label={t("issues.field.repeat")}
+                  text={repeatText(values.recurrence ?? null) ?? undefined}
                 />
               }
             />
@@ -422,6 +455,11 @@ function NewIssueForm({
                 ...missing.map((field) => field.name),
               ].join(", "),
             })}
+          </p>
+        )}
+        {datesInvalid && (
+          <p role="alert" className="text-destructive">
+            {t("planning.dates.order")}
           </p>
         )}
         <FormError error={create.error} />

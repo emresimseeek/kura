@@ -1,5 +1,5 @@
 import { Repeat } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactElement, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -58,7 +58,6 @@ export function RepeatProperty({
   editable: boolean;
   onChange: (rule: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const label = t("issues.field.repeat");
   const button = (
     <Value
@@ -68,23 +67,37 @@ export function RepeatProperty({
       editable={editable}
     />
   );
+  return (
+    <Property label={label}>
+      {editable ? <RepeatPicker value={value} onChange={onChange} trigger={button} /> : button}
+    </Property>
+  );
+}
+
+/** Sets the rule in a popover. An empty rule stops the repeating. */
+export function RepeatPicker({
+  value,
+  onChange,
+  trigger,
+}: {
+  value: string | null;
+  onChange: (rule: string) => void;
+  /** A button. It must accept a ref and click props. */
+  trigger: ReactElement;
+}) {
+  const [open, setOpen] = useState(false);
+  const label = t("issues.field.repeat");
   const save = (rule: string) => {
     onChange(rule);
     setOpen(false);
   };
   return (
-    <Property label={label}>
-      {editable ? (
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger asChild>{button}</PopoverTrigger>
-          <PopoverContent align="start" className="w-80" aria-label={label}>
-            <RepeatForm value={value} onSave={save} />
-          </PopoverContent>
-        </Popover>
-      ) : (
-        button
-      )}
-    </Property>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent align="start" className="w-80" aria-label={label}>
+        <RepeatForm value={value} onSave={save} />
+      </PopoverContent>
+    </Popover>
   );
 }
 
