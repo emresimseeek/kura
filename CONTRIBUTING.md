@@ -11,7 +11,8 @@ before changing what they cover:
 
 ## Setup
 
-You need Go (the version in `go.mod`), Node.js 26 and pnpm 12.
+You need Go (the version in `go.mod`), Node.js 26 and pnpm 12, which
+switches to the version in `web/package.json`.
 
 | Command | What it does |
 |---|---|
@@ -37,6 +38,10 @@ KURA_TEST_POSTGRES_URL='postgres://user:password@localhost:5432/postgres?sslmode
 - Migrations only move forward. Never edit a released one.
 - Interface texts exist in English and Turkish.
 - Test data is made up.
+- Pin every dependency to an exact version, without `^` or `~`, and images and
+  actions to a digest or commit as well. Take only versions that have been public
+  for at least 14 days, unless a younger one is the only fix for a known
+  vulnerability.
 - Add user-visible changes to [CHANGELOG.md](CHANGELOG.md).
 
 ## Commits and pull requests
