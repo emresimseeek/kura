@@ -1,25 +1,74 @@
 import { ApiError } from "@/api/client";
-import { type MessageKey, t } from "@/i18n";
+import type { ErrorCode } from "@/api/types";
+import { t } from "@/i18n";
 
-const known: Record<string, MessageKey> = {
-  network: "common.error.network",
-  unauthenticated: "common.error.unauthenticated",
-  stale: "common.error.stale",
-  not_found: "common.error.not_found",
-  forbidden: "common.error.forbidden",
-  rate_limited: "common.error.rate_limited",
-  bad_credentials: "common.error.bad_credentials",
-  bad_code: "common.error.bad_code",
-  bad_password: "common.error.bad_password",
-  expired: "common.error.expired",
-  archived: "common.error.archived",
-};
+/** Texts for one place that say more than the general ones, by code. */
+export type ErrorMessages = Partial<Record<ErrorCode, string>>;
 
-/** What to show for any failure. Known codes are translated, the rest is the server's own text. */
-export function errorMessage(error: unknown): string {
-  if (!(error instanceof ApiError)) return t("common.error.unknown");
-  const key = known[error.code];
-  // Known messages take no variables, which the general key type cannot tell.
-  if (key) return t(key as "common.error.unknown");
-  return error.detail || t("common.error.unknown");
+/** What to show for a code, for example of an issue that a bulk change left out. */
+export function codeMessage(code: ErrorCode, detail = ""): string {
+  switch (code) {
+    case "internal":
+    case "bad_response":
+      return t("common.error.unknown");
+    case "invalid":
+      // The detail names the field. It is English, but the only text that says what to change.
+      return detail ? t("common.error.invalid", { detail }) : t("common.error.invalidInput");
+    case "unknown":
+      return detail || t("common.error.unknown");
+    default:
+      // A newer server can send a code that has no text here.
+      return code in texts ? texts[code]() : detail || t("common.error.unknown");
+  }
 }
+
+/** What to show for any failure. */
+export function errorMessage(error: unknown, messages: ErrorMessages = {}): string {
+  if (!(error instanceof ApiError)) return t("common.error.unknown");
+  return messages[error.code] ?? codeMessage(error.code, error.detail);
+}
+
+const texts: Record<
+  Exclude<ErrorCode, "internal" | "bad_response" | "invalid" | "unknown">,
+  () => string
+> = {
+  network: () => t("common.error.network"),
+  unauthenticated: () => t("common.error.unauthenticated"),
+  two_factor_required: () => t("common.error.two_factor_required"),
+  bad_credentials: () => t("common.error.bad_credentials"),
+  bad_code: () => t("common.error.bad_code"),
+  bad_key: () => t("common.error.bad_key"),
+  forbidden: () => t("common.error.forbidden"),
+  session_required: () => t("common.error.session_required"),
+  bad_origin: () => t("common.error.bad_origin"),
+  bad_password: () => t("common.error.bad_password"),
+  registration_closed: () => t("common.error.registration_closed"),
+  email_unverified: () => t("common.error.email_unverified"),
+  wrong_email: () => t("common.error.wrong_email"),
+  not_linked: () => t("common.error.not_linked"),
+  disabled: () => t("common.error.disabled"),
+  not_found: () => t("common.error.not_found"),
+  stale: () => t("common.error.stale"),
+  exists: () => t("common.error.exists"),
+  ambiguous: () => t("common.error.ambiguous"),
+  archived: () => t("common.error.archived"),
+  deleted: () => t("common.error.deleted"),
+  not_deleted: () => t("common.error.not_deleted"),
+  parent_deleted: () => t("common.error.parent_deleted"),
+  in_use: () => t("common.error.in_use"),
+  needed: () => t("common.error.needed"),
+  transition: () => t("common.error.transition"),
+  wrong_state: () => t("common.error.wrong_state"),
+  last_owner: () => t("common.error.last_owner"),
+  last_admin: () => t("common.error.last_admin"),
+  last_sign_in: () => t("common.error.last_sign_in"),
+  already_on: () => t("common.error.already_on"),
+  already_linked: () => t("common.error.already_linked"),
+  already_set_up: () => t("common.error.already_set_up"),
+  no_email: () => t("common.error.no_email"),
+  expired: () => t("common.error.expired"),
+  too_large: () => t("common.error.too_large"),
+  rate_limited: () => t("common.error.rate_limited"),
+  oauth_expired: () => t("common.error.oauth_expired"),
+  oauth_failed: () => t("common.error.oauth_failed"),
+};

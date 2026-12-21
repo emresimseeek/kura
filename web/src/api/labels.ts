@@ -29,10 +29,17 @@ export function useUpdateLabel(workspaceId: string) {
   });
 }
 
+/** Takes the label off every issue and page too. Needs the right to manage the workspace. */
 export function useDeleteLabel(workspaceId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.delete(`/labels/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.labels(workspaceId) }),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.labels(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: keys.issues(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: ["issue"] }),
+        queryClient.invalidateQueries({ queryKey: ["page"] }),
+      ]),
   });
 }

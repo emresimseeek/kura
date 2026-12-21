@@ -13,24 +13,46 @@ export function reconnectDelay(attempt: number, random = Math.random()): number 
   return Math.round(full * (0.5 + random / 2));
 }
 
-/** The query keys a message makes stale. */
-export function staleKeys(message: LiveMessage): QueryKey[] {
-  const { workspace_id: workspace, project_id: project, issue_id: issue, page_id: page } = message;
-  const stale: QueryKey[] = [keys.notifications];
-  if (!workspace) return [...stale, keys.workspaces, keys.account];
+/** Every query about any issue or page. An open issue can be cached by ID or by key. */
+const openItems: QueryKey[] = [["issue"], ["page"]];
 
-  if (!issue && !page) {
-    stale.push(keys.workspace(workspace), keys.issues(workspace), ["pages"]);
-    if (!project) stale.push(keys.workspaces);
-  } else {
-    // An issue shows its pages, parent and links, and a page shows its issues. An open issue can
-    // be cached by ID or by key, so both groups are refreshed whole. Only what is on screen loads.
-    stale.push(["issue"], ["page"], keys.trash(workspace));
+/** The query keys a message makes stale. Only what is on screen loads again. */
+export function staleKeys(message: LiveMessage): QueryKey[] {
+  const { kind, workspace_id: workspace, project_id: project } = message;
+  if (kind === "notification") return [keys.notifications];
+  if (!workspace) return [keys.workspaces, keys.account];
+
+  switch (kind) {
+    case "issue.moved":
+      return [keys.issues(workspace), ...openItems];
+    case "filter.updated":
+      return [keys.filters(workspace)];
+    case "template.updated":
+      return [keys.templates(workspace)];
+    case "label.updated":
+      // A deleted label also disappears from issues and pages.
+      return [keys.labels(workspace), keys.issues(workspace), ...openItems];
   }
-  if (issue) stale.push(keys.issues(workspace), keys.projects(workspace), ["sprint"]);
-  if (page) stale.push(["pages"]);
-  if (project && !page) stale.push(keys.project(project));
-  return stale;
+
+  const history: QueryKey[] = [
+    [...keys.workspace(workspace), "activity"],
+    [...keys.workspace(workspace), "search"],
+  ];
+  if (message.page_id) {
+    // An issue shows the pages that mention it.
+    return [["pages"], ...openItems, keys.trash(workspace), ...history];
+  }
+  if (message.issue_id) {
+    // Projects count their issues, and sprints and releases do too. A page shows its issues.
+    const stale: QueryKey[] = [keys.issues(workspace), keys.projects(workspace), ["sprint"]];
+    if (project) stale.push(keys.project(project));
+    return [...stale, ...openItems, keys.trash(workspace), ...history];
+  }
+  // A project, its settings or its sprints changed, or a member or the workspace itself. The last
+  // two can change what the person may see, so nothing of the workspace is kept.
+  const stale: QueryKey[] = [keys.workspace(workspace), keys.issues(workspace), ["pages"]];
+  if (project) return [...stale, keys.project(project), ["sprint"], ...openItems];
+  return [...stale, keys.workspaces, ["project"], ...openItems];
 }
 
 /** Keeps the cache current while signed in. Returns a function that closes the connection. */
@@ -69,6 +91,10 @@ export function connectLive(queryClient: QueryClient): () => void {
     };
     socket.onclose = () => {
       if (closed) return;
+      // The server also closes the connection when the session ends. Loading the account finds out.
+      if (!missedMessages) {
+        void queryClient.invalidateQueries({ queryKey: keys.account, exact: true });
+      }
       missedMessages = true;
       reconnectTimer = setTimeout(connect, reconnectDelay(attempt));
       attempt += 1;

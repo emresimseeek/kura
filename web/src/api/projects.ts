@@ -2,6 +2,7 @@ import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/r
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
+  Color,
   CustomField,
   CustomFieldType,
   FieldValue,
@@ -9,6 +10,8 @@ import type {
   IssueTypeLevel,
   Project,
   ProjectDetail,
+  ProjectMember,
+  ProjectMoveResult,
   ProjectRole,
   Status,
   StatusCategory,
@@ -16,6 +19,18 @@ import type {
   TransitionInput,
   Visibility,
 } from "./types";
+
+type ProjectState = Pick<Project, "access" | "archived_at">;
+
+/** Issues, pages, sprints and the like. An archived project is read-only. */
+export function canWriteProject(project: ProjectState): boolean {
+  return project.access !== "read" && project.archived_at === null;
+}
+
+/** Settings, members, statuses, types, transitions, fields and permanent deletion. */
+export function canManageProject(project: Pick<Project, "access">): boolean {
+  return project.access === "manage";
+}
 
 /** Includes archived projects. */
 export function projectsQuery(workspaceId: string) {
@@ -50,6 +65,7 @@ export function useProjectDetail(id: string | undefined) {
 
 export interface ProjectCreate {
   name: string;
+  /** Made from the name when it is left out. */
   key?: string;
   description?: string;
   icon?: string;
@@ -68,7 +84,7 @@ export function useCreateProject(workspaceId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: ProjectCreate) =>
-      api.post<Project>(`/workspaces/${workspaceId}/projects`, input),
+      api.post<ProjectDetail>(`/workspaces/${workspaceId}/projects`, input),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.workspace(workspaceId) }),
     meta: { silent: true },
   });
@@ -97,6 +113,22 @@ export function useUpdateProject(projectId: string) {
   );
 }
 
+/**
+ * Moves the project to another workspace, with its wiki, files and history. The answer says how
+ * many issues lost their assignee.
+ */
+export function useMoveProject(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { workspace_id: string; key?: string }) =>
+      api.post<ProjectMoveResult>(`/projects/${projectId}/move`, input),
+    // Two workspaces changed, and so did the addresses of the issues and pages.
+    onSuccess: () => queryClient.invalidateQueries(),
+    meta: { silent: true },
+  });
+}
+
+/** Immediate and permanent. */
 export function useDeleteProject(workspaceId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -107,7 +139,7 @@ export function useDeleteProject(workspaceId: string) {
 
 export function useSetProjectMember(projectId: string) {
   return useProjectChange(projectId, (input: { userId: string; role: ProjectRole }) =>
-    api.put(`/projects/${projectId}/members/${input.userId}`, { role: input.role }),
+    api.put<ProjectMember>(`/projects/${projectId}/members/${input.userId}`, { role: input.role }),
   );
 }
 
@@ -122,7 +154,7 @@ export interface StatusInput {
   id?: string;
   name?: string;
   category?: StatusCategory;
-  color?: string;
+  color?: Color;
   icon?: string;
   after_id?: string;
 }
@@ -138,8 +170,11 @@ export interface IssueTypeInput {
 export interface CustomFieldInput {
   id?: string;
   name?: string;
+  /** Only for a new field. */
   type?: CustomFieldType;
   options?: string[];
+  /** Options that stay on issues that have them but are not offered any more. */
+  hidden_options?: string[];
   default_value?: FieldValue;
   required?: boolean;
   after_id?: string;

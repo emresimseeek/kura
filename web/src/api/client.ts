@@ -1,12 +1,15 @@
+import type { ErrorCode } from "./types";
+
 const base = "/api/v1";
 
 export class ApiError extends Error {
   readonly status: number;
-  readonly code: string;
+  readonly code: ErrorCode;
+  /** English, for the codes that have no text of their own. */
   readonly detail: string;
 
   /** Status 0 with code "network" means the server could not be reached. */
-  constructor(status: number, code: string, detail: string) {
+  constructor(status: number, code: ErrorCode, detail: string) {
     super(detail || code);
     this.name = "ApiError";
     this.status = status;
@@ -15,12 +18,15 @@ export class ApiError extends Error {
   }
 }
 
-export function isApiError(error: unknown, code?: string): error is ApiError {
+export function isApiError(error: unknown, code?: ErrorCode): error is ApiError {
   return error instanceof ApiError && (code === undefined || error.code === code);
 }
 
 type QueryValue = string | number | boolean | readonly string[] | null | undefined;
-/** Empty strings, empty lists, null and undefined are left out. Lists are comma separated. */
+/**
+ * Empty strings, empty lists, null and undefined are left out. Lists are comma separated, and
+ * commas inside the values of a custom field ("field.ID") are escaped.
+ */
 export type Query = { [name: string]: QueryValue };
 
 export function withQuery(path: string, query?: object): string {
@@ -28,7 +34,9 @@ export function withQuery(path: string, query?: object): string {
   for (const [name, value] of Object.entries((query ?? {}) as Query)) {
     if (value === null || value === undefined || value === "") continue;
     if (typeof value === "object" && value.length === 0) continue;
-    params.set(name, String(value));
+    const fieldValues = name.startsWith("field.") && typeof value === "object";
+    const items = fieldValues ? value.map((item) => item.replaceAll(",", "\\,")) : value;
+    params.set(name, String(items));
   }
   const text = params.toString();
   return text ? `${path}?${text}` : path;
@@ -56,11 +64,12 @@ async function request<T>(method: string, path: string, init: RequestInit = {}):
     body = text ? JSON.parse(text) : undefined;
   } catch {
     // A proxy in front of the server can answer with HTML. That is never a valid answer.
-    throw new ApiError(response.status, "bad_response", response.statusText);
+    const code = response.status === 413 ? "too_large" : "bad_response";
+    throw new ApiError(response.status, code, response.statusText);
   }
   if (response.ok) return body as T;
 
-  const problem = (body ?? {}) as { code?: string; detail?: string };
+  const problem = (body ?? {}) as { code?: ErrorCode; detail?: string };
   const error = new ApiError(
     response.status,
     problem.code ?? "unknown",

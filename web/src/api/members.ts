@@ -1,7 +1,19 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useAccount } from "./account";
 import { api } from "./client";
 import { keys } from "./keys";
-import type { Invitation, Member, NewInvitation, User, WorkspaceRole } from "./types";
+import type {
+  Invitation,
+  InvitationRole,
+  Member,
+  NewInvitation,
+  Person,
+  User,
+  Workspace,
+  WorkspaceRole,
+} from "./types";
+import { canManageWorkspace, canWriteWorkspace } from "./workspaces";
 
 export function membersQuery(workspaceId: string) {
   return queryOptions({
@@ -16,12 +28,51 @@ export function useMembers(workspaceId: string) {
   return useQuery(membersQuery(workspaceId));
 }
 
-/** Finds a user by ID. Undefined while loading and for people who left the workspace. */
+export function peopleQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: keys.people(workspaceId),
+    queryFn: ({ signal }) =>
+      api.get<Person[]>(`/workspaces/${workspaceId}/people`, undefined, signal),
+  });
+}
+
+/**
+ * Finds the person behind an ID, former members included. Undefined while loading, and for null,
+ * which belongs to a deleted account.
+ */
 export function useFindUser(
   workspaceId: string,
-): (id: string | null | undefined) => User | undefined {
-  const { data } = useMembers(workspaceId);
-  return (id) => (id ? data?.find((member) => member.user.id === id)?.user : undefined);
+): (id: string | null | undefined) => Person | undefined {
+  const { data } = useQuery(peopleQuery(workspaceId));
+  return useMemo(() => {
+    const people = new Map(data?.map((person) => [person.id, person]));
+    return (id) => (id ? people.get(id) : undefined);
+  }, [data]);
+}
+
+export interface WorkspaceAccess {
+  /** Issues, pages, labels, templates and agents. */
+  write: boolean;
+  /** Settings, members and invitations. */
+  manage: boolean;
+  /**
+   * Sees only some projects, and neither the shared wiki nor workspace templates.
+   * Undefined until it is known.
+   */
+  limited: boolean | undefined;
+  createProjects: boolean;
+}
+
+/** What the signed-in person may do in a workspace. A project has its own access. */
+export function useWorkspaceAccess(workspace: Workspace): WorkspaceAccess {
+  const account = useAccount();
+  const manage = canManageWorkspace(workspace);
+  // Only members and viewers can be limited.
+  const members = useQuery({ ...membersQuery(workspace.id), enabled: !manage });
+  const own = members.data?.find((member) => member.user.id === account.id);
+  const limited = manage || members.isError ? false : members.data && (own?.limited ?? false);
+  const write = canWriteWorkspace(workspace);
+  return { write, manage, limited, createProjects: write && limited === false };
 }
 
 function useMembersChange<Input, Result>(
@@ -31,16 +82,32 @@ function useMembersChange<Input, Result>(
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.members(workspaceId) }),
+    // The change can be about the person's own role, and projects list their members too.
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.members(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: keys.people(workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: keys.workspaces }),
+        queryClient.invalidateQueries({ queryKey: ["project"] }),
+      ]),
   });
 }
 
+export interface MemberInput {
+  userId: string;
+  role?: WorkspaceRole;
+  /** With project_ids. Only a member or viewer can be limited. */
+  limited?: boolean;
+  project_ids?: string[];
+}
+
 export function useUpdateMember(workspaceId: string) {
-  return useMembersChange(workspaceId, (input: { userId: string; role: WorkspaceRole }) =>
-    api.patch(`/workspaces/${workspaceId}/members/${input.userId}`, { role: input.role }),
+  return useMembersChange(workspaceId, ({ userId, ...input }: MemberInput) =>
+    api.patch<Member>(`/workspaces/${workspaceId}/members/${userId}`, input),
   );
 }
 
+/** With the person's own ID it leaves the workspace. */
 export function useRemoveMember(workspaceId: string) {
   return useMembersChange(workspaceId, (userId: string) =>
     api.delete(`/workspaces/${workspaceId}/members/${userId}`),
@@ -67,11 +134,18 @@ export function useInvitations(workspaceId: string) {
   });
 }
 
+export interface InvitationInput {
+  email: string;
+  role: InvitationRole;
+  /** Limits a member or viewer to these projects. */
+  project_ids?: string[];
+}
+
 /** The answer holds the invitation link. The server shows it only this once. */
 export function useCreateInvitation(workspaceId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: { email: string; role: WorkspaceRole }) =>
+    mutationFn: (input: InvitationInput) =>
       api.post<NewInvitation>(`/workspaces/${workspaceId}/invitations`, input),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.invitations(workspaceId) }),
   });
@@ -81,6 +155,15 @@ export function useDeleteInvitation(workspaceId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.delete(`/invitations/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.invitations(workspaceId) }),
+  });
+}
+
+/** Makes a new link, shown only this once. The old one stops working. */
+export function useRenewInvitation(workspaceId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<NewInvitation>(`/invitations/${id}/renew`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.invitations(workspaceId) }),
   });
 }

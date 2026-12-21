@@ -1,17 +1,19 @@
 import { CircleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { errorMessage } from "@/lib/errors";
+import { type ErrorMessages, errorMessage } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 interface ErrorStateProps {
   error: unknown;
   onRetry?: () => void;
   title?: string;
+  /** Texts that fit this place better than the general ones, by code. */
+  messages?: ErrorMessages;
   className?: string;
 }
 
-export function ErrorState({ error, onRetry, title, className }: ErrorStateProps) {
+export function ErrorState({ error, onRetry, title, messages, className }: ErrorStateProps) {
   return (
     <div
       role="alert"
@@ -22,7 +24,7 @@ export function ErrorState({ error, onRetry, title, className }: ErrorStateProps
     >
       <CircleAlert aria-hidden="true" className="mb-2 size-6 text-destructive" strokeWidth={1.5} />
       <p className="font-medium">{title ?? t("common.error.title")}</p>
-      <p className="max-w-sm text-balance text-muted-foreground">{errorMessage(error)}</p>
+      <p className="max-w-sm text-balance text-muted-foreground">{errorMessage(error, messages)}</p>
       {onRetry && (
         <Button variant="outline" size="sm" className="mt-3" onClick={onRetry}>
           {t("common.retry")}
@@ -33,12 +35,12 @@ export function ErrorState({ error, onRetry, title, className }: ErrorStateProps
 }
 
 /** A server error above or below the fields of a form. Renders nothing without one. */
-export function FormError({ error }: { error: unknown }) {
+export function FormError({ error, messages }: { error: unknown; messages?: ErrorMessages }) {
   if (!error) return null;
   return (
     <p role="alert" className="flex items-start gap-1.5 text-destructive text-sm">
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-      {errorMessage(error)}
+      {errorMessage(error, messages)}
     </p>
   );
 }
