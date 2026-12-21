@@ -15,6 +15,10 @@ import (
 type StandardMissing struct {
 	Kind string `json:"kind" enum:"section,field"`
 	Name string `json:"name"`
+	// Label is the name in words, and Guidance the text of the standard below the
+	// heading. Both are for messages and only known where something is refused.
+	Label    string `json:"-"`
+	Guidance string `json:"-"`
 }
 
 // StandardGaps is stored as a JSON list, or as null when nothing is missing, so

@@ -15,6 +15,8 @@ type Problem struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
+	// Missing says what a standard_unmet lacks.
+	Missing []service.StandardMissing `json:"missing,omitempty"`
 }
 
 func (p *Problem) Error() string             { return p.Detail }
@@ -51,7 +53,7 @@ func init() {
 		if len(details) > 0 {
 			message = strings.Join(details, "; ")
 		}
-		return &Problem{status, code, message}
+		return &Problem{Status: status, Code: code, Detail: message}
 	}
 }
 
@@ -64,7 +66,7 @@ func (srv *Server) failure(err error) error {
 	if status >= 500 && code == "internal" {
 		srv.s.Log.Error("request failed", "err", err)
 	}
-	return &Problem{status, code, message}
+	return &Problem{status, code, message, service.MissingOf(err)}
 }
 
 func (srv *Server) writeFailure(w http.ResponseWriter, err error) {
@@ -75,5 +77,5 @@ func (srv *Server) writeFailure(w http.ResponseWriter, err error) {
 func writeError(w http.ResponseWriter, status int, code, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(Problem{status, code, detail})
+	_ = json.NewEncoder(w).Encode(Problem{Status: status, Code: code, Detail: detail})
 }

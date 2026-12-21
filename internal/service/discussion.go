@@ -1075,6 +1075,8 @@ type BulkFailure struct {
 	ID     string `json:"id"`
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
+	// Missing says what a standard_unmet lacks.
+	Missing []StandardMissing `json:"missing,omitempty"`
 }
 
 type BulkResult struct {
@@ -1150,7 +1152,7 @@ func (s *Service) tally(ctx context.Context, out *BulkResult, id string, err err
 	if status >= 500 {
 		s.Log.Error("bulk change failed", "issue", id, "err", err)
 	}
-	out.Failed = append(out.Failed, BulkFailure{id, code, detail})
+	out.Failed = append(out.Failed, BulkFailure{id, code, detail, MissingOf(err)})
 	return nil
 }
 

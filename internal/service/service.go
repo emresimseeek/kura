@@ -74,11 +74,15 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Missing says what a standard_unmet lacks.
+	Missing []StandardMissing
 }
 
 func (e *Error) Error() string { return e.Message }
 
-func fail(status int, code, message string) error { return &Error{status, code, message} }
+func fail(status int, code, message string) error {
+	return &Error{Status: status, Code: code, Message: message}
+}
 
 func invalid(message string) error { return fail(http.StatusUnprocessableEntity, "invalid", message) }
 
@@ -110,6 +114,15 @@ func StatusOf(err error) (status int, code, message string) {
 		return e.Status, e.Code, e.Message
 	}
 	return http.StatusInternalServerError, "internal", "Something went wrong on the server"
+}
+
+// MissingOf returns what is missing according to a standard_unmet error.
+func MissingOf(err error) []StandardMissing {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Missing
+	}
+	return nil
 }
 
 func randomToken(prefix string) string {
