@@ -21,11 +21,13 @@ const storedGroup = persisted<string>("my-issues-group", "category");
 const storedSort = persisted<string>("my-issues-sort", "priority");
 const showDone = persisted("my-issues-done", false);
 
+const without = ["assignee_id"] as const;
+
 /** What is assigned to the person, in every project of the workspace. */
 export default function MyIssuesRoute() {
   const workspace = useWorkspace();
   const account = useAccount();
-  const { filters, setFilters } = useIssueFilters();
+  const { filters, setFilters } = useIssueFilters(without);
   const groupBy = known(storedGroup.use(), groupings);
   const sort = known(storedSort.use(), sorts);
   const done = showDone.use();
@@ -53,7 +55,7 @@ export default function MyIssuesRoute() {
             workspaceId={workspace.id}
             filters={filters}
             onChange={setFilters}
-            without={["assignee_id"]}
+            without={without}
           />
           <DisplayMenu>
             <GroupChoice value={groupBy} options={groupings} onChange={storedGroup.set} />

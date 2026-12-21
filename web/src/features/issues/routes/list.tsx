@@ -34,7 +34,7 @@ export default function ListRoute() {
     ...filters,
     project_id: project.id,
     sort,
-    ...(done ? {} : { category: ["!done"] }),
+    ...(done || filters.category || filters.status_id ? {} : { category: ["!done"] }),
     ...(archived ? { archived } : {}),
   };
   const issues = useIssues(workspace.id, query);

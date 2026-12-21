@@ -4,25 +4,28 @@ import { useIssues } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useMembers } from "@/api/members";
 import { useReleases, useSprints } from "@/api/planning";
-import { useProjectDetail } from "@/api/projects";
-import type { ProjectDetail } from "@/api/types";
+import { useProjectDetail, useProjects } from "@/api/projects";
+import type { CustomField, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { ColorDot } from "@/components/label-badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
-import { formatDay } from "@/lib/format";
+import { formatDay, formatNumber } from "@/lib/format";
 import {
   categories,
+  changeFilters,
+  type FilterName,
   hasFilters,
   type IssueFilters,
-  readFilters,
   splitNegation,
   withNegation,
 } from "./filters";
-import { type Option, OptionList, OptionPicker } from "./picker";
+import { type Option, OptionList } from "./picker";
 import { none, priorityOptions, statusOptions, typeOptions } from "./property-pickers";
 import { SavedFilters } from "./saved-filters";
 
@@ -33,10 +36,10 @@ interface IssueFilterBarProps {
   filters: IssueFilters;
   onChange: (next: IssueFilters) => void;
   /** Filters that make no sense on this screen, such as the sprint on a sprint board. */
-  without?: (keyof IssueFilters)[];
+  without?: readonly FilterName[];
 }
 
-type ListKey =
+type ListName =
   | "status_id"
   | "category"
   | "type_id"
@@ -47,14 +50,45 @@ type ListKey =
   | "parent_id"
   | "release_id"
   | `field.${string}`;
+type EmptyName = `field_empty.${string}`;
+/** A filter for whether there is a value at all. */
+type PresenceName = "due_date" | "start_date" | EmptyName;
+type RangeStart = "due_from" | "start_from" | `field_from.${string}`;
+type RangeEnd = "due_to" | "start_to" | `field_to.${string}`;
 
-interface Dimension {
-  key: ListKey;
-  label: string;
-  options: Option[];
+/** Something to filter by, with the control that fits its values. */
+type Dimension = { label: string } & (
+  | { kind: "options"; name: ListName; options: Option[]; single?: boolean; presence?: EmptyName }
+  | {
+      kind: "range";
+      name: RangeStart;
+      end: RangeEnd;
+      presence: PresenceName;
+      type: "date" | "number";
+    }
+  | { kind: "text"; name: `field.${string}`; presence: EmptyName }
+  | { kind: "standard"; name: "standard" }
+);
+
+/** Every filter that belongs to a dimension. */
+function namesOf(dimension: Dimension): FilterName[] {
+  switch (dimension.kind) {
+    case "options":
+      return dimension.presence ? [dimension.name, dimension.presence] : [dimension.name];
+    case "range":
+      return [dimension.name, dimension.end, dimension.presence];
+    case "text":
+      return [dimension.name, dimension.presence];
+    case "standard":
+      return [dimension.name];
+  }
 }
 
-const dueKey = "due";
+const isActive = (dimension: Dimension, filters: IssueFilters) =>
+  namesOf(dimension).some((name) => filters[name] !== undefined);
+
+const cleared = (dimension: Dimension) =>
+  Object.fromEntries(namesOf(dimension).map((name) => [name, undefined]));
 
 export function IssueFilterBar({
   workspaceId,
@@ -63,25 +97,43 @@ export function IssueFilterBar({
   onChange,
   without = [],
 }: IssueFilterBarProps) {
-  const dimensions = useDimensions(workspaceId, projectId).filter(
-    (dimension) => !without.includes(dimension.key),
+  const { dimensions, loading } = useDimensions(workspaceId, projectId);
+  // What cannot be chosen any more, such as a deleted sprint, still shows while it filters.
+  const offered = dimensions.filter(
+    (dimension) =>
+      !without.includes(dimension.name) &&
+      (dimension.kind !== "options" ||
+        dimension.options.length > 0 ||
+        isActive(dimension, filters)),
   );
-  const active = dimensions.filter((dimension) => filters[dimension.key] !== undefined);
-  const hasDue = filters.due_from !== undefined || filters.due_to !== undefined;
+  const active = offered.filter((dimension) => isActive(dimension, filters));
+  const known = new Set<string>(["q", ...offered.flatMap(namesOf)]);
+  const unknown = loading ? [] : Object.keys(filters).filter((name) => !known.has(name));
 
   return (
     <search aria-label={t("issues.filter.label")} className="flex min-w-0 flex-wrap gap-1.5">
       <SearchInput value={filters.q ?? ""} onChange={(q) => onChange({ ...filters, q })} />
-      <AddFilter dimensions={dimensions} filters={filters} onChange={onChange} />
+      <AddFilter dimensions={offered} filters={filters} onChange={onChange} />
       {active.map((dimension) => (
         <FilterChip
-          key={dimension.key}
+          key={dimension.name}
           dimension={dimension}
-          value={filters[dimension.key] ?? []}
-          onChange={(next) => onChange(readFilters({ ...filters, [dimension.key]: next }))}
+          filters={filters}
+          onChange={onChange}
         />
       ))}
-      {hasDue && <DueChip filters={filters} onChange={onChange} />}
+      {unknown.length > 0 && (
+        <Chip
+          label={t("issues.filter.unknown")}
+          onRemove={() =>
+            onChange(
+              changeFilters(filters, Object.fromEntries(unknown.map((name) => [name, undefined]))),
+            )
+          }
+        >
+          <span className="pl-2 text-muted-foreground">{t("issues.filter.unknown")}</span>
+        </Chip>
+      )}
       {hasFilters(filters) && (
         <Button variant="ghost" onClick={() => onChange({})}>
           {t("issues.filter.clear")}
@@ -107,9 +159,14 @@ export function useEpics(workspaceId: string, project: ProjectDetail | undefined
   );
 }
 
-/** What can be filtered. Statuses, types and sprints belong to one project. */
-function useDimensions(workspaceId: string, projectId: string | undefined): Dimension[] {
-  const project = useProjectDetail(projectId).data;
+/** What can be filtered. Statuses, types, sprints and custom fields belong to one project. */
+function useDimensions(
+  workspaceId: string,
+  projectId: string | undefined,
+): { dimensions: Dimension[]; loading: boolean } {
+  const detail = useProjectDetail(projectId);
+  const project = detail.data;
+  const projects = useProjects(workspaceId).data ?? [];
   const members = useMembers(workspaceId).data ?? [];
   const labels = useLabels(workspaceId).data ?? [];
   const sprints = useSprints(project?.sprints_enabled ? projectId : undefined).data ?? [];
@@ -130,28 +187,41 @@ function useDimensions(workspaceId: string, projectId: string | undefined): Dime
     })),
   ];
 
-  const all: Dimension[] = [
+  const standards = project
+    ? project.standards_enabled
+    : !projectId && projects.some((item) => item.standards_enabled);
+
+  const dimensions: Dimension[] = [
     {
-      key: "status_id",
+      kind: "options",
+      name: "status_id",
       label: t("issues.field.status"),
       options: project ? statusOptions(project) : [],
     },
     {
-      key: "category",
+      kind: "options",
+      name: "category",
       label: t("issues.field.status"),
       options: projectId
         ? []
         : categories.map((value) => ({ value, label: t(`common.category.${value}`) })),
     },
-    { key: "priority", label: t("issues.field.priority"), options: priorityOptions() },
-    { key: "assignee_id", label: t("issues.field.assignee"), options: people },
     {
-      key: "type_id",
+      kind: "options",
+      name: "priority",
+      label: t("issues.field.priority"),
+      options: priorityOptions(),
+    },
+    { kind: "options", name: "assignee_id", label: t("issues.field.assignee"), options: people },
+    {
+      kind: "options",
+      name: "type_id",
       label: t("issues.field.type"),
       options: project ? typeOptions(project) : [],
     },
     {
-      key: "label_id",
+      kind: "options",
+      name: "label_id",
       label: t("issues.field.labels"),
       options: labels.map((label) => ({
         value: label.id,
@@ -160,7 +230,8 @@ function useDimensions(workspaceId: string, projectId: string | undefined): Dime
       })),
     },
     {
-      key: "parent_id",
+      kind: "options",
+      name: "parent_id",
       label: t("issues.field.epic"),
       options: epics.length
         ? [
@@ -170,7 +241,8 @@ function useDimensions(workspaceId: string, projectId: string | undefined): Dime
         : [],
     },
     {
-      key: "sprint_id",
+      kind: "options",
+      name: "sprint_id",
       label: t("issues.field.sprint"),
       options: sprints.length
         ? [
@@ -181,26 +253,114 @@ function useDimensions(workspaceId: string, projectId: string | undefined): Dime
         : [],
     },
     {
-      key: "release_id",
+      kind: "options",
+      name: "release_id",
       label: t("issues.field.releases"),
       options: releases.map((release) => ({ value: release.id, label: release.name })),
     },
-    ...(project?.fields ?? []).map((field) => ({
-      key: `field.${field.id}` as const,
-      label: field.name,
-      options: field.options.map((option) => ({ value: option, label: option })),
-    })),
+    {
+      kind: "range",
+      name: "due_from",
+      end: "due_to",
+      presence: "due_date",
+      type: "date",
+      label: t("issues.field.due"),
+    },
+    {
+      kind: "range",
+      name: "start_from",
+      end: "start_to",
+      presence: "start_date",
+      type: "date",
+      label: t("issues.field.start"),
+    },
+    ...(standards
+      ? [
+          {
+            kind: "standard" as const,
+            name: "standard" as const,
+            label: t("issues.filter.standard"),
+          },
+        ]
+      : []),
+    ...(project?.fields ?? []).map((field) => fieldDimension(field, people)),
   ];
-  return all.filter((dimension) => dimension.options.length > 0);
+  return { dimensions, loading: detail.isLoading };
 }
 
-function SearchInput({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (value: string | undefined) => void;
-}) {
+/** The control for a custom field follows its type. */
+function fieldDimension(field: CustomField, people: Option[]): Dimension {
+  const label = field.name;
+  const name = `field.${field.id}` as const;
+  const presence = `field_empty.${field.id}` as const;
+  switch (field.type) {
+    case "text":
+    case "url":
+      return { kind: "text", name, presence, label };
+    case "number":
+    case "date":
+      return {
+        kind: "range",
+        name: `field_from.${field.id}`,
+        end: `field_to.${field.id}`,
+        presence,
+        type: field.type,
+        label,
+      };
+    case "checkbox":
+      return {
+        kind: "options",
+        name,
+        single: true,
+        options: [
+          { value: "true", label: t("issues.filter.checked") },
+          { value: "false", label: t("issues.filter.unchecked") },
+        ],
+        label,
+      };
+    case "user":
+      return {
+        kind: "options",
+        name,
+        presence,
+        options: people.filter((option) => option.value !== "none"),
+        label,
+      };
+    case "select":
+    case "multi_select":
+      return {
+        kind: "options",
+        name,
+        presence,
+        options: field.options.map((option) => ({ value: option, label: option })),
+        label,
+      };
+  }
+}
+
+/** Whether a dimension asks for issues with ("any") or without ("none") a value. */
+function presenceOf(filters: IssueFilters, name: PresenceName): "none" | "any" | undefined {
+  const value = filters[name];
+  if (typeof value !== "boolean") return value;
+  return value ? "none" : "any";
+}
+
+/** Asking for no value and for a certain one would find nothing, so one replaces the other. */
+function withPresence(
+  filters: IssueFilters,
+  dimension: Dimension & { presence: PresenceName },
+  next: string | undefined,
+): IssueFilters {
+  const isField = dimension.presence.startsWith("field_empty.");
+  const value = isField && next ? next === "none" : next;
+  return changeFilters(filters, { ...cleared(dimension), [dimension.presence]: value });
+}
+
+const presenceText = (presence: "none" | "any") =>
+  t(presence === "none" ? "issues.filter.noValue" : "issues.filter.anyValue");
+
+/** Text that is typed at once and used after a short pause. */
+function useTypedText(value: string, onChange: (value: string | undefined) => void) {
   const [text, setText] = useState(value);
   const [known, setKnown] = useState(value);
   if (known !== value) {
@@ -216,7 +376,16 @@ function SearchInput({
     const timer = setTimeout(() => send(text.trim()), 250);
     return () => clearTimeout(timer);
   }, [text]);
+  return [text, setText] as const;
+}
 
+interface TypedInputProps {
+  value: string;
+  onChange: (value: string | undefined) => void;
+}
+
+function SearchInput({ value, onChange }: TypedInputProps) {
+  const [text, setText] = useTypedText(value, onChange);
   return (
     <InputGroup className="w-44">
       <InputGroupAddon>
@@ -233,6 +402,30 @@ function SearchInput({
   );
 }
 
+function TypedInput({
+  value,
+  onChange,
+  label,
+  type = "text",
+}: TypedInputProps & { label: string; type?: "text" | "number" }) {
+  const [text, setText] = useTypedText(value, onChange);
+  // Closing the menu right after typing keeps what was typed.
+  const finish = useEffectEvent(() => {
+    if (text.trim() !== value) onChange(text.trim() || undefined);
+  });
+  useEffect(() => () => finish(), []);
+  return (
+    <Input
+      type={type}
+      step="any"
+      aria-label={label}
+      placeholder={label}
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+    />
+  );
+}
+
 interface FilterControlProps {
   filters: IssueFilters;
   onChange: (next: IssueFilters) => void;
@@ -245,8 +438,8 @@ function AddFilter({
   onChange,
 }: FilterControlProps & { dimensions: Dimension[] }) {
   const [open, setOpen] = useState(false);
-  const [key, setKey] = useState<string>();
-  const dimension = dimensions.find((item) => item.key === key);
+  const [name, setName] = useState<string>();
+  const dimension = dimensions.find((item) => item.name === name);
   const label = t("issues.filter.add");
 
   return (
@@ -254,7 +447,7 @@ function AddFilter({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        setKey(undefined);
+        setName(undefined);
       }}
     >
       <PopoverTrigger asChild>
@@ -264,30 +457,20 @@ function AddFilter({
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-60 p-0" aria-label={dimension?.label ?? label}>
-        {key === dueKey && <DueRange filters={filters} onChange={onChange} />}
-        {dimension && (
-          <OptionList
-            key={dimension.key}
-            multiple
-            label={dimension.label}
-            options={dimension.options}
-            value={splitNegation(filters[dimension.key]).values}
-            onChange={(next) => {
-              const { negated } = splitNegation(filters[dimension.key]);
-              onChange(readFilters({ ...filters, [dimension.key]: withNegation(next, negated) }));
-            }}
+        {dimension ? (
+          <FilterPanel
+            key={dimension.name}
+            dimension={dimension}
+            filters={filters}
+            onChange={onChange}
             onDone={() => setOpen(false)}
           />
-        )}
-        {key === undefined && (
+        ) : (
           <OptionList
             label={label}
-            options={[
-              ...dimensions.map((item) => ({ value: item.key, label: item.label })),
-              { value: dueKey, label: t("issues.field.due") },
-            ]}
+            options={dimensions.map((item) => ({ value: item.name, label: item.label }))}
             value={[]}
-            onChange={([next]) => setKey(next)}
+            onChange={([next]) => setName(next)}
             onDone={() => {}}
           />
         )}
@@ -296,48 +479,205 @@ function AddFilter({
   );
 }
 
+/** Values that stand for "no value" and "any value" in a list of options. */
+const presenceOptions = { none: "kura:none", any: "kura:any" };
+
+/** The values of one dimension. */
+function FilterPanel({
+  dimension,
+  filters,
+  onChange,
+  onDone,
+}: FilterControlProps & { dimension: Dimension; onDone: () => void }) {
+  const change = (next: { [name in FilterName]?: unknown }) =>
+    onChange(changeFilters(filters, next));
+
+  switch (dimension.kind) {
+    case "standard":
+      return (
+        <OptionList
+          label={dimension.label}
+          options={(["incomplete", "complete"] as const).map((value) => ({
+            value,
+            label: t(`issues.filter.${value}`),
+          }))}
+          value={filters.standard ? [filters.standard] : []}
+          onChange={([standard]) => change({ standard })}
+          onDone={onDone}
+        />
+      );
+    case "options": {
+      const { name, presence, options, single } = dimension;
+      const { values, negated } = splitNegation(filters[name]);
+      const chosen = presence && presenceOf(filters, presence);
+      const choose = (next: string[]) => {
+        const added = next.at(-1);
+        if (presence && added === presenceOptions.none) {
+          onChange(withPresence(filters, { ...dimension, presence }, "none"));
+        } else if (presence && added === presenceOptions.any) {
+          onChange(withPresence(filters, { ...dimension, presence }, "any"));
+        } else {
+          const real = next.filter((value) => !Object.values(presenceOptions).includes(value));
+          change({ ...cleared(dimension), [name]: withNegation(real, negated) });
+        }
+      };
+      return (
+        <OptionList
+          multiple={!single}
+          label={dimension.label}
+          options={
+            presence
+              ? [
+                  ...options,
+                  { value: presenceOptions.none, label: presenceText("none") },
+                  { value: presenceOptions.any, label: presenceText("any") },
+                ]
+              : options
+          }
+          value={chosen ? [presenceOptions[chosen]] : values}
+          onChange={choose}
+          onDone={onDone}
+        />
+      );
+    }
+    case "range": {
+      const { name, end, presence, type } = dimension;
+      const edges = [
+        { edge: name, label: t(type === "date" ? "issues.filter.from" : "issues.filter.atLeast") },
+        { edge: end, label: t(type === "date" ? "issues.filter.to" : "issues.filter.atMost") },
+      ];
+      return (
+        <div className="grid gap-2 p-3">
+          {edges.map(({ edge, label }) =>
+            type === "date" ? (
+              <DatePicker
+                key={edge}
+                label={`${dimension.label}: ${label}`}
+                placeholder={label}
+                value={filters[edge] ?? null}
+                onChange={(day) => change({ [presence]: undefined, [edge]: day ?? undefined })}
+              />
+            ) : (
+              <TypedInput
+                key={edge}
+                type="number"
+                label={label}
+                value={filters[edge] ?? ""}
+                onChange={(number) => change({ [presence]: undefined, [edge]: number })}
+              />
+            ),
+          )}
+          <PresenceToggle dimension={dimension} filters={filters} onChange={onChange} />
+        </div>
+      );
+    }
+    case "text":
+      return (
+        <div className="grid gap-2 p-3">
+          <TypedInput
+            label={t("issues.filter.contains")}
+            value={filters[dimension.name]?.[0] ?? ""}
+            onChange={(text) => change({ ...cleared(dimension), [dimension.name]: text && [text] })}
+          />
+          <PresenceToggle dimension={dimension} filters={filters} onChange={onChange} />
+        </div>
+      );
+  }
+}
+
+function PresenceToggle({
+  dimension,
+  filters,
+  onChange,
+}: FilterControlProps & { dimension: Dimension & { presence: PresenceName } }) {
+  return (
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      aria-label={dimension.label}
+      className="w-full"
+      value={presenceOf(filters, dimension.presence) ?? ""}
+      onValueChange={(next) => onChange(withPresence(filters, dimension, next || undefined))}
+    >
+      {(["none", "any"] as const).map((presence) => (
+        <ToggleGroupItem key={presence} value={presence} className="flex-1 font-normal">
+          {presenceText(presence)}
+        </ToggleGroupItem>
+      ))}
+    </ToggleGroup>
+  );
+}
+
+/** What a filter asks for, in words. */
+function describe(dimension: Dimension, filters: IssueFilters): string {
+  if (dimension.kind === "standard") return t(`issues.filter.${filters.standard ?? "complete"}`);
+  const presence = dimension.presence && presenceOf(filters, dimension.presence);
+  if (presence) return presenceText(presence);
+  if (dimension.kind === "text") return `“${filters[dimension.name]?.join(", ") ?? ""}”`;
+  if (dimension.kind === "options") {
+    const names = splitNegation(filters[dimension.name]).values.map(
+      (item) =>
+        dimension.options.find((option) => option.value === item)?.label ??
+        t("issues.filter.unknown"),
+    );
+    return names.length > 2 ? `${names[0]} +${names.length - 1}` : names.join(", ");
+  }
+  const show = (value: string) =>
+    dimension.type === "date" ? formatDay(value) : formatNumber(Number(value));
+  const from = filters[dimension.name];
+  const to = filters[dimension.end];
+  if (from && to) return from === to ? show(from) : `${show(from)} – ${show(to)}`;
+  const value = show(from ?? to ?? "");
+  if (dimension.type === "number") return t(`issues.filter.${from ? "min" : "max"}`, { value });
+  return t(`issues.filter.${from ? "since" : "until"}`, { value });
+}
+
 function FilterChip({
   dimension,
-  value,
+  filters,
   onChange,
-}: {
-  dimension: Dimension;
-  value: string[];
-  onChange: (next: string[]) => void;
-}) {
-  const { values, negated } = splitNegation(value);
-  const names = values.map(
-    (item) =>
-      dimension.options.find((option) => option.value === item)?.label ??
-      t("issues.filter.unknown"),
-  );
-  const text = names.length > 2 ? `${names[0]} +${names.length - 1}` : names.join(", ");
+}: FilterControlProps & { dimension: Dimension }) {
+  const [open, setOpen] = useState(false);
+  const { label } = dimension;
+  const text = describe(dimension, filters);
+  const list = dimension.kind === "options" ? filters[dimension.name] : undefined;
+  const { values, negated } = splitNegation(list);
+
   return (
-    <Chip label={dimension.label} onRemove={() => onChange([])}>
-      <Button
-        variant="ghost"
-        className="rounded-r-none px-2 font-normal text-muted-foreground"
-        title={t("issues.filter.toggle")}
-        onClick={() => onChange(withNegation(values, !negated))}
-      >
-        {t(negated ? "issues.filter.isNot" : "issues.filter.is", { name: dimension.label })}
-      </Button>
-      <OptionPicker
-        multiple
-        label={dimension.label}
-        options={dimension.options}
-        value={values}
-        onChange={(next) => onChange(withNegation(next, negated))}
-        trigger={
+    <Chip label={label} onRemove={() => onChange(changeFilters(filters, cleared(dimension)))}>
+      {list ? (
+        <Button
+          variant="ghost"
+          className="rounded-r-none px-2 font-normal text-muted-foreground"
+          title={t("issues.filter.toggle")}
+          onClick={() =>
+            onChange(changeFilters(filters, { [dimension.name]: withNegation(values, !negated) }))
+          }
+        >
+          {t(negated ? "issues.filter.isNot" : "issues.filter.is", { name: label })}
+        </Button>
+      ) : (
+        <span className="truncate pl-2 text-muted-foreground">{label}</span>
+      )}
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
           <Button
             variant="ghost"
             className="max-w-48 rounded-none px-1.5 font-normal"
-            aria-label={`${dimension.label}: ${text}`}
+            aria-label={`${label}: ${text}`}
           >
-            <span className="truncate">{text}</span>
+            <span className="truncate tabular-nums">{text}</span>
           </Button>
-        }
-      />
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-60 p-0" aria-label={label}>
+          <FilterPanel
+            dimension={dimension}
+            filters={filters}
+            onChange={onChange}
+            onDone={() => setOpen(false)}
+          />
+        </PopoverContent>
+      </Popover>
     </Chip>
   );
 }
@@ -364,53 +704,5 @@ function Chip({
         <X aria-hidden="true" />
       </Button>
     </span>
-  );
-}
-
-function DueChip({ filters, onChange }: FilterControlProps) {
-  const { due_from: from, due_to: to } = filters;
-  const text =
-    from && to
-      ? `${formatDay(from)} – ${formatDay(to)}`
-      : from
-        ? t("issues.filter.dueFrom", { date: formatDay(from) })
-        : t("issues.filter.dueTo", { date: formatDay(to ?? "") });
-  const label = t("issues.field.due");
-  return (
-    <Chip
-      label={label}
-      onRemove={() => onChange({ ...filters, due_from: undefined, due_to: undefined })}
-    >
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button variant="ghost" className="rounded-r-none font-normal">
-            <span className="text-muted-foreground">{label}</span>
-            <span className="tabular-nums">{text}</span>
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-60 p-0" aria-label={label}>
-          <DueRange filters={filters} onChange={onChange} />
-        </PopoverContent>
-      </Popover>
-    </Chip>
-  );
-}
-
-function DueRange({ filters, onChange }: FilterControlProps) {
-  return (
-    <div className="grid gap-2 p-3">
-      <DatePicker
-        label={t("issues.filter.dueAfter")}
-        placeholder={t("issues.filter.dueAfter")}
-        value={filters.due_from ?? null}
-        onChange={(day) => onChange({ ...filters, due_from: day ?? undefined })}
-      />
-      <DatePicker
-        label={t("issues.filter.dueBefore")}
-        placeholder={t("issues.filter.dueBefore")}
-        value={filters.due_to ?? null}
-        onChange={(day) => onChange({ ...filters, due_to: day ?? undefined })}
-      />
-    </div>
   );
 }

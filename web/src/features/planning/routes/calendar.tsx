@@ -30,7 +30,13 @@ import { StatusIcon } from "@/components/issue-icons";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { CutOffNotice, IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
+import {
+  CutOffNotice,
+  hasFilters,
+  IssueFilterBar,
+  openIssue,
+  useIssueFilters,
+} from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { useToday } from "@/hooks/use-today";
 import { useWeekStart } from "@/hooks/use-week-start";
@@ -237,7 +243,7 @@ export default function CalendarRoute() {
               title={t("planning.calendar.emptyTitle")}
               description={t("planning.calendar.emptyDescription")}
               action={
-                Object.values(filters).some(Boolean) && (
+                hasFilters(filters) && (
                   <Button variant="outline" onClick={() => setFilters({})}>
                     {t("planning.clearFilters")}
                   </Button>

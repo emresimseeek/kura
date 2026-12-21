@@ -21,7 +21,13 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { CutOffNotice, IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
+import {
+  CutOffNotice,
+  hasFilters,
+  IssueFilterBar,
+  openIssue,
+  useIssueFilters,
+} from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
@@ -153,7 +159,7 @@ export default function TimelineRoute() {
                   {t("planning.timeline.undated")}
                 </Button>
               )}
-              {Object.values(filters).some(Boolean) && (
+              {hasFilters(filters) && (
                 <Button variant="outline" onClick={() => setFilters({})}>
                   {t("planning.clearFilters")}
                 </Button>

@@ -45,7 +45,9 @@ const noItems: Issue[] = [];
 export default function BoardRoute() {
   const workspace = useWorkspace();
   const project = useProject();
-  const { filters, setFilters } = useIssueFilters();
+  // The board has its own answer to these.
+  const without = project.sprints_enabled ? (["sprint_id"] as const) : (["category"] as const);
+  const { filters, setFilters } = useIssueFilters(without);
   const laneBy = known(storedLanes.use(), lanes);
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined);
   const active = sprints.data?.find((sprint) => sprint.state === "active");
@@ -108,7 +110,7 @@ export default function BoardRoute() {
             projectId={project.id}
             filters={filters}
             onChange={setFilters}
-            without={project.sprints_enabled ? ["sprint_id"] : []}
+            without={without}
           />
           <DisplayMenu>
             <DisplayChoice

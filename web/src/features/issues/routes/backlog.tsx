@@ -25,10 +25,13 @@ import { useIssueItems } from "../selection";
 /** The cell of issues without a sprint. */
 const backlogId = "backlog";
 
+/** The sections of the backlog already say this. */
+const without = ["sprint_id", "category"] as const;
+
 export default function BacklogRoute() {
   const workspace = useWorkspace();
   const project = useProject();
-  const { filters, setFilters } = useIssueFilters();
+  const { filters, setFilters } = useIssueFilters(without);
   const withSprints = project.sprints_enabled;
   const sprints = useSprints(withSprints ? project.id : undefined);
   const open = useMemo(() => openSprints(sprints.data), [sprints.data]);
@@ -69,7 +72,7 @@ export default function BacklogRoute() {
           projectId={project.id}
           filters={filters}
           onChange={setFilters}
-          without={["sprint_id"]}
+          without={without}
         />
       }
     >
