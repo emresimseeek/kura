@@ -38,6 +38,8 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     [...keys.workspace(workspace), "activity"],
     [...keys.workspace(workspace), "search"],
   ];
+  // The running timer is shown on every screen.
+  if (kind.startsWith("time.")) history.push(keys.timer);
   if (message.page_id) {
     // An issue shows the pages that mention it.
     return [["pages"], ...openItems, keys.trash(workspace), ...history];

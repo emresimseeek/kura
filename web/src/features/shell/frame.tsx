@@ -10,6 +10,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { RunningTimer } from "@/features/issue-extras/running-timer";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
@@ -76,6 +77,7 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
               <PanelLeft aria-hidden="true" />
             </IconButton>
             <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />
+            <RunningTimer />
             <div ref={setActions} className="flex shrink-0 items-center gap-1.5" />
           </header>
           <main id="content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
