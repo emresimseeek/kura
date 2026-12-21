@@ -1,0 +1,222 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/store/storetest"
+)
+
+func ptr[T any](v T) *T { return &v }
+
+func must[T any](v T, err error) func(t *testing.T) T {
+	return func(t *testing.T) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+type client struct {
+	t *testing.T
+	*sdk.ClientSession
+}
+
+// connect opens a session with a new key of a person.
+func connect(t *testing.T, s *service.Service, a service.Actor, in service.APIKeyInput) client {
+	t.Helper()
+	in.Name = "Key"
+	_, token, err := s.CreateAPIKey(t.Context(), a, in)
+	must(token, err)(t)
+	key := must(s.KeyActor(t.Context(), token, "mcp", ""))(t)
+	srv := httptest.NewServer(Handler(s, func(context.Context) service.Actor { return key }))
+	t.Cleanup(srv.Close)
+	c := must(sdk.NewClient(&sdk.Implementation{Name: "test"}, nil).Connect(t.Context(), &sdk.StreamableClientTransport{Endpoint: srv.URL}, nil))(t)
+	t.Cleanup(func() { c.Close() })
+	return client{t, c}
+}
+
+// call returns the text of a result and whether the tool succeeded.
+func (c client) call(name string, args map[string]any) (string, bool) {
+	c.t.Helper()
+	res := must(c.CallTool(c.t.Context(), &sdk.CallToolParams{Name: name, Arguments: args}))(c.t)
+	raw := must(json.Marshal(res.Content))(c.t)
+	return string(raw), !res.IsError
+}
+
+func (c client) tools() []*sdk.Tool {
+	c.t.Helper()
+	return must(c.ListTools(c.t.Context(), nil))(c.t).Tools
+}
+
+func data(t *testing.T, db *store.DB) string {
+	t.Helper()
+	must(0, db.Q().Exec(t.Context(), `UPDATE api_keys SET last_used_at = 1`))(t)
+	var out strings.Builder
+	must(0, db.Dump(t.Context(), &out))(t)
+	lines := slices.Sorted(strings.Lines(out.String()))
+	return strings.Join(lines, "")
+}
+
+// world has one thing of every kind. args are what the tools need, by name.
+type world struct {
+	*service.Service
+	t     *testing.T
+	owner service.Actor
+	ws    string
+	p     service.ProjectDetail
+	args  map[string]any
+}
+
+func each(t *testing.T, fn func(t *testing.T, w *world)) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		ctx := t.Context()
+		cfg := config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", SecretKey: bytes.Repeat([]byte{7}, 32)}
+		s := must(service.New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		_, token, err := s.Setup(ctx, service.SetupInput{Name: "Olga", Email: "olga@example.com", Password: "correct horse battery", Workspace: "Nova", Locale: "en"}, "", "")
+		must(token, err)(t)
+		a := must(s.SessionActor(ctx, token, ""))(t)
+		w := &world{Service: s, t: t, owner: a, ws: must(s.Workspaces(ctx, a))(t)[0].ID}
+		w.p = must(s.CreateProject(ctx, a, w.ws, service.ProjectInput{Name: ptr("Nova"), Key: ptr("NOVA")}))(t)
+		one := must(s.CreateIssue(ctx, a, w.p.ID, service.IssueInput{Title: ptr("One")}))(t)
+		two := must(s.CreateIssue(ctx, a, w.p.ID, service.IssueInput{Title: ptr("Two")}))(t)
+		var space string
+		for _, sp := range must(s.Spaces(ctx, a, w.ws))(t) {
+			if sp.ProjectID != nil {
+				space = sp.ID
+			}
+		}
+		must(s.CreateLabel(ctx, a, w.ws, service.LabelInput{Name: ptr("Urgent")}))(t)
+		must(s.CreateSprint(ctx, a, w.p.ID, service.SprintInput{Name: ptr("First"), StartDate: ptr("2026-01-01"), EndDate: ptr("2026-01-14")}))(t)
+		w.args = map[string]any{
+			"task_id": one.ID, "ticket_id": "NOVA-1", "target_task_id": two.ID, "relation": "relates", "project": "NOVA", "label": "Urgent",
+			"title": "A title", "name": "A name", "body": "Some text", "query": "One", "url": "https://example.com", "status": "In Progress",
+			"assignee": "me", "due_date": "2026-05-01", "sprint": must(s.Sprints(ctx, a, w.p.ID))(t)[0].ID,
+			"page_id":       must(s.CreatePage(ctx, a, space, service.NewPageInput{Title: "Page"}))(t).ID,
+			"comment_id":    must(s.AddComment(ctx, a, one.ID, "", "A comment", ""))(t).ID,
+			"link_id":       must(s.AddIssueURL(ctx, a, one.ID, service.IssueURLInput{URL: "https://example.com/one"}))(t).ID,
+			"relation_id":   must(s.LinkIssue(ctx, a, one.ID, "blocks", two.ID))(t).ID,
+			"time_entry_id": must(s.AddTime(ctx, a, one.ID, service.TimeInput{Seconds: ptr(int64(60))}))(t).ID,
+		}
+		fn(t, w)
+	})
+}
+
+// extra is what some tools get in addition.
+var extra = map[string]map[string]any{
+	"create_time_entry": {"minutes": 5}, "update_time_entry": {"note": "changed"}, "update_task": {"title": "Changed"}, "update_page": {"body": "Changed"},
+	"update_task_comment": {"body": "Changed"}, "update_task_link": {"title": "Changed"}, "update_project": {"description": "Changed"},
+	"move_task": {"after_task_id": ""}, "create_page": {"project": "NOVA"},
+}
+
+func (w *world) argsFor(tool *sdk.Tool) map[string]any {
+	w.t.Helper()
+	var in struct{ Required []string }
+	must(0, json.Unmarshal(must(json.Marshal(tool.InputSchema))(w.t), &in))(w.t)
+	out := map[string]any{}
+	for _, name := range in.Required {
+		if w.args[name] == nil {
+			w.t.Fatalf("the test has no %s for %s", name, tool.Name)
+		}
+		out[name] = w.args[name]
+	}
+	maps.Copy(out, extra[tool.Name])
+	return out
+}
+
+func TestEveryTool(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		full := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write", "delete"}})
+		all := full.tools()
+
+		other := must(w.CreateProject(t.Context(), w.owner, w.ws, service.ProjectInput{Name: ptr("Other"), Key: ptr("OTHER")}))(t)
+		read := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		write := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		limited := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write", "delete"}, ProjectIDs: []string{other.ID}})
+		before := data(t, w.DB)
+		for _, tool := range write.tools() {
+			if strings.HasPrefix(tool.Name, "delete_") {
+				t.Errorf("%s is offered to a key that may not delete", tool.Name)
+			}
+		}
+		for _, tool := range all {
+			args := w.argsFor(tool)
+			if !tool.Annotations.ReadOnlyHint {
+				if strings.HasPrefix(tool.Name, "delete_") {
+					continue // Not offered.
+				}
+				if text, ok := read.call(tool.Name, args); ok || !strings.Contains(text, "forbidden") {
+					t.Errorf("a read key: %s says %s", tool.Name, text)
+				}
+			}
+			if len(args) > 0 && tool.Name != "search" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
+				text, ok := limited.call(tool.Name, args)
+				if ok || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
+					t.Errorf("a key for another project: %s says %s", tool.Name, text)
+				}
+			}
+		}
+		for _, name := range []string{"list_tasks", "list_pages", "list_projects"} {
+			if text, ok := limited.call(name, map[string]any{}); !ok || strings.Contains(text, "NOVA") || strings.Contains(text, "Nova") && name == "list_projects" {
+				t.Errorf("a key for another project: %s says %s", name, text)
+			}
+		}
+		if after := data(t, w.DB); after != before {
+			t.Error("a refused call changed the data")
+		}
+
+		// With every right, each tool does its work. What deletes comes last.
+		slices.SortStableFunc(all, func(a, b *sdk.Tool) int { return last(a.Name) - last(b.Name) })
+		for _, tool := range all {
+			if text, ok := full.call(tool.Name, w.argsFor(tool)); !ok {
+				t.Errorf("%s says %s", tool.Name, text)
+			}
+		}
+	})
+}
+
+// last orders the tools so that everything is still there when it is needed.
+func last(name string) int {
+	return slices.Index([]string{"start_sprint", "close_sprint", "detach_label_from_task", "delete_label", "delete_task_comment", "delete_task_link",
+		"delete_task_relation", "delete_task"}, name)
+}
+
+func TestStandardsThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		on := true
+		must(w.UpdateWorkspace(ctx, w.owner, w.ws, service.WorkspaceInput{StandardsEnabled: &on}))(t)
+		must(w.SetProjectStandard(ctx, w.owner, w.p.ID, w.p.Types[1].ID, service.StandardInput{Body: ptr("## Cause\nWhat happened\n"),
+			Sections: &[]service.SectionInput{{Heading: "Cause", Required: true}}, Fields: &[]string{"assignee_id"}}))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		text, ok := c.call("create_task", map[string]any{"project": "NOVA", "title": "New", "type": w.p.Types[1].Name, "status": "Todo"})
+		if ok || !strings.Contains(text, "standard_unmet") || !strings.Contains(text, "Cause") || !strings.Contains(text, "assignee") {
+			t.Errorf("an incomplete task: %s", text)
+		}
+		if text, ok := c.call("update_task_status", map[string]any{"task_id": "NOVA-1", "status": "Done"}); ok || !strings.Contains(text, "standard_unmet") {
+			t.Errorf("finishing an incomplete task: %s", text)
+		}
+		if text, ok := c.call("create_task", map[string]any{"project": "NOVA", "title": "New", "type": w.p.Types[1].Name, "assignee": "me",
+			"description": "## Cause\nA wire was loose"}); !ok {
+			t.Errorf("a complete task: %s", text)
+		}
+		if text, ok := c.call("get_project_standards", map[string]any{"project": "NOVA"}); !ok || !strings.Contains(text, "Cause") {
+			t.Errorf("the standards: %s", text)
+		}
+	})
+}
