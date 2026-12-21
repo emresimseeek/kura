@@ -22,6 +22,8 @@ const server = spawn(binary, ["serve"], {
     KURA_ADDR: process.env.KURA_ADDR,
     KURA_DATA_DIR: join(folder, "data"),
     KURA_DATABASE_URL: process.env.KURA_E2E_DATABASE_URL ?? "",
+    // The receiver of agents.spec.ts runs on this machine.
+    KURA_ALLOW_PRIVATE_WEBHOOKS: "true",
   },
 });
 server.on("exit", (code) => {

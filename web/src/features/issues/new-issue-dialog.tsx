@@ -217,6 +217,7 @@ function NewIssueForm({
   const lookup = useLookup(workspace.id, projects);
   const moreId = useId();
   const form = useRef<HTMLFormElement>(null);
+  const title = useRef<HTMLInputElement>(null);
 
   // What someone typed survives closing the dialog. Given text does so once it was edited, unless
   // another text waits already.
@@ -325,6 +326,7 @@ function NewIssueForm({
 
   const submit = (statusId = values.status_id) => {
     setTried(true);
+    if (!text.title.trim()) title.current?.focus();
     if (!ready || loading || create.isPending) return;
     create.mutate(
       {
@@ -402,6 +404,7 @@ function NewIssueForm({
         <div className="grid gap-1">
           <Input
             key={round}
+            ref={title}
             autoFocus
             maxLength={limits.title}
             aria-label={t("issues.field.title")}
