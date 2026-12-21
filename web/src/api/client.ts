@@ -1,0 +1,105 @@
+const base = "/api/v1";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly detail: string;
+
+  /** Status 0 with code "network" means the server could not be reached. */
+  constructor(status: number, code: string, detail: string) {
+    super(detail || code);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+export function isApiError(error: unknown, code?: string): error is ApiError {
+  return error instanceof ApiError && (code === undefined || error.code === code);
+}
+
+type QueryValue = string | number | boolean | readonly string[] | null | undefined;
+/** Empty strings, empty lists, null and undefined are left out. Lists are comma separated. */
+export type Query = { [name: string]: QueryValue };
+
+export function withQuery(path: string, query?: object): string {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries((query ?? {}) as Query)) {
+    if (value === null || value === undefined || value === "") continue;
+    if (typeof value === "object" && value.length === 0) continue;
+    params.set(name, String(value));
+  }
+  const text = params.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+let onUnauthenticated = () => {};
+
+/** Called whenever the server says the session is missing or over. */
+export function setUnauthenticatedHandler(handler: () => void) {
+  onUnauthenticated = handler;
+}
+
+async function request<T>(method: string, path: string, init: RequestInit = {}): Promise<T> {
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(base + path, { ...init, method, credentials: "same-origin" });
+    text = response.status === 204 ? "" : await response.text();
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    throw new ApiError(0, "network", "The server could not be reached");
+  }
+  let body: unknown;
+  try {
+    body = text ? JSON.parse(text) : undefined;
+  } catch {
+    // A proxy in front of the server can answer with HTML. That is never a valid answer.
+    throw new ApiError(response.status, "bad_response", response.statusText);
+  }
+  if (response.ok) return body as T;
+
+  const problem = (body ?? {}) as { code?: string; detail?: string };
+  const error = new ApiError(
+    response.status,
+    problem.code ?? "unknown",
+    problem.detail ?? response.statusText,
+  );
+  if (error.code === "unauthenticated") onUnauthenticated();
+  throw error;
+}
+
+function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  if (body === undefined) return request<T>(method, path);
+  return request<T>(method, path, {
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Paths start after /api/v1, for example api.get<Workspace[]>("/workspaces"). */
+export const api = {
+  get: <T>(path: string, query?: object, signal?: AbortSignal) =>
+    request<T>("GET", withQuery(path, query), { signal }),
+  post: <T = void>(path: string, body?: unknown) => send<T>("POST", path, body),
+  patch: <T = void>(path: string, body: unknown) => send<T>("PATCH", path, body),
+  put: <T = void>(path: string, body?: unknown) => send<T>("PUT", path, body),
+  delete: <T = void>(path: string, query?: object) => send<T>("DELETE", withQuery(path, query)),
+  /** Sends one file as multipart field "file", with optional extra text fields. */
+  upload: <T>(path: string, file: Blob, fields: Record<string, string> = {}) => {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.set(name, value);
+    form.set("file", file);
+    return request<T>("POST", path, { body: form });
+  },
+};
+
+export function fileUrl(id: string, options: { download?: boolean } = {}): string {
+  return withQuery(`${base}/files/${id}`, { download: options.download ? 1 : undefined });
+}
+
+/** For links the browser opens itself, such as exports and provider sign-in. */
+export function apiUrl(path: string, query?: object): string {
+  return base + withQuery(path, query);
+}

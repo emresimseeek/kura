@@ -1,0 +1,189 @@
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./client";
+import { keys } from "./keys";
+import type {
+  CustomField,
+  CustomFieldType,
+  FieldValue,
+  IssueType,
+  IssueTypeLevel,
+  Project,
+  ProjectDetail,
+  ProjectRole,
+  Status,
+  StatusCategory,
+  Transition,
+  TransitionInput,
+  Visibility,
+} from "./types";
+
+/** Includes archived projects. */
+export function projectsQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: keys.projects(workspaceId),
+    queryFn: ({ signal }) =>
+      api.get<Project[]>(`/workspaces/${workspaceId}/projects`, { archived: true }, signal),
+  });
+}
+
+const withoutArchived = (projects: Project[]) =>
+  projects.filter((project) => project.archived_at === null);
+
+export function useProjects(workspaceId: string, options: { archived?: boolean } = {}) {
+  return useQuery({
+    ...projectsQuery(workspaceId),
+    select: options.archived ? undefined : withoutArchived,
+  });
+}
+
+export function projectQuery(id: string) {
+  return queryOptions({
+    queryKey: keys.project(id),
+    queryFn: ({ signal }) => api.get<ProjectDetail>(`/projects/${id}`, undefined, signal),
+  });
+}
+
+/** With statuses, types, transitions, fields and members. */
+export function useProjectDetail(id: string | undefined) {
+  return useQuery({ ...projectQuery(id ?? ""), enabled: id !== undefined });
+}
+
+export interface ProjectCreate {
+  name: string;
+  key?: string;
+  description?: string;
+  icon?: string;
+}
+
+export interface ProjectInput extends Partial<ProjectCreate> {
+  visibility?: Visibility;
+  sprints_enabled?: boolean;
+  agent_approval?: boolean;
+  archived?: boolean;
+  after_id?: string;
+}
+
+/** The form shows the error itself, so there is no toast. */
+export function useCreateProject(workspaceId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ProjectCreate) =>
+      api.post<Project>(`/workspaces/${workspaceId}/projects`, input),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.workspace(workspaceId) }),
+    meta: { silent: true },
+  });
+}
+
+/** A change to one project. The project, the project lists and the issue lists load again. */
+function useProjectChange<Input, Result>(
+  projectId: string,
+  mutationFn: (input: Input) => Promise<Result>,
+) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.project(projectId) }),
+        queryClient.invalidateQueries({ queryKey: ["workspace"] }),
+        queryClient.invalidateQueries({ queryKey: ["issues"] }),
+      ]),
+  });
+}
+
+export function useUpdateProject(projectId: string) {
+  return useProjectChange(projectId, (input: ProjectInput) =>
+    api.patch<ProjectDetail>(`/projects/${projectId}`, input),
+  );
+}
+
+export function useDeleteProject(workspaceId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/projects/${id}`),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.workspace(workspaceId) }),
+  });
+}
+
+export function useSetProjectMember(projectId: string) {
+  return useProjectChange(projectId, (input: { userId: string; role: ProjectRole }) =>
+    api.put(`/projects/${projectId}/members/${input.userId}`, { role: input.role }),
+  );
+}
+
+export function useRemoveProjectMember(projectId: string) {
+  return useProjectChange(projectId, (userId: string) =>
+    api.delete(`/projects/${projectId}/members/${userId}`),
+  );
+}
+
+export interface StatusInput {
+  /** Leave it out to create a new one. */
+  id?: string;
+  name?: string;
+  category?: StatusCategory;
+  color?: string;
+  icon?: string;
+  after_id?: string;
+}
+
+export interface IssueTypeInput {
+  id?: string;
+  name?: string;
+  icon?: string;
+  level?: IssueTypeLevel;
+  after_id?: string;
+}
+
+export interface CustomFieldInput {
+  id?: string;
+  name?: string;
+  type?: CustomFieldType;
+  options?: string[];
+  default_value?: FieldValue;
+  required?: boolean;
+  after_id?: string;
+}
+
+function save<Result>(projectId: string, kind: "statuses" | "types" | "fields") {
+  return ({ id, ...input }: { id?: string }) =>
+    id
+      ? api.patch<Result>(`/${kind}/${id}`, input)
+      : api.post<Result>(`/projects/${projectId}/${kind}`, input);
+}
+
+export function useSaveStatus(projectId: string) {
+  return useProjectChange<StatusInput, Status>(projectId, save(projectId, "statuses"));
+}
+
+/** Issues in the deleted status move to moveTo, which the server needs when there are any. */
+export function useDeleteStatus(projectId: string) {
+  return useProjectChange(projectId, (input: { id: string; moveTo?: string }) =>
+    api.delete(`/statuses/${input.id}`, { move_to: input.moveTo }),
+  );
+}
+
+export function useSaveIssueType(projectId: string) {
+  return useProjectChange<IssueTypeInput, IssueType>(projectId, save(projectId, "types"));
+}
+
+export function useDeleteIssueType(projectId: string) {
+  return useProjectChange(projectId, (input: { id: string; moveTo?: string }) =>
+    api.delete(`/types/${input.id}`, { move_to: input.moveTo }),
+  );
+}
+
+export function useSaveField(projectId: string) {
+  return useProjectChange<CustomFieldInput, CustomField>(projectId, save(projectId, "fields"));
+}
+
+export function useDeleteField(projectId: string) {
+  return useProjectChange(projectId, (id: string) => api.delete(`/fields/${id}`));
+}
+
+/** Replaces the whole list. An empty list allows every move. */
+export function useSetTransitions(projectId: string) {
+  return useProjectChange(projectId, (transitions: TransitionInput[]) =>
+    api.put<Transition[]>(`/projects/${projectId}/transitions`, transitions),
+  );
+}

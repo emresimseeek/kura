@@ -1,0 +1,70 @@
+import { getLocale } from "@/i18n";
+
+/** Calendar dates have no time zone, so they are read as local midnight and never shift a day. */
+export function parseDay(day: string): Date {
+  const [year = 0, month = 1, date = 1] = day.split("-").map(Number);
+  return new Date(year, month - 1, date);
+}
+
+/** YYYY-MM-DD in local time. */
+export function toDay(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** A calendar date such as "12 Mar", with the year when it is not this year. */
+export function formatDay(day: string): string {
+  const date = parseDay(day);
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(getLocale(), {
+    day: "numeric",
+    month: "short",
+    year: sameYear ? undefined : "numeric",
+  });
+}
+
+export function formatDateTime(timestamp: number): string {
+  return new Date(timestamp).toLocaleString(getLocale(), {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+export function formatNumber(value: number): string {
+  return value.toLocaleString(getLocale());
+}
+
+export function formatBytes(bytes: number): string {
+  const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return value.toLocaleString(getLocale(), {
+    style: "unit",
+    unit: units[unit],
+    unitDisplay: "short",
+    maximumFractionDigits: unit === 0 ? 0 : 1,
+  });
+}
+
+const steps: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["year", 31_536_000],
+  ["month", 2_592_000],
+  ["week", 604_800],
+  ["day", 86_400],
+  ["hour", 3_600],
+  ["minute", 60],
+];
+
+/** "5 minutes ago", "in 2 days", "now". */
+export function formatRelative(timestamp: number, now = Date.now()): string {
+  const format = new Intl.RelativeTimeFormat(getLocale(), { numeric: "auto", style: "short" });
+  const seconds = (timestamp - now) / 1000;
+  for (const [unit, size] of steps) {
+    if (Math.abs(seconds) >= size) return format.format(Math.trunc(seconds / size), unit);
+  }
+  return format.format(0, "second");
+}

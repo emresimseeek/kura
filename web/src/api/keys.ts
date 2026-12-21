@@ -1,0 +1,70 @@
+import type { IssueQuery } from "./types";
+
+type SearchQuery = { q: string; project_id?: string; kind?: string };
+
+/**
+ * Every query key. The first part names the kind of thing, so live.ts can refetch whole groups:
+ * invalidating a key also invalidates every longer key that starts with it.
+ */
+export const keys = {
+  instance: ["instance"],
+  invitation: (token: string) => ["invitation", token],
+
+  account: ["account"],
+  sessions: ["account", "sessions"],
+  /** Leave userId out for the signed-in person, or give the ID of an agent. */
+  apiKeys: (userId = "me") => ["account", "api-keys", userId],
+  notificationSettings: ["account", "notification-settings"],
+  calendarFeed: ["account", "calendar-feed"],
+
+  notifications: ["notifications"],
+  notificationList: (query: { unread?: boolean } = {}) => ["notifications", "list", query],
+  unreadCount: ["notifications", "unread-count"],
+
+  workspaces: ["workspaces"],
+  workspace: (id: string) => ["workspace", id],
+  members: (workspaceId: string) => ["workspace", workspaceId, "members"],
+  invitations: (workspaceId: string) => ["workspace", workspaceId, "invitations"],
+  labels: (workspaceId: string) => ["workspace", workspaceId, "labels"],
+  projects: (workspaceId: string) => ["workspace", workspaceId, "projects"],
+  filters: (workspaceId: string) => ["workspace", workspaceId, "filters"],
+  spaces: (workspaceId: string) => ["workspace", workspaceId, "spaces"],
+  templates: (workspaceId: string) => ["workspace", workspaceId, "templates"],
+  trash: (workspaceId: string) => ["workspace", workspaceId, "trash"],
+  search: (workspaceId: string, query: SearchQuery) => ["workspace", workspaceId, "search", query],
+
+  project: (id: string) => ["project", id],
+  sprints: (projectId: string) => ["project", projectId, "sprints"],
+  releases: (projectId: string) => ["project", projectId, "releases"],
+  velocity: (projectId: string) => ["project", projectId, "velocity"],
+  burndown: (sprintId: string) => ["sprint", sprintId, "burndown"],
+
+  /** Every issue list of a workspace. */
+  issues: (workspaceId: string) => ["issues", workspaceId],
+  issueList: (workspaceId: string, query: IssueQuery) => ["issues", workspaceId, query],
+  /** Use the same reference (ID or key) for one screen, the two are cached apart. */
+  issue: (ref: string) => ["issue", ref],
+  issueComments: (ref: string) => ["issue", ref, "comments"],
+  issueHistory: (ref: string) => ["issue", ref, "history"],
+  issueTime: (ref: string) => ["issue", ref, "time"],
+
+  pages: (spaceId: string) => ["pages", spaceId],
+  archivedPages: (spaceId: string) => ["pages", spaceId, "archived"],
+  page: (id: string) => ["page", id],
+  pageComments: (id: string) => ["page", id, "comments"],
+  pageHistory: (id: string) => ["page", id, "history"],
+  pageRevisions: (id: string) => ["page", id, "revisions"],
+  pageRevision: (id: string, revision: number) => ["page", id, "revisions", revision],
+
+  publicProject: (id: string) => ["public", id],
+  publicIssues: (id: string) => ["public", id, "issues"],
+
+  adminOverview: ["admin", "overview"],
+  adminUsers: ["admin", "users"],
+  adminWorkspaces: ["admin", "workspaces"],
+  adminAudit: ["admin", "audit"],
+  adminSystem: ["admin", "system"],
+  adminSettings: ["admin", "settings"],
+  adminWebhooks: ["admin", "webhooks"],
+  adminDeliveries: (webhookId: string) => ["admin", "webhooks", webhookId, "deliveries"],
+} as const;

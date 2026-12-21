@@ -1,0 +1,53 @@
+import { vi } from "vitest";
+
+export interface ApiCall {
+  method: string;
+  /** Without /api/v1 and the query. */
+  path: string;
+  query: Record<string, string>;
+  body: unknown;
+}
+
+/** An answer: any JSON value, undefined for 204, or problem(...) for an error. */
+type Answer = unknown | ((call: ApiCall) => unknown);
+
+class Problem {
+  readonly status: number;
+  readonly code: string;
+  readonly detail: string;
+
+  constructor(status: number, code: string, detail: string) {
+    this.status = status;
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+export function problem(status: number, code: string, detail = code) {
+  return new Problem(status, code, detail);
+}
+
+/**
+ * Replaces fetch for one test. Routes are "METHOD /path" without /api/v1 and the query:
+ * mockApi({ "GET /workspaces": [workspace] }). Anything else answers 404. Returns the calls made.
+ */
+export function mockApi(routes: Record<string, Answer>): ApiCall[] {
+  const calls: ApiCall[] = [];
+  const answer = async (input: string, init: RequestInit = {}) => {
+    const url = new URL(input, "http://kura.test");
+    const call: ApiCall = {
+      method: init.method ?? "GET",
+      path: url.pathname.replace("/api/v1", ""),
+      query: Object.fromEntries(url.searchParams),
+      body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
+    };
+    calls.push(call);
+    const name = `${call.method} ${call.path}`;
+    const route = name in routes ? routes[name] : problem(404, "not_found");
+    const result = typeof route === "function" ? await route(call) : route;
+    if (result === undefined) return new Response(null, { status: 204 });
+    return Response.json(result, { status: result instanceof Problem ? result.status : 200 });
+  };
+  vi.stubGlobal("fetch", vi.fn(answer));
+  return calls;
+}

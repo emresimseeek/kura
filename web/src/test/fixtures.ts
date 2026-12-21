@@ -1,0 +1,149 @@
+import type {
+  Account,
+  Instance,
+  Issue,
+  Project,
+  ProjectDetail,
+  Status,
+  User,
+  Workspace,
+} from "@/api/types";
+
+const time = Date.UTC(2026, 0, 15, 9);
+
+export const instance: Instance = {
+  needs_setup: false,
+  registration: "closed",
+  providers: [],
+  email: false,
+  version: "0.1.0",
+};
+
+export function makeUser(values: Partial<User> = {}): User {
+  return {
+    id: "user-1",
+    kind: "human",
+    owner_id: null,
+    email: "mira@example.com",
+    name: "Mira Stone",
+    avatar_file_id: null,
+    locale: "en",
+    is_admin: false,
+    disabled_at: null,
+    created_at: time,
+    updated_at: time,
+    ...values,
+  };
+}
+
+export function makeAccount(values: Partial<Account> = {}): Account {
+  return { ...makeUser(), has_password: true, two_factor: false, providers: [], ...values };
+}
+
+export function makeWorkspace(values: Partial<Workspace> = {}): Workspace {
+  return {
+    id: "workspace-1",
+    slug: "acme",
+    name: "Acme",
+    description: "",
+    role: "owner",
+    created_at: time,
+    updated_at: time,
+    ...values,
+  };
+}
+
+export function makeProject(values: Partial<Project> = {}): Project {
+  return {
+    id: "project-1",
+    workspace_id: "workspace-1",
+    key: "WEB",
+    name: "Website",
+    description: "",
+    icon: "",
+    visibility: "workspace",
+    sprints_enabled: false,
+    agent_approval: false,
+    rank: "a",
+    archived_at: null,
+    created_at: time,
+    updated_at: time,
+    access: "manage",
+    issue_count: 12,
+    done_count: 3,
+    ...values,
+  };
+}
+
+const status = (slug: string, name: string, category: Status["category"], color: string) => ({
+  id: `status-${slug}`,
+  project_id: "project-1",
+  name,
+  slug,
+  category,
+  color,
+  icon: "",
+  rank: slug,
+});
+
+export function makeProjectDetail(values: Partial<ProjectDetail> = {}): ProjectDetail {
+  return {
+    ...makeProject(),
+    statuses: [
+      status("backlog", "Backlog", "backlog", "gray"),
+      status("todo", "Todo", "todo", "gray"),
+      status("in-progress", "In Progress", "in_progress", "amber"),
+      status("done", "Done", "done", "green"),
+    ],
+    types: [
+      {
+        id: "type-task",
+        project_id: "project-1",
+        name: "Task",
+        icon: "task",
+        level: "standard",
+        rank: "a",
+      },
+    ],
+    transitions: [],
+    fields: [],
+    members: [],
+    space_id: "space-1",
+    ...values,
+  };
+}
+
+export function makeIssue(values: Partial<Issue> = {}): Issue {
+  return {
+    id: "issue-1",
+    project_id: "project-1",
+    number: 1,
+    key: "WEB-1",
+    type_id: "type-task",
+    parent_id: null,
+    status_id: "status-todo",
+    sprint_id: null,
+    title: "Write the welcome text",
+    priority: "none",
+    assignee_id: null,
+    reporter_id: "user-1",
+    estimate: null,
+    start_date: null,
+    due_date: null,
+    recurrence: null,
+    agent_state: null,
+    rank: "a",
+    revision: 1,
+    resolved_at: null,
+    archived_at: null,
+    deleted_at: null,
+    created_at: time,
+    updated_at: time,
+    label_ids: [],
+    comment_count: 0,
+    blocked: false,
+    child_count: 0,
+    child_done_count: 0,
+    ...values,
+  };
+}
