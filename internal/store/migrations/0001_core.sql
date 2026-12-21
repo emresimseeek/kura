@@ -10,6 +10,8 @@ CREATE TABLE users (
   avatar_file_id TEXT,
   locale TEXT NOT NULL DEFAULT 'en',
   time_zone TEXT NOT NULL DEFAULT 'UTC',
+  week_start TEXT NOT NULL DEFAULT 'monday' CHECK (week_start IN ('monday', 'sunday', 'saturday')),
+  project_view TEXT NOT NULL DEFAULT 'board' CHECK (project_view IN ('board', 'list', 'backlog', 'calendar', 'timeline')),
   is_admin BOOLEAN NOT NULL DEFAULT FALSE,
   disabled_at BIGINT,
   created_at BIGINT NOT NULL,
@@ -81,6 +83,7 @@ CREATE TABLE workspaces (
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   logo_file_id TEXT,
+  standards_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );
@@ -125,6 +128,7 @@ CREATE TABLE projects (
   next_issue_number BIGINT NOT NULL DEFAULT 1,
   sprints_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   agent_approval BOOLEAN NOT NULL DEFAULT FALSE,
+  standards TEXT NOT NULL DEFAULT 'inherit' CHECK (standards IN ('inherit', 'on', 'off')),
   rank TEXT {bytewise} NOT NULL,
   archived_at BIGINT,
   created_at BIGINT NOT NULL,
@@ -180,6 +184,26 @@ CREATE TABLE issue_types (
   rank TEXT {bytewise} NOT NULL,
   UNIQUE (project_id, id),
   UNIQUE (project_id, name)
+);
+
+-- What a complete issue of one type has. A row of a workspace is found by the
+-- name of the type; a row of a type replaces it in the project of that type.
+CREATE TABLE issue_standards (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT REFERENCES workspaces (id) ON DELETE CASCADE,
+  type_name TEXT,
+  -- type_name in the form in which names are compared.
+  type_key TEXT,
+  type_id TEXT UNIQUE REFERENCES issue_types (id) ON DELETE CASCADE,
+  body TEXT NOT NULL,
+  -- JSON lists: headings from the body, and names of fields.
+  required_sections TEXT NOT NULL DEFAULT '[]',
+  required_fields TEXT NOT NULL DEFAULT '[]',
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  UNIQUE (workspace_id, type_key),
+  CHECK ((workspace_id IS NULL) <> (type_id IS NULL)),
+  CHECK ((workspace_id IS NULL) = (type_name IS NULL) AND (type_name IS NULL) = (type_key IS NULL))
 );
 
 CREATE TABLE statuses (
@@ -243,6 +267,9 @@ CREATE TABLE issues (
   agent_state_at BIGINT,
   checklist_total BIGINT NOT NULL DEFAULT 0,
   checklist_done BIGINT NOT NULL DEFAULT 0,
+  -- A JSON list of what the standard asks for and the issue lacks. Null when
+  -- nothing is missing or standards are off.
+  standard_missing TEXT,
   rank TEXT {bytewise} NOT NULL,
   revision BIGINT NOT NULL DEFAULT 1,
   resolved_at BIGINT,
@@ -260,6 +287,7 @@ CREATE INDEX issues_parent ON issues (parent_id);
 CREATE INDEX issues_assignee ON issues (assignee_id);
 CREATE INDEX issues_sprint ON issues (sprint_id);
 CREATE INDEX issues_due ON issues (due_date);
+CREATE INDEX issues_incomplete ON issues (project_id) WHERE standard_missing IS NOT NULL;
 
 CREATE TABLE issue_keys (
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
@@ -371,6 +399,21 @@ CREATE TABLE spaces (
 );
 CREATE UNIQUE INDEX spaces_one_shared ON spaces (workspace_id) WHERE project_id IS NULL;
 
+CREATE TABLE page_templates (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  project_id TEXT REFERENCES projects (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  -- A JSON list of headings from the body.
+  required_sections TEXT NOT NULL DEFAULT '[]',
+  rank TEXT {bytewise} NOT NULL,
+  created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
 CREATE TABLE pages (
   id TEXT PRIMARY KEY,
   space_id TEXT NOT NULL REFERENCES spaces (id) ON DELETE CASCADE,
@@ -379,6 +422,9 @@ CREATE TABLE pages (
   icon TEXT NOT NULL DEFAULT '',
   body TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL DEFAULT 'published' CHECK (state IN ('draft', 'published')),
+  template_id TEXT REFERENCES page_templates (id) ON DELETE SET NULL,
+  -- As in issues.
+  standard_missing TEXT,
   created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
   updated_by TEXT REFERENCES users (id) ON DELETE SET NULL,
   rank TEXT {bytewise} NOT NULL,
@@ -389,6 +435,7 @@ CREATE TABLE pages (
   updated_at BIGINT NOT NULL
 );
 CREATE INDEX pages_tree ON pages (space_id, parent_id, rank);
+CREATE INDEX pages_template ON pages (template_id);
 
 CREATE TABLE page_revisions (
   page_id TEXT NOT NULL REFERENCES pages (id) ON DELETE CASCADE,
@@ -417,19 +464,6 @@ CREATE TABLE page_links (
 );
 CREATE INDEX page_links_to ON page_links (to_page_id);
 
-CREATE TABLE page_templates (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
-  project_id TEXT REFERENCES projects (id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  icon TEXT NOT NULL DEFAULT '',
-  body TEXT NOT NULL,
-  rank TEXT {bytewise} NOT NULL,
-  created_by TEXT REFERENCES users (id) ON DELETE SET NULL,
-  created_at BIGINT NOT NULL,
-  updated_at BIGINT NOT NULL
-);
-
 -- Shared by issues and pages
 
 CREATE TABLE comments (
@@ -452,16 +486,22 @@ CREATE TABLE files (
   workspace_id TEXT REFERENCES workspaces (id) ON DELETE CASCADE,
   issue_id TEXT REFERENCES issues (id) ON DELETE CASCADE,
   page_id TEXT REFERENCES pages (id) ON DELETE CASCADE,
+  template_id TEXT REFERENCES page_templates (id) ON DELETE CASCADE,
+  standard_id TEXT REFERENCES issue_standards (id) ON DELETE CASCADE,
   uploaded_by TEXT REFERENCES users (id) ON DELETE SET NULL,
   name TEXT NOT NULL,
   mime_type TEXT NOT NULL,
   size BIGINT NOT NULL,
   sha256 TEXT NOT NULL,
   created_at BIGINT NOT NULL,
-  CHECK (issue_id IS NULL OR page_id IS NULL)
+  -- At most one owner.
+  CHECK (CASE WHEN issue_id IS NULL THEN 0 ELSE 1 END + CASE WHEN page_id IS NULL THEN 0 ELSE 1 END
+    + CASE WHEN template_id IS NULL THEN 0 ELSE 1 END + CASE WHEN standard_id IS NULL THEN 0 ELSE 1 END <= 1)
 );
 CREATE INDEX files_issue ON files (issue_id);
 CREATE INDEX files_page ON files (page_id);
+CREATE INDEX files_template ON files (template_id);
+CREATE INDEX files_standard ON files (standard_id);
 CREATE INDEX files_sha ON files (sha256);
 
 CREATE TABLE labels (

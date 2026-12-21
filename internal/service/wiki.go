@@ -34,18 +34,21 @@ type PageNode struct {
 	ArchivedAt *int64  `db:"archived_at" json:"archived_at"`
 	DeletedAt  *int64  `db:"deleted_at" json:"deleted_at"`
 	UpdatedAt  int64   `db:"updated_at" json:"updated_at"`
+
+	StandardMissing StandardGaps `db:"standard_missing" json:"standard_missing" doc:"Required sections of the template that the page lacks"`
 }
 
-const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at`
+const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at, pg.standard_missing`
 
 // Page is a row of pages.
 type Page struct {
 	PageNode
-	Body      string  `db:"body" json:"body"`
-	Revision  int64   `db:"revision" json:"revision"`
-	CreatedBy *string `db:"created_by" json:"created_by"`
-	UpdatedBy *string `db:"updated_by" json:"updated_by"`
-	CreatedAt int64   `db:"created_at" json:"created_at"`
+	Body       string  `db:"body" json:"body"`
+	Revision   int64   `db:"revision" json:"revision"`
+	TemplateID *string `db:"template_id" json:"template_id"`
+	CreatedBy  *string `db:"created_by" json:"created_by"`
+	UpdatedBy  *string `db:"updated_by" json:"updated_by"`
+	CreatedAt  int64   `db:"created_at" json:"created_at"`
 }
 
 type PageDetail struct {

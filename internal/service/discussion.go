@@ -281,6 +281,8 @@ type File struct {
 	WorkspaceID *string `db:"workspace_id" json:"-"`
 	IssueID     *string `db:"issue_id" json:"issue_id"`
 	PageID      *string `db:"page_id" json:"page_id"`
+	TemplateID  *string `db:"template_id" json:"-"`
+	StandardID  *string `db:"standard_id" json:"-"`
 	UploadedBy  *string `db:"uploaded_by" json:"uploaded_by"`
 	Name        string  `db:"name" json:"name"`
 	MimeType    string  `db:"mime_type" json:"mime_type"`

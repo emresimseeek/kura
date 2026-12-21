@@ -22,13 +22,16 @@ type Project struct {
 	NextIssueNumber int64  `db:"next_issue_number" json:"-"`
 	SprintsEnabled  bool   `db:"sprints_enabled" json:"sprints_enabled"`
 	AgentApproval   bool   `db:"agent_approval" json:"agent_approval"`
-	Rank            string `db:"rank" json:"rank"`
-	ArchivedAt      *int64 `db:"archived_at" json:"archived_at"`
-	CreatedAt       int64  `db:"created_at" json:"created_at"`
-	UpdatedAt       int64  `db:"updated_at" json:"updated_at"`
-	Access          string `db:"-" json:"access" enum:"read,write,manage"`
-	IssueCount      int    `db:"issue_count" json:"issue_count"`
-	DoneCount       int    `db:"done_count" json:"done_count"`
+	Standards       string `db:"standards" json:"standards" enum:"inherit,on,off"`
+	// StandardsEnabled is what holds in the end, see standardsOnSQL.
+	StandardsEnabled bool   `db:"standards_enabled" json:"standards_enabled"`
+	Rank             string `db:"rank" json:"rank"`
+	ArchivedAt       *int64 `db:"archived_at" json:"archived_at"`
+	CreatedAt        int64  `db:"created_at" json:"created_at"`
+	UpdatedAt        int64  `db:"updated_at" json:"updated_at"`
+	Access           string `db:"-" json:"access" enum:"read,write,manage"`
+	IssueCount       int    `db:"issue_count" json:"issue_count"`
+	DoneCount        int    `db:"done_count" json:"done_count"`
 	// NextDueDate is the earliest due date among open issues.
 	NextDueDate *string     `db:"next_due_date" json:"next_due_date"`
 	Statuses    []Status    `db:"-" json:"statuses"`
@@ -109,7 +112,7 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 		Project
 		AccessLevel int `db:"access_level"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count,
+	if err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count,
 		c.next_due AS next_due_date FROM projects p `+projectJoins+` LEFT JOIN `+projectCounts+` c ON c.project_id = p.id
 		WHERE `+f.String()+` ORDER BY p.rank, p.id`, f.args...); err != nil {
 		return nil, err

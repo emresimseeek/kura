@@ -54,6 +54,7 @@ type Issue struct {
 	ChecklistTotal   int            `db:"checklist_total" json:"checklist_total"`
 	ChecklistDone    int            `db:"checklist_done" json:"checklist_done"`
 	PullRequestState *string        `db:"pull_request_state" json:"pull_request_state" enum:"open,draft,merged,closed"`
+	StandardMissing  StandardGaps   `db:"standard_missing" json:"standard_missing" doc:"What the standard of the type asks for and the issue lacks"`
 }
 
 type IssueDetail struct {
@@ -89,7 +90,7 @@ const parentColumn = `CASE WHEN i.deleted_at IS NULL AND EXISTS (SELECT 1 FROM i
 
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.title,
 	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.agent_state, i.rank, i.revision,
-	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done,
+	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	(SELECT COALESCE(string_agg(il.label_id, ','), '') FROM issue_labels il WHERE il.issue_id = i.id) AS labels_raw,
 	(SELECT COALESCE(string_agg('"' || v.field_id || '":' || v.value, ','), '') FROM custom_field_values v WHERE v.issue_id = i.id) AS fields_raw,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,

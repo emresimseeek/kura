@@ -32,10 +32,13 @@ type User struct {
 	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
 	Locale       string  `db:"locale" json:"locale"`
 	TimeZone     string  `db:"time_zone" json:"time_zone"`
-	IsAdmin      bool    `db:"is_admin" json:"is_admin"`
-	DisabledAt   *int64  `db:"disabled_at" json:"disabled_at"`
-	CreatedAt    int64   `db:"created_at" json:"created_at"`
-	UpdatedAt    int64   `db:"updated_at" json:"updated_at"`
+	// Only the account itself shows these two.
+	WeekStart   string `db:"week_start" json:"-"`
+	ProjectView string `db:"project_view" json:"-"`
+	IsAdmin     bool   `db:"is_admin" json:"is_admin"`
+	DisabledAt  *int64 `db:"disabled_at" json:"disabled_at"`
+	CreatedAt   int64  `db:"created_at" json:"created_at"`
+	UpdatedAt   int64  `db:"updated_at" json:"updated_at"`
 }
 
 type Session struct {
@@ -382,6 +385,8 @@ type Account struct {
 	Providers     []string `json:"providers"`
 	EmailVerified bool     `json:"email_verified"`
 	PendingEmail  *string  `json:"pending_email"`
+	FirstDay      string   `json:"week_start" enum:"monday,sunday,saturday"`
+	OpensWith     string   `json:"project_view" enum:"board,list,backlog,calendar,timeline"`
 }
 
 func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
@@ -403,6 +408,7 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 		return out, err
 	}
 	out.EmailVerified = out.VerifiedAt != nil
+	out.FirstDay, out.OpensWith = out.WeekStart, out.ProjectView
 	if out.PendingEmail, err = pendingEmail(ctx, q, out.User); err != nil {
 		return out, err
 	}

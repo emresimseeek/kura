@@ -18,9 +18,11 @@ type Workspace struct {
 	Name        string  `db:"name" json:"name"`
 	Description string  `db:"description" json:"description"`
 	LogoFileID  *string `db:"logo_file_id" json:"-"`
-	Role        string  `db:"role" json:"role" enum:"owner,admin,member,viewer"`
-	CreatedAt   int64   `db:"created_at" json:"created_at"`
-	UpdatedAt   int64   `db:"updated_at" json:"updated_at"`
+	// StandardsEnabled holds for projects that do not choose themselves.
+	StandardsEnabled bool   `db:"standards_enabled" json:"standards_enabled"`
+	Role             string `db:"role" json:"role" enum:"owner,admin,member,viewer"`
+	CreatedAt        int64  `db:"created_at" json:"created_at"`
+	UpdatedAt        int64  `db:"updated_at" json:"updated_at"`
 }
 
 type Member struct {
@@ -109,12 +111,12 @@ func createWorkspace(ctx context.Context, q *store.Q, ownerID, name string) (Wor
 		if rank, err = store.RankBetween(rank, ""); err != nil {
 			return w, err
 		}
-		if err := q.Insert(ctx, "page_templates", "id, workspace_id, name, icon, body, rank, created_by, created_at, updated_at",
-			store.NewID(), w.ID, t.name, t.icon, t.body, rank, ownerID, now, now); err != nil {
+		if err := q.Insert(ctx, "page_templates", "id, workspace_id, name, icon, body, required_sections, rank, created_by, created_at, updated_at",
+			store.NewID(), w.ID, t.name, t.icon, t.body, toJSON(t.sections), rank, ownerID, now, now); err != nil {
 			return w, err
 		}
 	}
-	return w, nil
+	return w, addDefaultStandards(ctx, q, w.ID)
 }
 
 // WorkspaceInput creates or changes a workspace.
@@ -952,8 +954,13 @@ func (s *Service) joinWorkspace(ctx context.Context, q *store.Q, inv Invitation,
 	return s.record(ctx, q, a, Event{WorkspaceID: inv.WorkspaceID, Kind: "member.created", NewValue: &userID})
 }
 
-var defaultTemplates = []struct{ name, icon, body string }{
-	{"Spec", "file-text", `## Problem
+var defaultTemplates = []struct {
+	name, icon string
+	// sections are required once standards are on.
+	sections []string
+	body     string
+}{
+	{"Spec", "file-text", []string{"Problem", "Goals", "Solution", "Done when"}, `## Problem
 
 What is wrong or missing today, and for whom?
 
@@ -979,7 +986,7 @@ How it works, from the point of view of the person using it.
 
 - [ ] 
 `},
-	{"Decision", "scale", `**Status:** proposed
+	{"Decision", "scale", []string{"Context", "Decision", "Consequences"}, `**Status:** proposed
 
 **Date:** 
 
@@ -1009,7 +1016,7 @@ We will ...
 
 What becomes easier, what becomes harder, and when to look at this again.
 `},
-	{"Runbook", "wrench", `## When to use this
+	{"Runbook", "wrench", []string{"When to use this", "Steps", "Check that it worked"}, `## When to use this
 
 The alert, symptom or request that brings you here.
 
@@ -1036,7 +1043,7 @@ How to go back if a step fails.
 
 Name the people who know this system.
 `},
-	{"Meeting notes", "users", `**Date:** 
+	{"Meeting notes", "users", []string{"Notes"}, `**Date:** 
 
 **People:** 
 
