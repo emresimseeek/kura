@@ -8,6 +8,13 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "./client";
+import {
+  askToComplete,
+  completeBulk,
+  completed,
+  mergeIssueInput,
+  type Refused,
+} from "./completion";
 import { keys } from "./keys";
 import { limits } from "./limits";
 import type {
@@ -262,6 +269,8 @@ function useIssueWrite<Input, Answer>(options: {
   answer?: (answer: Answer) => Patch[];
   /** Loads the lists again although the answer is known, because it does not tell everything. */
   reload?: (answer: Answer) => boolean;
+  /** How to send it again when a standard refuses it. The change is taken back until then. */
+  refused?: (input: Input) => Refused;
   silent?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -285,8 +294,9 @@ function useIssueWrite<Input, Answer>(options: {
       }
       return { patches, undo };
     },
-    onError: (_error, _input, written) => {
+    onError: (error, input, written) => {
       if (written) settle(written, written.undo);
+      if (options.refused) askToComplete(error, options.refused(input));
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
     },
     onSuccess: (answer, _input, written) => {
@@ -381,6 +391,27 @@ export function useCreateIssue() {
 
 export type IssueUpdate = IssueInput & { id: string };
 
+function sendUpdate(id: string, change: IssueInput, filled?: IssueInput) {
+  return api.patch<IssueDetail>(`/issues/${id}`, mergeIssueInput(change, filled));
+}
+
+const refusedUpdate = (id: string, change: IssueInput): Refused => ({
+  kind: "issue",
+  id,
+  change,
+  send: (filled) => sendUpdate(id, change, filled),
+});
+
+/** For actions that take no values: saves what was filled in, then runs the action. */
+async function afterFilling<Answer>(
+  id: string,
+  filled: IssueInput | undefined,
+  action: () => Promise<Answer>,
+): Promise<Answer> {
+  if (filled && Object.keys(filled).length > 0) await sendUpdate(id, filled);
+  return action();
+}
+
 /** Send the revision along with the title. For longer texts there is useSaveIssueTexts. */
 export function useUpdateIssue() {
   return useIssueWrite({
@@ -389,6 +420,7 @@ export function useUpdateIssue() {
     answer: (issue) => [patchFromAnswer(issue)],
     // The next issue of a series was created.
     reload: (issue) => issue.resolved_at !== null,
+    refused: ({ id, ...input }) => refusedUpdate(id, input),
   });
 }
 
@@ -402,7 +434,9 @@ export function useSaveIssueTexts() {
       id,
       ...input
     }: { id: string; revision: number } & Pick<IssueInput, "title" | "description">) =>
-      api.patch<IssueDetail>(`/issues/${id}`, input),
+      completed<IssueInput, IssueDetail>({ kind: "issue", id, change: input }, (filled) =>
+        sendUpdate(id, input, filled),
+      ),
     patches: () => [],
     answer: (issue) => [patchFromAnswer(issue)],
     silent: true,
@@ -418,14 +452,17 @@ export interface IssuePlacement {
   sprint_id?: string;
 }
 
+function sendMove({ id, after, ...change }: IssuePlacement) {
+  return api.post<Issue>(`/issues/${id}/move`, {
+    ...change,
+    after_id: after === undefined ? undefined : (after?.id ?? ""),
+  } satisfies IssueMove);
+}
+
 /** Status, sprint and place in one step. */
 export function useMoveIssue() {
   return useIssueWrite({
-    mutationFn: ({ id, after, ...change }: IssuePlacement) =>
-      api.post<Issue>(`/issues/${id}/move`, {
-        ...change,
-        after_id: after === undefined ? undefined : (after?.id ?? ""),
-      } satisfies IssueMove),
+    mutationFn: sendMove,
     patches: ({ id, after, ...change }, queryClient) => {
       const patch = patchFrom(id, change);
       if (after === undefined) return [patch];
@@ -435,10 +472,19 @@ export function useMoveIssue() {
     },
     answer: (issue) => [patchFromAnswer(issue)],
     reload: (issue) => issue.resolved_at !== null,
+    refused: (input) => ({
+      kind: "issue",
+      id: input.id,
+      change: { status_id: input.status_id, sprint_id: input.sprint_id },
+      send: (filled) => afterFilling(input.id, filled, () => sendMove(input)),
+    }),
   });
 }
 
-/** Any number of issues, sent in parts. The answer names those that could not be changed. */
+/**
+ * Any number of issues, sent in parts. The answer names those that could not be changed, without
+ * those that a standard refused: the person is asked for what they lack.
+ */
 export function useBulkIssues() {
   return useIssueWrite({
     mutationFn: async (input: BulkIssues) => {
@@ -449,7 +495,9 @@ export function useBulkIssues() {
         result.changed += part.changed;
         result.failed.push(...part.failed);
       }
-      return result;
+      return completeBulk(result, (id) =>
+        "change" in input ? refusedUpdate(id, input.change) : null,
+      );
     },
     patches: (input, queryClient) =>
       "change" in input
@@ -510,8 +558,10 @@ export function useLinkPage() {
 }
 
 export function useAgentAction() {
-  return useIssueAction((input: { id: string; action: "approve" | "resend" }) =>
-    api.post<Issue>(`/issues/${input.id}/agent/${input.action}`),
+  return useIssueAction(({ id, action }: { id: string; action: "approve" | "resend" }) =>
+    completed<IssueInput, Issue>({ kind: "issue", id }, (filled) =>
+      afterFilling(id, filled, () => api.post<Issue>(`/issues/${id}/agent/${action}`)),
+    ),
   );
 }
 

@@ -1,0 +1,559 @@
+import { useQuery } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useId, useMemo, useState } from "react";
+import { isApiError } from "@/api/client";
+import type { Completion, Refused } from "@/api/completion";
+import { useAttach } from "@/api/discussion";
+import { issueQuery } from "@/api/issues";
+import { useProjectDetail } from "@/api/projects";
+import { useProjectStandards } from "@/api/standards";
+import type {
+  FieldValue,
+  IssueInput,
+  PageInput,
+  ProjectDetail,
+  Standard,
+  StandardMissing,
+} from "@/api/types";
+import { pageQuery, useTemplates } from "@/api/wiki";
+import { DatePicker } from "@/components/date-picker";
+import { Editor, Markdown } from "@/components/editor";
+import { ErrorState, FormError } from "@/components/error-state";
+import { PriorityIcon } from "@/components/issue-icons";
+import { FormSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { UserPicker } from "@/components/user-picker";
+import { ChoiceButton } from "@/features/issues/choice-button";
+import { FieldInput } from "@/features/issues/detail/field-input";
+import { readNumber } from "@/features/issues/detail/parts";
+import { type Lookup, useLookup } from "@/features/issues/lookup";
+import { LabelPicker, PriorityPicker } from "@/features/issues/property-pickers";
+import { useWorkspace } from "@/features/shell";
+import { type TextChange, useDraft } from "@/hooks/use-draft";
+import { t } from "@/i18n";
+import { formatDay } from "@/lib/format";
+import { missingName } from "./checklist";
+import { fillSection, missingSections, noStandard, sectionKey } from "./sections";
+
+interface CompleteDialogProps {
+  completion: Completion;
+  /** Which of several this one is. */
+  step: number;
+  count: number;
+  onDone: () => Promise<void>;
+  onSkip: () => void;
+  onCancel: () => void;
+}
+
+/** Says what a standard misses, takes it, and sends the refused change again. */
+export default function CompleteDialog({ completion, ...props }: CompleteDialogProps) {
+  const { refused, missing } = completion;
+  return (
+    <Dialog open onOpenChange={(open) => !open && props.onCancel()}>
+      {/* A click beside it would throw away what was typed. */}
+      <DialogContent className="sm:max-w-xl" onInteractOutside={(event) => event.preventDefault()}>
+        {refused.kind === "issue" ? (
+          <CompleteIssue
+            key={`${refused.id}/${props.step}`}
+            refused={refused}
+            missing={missing}
+            {...props}
+          />
+        ) : (
+          <CompletePage
+            key={`${refused.id}/${props.step}`}
+            refused={refused}
+            missing={missing}
+            {...props}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+interface PartProps<Kind extends Refused["kind"]> extends Omit<CompleteDialogProps, "completion"> {
+  refused: Extract<Refused, { kind: Kind }>;
+  missing: StandardMissing[];
+}
+
+/**
+ * The text that the missing sections are added to: the one on its way to the server, or else the
+ * unsaved one of this browser, or else the saved one.
+ */
+function useBaseText(
+  kind: Refused["kind"],
+  id: string,
+  sent: string | undefined,
+  saved: { text: string; revision: number } | undefined,
+) {
+  const [draft, setDraft] = useDraft<TextChange>(`${kind}.${id}`);
+  const usable = sent === undefined && draft?.revision === saved?.revision;
+  const unsaved = usable ? draft?.text : undefined;
+  return {
+    text: sent ?? unsaved ?? saved?.text ?? "",
+    fromDraft: unsaved !== undefined && unsaved !== saved?.text,
+    /** The unsaved text was saved as well. A title that was typed stays unsaved. */
+    settle: () => {
+      if (unsaved === undefined || !saved) return;
+      const title = draft?.title;
+      setDraft(title === undefined ? null : { title, revision: saved.revision + 1 });
+    },
+  };
+}
+
+function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
+  const workspace = useWorkspace();
+  const { id, change = {} } = refused;
+  const query = useQuery({ ...issueQuery(workspace.id, id), refetchOnMount: "always" });
+  // Saving needs the current revision, which an older answer may not have.
+  const issue = query.isFetchedAfterMount ? query.data : undefined;
+  const project = useProjectDetail(issue?.project_id);
+  const standards = useProjectStandards(issue?.project_id);
+  const base = useBaseText(
+    "issue",
+    id,
+    change.description,
+    issue && {
+      text: issue.description,
+      revision: issue.revision,
+    },
+  );
+  const upload = useAttach({ kind: "issue", id });
+  const projects = useMemo(() => (project.data ? [project.data] : []), [project.data]);
+  const lookup = useLookup(workspace.id, projects);
+  const [values, setValues] = useState<IssueInput>({});
+
+  const failed = query.isError ? query : project.isError ? project : null;
+  if (failed) return <Failed error={failed.error} onRetry={() => void failed.refetch()} />;
+  if (!issue || !project.data || standards.isPending) return <Waiting />;
+
+  const typeId = change.type_id ?? issue.type_id;
+  const status = project.data.statuses.find((item) => item.id === change.status_id);
+  const assignee = lookup.user(change.assignee_id ?? null);
+  const reason = status
+    ? t("standards.complete.forStatus", { status: status.name })
+    : assignee
+      ? t("standards.complete.forAgent", { name: assignee.name })
+      : t(
+          change.description === undefined
+            ? "standards.complete.forOther"
+            : "standards.complete.forText",
+        );
+
+  return (
+    <CompleteForm
+      {...props}
+      title={t("standards.complete.issue", { key: issue.key })}
+      subject={issue.title}
+      reason={reason}
+      standard={standards.data?.find((item) => item.type_id === typeId) ?? noStandard}
+      base={base}
+      upload={upload}
+      project={project.data}
+      isFilled={(name) => isFilled(name, values)}
+      renderField={(name) => (
+        <GapField
+          name={name}
+          project={project.data}
+          lookup={lookup}
+          values={values}
+          onChange={(next) => setValues((now) => ({ ...now, ...next }))}
+        />
+      )}
+      send={(text) =>
+        refused.send({
+          ...values,
+          ...(text !== undefined && {
+            description: text,
+            revision: change.revision ?? issue.revision,
+          }),
+        })
+      }
+    />
+  );
+}
+
+function CompletePage({ refused, ...props }: PartProps<"page">) {
+  const workspace = useWorkspace();
+  const { id, change = {} } = refused;
+  const query = useQuery({ ...pageQuery(id), refetchOnMount: "always" });
+  const page = query.isFetchedAfterMount ? query.data : undefined;
+  const templates = useTemplates(workspace.id);
+  const base = useBaseText(
+    "page",
+    id,
+    change.body,
+    page && {
+      text: page.body,
+      revision: page.revision,
+    },
+  );
+  const upload = useAttach({ kind: "page", id });
+
+  if (query.isError) return <Failed error={query.error} onRetry={() => void query.refetch()} />;
+  if (!page || templates.isPending) return <Waiting />;
+
+  const template = templates.data?.find((item) => item.id === page.template_id);
+  const send = (text: string | undefined) => {
+    const filled: PageInput =
+      text === undefined ? {} : { body: text, revision: change.revision ?? page.revision };
+    return refused.send(filled);
+  };
+  return (
+    <CompleteForm
+      {...props}
+      title={t("standards.complete.page")}
+      subject={change.title ?? page.title}
+      reason={t(
+        change.state === "published"
+          ? "standards.complete.forPublish"
+          : "standards.complete.forText",
+      )}
+      standard={template ? { ...template, fields: [] } : noStandard}
+      base={base}
+      upload={upload}
+      isFilled={() => true}
+      renderField={() => null}
+      send={send}
+    />
+  );
+}
+
+function Head({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <DialogHeader>
+      <DialogTitle className="pr-8">{title}</DialogTitle>
+      <DialogDescription asChild>
+        <div className="grid gap-1">{children}</div>
+      </DialogDescription>
+    </DialogHeader>
+  );
+}
+
+function Waiting() {
+  return (
+    <>
+      <Head title={t("standards.complete.forOther")} />
+      <FormSkeleton />
+    </>
+  );
+}
+
+function Failed(props: { error: unknown; onRetry: () => void }) {
+  return (
+    <>
+      <Head title={t("standards.complete.forOther")} />
+      <ErrorState {...props} />
+    </>
+  );
+}
+
+interface CompleteFormProps extends Omit<CompleteDialogProps, "completion"> {
+  missing: StandardMissing[];
+  title: string;
+  /** The title of the issue or page. */
+  subject: string;
+  /** What happens once everything is filled in. */
+  reason: string;
+  standard: Standard;
+  base: ReturnType<typeof useBaseText>;
+  upload: (file: File) => Promise<{ url: string; name: string }>;
+  project?: ProjectDetail;
+  isFilled: (field: string) => boolean;
+  renderField: (field: string) => ReactNode;
+  /** Undefined when the saved text stays as it is. */
+  send: (text: string | undefined) => Promise<unknown>;
+}
+
+function CompleteForm({
+  missing: first,
+  title,
+  subject,
+  reason,
+  standard,
+  base,
+  upload,
+  project,
+  isFilled,
+  renderField,
+  send,
+  step,
+  count,
+  onDone,
+  onSkip,
+  onCancel,
+}: CompleteFormProps) {
+  const workspace = useWorkspace();
+  const [missing, setMissing] = useState(first);
+  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [tried, setTried] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  // The unsaved text can already have what the saved one lacks.
+  const open = new Set(missingSections(base.text, standard.sections).map((item) => item.name));
+  const gaps = missing.filter(
+    (item) => item.kind === "field" || !base.fromDraft || open.has(item.name),
+  );
+  const isEmpty = (item: StandardMissing) =>
+    item.kind === "section" ? !/[\p{L}\p{Nd}]/u.test(texts[item.name] ?? "") : !isFilled(item.name);
+
+  const submit = async () => {
+    setTried(true);
+    if (pending || gaps.some(isEmpty)) return;
+    const text = gaps
+      .filter((item) => item.kind === "section")
+      .reduce(
+        (now, item) => fillSection(now, standard, item.name, texts[item.name] ?? ""),
+        base.text,
+      );
+    setPending(true);
+    setError(null);
+    try {
+      await send(text !== base.text || base.fromDraft ? text : undefined);
+      base.settle();
+      await onDone();
+    } catch (failure) {
+      if (isApiError(failure, "standard_unmet")) setMissing(failure.missing);
+      setError(failure);
+      setPending(false);
+    }
+  };
+
+  return (
+    <form
+      className="grid min-w-0 gap-4"
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void submit();
+      }}
+    >
+      <Head title={title}>
+        <p className="break-words text-foreground">{subject}</p>
+        <p>{reason}</p>
+        {base.fromDraft && <p>{t("standards.complete.fromDraft")}</p>}
+      </Head>
+      {gaps.map((item) => (
+        <Gap
+          key={`${item.kind}:${item.name}`}
+          name={missingName(item, project?.fields)}
+          guidance={
+            item.kind === "section"
+              ? standard.sections.find(
+                  (section) => sectionKey(section.heading) === sectionKey(item.name),
+                )?.guidance
+              : undefined
+          }
+          problem={
+            tried && isEmpty(item)
+              ? t(
+                  item.kind === "section"
+                    ? "standards.complete.sectionEmpty"
+                    : "standards.complete.fieldEmpty",
+                )
+              : undefined
+          }
+        >
+          {item.kind === "section" ? (
+            <Editor
+              compact
+              value={texts[item.name] ?? ""}
+              onChange={(text) => setTexts((now) => ({ ...now, [item.name]: text }))}
+              onSubmit={() => void submit()}
+              onUpload={upload}
+              workspaceId={workspace.id}
+              placeholder={item.name}
+            />
+          ) : (
+            renderField(item.name)
+          )}
+        </Gap>
+      ))}
+      <FormError error={error} />
+      <DialogFooter className="items-center">
+        {count > 1 && (
+          <span className="mr-auto text-muted-foreground tabular-nums">
+            {t("standards.complete.step", { step, count })}
+          </span>
+        )}
+        <Button type="button" variant="outline" disabled={pending} onClick={onCancel}>
+          {t("common.cancel")}
+        </Button>
+        {count > step && (
+          <Button type="button" variant="outline" disabled={pending} onClick={onSkip}>
+            {t("standards.complete.skip")}
+          </Button>
+        )}
+        <Button type="submit" pending={pending}>
+          {t("standards.complete.submit")}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** One missing section or field, with its guidance. */
+function Gap({
+  name,
+  guidance,
+  problem,
+  children,
+}: {
+  name: string;
+  guidance: string | undefined;
+  problem: string | undefined;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <fieldset aria-labelledby={id} className="grid min-w-0 gap-1.5">
+      <span id={id} className="font-medium">
+        {name}
+      </span>
+      {guidance && (
+        <div className="text-muted-foreground">
+          <Markdown value={guidance} />
+        </div>
+      )}
+      {children}
+      {problem && (
+        <p role="alert" className="text-destructive text-xs">
+          {problem}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
+const hasValue = (value: FieldValue | undefined) =>
+  Array.isArray(value)
+    ? value.length > 0
+    : value !== undefined && value !== null && value !== "" && value !== false;
+
+function isFilled(name: string, values: IssueInput): boolean {
+  if (name.startsWith("field:")) return hasValue(values.fields?.[name.slice("field:".length)]);
+  switch (name) {
+    case "assignee_id":
+      return hasValue(values.assignee_id);
+    case "priority":
+      return values.priority !== undefined && values.priority !== "none";
+    case "due_date":
+      return hasValue(values.due_date);
+    case "start_date":
+      return hasValue(values.start_date);
+    case "estimate":
+      return (values.estimate ?? 0) > 0;
+    case "label_ids":
+      return hasValue(values.label_ids);
+    default:
+      // A field of a newer server. It answers again when the value is missing.
+      return true;
+  }
+}
+
+function GapField({
+  name,
+  project,
+  lookup,
+  values,
+  onChange,
+}: {
+  name: string;
+  project: ProjectDetail;
+  lookup: Lookup;
+  values: IssueInput;
+  onChange: (values: IssueInput) => void;
+}) {
+  const [estimate, setEstimate] = useState("");
+  const label = missingName({ kind: "field", name }, project.fields);
+
+  switch (name) {
+    case "assignee_id":
+      return (
+        <UserPicker
+          workspaceId={lookup.workspaceId}
+          label={label}
+          value={values.assignee_id ?? null}
+          onChange={(id) => onChange({ assignee_id: id ?? undefined })}
+          className="w-full"
+        />
+      );
+    case "priority": {
+      const priority = values.priority ?? "none";
+      return (
+        <PriorityPicker
+          value={priority}
+          onChange={(next) => onChange({ priority: next })}
+          trigger={
+            <ChoiceButton label={label} text={t(`common.priority.${priority}`)}>
+              <PriorityIcon priority={priority} decorative />
+            </ChoiceButton>
+          }
+        />
+      );
+    }
+    case "due_date":
+    case "start_date": {
+      const day = values[name];
+      return (
+        <DatePicker
+          label={label}
+          value={day ?? null}
+          onChange={(next) => onChange({ [name]: next ?? undefined })}
+          trigger={<ChoiceButton label={label} text={day && formatDay(day)} />}
+        />
+      );
+    }
+    case "estimate":
+      return (
+        <Input
+          inputMode="decimal"
+          aria-label={label}
+          value={estimate}
+          onChange={(event) => {
+            setEstimate(event.target.value);
+            const points = readNumber(event.target.value);
+            onChange({ estimate: points > 0 ? points : undefined });
+          }}
+        />
+      );
+    case "label_ids": {
+      const labels = lookup.labels({ label_ids: values.label_ids ?? [] });
+      return (
+        <LabelPicker
+          value={values.label_ids ?? []}
+          onChange={(label_ids) => onChange({ label_ids })}
+          trigger={
+            <ChoiceButton
+              label={label}
+              text={labels.map((item) => item.name).join(", ") || undefined}
+            />
+          }
+        />
+      );
+    }
+    default: {
+      const field = project.fields.find((item) => name === `field:${item.id}`);
+      if (!field) return null;
+      return (
+        <FieldInput
+          editable
+          field={field}
+          value={values.fields?.[field.id]}
+          lookup={lookup}
+          onChange={(value) => onChange({ fields: { ...values.fields, [field.id]: value } })}
+        />
+      );
+    }
+  }
+}

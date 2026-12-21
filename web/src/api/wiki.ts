@@ -6,6 +6,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "./client";
+import { completed } from "./completion";
 import { keys } from "./keys";
 import type {
   IssueList,
@@ -18,6 +19,7 @@ import type {
   Space,
   StoredFile,
   Template,
+  TemplateInput,
 } from "./types";
 
 export function spacesQuery(workspaceId: string) {
@@ -73,7 +75,10 @@ export function useCreatePage(spaceId: string) {
 export function useUpdatePage(id: string, options: { silent?: boolean } = {}) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (input: PageInput) => api.patch<Page>(`/pages/${id}`, input),
+    mutationFn: (input: PageInput) =>
+      completed<PageInput, Page>({ kind: "page", id, change: input }, (filled) =>
+        api.patch<Page>(`/pages/${id}`, { ...input, ...filled }),
+      ),
     meta: { silent: options.silent },
     onSuccess: (page) => {
       queryClient.setQueryData(keys.page(id), page);
@@ -101,8 +106,10 @@ export function useDuplicatePage() {
         title: title(source.title),
         parent_id: source.parent_id ?? undefined,
         body: source.body,
+        template_id: source.template_id ?? undefined,
         icon: source.icon,
-        state: source.state,
+        // A published page can be incomplete. Its copy then starts as a draft.
+        state: source.state === "draft" ? "draft" : undefined,
       } satisfies PageCreate);
       await api.post(`/pages/${copy.id}/move`, { after_id: source.id } satisfies PageMove);
       if (source.label_ids.length > 0) {
@@ -127,8 +134,22 @@ export function useTrashPage() {
 export function useRestorePage(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (revision?: number) =>
-      api.post<Page>(`/pages/${id}/restore`, revision === undefined ? undefined : { revision }),
+    mutationFn: (revision?: number) => {
+      let version: PageInput = {};
+      const load = async () => {
+        const { title, body } = await api.get<Revision>(`/pages/${id}/revisions/${revision}`);
+        version = { title, body };
+        return { kind: "page" as const, id, change: version };
+      };
+      return completed<PageInput, Page>(load, (filled) => {
+        // An old version that lacks something is saved as a new text.
+        if (filled) return api.patch<Page>(`/pages/${id}`, { ...version, ...filled });
+        return api.post<Page>(
+          `/pages/${id}/restore`,
+          revision === undefined ? undefined : { revision },
+        );
+      });
+    },
     onSuccess: (page) => {
       queryClient.setQueryData(keys.page(id), page);
       return refreshPages(queryClient);
@@ -204,13 +225,6 @@ export function useTemplates(workspaceId: string) {
     queryFn: ({ signal }) =>
       api.get<Template[]>(`/workspaces/${workspaceId}/templates`, undefined, signal),
   });
-}
-
-export interface TemplateInput {
-  name: string;
-  icon: string;
-  body: string;
-  project_id?: string;
 }
 
 export function useTemplateChanges(workspaceId: string) {

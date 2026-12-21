@@ -1,0 +1,104 @@
+import type { standards as english } from "../en/standards";
+import type { Translation } from "../types";
+
+export const standards: Translation<typeof english> = {
+  // Marks and lists of what is missing
+  incomplete: "Eksik",
+  missing: "Eksikler: {names}",
+  "check.label": "Standardın istedikleri",
+  "check.missing": "Hâlâ eksik:",
+  "check.complete": "Standardın istediği her şey var.",
+  "check.jump": "Git: {name}",
+  "field.unknown": "Bir alan",
+  "filter.pages": "Yalnızca eksik sayfalar",
+  "filter.noPages": "Eksik sayfa yok",
+
+  // The dialog after a refused change
+  "complete.issue": "{key} eksiklerini tamamla",
+  "complete.page": "Sayfanın eksiklerini tamamla",
+  "complete.step": "{step} / {count}",
+  "complete.forStatus": "Bunları doldurunca durum değişecek: {status}",
+  "complete.forAgent": "Bunları doldurunca atanacak: {name}",
+  "complete.forPublish": "Bunları doldurunca sayfa yayımlanacak.",
+  "complete.forText": "Bunları doldurunca metnin kaydedilecek.",
+  "complete.forOther": "Standart önce bunları istiyor.",
+  "complete.fromDraft": "Kalanlar kaydedilmemiş metninde var. O da birlikte kaydedilecek.",
+  "complete.sectionEmpty": "Bu bölüme bir şey yaz.",
+  "complete.fieldEmpty": "Bir değer seç.",
+  "complete.submit": "Kaydet ve devam et",
+  "complete.skip": "Atla",
+
+  // New issue
+  "new.offer": "Yazdıkların duruyor. {type} bölümleri de eklensin mi?",
+  "new.adopt": "Bölümleri ekle",
+  "new.keep": "Böyle kalsın",
+  "new.adopted": "{type} bölümleri metne eklendi.",
+  "new.putBack": "Geri al",
+  "new.toBacklog": "Her şey dolana kadar şu durumda başlar: {status}",
+  "new.createInBacklog": "Şu durumda oluştur: {status}",
+
+  // Settings: the switch
+  "switch.workspace": "Standartları denetle",
+  "switch.workspaceHint":
+    "Issue'lar backlog'dan çıkmadan ya da bir agent'a atanmadan, wiki sayfaları da yayımlanmadan önce eksiksiz olmalı.",
+  "switch.projectHint":
+    "Açıkken issue'lar backlog'dan çıkmadan ya da bir agent'a atanmadan, wiki sayfaları da yayımlanmadan önce eksiksiz olmalı.",
+  "switch.project": "Bu projede standartları denetle",
+  "switch.inheritOn": "Workspace'e uy (açık)",
+  "switch.inheritOff": "Workspace'e uy (kapalı)",
+  "switch.on": "Açık",
+  "switch.off": "Kapalı",
+  "switch.offNote": "Standartlar burada kapalı: yalnızca yeni issue'ların başlangıç metnini verir.",
+  "switch.confirmTitle": "Standartlar açılsın mı?",
+  "switch.confirm": "Standartları aç",
+  "switch.counting": "Eksikler sayılıyor",
+  "switch.none": "Şu anda eksik bir şey yok.",
+  "switch.issues": "{count} issue eksik",
+  "switch.pages": "{count} sayfa eksik",
+  "switch.keeps":
+    "Durumları değişmez, yalnızca işaretlenirler. Her birini bir sonraki durum değişikliğinde tamamlamak gerekir.",
+
+  // Settings: the list
+  "list.title": "Issue standartları",
+  "list.workspaceHint":
+    "Bir standart, kendi standardı olmayan her projede aynı adlı issue türü için geçerlidir.",
+  "list.projectHint": "Her türde yeni bir issue'nun neyle başladığı ve neye ihtiyaç duyduğu.",
+  "list.templates": "Sayfa şablonlarının zorunlu bölümleri ayrıdır.",
+  "list.openTemplates": "Sayfa şablonlarını aç",
+  "list.empty": "Henüz standart yok",
+  "list.emptyHint": "Standart, bir türdeki yeni issue'lara bölümlerini verir.",
+  "list.add": "Yeni standart",
+  "list.sections": "{count} zorunlu bölüm",
+  "list.fields": "Zorunlu alanlar: {names}",
+  "list.nothing": "Zorunlu bir şey yok",
+  "source.workspace": "Workspace standardı",
+  "source.project": "Kendi standardı",
+  "source.none": "Standart yok",
+  "source.replace": "Projeye özel standart yaz: {name}",
+  "source.follow": "Workspace standardını kullan",
+  "source.followTitle": "{name} için workspace standardı kullanılsın mı?",
+  "source.followHint": "Projenin bu tür için yazdığı standart silinir.",
+  "delete.title": "{name} standardı silinsin mi?",
+  "delete.hint": "Issue'ların metni kalır. Bu tür için artık bir şey istenmez.",
+
+  // Settings: the form
+  "form.new": "Yeni standart",
+  "form.title": "{name} standardı",
+  "form.description":
+    "Yeni issue'lar bu metinle başlar. Başlığın altındaki metin, oraya ne yazılacağını anlatır.",
+  "form.type": "Issue türü",
+  "form.typeHint": "Türün projelerdeki adı.",
+  "form.body": "Metin",
+  "form.edit": "Düzenle",
+  "form.preview": "Önizleme",
+  "form.previewEmpty": "Metin boş.",
+  "form.sections": "Zorunlu bölümler",
+  "form.sectionsHint":
+    "Metindeki başlıklar. Bölümde yalnızca yönlendirme metni varsa dolu sayılmaz.",
+  "form.noSections": "Bölüm oluşturmak için metne bir başlık ekle.",
+  "form.twice": "Bu başlık metinde iki kez var.",
+  "form.fields": "Zorunlu alanlar",
+  "form.required": "Zorunlu",
+  "form.save": "Standardı kaydet",
+  "form.manage": "Zorunlu bölümü olan şablonu yalnızca yönetme yetkisi olanlar değiştirebilir.",
+};

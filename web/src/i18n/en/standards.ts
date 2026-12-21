@@ -1,0 +1,101 @@
+export const standards = {
+  // Marks and lists of what is missing
+  incomplete: "Incomplete",
+  missing: "Missing: {names}",
+  "check.label": "What the standard asks for",
+  "check.missing": "Still missing:",
+  "check.complete": "Everything the standard asks for is there.",
+  "check.jump": "Go to {name}",
+  "field.unknown": "A field",
+  "filter.pages": "Only incomplete pages",
+  "filter.noPages": "Every page is complete",
+
+  // The dialog after a refused change
+  "complete.issue": "Complete {key}",
+  "complete.page": "Complete this page",
+  "complete.step": "{step} of {count}",
+  "complete.forStatus": "The status changes to {status} once this is filled in.",
+  "complete.forAgent": "{name} is assigned once this is filled in.",
+  "complete.forPublish": "The page is published once this is filled in.",
+  "complete.forText": "Your text is saved once this is filled in.",
+  "complete.forOther": "The standard asks for this first.",
+  "complete.fromDraft": "Your unsaved text already has the rest. It is saved with it.",
+  "complete.sectionEmpty": "Write something in this section.",
+  "complete.fieldEmpty": "Choose a value.",
+  "complete.submit": "Save and continue",
+  "complete.skip": "Skip",
+
+  // New issue
+  "new.offer": "Your text is kept. Do you want the sections for {type} as well?",
+  "new.adopt": "Add sections",
+  "new.keep": "Keep my text",
+  "new.adopted": "The sections for {type} are in the text.",
+  "new.putBack": "Undo",
+  "new.toBacklog": "It starts in {status} until everything is filled in.",
+  "new.createInBacklog": "Create in {status}",
+
+  // Settings: the switch
+  "switch.workspace": "Check standards",
+  "switch.workspaceHint":
+    "An issue has to be complete before it leaves the backlog or goes to an agent, and a wiki page before it is published.",
+  "switch.projectHint":
+    "When it is on, an issue has to be complete before it leaves the backlog or goes to an agent, and a wiki page before it is published.",
+  "switch.project": "Check standards in this project",
+  "switch.inheritOn": "Follow the workspace (on)",
+  "switch.inheritOff": "Follow the workspace (off)",
+  "switch.on": "On",
+  "switch.off": "Off",
+  "switch.offNote": "Standards are off here: they only give new issues their starting text.",
+  "switch.confirmTitle": "Turn on standards?",
+  "switch.confirm": "Turn on standards",
+  "switch.counting": "Counting what is incomplete",
+  "switch.none": "Nothing is incomplete right now.",
+  "switch.issues": { one: "{count} issue is incomplete", other: "{count} issues are incomplete" },
+  "switch.pages": { one: "{count} page is incomplete", other: "{count} pages are incomplete" },
+  "switch.keeps":
+    "They keep their status and are marked. Each one needs completing at its next status change.",
+
+  // Settings: the list
+  "list.title": "Issue standards",
+  "list.workspaceHint":
+    "A standard holds for every issue type with its name, in every project without a standard of its own.",
+  "list.projectHint": "What a new issue of each type starts with, and what it needs.",
+  "list.templates": "Page templates have required sections of their own.",
+  "list.openTemplates": "Open page templates",
+  "list.empty": "No standards yet",
+  "list.emptyHint": "A standard gives new issues of one type their sections.",
+  "list.add": "New standard",
+  "list.sections": { one: "{count} required section", other: "{count} required sections" },
+  "list.fields": "Required fields: {names}",
+  "list.nothing": "Nothing required",
+  "source.workspace": "Workspace standard",
+  "source.project": "Own standard",
+  "source.none": "No standard",
+  "source.replace": "Use an own standard for {name}",
+  "source.follow": "Use the workspace standard",
+  "source.followTitle": "Use the workspace standard for {name}?",
+  "source.followHint": "The project's own standard for this type is deleted.",
+  "delete.title": "Delete the standard for {name}?",
+  "delete.hint": "Issues keep their text. Nothing is asked for this type any more.",
+
+  // Settings: the form
+  "form.new": "New standard",
+  "form.title": "Standard for {name}",
+  "form.description":
+    "New issues start with this text. The text below a heading explains what belongs there.",
+  "form.type": "Issue type",
+  "form.typeHint": "The name of the type, as it is in the projects.",
+  "form.body": "Text",
+  "form.edit": "Edit",
+  "form.preview": "Preview",
+  "form.previewEmpty": "The text is empty.",
+  "form.sections": "Required sections",
+  "form.sectionsHint":
+    "The headings of the text. Only the guidance in a section does not count as filled in.",
+  "form.noSections": "Add a heading to the text to make it a section.",
+  "form.twice": "This heading is in the text twice.",
+  "form.fields": "Required fields",
+  "form.required": "Required",
+  "form.save": "Save standard",
+  "form.manage": "Only people who manage it can change a template with required sections.",
+} as const;

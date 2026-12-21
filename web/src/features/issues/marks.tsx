@@ -16,6 +16,7 @@ import type { ComponentProps, ReactNode } from "react";
 import type { AgentState, CustomField, FieldValue, Issue, ProjectDetail } from "@/api/types";
 import { UserAvatar } from "@/components/user-avatar";
 import { ChecklistCount, PullRequestMark } from "@/features/issue-extras";
+import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
 import { formatDateTime, formatDay, formatNumber, toDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -91,9 +92,7 @@ export function AgentMark({ state }: { state: AgentState | null }) {
 /** What the standard of the type asks for and the issue lacks, by name on hover. */
 function IncompleteMark({ issue, project }: { issue: Issue; project?: ProjectDetail }) {
   if (issue.standard_missing.length === 0) return null;
-  const names = issue.standard_missing.map(({ kind, name }) =>
-    kind === "section" ? name : fieldName(name, project),
-  );
+  const names = issue.standard_missing.map((item) => missingName(item, project?.fields));
   const label = t("issues.mark.missing", { names: names.join(", ") });
   return (
     <Mark title={label}>
@@ -102,26 +101,6 @@ function IncompleteMark({ issue, project }: { issue: Issue; project?: ProjectDet
       <span className="sr-only">{label}</span>
     </Mark>
   );
-}
-
-/** The name of a field that a standard can ask for. */
-function fieldName(name: string, project: ProjectDetail | undefined): string {
-  switch (name) {
-    case "assignee_id":
-      return t("issues.field.assignee");
-    case "priority":
-      return t("issues.field.priority");
-    case "due_date":
-      return t("issues.field.due");
-    case "start_date":
-      return t("issues.field.start");
-    case "estimate":
-      return t("issues.field.estimate");
-    case "label_ids":
-      return t("issues.field.labels");
-    default:
-      return project?.fields.find((field) => name === `field:${field.id}`)?.name ?? name;
-  }
 }
 
 /** A custom field as text, or null when it has nothing to show. */

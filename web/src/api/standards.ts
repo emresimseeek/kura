@@ -1,0 +1,116 @@
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./client";
+import { keys } from "./keys";
+import type {
+  IncompleteCount,
+  ProjectDetail,
+  ProjectStandard,
+  ProjectStandardsSetting,
+  StandardInput,
+  Workspace,
+  WorkspaceIncompleteCount,
+  WorkspaceStandard,
+  WorkspaceStandardInput,
+} from "./types";
+
+/** By name. */
+export function useWorkspaceStandards(workspaceId: string) {
+  return useQuery({
+    queryKey: keys.standards(workspaceId),
+    queryFn: ({ signal }) =>
+      api.get<WorkspaceStandard[]>(`/workspaces/${workspaceId}/standards`, undefined, signal),
+  });
+}
+
+/** What holds in a project, one for each of its issue types. */
+export function useProjectStandards(projectId: string | undefined) {
+  return useQuery({
+    queryKey: keys.projectStandards(projectId ?? ""),
+    queryFn: ({ signal }) =>
+      api.get<ProjectStandard[]>(`/projects/${projectId}/standards`, undefined, signal),
+    enabled: projectId !== undefined,
+  });
+}
+
+/** What would be marked with standards on. Only for people who manage the workspace. */
+export function useWorkspaceIncomplete(workspaceId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.incomplete(workspaceId),
+    queryFn: ({ signal }) =>
+      api.get<WorkspaceIncompleteCount>(
+        `/workspaces/${workspaceId}/standards/incomplete`,
+        undefined,
+        signal,
+      ),
+    enabled,
+    staleTime: 0,
+  });
+}
+
+/** The same for one project. */
+export function useProjectIncomplete(projectId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.projectIncomplete(projectId),
+    queryFn: ({ signal }) =>
+      api.get<IncompleteCount>(`/projects/${projectId}/standards/incomplete`, undefined, signal),
+    enabled,
+    staleTime: 0,
+  });
+}
+
+/** A standard or a switch decides which issues and pages are marked, so all of them load again. */
+function refreshMarks(queryClient: QueryClient) {
+  return Promise.all(
+    [["workspaces"], ["workspace"], ["project"], ["issues"], ["issue"], ["pages"], ["page"]].map(
+      (queryKey) => queryClient.invalidateQueries({ queryKey }),
+    ),
+  );
+}
+
+/** The dialogs show the errors. */
+function useStandardChange<Input, Answer>(mutationFn: (input: Input) => Promise<Answer>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () => refreshMarks(queryClient),
+    meta: { silent: true },
+  });
+}
+
+export function useSaveWorkspaceStandard(workspaceId: string) {
+  return useStandardChange(({ id, ...input }: WorkspaceStandardInput & { id?: string }) =>
+    id
+      ? api.patch<WorkspaceStandard>(`/standards/${id}`, input)
+      : api.post<WorkspaceStandard>(`/workspaces/${workspaceId}/standards`, input),
+  );
+}
+
+export function useDeleteWorkspaceStandard() {
+  return useStandardChange((id: string) => api.delete(`/standards/${id}`));
+}
+
+/** The project's own standard for one type. An empty one asks for nothing. */
+export function useSaveProjectStandard(projectId: string) {
+  return useStandardChange(({ typeId, ...input }: StandardInput & { typeId: string }) =>
+    api.put<ProjectStandard>(`/projects/${projectId}/standards/${typeId}`, input),
+  );
+}
+
+/** Removes the project's own standard, so that the one of the workspace holds again. */
+export function useDeleteProjectStandard(projectId: string) {
+  return useStandardChange((typeId: string) =>
+    api.delete(`/projects/${projectId}/standards/${typeId}`),
+  );
+}
+
+export function useSwitchWorkspaceStandards(workspaceId: string) {
+  return useStandardChange((standards_enabled: boolean) =>
+    api.patch<Workspace>(`/workspaces/${workspaceId}`, { standards_enabled }),
+  );
+}
+
+export function useSwitchProjectStandards(projectId: string) {
+  return useStandardChange((standards: ProjectStandardsSetting) =>
+    api.patch<ProjectDetail>(`/projects/${projectId}`, { standards }),
+  );
+}

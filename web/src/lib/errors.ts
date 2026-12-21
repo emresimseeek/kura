@@ -1,6 +1,7 @@
 import { ApiError } from "@/api/client";
 import type { ErrorCode } from "@/api/types";
 import { t } from "@/i18n";
+import { standardFieldName } from "./standard-fields";
 
 const shown = new WeakSet<object>();
 
@@ -39,6 +40,10 @@ export function codeMessage(code: ErrorCode, detail = ""): string {
 /** What to show for any failure. */
 export function errorMessage(error: unknown, messages: ErrorMessages = {}): string {
   if (!(error instanceof ApiError)) return t("common.error.unknown");
+  const names = error.missing.flatMap((item) =>
+    item.kind === "section" ? item.name : (standardFieldName(item.name) ?? []),
+  );
+  if (names.length > 0) return t("common.error.standard_missing", { names: names.join(", ") });
   return messages[error.code] ?? codeMessage(error.code, error.detail);
 }
 

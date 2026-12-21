@@ -1,11 +1,4 @@
-import {
-  type ComponentProps,
-  type FormEvent,
-  type ReactNode,
-  useId,
-  useMemo,
-  useState,
-} from "react";
+import { type FormEvent, type ReactNode, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useDraftUpload } from "@/api/issue-extras";
 import { useCreateIssue, useIssue } from "@/api/issues";
@@ -37,6 +30,7 @@ import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
+import { ChoiceButton } from "./choice-button";
 import { FieldInput } from "./detail/field-input";
 import { Property, readNumber } from "./detail/parts";
 import { RepeatPicker, repeatText } from "./detail/repeat";
@@ -327,9 +321,9 @@ function NewIssueForm({
               value={values.status_id ?? ""}
               onChange={(status_id) => change({ status_id })}
               trigger={
-                <Choice label={t("issues.field.status")} text={status?.name}>
+                <ChoiceButton label={t("issues.field.status")} text={status?.name}>
                   {status && <StatusIcon status={status} decorative />}
-                </Choice>
+                </ChoiceButton>
               }
             />
           </Property>
@@ -338,12 +332,12 @@ function NewIssueForm({
               value={values.priority ?? "none"}
               onChange={(priority) => change({ priority })}
               trigger={
-                <Choice
+                <ChoiceButton
                   label={t("issues.field.priority")}
                   text={t(`common.priority.${values.priority ?? "none"}`)}
                 >
                   <PriorityIcon priority={values.priority ?? "none"} decorative />
-                </Choice>
+                </ChoiceButton>
               }
             />
           </Property>
@@ -361,7 +355,7 @@ function NewIssueForm({
               value={values.label_ids ?? []}
               onChange={(label_ids) => change({ label_ids })}
               trigger={
-                <Choice
+                <ChoiceButton
                   label={t("issues.field.labels")}
                   text={labels.map((label) => label.name).join(", ") || undefined}
                 />
@@ -392,7 +386,7 @@ function NewIssueForm({
               value={values.start_date ?? null}
               onChange={(day) => change({ start_date: day ?? undefined })}
               trigger={
-                <Choice
+                <ChoiceButton
                   label={t("issues.field.start")}
                   text={values.start_date && formatDay(values.start_date)}
                 />
@@ -406,7 +400,7 @@ function NewIssueForm({
               value={values.due_date ?? null}
               onChange={(day) => change({ due_date: day ?? undefined })}
               trigger={
-                <Choice
+                <ChoiceButton
                   label={t("issues.field.due")}
                   text={values.due_date && formatDay(values.due_date)}
                 />
@@ -418,7 +412,7 @@ function NewIssueForm({
               value={values.recurrence ?? null}
               onChange={(rule) => change({ recurrence: rule || undefined })}
               trigger={
-                <Choice
+                <ChoiceButton
                   label={t("issues.field.repeat")}
                   text={repeatText(values.recurrence ?? null) ?? undefined}
                 />
@@ -489,31 +483,6 @@ function isEmpty(value: FieldValue): boolean {
   return value === null || value === "" || (Array.isArray(value) && value.length === 0);
 }
 
-/** The button of a picker. Shows "None" while nothing is chosen. */
-function Choice({
-  label,
-  text,
-  children,
-  ...props
-}: { label: string; text: string | undefined } & Omit<
-  ComponentProps<typeof Button>,
-  "aria-label"
->) {
-  const shown = text ?? t("common.none");
-  return (
-    <Button
-      type="button"
-      variant="outline"
-      aria-label={`${label}: ${shown}`}
-      className={`w-full min-w-0 justify-start font-normal ${text ? "" : "text-muted-foreground"}`}
-      {...props}
-    >
-      {children}
-      <span className="truncate">{shown}</span>
-    </Button>
-  );
-}
-
 function SprintChoice({
   projectId,
   value,
@@ -529,7 +498,7 @@ function SprintChoice({
       projectId={projectId}
       value={value ?? null}
       onChange={(next) => onChange(next || undefined)}
-      trigger={<Choice label={t("issues.field.sprint")} text={sprint?.name} />}
+      trigger={<ChoiceButton label={t("issues.field.sprint")} text={sprint?.name} />}
     />
   );
 }
@@ -554,7 +523,7 @@ function ParentChoice({
       noneLabel={t("issues.none.parent")}
       onSelect={(issue) => onChange(issue?.id)}
       trigger={
-        <Choice
+        <ChoiceButton
           label={label}
           text={value && parent ? `${parent.key} ${parent.title}` : undefined}
         />

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useProjects } from "@/api/projects";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { IssuePanelHost, openNewIssue } from "@/features/issues";
+import { CompletionHost } from "@/features/standards";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { CommandPalette } from "./command-palette";
 import { Frame } from "./frame";
@@ -39,6 +40,7 @@ function WorkspaceShell() {
         <Outlet key={workspace.id} />
       </Frame>
       <IssuePanelHost />
+      <CompletionHost />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNewIssue={newIssue} />
     </>
   );
