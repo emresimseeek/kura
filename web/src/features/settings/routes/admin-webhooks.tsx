@@ -86,6 +86,7 @@ export default function AdminWebhooksRoute() {
         open={editing !== null}
         onOpenChange={() => setEditing(null)}
         title={editing === "new" ? t("settings.webhooks.create") : (editing?.name ?? "")}
+        className="sm:max-w-lg"
       >
         {editing && (
           <WebhookForm

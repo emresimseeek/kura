@@ -1,10 +1,32 @@
 import { useState } from "react";
 import { useAdminWorkspace, useAdminWorkspaces, useSaveWebhook } from "@/api/admin";
-import type { Webhook } from "@/api/types";
+import type { AgentWebhookKind, Webhook, WebhookKind } from "@/api/types";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { CheckRow, CopyField, Form, SelectField } from "../components/form";
+
+/** What a webhook that wakes one agent can ask for. */
+const agentKinds: readonly AgentWebhookKind[] = ["agent.assigned", "mentioned", "comment.created"];
+const kinds: readonly WebhookKind[] = [
+  "agent.assigned",
+  "agent.approval_needed",
+  "issue.created",
+  "issue.assigned",
+  "issue.status",
+  "issue.updated",
+  "issue.deleted",
+  "issue.due",
+  "issue.overdue",
+  "comment.created",
+  "mentioned",
+  "page.published",
+  "page.updated",
+  "page.deleted",
+  "sprint.started",
+  "sprint.closed",
+  "release.released",
+];
 
 export function WebhookForm({ webhook, onDone }: { webhook: Webhook | null; onDone: () => void }) {
   const save = useSaveWebhook();
@@ -16,6 +38,11 @@ export function WebhookForm({ webhook, onDone }: { webhook: Webhook | null; onDo
   const [name, setName] = useState(webhook?.name ?? "");
   const [url, setUrl] = useState(webhook?.url ?? "");
   const [enabled, setEnabled] = useState(webhook?.enabled ?? true);
+  const [events, setEvents] = useState<readonly WebhookKind[]>(
+    webhook?.event_kinds ?? ["agent.assigned"],
+  );
+  const offered = agentId ? agentKinds : kinds;
+  const asked = offered.filter((kind) => events.includes(kind));
 
   if (save.data?.secret) {
     return (
@@ -33,6 +60,7 @@ export function WebhookForm({ webhook, onDone }: { webhook: Webhook | null; onDo
       agent_id: agentId,
       name,
       url,
+      event_kinds: asked,
       enabled,
     });
     if (!saved.secret) onDone();
@@ -44,7 +72,7 @@ export function WebhookForm({ webhook, onDone }: { webhook: Webhook | null; onDo
       submitLabel={webhook ? t("settings.webhooks.save") : t("settings.webhooks.create")}
       pending={save.isPending}
       error={save.error}
-      disabled={!workspaceId}
+      disabled={!workspaceId || asked.length === 0}
     >
       <TextField
         label={t("settings.name")}
@@ -82,6 +110,22 @@ export function WebhookForm({ webhook, onDone }: { webhook: Webhook | null; onDo
           onAgent={setAgentId}
         />
       )}
+      <fieldset className="grid min-w-0 gap-2">
+        <legend className="mb-2 font-medium">{t("settings.webhooks.events")}</legend>
+        {agentId && <p className="text-muted-foreground">{t("settings.webhooks.wakes")}</p>}
+        <div className="grid gap-2 sm:grid-cols-2">
+          {offered.map((kind) => (
+            <CheckRow
+              key={kind}
+              label={t(`settings.webhooks.event.${kind}`)}
+              checked={asked.includes(kind)}
+              onChange={(on) =>
+                setEvents(on ? [...events, kind] : events.filter((item) => item !== kind))
+              }
+            />
+          ))}
+        </div>
+      </fieldset>
       <CheckRow label={t("settings.webhooks.enabled")} checked={enabled} onChange={setEnabled} />
     </Form>
   );
