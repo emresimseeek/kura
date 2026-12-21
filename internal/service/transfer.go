@@ -229,18 +229,25 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 	if err != nil {
 		return Download{}, err
 	}
-	// Viewers and limited callers do not see addresses of other people.
-	emails := acc.WorkspaceRole != "viewer" && !a.limited()
+	// Viewers, limited keys and limited members do not see addresses of other people.
+	var limited bool
+	if err := q.Get(ctx, &limited, `SELECT limited FROM workspace_members WHERE workspace_id = ? AND user_id = ?`,
+		acc.Project.WorkspaceID, a.UserID); err != nil {
+		return Download{}, orNotFound(err)
+	}
+	emails := acc.WorkspaceRole != "viewer" && !a.limited() && !limited
+	// Drafts are only for people who can write.
+	drafts := acc.Level >= canWrite
 	name := acc.Project.Key
 	switch format {
 	case "json":
-		d, err := s.dumpOf(ctx, q, a, id, emails)
+		d, err := s.dumpOf(ctx, q, id, emails, drafts)
 		if err != nil {
 			return Download{}, err
 		}
 		return Download{name + ".json", "application/json", func(w io.Writer) error { return json.NewEncoder(w).Encode(d) }}, nil
 	case "csv":
-		d, err := s.dumpOf(ctx, q, a, id, emails)
+		d, err := s.dumpOf(ctx, q, id, emails, drafts)
 		if err != nil {
 			return Download{}, err
 		}
@@ -250,7 +257,7 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 		if err := q.Get(ctx, &spaceID, `SELECT id FROM spaces WHERE project_id = ?`, id); err != nil {
 			return Download{}, orNotFound(err)
 		}
-		return s.wikiZip(ctx, q, spaceID, name+"-wiki.zip")
+		return s.wikiZip(ctx, q, spaceID, name+"-wiki.zip", drafts)
 	}
 	return Download{}, invalid("The format must be csv, json or markdown")
 }
@@ -262,11 +269,25 @@ func (s *Service) ExportSpace(ctx context.Context, a Actor, id string) (Download
 	if err != nil {
 		return Download{}, err
 	}
+	var access level
+	if sp.ProjectID != nil {
+		acc, err := s.project(ctx, q, a, *sp.ProjectID, canRead)
+		if err != nil {
+			return Download{}, err
+		}
+		access = acc.Level
+	} else {
+		role, err := s.workspaceRole(ctx, q, a, sp.WorkspaceID, canRead)
+		if err != nil {
+			return Download{}, err
+		}
+		access = workspaceLevel(role)
+	}
 	name := firstNonEmpty(slugify(sp.Name), "wiki")
-	return s.wikiZip(ctx, q, id, name+"-wiki.zip")
+	return s.wikiZip(ctx, q, id, name+"-wiki.zip", access >= canWrite)
 }
 
-func (s *Service) dumpOf(ctx context.Context, q *store.Q, a Actor, id string, emails bool) (*dump, error) {
+func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, drafts bool) (*dump, error) {
 	d := &dump{Format: "kura", Version: 1, Statuses: []Status{}, Types: []IssueType{}, Transitions: []Transition{}, Labels: []dumpLabel{},
 		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
 		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}}
@@ -280,10 +301,9 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, a Actor, id string, em
 	}
 
 	// Rows that hang on an issue or page follow only what is not in the trash.
-	const (
-		liveIssues = `SELECT id FROM issues WHERE project_id = ? AND deleted_at IS NULL`
-		livePages  = `SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.deleted_at IS NULL`
-	)
+	const liveIssues = `SELECT id FROM issues WHERE project_id = ? AND deleted_at IS NULL`
+	shown := publishedOnly(drafts)
+	livePages := `SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown
 	var labels, releases []struct {
 		IssueID string `db:"issue_id"`
 		ID      string `db:"id"`
@@ -327,7 +347,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, a Actor, id string, em
 			WHERE ended_at IS NOT NULL AND issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
 		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.created_by, pg.updated_by,
 			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
-			WHERE sp.project_id = ? AND pg.deleted_at IS NULL ORDER BY pg.rank, pg.id`, []any{id}},
+			WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown + ` ORDER BY pg.rank, pg.id`, []any{id}},
 		{&pageLabels, `SELECT page_id, label_id AS id FROM page_labels WHERE page_id IN (` + livePages + `)`, []any{id}},
 		{&pageIssues, `SELECT pi.page_id, pi.issue_id, pi.origin, pi.created_at FROM page_issues pi JOIN issues i ON i.id = pi.issue_id
 			WHERE pi.page_id IN (` + livePages + `) AND i.project_id = ? AND i.deleted_at IS NULL ORDER BY i.number`, []any{id, id}},
@@ -615,17 +635,25 @@ func relativeLink(from, to string) string {
 	return strings.Join(parts, "/")
 }
 
+// publishedOnly narrows a query on pages pg for people who cannot see drafts.
+func publishedOnly(drafts bool) string {
+	if drafts {
+		return ""
+	}
+	return ` AND pg.state = 'published'`
+}
+
 // wikiZip writes each page as Title.md, with the pages below it in a folder
 // of the same name, and the files of the pages under _files.
-func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string) (Download, error) {
+func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string, drafts bool) (Download, error) {
 	var pages []zipPage
-	if err := q.Select(ctx, &pages, `SELECT id, parent_id, title, body FROM pages
-		WHERE space_id = ? AND deleted_at IS NULL AND archived_at IS NULL ORDER BY rank, id`, spaceID); err != nil {
+	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.body FROM pages pg
+		WHERE pg.space_id = ? AND pg.deleted_at IS NULL AND pg.archived_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
 		return Download{}, err
 	}
 	var attached []File
 	if err := q.Select(ctx, &attached, `SELECT f.* FROM files f JOIN pages pg ON pg.id = f.page_id
-		WHERE pg.space_id = ? AND pg.deleted_at IS NULL AND pg.archived_at IS NULL ORDER BY f.id`, spaceID); err != nil {
+		WHERE pg.space_id = ? AND pg.deleted_at IS NULL AND pg.archived_at IS NULL`+publishedOnly(drafts)+` ORDER BY f.id`, spaceID); err != nil {
 		return Download{}, err
 	}
 
@@ -1016,10 +1044,13 @@ func (m *importer) workflow(ctx context.Context) error {
 		if err := in.apply(&f); err != nil {
 			return err
 		}
+		// Hidden options are no longer offered, but issues may still have them.
+		f.Hidden = orEmpty(src.Hidden)
+		f.HiddenRaw = toJSON(f.Hidden)
 		m.d.Fields[i] = f
 		m.d.Fields[i].ID, m.d.Fields[i].Rank = src.ID, src.Rank
-		if err := m.q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, default_value, required, rank",
-			f.ID, m.p.ID, f.Name, f.Type, f.OptionsRaw, f.DefaultRaw, f.Required, src.Rank); err != nil {
+		if err := m.q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, hidden_options, default_value, required, rank",
+			f.ID, m.p.ID, f.Name, f.Type, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, src.Rank); err != nil {
 			return err
 		}
 	}
@@ -1205,6 +1236,7 @@ func (m *importer) issues(ctx context.Context) error {
 			if isEmptyValue(v) {
 				continue
 			}
+			f.Options = slices.Concat(f.Options, f.Hidden)
 			if err := f.check(v); err != nil {
 				return err
 			}
