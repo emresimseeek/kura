@@ -29,6 +29,8 @@ test("takes a sprint from planning to closing", async ({ page, api }) => {
   await page.getByRole("option", { name: "Sprint one" }).click();
   const planned = page.getByRole("region", { name: "Sprint one" });
   await expect(planned.getByText("8 points")).toBeVisible();
+  const sprints = () => api.get<Sprint[]>(`/projects/${project.id}/sprints`);
+  await expect.poll(sprints).toMatchObject([{ issue_count: 2 }]);
 
   await page.goto(view(project, "sprints"));
   await page.getByRole("button", { name: "Start sprint" }).click();
@@ -54,8 +56,7 @@ test("takes a sprint from planning to closing", async ({ page, api }) => {
   await page.getByRole("option", { name: "Sprint two" }).click();
   await close.getByRole("button", { name: "Close sprint" }).click();
   await expect(page.getByRole("heading", { name: "Closed" })).toBeVisible();
-  const sprints = await api.get<Sprint[]>(`/projects/${project.id}/sprints`);
-  expect(sprints).toMatchObject([
+  expect(await sprints()).toMatchObject([
     { name: "Sprint one", state: "closed", issue_count: 1, done_count: 1 },
     { name: "Sprint two", state: "planned", issue_count: 1, done_count: 0 },
   ]);

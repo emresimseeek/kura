@@ -82,7 +82,7 @@ test("opens the table menu next to its button", async ({ page, api }) => {
   const body = "| Name | Count |\n| --- | --- |\n| Tea | 3 |\n";
   const wikiPage = await createPage(api, project, "Table", { body });
   await page.goto(addressOf(project, wikiPage));
-  await page.getByRole("cell", { name: "Tea" }).click();
+  await textOf(page).getByRole("cell", { name: "Tea" }).click();
   const button = page.getByRole("button", { name: "Column", exact: true });
   await button.click();
   const [menu, anchor] = [await page.getByRole("menu").boundingBox(), await button.boundingBox()];
@@ -166,6 +166,7 @@ test("nests, moves, trashes and restores pages", async ({ page, api }) => {
   await tree(page).getByRole("button", { name: "Actions for Guide" }).click();
   await page.getByRole("menuitem", { name: "Move to trash" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Move to trash" }).click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
   await expect(row("Guide")).toHaveCount(0);
   await page.goto(addressOf(project, guide));
   await expect(page.getByText("This page is in the trash.")).toBeVisible();
