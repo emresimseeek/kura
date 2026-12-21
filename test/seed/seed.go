@@ -127,6 +127,13 @@ func (s *seeder) run(ctx context.Context) error {
 			}
 		}
 	}
+	for _, p := range projects {
+		if p.standards {
+			if err := s.turnOnStandards(ctx, p); err != nil {
+				return err
+			}
+		}
+	}
 	s.logf("done: sign in at %s as %s; every seeded account has the same password", s.o.url, s.o.adminEmail)
 	return nil
 }
@@ -306,7 +313,7 @@ func (s *seeder) seedLabels(ctx context.Context) error {
 		return err
 	}
 	for _, l := range have {
-		s.labels[l.Name] = l.ID
+		s.labels[strings.ToLower(l.Name)] = l.ID // a new workspace has some, such as "Design"
 	}
 	for _, l := range labels {
 		if s.labels[l.name] != "" {
@@ -318,6 +325,35 @@ func (s *seeder) seedLabels(ctx context.Context) error {
 		}
 		s.labels[l.name] = made.ID
 	}
+	return nil
+}
+
+// taskStandard replaces the workspace's standard for tasks in projects with standards.
+var taskStandard = object{
+	"body":     "## What to do\n\nThe result, and how we see that it works.\n\n## Way back\n\nHow to undo it when it goes wrong.\n",
+	"sections": []object{{"heading": "What to do", "required": false}, {"heading": "Way back", "required": false}},
+	"fields":   []string{"assignee_id"},
+}
+
+// turnOnStandards runs last, as in a project with older work: issues that are
+// incomplete by then keep their status and are marked.
+func (s *seeder) turnOnStandards(ctx context.Context, p *seededProject) error {
+	task, err := p.issueType("task")
+	if err != nil {
+		return err
+	}
+	base := "/projects/" + p.detail.ID
+	if err := s.admin.do(ctx, "PUT", base+"/standards/"+task, taskStandard, nil); err != nil {
+		return err
+	}
+	if err := s.admin.do(ctx, "PATCH", base, object{"standards": "on"}, nil); err != nil {
+		return err
+	}
+	var count struct{ Issues, Pages int }
+	if err := s.admin.do(ctx, "GET", base+"/standards/incomplete", nil, &count); err != nil {
+		return err
+	}
+	s.logf("standards: on in %s, %d issues incomplete", p.key, count.Issues)
 	return nil
 }
 

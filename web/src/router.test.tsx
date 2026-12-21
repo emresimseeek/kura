@@ -164,11 +164,11 @@ describe("shell", () => {
     const sidebar = await screen.findByRole("navigation", { name: "Main navigation" });
     const user = userEvent.setup();
     await user.click(within(sidebar).getByRole("button", { name: "New project" }));
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Create project" }));
     expect(await screen.findByText("This field is required")).toBeInTheDocument();
     await user.type(screen.getByLabelText("Name"), "App");
     await user.type(screen.getByLabelText("Key"), "app");
-    await user.click(screen.getByRole("button", { name: "Create" }));
+    await user.click(screen.getByRole("button", { name: "Create project" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme/p/APP/board"));
     expect(calls.find((call) => call.method === "POST")?.body).toEqual({ name: "App", key: "APP" });
   });

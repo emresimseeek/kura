@@ -264,9 +264,22 @@ var routes = []route{
 			return 200, p
 		}),
 	r("GET", "/projects/{}", "", nil, func(f *fake, c *call) (int, any) { return 200, f.projects[c.params[0]] }),
-	r("PATCH", "/projects/{}", "sprints_enabled", map[string]check{"sprints_enabled": isBool}, func(f *fake, c *call) (int, any) {
-		f.projects[c.params[0]]["sprints_enabled"] = c.body["sprints_enabled"]
+	r("PATCH", "/projects/{}", "", map[string]check{"sprints_enabled": isBool, "standards": oneOf("inherit", "on", "off")}, func(f *fake, c *call) (int, any) {
+		for k, v := range c.body {
+			f.projects[c.params[0]][k] = v
+		}
 		return 200, f.projects[c.params[0]]
+	}),
+	r("PUT", "/projects/{}/standards/{}", "body sections fields",
+		map[string]check{"body": isString, "sections": func(v any) bool { _, ok := v.([]any); return ok }, "fields": isStrings},
+		func(f *fake, c *call) (int, any) {
+			if f.ids[c.params[1]] != "standard" {
+				return problem(404, "not_found", "type")
+			}
+			return 200, map[string]any{"type_id": c.params[1], "source": "project"}
+		}),
+	r("GET", "/projects/{}/standards/incomplete", "", nil, func(f *fake, c *call) (int, any) {
+		return 200, map[string]any{"issues": 0, "pages": 0}
 	}),
 	r("POST", "/projects/{}/fields", "name type",
 		map[string]check{"name": isText, "type": oneOf("text", "number", "date", "checkbox", "select", "multi_select", "user", "url"),

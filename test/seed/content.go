@@ -62,6 +62,7 @@ type project struct {
 	filters                []filter
 	issues                 []*issue
 	wiki                   []page
+	standards              bool // checked in this project
 }
 
 type sprint struct {
@@ -161,6 +162,7 @@ func loadContent(small bool) (*content, error) {
 //	release released|planned | day | name | notes
 //	field type | name | option, option
 //	filter shared|private | name | key=value&key=value
+//	standards on
 //
 // Then one block per issue:
 //
@@ -203,7 +205,7 @@ func parseProject(text string) (*project, error) {
 			for i := range parts {
 				parts[i] = strings.TrimSpace(parts[i])
 			}
-			want := map[string]int{"project": 3, "sprint": 5, "release": 4, "field": 3, "filter": 3}[word]
+			want := map[string]int{"project": 3, "sprint": 5, "release": 4, "field": 3, "filter": 3, "standards": 1}[word]
 			if want == 0 || len(parts) != want {
 				return fail("bad header line")
 			}
@@ -231,6 +233,8 @@ func parseProject(text string) (*project, error) {
 					}
 				}
 				p.fields = append(p.fields, f)
+			case "standards":
+				p.standards = parts[0] == "on"
 			case "filter":
 				f := filter{shared: parts[0] == "shared", name: parts[1], query: map[string]string{}}
 				for _, kv := range strings.Split(parts[2], "&") {

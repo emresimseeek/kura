@@ -5,10 +5,22 @@ field multi_select | Area | network, database, build, monitoring
 field user | Second reviewer |
 filter shared | Production, urgent first | sort=priority&category=todo,in_progress
 filter private | Waiting for review | category=in_progress&sort=updated
+standards on
 
 @ dbmove epic progress urgent iq - 8 release=2026.4 labels=tech_debt
 # Move the shop database to the new server
-The old server is out of disk headroom. Move with less than ten minutes of read-only time.
+## Goal
+The old server is out of disk headroom. The shop runs on the new one before the spring campaign.
+
+## Scope
+Database, backups and the billing job. Move with less than ten minutes of read-only time.
+
+## Not included
+Retiring the old hardware contract.
+
+## Done when
+- [ ] Orders are written to the new server
+- [ ] A backup from it was restored and compared
 
 @ rehearsal task done high iq 3 -5 parent=dbmove release=2026.4 blocks=cutover f.Environment=staging f.Area=database
 # Rehearse the move on staging
@@ -45,12 +57,27 @@ Over the last month, 31 of 38 alerts needed no action.
 
 @ disk bug done urgent iq 2 -19 labels=customer_report f.Environment=production f.Area=monitoring
 # Shop stopped taking orders when the log disk filled
-Logs were never rotated. Orders failed for 22 minutes.
+## What happens
+The log volume is full and every order fails. It took 22 minutes to notice.
+
+## What should happen
+Old logs are removed, and somebody is called long before the disk is full.
+
+## Steps to reproduce
+Logs were never rotated. Fill the log volume on staging and place an order.
 > iq: Rotation is on, logs live on their own volume, and we alert at 80 percent.
 
 @ monitoring epic progress medium dk - 30 labels=tech_debt
 # See problems before customers do
+## Goal
+We hear about a problem from a check, not from a customer.
+
+## Scope
 Checks from outside, a status page and one place to look during an incident.
+
+## Done when
+- [x] The shop and the app API are checked every minute
+- [ ] The shop staff know where to look
 
 @ uptime task done medium dk 2 -15 parent=monitoring f.Area=monitoring
 # Check the shop and the app API from outside every minute
@@ -62,7 +89,18 @@ Green or not, and what to tell a customer.
 
 @ queue bug progress high dk 3 -1 labels=customer_report f.Environment=production
 # Order emails arrive hours late in the evenings
-The mail worker processes one message at a time and the evening newsletter shares its queue.
+## What happens
+After 19:00, order emails arrive up to three hours late.
+
+## What should happen
+An order email leaves within a minute.
+
+## Steps to reproduce
+1. Start the evening newsletter on staging
+2. Place an order and wait for its email
+
+## Environment
+Production. The mail worker processes one message at a time and the newsletter shares its queue.
 
 @ certs task done high iq 1 -27 labels=security f.Area=network
 # Renew certificates automatically

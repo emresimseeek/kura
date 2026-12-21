@@ -145,6 +145,15 @@ func TestSeedEmptyServer(t *testing.T) {
 			t.Error("unresolved mention:", text)
 		}
 	}
+	on := 0
+	for _, p := range f.projects {
+		if p["standards"] == "on" {
+			on++
+		}
+	}
+	if on != 1 {
+		t.Errorf("standards are on in %d projects, want 1", on)
+	}
 	for token, live := range f.keys {
 		if live {
 			t.Error("key still live:", token)

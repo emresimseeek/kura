@@ -287,6 +287,8 @@ export function contentExtensions(placeholder: () => string): Extensions {
     Tasks,
     Task.configure({
       nested: true,
+      // The editor draws the item itself and leaves this out, but the styles need it.
+      HTMLAttributes: { "data-type": "taskItem" },
       a11y: {
         checkboxLabel: (_node, checked) => t(checked ? "editor.taskDone" : "editor.taskOpen"),
       },
