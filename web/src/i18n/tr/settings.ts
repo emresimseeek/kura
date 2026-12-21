@@ -292,6 +292,9 @@ export const settings: Translation<typeof english> = {
   "users.removeAvatar": "Avatarı kaldır",
   "users.deleteHint": "Oturumlar, key'ler ve agent'lar silinir. İçerik adsız kalır.",
   "users.disable": "Devre dışı bırak",
+  "users.disableTitle": "{name} devre dışı bırakılsın mı?",
+  "users.disableHint":
+    "Oturumları kapanır, API key'leri çalışmaz. Hesabı sonra yeniden etkinleştirebilirsin.",
   "users.enable": "Etkinleştir",
   "workspaces.members": "{count} üye",
   "workspaces.projects": "{count} proje",

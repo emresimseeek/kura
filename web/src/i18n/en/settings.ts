@@ -287,6 +287,9 @@ export const settings = {
   "users.removeAvatar": "Remove avatar",
   "users.deleteHint": "Sessions, keys and agents are removed. Content stays without a name.",
   "users.disable": "Disable",
+  "users.disableTitle": "Disable {name}?",
+  "users.disableHint":
+    "Their sessions end, and their API keys stop working. You can enable the account again.",
   "users.enable": "Enable",
   "workspaces.members": { one: "{count} member", other: "{count} members" },
   "workspaces.projects": { one: "{count} project", other: "{count} projects" },

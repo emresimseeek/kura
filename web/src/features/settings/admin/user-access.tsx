@@ -15,7 +15,11 @@ export function UserAccess({ user }: { user: AdminUser }) {
   const end = useEndUserSession(user.id);
   const revoke = useRevokeUserKey(user.id);
   // One question at a time: what to remove and how.
-  const [asking, setAsking] = useState<{ label: string; run: () => Promise<unknown> } | null>(null);
+  const [asking, setAsking] = useState<{
+    label: string;
+    action?: string;
+    run: () => Promise<unknown>;
+  } | null>(null);
 
   return (
     <div>
@@ -82,6 +86,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
                     onClick={() =>
                       setAsking({
                         label: t("settings.keys.revokeTitle", { name: key.name }),
+                        action: t("settings.revoke"),
                         run: () => revoke.mutateAsync(key.id),
                       })
                     }
@@ -99,7 +104,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
         onOpenChange={() => setAsking(null)}
         title={asking?.label ?? ""}
         description={user.name}
-        confirmLabel={t("settings.remove")}
+        confirmLabel={asking?.action ?? asking?.label ?? ""}
         onConfirm={() => asking?.run()}
       />
     </div>

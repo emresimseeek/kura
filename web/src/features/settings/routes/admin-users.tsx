@@ -226,8 +226,8 @@ function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
       <ConfirmDialog
         open={asking === "disable"}
         onOpenChange={() => setAsking(null)}
-        title={t("settings.users.disable")}
-        description={user.name}
+        title={t("settings.users.disableTitle", { name: user.name })}
+        description={t("settings.users.disableHint")}
         confirmLabel={t("settings.users.disable")}
         onConfirm={async () => {
           await update.mutateAsync({ id: user.id, disabled: true });
