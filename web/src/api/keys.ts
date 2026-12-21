@@ -1,6 +1,8 @@
-import type { IssueQuery } from "./types";
+import type { IssueQuery, SearchKind } from "./types";
 
-type SearchQuery = { q: string; project_id?: string; kind?: string };
+type SearchQuery = { q: string; project_id?: string; kind?: SearchKind };
+type NotificationQuery = { unread?: boolean; workspace_id?: string };
+type AuditQuery = { action?: string; actor_id?: string; target_type?: string; target_id?: string };
 
 /**
  * Every query key. The first part names the kind of thing, so live.ts can refetch whole groups:
@@ -12,18 +14,28 @@ export const keys = {
 
   account: ["account"],
   sessions: ["account", "sessions"],
+  ownInvitations: ["account", "invitations"],
+  timer: ["account", "timer"],
   /** Leave userId out for the signed-in person, or give the ID of an agent. */
   apiKeys: (userId = "me") => ["account", "api-keys", userId],
   notificationSettings: ["account", "notification-settings"],
   calendarFeed: ["account", "calendar-feed"],
 
   notifications: ["notifications"],
-  notificationList: (query: { unread?: boolean } = {}) => ["notifications", "list", query],
+  notificationList: (query: NotificationQuery = {}) => ["notifications", "list", query],
   unreadCount: ["notifications", "unread-count"],
 
   workspaces: ["workspaces"],
   workspace: (id: string) => ["workspace", id],
   members: (workspaceId: string) => ["workspace", workspaceId, "members"],
+  people: (workspaceId: string) => ["workspace", workspaceId, "people"],
+  /** Leave projectId out for the whole workspace. */
+  activity: (workspaceId: string, projectId?: string) => [
+    "workspace",
+    workspaceId,
+    "activity",
+    { project_id: projectId },
+  ],
   invitations: (workspaceId: string) => ["workspace", workspaceId, "invitations"],
   labels: (workspaceId: string) => ["workspace", workspaceId, "labels"],
   projects: (workspaceId: string) => ["workspace", workspaceId, "projects"],
@@ -42,10 +54,18 @@ export const keys = {
   /** Every issue list of a workspace. */
   issues: (workspaceId: string) => ["issues", workspaceId],
   issueList: (workspaceId: string, query: IssueQuery) => ["issues", workspaceId, query],
+  /** Issues found by the keys that a text mentions. */
+  issueKeys: (workspaceId: string, issueKeys: readonly string[]) => [
+    "issues",
+    workspaceId,
+    "keys",
+    ...issueKeys,
+  ],
   /** Use the same reference (ID or key) for one screen, the two are cached apart. */
   issue: (ref: string) => ["issue", ref],
   issueComments: (ref: string) => ["issue", ref, "comments"],
   issueHistory: (ref: string) => ["issue", ref, "history"],
+  issueUrls: (ref: string) => ["issue", ref, "urls"],
   issueTime: (ref: string) => ["issue", ref, "time"],
 
   pages: (spaceId: string) => ["pages", spaceId],
@@ -58,11 +78,17 @@ export const keys = {
 
   publicProject: (id: string) => ["public", id],
   publicIssues: (id: string) => ["public", id, "issues"],
+  publicIssue: (id: string, ref: string) => ["public", id, "issue", ref],
 
   adminOverview: ["admin", "overview"],
   adminUsers: ["admin", "users"],
+  adminUserList: (q: string) => ["admin", "users", { q }],
+  adminUserSessions: (userId: string) => ["admin", "users", userId, "sessions"],
+  adminUserKeys: (userId: string) => ["admin", "users", userId, "api-keys"],
   adminWorkspaces: ["admin", "workspaces"],
+  adminWorkspace: (id: string) => ["admin", "workspaces", id],
   adminAudit: ["admin", "audit"],
+  adminAuditList: (query: AuditQuery) => ["admin", "audit", query],
   adminSystem: ["admin", "system"],
   adminSettings: ["admin", "settings"],
   adminWebhooks: ["admin", "webhooks"],

@@ -13,9 +13,12 @@ const time = Date.UTC(2026, 0, 15, 9);
 
 export const instance: Instance = {
   needs_setup: false,
+  name: "Kura",
   registration: "closed",
+  workspace_creation: "everyone",
   providers: [],
   email: false,
+  max_upload_bytes: 25 * 1024 * 1024,
   version: "0.1.0",
 };
 
@@ -28,6 +31,7 @@ export function makeUser(values: Partial<User> = {}): User {
     name: "Mira Stone",
     avatar_file_id: null,
     locale: "en",
+    time_zone: "UTC",
     is_admin: false,
     disabled_at: null,
     created_at: time,
@@ -37,7 +41,15 @@ export function makeUser(values: Partial<User> = {}): User {
 }
 
 export function makeAccount(values: Partial<Account> = {}): Account {
-  return { ...makeUser(), has_password: true, two_factor: false, providers: [], ...values };
+  return {
+    ...makeUser(),
+    has_password: true,
+    two_factor: false,
+    providers: [],
+    email_verified: true,
+    pending_email: null,
+    ...values,
+  };
 }
 
 export function makeWorkspace(values: Partial<Workspace> = {}): Workspace {
@@ -71,6 +83,9 @@ export function makeProject(values: Partial<Project> = {}): Project {
     access: "manage",
     issue_count: 12,
     done_count: 3,
+    next_due_date: null,
+    statuses: [],
+    types: [],
     ...values,
   };
 }
@@ -140,10 +155,14 @@ export function makeIssue(values: Partial<Issue> = {}): Issue {
     created_at: time,
     updated_at: time,
     label_ids: [],
+    fields: {},
     comment_count: 0,
     blocked: false,
     child_count: 0,
     child_done_count: 0,
+    checklist_total: 0,
+    checklist_done: 0,
+    pull_request_state: null,
     ...values,
   };
 }
