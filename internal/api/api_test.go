@@ -129,7 +129,7 @@ func (w *world) build() {
 		"agents":      must(s.CreateAgent(ctx, a, w.ws, "Bot"))(t).User.ID,
 	}
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
-		"n": "1", "provider": "google", "token": invite[strings.LastIndex(invite, "/")+1:], "file": "unknown.ics"}
+		"n": "1", "provider": "google", "token": invite[strings.LastIndex(invite, "/")+1:]}
 }
 
 // endpoint is an operation with an address and a body that would be accepted.
@@ -153,7 +153,7 @@ func (w *world) endpoints() []endpoint {
 		before, url := "", ""
 		for part := range strings.SplitSeq(strings.TrimPrefix(short, "/"), "/") {
 			if name, ok := strings.CutPrefix(part, "{"); ok {
-				name = strings.TrimSuffix(name, "}")
+				name, end, _ := strings.Cut(name, "}")
 				id := w.params[name]
 				if name == "id" {
 					id = w.ids[before]
@@ -161,7 +161,7 @@ func (w *world) endpoints() []endpoint {
 				if id == "" {
 					w.t.Errorf("the test has no ID for %s", path)
 				}
-				url += "/" + id
+				url += "/" + id + end
 				continue
 			}
 			before = part
