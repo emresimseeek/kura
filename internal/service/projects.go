@@ -296,6 +296,13 @@ var defaultTypes = []IssueType{
 	{Name: "Subtask", Icon: "list-tree", Level: "subtask"},
 }
 
+// addLeads gives a new project its first members. An agent has at most the access
+// of its owner, so both lead it.
+func addLeads(ctx context.Context, q *store.Q, projectID string, a Actor) error {
+	return q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role)
+		SELECT CAST(? AS TEXT), o.id, 'lead' FROM users u JOIN users o ON o.id IN (u.id, u.owner_id) WHERE u.id = ?`, projectID, a.UserID)
+}
+
 func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput) (ProjectDetail, error) {
 	now := store.Now()
 	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", CreatedAt: now, UpdatedAt: now}
@@ -333,9 +340,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
 			return err
 		}
-		// An agent has at most the access of its owner, so both lead the project.
-		if err := q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role)
-			SELECT CAST(? AS TEXT), o.id, 'lead' FROM users u JOIN users o ON o.id IN (u.id, u.owner_id) WHERE u.id = ?`, p.ID, a.UserID); err != nil {
+		if err := addLeads(ctx, q, p.ID, a); err != nil {
 			return err
 		}
 		rank := ""

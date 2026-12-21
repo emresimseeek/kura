@@ -138,6 +138,7 @@ type dumpIssue struct {
 	LabelIDs    []string       `db:"-" json:"label_ids"`
 	ReleaseIDs  []string       `db:"-" json:"release_ids"`
 	Fields      map[string]any `db:"-" json:"fields"`
+	URLs        []IssueURL     `db:"-" json:"urls"`
 }
 
 type dumpLink struct {
@@ -229,12 +230,11 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 	if err != nil {
 		return Download{}, err
 	}
-	// Viewers, limited keys and limited members do not see addresses of other people.
-	limited, err := s.limitedIn(ctx, q, a, acc.Project.WorkspaceID)
+	m, err := s.membership(ctx, q, a, acc.Project.WorkspaceID)
 	if err != nil {
 		return Download{}, err
 	}
-	emails := acc.WorkspaceRole != "viewer" && !limited
+	emails := m.seesEmails()
 	// Drafts are only for people who can write.
 	drafts := acc.Level >= canWrite
 	name := acc.Project.Key
@@ -316,6 +316,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		PageID string `db:"page_id"`
 		ID     string `db:"id"`
 	}
+	var urls []IssueURL
 	var pageIssues []dumpPageIssue
 	var revisions []dumpRevision
 	for _, l := range []struct {
@@ -338,6 +339,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&labels, `SELECT issue_id, label_id AS id FROM issue_labels WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&releases, `SELECT issue_id, release_id AS id FROM issue_releases WHERE kind = 'fixes' AND issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&values, `SELECT issue_id, field_id, value FROM custom_field_values WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
+		{&urls, `SELECT * FROM issue_urls WHERE issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
 		{&d.Links, `SELECT id, source_id, target_id, kind, created_by, created_at FROM issue_links
 			WHERE source_id IN (` + liveIssues + `) AND target_id IN (` + liveIssues + `) ORDER BY id`, []any{id, id}},
 		{&d.Comments, `SELECT id, issue_id, page_id, parent_id, author_id, body, resolved_at, edited_at, created_at FROM comments
@@ -374,6 +376,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	for i := range d.Issues {
 		is := &d.Issues[i]
 		is.Key, is.LabelIDs, is.ReleaseIDs, is.Fields = issueKey(d.Project.Key, is.Number), []string{}, []string{}, map[string]any{}
+		is.URLs = []IssueURL{}
 		issues[is.ID], present[is.ID] = is, true
 	}
 	for i := range d.Issues {
@@ -395,6 +398,11 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	for _, v := range values {
 		if is := issues[v.IssueID]; is != nil {
 			is.Fields[v.FieldID] = fromJSON[any](v.Value)
+		}
+	}
+	for _, u := range urls {
+		if is := issues[u.IssueID]; is != nil {
+			is.URLs = append(is.URLs, u)
 		}
 	}
 	for _, is := range d.Issues {
@@ -461,6 +469,9 @@ func (s *Service) dumpPeople(ctx context.Context, q *store.Q, d *dump, emails bo
 			if v, ok := v.(string); ok && userFields[field] {
 				add(&v)
 			}
+		}
+		for _, u := range is.URLs {
+			add(u.CreatedBy)
 		}
 	}
 	for _, l := range d.Links {
@@ -801,7 +812,11 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 	if d.Version != 1 {
 		return res, invalid("This export was made by another version of Kura")
 	}
-	if len(d.Issues)+len(d.Pages)+len(d.Comments)+len(d.TimeEntries)+len(d.Links) > maxImportRecord {
+	records := len(d.Issues) + len(d.Pages) + len(d.Comments) + len(d.TimeEntries) + len(d.Links)
+	for _, is := range d.Issues {
+		records += len(is.URLs)
+	}
+	if records > maxImportRecord {
 		return res, invalid("The file has too many records")
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -929,7 +944,7 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		store.NewID(), workspaceID, m.p.ID, m.p.Name, now, now); err != nil {
 		return err
 	}
-	return m.q.Insert(ctx, "project_members", "project_id, user_id, role", m.p.ID, m.a.UserID, "lead")
+	return addLeads(ctx, m.q, m.p.ID, m.a)
 }
 
 // accessByEmail maps the lower-case addresses of those with access to their IDs.
@@ -1067,9 +1082,10 @@ func (m *importer) labels(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		color, err := text("Color", src.Color, 0, 20)
+		color, err := color(src.Color)
 		if err != nil {
-			return err
+			// Other names are shown as gray anyway.
+			color = "gray"
 		}
 		if i := slices.IndexFunc(have, func(l dumpLabel) bool { return strings.EqualFold(l.Name, name) }); i >= 0 {
 			m.ids[src.ID] = have[i].ID
@@ -1244,6 +1260,11 @@ func (m *importer) issues(ctx context.Context) error {
 				return err
 			}
 		}
+		for _, u := range is.URLs {
+			if err := m.url(ctx, id, u); err != nil {
+				return err
+			}
+		}
 		if p := m.ref(is.ParentID); p != nil {
 			parents[id] = *p
 		}
@@ -1296,6 +1317,16 @@ func (m *importer) issues(ctx context.Context) error {
 	return nil
 }
 
+// url adds an address to an issue. New IDs keep the order of the file.
+func (m *importer) url(ctx context.Context, issueID string, src IssueURL) error {
+	u, err := newIssueURL(IssueURLInput{URL: src.URL, Title: src.Title, Kind: src.Kind, State: src.State})
+	if err != nil {
+		return err
+	}
+	u.IssueID, u.CreatedBy, u.CreatedAt = issueID, m.ref(src.CreatedBy), src.CreatedAt
+	return insertIssueURL(ctx, m.q, u)
+}
+
 func (m *importer) pages(ctx context.Context) error {
 	var spaceID string
 	if err := m.q.Get(ctx, &spaceID, `SELECT id FROM spaces WHERE project_id = ?`, m.p.ID); err != nil {
@@ -1316,7 +1347,7 @@ func (m *importer) pages(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		icon, err := text("Icon", p.Icon, 0, 40)
+		icon, err := iconName(p.Icon)
 		if err != nil {
 			return err
 		}
@@ -1446,7 +1477,7 @@ func (m *importer) discussion(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		icon, err := text("Icon", t.Icon, 0, 40)
+		icon, err := iconName(t.Icon)
 		if err != nil {
 			return err
 		}
@@ -1850,7 +1881,7 @@ func (s *Service) PublicProject(ctx context.Context, id string) (PublicProject, 
 		{&p.Statuses, `SELECT * FROM statuses WHERE project_id = ? ORDER BY rank, id`},
 		{&p.Types, `SELECT * FROM issue_types WHERE project_id = ? ORDER BY rank, id`},
 		{&p.Labels, `SELECT id, workspace_id, name, color FROM labels WHERE id IN (SELECT il.label_id FROM issue_labels il
-			JOIN issues i ON i.id = il.issue_id WHERE i.project_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL) ORDER BY name, id`},
+			JOIN issues i ON i.id = il.issue_id WHERE i.project_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL) ORDER BY LOWER(name), id`},
 	} {
 		if err := q.Select(ctx, l.dest, l.query, id); err != nil {
 			return p, err

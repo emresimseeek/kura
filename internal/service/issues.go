@@ -1542,8 +1542,9 @@ func (s *Service) IssueURLs(ctx context.Context, a Actor, ref string) ([]IssueUR
 	return issueURLs(ctx, q, is.ID)
 }
 
-func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in IssueURLInput) (IssueURL, error) {
-	u := IssueURL{ID: store.NewID(), Kind: firstNonEmpty(in.Kind, "link"), URL: strings.TrimSpace(in.URL), CreatedBy: &a.UserID, CreatedAt: store.Now()}
+// newIssueURL checks an address. The caller fills in the issue and the creator.
+func newIssueURL(in IssueURLInput) (IssueURL, error) {
+	u := IssueURL{ID: store.NewID(), Kind: firstNonEmpty(in.Kind, "link"), URL: strings.TrimSpace(in.URL), CreatedAt: store.Now()}
 	if !oneOf(u.Kind, "link", "pull_request") {
 		return u, invalid("Unknown kind of address")
 	}
@@ -1554,17 +1555,27 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 	if u.Kind == "pull_request" {
 		u.State = optional("open")
 	}
-	if err := u.apply(IssueURLChange{Title: &in.Title, State: in.State}); err != nil {
+	return u, u.apply(IssueURLChange{Title: &in.Title, State: in.State})
+}
+
+func insertIssueURL(ctx context.Context, q *store.Q, u IssueURL) error {
+	return q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at",
+		u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt)
+}
+
+func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in IssueURLInput) (IssueURL, error) {
+	u, err := newIssueURL(in)
+	if err != nil {
 		return u, err
 	}
+	u.CreatedBy = &a.UserID
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
 		if err != nil {
 			return err
 		}
 		u.IssueID = is.ID
-		if err := q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at",
-			u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt); err != nil {
+		if err := insertIssueURL(ctx, q, u); err != nil {
 			return err
 		}
 		return s.urlsChanged(ctx, q, a, acc.Project, &is, nil, &u.URL)

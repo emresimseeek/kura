@@ -560,8 +560,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   with the shapes in this document. Importing needs the right to create projects and always
   makes a new project with new IDs; IDs in the file only connect its rows. Issue numbers and
   dates are kept. A taken key answers 409 `exists`; send `key` as a form field to change it.
-  Files, history, archived members and trashed items are not included. `issues` carry `number`
-  and `key`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
+  Files, history, archived members and trashed items are not included. `issues` carry `number`,
+  `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, note,
   created_at}]`.
 - The Markdown ZIP has `Title.md` for each page, the pages below it in a folder `Title/`, the
