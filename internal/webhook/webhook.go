@@ -55,14 +55,24 @@ func CheckURL(raw string, allowPrivate bool) error {
 var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("168.63.129.16/32"), // Azure host services
 	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"), // Teredo and other protocol assignments
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
 }
 
 var (
 	nat64  = netip.MustParsePrefix("64:ff9b::/96")
 	sixToF = netip.MustParsePrefix("2002::/16")
+	// All public IPv6 addresses are in this range.
+	global = netip.MustParsePrefix("2000::/3")
 )
 
 func blocked(ip netip.Addr) bool {
@@ -77,8 +87,9 @@ func blocked(ip netip.Addr) bool {
 		return blocked(netip.AddrFrom4([4]byte(b[12:16])))
 	case sixToF.Contains(ip):
 		return blocked(netip.AddrFrom4([4]byte(b[2:6])))
+	case ip.Is6() && !global.Contains(ip):
+		return true
 	}
-	// IsPrivate covers IPv6 unique local addresses.
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() {
 		return true
 	}
@@ -114,16 +125,27 @@ func NewClient(allowPrivate bool) *http.Client {
 			ForceAttemptHTTP2:   true,
 			TLSHandshakeTimeout: 10 * time.Second,
 			IdleConnTimeout:     30 * time.Second,
+			// The body is read up to a limit too, see Send.
+			MaxResponseHeaderBytes: 16 << 10,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
-// Send posts body once. Any status outside 2xx is an error.
-func Send(ctx context.Context, client *http.Client, url, secret, eventID, deliveryID string, body []byte) (status int, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+// hideURL removes the address from err, because hook URLs often hold a token.
+func hideURL(err error) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		return e.Err
+	}
+	return err
+}
+
+// Send posts body once. Any status outside 2xx is an error. Errors do not
+// contain the target URL.
+func Send(ctx context.Context, client *http.Client, target, secret, eventID, deliveryID string, body []byte) (status int, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return 0, fmt.Errorf("build request: %w", err)
+		return 0, fmt.Errorf("build request: %w", hideURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Kura")
@@ -132,7 +154,7 @@ func Send(ctx context.Context, client *http.Client, url, secret, eventID, delive
 	req.Header.Set("X-Kura-Signature", Sign(secret, body))
 	res, err := client.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("deliver webhook: %w", err)
+		return 0, fmt.Errorf("deliver webhook: %w", hideURL(err))
 	}
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
