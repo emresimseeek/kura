@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,6 +41,10 @@ type tailLog struct {
 func (l *tailLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if bytes.Contains(p, []byte("DATA RACE")) || bytes.Contains(p, []byte("goroutine ")) {
+		broken.Store(true)
+		os.Stderr.Write(p)
+	}
 	l.text = append(l.text, p...)
 	if len(l.text) > 64<<10 {
 		l.text = append([]byte(nil), l.text[len(l.text)-32<<10:]...)
@@ -60,6 +65,8 @@ func (l *tailLog) tail(lines int) string {
 var (
 	tempRoot string
 	cleanups []func()
+	// broken is set when a server logs a panic or, built with -race, a data race.
+	broken atomic.Bool
 )
 
 func TestMain(m *testing.M) {
@@ -73,6 +80,10 @@ func TestMain(m *testing.M) {
 		cleanups[i]()
 	}
 	os.RemoveAll(tempRoot)
+	if broken.Load() {
+		fmt.Fprintln(os.Stderr, "a server logged a panic or a data race, see above")
+		code = max(code, 1)
+	}
 	os.Exit(code)
 }
 

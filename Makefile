@@ -32,7 +32,7 @@ test: web/node_modules
 	go test -race ./...
 	pnpm -C web test
 
-# The HTTP API against docs/api.md, on a server of its own.
+# Every endpoint and MCP tool against the documents, on a server of its own.
 contract:
 	KURA_CONTRACT=$${KURA_CONTRACT:-sqlite} go test -count=1 ./test/contract
 
