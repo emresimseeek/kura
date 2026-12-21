@@ -586,10 +586,16 @@ export function useArchiveDone(projectId: string) {
   );
 }
 
-/** Moves a whole status to another one. The dialog that asks shows the error. */
+/**
+ * Moves a whole status to another one. The dialog that asks shows the error. As in a bulk change,
+ * the person is asked for what a standard misses.
+ */
 export function useMoveAll(projectId: string) {
   return useIssueAction(
-    (input: MoveAll) => api.post<BulkResult>(`/projects/${projectId}/issues/move-all`, input),
+    async (input: MoveAll) => {
+      const result = await api.post<BulkResult>(`/projects/${projectId}/issues/move-all`, input);
+      return completeBulk(result, (id) => refusedUpdate(id, { status_id: input.to_status_id }));
+    },
     { silent: true },
   );
 }

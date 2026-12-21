@@ -203,6 +203,9 @@ function Result({
           </Link>
         )}
       </p>
+      {result.incomplete > 0 && (
+        <p>{t("standards.import.incomplete", { count: result.incomplete })}</p>
+      )}
       {result.failed.length > 0 && (
         <>
           <p className="font-medium">

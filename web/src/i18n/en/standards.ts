@@ -1,7 +1,5 @@
 export const standards = {
   // Marks and lists of what is missing
-  incomplete: "Incomplete",
-  missing: "Missing: {names}",
   "check.label": "What the standard asks for",
   "check.missing": "Still missing:",
   "check.complete": "Everything the standard asks for is there.",
@@ -35,6 +33,17 @@ export const standards = {
   "new.createInBacklog": "Create in {status}",
   "new.pageDraft": "The page starts as a draft until its required sections are filled in.",
   "transfer.toBacklog": "Move to {status}",
+
+  // Counts elsewhere
+  "sprint.incomplete": {
+    one: "{count} issue in this sprint is incomplete. Complete it before its status changes.",
+    other:
+      "{count} issues in this sprint are incomplete. Complete them before their status changes.",
+  },
+  "import.incomplete": {
+    one: "{count} item is incomplete and marked.",
+    other: "{count} items are incomplete and marked.",
+  },
 
   // Settings: the switch
   "switch.workspace": "Check standards",
@@ -82,7 +91,6 @@ export const standards = {
   "delete.hint": "Issues keep their text. Nothing is asked for this type any more.",
 
   // Settings: the form
-  "form.new": "New standard",
   "form.title": "Standard for {name}",
   "form.description":
     "New issues start with this text. The text below a heading explains what belongs there.",
@@ -98,7 +106,6 @@ export const standards = {
   "form.noSections": "Add a heading to the text to make it a section.",
   "form.twice": "This heading is in the text twice.",
   "form.fields": "Required fields",
-  "form.required": "Required",
   "form.save": "Save standard",
   "form.manage": "Only people who manage it can change a template with required sections.",
 } as const;

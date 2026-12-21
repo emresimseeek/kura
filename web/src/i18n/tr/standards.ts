@@ -3,8 +3,6 @@ import type { Translation } from "../types";
 
 export const standards: Translation<typeof english> = {
   // Marks and lists of what is missing
-  incomplete: "Eksik",
-  missing: "Eksikler: {names}",
   "check.label": "Standardın istedikleri",
   "check.missing": "Hâlâ eksik:",
   "check.complete": "Standardın istediği her şey var.",
@@ -38,6 +36,11 @@ export const standards: Translation<typeof english> = {
   "new.createInBacklog": "Şu durumda oluştur: {status}",
   "new.pageDraft": "Sayfa, zorunlu bölümleri dolana kadar taslak olarak başlar.",
   "transfer.toBacklog": "Şu duruma taşı: {status}",
+
+  // Counts elsewhere
+  "sprint.incomplete":
+    "Bu sprint'te {count} issue eksik. Durumları değişmeden önce tamamlanmaları gerekir.",
+  "import.incomplete": "{count} öğe eksik ve işaretlendi.",
 
   // Settings: the switch
   "switch.workspace": "Standartları denetle",
@@ -85,7 +88,6 @@ export const standards: Translation<typeof english> = {
   "delete.hint": "Issue'ların metni kalır. Bu tür için artık bir şey istenmez.",
 
   // Settings: the form
-  "form.new": "Yeni standart",
   "form.title": "{name} standardı",
   "form.description":
     "Yeni issue'lar bu metinle başlar. Başlığın altındaki metin, oraya ne yazılacağını anlatır.",
@@ -101,7 +103,6 @@ export const standards: Translation<typeof english> = {
   "form.noSections": "Bölüm oluşturmak için metne bir başlık ekle.",
   "form.twice": "Bu başlık metinde iki kez var.",
   "form.fields": "Zorunlu alanlar",
-  "form.required": "Zorunlu",
   "form.save": "Standardı kaydet",
   "form.manage": "Zorunlu bölümü olan şablonu yalnızca yönetme yetkisi olanlar değiştirebilir.",
 };

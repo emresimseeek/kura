@@ -4,8 +4,9 @@ import type { BulkResult, IssueInput, PageInput, StandardMissing } from "./types
 
 // Every change that a standard can refuse with "standard_unmet" goes through this file. The person
 // is asked for what is missing, and the change is sent again with it. The dialog is in
-// features/standards, and nothing else has to know the code. Only the form for a new issue handles
-// it by itself, because it already has every field that can be missing.
+// features/standards, and nothing else has to know the code. Two forms
+// handle it by themselves and offer the backlog instead: the one for a new issue, which already has
+// every field, and the one that moves an issue to another project, where other standards hold.
 
 /** A change that was refused. */
 export type Refused =
