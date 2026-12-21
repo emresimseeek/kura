@@ -63,6 +63,10 @@
       }
     }
 
+    & u {
+      text-underline-offset: 3px;
+    }
+
     & ul,
     & ol {
       padding-left: 1.5em;

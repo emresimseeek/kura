@@ -127,12 +127,15 @@ interface Leaf {
   marks: Mark[];
 }
 
-const order = ["link", "bold", "italic", "strike"];
+const order = ["link", "underline", "bold", "italic", "strike"];
+/** These begin and end with signs of their own, so spaces and letters around them do not matter. */
+const bracketed = ["link", "underline"];
 const delimiters: Record<string, string> = { bold: "**", italic: "*", strike: "~~" };
 
 const isSpace = (leaf: Leaf | undefined) =>
   leaf !== undefined &&
   (leaf.node.type.name === "hardBreak" || (leaf.text !== null && !leaf.text.trim()));
+const isUnderlined = (leaf: Leaf) => leaf.marks.some((mark) => mark.type.name === "underline");
 const isLineBreak = (leaf: Leaf) =>
   leaf.node.type.name === "hardBreak" && String(leaf.node.attrs.markup).endsWith("\n");
 
@@ -171,13 +174,18 @@ function leavesOf(parent: Node): Leaf[] {
   for (const [i, leaf] of leaves.entries()) {
     if (!isSpace(leaf)) continue;
     const sides = [lefts[i], rights[i]];
-    leaf.marks = leaf.marks.filter((mark) =>
-      sides.every((side) => side && mark.isInSet(side.marks)),
+    leaf.marks = leaf.marks.filter(
+      (mark) =>
+        // The line below a space can be seen, as in a gap to fill in.
+        (mark.type.name === "underline" && leaf.text !== null) ||
+        sides.every((side) => side && mark.isInSet(side.marks)),
     );
   }
 
   const ends = (leaf: Leaf | undefined) =>
-    leaf !== undefined && (isLineBreak(leaf) || (leaf.text !== null && /^[ \t]*$/.test(leaf.text)));
+    leaf !== undefined &&
+    (isLineBreak(leaf) ||
+      (leaf.text !== null && /^[ \t]*$/.test(leaf.text) && !isUnderlined(leaf)));
   while (ends(leaves.at(-1))) leaves.pop();
   while (ends(leaves[0])) leaves.shift();
   return leaves;
@@ -240,6 +248,9 @@ export function inlineMarkdown(parent: Node, oneLine = false): string {
       if (mark?.type.name === "link") {
         write(`]${linkTarget(String(mark.attrs.href ?? ""), mark.attrs.title)}`);
         emphasis = false;
+      } else if (mark?.type.name === "underline") {
+        write("</u>");
+        emphasis = false;
       } else {
         out += delimiters[mark?.type.name ?? ""] ?? "";
         emphasis = true;
@@ -280,7 +291,12 @@ export function inlineMarkdown(parent: Node, oneLine = false): string {
         write("[");
         continue;
       }
-      const follows = opened.slice(i + 1).some((other) => other.type.name === "link") ? "[" : first;
+      if (mark.type.name === "underline") {
+        write("<u>");
+        continue;
+      }
+      const sign = opened.slice(i + 1).some((other) => bracketed.includes(other.type.name));
+      const follows = sign ? "[" : first;
       const before = lastChar(out.slice(0, edge));
       // The same for the start: "a**(b)**" would not begin emphasis.
       if (follows && !word.test(follows) && word.test(before)) {

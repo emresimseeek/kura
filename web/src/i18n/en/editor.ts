@@ -6,6 +6,7 @@ export const editor = {
   formatting: "Text formatting",
   bold: "Bold",
   italic: "Italic",
+  underline: "Underline",
   strike: "Strikethrough",
   code: "Code",
   turnInto: "Turn into",

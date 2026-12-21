@@ -9,6 +9,7 @@ export const editor: Translation<typeof english> = {
   formatting: "Metin biçimi",
   bold: "Kalın",
   italic: "İtalik",
+  underline: "Altı çizili",
   strike: "Üstü çizili",
   code: "Kod",
   turnInto: "Şuna dönüştür",

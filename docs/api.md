@@ -583,9 +583,9 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 `[Title](/p/PAGE_ID)`, and issues by writing the key, `NOVA-12`. Images point to
 `/api/v1/files/ID`.
 
-- Raw HTML in Markdown is shown as text, never rendered. Links work with `http`, `https`,
-  `mailto` and paths that start with one `/`; anything else is plain text. Images from other
-  hosts are shown as links.
+- Raw HTML in Markdown is shown as text, never rendered. The one exception is `<u>underlined</u>`,
+  written exactly so, without attributes. Links work with `http`, `https`, `mailto` and paths
+  that start with one `/`; anything else is plain text. Images from other hosts are shown as links.
 - Replies go one level deep; a reply to a reply joins the same thread. A deleted comment that
   has replies stays with `body: ""` and `author_id: null`.
 - Files: PNG, JPEG, GIF, WebP and AVIF, detected from the content, are shown inline. Everything

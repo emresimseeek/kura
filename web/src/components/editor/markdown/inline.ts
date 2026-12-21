@@ -241,6 +241,7 @@ export function parseInline(source: string, references: References): Inline[] {
 export function plainText(nodes: Inline[]): string {
   return nodes
     .map((node) => {
+      if (node.type === "underline") return `<u>${plainText(node.children)}</u>`;
       if ("children" in node) return plainText(node.children);
       if (node.type === "image") return node.alt;
       return node.type === "break" ? " " : node.text;
@@ -415,5 +416,26 @@ function settle(pieces: Piece[]): Inline[] {
     if (last?.type === "text") last.text += text;
     else settled.push({ type: "text", text });
   }
-  return settled;
+  return pairUnderlines(settled);
+}
+
+/**
+ * Markdown has no sign for underlined text, so the tags <u> and </u> stand for it when both are at
+ * the same level. Written in any other way, for example with an attribute, they stay plain tags.
+ */
+function pairUnderlines(nodes: Inline[]): Inline[] {
+  const paired: Inline[] = [];
+  /** Where the last <u> stands. An underline has no other one inside it. */
+  let open = -1;
+  for (const node of nodes) {
+    const tag = node.type === "html" ? node.text : "";
+    if (tag === "</u>" && open >= 0 && open < paired.length - 1) {
+      paired.push({ type: "underline", children: paired.splice(open).slice(1) });
+      open = -1;
+      continue;
+    }
+    if (tag === "<u>") open = paired.length;
+    paired.push(node);
+  }
+  return paired;
 }

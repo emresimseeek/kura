@@ -13,6 +13,7 @@ import {
   Link,
   Pencil,
   Strikethrough,
+  Underline,
   Unlink,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -60,6 +61,7 @@ function showToolbar(editor: Editor) {
 const marks = [
   { name: "bold", label: "editor.bold", shortcut: "Mod+B", icon: Bold },
   { name: "italic", label: "editor.italic", shortcut: "Mod+I", icon: Italic },
+  { name: "underline", label: "editor.underline", shortcut: "Mod+U", icon: Underline },
   { name: "strike", label: "editor.strike", shortcut: "Mod+Shift+S", icon: Strikethrough },
   { name: "code", label: "editor.code", shortcut: "Mod+E", icon: Code },
 ] as const;

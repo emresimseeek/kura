@@ -184,6 +184,8 @@ function renderNode(node: Inline, inLink: boolean): ReactNode {
       return <em>{renderInline(node.children, inLink)}</em>;
     case "strike":
       return <s>{renderInline(node.children, inLink)}</s>;
+    case "underline":
+      return <u>{renderInline(node.children, inLink)}</u>;
     case "link": {
       const user = userLink(node);
       return (

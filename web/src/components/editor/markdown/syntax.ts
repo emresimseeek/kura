@@ -8,7 +8,7 @@ export type Inline =
   /** The markup tells how the line ends in the source, so it can be written back the same way. */
   | { type: "break"; markup: string }
   | { type: "image"; src: string; alt: string; title: string | null }
-  | { type: "strong" | "em" | "strike"; children: Inline[] }
+  | { type: "strong" | "em" | "strike" | "underline"; children: Inline[] }
   | { type: "link"; href: string; title: string | null; children: Inline[] };
 
 export type Align = "left" | "center" | "right" | null;

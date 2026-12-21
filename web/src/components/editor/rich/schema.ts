@@ -100,6 +100,16 @@ const Code = Mark.create({
   },
 });
 
+/** Only the tag counts, as in Markdown. Pasted links often carry the same line as a style. */
+const Underline = Mark.create({
+  name: "underline",
+  parseHTML: () => [{ tag: "u" }],
+  renderHTML: () => ["u", 0],
+  addKeyboardShortcuts() {
+    return { "Mod-u": () => this.editor.commands.toggleMark("underline") };
+  },
+});
+
 /** A tag inside a line, shown and saved as it was written. */
 const RawHtml = Mark.create({
   name: "rawHtml",
@@ -312,6 +322,7 @@ export function contentExtensions(placeholder: () => string): Extensions {
     Heading,
     HardBreak,
     Code,
+    Underline,
     RawHtml,
     RawBlock,
     Mention,

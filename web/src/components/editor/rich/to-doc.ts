@@ -86,6 +86,8 @@ function inlineNode(node: Inline, schema: Schema, marks: readonly Mark[]): Node[
       return inlineNodes(node.children, schema, marked("italic"));
     case "strike":
       return inlineNodes(node.children, schema, marked("strike"));
+    case "underline":
+      return inlineNodes(node.children, schema, marked("underline"));
     case "link": {
       const user = userLink(node);
       if (user) return [schema.node("mention", user, undefined, marks)];
