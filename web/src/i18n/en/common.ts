@@ -15,7 +15,6 @@ export const common = {
   tooLong: { one: "Use at most {count} character", other: "Use at most {count} characters" },
   unknownUser: "Deleted user",
   toasts: "Messages",
-  copy: "Copy",
   copied: "Copied",
   copyFailed: "Could not copy. Select the text and copy it yourself.",
   agent: "Agent",

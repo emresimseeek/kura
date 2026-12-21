@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useAccount } from "@/api/account";
 import { useIssues } from "@/api/issues";
+import { useProjects } from "@/api/projects";
 import type { IssueQuery } from "@/api/types";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { useWorkspace } from "@/features/shell";
@@ -23,12 +24,15 @@ const storedSort = persisted<string>("my-issues-sort", "priority");
 const showDone = persisted("my-issues-done", false);
 
 const without = ["assignee_id"] as const;
+const withoutStandards = [...without, "standard"] as const;
 
 /** What is assigned to the person, in every project of the workspace. */
 export default function MyIssuesRoute() {
   const workspace = useWorkspace();
   const account = useAccount();
-  const { filters, setFilters } = useIssueFilters(without);
+  const projects = useProjects(workspace.id).data;
+  const withStandards = projects?.some((project) => project.standards_enabled) ?? true;
+  const { filters, setFilters } = useIssueFilters(withStandards ? without : withoutStandards);
   const groupBy = known(storedGroup.use(), groupings);
   const sort = known(storedSort.use(), sorts);
   const done = showDone.use();
@@ -44,7 +48,7 @@ export default function MyIssuesRoute() {
   const projectIds = useMemo(() => (items ?? []).map((issue) => issue.project_id), [items]);
   const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
   const groups = useGroups(items ?? noItems, groupBy, lookup);
-  const fields = useShownFields("my-issues", workspace.id);
+  const fields = useShownFields("my-issues", workspace.id, undefined, withStandards);
   const create = canWriteWorkspace(workspace) ? { assigneeId: account.id } : null;
 
   return (

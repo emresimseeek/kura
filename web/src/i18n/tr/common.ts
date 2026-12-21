@@ -18,7 +18,6 @@ export const common: Translation<typeof english> = {
   tooLong: "En fazla {count} karakter kullan",
   unknownUser: "Silinmiş kullanıcı",
   toasts: "Bildirimler",
-  copy: "Kopyala",
   copied: "Kopyalandı",
   copyFailed: "Kopyalanamadı. Metni seçip kendin kopyala.",
   agent: "Agent",

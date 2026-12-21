@@ -91,17 +91,18 @@ interface FieldChoice {
 /**
  * What cards and rows show, chosen for each project and view and remembered in this browser.
  * On screens with several projects, place is the ID of the workspace and project is left out.
+ * withStandards says whether any of them has standards.
  */
 export function useShownFields(
   view: "board" | "list" | "backlog" | "my-issues",
   place: string,
   project?: ProjectDetail,
+  withStandards = project?.standards_enabled ?? false,
 ): FieldChoice {
   const id = `${place}/${view}`;
   const choices = stored.use()[id];
   const fields = project?.fields;
   const withSprints = project?.sprints_enabled ?? false;
-  const withStandards = project?.standards_enabled ?? true;
 
   const available = useMemo(() => {
     const missing = new Set<BuiltIn>();

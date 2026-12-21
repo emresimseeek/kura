@@ -1,7 +1,8 @@
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useEffectEvent } from "react";
 import { useAccount } from "@/api/account";
 import type { IssueQuery, Negatable, Priority, StatusCategory } from "@/api/types";
+import { useOptionalProject, useWorkspace } from "@/features/shell";
 import { persisted } from "@/lib/persisted";
 
 /** The part of an issue query that people choose. Add project_id and sort to load issues. */
@@ -148,7 +149,7 @@ export function sameFilters(a: IssueFilters, b: IssueFilters): boolean {
   return toText(a) === toText(b);
 }
 
-/** What was filtered last, by account and project, in the form of the address. */
+/** What was filtered last, by account and project or workspace, in the form of the address. */
 const remembered = persisted<Record<string, string>>("filters", {});
 
 function remember(place: string, text: string | undefined) {
@@ -159,15 +160,19 @@ function remember(place: string, text: string | undefined) {
 /**
  * The filters of the current screen. They live in the address, so a link shows the same issues.
  * Every view of a project starts with those used there last, unless the address has some.
- * without names filters that make no sense on this screen. They are kept for the others.
+ * unwanted names filters that make no sense on this screen. They are kept for the others, and so is
+ * the one for standards while they are off.
  */
-export function useIssueFilters(without: readonly FilterName[] = []): {
+export function useIssueFilters(unwanted: readonly FilterName[] = []): {
   filters: IssueFilters;
   setFilters: (next: IssueFilters) => void;
 } {
   const { filters: address } = useSearch({ strict: false });
-  const { slug = "", projectKey = "" } = useParams({ strict: false });
-  const place = `${useAccount().id}/${slug}/${projectKey}`;
+  const workspace = useWorkspace();
+  const project = useOptionalProject();
+  const without: readonly FilterName[] =
+    project?.standards_enabled === false ? [...unwanted, "standard"] : unwanted;
+  const place = `${useAccount().id}/${(project ?? workspace).id}`;
   const navigate = useNavigate();
   const last = remembered.use()[place];
   // Used before the address has them too, so the screen never shows everything for a moment.

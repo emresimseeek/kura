@@ -457,7 +457,7 @@ export interface IncompleteCount {
 }
 
 export interface WorkspaceIncompleteCount extends IncompleteCount {
-  /** Only projects that follow the workspace and have something incomplete. */
+  /** Projects that follow the workspace and are not archived, also those with nothing incomplete. */
   projects: (IncompleteCount & { project_id: string })[];
 }
 
