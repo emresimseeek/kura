@@ -75,6 +75,11 @@ func TestSetup(t *testing.T) {
 	templates := c.list(t, "/workspaces/"+str(list[0], "id")+"/templates", "Template[]")
 	sameSet(t, "templates of a new workspace", pluck(templates, "name"), []string{"Spec", "Decision", "Runbook", "Meeting notes"})
 
+	// The only administrator stays one.
+	c.send(t, "PATCH", "/admin/users/"+str(account, "id"), obj{"is_admin": false}).refused(t, 409, "last_admin")
+	c.send(t, "PATCH", "/admin/users/"+str(account, "id"), obj{"disabled": true}).refused(t, 409, "last_admin")
+	c.send(t, "DELETE", "/admin/users/"+str(account, "id"), nil).refusedSomehow(t, 409)
+
 	// Sign-up is off after the first account.
 	same(t, "registration", c.object(t, "GET", "/instance", nil, shape)["registration"], "closed")
 	s.client("stranger").send(t, "POST", "/auth/register",

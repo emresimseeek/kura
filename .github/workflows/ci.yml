@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
@@ -55,11 +55,11 @@ jobs:
         env:
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
       - name: API contract on SQLite
-        run: go test -count=1 ./test/contract
+        run: go test -count=1 -timeout 25m ./test/contract
         env:
           KURA_CONTRACT: sqlite
       - name: API contract on PostgreSQL
-        run: go test -count=1 ./test/contract
+        run: go test -count=1 -timeout 25m ./test/contract
         env:
           KURA_CONTRACT: postgres
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable

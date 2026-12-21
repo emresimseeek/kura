@@ -158,7 +158,7 @@ func TestTools(t *testing.T) {
 // everyTool uses every tool at least once and looks at the results through the
 // HTTP API.
 func (w *world) everyTool(t *testing.T, way string) {
-	boss := w.callers[owner]
+	boss := w.register(t, w.ws, "person", "admin") // In one workspace, so that no tool has to ask which.
 	m := boss.key(t, "tools of the owner", obj{"scopes": allScopes}).tools(t, way)
 	names := m.names(t)
 	sameSet(t, "tools", names, documentedTools(t))

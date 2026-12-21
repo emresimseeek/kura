@@ -372,10 +372,6 @@ func zipNames(t *testing.T, raw []byte) []string {
 func TestAdministration(t *testing.T) {
 	w := getWorld(t)
 	boss := w.admin
-	boss.send(t, "PATCH", "/admin/users/"+boss.id, obj{"is_admin": false}).refused(t, 409, "last_admin")
-	boss.send(t, "PATCH", "/admin/users/"+boss.id, obj{"disabled": true}).refused(t, 409, "last_admin")
-	boss.send(t, "DELETE", "/admin/users/"+boss.id, nil).refusedSomehow(t, 409)
-
 	email := w.newEmail()
 	made := boss.object(t, "POST", "/admin/users", obj{"name": "Made Person", "email": email}, "{user: AdminUser, url}")
 	id := str(made, "user", "id")

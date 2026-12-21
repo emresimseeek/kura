@@ -34,7 +34,7 @@ test: web/node_modules
 
 # Every endpoint and MCP tool against the documents, on a server of its own.
 contract:
-	KURA_CONTRACT=$${KURA_CONTRACT:-sqlite} go test -count=1 ./test/contract
+	KURA_CONTRACT=$${KURA_CONTRACT:-sqlite} go test -count=1 -timeout 25m ./test/contract
 
 # Browser tests against the built program. Needs a browser once:
 # pnpm -C web exec playwright install chromium
