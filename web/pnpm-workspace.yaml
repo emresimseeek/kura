@@ -9,3 +9,8 @@ saveExact: true
 # Every earlier version is deprecated. Remove from 2026-12-29 on.
 minimumReleaseAgeExclude:
   - tw-animate-css@1.5.0
+
+# The license of elkjs is not permissive. Diagrams use another layout, and
+# vite.config.ts puts src/components/editor/no-elk.ts in its place.
+overrides:
+  mermaid>elkjs: "-"

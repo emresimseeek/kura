@@ -7,7 +7,15 @@ const server = "http://127.0.0.1:8080";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+      // Not installed, see pnpm-workspace.yaml.
+      "elkjs/lib/elk.bundled.js": fileURLToPath(
+        new URL("./src/components/editor/no-elk.ts", import.meta.url),
+      ),
+    },
+  },
   build: {
     rolldownOptions: {
       output: {

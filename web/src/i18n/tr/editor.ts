@@ -68,9 +68,17 @@ export const editor: Translation<typeof english> = {
 
   codeLanguage: "Kodun dili",
   plainText: "Düz metin",
+  guessedLanguage: "{language} gibi görünüyor",
   copyCode: "Kodu kopyala",
   copied: "Kopyalandı",
   copyFailed: "Kod kopyalanamadı",
+  diagram: "Diyagram",
+  showDiagram: "Diyagramı göster",
+  showCode: "Kodu göster",
+  diagramLarge: "Bu diyagram çizilemeyecek kadar büyük.",
+  diagramMistake: "Bu diyagramda bir hata var.",
+  diagramMistakeLine: "Bu diyagramda {line}. satır civarında bir hata var.",
+  diagramFailed: "Diyagram çizilemedi. Yeniden denemek için sayfayı yenile.",
   taskDone: "Tamamlandı",
   taskOpen: "Tamamlanmadı",
 };

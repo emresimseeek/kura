@@ -1,24 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, ImageIcon } from "lucide-react";
+import { ImageIcon } from "lucide-react";
 import {
   type CSSProperties,
   createContext,
   createElement,
-  Fragment,
   type MouseEvent,
   type ReactNode,
   use,
-  useEffect,
   useMemo,
-  useState,
 } from "react";
-import { toast } from "sonner";
 import { workspacesQuery } from "@/api/workspaces";
-import { IconButton } from "@/components/icon-button";
 import { openIssue } from "@/features/issues";
 import { t } from "@/i18n";
-import { copyText } from "@/lib/clipboard";
-import type { HighlightNode } from "./code-highlight";
+import { CodeBlock } from "./code-view";
+import { inOrder } from "./in-order";
 import { chipAttributes, chipColor, type IssueRefs, useIssueRefs } from "./issue-refs";
 import { parseMarkdown } from "./markdown/blocks";
 import type { Block, Inline, Item } from "./markdown/syntax";
@@ -40,9 +35,6 @@ interface Surroundings {
 }
 
 const SurroundingsContext = createContext<Surroundings>({ issues: new Map(), slug: undefined });
-
-/** Children by position, which is what they are here. */
-const inOrder = (nodes: ReactNode[]) => createElement(Fragment, null, ...nodes);
 
 /** Rendered Markdown, without the editor. HTML in the text is shown as text. */
 export function Markdown({ value, workspaceId }: { value: string; workspaceId?: string }) {
@@ -289,64 +281,4 @@ function TextWithKeys({ text }: { text: string }) {
   }
   parts.push(text.slice(end));
   return inOrder(parts);
-}
-
-function CodeBlock({ language, text }: { language: string | null; text: string }) {
-  const [colored, setColored] = useState<{ text: string; nodes: HighlightNode[] } | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!language) return;
-    let current = true;
-    import("./code-highlight").then(
-      ({ highlightCode }) => {
-        if (current) setColored({ text, nodes: highlightCode(language, text) });
-      },
-      () => {}, // The code stays readable without colors.
-    );
-    return () => {
-      current = false;
-    };
-  }, [language, text]);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  const copy = async () => {
-    if (await copyText(text)) setCopied(true);
-    else toast.error(t("editor.copyFailed"));
-  };
-
-  const nodes = language && colored?.text === text ? colored.nodes : [];
-  return (
-    <div className="code-block">
-      <pre>
-        <code>{nodes.length > 0 ? inOrder(nodes.map(renderColored)) : text}</code>
-      </pre>
-      <div className="code-tools">
-        {language && <span>{language}</span>}
-        <IconButton
-          size="icon-xs"
-          label={t(copied ? "editor.copied" : "editor.copyCode")}
-          onClick={() => void copy()}
-        >
-          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-        </IconButton>
-      </div>
-    </div>
-  );
-}
-
-function renderColored(node: HighlightNode): ReactNode {
-  if (node.type === "text") return node.value;
-  if (node.type !== "element") return null;
-  const { className } = node.properties;
-  return (
-    <span className={Array.isArray(className) ? className.join(" ") : undefined}>
-      {inOrder(node.children.map(renderColored))}
-    </span>
-  );
 }

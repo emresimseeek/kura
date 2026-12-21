@@ -586,6 +586,8 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 - Raw HTML in Markdown is shown as text, never rendered. The one exception is `<u>underlined</u>`,
   written exactly so, without attributes. Links work with `http`, `https`, `mailto` and paths
   that start with one `/`; anything else is plain text. Images from other hosts are shown as links.
+- A code block with the language `mermaid` is drawn as a diagram, up to 20,000 characters and 300
+  connections. Its own theme, font and layout settings are ignored.
 - Replies go one level deep; a reply to a reply joins the same thread. A deleted comment that
   has replies stays with `body: ""` and `author_id: null`.
 - Files: PNG, JPEG, GIF, WebP and AVIF, detected from the content, are shown inline. Everything

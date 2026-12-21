@@ -65,9 +65,17 @@ export const editor = {
 
   codeLanguage: "Language of the code",
   plainText: "Plain text",
+  guessedLanguage: "Looks like {language}",
   copyCode: "Copy code",
   copied: "Copied",
   copyFailed: "The code could not be copied",
+  diagram: "Diagram",
+  showDiagram: "Show diagram",
+  showCode: "Show code",
+  diagramLarge: "This diagram is too large to draw.",
+  diagramMistake: "This diagram has a mistake.",
+  diagramMistakeLine: "This diagram has a mistake near line {line}.",
+  diagramFailed: "The diagram could not be drawn. Reload the page to try again.",
   taskDone: "Done",
   taskOpen: "Not done",
 } as const;

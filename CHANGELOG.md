@@ -12,6 +12,8 @@ All notable changes are listed here. The format follows
   sprints, releases, custom fields, time tracking and saved filters.
 - Project and workspace wikis with nested pages, templates, revisions and links
   between pages and issues.
+- Markdown editor with tables, task lists, mentions, images that can be resized,
+  code with colors and Mermaid diagrams.
 - Search over issues, pages and comments.
 - Email and password sign-in, email verification, optional Google and GitHub
   sign-in and optional two-factor sign-in.

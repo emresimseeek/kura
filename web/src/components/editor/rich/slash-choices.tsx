@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/core";
-import { AtSign, FileText, type LucideIcon, Minus, Paperclip, Table } from "lucide-react";
+import { AtSign, FileText, type LucideIcon, Minus, Paperclip, Table, Workflow } from "lucide-react";
 import { t } from "@/i18n";
 import { fold } from "@/lib/text";
 import { blockKinds } from "./blocks";
@@ -27,6 +27,17 @@ export function slashChoices(query: string, editor: Editor, getContext: GetConte
     if (!compact) {
       add("table", t("editor.table"), "table", Table, (editor, range) =>
         editor.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3 }).run(),
+      );
+      add(
+        "diagram",
+        t("editor.diagram"),
+        "diagram mermaid flowchart",
+        Workflow,
+        (editor, range) => {
+          const content = [{ type: "text", text: "flowchart LR\n  A --> B" }];
+          const block = { type: "codeBlock", attrs: { language: "mermaid" }, content };
+          editor.chain().focus().deleteRange(range).insertContent(block).run();
+        },
       );
       add("divider", t("editor.divider"), "divider line hr", Minus, (editor, range) =>
         editor.chain().focus().deleteRange(range).setHorizontalRule().run(),

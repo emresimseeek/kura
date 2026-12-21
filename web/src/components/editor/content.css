@@ -303,6 +303,36 @@
       vertical-align: bottom;
     }
 
+    & .diagram {
+      overflow-x: auto;
+
+      & > img {
+        display: block;
+        border-radius: 0;
+      }
+
+      &[data-old] {
+        opacity: 0.4;
+      }
+    }
+
+    & .diagram-preview:has(> div > *) {
+      margin-top: 0.75em;
+    }
+
+    & .diagram-problem {
+      margin-top: 0.375em;
+      color: var(--muted-foreground);
+      font-size: 0.8125rem;
+    }
+
+    /* Over a drawing the tools appear when they are needed. */
+    @media (hover: hover) {
+      & .code-block:has(> .diagram):not(:hover, :focus-within) > .code-tools {
+        opacity: 0;
+      }
+    }
+
     /* While editing, pictures have handles that change the width. */
     & .picture-handle {
       position: absolute;

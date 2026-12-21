@@ -8,15 +8,14 @@ import {
   Node,
   textblockTypeInputRule,
 } from "@tiptap/core";
-import { CodeBlockLowlight } from "@tiptap/extension-code-block-lowlight";
 import { Image } from "@tiptap/extension-image";
 import { BulletList, ListItem, OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { Placeholder, Selection } from "@tiptap/extensions";
 import StarterKit from "@tiptap/starter-kit";
 import { t } from "@/i18n";
-import { highlighter, languages } from "../code-highlight";
 import { isOwnPath, isSafeHref } from "../references";
+import { CodeBlock } from "./code-block";
 import { pictureView } from "./picture";
 
 /** Kept with the node to write it back the way it was, but not part of the HTML. */
@@ -250,60 +249,6 @@ const Task = TaskItem.extend({
 /** Cells hold lines of text, which is all a Markdown table can. */
 const cellContent = { content: "paragraph+" };
 
-const CodeBlock = CodeBlockLowlight.extend({
-  addAttributes() {
-    return { ...this.parent?.(), meta: kept("") };
-  },
-  addNodeView() {
-    return ({ node, editor, getPos }) => {
-      let current = node;
-      const dom = document.createElement("div");
-      const pre = dom.appendChild(document.createElement("pre"));
-      const code = pre.appendChild(document.createElement("code"));
-      const tools = dom.appendChild(document.createElement("div"));
-      const select = tools.appendChild(document.createElement("select"));
-      dom.className = "code-block";
-      tools.className = "code-tools";
-      tools.contentEditable = "false";
-      pre.spellcheck = false;
-      select.setAttribute("aria-label", t("editor.codeLanguage"));
-
-      const show = () => {
-        const language: string = current.attrs.language ?? "";
-        if (![...select.options].some((option) => option.value === language)) {
-          select.add(new Option(language, language), 1);
-        }
-        select.value = language;
-      };
-      select.add(new Option(t("editor.plainText"), ""));
-      for (const name of languages) select.add(new Option(name, name));
-      show();
-
-      select.addEventListener("change", () => {
-        const position = getPos();
-        if (position === undefined) return;
-        const attrs = { ...current.attrs, language: select.value || null };
-        editor.view.dispatch(editor.state.tr.setNodeMarkup(position, undefined, attrs));
-        editor.commands.focus();
-      });
-
-      return {
-        dom,
-        contentDOM: code,
-        update: (updated) => {
-          if (updated.type !== current.type) return false;
-          current = updated;
-          show();
-          return true;
-        },
-        stopEvent: (event) => tools.contains(event.target as globalThis.Node),
-        ignoreMutation: (mutation) =>
-          mutation.type !== "selection" && !code.contains(mutation.target),
-      };
-    };
-  },
-});
-
 /** Every kind of content the editor knows. The names match those in to-doc and to-markdown. */
 export function contentExtensions(placeholder: () => string): Extensions {
   return [
@@ -351,11 +296,7 @@ export function contentExtensions(placeholder: () => string): Extensions {
     TableHeader.extend(cellContent),
     TableCell.extend(cellContent),
     Picture.configure({ inline: true }),
-    CodeBlock.configure({
-      lowlight: highlighter,
-      enableTabIndentation: true,
-      tabSize: 2,
-    }),
+    CodeBlock,
     Placeholder.configure({ placeholder }),
     Selection,
   ];
