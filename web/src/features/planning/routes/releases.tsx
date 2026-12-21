@@ -231,15 +231,21 @@ function ReleaseForm({ release, onClose }: { release: Release | null; onClose: (
         required
         onChange={(event) => setName(event.target.value)}
       />
-      <div className="flex flex-wrap gap-2">
-        <DatePicker value={date} onChange={setDate} label={t("planning.release.date")} />
+      <div className="flex flex-wrap gap-4">
+        <div className="grid gap-2">
+          <span aria-hidden="true">{t("planning.release.date")}</span>
+          <DatePicker value={date} onChange={setDate} label={t("planning.release.date")} />
+        </div>
         {release && (
-          <Choice
-            label={t("planning.release.state")}
-            value={state}
-            onChange={setState}
-            options={states.map((value) => ({ value, label: t(`planning.release.${value}`) }))}
-          />
+          <div className="grid gap-2">
+            <span aria-hidden="true">{t("planning.release.state")}</span>
+            <Choice
+              label={t("planning.release.state")}
+              value={state}
+              onChange={setState}
+              options={states.map((value) => ({ value, label: t(`planning.release.${value}`) }))}
+            />
+          </div>
         )}
       </div>
       <Editor

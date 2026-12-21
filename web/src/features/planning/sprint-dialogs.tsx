@@ -100,9 +100,15 @@ function SprintForm({
           </Label>
         </>
       )}
-      <div className="flex flex-wrap gap-2">
-        <DatePicker value={from} onChange={setFrom} label={t("planning.startDate")} />
-        <DatePicker value={to} onChange={setTo} label={t("planning.endDate")} />
+      <div className="flex flex-wrap gap-4">
+        <div className="grid gap-2">
+          <span aria-hidden="true">{t("planning.startDate")}</span>
+          <DatePicker value={from} onChange={setFrom} label={t("planning.startDate")} />
+        </div>
+        <div className="grid gap-2">
+          <span aria-hidden="true">{t("planning.endDate")}</span>
+          <DatePicker value={to} onChange={setTo} label={t("planning.endDate")} />
+        </div>
       </div>
       {invalid && (
         <p role="alert" className="text-destructive">

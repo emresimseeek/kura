@@ -44,6 +44,7 @@ export function DatePicker({
   const selected = value ? parseDay(value) : undefined;
   const weekStartsOn = useWeekStart();
   const timeZone = useQuery(accountQuery).data?.time_zone;
+  const day = timeZone ? today(timeZone) : toDay(new Date());
 
   const choose = (next: string | null) => {
     onChange(next);
@@ -82,6 +83,7 @@ export function DatePicker({
           autoFocus
           weekStartsOn={weekStartsOn}
           locale={getLocale() === "tr" ? tr : enUS}
+          today={parseDay(day)}
           selected={selected}
           defaultMonth={selected}
           onSelect={(date) => {
@@ -91,7 +93,7 @@ export function DatePicker({
           }}
         />
         <QuickDates
-          day={timeZone ? today(timeZone) : toDay(new Date())}
+          day={day}
           weekStartsOn={weekStartsOn}
           value={value}
           clearable={clearable}

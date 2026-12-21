@@ -29,6 +29,8 @@ interface ChartProps {
 }
 
 const height = 240;
+/** Fits a date with its year. */
+const longestLabel = 12;
 const margin = { top: 8, right: 8, bottom: 24, left: 40 };
 
 function useWidth() {
@@ -70,7 +72,11 @@ export function Chart({ kind, title, labels, labelHeading, series }: ChartProps)
   const band = plotWidth / Math.max(labels.length, 1);
   const x = (index: number) => margin.left + band * (index + 0.5);
   const y = (value: number) => margin.top + plotHeight * (1 - value / top);
-  const every = Math.max(1, Math.ceil((labels.length * 64) / Math.max(plotWidth, 1)));
+  const longest = Math.min(longestLabel, Math.max(0, ...labels.map((label) => label.length)));
+  const every = Math.max(
+    1,
+    Math.ceil((labels.length * (longest * 7 + 8)) / Math.max(plotWidth, 1)),
+  );
   const barWidth = Math.max(2, Math.min(24, (band * 0.7) / series.length - 2));
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -153,7 +159,7 @@ export function Chart({ kind, title, labels, labelHeading, series }: ChartProps)
                 textAnchor="middle"
                 fill="var(--muted-foreground)"
               >
-                {label.length > 10 ? `${label.slice(0, 9)}…` : label}
+                {label.length > longestLabel ? `${label.slice(0, longestLabel - 1)}…` : label}
               </text>
             ) : null,
           )}
