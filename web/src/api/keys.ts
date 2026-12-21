@@ -61,12 +61,14 @@ export const keys = {
     "keys",
     ...issueKeys,
   ],
-  /** Use the same reference (ID or key) for one screen, the two are cached apart. */
-  issue: (ref: string) => ["issue", ref],
-  issueComments: (ref: string) => ["issue", ref, "comments"],
-  issueHistory: (ref: string) => ["issue", ref, "history"],
-  issueUrls: (ref: string) => ["issue", ref, "urls"],
-  issueTime: (ref: string) => ["issue", ref, "time"],
+  /** Takes the ID. Everything below an issue is cached under its ID too. */
+  issue: (id: string) => ["issue", id],
+  /** For an issue opened by its key. Two workspaces can have the same key. */
+  issueByKey: (workspaceId: string, key: string) => ["issue", `${workspaceId}/${key}`],
+  issueComments: (id: string) => ["issue", id, "comments"],
+  issueHistory: (id: string) => ["issue", id, "history"],
+  issueUrls: (id: string) => ["issue", id, "urls"],
+  issueTime: (id: string) => ["issue", id, "time"],
 
   pages: (spaceId: string) => ["pages", spaceId],
   archivedPages: (spaceId: string) => ["pages", spaceId, "archived"],

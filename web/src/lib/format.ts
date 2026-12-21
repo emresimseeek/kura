@@ -12,6 +12,25 @@ export function toDay(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** Today as YYYY-MM-DD in an IANA time zone. */
+export function today(timeZone: string): string {
+  try {
+    const format = new Intl.DateTimeFormat("en", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const parts = Object.fromEntries(
+      format.formatToParts(new Date()).map((part) => [part.type, part.value]),
+    );
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  } catch {
+    // The server can know a zone that this browser does not.
+    return toDay(new Date());
+  }
+}
+
 /** A calendar date such as "12 Mar", with the year when it is not this year. */
 export function formatDay(day: string): string {
   const date = parseDay(day);

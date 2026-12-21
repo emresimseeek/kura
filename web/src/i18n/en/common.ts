@@ -17,6 +17,9 @@ export const common = {
   unknownUser: "Deleted user",
   toasts: "Messages",
   you: "You",
+  copy: "Copy",
+  copied: "Copied",
+  copyFailed: "Could not copy. Select the text and copy it yourself.",
   agent: "Agent",
 
   "error.title": "Something went wrong",
@@ -64,6 +67,12 @@ export const common = {
   "error.too_large": "This is larger than the server accepts.",
   "error.oauth_expired": "The sign-in took too long. Try again.",
   "error.oauth_failed": "The provider did not confirm the sign-in. Try again.",
+
+  "conflict.title": "Someone else changed this while you were writing",
+  "conflict.description": "Your text is not saved. Choose the version to keep.",
+  "conflict.keepMine": "Keep mine",
+  "conflict.takeTheirs": "Take theirs",
+  "conflict.copyMine": "Copy mine",
 
   "notFound.title": "Page not found",
   "notFound.description": "The address is wrong, or you do not have access to what was here.",

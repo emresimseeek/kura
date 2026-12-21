@@ -20,6 +20,9 @@ export const common: Translation<typeof english> = {
   unknownUser: "Silinmiş kullanıcı",
   toasts: "Bildirimler",
   you: "Sen",
+  copy: "Kopyala",
+  copied: "Kopyalandı",
+  copyFailed: "Kopyalanamadı. Metni seçip kendin kopyala.",
   agent: "Agent",
 
   "error.title": "Bir şeyler ters gitti",
@@ -65,6 +68,12 @@ export const common: Translation<typeof english> = {
   "error.too_large": "Bu, sunucunun kabul ettiğinden büyük.",
   "error.oauth_expired": "Giriş çok uzun sürdü. Tekrar dene.",
   "error.oauth_failed": "Sağlayıcı girişi onaylamadı. Tekrar dene.",
+
+  "conflict.title": "Sen yazarken başka biri burayı değiştirdi",
+  "conflict.description": "Metnin kaydedilmedi. Hangi sürümün kalacağını seç.",
+  "conflict.keepMine": "Benimki kalsın",
+  "conflict.takeTheirs": "Diğerini al",
+  "conflict.copyMine": "Benimkini kopyala",
 
   "notFound.title": "Sayfa bulunamadı",
   "notFound.description": "Adres yanlış ya da buradaki içeriğe erişim yetkin yok.",

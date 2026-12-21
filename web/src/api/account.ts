@@ -6,6 +6,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { setLocale } from "@/i18n";
+import { clearDrafts } from "@/lib/drafts";
 import { api } from "./client";
 import { keys } from "./keys";
 import type { Account } from "./types";
@@ -35,6 +36,7 @@ export interface AccountInput {
   name?: string;
   email?: string;
   locale?: string;
+  time_zone?: string;
   avatar_file_id?: string;
   /** The current password, needed to change the email address. */
   password?: string;
@@ -55,7 +57,10 @@ export function useUpdateAccount() {
 export function useSignOut() {
   return useMutation({
     mutationFn: () => api.post("/auth/logout"),
-    // A full load drops everything the page holds in memory.
-    onSuccess: () => window.location.assign("/sign-in"),
+    onSuccess: () => {
+      clearDrafts();
+      // A full load drops everything the page holds in memory.
+      window.location.assign("/sign-in");
+    },
   });
 }
