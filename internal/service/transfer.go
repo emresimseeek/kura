@@ -352,8 +352,10 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&releases, `SELECT issue_id, release_id AS id FROM issue_releases WHERE kind = 'fixes' AND issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&values, `SELECT issue_id, field_id, value FROM custom_field_values WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&urls, `SELECT * FROM issue_urls WHERE issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
-		{&d.Links, `SELECT id, source_id, target_id, kind, created_by, created_at FROM issue_links
-			WHERE source_id IN (` + liveIssues + `) AND target_id IN (` + liveIssues + `) ORDER BY id`, []any{id, id}},
+		// Joined, because SQLite tries all pairs of two lists.
+		{&d.Links, `SELECT l.id, l.source_id, l.target_id, l.kind, l.created_by, l.created_at
+			FROM issue_links l JOIN issues a ON a.id = l.source_id JOIN issues b ON b.id = l.target_id
+			WHERE a.project_id = ? AND a.deleted_at IS NULL AND b.project_id = ? AND b.deleted_at IS NULL ORDER BY l.id`, []any{id, id}},
 		{&d.Comments, `SELECT id, issue_id, page_id, parent_id, author_id, body, resolved_at, edited_at, created_at FROM comments
 			WHERE issue_id IN (` + liveIssues + `) OR page_id IN (` + livePages + `) ORDER BY id`, []any{id, id}},
 		{&d.TimeEntries, `SELECT id, issue_id, user_id, note, started_at, ended_at, seconds, created_at FROM time_entries
