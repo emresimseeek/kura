@@ -35,14 +35,16 @@ interface GroupSources {
   project?: ProjectDetail;
   epics?: Issue[];
   sprints?: Sprint[];
+  /** Issues that are not in the list but above some of it. */
+  parents?: Issue[];
 }
 
 type Head = Omit<IssueGroup, "items">;
 
 /** Finds the epic above an issue, also above the parent of a subtask. */
-function epicFinder(issues: Issue[], epics: Issue[]): (issue: Issue) => string {
+function epicFinder(issues: Issue[], epics: Issue[], above: Issue[]): (issue: Issue) => string {
   const epicIds = new Set(epics.map((epic) => epic.id));
-  const parents = new Map(issues.map((issue) => [issue.id, issue.parent_id]));
+  const parents = new Map([...above, ...issues].map((issue) => [issue.id, issue.parent_id]));
   return (issue) => {
     const parent = issue.parent_id;
     if (!parent) return "";
@@ -69,7 +71,7 @@ function plan(
   by: GroupBy,
   issues: Issue[],
   lookup: Lookup,
-  { project, epics = [], sprints = [] }: GroupSources,
+  { project, epics = [], sprints = [], parents = [] }: GroupSources,
 ): { keyOf: (issue: Issue) => string; heads: Head[] } {
   switch (by) {
     case "none":
@@ -130,7 +132,7 @@ function plan(
     }
     case "epic":
       return {
-        keyOf: epicFinder(issues, epics),
+        keyOf: epicFinder(issues, epics, parents),
         heads: [
           ...epics.map((epic) => ({ id: epic.id, title: `${epic.key} ${epic.title}`, epic })),
           { id: "", title: t("issues.none.epic") },
@@ -174,10 +176,10 @@ export function useGroups(
   issues: Issue[],
   by: GroupBy,
   lookup: Lookup,
-  { project, epics, sprints }: GroupSources = {},
+  { project, epics, sprints, parents }: GroupSources = {},
 ): IssueGroup[] {
   return useMemo(() => {
-    const { keyOf, heads } = plan(by, issues, lookup, { project, epics, sprints });
+    const { keyOf, heads } = plan(by, issues, lookup, { project, epics, sprints, parents });
     const shown = new Set(issues.map((issue) => issue.id));
     const headEpics = new Set(heads.map((head) => head.epic?.id));
     const items = new Map<string, Issue[]>();
@@ -194,5 +196,5 @@ export function useGroups(
         (group) =>
           by === "none" || group.items.length > 0 || (group.epic && shown.has(group.epic.id)),
       );
-  }, [issues, by, lookup, project, epics, sprints]);
+  }, [issues, by, lookup, project, epics, sprints, parents]);
 }

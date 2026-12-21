@@ -1,7 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { type Ref, useImperativeHandle, useMemo, useState } from "react";
-import type { Issue } from "@/api/types";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -9,57 +8,58 @@ import type { DragAreaHandle } from "./drag";
 import type { IssueGroup } from "./groups";
 import { IssueRow, rowHeight } from "./issue-row";
 import { PanelLink } from "./marks";
+import type { ListRow } from "./nesting";
 import type { useIssueItems } from "./selection";
-
-type Row = { kind: "group"; group: IssueGroup } | { kind: "issue"; issue: Issue };
 
 interface IssueListProps {
   ref: Ref<DragAreaHandle>;
   label: string;
-  groups: IssueGroup[];
+  rows: ListRow[];
+  /** The groups whose rows are hidden. */
+  collapsed: ReadonlySet<string>;
+  onToggleGroup: (id: string) => void;
+  folded: ReadonlySet<string>;
+  /** Stays the same function, so that rows do not render again. */
+  onFold: (id: string) => void;
   itemProps: ReturnType<typeof useIssueItems>["itemProps"];
 }
 
 /** Rows under collapsible headings. Only the visible ones are rendered. */
-export function IssueList({ ref, label, groups, itemProps }: IssueListProps) {
+export function IssueList({
+  ref,
+  label,
+  rows,
+  collapsed,
+  onToggleGroup,
+  folded,
+  onFold,
+  itemProps,
+}: IssueListProps) {
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const headed = groups.length > 1 || groups.some((group) => group.title !== "");
-
-  const rows = useMemo(
-    () =>
-      groups.flatMap((group): Row[] => [
-        ...(headed ? [{ kind: "group" as const, group }] : []),
-        ...(collapsed.has(group.id)
-          ? []
-          : group.items.map((issue) => ({ kind: "issue" as const, issue }))),
-      ]),
-    [groups, collapsed, headed],
-  );
+  // Lists without subtasks need no room for the button that folds them.
+  const nests = useMemo(() => rows.some((row) => row.kind === "issue" && row.children > 0), [rows]);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller,
     estimateSize: () => rowHeight,
-    getItemKey: (index) => {
-      const row = rows[index];
-      return row?.kind === "issue" ? row.issue.id : `group-${row?.group.id}`;
-    },
+    getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 10,
     useFlushSync: false,
   });
 
   useImperativeHandle(ref, () => ({
     reveal: (id) => {
-      const index = rows.findIndex((row) => row.kind === "issue" && row.issue.id === id);
+      const index = rows.findIndex((row) => row.key === id);
       if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
     },
   }));
 
-  const toggle = (id: string) => {
-    const next = new Set(collapsed);
-    if (!next.delete(id)) next.add(id);
-    setCollapsed(next);
+  const levelOf = (row: ListRow & { kind: "issue" }) => {
+    if (!nests) return undefined;
+    if (row.nested) return "child";
+    if (row.children === 0) return "plain";
+    return folded.has(row.issue.id) ? "folded" : "unfolded";
   };
 
   return (
@@ -75,12 +75,17 @@ export function IssueList({ ref, label, groups, itemProps }: IssueListProps) {
               style={{ height: item.size, transform: `translateY(${item.start}px)` }}
             >
               {row.kind === "issue" ? (
-                <IssueRow {...itemProps(row.issue)} />
+                <IssueRow
+                  {...itemProps(row.issue)}
+                  level={levelOf(row)}
+                  onFold={onFold}
+                  context={row.context}
+                />
               ) : (
                 <GroupHeading
                   group={row.group}
                   open={!collapsed.has(row.group.id)}
-                  onToggle={() => toggle(row.group.id)}
+                  onToggle={() => onToggleGroup(row.group.id)}
                 />
               )}
             </li>

@@ -84,6 +84,7 @@ export const issues: Translation<typeof english> = {
   "display.group": "Grupla",
   "display.sort": "Sırala",
   "display.lanes": "Swimlane",
+  "display.nested": "Alt görevleri iç içe göster",
   "display.done": "Tamamlananları göster",
   "display.archived": "Yalnızca arşivlenenler",
   "display.cardFields": "Kartlarda göster",
@@ -110,6 +111,10 @@ export const issues: Translation<typeof english> = {
   "due.week": "Önümüzdeki 7 gün",
   "due.later": "Daha sonra",
   "due.none": "Bitiş tarihi yok",
+
+  "list.fold": "{key} alt görevlerini gizle",
+  "list.unfold": "{key} alt görevlerini göster",
+  "list.context": "Alt görevleri için gösteriliyor. Başka bir grupta ya da filtrelere uymuyor.",
 
   // Marks on cards and rows
   "mark.overdue": "Gecikmiş",

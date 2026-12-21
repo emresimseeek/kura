@@ -1,4 +1,4 @@
-import { CalendarPlus, Tag } from "lucide-react";
+import { CalendarPlus, ChevronDown, ChevronRight, Tag } from "lucide-react";
 import { type ComponentProps, memo } from "react";
 import type { IssueUpdate } from "@/api/issues";
 import type { Issue } from "@/api/types";
@@ -32,6 +32,11 @@ interface IssueRowProps {
   onUpdate: (input: IssueUpdate) => void;
   /** From useIssueDrag, when the row can be dragged. */
   link?: DragLink;
+  /** Where the row stands in a list that nests subtasks. */
+  level?: "plain" | "child" | "folded" | "unfolded";
+  onFold?: (id: string) => void;
+  /** Only there to hold its subtasks, so it is dimmed and cannot be selected or changed. */
+  context?: boolean;
 }
 
 /** The height of a row in pixels. */
@@ -49,26 +54,31 @@ export const IssueRow = memo(function IssueRow({
   onSelect,
   onUpdate,
   link,
+  level,
+  onFold,
+  context = false,
 }: IssueRowProps) {
   const project = lookup.project(issue);
   const status = lookup.status(issue);
   const type = lookup.type(issue);
   const labels = lookup.labels(issue);
   const assignee = lookup.user(issue.assignee_id);
-  const editable = lookup.canWrite(issue);
+  const editable = !context && lookup.canWrite(issue);
   const priority = t(`common.priority.${issue.priority}`);
   const overdue = lookup.isOverdue(issue);
 
   return (
     <div
-      data-issue-item=""
+      data-issue-item={context ? undefined : ""}
+      title={context ? t("issues.list.context") : undefined}
       className={cn(
-        "group/row relative flex h-9 items-center gap-2 border-b px-3 hover:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring has-[a[data-issue]:focus-visible]:ring-inset",
+        "group/row relative flex h-9 items-center gap-2 border-b px-3 hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset",
+        context && "text-muted-foreground",
         open && "bg-muted",
-        selected && "bg-primary/10 hover:bg-primary/15",
+        selected && !context && "bg-primary/10 hover:bg-primary/15",
       )}
     >
-      <Controls>
+      <Controls className={cn(context && "invisible")}>
         <Checkbox
           checked={selected}
           aria-label={t("issues.select", { key: issue.key })}
@@ -79,8 +89,29 @@ export const IssueRow = memo(function IssueRow({
           }}
         />
       </Controls>
+      {level && (
+        <Controls className={level === "child" ? "w-12" : "w-6"}>
+          {(level === "folded" || level === "unfolded") && (
+            <IconButton
+              size="icon-xs"
+              label={t(level === "folded" ? "issues.list.unfold" : "issues.list.fold", {
+                key: issue.key,
+              })}
+              aria-expanded={level === "unfolded"}
+              className="text-muted-foreground"
+              onClick={() => onFold?.(issue.id)}
+            >
+              {level === "folded" ? (
+                <ChevronRight aria-hidden="true" />
+              ) : (
+                <ChevronDown aria-hidden="true" />
+              )}
+            </IconButton>
+          )}
+        </Controls>
+      )}
       {shown.has("priority") && (
-        <Controls>
+        <Controls className="w-6 justify-center">
           {editable ? (
             <PriorityPicker
               value={issue.priority}
@@ -102,7 +133,7 @@ export const IssueRow = memo(function IssueRow({
         </span>
       )}
       {shown.has("status") && (
-        <Controls>
+        <Controls className="w-6 justify-center">
           {status && project && editable ? (
             <StatusPicker
               project={project}
@@ -125,7 +156,8 @@ export const IssueRow = memo(function IssueRow({
       ) : (
         <PanelLink
           issueKey={issue.key}
-          data-issue={issue.id}
+          data-row-link=""
+          data-issue={context ? undefined : issue.id}
           aria-current={open || undefined}
           // The link covers the whole row, below the buttons.
           className="min-w-32 flex-1 select-none truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"

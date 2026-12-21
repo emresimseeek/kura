@@ -67,12 +67,14 @@ export function useLookup(
   }, [workspaceId, projects, labels, user, today, sprints, parents]);
 }
 
+const none: Issue[] = [];
+
 /** The issues that can be the parent of others. Undefined while nothing on screen needs them. */
 export function useParents(needed: boolean, ...lists: (Issue[] | undefined)[]) {
-  const [first, second] = lists;
+  const [first = none, second = none, third = none] = lists;
   return useMemo(
-    () => (needed ? [...(first ?? []), ...(second ?? [])] : undefined),
-    [needed, first, second],
+    () => (needed ? [...first, ...second, ...third] : undefined),
+    [needed, first, second, third],
   );
 }
 

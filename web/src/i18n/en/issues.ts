@@ -81,6 +81,7 @@ export const issues = {
   "display.group": "Group by",
   "display.sort": "Sort by",
   "display.lanes": "Swimlanes",
+  "display.nested": "Nest subtasks",
   "display.done": "Show completed",
   "display.archived": "Only archived",
   "display.cardFields": "Show on cards",
@@ -107,6 +108,10 @@ export const issues = {
   "due.week": "Next 7 days",
   "due.later": "Later",
   "due.none": "No due date",
+
+  "list.fold": "Hide the subtasks of {key}",
+  "list.unfold": "Show the subtasks of {key}",
+  "list.context": "Shown for its subtasks. It is in another group, or the filters leave it out.",
 
   // Marks on cards and rows
   "mark.overdue": "Overdue",

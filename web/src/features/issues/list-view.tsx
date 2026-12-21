@@ -1,6 +1,6 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useRef } from "react";
-import type { IssueList as IssueListData, IssueSort } from "@/api/types";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import type { Issue, IssueList as IssueListData, IssueSort } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
 import { t } from "@/i18n";
@@ -10,6 +10,7 @@ import type { DragAreaHandle } from "./drag";
 import type { GroupBy, IssueGroup } from "./groups";
 import { IssueList } from "./issue-list";
 import type { Lookup } from "./lookup";
+import { listRows, toggled } from "./nesting";
 import { CutOffNotice } from "./screen";
 import { useIssueItems } from "./selection";
 import type { ShownFields } from "./shown-fields";
@@ -22,6 +23,7 @@ export function ListView({
   shown,
   label,
   empty,
+  parentOf,
 }: {
   issues: UseQueryResult<IssueListData>;
   groups: IssueGroup[];
@@ -29,9 +31,22 @@ export function ListView({
   shown: ShownFields;
   label: string;
   empty: ReactNode;
+  /** Nests subtasks, see listRows. Keep it the same function while its answers stay the same. */
+  parentOf?: (issue: Issue) => Issue | undefined;
 }) {
   const list = useRef<DragAreaHandle>(null);
-  const order = useMemo(() => groups.flatMap((group) => group.items), [groups]);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  const onFold = useCallback((id: string) => setFolded((before) => toggled(before, id)), []);
+
+  const rows = useMemo(
+    () => listRows(groups, { collapsed, folded, parentOf }),
+    [groups, collapsed, folded, parentOf],
+  );
+  const order = useMemo(
+    () => rows.flatMap((row) => (row.kind === "issue" && !row.context ? [row.issue] : [])),
+    [rows],
+  );
   const { selection, itemProps } = useIssueItems(order, lookup, shown, (id) =>
     list.current?.reveal(id),
   );
@@ -44,7 +59,16 @@ export function ListView({
   return (
     <>
       <CutOffNotice list={issues.data} />
-      <IssueList ref={list} label={label} groups={groups} itemProps={itemProps} />
+      <IssueList
+        ref={list}
+        label={label}
+        rows={rows}
+        collapsed={collapsed}
+        onToggleGroup={(id) => setCollapsed(toggled(collapsed, id))}
+        folded={folded}
+        onFold={onFold}
+        itemProps={itemProps}
+      />
       <BulkBar selection={selection} lookup={lookup} />
     </>
   );
