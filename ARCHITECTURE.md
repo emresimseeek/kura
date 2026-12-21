@@ -9,14 +9,14 @@ A ten-minute tour of Kura for new contributors. The details live in
 ## The Shape
 
 Kura is one binary: a Go server with the React app embedded in it, on SQLite or
-PostgreSQL, with files on disk.
+PostgreSQL, with files on disk or in an S3-compatible bucket.
 
 ```text
 browser ──┐
 agents ───┼─► HTTP ─► api / mcp ─► service ──► store ─► SQLite or PostgreSQL
 CLI ──────┘             ▲              │
                         └── live bus ◄─┴─► jobs (reminders, trash, recurrence)
-                                       └─► files on disk
+                                       └─► files on disk or in a bucket
 ```
 
 ---
@@ -34,7 +34,7 @@ CLI ──────┘             ▲              │
 | `internal/live` | In-process hub for live updates |
 | `internal/jobs` | Scheduled work |
 | `internal/config` | Settings from the environment |
-| `internal/files` | Content-addressed file storage on disk |
+| `internal/files` | Content-addressed file storage, on disk or in an S3-compatible bucket |
 | `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
 | `internal/mailer` | Plain-text mail over SMTP |
 | `internal/refs` | Finds issue, person and page references in Markdown |
@@ -149,8 +149,8 @@ into the same words. Ranking is each database's own.
 - Manual ordering uses a `rank` string (a fractional index), so a move updates
   one row.
 - Migrations only move forward. SQLite is backed up before they run.
-- Uploaded files are stored under the data folder by SHA-256 and served only
-  after a permission check.
+- Uploaded files are stored by SHA-256, in the data folder or in a bucket, and
+  served only after a permission check.
 
 Write store and service tests with `storetest.Each`. They run on SQLite, and
 also on PostgreSQL when `KURA_TEST_POSTGRES_URL` is set.

@@ -89,7 +89,57 @@ With your own server, create a database and a user that owns it:
 KURA_DATABASE_URL='postgres://kura:PASSWORD@db.example.com:5432/kura?sslmode=verify-full' ./kura serve
 ```
 
-Uploaded files stay in the data folder even with PostgreSQL.
+Uploaded files stay in the data folder even with PostgreSQL, unless you set up
+an object storage.
+
+## Object storage
+
+Attachments, images and avatars are kept in the data folder, which needs no
+setup. They can be kept in a bucket of any S3-compatible storage instead. Create
+a private bucket and an access key that may list the bucket and read, write and
+delete its objects, then set:
+
+```sh
+KURA_S3_ENDPOINT=https://s3.example.com
+KURA_S3_BUCKET=team-files
+KURA_S3_PREFIX=kura
+KURA_S3_ACCESS_KEY_ID=...
+KURA_S3_SECRET_ACCESS_KEY=...
+```
+
+- `KURA_S3_REGION` is needed when the storage does not tell the region itself or
+  the key may not ask for it.
+- `KURA_S3_PATH_STYLE` is needed only when the storage expects the other form of
+  address: `true` for `https://host/bucket`, `false` for `https://bucket.host`.
+- The endpoint may start with `http://` for a storage in a private network. The
+  content is then not encrypted on its way.
+- Give every installation a bucket or a prefix of its own. The regular cleaning
+  removes files that its database does not know, also those of another Kura.
+- At start, Kura writes, reads, lists and deletes a small object, and stops with
+  a message when that fails.
+- Downloads still go through Kura, which checks the permission. Keep the bucket
+  private.
+- The database and the secret key stay where they are, and uploads pass through
+  the data folder for a moment, so keep some space free there.
+
+To move existing files, set the variables and run the command below. It checks
+the hash of every file it copies, deletes nothing at the source and can be
+repeated; files that are there already with the same size are skipped.
+
+```sh
+# binary, with the server still running on the old settings
+./kura files copy --to s3
+# restart the server with the new settings, then copy what was uploaded meanwhile
+./kura files copy --to s3
+
+# Compose, with the variables in .env
+docker compose run --rm kura files copy --to s3
+docker compose up -d
+docker compose run --rm kura files copy --to s3
+```
+
+To go back, stop the server, run `kura files copy --to disk`, remove the
+`KURA_S3_` variables and start it again.
 
 ## Sizing
 
@@ -113,7 +163,8 @@ space and the last backup.
 ## Backups
 
 `kura backup` writes the database and files into one archive, on both databases.
-The server can keep running.
+The server can keep running. Files in an object storage are included, so each
+backup, the nightly one too, downloads all of them.
 
 ```sh
 # binary, run with the same KURA_* settings as the server
@@ -199,7 +250,8 @@ docker run --rm -v kura_data:/data -v "$PWD":/backup alpine \
 docker compose start kura
 ```
 
-With PostgreSQL, this copy holds only files and the secret key. Dump the
+With an object storage, this copy holds no files, so back up the bucket too.
+With PostgreSQL, it holds only files and the secret key. Dump the
 database at the same time, with Kura stopped:
 
 ```sh
@@ -237,6 +289,7 @@ Run these on the server with the same settings as Kura. With Compose, put
 | `./kura user create [--admin] EMAIL NAME` | Add an account; asks for a password |
 | `./kura user reset-password EMAIL` | Set a new password and end all sessions |
 | `./kura user disable-2fa EMAIL` | Turn two-factor sign-in off |
+| `./kura files copy --to s3` or `--to disk` | Copy all files between the data folder and the [bucket](#object-storage) |
 | `./kura backup ARCHIVE` | Write the database and files into one archive |
 | `./kura restore [--new-key] ARCHIVE` | Fill an empty installation from a backup |
 | `./kura health` | Exit with an error if the server does not answer |

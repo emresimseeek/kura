@@ -614,7 +614,7 @@ Only administrators, only with a browser session.
 AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[], email_verified: boolean}
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
-  storage: {ok, files_bytes, free_bytes, last_backup_at},
+  storage: {ok, backend: "disk"|"s3", bucket, files_bytes, free_bytes, last_backup_at},
   jobs: {waiting, failed}, webhooks: {waiting, failed},
   email: {configured}, sign_in: {password, google, github, registration}}
 Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: string[], enabled, created_at}
@@ -640,6 +640,8 @@ Webhook requests carry `X-Kura-Event`, `X-Kura-Delivery` and
 - `google` and `github` can be on only when they are configured, and `providers` in `/instance`
   has only those that are on. `require_email_verification` needs email. `name` is shown in the
   page title and in mails, "Kura" when empty. With `workspace_creation: "admins"`, others get 403.
+- `storage` tells where files are kept; `bucket` is empty for `disk`. `ok` means that the data
+  folder and the bucket can be written. `free_bytes` is always the space for the data folder.
 - `action` in the audit log also matches a group: `user` finds every `user.*`. The log keeps the
   names of the actor and the target after they are deleted.
 

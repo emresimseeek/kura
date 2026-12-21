@@ -24,6 +24,8 @@ All notable changes are listed here. The format follows
 - Export to CSV, JSON and Markdown, and import from CSV and JSON.
 - Backup, restore and nightly backups; command line account recovery.
 - English and Turkish interface.
+- Files in the data folder or in any S3-compatible bucket, and
+  `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
 [Unreleased]: https://github.com/emresimseeek/kura/commits/main

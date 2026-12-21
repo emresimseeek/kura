@@ -116,7 +116,7 @@ A page copies the template's body, so later template edits do not change it.
 | Table | Columns |
 |---|---|
 | `comments` | id, issue_id / page_id, parent_id, author_id, body, resolved_at, edited_at, created_at |
-| `files` | id, workspace_id, issue_id / page_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place on disk), created_at |
+| `files` | id, workspace_id, issue_id / page_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place in the data folder or bucket), created_at |
 | `labels` | id, workspace_id, name, color; unique (workspace_id, name) |
 | `issue_labels` | (issue_id, label_id) PK |
 | `page_labels` | (page_id, label_id) PK |
