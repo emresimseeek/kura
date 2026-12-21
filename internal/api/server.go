@@ -6,7 +6,6 @@ import (
 	"context"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 
@@ -196,12 +195,4 @@ func webApp(app fs.FS) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = w.Write(index)
 	})
-}
-
-func hostOf(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
-	}
-	return u.Host
 }

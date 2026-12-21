@@ -28,6 +28,9 @@ func init() {
 	huma.NewError = func(status int, message string, errs ...error) huma.StatusError {
 		code := "invalid"
 		switch status {
+		case http.StatusBadRequest, http.StatusUnsupportedMediaType:
+			// A body that cannot be read is as invalid as one with a wrong value.
+			status = http.StatusUnprocessableEntity
 		case http.StatusNotFound:
 			code = "not_found"
 		case http.StatusRequestEntityTooLarge:

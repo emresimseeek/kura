@@ -70,6 +70,21 @@ func (a Actor) Person() error {
 	return nil
 }
 
+// StillSignedIn fails once the session of a long connection has expired or was
+// ended, or its account was disabled or deleted. It does not count as a use of
+// the session.
+func (s *Service) StillSignedIn(ctx context.Context, a Actor) error {
+	var valid bool
+	if err := s.DB.Q().Get(ctx, &valid, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.id = ? AND s.expires_at > ? AND u.disabled_at IS NULL)`, a.SessionID, store.Now()); err != nil {
+		return err
+	}
+	if !valid {
+		return errSignIn
+	}
+	return nil
+}
+
 type level int
 
 const (

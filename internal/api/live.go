@@ -11,6 +11,7 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
+// pingEvery is also how often the session of a connection is looked up.
 const pingEvery = 30 * time.Second
 
 func registerLive(r *router) {
@@ -18,15 +19,22 @@ func registerLive(r *router) {
 }
 
 // live sends change messages to a signed-in browser. The connection ends when
-// the browser is too slow or loses access; it then connects again.
+// the browser is too slow or loses access; it then connects again. It also ends
+// with the session.
 func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor) error {
 	if err := a.Person(); err != nil {
 		return err
 	}
+	// The middleware lets every GET pass, but this one stays open and cannot be
+	// protected by the browser, so it has to come from our own pages like a write.
+	handshake := &http.Request{Method: http.MethodPost, URL: r.URL, Host: r.Host, Header: r.Header}
+	if err := srv.origins.Check(handshake); err != nil {
+		return &service.Error{Status: http.StatusForbidden, Code: "bad_origin", Message: "This request came from another site"}
+	}
 	sub := srv.s.Live.Subscribe(a.UserID)
 	defer srv.s.Live.Unsubscribe(sub)
-	// Accept checks the Origin header against the host and the base URL.
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{hostOf(srv.s.Cfg.BaseURL)}})
+	// The origin was checked above, in the same way as for other requests.
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return nil // Accept has answered already.
 	}
@@ -53,6 +61,12 @@ func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor)
 		case m := <-sub.C:
 			err = timed(func(ctx context.Context) error { return wsjson.Write(ctx, c, m) })
 		case <-ping.C:
+			err = timed(func(ctx context.Context) error { return srv.s.StillSignedIn(ctx, a) })
+			if status, _, _ := service.StatusOf(err); err != nil && status == http.StatusUnauthorized {
+				_ = c.Close(websocket.StatusPolicyViolation, "signed out")
+				return nil
+			}
+			// A database that does not answer now is no reason to sign anyone out.
 			err = timed(c.Ping)
 		}
 		if err != nil {
