@@ -352,6 +352,7 @@ function CompleteForm({
 
   return (
     <form
+      ref={focusFirstField}
       className="grid min-w-0 gap-4"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
@@ -364,7 +365,7 @@ function CompleteForm({
         <p>{reason}</p>
         {base.fromDraft && <p>{t("standards.complete.fromDraft")}</p>}
       </Head>
-      {gaps.map((item) => (
+      {gaps.map((item, index) => (
         <Gap
           key={`${item.kind}:${item.name}`}
           name={missingName(item, project?.fields)}
@@ -388,6 +389,7 @@ function CompleteForm({
           {item.kind === "section" ? (
             <Editor
               compact
+              autoFocus={index === 0}
               value={texts[item.name] ?? ""}
               onChange={(text) => {
                 const next = { ...texts, [item.name]: text };
@@ -424,6 +426,11 @@ function CompleteForm({
       </DialogFooter>
     </form>
   );
+}
+
+/** The dialog opens before its form is loaded. An editor that comes first takes the focus itself. */
+function focusFirstField(form: HTMLFormElement | null) {
+  form?.querySelector("fieldset")?.querySelector<HTMLElement>("button, input")?.focus();
 }
 
 /** One missing section or field, with its guidance. */
