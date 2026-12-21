@@ -1,0 +1,360 @@
+package contract
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	neturl "net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+// server is one running Kura. The suite shares one; tests that need another
+// configuration or an unused database start their own.
+type server struct {
+	url    string // without a trailing slash
+	dir    string // working folder, with the data folder in it
+	cmd    *exec.Cmd
+	exited chan struct{}
+	log    *tailLog
+	drop   func() // removes its PostgreSQL database
+}
+
+// tailLog keeps the last lines the server wrote, for failure messages.
+type tailLog struct {
+	mu   sync.Mutex
+	text []byte
+}
+
+func (l *tailLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.text = append(l.text, p...)
+	if len(l.text) > 64<<10 {
+		l.text = append([]byte(nil), l.text[len(l.text)-32<<10:]...)
+	}
+	return len(p), nil
+}
+
+func (l *tailLog) tail(lines int) string {
+	if l == nil {
+		return "(no log, the server was not started by the suite)"
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	all := strings.Split(strings.TrimSpace(string(l.text)), "\n")
+	return strings.Join(all[max(0, len(all)-lines):], "\n")
+}
+
+var (
+	tempRoot string
+	cleanups []func()
+)
+
+func TestMain(m *testing.M) {
+	var err error
+	if tempRoot, err = os.MkdirTemp("", "kura-contract-"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	for i := len(cleanups) - 1; i >= 0; i-- {
+		cleanups[i]()
+	}
+	os.RemoveAll(tempRoot)
+	os.Exit(code)
+}
+
+// kuraBinary is KURA_CONTRACT_BINARY, or else ./cmd/kura built once.
+var kuraBinary = sync.OnceValues(func() (string, error) {
+	if path := os.Getenv("KURA_CONTRACT_BINARY"); path != "" {
+		return filepath.Abs(path)
+	}
+	path := filepath.Join(tempRoot, "kura")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", path, "./cmd/kura")
+	cmd.Dir = filepath.Join("..", "..")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build ./cmd/kura: %w\n%s", err, out)
+	}
+	return path, nil
+})
+
+// listen takes a free port: any, or with KURA_CONTRACT_PORT one of the ten from
+// there on.
+func listen() (net.Listener, error) {
+	first, err := strconv.Atoi(os.Getenv("KURA_CONTRACT_PORT"))
+	if err != nil {
+		return net.Listen("tcp", "127.0.0.1:0")
+	}
+	for port := first; port < first+10; port++ {
+		var l net.Listener
+		if l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			return l, nil
+		}
+	}
+	return nil, err
+}
+
+// database makes an empty PostgreSQL database when the suite runs on that. For
+// SQLite the URL is empty.
+func database() (url string, drop func(), err error) {
+	if os.Getenv("KURA_CONTRACT") != "postgres" {
+		return "", func() {}, nil
+	}
+	ctx := context.Background()
+	root, err := store.Open(ctx, os.Getenv("KURA_TEST_POSTGRES_URL"), "")
+	if err != nil {
+		return "", nil, err
+	}
+	u, err := neturl.Parse(os.Getenv("KURA_TEST_POSTGRES_URL"))
+	if err != nil {
+		return "", nil, err
+	}
+	name := "kura_contract_" + strings.ToLower(letters(12))
+	u.Path = "/" + name
+	drop = func() {
+		if err := root.Q().Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		root.Close()
+	}
+	return u.String(), drop, root.Q().Exec(ctx, "CREATE DATABASE "+name)
+}
+
+func startServer(env map[string]string) (*server, error) {
+	bin, err := kuraBinary()
+	if err != nil {
+		return nil, err
+	}
+	l, err := listen()
+	if err != nil {
+		return nil, err
+	}
+	addr := l.Addr().String()
+	l.Close()
+	dir, err := os.MkdirTemp(tempRoot, "data-")
+	if err != nil {
+		return nil, err
+	}
+
+	s := &server{url: "http://" + addr, dir: dir, log: &tailLog{}, exited: make(chan struct{})}
+	var db string
+	if db, s.drop, err = database(); err != nil {
+		return nil, err
+	}
+	s.cmd = exec.Command(bin, "serve")
+	s.cmd.Dir = dir
+	s.cmd.Stdout, s.cmd.Stderr = s.log, s.log
+	settings := map[string]string{
+		"KURA_ADDR":                   addr,
+		"KURA_DATA_DIR":               filepath.Join(dir, "data"),
+		"KURA_BASE_URL":               s.url,
+		"KURA_DATABASE_URL":           db,
+		"KURA_ALLOW_PRIVATE_WEBHOOKS": "true",
+		// Every client of the suite has an address of its own, because sign-in
+		// and registration are limited by address.
+		"KURA_TRUST_PROXY": "true",
+	}
+	for k, v := range env {
+		settings[k] = v
+	}
+	// Settings of the person running the suite must not reach the server.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "KURA_") {
+			s.cmd.Env = append(s.cmd.Env, kv)
+		}
+	}
+	for k, v := range settings {
+		s.cmd.Env = append(s.cmd.Env, k+"="+v)
+	}
+	if err := s.cmd.Start(); err != nil {
+		return nil, err
+	}
+	go func() {
+		s.cmd.Wait()
+		close(s.exited)
+	}()
+
+	deadline := time.Now().Add(30 * time.Second)
+	client := &http.Client{Timeout: 2 * time.Second}
+	for {
+		resp, err := client.Get(s.url + "/api/v1/instance")
+		if err == nil {
+			resp.Body.Close()
+			return s, nil
+		}
+		select {
+		case <-s.exited:
+			return nil, fmt.Errorf("kura serve stopped at once:\n%s", s.log.tail(30))
+		case <-time.After(100 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			s.stop()
+			return nil, fmt.Errorf("kura serve did not answer within 30 seconds: %v\n%s", err, s.log.tail(30))
+		}
+	}
+}
+
+func (s *server) stop() {
+	defer s.drop()
+	s.cmd.Process.Signal(os.Interrupt)
+	select {
+	case <-s.exited:
+	case <-time.After(5 * time.Second):
+		s.cmd.Process.Kill()
+		<-s.exited
+	}
+}
+
+var sharedOnce = sync.OnceValues(func() (*server, error) {
+	s, err := startServer(nil)
+	if err == nil {
+		cleanups = append(cleanups, s.stop)
+	}
+	return s, err
+})
+
+// needServer skips tests that start Kura unless KURA_CONTRACT names a database.
+func needServer(t *testing.T) {
+	t.Helper()
+	switch os.Getenv("KURA_CONTRACT") {
+	case "":
+		t.Skip("set KURA_CONTRACT to sqlite or postgres to run this against a server")
+	case "postgres":
+		if os.Getenv("KURA_TEST_POSTGRES_URL") == "" {
+			t.Fatal("KURA_CONTRACT=postgres needs KURA_TEST_POSTGRES_URL")
+		}
+	case "sqlite":
+	default:
+		t.Fatal("KURA_CONTRACT must be sqlite or postgres")
+	}
+}
+
+func sharedServer(t *testing.T) *server {
+	t.Helper()
+	needServer(t)
+	s, err := sharedOnce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// ownServer starts a fresh server for one test.
+func ownServer(t *testing.T, env map[string]string) *server {
+	t.Helper()
+	needServer(t)
+	s, err := startServer(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.stop)
+	return s
+}
+
+// mailbox is a minimal SMTP server that keeps what it receives.
+type mailbox struct {
+	addr  string
+	mails chan string
+}
+
+func newMailbox(t *testing.T) *mailbox {
+	t.Helper()
+	l, err := listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	box := &mailbox{addr: l.Addr().String(), mails: make(chan string, 20)}
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go box.serve(conn)
+		}
+	}()
+	return box
+}
+
+func (b *mailbox) serve(conn net.Conn) {
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	say := func(line string) { fmt.Fprintf(conn, "%s\r\n", line) }
+	say("220 mail.example.com ready")
+	var pending, data []byte
+	inData := false
+	buf := make([]byte, 4096)
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			return
+		}
+		pending = append(pending, buf[:n]...)
+		for {
+			line, rest, ok := bytes.Cut(pending, []byte("\r\n"))
+			if !ok {
+				break
+			}
+			pending = rest
+			if inData {
+				if string(line) == "." {
+					inData = false
+					select {
+					case b.mails <- string(data):
+					default:
+					}
+					data = nil
+					say("250 ok")
+					continue
+				}
+				data = append(append(data, line...), '\n')
+				continue
+			}
+			verb, _, _ := strings.Cut(strings.ToUpper(string(line)), " ")
+			switch verb {
+			case "EHLO", "HELO":
+				say("250 mail.example.com")
+			case "DATA":
+				inData = true
+				say("354 go on")
+			case "QUIT":
+				say("221 bye")
+				return
+			default:
+				say("250 ok")
+			}
+		}
+	}
+}
+
+// link waits for a mail to an address and returns the link in it that starts
+// with prefix. Other mails are skipped.
+func (b *mailbox) link(t *testing.T, to, prefix string) string {
+	t.Helper()
+	for deadline := time.After(20 * time.Second); ; {
+		select {
+		case m := <-b.mails:
+			if link := linkIn(m, prefix); link != "" && strings.Contains(m, to) {
+				return link
+			}
+		case <-deadline:
+			t.Fatalf("no mail to %s with a link to %s arrived within 20 seconds", to, prefix)
+		}
+	}
+}

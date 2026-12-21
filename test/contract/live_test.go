@@ -1,0 +1,203 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// live is an open connection to /live. Its messages are decoded in the
+// background; messages is closed with the connection.
+type live struct {
+	conn     *websocket.Conn
+	messages chan obj
+}
+
+func (c *client) live(t *testing.T) *live {
+	t.Helper()
+	header := http.Header{"X-Forwarded-For": {c.ip}, "Origin": {c.srv.url}}
+	if c.cookie != nil {
+		header.Set("Cookie", c.cookie.String())
+	}
+	conn, _, err := websocket.Dial(t.Context(), c.srv.url+"/api/v1/live", &websocket.DialOptions{HTTPHeader: header})
+	if err != nil {
+		t.Fatalf("GET /live as %s: %v", c.name, err)
+	}
+	t.Cleanup(func() { conn.CloseNow() })
+	l := &live{conn, make(chan obj, 100)}
+	go func() {
+		defer close(l.messages)
+		for {
+			_, raw, err := conn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			var m obj
+			if json.Unmarshal(raw, &m) != nil {
+				m = obj{"kind": "not JSON: " + string(raw)}
+			}
+			l.messages <- m
+		}
+	}()
+	return l
+}
+
+// until collects messages up to the first one that ok accepts.
+func (l *live) until(t *testing.T, what string, ok func(m obj) bool) []obj {
+	t.Helper()
+	var got []obj
+	for deadline := time.After(10 * time.Second); ; {
+		select {
+		case m, open := <-l.messages:
+			if !open {
+				t.Fatalf("the connection closed before %s", what)
+			}
+			if got = append(got, m); ok(m) {
+				return got
+			}
+		case <-deadline:
+			t.Fatalf("%s did not arrive within 10 seconds, only %v", what, got)
+		}
+	}
+}
+
+func (l *live) closed(t *testing.T, after string) {
+	t.Helper()
+	for deadline := time.After(10 * time.Second); ; {
+		select {
+		case _, open := <-l.messages:
+			if !open {
+				return
+			}
+		case <-deadline:
+			t.Errorf("the connection is still open 10 seconds after %s", after)
+			return
+		}
+	}
+}
+
+func TestLiveReachesOnlyPeopleWithAccess(t *testing.T) {
+	w := getWorld(t)
+	for _, p := range []persona{signedOut, readKey, adminKey} {
+		code, status := "session_required", 403
+		if p == signedOut {
+			code, status = "unauthenticated", 401
+		}
+		w.callers[p].send(t, "GET", "/live", nil).refused(t, status, code)
+	}
+
+	in, out := w.callers[member].live(t), w.callers[limitedThere].live(t)
+	stranger := w.callers[outsider].live(t)
+	author := w.callers[lead]
+	secret := str(author.issue(t, w.proj, nil), "id")
+	author.comment(t, "/issues/"+secret, "Only for people in this project")
+	seen := str(author.issue(t, w.other, nil), "id")
+	about := func(id string) func(obj) bool { return func(m obj) bool { return m["issue_id"] == id } }
+
+	got := in.until(t, "the second issue", about(seen))
+	kinds := []string{}
+	for _, m := range got {
+		if m["issue_id"] == secret {
+			kinds = append(kinds, str(m, "kind"))
+			same(t, "message", []any{m["workspace_id"], m["project_id"], m["actor_id"]}, []any{w.ws, w.proj["id"], author.id})
+		}
+		for k := range m {
+			if !strings.Contains(" kind workspace_id project_id issue_id page_id actor_id ", " "+k+" ") {
+				t.Errorf("a live message has %s, which the document does not name", k)
+			}
+		}
+	}
+	if joined := strings.Join(kinds, " "); !strings.Contains(joined, "issue.created") || !strings.Contains(joined, "comment.created") {
+		t.Errorf("want issue.created and comment.created, got %v", kinds)
+	}
+	for _, m := range out.until(t, "the issue of the other project", about(seen)) {
+		if m["project_id"] == w.proj["id"] {
+			t.Errorf("somebody without access heard %v", m)
+		}
+	}
+
+	// A notification reaches only its receiver.
+	author.must(t, "PATCH", "/issues/"+seen, obj{"assignee_id": w.callers[member].id})
+	in.until(t, "the notification", func(m obj) bool { return m["kind"] == "notification" })
+	author.must(t, "PATCH", "/issues/"+seen, obj{"title": "Changed"})
+	last := func(m obj) bool { return m["issue_id"] == seen && m["kind"] == "issue.updated" }
+	for _, m := range out.until(t, "the last change", last) {
+		if m["kind"] == "notification" {
+			t.Error("somebody else heard of a notification")
+		}
+	}
+	page := str(w.callers[outsider].object(t, "POST", "/workspaces/"+w.ws2+"/projects", obj{"name": "Else", "key": letters(5)}, "ProjectDetail"), "id")
+	for _, m := range stranger.until(t, "news of the own workspace", func(m obj) bool { return m["project_id"] == page }) {
+		if m["workspace_id"] == w.ws {
+			t.Errorf("another workspace heard %v", m)
+		}
+	}
+
+	person := w.register(t, w.ws, "person", "member")
+	session := person.live(t)
+	person.send(t, "POST", "/auth/logout", nil).want(t, 204)
+	session.closed(t, "logout")
+	person = w.register(t, w.ws, "person", "member")
+	session = person.live(t)
+	w.admin.must(t, "PATCH", "/admin/users/"+person.id, obj{"disabled": true})
+	session.closed(t, "disabling the account")
+
+	person = w.register(t, w.ws, "person", "member")
+	session = person.live(t)
+	w.admin.must(t, "DELETE", "/workspaces/"+w.ws+"/members/"+person.id, nil)
+	session.closed(t, "removing the member")
+}
+
+func TestPublicProject(t *testing.T) {
+	w := getWorld(t)
+	nobody, author := w.callers[signedOut], w.callers[lead]
+	p := w.newProject(t, obj{"visibility": "public"})
+	path := "/public/projects/" + str(p, "id")
+	field := str(w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/fields", obj{"name": "Customer", "type": "text"}, "CustomField"), "id")
+	used := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/labels", obj{"name": "used " + letters(6), "color": "red"}, "Label"), "id")
+	w.admin.object(t, "POST", "/workspaces/"+w.ws+"/labels", obj{"name": "unused " + letters(6), "color": "red"}, "Label")
+
+	first := author.issue(t, p, obj{"title": "First", "description": "For everyone", "label_ids": []string{used}, "assignee_id": author.id,
+		"fields": obj{field: "Hidden customer"}})
+	second := author.issue(t, p, obj{"title": "Second"})
+	child := author.issue(t, p, obj{"title": "Child", "type_id": issueType(p, "subtask"), "parent_id": first["id"]})
+	author.comment(t, "/issues/"+str(first, "id"), "Hidden comment")
+	archived, trashed := author.issue(t, p, nil), author.issue(t, p, nil)
+	author.must(t, "PATCH", "/issues/"+str(archived, "id"), obj{"archived": true})
+	author.must(t, "DELETE", "/issues/"+str(trashed, "id"), nil)
+
+	project := nobody.object(t, "GET", path, nil, "PublicProject")
+	same(t, "labels", pluck(objects(project["labels"]), "id"), []string{used})
+	list := nobody.object(t, "GET", path+"/issues", nil, answerOf("GET /public/projects/{id}/issues"))
+	sameSet(t, "public issues", pluck(objects(list["items"]), "id"), []string{str(first, "id"), str(second, "id"), str(child, "id")})
+	same(t, "total", num(list, "total"), 3)
+	list = nobody.object(t, "GET", path+"/issues?limit=1&offset=1&assignee_id=none", nil, answerOf("GET /public/projects/{id}/issues"))
+	same(t, "second of the list", []any{pluck(objects(list["items"]), "title"), num(list, "total")}, []any{[]string{"Second"}, 3})
+	one := nobody.object(t, "GET", path+"/issues/"+str(first, "id"), nil, "PublicIssue & {description}")
+	same(t, "description", one["description"], "For everyone")
+	same(t, "by key", nobody.object(t, "GET", path+"/issues/"+str(first, "key"), nil, "PublicIssue & {description}"), one)
+	body := string(nobody.send(t, "GET", path+"/issues/"+str(first, "id"), nil).body) + string(nobody.send(t, "GET", path+"/issues", nil).body)
+	for _, hidden := range []string{"Hidden", author.id, field, "comment"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("a public answer contains %q", hidden)
+		}
+	}
+	for _, id := range []string{str(archived, "id"), str(trashed, "id"), str(author.issue(t, w.proj, nil), "id")} {
+		nobody.send(t, "GET", path+"/issues/"+id, nil).refused(t, 404, "not_found")
+	}
+	// Everything but the public page still needs an account with access.
+	nobody.send(t, "GET", "/projects/"+str(p, "id"), nil).refused(t, 401, "unauthenticated")
+	w.callers[outsider].send(t, "GET", "/projects/"+str(p, "id"), nil).refused(t, 404, "not_found")
+
+	for _, change := range []obj{{"archived": true}, {"archived": false, "visibility": "private"}, {"visibility": "workspace"}} {
+		w.admin.must(t, "PATCH", "/projects/"+str(p, "id"), change)
+		for _, below := range []string{"", "/issues", "/issues/" + str(first, "id")} {
+			nobody.send(t, "GET", path+below, nil).refused(t, 404, "not_found")
+		}
+	}
+}

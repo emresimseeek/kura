@@ -19,6 +19,7 @@ switches to the version in `web/package.json`.
 | `make dev` | Server and web app with hot reload, at http://localhost:5173 |
 | `make build` | Web app, then `bin/kura` with the app inside |
 | `make test` | Go tests with the race detector, then web tests |
+| `make contract` | Starts the server and checks every endpoint against `docs/api.md` |
 | `make lint` | `gofmt`, `go vet`, web type check and lint |
 | `make web` | Web app only |
 

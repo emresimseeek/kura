@@ -54,6 +54,15 @@ jobs:
       - run: go test -race ./...
         env:
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+      - name: API contract on SQLite
+        run: go test -count=1 ./test/contract
+        env:
+          KURA_CONTRACT: sqlite
+      - name: API contract on PostgreSQL
+        run: go test -count=1 ./test/contract
+        env:
+          KURA_CONTRACT: postgres
+          KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
       - run: go build ./...
 
   image:

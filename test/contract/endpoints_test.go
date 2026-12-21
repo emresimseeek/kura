@@ -1,0 +1,340 @@
+package contract
+
+import (
+	"regexp"
+	"strings"
+)
+
+// endpoint is one row of the table that drives the suite.
+type endpoint struct {
+	method, path string
+	area         area
+	level        level
+	// answer is the shape of the success answer; "" means 204 without a body,
+	// "file" means bytes that a flow test looks at.
+	answer string
+
+	// keys: an endpoint about the caller's own account that works with a key.
+	keys bool
+	// session: refused for keys, although a member may do it.
+	session bool
+	// keyManages: needs the level manage and still works with a key.
+	keyManages bool
+	// noScope: a DELETE that does not need the scope delete.
+	noScope bool
+	// except holds results that differ from the general rules in expect.
+	except map[persona]outcome
+	// flow names the test that covers success when one request on its own
+	// cannot, because success needs steps before it or changes the caller.
+	// The matrix then only runs the callers that must be refused.
+	flow string
+}
+
+func (e endpoint) key() string { return e.method + " " + e.path }
+
+func (e endpoint) status() int {
+	if e.answer == "" {
+		return 204
+	}
+	return 200
+}
+
+const (
+	file = "file"
+
+	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github")[], email: boolean, max_upload_bytes: int, version: id}`
+	issueList    = "{items: Issue[], total: int}"
+	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
+	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
+	calendarFeed = "{active: boolean, project_id, url?}"
+	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean}`
+)
+
+// endpoints holds every endpoint of docs/api.md, in the order of the document.
+// TestDocumentIsCovered fails when the two differ.
+var endpoints = []endpoint{
+	// Session and account
+	{method: "GET", path: "/instance", area: open, answer: instance},
+	{method: "POST", path: "/setup", area: open, answer: "Account", flow: "TestSetup"},
+	{method: "POST", path: "/auth/login", area: open, answer: "Account", flow: "TestLoginAndLogout"},
+	{method: "POST", path: "/auth/register", area: open, answer: "Account", flow: "TestRegister"},
+	{method: "POST", path: "/auth/logout", area: open, flow: "TestLoginAndLogout"},
+	{method: "POST", path: "/auth/forgot-password", area: open, flow: "TestForgottenPassword"},
+	{method: "POST", path: "/auth/reset-password", area: open, flow: "TestAdminResetPassword"},
+	{method: "POST", path: "/auth/verify-email", area: open, flow: "TestEmailVerification"},
+	{method: "GET", path: "/auth/oauth/{provider}", area: open, answer: file, flow: "TestOAuthRedirect"},
+	{method: "GET", path: "/auth/oauth/{provider}/callback", area: open, answer: file, flow: "TestOAuthRedirect"},
+	{method: "GET", path: "/invitations/{token}", area: open,
+		answer: `{workspace_name: string, email, role: "admin"|"member"|"viewer", has_account: boolean, invited_by_name: string, expires_at: time}`},
+	{method: "POST", path: "/invitations/{token}/accept", area: account, answer: "Workspace", flow: "TestInvitationAccept"},
+	{method: "GET", path: "/me", area: account, answer: "Account", keys: true},
+	{method: "PATCH", path: "/me", area: account, answer: "Account"},
+	{method: "POST", path: "/me/delete", area: account, flow: "TestDeleteAccount"},
+	{method: "POST", path: "/me/verify-email", area: account, flow: "TestEmailVerification"},
+	{method: "GET", path: "/me/invitations", area: account, answer: `{id, workspace_name: string, role: "admin"|"member"|"viewer", invited_by_name: string, expires_at}[]`},
+	{method: "POST", path: "/me/invitations/{id}/accept", area: account, answer: "Workspace", flow: "TestOwnInvitations"},
+	{method: "POST", path: "/me/invitations/{id}/decline", area: account, flow: "TestOwnInvitations"},
+	{method: "POST", path: "/me/password", area: account, flow: "TestChangePassword"},
+	{method: "GET", path: "/me/sessions", area: account, answer: "Session[]"},
+	{method: "DELETE", path: "/me/sessions/{id}", area: account, flow: "TestSessions"},
+	{method: "DELETE", path: "/me/sessions", area: account, flow: "TestSessions"},
+	{method: "POST", path: "/me/two-factor", area: account, answer: "{secret, uri: id}", flow: "TestTwoFactor"},
+	{method: "POST", path: "/me/two-factor/confirm", area: account, answer: "{recovery_codes: id[]}", flow: "TestTwoFactor"},
+	{method: "POST", path: "/me/two-factor/disable", area: account, flow: "TestTwoFactor"},
+	{method: "DELETE", path: "/me/providers/{provider}", area: account, flow: "TestProviderNotLinked"},
+	{method: "GET", path: "/me/api-keys", area: account, answer: "ApiKey[]"},
+	{method: "POST", path: "/me/api-keys", area: account, answer: "ApiKey & {token}"},
+	{method: "DELETE", path: "/me/api-keys/{id}", area: account},
+	{method: "GET", path: "/me/notification-settings", area: account, answer: notifyRules},
+	{method: "PATCH", path: "/me/notification-settings", area: account, answer: notifyRules},
+	{method: "PUT", path: "/me/notification-settings/workspaces/{id}", area: account, answer: "NotificationRule", except: except(notFound, outsider)},
+	{method: "DELETE", path: "/me/notification-settings/workspaces/{id}", area: account},
+	{method: "GET", path: "/me/calendar-feed", area: account, answer: calendarFeed},
+	{method: "POST", path: "/me/calendar-feed", area: account, answer: calendarFeed},
+	{method: "DELETE", path: "/me/calendar-feed", area: account},
+	{method: "GET", path: "/me/timer", area: account, answer: "TimeEntry & {issue_key: id, issue_title: id}|null", keys: true},
+
+	// Workspaces
+	{method: "GET", path: "/workspaces", area: account, answer: "Workspace[]", keys: true},
+	{method: "POST", path: "/workspaces", area: account, answer: "Workspace"},
+	{method: "PATCH", path: "/workspaces/{id}", area: workspace, level: manage, answer: "Workspace"},
+	// A workspace made to be deleted, which not every caller is in.
+	{method: "DELETE", path: "/workspaces/{id}", area: workspace, level: own,
+		except: also(except(notFound, limitedHere, limitedThere), notFound|sessionRequired, agentKey, weakAgent)},
+	{method: "GET", path: "/workspaces/{id}/home", area: workspace, answer: "Home"},
+	{method: "GET", path: "/workspaces/{id}/members", area: workspace, answer: "Member[]"},
+	{method: "PATCH", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage, answer: "Member"},
+	{method: "DELETE", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage},
+	{method: "GET", path: "/workspaces/{id}/people", area: workspace, answer: "Person[]"},
+	{method: "GET", path: "/workspaces/{id}/activity", area: workspace, answer: "{event: Event, title, key?}[]"},
+	// Enough for this is one project to write in.
+	{method: "POST", path: "/workspaces/{id}/files", area: workspace, level: write, answer: "File", except: except(allowed, limitedHere, limitedThere, hereKey, otherKey)},
+	{method: "POST", path: "/workspaces/{id}/agents", area: workspace, level: write, answer: "Member", session: true},
+	// The agent belongs to the administrator.
+	{method: "PATCH", path: "/agents/{id}", area: account, answer: "User",
+		except: except(notFound, outsider, viewer, member, lead, wsAdmin, owner, limitedHere, limitedThere)},
+	{method: "GET", path: "/workspaces/{id}/invitations", area: workspace, level: manage, answer: "Invitation[]"},
+	{method: "POST", path: "/workspaces/{id}/invitations", area: workspace, level: manage, answer: "Invitation & {url}"},
+	{method: "POST", path: "/invitations/{id}/renew", area: workspace, level: manage, answer: "Invitation & {url}"},
+	{method: "DELETE", path: "/invitations/{id}", area: workspace, level: manage},
+	{method: "GET", path: "/workspaces/{id}/labels", area: workspace, answer: "Label[]"},
+	{method: "POST", path: "/workspaces/{id}/labels", area: workspace, level: write, answer: "Label"},
+	{method: "PATCH", path: "/labels/{id}", area: workspace, level: write, answer: "Label"},
+	{method: "DELETE", path: "/labels/{id}", area: workspace, level: manage, keyManages: true},
+
+	// Projects
+	{method: "GET", path: "/workspaces/{id}/projects", area: workspace, answer: "Project[]"},
+	{method: "POST", path: "/workspaces/{id}/projects", area: workspace, level: write, answer: "ProjectDetail"},
+	{method: "GET", path: "/projects/{id}", area: project, answer: "ProjectDetail"},
+	// The case changes only the description, which keys may do.
+	{method: "PATCH", path: "/projects/{id}", area: project, level: manage, answer: "ProjectDetail", keyManages: true},
+	{method: "DELETE", path: "/projects/{id}", area: project, level: manage},
+	// Only the administrator is in the other workspace.
+	{method: "POST", path: "/projects/{id}/move", area: project, level: manage, answer: "{project: ProjectDetail, unassigned: int}",
+		except: except(notFound, lead, wsAdmin, owner)},
+	{method: "PUT", path: "/projects/{id}/members/{user_id}", area: project, level: manage, answer: `{user_id, role: "lead"|"member"|"viewer"}`},
+	{method: "DELETE", path: "/projects/{id}/members/{user_id}", area: project, level: manage},
+	{method: "POST", path: "/projects/{id}/statuses", area: project, level: manage, answer: "Status"},
+	{method: "PATCH", path: "/statuses/{id}", area: project, level: manage, answer: "Status"},
+	{method: "DELETE", path: "/statuses/{id}", area: project, level: manage},
+	{method: "POST", path: "/projects/{id}/types", area: project, level: manage, answer: "IssueType"},
+	{method: "PATCH", path: "/types/{id}", area: project, level: manage, answer: "IssueType"},
+	{method: "DELETE", path: "/types/{id}", area: project, level: manage},
+	{method: "PUT", path: "/projects/{id}/transitions", area: project, level: manage, answer: "Transition[]"},
+	{method: "POST", path: "/projects/{id}/fields", area: project, level: manage, answer: "CustomField"},
+	{method: "PATCH", path: "/fields/{id}", area: project, level: manage, answer: "CustomField"},
+	{method: "DELETE", path: "/fields/{id}", area: project, level: manage},
+
+	// Standards
+	{method: "GET", path: "/workspaces/{id}/standards", area: shared, answer: "WorkspaceStandard[]"},
+	{method: "POST", path: "/workspaces/{id}/standards", area: workspace, level: manage, answer: "WorkspaceStandard"},
+	{method: "PATCH", path: "/standards/{id}", area: workspace, level: manage, answer: "WorkspaceStandard"},
+	{method: "DELETE", path: "/standards/{id}", area: workspace, level: manage},
+	{method: "GET", path: "/projects/{id}/standards", area: project, answer: "ProjectStandard[]"},
+	{method: "PUT", path: "/projects/{id}/standards/{type_id}", area: project, level: manage, answer: "ProjectStandard"},
+	{method: "DELETE", path: "/projects/{id}/standards/{type_id}", area: project, level: manage},
+	{method: "GET", path: "/workspaces/{id}/standards/incomplete", area: workspace, level: manage,
+		answer: "{issues: int, pages: int, projects: {project_id: id, issues: int, pages: int}[]}"},
+	{method: "GET", path: "/projects/{id}/standards/incomplete", area: project, level: manage, answer: "{issues: int, pages: int}"},
+
+	// Issues
+	{method: "GET", path: "/workspaces/{id}/issues", area: workspace, answer: issueList},
+	{method: "POST", path: "/projects/{id}/issues", area: project, level: write, answer: "IssueDetail"},
+	{method: "GET", path: "/issues/{issue}", area: project, answer: "IssueDetail"},
+	{method: "PATCH", path: "/issues/{issue}", area: project, level: write, answer: "IssueDetail"},
+	{method: "DELETE", path: "/issues/{issue}", area: project, level: write},
+	{method: "POST", path: "/issues/{issue}/move", area: project, level: write, answer: "Issue"},
+	{method: "POST", path: "/issues/{issue}/restore", area: project, level: write, answer: "Issue"},
+	// The other project does not exist for those who are limited to this one.
+	{method: "POST", path: "/issues/{issue}/transfer", area: project, level: write, answer: "Issue", except: except(notFound, limitedHere, hereKey)},
+	{method: "POST", path: "/issues/{issue}/duplicate", area: project, level: write, answer: "IssueDetail"},
+	// Whoever is signed in gets an answer; what they may not change is in failed, see TestBulk.
+	{method: "POST", path: "/issues/bulk", area: account, answer: bulkResult, keys: true},
+	{method: "POST", path: "/projects/{id}/issues/archive-done", area: project, level: write, answer: bulkResult},
+	{method: "POST", path: "/projects/{id}/issues/move-all", area: project, level: write, answer: bulkResult},
+	{method: "POST", path: "/issues/{issue}/links", area: project, level: write, answer: "IssueLink"},
+	{method: "DELETE", path: "/issue-links/{id}", area: project, level: write},
+	{method: "GET", path: "/issues/{issue}/urls", area: project, answer: "IssueUrl[]"},
+	{method: "POST", path: "/issues/{issue}/urls", area: project, level: write, answer: "IssueUrl"},
+	{method: "PATCH", path: "/issue-urls/{id}", area: project, level: write, answer: "IssueUrl"},
+	{method: "DELETE", path: "/issue-urls/{id}", area: project, level: write},
+	{method: "POST", path: "/issues/{issue}/agent/approve", area: project, level: write, answer: "Issue", flow: "TestAgentApproval"},
+	{method: "POST", path: "/issues/{issue}/agent/resend", area: project, level: write, answer: "Issue", flow: "TestAgentApproval"},
+	{method: "GET", path: "/issues/{issue}/time", area: project, answer: "TimeEntry[]"},
+	{method: "POST", path: "/issues/{issue}/time", area: project, level: write, answer: "TimeEntry"},
+	{method: "POST", path: "/time/{id}/stop", area: project, level: write, answer: "TimeEntry"},
+	{method: "PATCH", path: "/time/{id}", area: project, level: write, answer: "TimeEntry"},
+	{method: "DELETE", path: "/time/{id}", area: project, level: write},
+
+	// Comments, files, history
+	{method: "GET", path: "/issues/{issue}/comments", area: project, answer: "Comment[]"},
+	{method: "GET", path: "/pages/{id}/comments", area: project, answer: "Comment[]"},
+	{method: "POST", path: "/issues/{issue}/comments", area: project, level: write, answer: "Comment"},
+	{method: "POST", path: "/pages/{id}/comments", area: project, level: write, answer: "Comment"},
+	{method: "PATCH", path: "/comments/{id}", area: project, level: write, answer: "Comment"},
+	{method: "DELETE", path: "/comments/{id}", area: project, level: write},
+	{method: "POST", path: "/issues/{issue}/files", area: project, level: write, answer: "File"},
+	{method: "POST", path: "/pages/{id}/files", area: project, level: write, answer: "File"},
+	{method: "POST", path: "/me/avatar", area: account, answer: "Account"},
+	{method: "GET", path: "/files/{id}", area: project, answer: file},
+	{method: "DELETE", path: "/files/{id}", area: project, level: write},
+	{method: "GET", path: "/issues/{issue}/history", area: project, answer: "Event[]"},
+	{method: "GET", path: "/pages/{id}/history", area: project, answer: "Event[]"},
+	{method: "PUT", path: "/issues/{issue}/watch", area: project},
+	{method: "PUT", path: "/pages/{id}/watch", area: project},
+	{method: "DELETE", path: "/issues/{issue}/watch", area: project, noScope: true},
+	{method: "DELETE", path: "/pages/{id}/watch", area: project, noScope: true},
+
+	// Planning
+	{method: "GET", path: "/projects/{id}/sprints", area: project, answer: "Sprint[]"},
+	{method: "POST", path: "/projects/{id}/sprints", area: project, level: write, answer: "Sprint"},
+	{method: "PATCH", path: "/sprints/{id}", area: project, level: write, answer: "Sprint"},
+	{method: "DELETE", path: "/sprints/{id}", area: project, level: write},
+	{method: "POST", path: "/sprints/{id}/start", area: project, level: write, answer: "Sprint"},
+	{method: "POST", path: "/sprints/{id}/close", area: project, level: write, answer: "Sprint"},
+	{method: "GET", path: "/projects/{id}/releases", area: project, answer: "Release[]"},
+	{method: "POST", path: "/projects/{id}/releases", area: project, level: write, answer: "Release"},
+	{method: "PATCH", path: "/releases/{id}", area: project, level: write, answer: "Release"},
+	{method: "DELETE", path: "/releases/{id}", area: project, level: write},
+	{method: "GET", path: "/sprints/{id}/burndown", area: project, answer: `{unit: "points"|"issues", total: number, days: {date: date, remaining: number|null, ideal: number}[]}`},
+	{method: "GET", path: "/projects/{id}/velocity", area: project, answer: "{sprint_id: id, name, committed: number, completed: number}[]"},
+	{method: "GET", path: "/workspaces/{id}/filters", area: workspace, answer: "SavedFilter[]"},
+	// The case saves an own filter for the project, which viewers may do too.
+	{method: "POST", path: "/workspaces/{id}/filters", area: project, answer: "SavedFilter"},
+	{method: "PATCH", path: "/filters/{id}", area: project, answer: "SavedFilter"},
+	{method: "DELETE", path: "/filters/{id}", area: project},
+
+	// Wiki
+	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},
+	{method: "GET", path: "/spaces/{id}/pages", area: project, answer: "PageNode[]"},
+	{method: "POST", path: "/spaces/{id}/pages", area: project, level: write, answer: "Page"},
+	{method: "GET", path: "/pages/{id}", area: project, answer: "Page"},
+	{method: "PATCH", path: "/pages/{id}", area: project, level: write, answer: "Page"},
+	{method: "DELETE", path: "/pages/{id}", area: project, level: write},
+	{method: "POST", path: "/pages/{id}/move", area: project, level: write, answer: "PageNode"},
+	{method: "POST", path: "/pages/{id}/restore", area: project, level: write, answer: "Page"},
+	{method: "GET", path: "/pages/{id}/revisions", area: project, answer: "Revision[]"},
+	{method: "GET", path: "/pages/{id}/revisions/{n}", area: project, answer: "Revision"},
+	{method: "POST", path: "/pages/{id}/issues/{issue}", area: project, level: write},
+	{method: "DELETE", path: "/pages/{id}/issues/{issue}", area: project, level: write, noScope: true},
+	{method: "GET", path: "/workspaces/{id}/templates", area: workspace, answer: "Template[]"},
+	{method: "POST", path: "/workspaces/{id}/templates", area: shared, level: write, answer: "Template"},
+	{method: "PATCH", path: "/templates/{id}", area: shared, level: write, answer: "Template"},
+	{method: "DELETE", path: "/templates/{id}", area: shared, level: write},
+	{method: "GET", path: "/spaces/{id}/export", area: project, answer: file},
+
+	// Search, inbox, live updates
+	{method: "GET", path: "/workspaces/{id}/search", area: workspace,
+		answer: `{kind: "issue"|"page"|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?}[]`},
+	{method: "GET", path: "/me/notifications", area: account, keys: true,
+		answer: "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at}[]}"},
+	{method: "POST", path: "/me/notifications/read", area: account},
+	{method: "DELETE", path: "/me/notifications", area: account},
+	{method: "GET", path: "/workspaces/{id}/trash", area: workspace, answer: "{issues: Issue[], pages: PageNode[]}"},
+	{method: "GET", path: "/live", area: account, answer: file, flow: "TestLiveReachesOnlyPeopleWithAccess"},
+
+	// Import, export, calendar
+	{method: "GET", path: "/projects/{id}/export", area: project, answer: file},
+	// The case imports into the project; making a new one is in TestExportAndImport.
+	{method: "POST", path: "/workspaces/{id}/import", area: project, level: write,
+		answer: "{project_id: id, created: int, incomplete: int, failed: {row?: int, id?, detail: id}[]}"},
+	{method: "GET", path: "/calendar/{token}.ics", area: open, answer: file, flow: "TestCalendarFeed"},
+	{method: "GET", path: "/public/projects/{id}", area: open, answer: "PublicProject", flow: "TestPublicProject"},
+	{method: "GET", path: "/public/projects/{id}/issues", area: open, answer: "{items: PublicIssue[], total: int}", flow: "TestPublicProject"},
+	{method: "GET", path: "/public/projects/{id}/issues/{issue}", area: open, answer: "PublicIssue & {description}", flow: "TestPublicProject"},
+
+	// Administration
+	{method: "GET", path: "/admin/overview", area: administration, answer: "{users: int, agents: int, workspaces: int, projects: int, issues: int, pages: int, files_bytes}"},
+	{method: "GET", path: "/admin/users", area: administration, answer: "AdminUser[]"},
+	{method: "PATCH", path: "/admin/users/{id}", area: administration, answer: "AdminUser"},
+	{method: "POST", path: "/admin/users", area: administration, answer: "{user: AdminUser, url}"},
+	{method: "DELETE", path: "/admin/users/{id}", area: administration},
+	{method: "GET", path: "/admin/users/{id}/sessions", area: administration, answer: "Session[]"},
+	{method: "DELETE", path: "/admin/users/{id}/sessions", area: administration},
+	{method: "DELETE", path: "/admin/users/{id}/sessions/{session_id}", area: administration},
+	{method: "GET", path: "/admin/users/{id}/api-keys", area: administration, answer: "ApiKey[]"},
+	{method: "DELETE", path: "/admin/users/{id}/api-keys/{key_id}", area: administration},
+	{method: "POST", path: "/admin/users/{id}/reset-password", area: administration, answer: "{url}"},
+	{method: "GET", path: "/admin/workspaces", area: administration, answer: "{id, name, slug, members: int, projects: int, owners: Person[], created_at}[]"},
+	{method: "GET", path: "/admin/workspaces/{id}", area: administration, answer: "{id, name, slug, members: Member[], projects: {id, key, name}[]}"},
+	{method: "DELETE", path: "/admin/workspaces/{id}", area: administration},
+	{method: "PUT", path: "/admin/workspaces/{id}/members/{user_id}", area: administration, answer: "Member"},
+	{method: "DELETE", path: "/admin/workspaces/{id}/members/{user_id}", area: administration},
+	{method: "GET", path: "/admin/audit", area: administration, answer: "{id, actor_id, actor_name, action, target_type, target_id, target_name: string, details, ip, created_at}[]"},
+	{method: "GET", path: "/admin/system", area: administration, answer: "System"},
+	{method: "GET", path: "/admin/settings", area: administration, answer: settings},
+	{method: "PATCH", path: "/admin/settings", area: administration, answer: settings},
+	{method: "POST", path: "/admin/test-email", area: administration, flow: "TestForgottenPassword"},
+	{method: "GET", path: "/admin/webhooks", area: administration, answer: "Webhook[]"},
+	{method: "POST", path: "/admin/webhooks", area: administration, answer: "Webhook & {secret}"},
+	{method: "PATCH", path: "/admin/webhooks/{id}", area: administration, answer: "Webhook"},
+	{method: "DELETE", path: "/admin/webhooks/{id}", area: administration},
+	{method: "POST", path: "/admin/webhooks/{id}/rotate-secret", area: administration, answer: "{secret}"},
+	{method: "POST", path: "/admin/webhooks/{id}/test", area: administration, answer: "Delivery"},
+	{method: "GET", path: "/admin/webhooks/{id}/deliveries", area: administration, answer: "Delivery[]"},
+	{method: "POST", path: "/admin/deliveries/{id}/retry", area: administration, answer: "Delivery"},
+}
+
+func findEndpoint(key string) *endpoint {
+	for i := range endpoints {
+		if endpoints[i].key() == key {
+			return &endpoints[i]
+		}
+	}
+	return nil
+}
+
+// answerOf is the shape of an endpoint for tests that call it themselves.
+func answerOf(key string) string { return findEndpoint(key).answer }
+
+var pathParam = regexp.MustCompile(`\{([a-z_]+)\}`)
+
+// params lists the parameters of a path, in order.
+func params(path string) []string {
+	var out []string
+	for _, m := range pathParam.FindAllStringSubmatch(path, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// fill puts values into the parameters of a path, in order.
+func fill(path string, values ...string) string {
+	i := 0
+	return pathParam.ReplaceAllStringFunc(path, func(string) string {
+		i++
+		if i > len(values) {
+			return "missing-parameter"
+		}
+		return values[i-1]
+	})
+}
+
+// matchesPath says whether a real path such as /issues/NOVA-12/move belongs to
+// the pattern /issues/{issue}/move.
+func matchesPath(pattern, path string) bool {
+	path, _, _ = strings.Cut(path, "?")
+	re := regexp.QuoteMeta(pattern)
+	re = regexp.MustCompile(`\\\{[a-z_]+\\\}`).ReplaceAllString(re, `[^/]+`)
+	return regexp.MustCompile("^" + re + "$").MatchString(path)
+}

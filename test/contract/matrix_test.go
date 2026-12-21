@@ -1,0 +1,895 @@
+package contract
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// env is what a case builder works with.
+type env struct {
+	*world
+	t *testing.T
+	p persona
+	// by makes the target. It is the caller itself where the caller can write,
+	// so that comments, time entries and files are its own.
+	by *client
+	// caller sends the request in place of the one in the world, see ownProject.
+	caller *client
+}
+
+func (x *env) projectPath() string { return "/projects/" + str(x.proj, "id") }
+func (x *env) wsPath() string      { return "/workspaces/" + x.ws }
+func (x *env) issuePath() string   { return "/issues/" + str(x.by.issue(x.t, x.proj, nil), "id") }
+func (x *env) pagePath() string    { return "/pages/" + str(x.by.page(x.t, x.proj, nil), "id") }
+func (x *env) make(path string, body any, shapeText string) string {
+	x.t.Helper()
+	return str(x.admin.object(x.t, "POST", path, body, shapeText), "id")
+}
+
+// release names are unique in a project.
+func (x *env) releaseBody() obj {
+	return obj{"name": "v " + letters(6), "notes": "First", "release_date": "2030-02-01"}
+}
+
+func (x *env) release() string {
+	return x.make(x.projectPath()+"/releases", x.releaseBody(), "Release")
+}
+
+func (x *env) label() string {
+	return x.make(x.wsPath()+"/labels", obj{"name": "label " + letters(6), "color": "teal"}, "Label")
+}
+
+func (x *env) sprintBody() obj { return with(sprintDates, obj{"name": "Sprint " + letters(6)}) }
+
+func (x *env) sprint(p obj) string {
+	return x.make("/projects/"+str(p, "id")+"/sprints", x.sprintBody(), "Sprint")
+}
+
+func (x *env) webhook() string {
+	return x.make("/admin/webhooks", x.webhookBody(), "Webhook & {secret}")
+}
+
+func (x *env) webhookBody() obj {
+	return obj{"workspace_id": x.ws, "project_id": str(x.proj, "id"), "agent_id": x.callers[agentKey].id,
+		"name": "Example receiver", "url": "http://127.0.0.1:9/hook", "event_kinds": []string{"agent.assigned"}, "enabled": false}
+}
+
+// timeEntry belongs to the maker.
+func (x *env) timeEntry(body obj) string {
+	return str(x.by.object(x.t, "POST", x.issuePath()+"/time", body, "TimeEntry"), "id")
+}
+
+// filter belongs to the caller where it can have one, and is shared otherwise.
+func (x *env) filter() string {
+	by, share := x.callers[x.p], false
+	switch x.p {
+	case signedOut, outsider, limitedThere, readKey, otherKey:
+		by, share = x.admin, true
+	}
+	return str(by.object(x.t, "POST", x.wsPath()+"/filters",
+		obj{"name": "Urgent " + letters(6), "project_id": str(x.proj, "id"), "query": obj{"priority": "urgent"}, "is_shared": share}, "SavedFilter"), "id")
+}
+
+var (
+	sprintDates = obj{"goal": "Ship it", "start_date": "2030-01-07", "end_date": "2030-01-18"}
+	timeBody    = obj{"note": "Reading", "started_at": 1767225600000, "seconds": 600}
+)
+
+func get(path string) request { return request{path: path} }
+
+// cases builds a request for every endpoint of the table. The target is new
+// each time where the request changes or removes it.
+var cases = map[string]func(x *env) request{
+	"GET /instance": func(x *env) request { return get("/instance") },
+	"GET /invitations/{token}": func(x *env) request {
+		return get("/invitations/" + x.invite(x.t, x.ws, x.newEmail(), "member"))
+	},
+	"POST /invitations/{token}/accept": func(x *env) request {
+		return get("/invitations/" + x.invite(x.t, x.ws, x.newEmail(), "member") + "/accept")
+	},
+	"GET /me":   func(x *env) request { return get("/me") },
+	"PATCH /me": func(x *env) request { return request{path: "/me", body: obj{"locale": "en"}} },
+	"POST /me/password": func(x *env) request {
+		return request{path: "/me/password", body: obj{"current": password, "next": password + "0"}}
+	},
+	"GET /me/sessions":         func(x *env) request { return get("/me/sessions") },
+	"DELETE /me/sessions/{id}": func(x *env) request { return get("/me/sessions/" + unknownID) },
+	"DELETE /me/sessions":      func(x *env) request { return get("/me/sessions") },
+	"POST /me/two-factor":      func(x *env) request { return request{path: "/me/two-factor", body: obj{"password": password}} },
+	"POST /me/two-factor/confirm": func(x *env) request {
+		return request{path: "/me/two-factor/confirm", body: obj{"code": "000000"}}
+	},
+	"POST /me/two-factor/disable": func(x *env) request {
+		return request{path: "/me/two-factor/disable", body: obj{"password": password}}
+	},
+	"DELETE /me/providers/{provider}": func(x *env) request { return get("/me/providers/google") },
+	"GET /me/api-keys":                func(x *env) request { return get("/me/api-keys") },
+	"POST /me/api-keys": func(x *env) request {
+		return request{path: "/me/api-keys", body: obj{"name": "Extra", "scopes": []string{"read"}, "project_ids": []string{}}}
+	},
+	"DELETE /me/api-keys/{id}": func(x *env) request {
+		body := obj{"name": "Short-lived", "scopes": []string{"read"}, "project_ids": []string{}}
+		maker := x.callers[x.p]
+		switch x.p {
+		case readKey, noDeleteKey, hereKey, otherKey:
+			maker = x.callers[owner]
+		case agentKey:
+			maker, body["user_id"] = x.admin, x.callers[agentKey].id
+		case weakAgent:
+			maker, body["user_id"] = x.callers[viewer], x.callers[weakAgent].id
+		case signedOut, adminKey:
+			maker = x.admin
+		}
+		return get("/me/api-keys/" + str(maker.object(x.t, "POST", "/me/api-keys", body, "ApiKey & {token}"), "id"))
+	},
+	"GET /me/notification-settings": func(x *env) request { return get("/me/notification-settings") },
+	"PATCH /me/notification-settings": func(x *env) request {
+		return request{path: "/me/notification-settings", body: obj{"due_reminder_minutes": 60}}
+	},
+	"GET /me/calendar-feed":    func(x *env) request { return get("/me/calendar-feed") },
+	"POST /me/calendar-feed":   func(x *env) request { return request{path: "/me/calendar-feed", body: obj{}} },
+	"DELETE /me/calendar-feed": func(x *env) request { return get("/me/calendar-feed") },
+
+	"POST /me/delete":                   func(x *env) request { return request{path: "/me/delete", body: obj{"password": "wrong"}} },
+	"POST /me/verify-email":             func(x *env) request { return get("/me/verify-email") },
+	"GET /me/invitations":               func(x *env) request { return get("/me/invitations") },
+	"POST /me/invitations/{id}/accept":  func(x *env) request { return get("/me/invitations/" + unknownID + "/accept") },
+	"POST /me/invitations/{id}/decline": func(x *env) request { return get("/me/invitations/" + unknownID + "/decline") },
+	"PUT /me/notification-settings/workspaces/{id}": func(x *env) request {
+		return request{path: "/me/notification-settings/workspaces/" + x.ws, body: obj{"enabled": true, "email": false, "project_ids": nil}}
+	},
+	"DELETE /me/notification-settings/workspaces/{id}": func(x *env) request { return get("/me/notification-settings/workspaces/" + x.ws) },
+	"GET /me/timer": func(x *env) request {
+		if x.p.writes() {
+			x.timeEntry(obj{"note": "Running", "start": true})
+		}
+		return get("/me/timer")
+	},
+
+	"GET /workspaces":  func(x *env) request { return get("/workspaces") },
+	"POST /workspaces": func(x *env) request { return request{path: "/workspaces", body: obj{"name": "Another"}} },
+	"PATCH /workspaces/{id}": func(x *env) request {
+		return request{path: x.wsPath(), body: obj{"description": "Changed by " + string(x.p)}, watch: "/workspaces"}
+	},
+	"DELETE /workspaces/{id}": func(x *env) request {
+		return request{path: "/workspaces/" + x.spareWorkspace(x.t), watch: "/workspaces"}
+	},
+	"GET /workspaces/{id}/members": func(x *env) request { return get(x.wsPath() + "/members") },
+	"PATCH /workspaces/{id}/members/{user_id}": func(x *env) request {
+		who := x.register(x.t, x.ws, "newcomer", "viewer")
+		return request{path: x.wsPath() + "/members/" + who.id, body: obj{"role": "member"}, watch: x.wsPath() + "/members"}
+	},
+	"DELETE /workspaces/{id}/members/{user_id}": func(x *env) request {
+		who := x.register(x.t, x.ws, "newcomer", "viewer")
+		return request{path: x.wsPath() + "/members/" + who.id, watch: x.wsPath() + "/members"}
+	},
+	"POST /workspaces/{id}/agents": func(x *env) request {
+		return request{path: x.wsPath() + "/agents", body: obj{"name": "Helper"}, watch: x.wsPath() + "/members"}
+	},
+	"PATCH /agents/{id}": func(x *env) request {
+		member := x.admin.object(x.t, "POST", x.wsPath()+"/agents", obj{"name": "Old name"}, "Member")
+		return request{path: "/agents/" + str(member, "user", "id"), body: obj{"name": "New name"}, watch: x.wsPath() + "/members"}
+	},
+	"GET /workspaces/{id}/home": func(x *env) request {
+		x.by.issue(x.t, x.proj, obj{"assignee_id": x.by.id, "due_date": "2020-01-01"})
+		return get(x.wsPath() + "/home")
+	},
+	"GET /workspaces/{id}/people":   func(x *env) request { return get(x.wsPath() + "/people") },
+	"GET /workspaces/{id}/activity": func(x *env) request { x.issuePath(); return get(x.wsPath() + "/activity") },
+	"POST /workspaces/{id}/files": func(x *env) request {
+		return request{path: x.wsPath() + "/files", body: textFile("made-up text")}
+	},
+	"POST /invitations/{id}/renew": func(x *env) request {
+		id := x.make(x.wsPath()+"/invitations", obj{"email": x.newEmail(), "role": "viewer"}, "Invitation & {url}")
+		return request{path: "/invitations/" + id + "/renew", watch: x.wsPath() + "/invitations"}
+	},
+	"GET /workspaces/{id}/invitations": func(x *env) request { return get(x.wsPath() + "/invitations") },
+	"POST /workspaces/{id}/invitations": func(x *env) request {
+		return request{path: x.wsPath() + "/invitations", body: obj{"email": x.newEmail(), "role": "viewer"}, watch: x.wsPath() + "/invitations"}
+	},
+	"DELETE /invitations/{id}": func(x *env) request {
+		id := x.make(x.wsPath()+"/invitations", obj{"email": x.newEmail(), "role": "viewer"}, "Invitation & {url}")
+		return request{path: "/invitations/" + id, watch: x.wsPath() + "/invitations"}
+	},
+	"GET /workspaces/{id}/labels": func(x *env) request { x.label(); return get(x.wsPath() + "/labels") },
+	"POST /workspaces/{id}/labels": func(x *env) request {
+		return request{path: x.wsPath() + "/labels", body: obj{"name": "new " + letters(6), "color": "red"}, watch: x.wsPath() + "/labels"}
+	},
+	"PATCH /labels/{id}": func(x *env) request {
+		return request{path: "/labels/" + x.label(), body: obj{"color": "pink"}, watch: x.wsPath() + "/labels"}
+	},
+	"DELETE /labels/{id}": func(x *env) request {
+		return request{path: "/labels/" + x.label(), watch: x.wsPath() + "/labels"}
+	},
+
+	"GET /workspaces/{id}/projects": func(x *env) request { return get(x.wsPath() + "/projects") },
+	"POST /workspaces/{id}/projects": func(x *env) request {
+		return request{path: x.wsPath() + "/projects", body: obj{"name": "Atlas", "key": letters(5)}, watch: x.wsPath() + "/projects"}
+	},
+	"GET /projects/{id}": func(x *env) request { return get(x.projectPath()) },
+	"PATCH /projects/{id}": func(x *env) request {
+		return request{path: x.projectPath(), body: obj{"description": "Changed by " + string(x.p)}, watch: x.projectPath()}
+	},
+	"DELETE /projects/{id}": func(x *env) request {
+		path := "/projects/" + str(x.ownProject(obj{"visibility": "private"}), "id")
+		return request{path: path, watch: path}
+	},
+	"POST /projects/{id}/move": func(x *env) request {
+		path := "/projects/" + str(x.ownProject(obj{"visibility": "private"}), "id")
+		return request{path: path + "/move", body: obj{"workspace_id": x.ws2}, watch: path}
+	},
+	"GET /workspaces/{id}/standards": func(x *env) request { return get(x.wsPath() + "/standards") },
+	"POST /workspaces/{id}/standards": func(x *env) request {
+		return request{path: x.wsPath() + "/standards", watch: x.wsPath() + "/standards",
+			body: obj{"type_name": "Kind " + letters(6), "body": "## Why\nSay it.", "sections": []obj{{"heading": "Why", "required": true}}, "fields": []string{"priority"}}}
+	},
+	"PATCH /standards/{id}": func(x *env) request {
+		return request{path: "/standards/" + x.standard(), body: obj{"fields": []string{"due_date"}}, watch: x.wsPath() + "/standards"}
+	},
+	"DELETE /standards/{id}": func(x *env) request {
+		return request{path: "/standards/" + x.standard(), watch: x.wsPath() + "/standards"}
+	},
+	"GET /projects/{id}/standards": func(x *env) request { return get(x.projectPath() + "/standards") },
+	"PUT /projects/{id}/standards/{type_id}": func(x *env) request {
+		return request{path: x.projectPath() + "/standards/" + x.newType(x.t, x.proj), watch: x.projectPath() + "/standards",
+			body: obj{"body": "## Why\nSay it.", "sections": []obj{{"heading": "Why", "required": true}}, "fields": []string{"estimate"}}}
+	},
+	"DELETE /projects/{id}/standards/{type_id}": func(x *env) request {
+		path := x.projectPath() + "/standards/" + x.newType(x.t, x.proj)
+		x.admin.must(x.t, "PUT", path, obj{"body": "## Why"})
+		return request{path: path, watch: x.projectPath() + "/standards"}
+	},
+	"GET /workspaces/{id}/standards/incomplete": func(x *env) request { return get(x.wsPath() + "/standards/incomplete") },
+	"GET /projects/{id}/standards/incomplete":   func(x *env) request { return get(x.projectPath() + "/standards/incomplete") },
+
+	"PUT /projects/{id}/members/{user_id}": func(x *env) request {
+		return request{path: x.projectPath() + "/members/" + x.callers[wsAdmin].id, body: obj{"role": "lead"}, watch: x.projectPath()}
+	},
+	"DELETE /projects/{id}/members/{user_id}": func(x *env) request {
+		path := x.projectPath() + "/members/" + x.callers[wsAdmin].id
+		x.admin.must(x.t, "PUT", path, obj{"role": "lead"})
+		return request{path: path, watch: x.projectPath()}
+	},
+	"POST /projects/{id}/statuses": func(x *env) request {
+		return request{path: x.projectPath() + "/statuses", watch: x.projectPath(),
+			body: obj{"name": "Step " + letters(6), "category": "in_progress", "color": "blue", "icon": "circle"}}
+	},
+	"PATCH /statuses/{id}": func(x *env) request {
+		return request{path: "/statuses/" + x.newStatus(x.t, x.proj), body: obj{"name": "Renamed " + letters(6)}, watch: x.projectPath()}
+	},
+	"DELETE /statuses/{id}": func(x *env) request {
+		return request{path: "/statuses/" + x.newStatus(x.t, x.proj) + "?move_to=" + status(x.proj, "todo"), watch: x.projectPath()}
+	},
+	"POST /projects/{id}/types": func(x *env) request {
+		return request{path: x.projectPath() + "/types", body: obj{"name": "Kind " + letters(6), "icon": "bug", "level": "standard"}, watch: x.projectPath()}
+	},
+	"PATCH /types/{id}": func(x *env) request {
+		return request{path: "/types/" + x.newType(x.t, x.proj), body: obj{"name": "Renamed " + letters(6)}, watch: x.projectPath()}
+	},
+	"DELETE /types/{id}": func(x *env) request {
+		return request{path: "/types/" + x.newType(x.t, x.proj) + "?move_to=" + issueType(x.proj, "standard"), watch: x.projectPath()}
+	},
+	"PUT /projects/{id}/transitions": func(x *env) request {
+		return request{path: x.projectPath() + "/transitions", body: []obj{}, watch: x.projectPath()}
+	},
+	"POST /projects/{id}/fields": func(x *env) request {
+		return request{path: x.projectPath() + "/fields", watch: x.projectPath(),
+			body: obj{"name": "Field " + letters(6), "type": "select", "options": []string{"a", "b"}, "required": false}}
+	},
+	"PATCH /fields/{id}": func(x *env) request {
+		return request{path: "/fields/" + x.newField(x.t, x.proj, "text"), body: obj{"name": "Renamed " + letters(6)}, watch: x.projectPath()}
+	},
+	"DELETE /fields/{id}": func(x *env) request {
+		return request{path: "/fields/" + x.newField(x.t, x.proj, "text"), watch: x.projectPath()}
+	},
+
+	"GET /workspaces/{id}/issues": func(x *env) request { x.issuePath(); return get(x.wsPath() + "/issues") },
+	"POST /projects/{id}/issues": func(x *env) request {
+		return request{path: x.projectPath() + "/issues", body: obj{"title": "New"}, watch: x.projectPath()}
+	},
+	"GET /issues/{issue}": func(x *env) request { return get(x.issuePath()) },
+	"PATCH /issues/{issue}": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path, body: obj{"title": "Changed"}, watch: path}
+	},
+	"DELETE /issues/{issue}": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path, watch: path}
+	},
+	"POST /issues/{issue}/move": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path + "/move", body: obj{"status_id": status(x.proj, "in_progress"), "after_id": ""}, watch: path}
+	},
+	"POST /issues/{issue}/restore": func(x *env) request {
+		path := x.issuePath()
+		x.admin.must(x.t, "DELETE", path, nil)
+		return request{path: path + "/restore", watch: x.wsPath() + "/trash"}
+	},
+	"POST /issues/{issue}/transfer": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path + "/transfer", body: obj{"project_id": str(x.other, "id")}, watch: path}
+	},
+	"POST /issues/bulk": func(x *env) request {
+		issue := str(x.admin.issue(x.t, x.proj, nil), "id")
+		return request{path: "/issues/bulk", body: obj{"ids": []string{issue}, "change": obj{"priority": "high"}}, watch: "/issues/" + issue}
+	},
+	"POST /issues/{issue}/duplicate": func(x *env) request {
+		return request{path: x.issuePath() + "/duplicate", body: obj{"title": "Copy"}, watch: x.projectPath()}
+	},
+	"POST /projects/{id}/issues/archive-done": func(x *env) request {
+		x.by.issue(x.t, x.proj, obj{"status_id": status(x.proj, "done")})
+		return request{path: x.projectPath() + "/issues/archive-done", body: obj{}, watch: x.wsPath() + "/issues?category=done&project_id=" + str(x.proj, "id")}
+	},
+	"POST /projects/{id}/issues/move-all": func(x *env) request {
+		from := x.newStatus(x.t, x.proj)
+		x.by.issue(x.t, x.proj, obj{"status_id": from})
+		return request{path: x.projectPath() + "/issues/move-all", body: obj{"from_status_id": from, "to_status_id": status(x.proj, "todo")},
+			watch: x.wsPath() + "/issues?status_id=" + from}
+	},
+	"GET /issues/{issue}/urls": func(x *env) request { _, issue := x.issueURL(); return get(issue + "/urls") },
+	"POST /issues/{issue}/urls": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path + "/urls", body: obj{"url": "https://example.com/pull/1", "kind": "pull_request"}, watch: path}
+	},
+	"PATCH /issue-urls/{id}": func(x *env) request {
+		id, issue := x.issueURL()
+		return request{path: "/issue-urls/" + id, body: obj{"title": "Changed"}, watch: issue}
+	},
+	"DELETE /issue-urls/{id}": func(x *env) request {
+		id, issue := x.issueURL()
+		return request{path: "/issue-urls/" + id, watch: issue}
+	},
+	"POST /issues/{issue}/links": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path + "/links", body: obj{"kind": "relates", "target": str(x.by.issue(x.t, x.proj, nil), "id")}, watch: path}
+	},
+	"DELETE /issue-links/{id}": func(x *env) request {
+		path := x.issuePath()
+		link := x.by.object(x.t, "POST", path+"/links", obj{"kind": "blocks", "target": str(x.by.issue(x.t, x.proj, nil), "id")}, "IssueLink")
+		return request{path: "/issue-links/" + str(link, "id"), watch: path}
+	},
+	"POST /issues/{issue}/agent/approve": func(x *env) request { return get(x.issuePath() + "/agent/approve") },
+	"POST /issues/{issue}/agent/resend":  func(x *env) request { return get(x.issuePath() + "/agent/resend") },
+	"GET /issues/{issue}/time": func(x *env) request {
+		path := x.issuePath() + "/time"
+		x.by.must(x.t, "POST", path, timeBody)
+		return get(path)
+	},
+	"POST /issues/{issue}/time": func(x *env) request {
+		path := x.issuePath() + "/time"
+		return request{path: path, body: timeBody, watch: path}
+	},
+	"POST /time/{id}/stop": func(x *env) request {
+		return get("/time/" + x.timeEntry(obj{"note": "Running", "start": true}) + "/stop")
+	},
+	"PATCH /time/{id}": func(x *env) request {
+		return request{path: "/time/" + x.timeEntry(timeBody), body: obj{"note": "Writing", "seconds": 900}}
+	},
+	"DELETE /time/{id}": func(x *env) request { return get("/time/" + x.timeEntry(timeBody)) },
+
+	"GET /issues/{issue}/comments":  func(x *env) request { return x.comments(x.issuePath(), false) },
+	"GET /pages/{id}/comments":      func(x *env) request { return x.comments(x.pagePath(), false) },
+	"POST /issues/{issue}/comments": func(x *env) request { return x.comments(x.issuePath(), true) },
+	"POST /pages/{id}/comments":     func(x *env) request { return x.comments(x.pagePath(), true) },
+	"PATCH /comments/{id}": func(x *env) request {
+		path := x.issuePath()
+		return request{path: "/comments/" + str(x.by.comment(x.t, path, "First"), "id"), body: obj{"body": "Second"}, watch: path + "/comments"}
+	},
+	"DELETE /comments/{id}": func(x *env) request {
+		path := x.issuePath()
+		return request{path: "/comments/" + str(x.by.comment(x.t, path, "First"), "id"), watch: path + "/comments"}
+	},
+	"POST /issues/{issue}/files": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path + "/files", body: textFile("made-up text"), watch: path}
+	},
+	"POST /pages/{id}/files": func(x *env) request {
+		path := x.pagePath()
+		return request{path: path + "/files", body: textFile("made-up text"), watch: path}
+	},
+	"POST /me/avatar":    func(x *env) request { return request{path: "/me/avatar", body: pngFile(x.t)} },
+	"GET /files/{id}":    func(x *env) request { path, _ := x.file(); return get(path) },
+	"DELETE /files/{id}": func(x *env) request { path, on := x.file(); return request{path: path, watch: on} },
+	"GET /issues/{issue}/history": func(x *env) request {
+		path := x.issuePath()
+		x.by.must(x.t, "PATCH", path, obj{"title": "Changed"})
+		return get(path + "/history")
+	},
+	"GET /pages/{id}/history": func(x *env) request {
+		path := x.pagePath()
+		x.by.must(x.t, "PATCH", path, obj{"title": "Changed"})
+		return get(path + "/history")
+	},
+	"PUT /issues/{issue}/watch":    func(x *env) request { return get(x.issuePath() + "/watch") },
+	"PUT /pages/{id}/watch":        func(x *env) request { return get(x.pagePath() + "/watch") },
+	"DELETE /issues/{issue}/watch": func(x *env) request { return get(x.issuePath() + "/watch") },
+	"DELETE /pages/{id}/watch":     func(x *env) request { return get(x.pagePath() + "/watch") },
+
+	"GET /projects/{id}/sprints": func(x *env) request { x.sprint(x.proj); return get(x.projectPath() + "/sprints") },
+	"POST /projects/{id}/sprints": func(x *env) request {
+		return request{path: x.projectPath() + "/sprints", body: x.sprintBody(), watch: x.projectPath() + "/sprints"}
+	},
+	"PATCH /sprints/{id}": func(x *env) request {
+		return request{path: "/sprints/" + x.sprint(x.proj), body: obj{"goal": "Changed"}, watch: x.projectPath() + "/sprints"}
+	},
+	"DELETE /sprints/{id}": func(x *env) request {
+		return request{path: "/sprints/" + x.sprint(x.proj), watch: x.projectPath() + "/sprints"}
+	},
+	// A project has one active sprint, so these need a project of their own.
+	"POST /sprints/{id}/start": func(x *env) request {
+		p := x.sprintProject()
+		return request{path: "/sprints/" + x.sprint(p) + "/start", watch: "/projects/" + str(p, "id") + "/sprints",
+			body: obj{"start_date": "2030-01-07", "end_date": "2030-01-18"}}
+	},
+	"POST /sprints/{id}/close": func(x *env) request {
+		p := x.sprintProject()
+		return request{path: "/sprints/" + x.activeSprint(p) + "/close", body: obj{"move_open_to": ""},
+			watch: "/projects/" + str(p, "id") + "/sprints"}
+	},
+	"GET /projects/{id}/releases": func(x *env) request {
+		x.release()
+		return get(x.projectPath() + "/releases")
+	},
+	"POST /projects/{id}/releases": func(x *env) request {
+		return request{path: x.projectPath() + "/releases", body: x.releaseBody(), watch: x.projectPath() + "/releases"}
+	},
+	"PATCH /releases/{id}": func(x *env) request {
+		return request{path: "/releases/" + x.release(), body: obj{"state": "released"}, watch: x.projectPath() + "/releases"}
+	},
+	"DELETE /releases/{id}": func(x *env) request {
+		return request{path: "/releases/" + x.release(), watch: x.projectPath() + "/releases"}
+	},
+	"GET /sprints/{id}/burndown": func(x *env) request {
+		return get("/sprints/" + x.activeSprint(x.sprintProject()) + "/burndown")
+	},
+	"GET /projects/{id}/velocity": func(x *env) request {
+		p := x.sprintProject()
+		x.admin.must(x.t, "POST", "/sprints/"+x.activeSprint(p)+"/close", obj{"move_open_to": ""})
+		return get("/projects/" + str(p, "id") + "/velocity")
+	},
+	"GET /workspaces/{id}/filters": func(x *env) request { x.filter(); return get(x.wsPath() + "/filters") },
+	"POST /workspaces/{id}/filters": func(x *env) request {
+		return request{path: x.wsPath() + "/filters", body: obj{"name": "Mine " + letters(6), "project_id": str(x.proj, "id"), "query": obj{"assignee_id": "me"}, "is_shared": false}}
+	},
+	"PATCH /filters/{id}": func(x *env) request {
+		return request{path: "/filters/" + x.filter(), body: obj{"name": "Renamed " + letters(6)}}
+	},
+	"DELETE /filters/{id}": func(x *env) request { return get("/filters/" + x.filter()) },
+
+	"GET /workspaces/{id}/spaces": func(x *env) request { return get(x.wsPath() + "/spaces") },
+	"GET /spaces/{id}/pages": func(x *env) request {
+		x.pagePath()
+		return get("/spaces/" + str(x.proj, "space_id") + "/pages")
+	},
+	"POST /spaces/{id}/pages": func(x *env) request {
+		path := "/spaces/" + str(x.proj, "space_id") + "/pages"
+		return request{path: path, body: obj{"title": "New", "body": "Text", "icon": "book", "state": "draft"}, watch: path}
+	},
+	"GET /pages/{id}": func(x *env) request { return get(x.pagePath()) },
+	"PATCH /pages/{id}": func(x *env) request {
+		path := x.pagePath()
+		return request{path: path, body: obj{"body": "Changed", "note": "Why"}, watch: path}
+	},
+	"DELETE /pages/{id}": func(x *env) request {
+		path := x.pagePath()
+		return request{path: path, watch: path}
+	},
+	"POST /pages/{id}/move": func(x *env) request {
+		path := x.pagePath()
+		parent := str(x.by.page(x.t, x.proj, nil), "id")
+		return request{path: path + "/move", body: obj{"parent_id": parent, "after_id": ""}, watch: path}
+	},
+	"POST /pages/{id}/restore": func(x *env) request {
+		path := x.pagePath()
+		x.admin.must(x.t, "DELETE", path, nil)
+		return request{path: path + "/restore", body: obj{}, watch: x.wsPath() + "/trash"}
+	},
+	"GET /pages/{id}/revisions":     func(x *env) request { return get(x.pagePath() + "/revisions") },
+	"GET /pages/{id}/revisions/{n}": func(x *env) request { return get(x.pageRevision()) },
+	"POST /pages/{id}/issues/{issue}": func(x *env) request {
+		path := x.pagePath()
+		return request{path: path + x.issuePath(), watch: path}
+	},
+	"DELETE /pages/{id}/issues/{issue}": func(x *env) request {
+		path, issue := x.pagePath(), x.issuePath()
+		x.by.must(x.t, "POST", path+issue, nil)
+		return request{path: path + issue, watch: path}
+	},
+	"GET /workspaces/{id}/templates": func(x *env) request { x.template(); return get(x.wsPath() + "/templates") },
+	"POST /workspaces/{id}/templates": func(x *env) request {
+		return request{path: x.wsPath() + "/templates", body: obj{"name": "Report " + letters(6), "icon": "file", "body": "# Report"}, watch: x.wsPath() + "/templates"}
+	},
+	"PATCH /templates/{id}": func(x *env) request {
+		return request{path: "/templates/" + x.template(), body: obj{"name": "Renamed " + letters(6)}, watch: x.wsPath() + "/templates"}
+	},
+	"DELETE /templates/{id}": func(x *env) request {
+		return request{path: "/templates/" + x.template(), watch: x.wsPath() + "/templates"}
+	},
+
+	"GET /spaces/{id}/export": func(x *env) request { x.pagePath(); return get("/spaces/" + str(x.proj, "space_id") + "/export") },
+
+	"GET /workspaces/{id}/search": func(x *env) request {
+		issue := x.by.issue(x.t, x.proj, obj{"title": "Quokka issue"})
+		x.by.page(x.t, x.proj, obj{"title": "Quokka page"})
+		x.by.comment(x.t, "/issues/"+str(issue, "id"), "A quokka comment")
+		return get(x.wsPath() + "/search?q=quokka")
+	},
+	"GET /me/notifications": func(x *env) request { return get("/me/notifications") },
+	"POST /me/notifications/read": func(x *env) request {
+		return request{path: "/me/notifications/read", body: obj{"all": true}}
+	},
+	"DELETE /me/notifications": func(x *env) request { return get("/me/notifications?read=true") },
+	"GET /workspaces/{id}/trash": func(x *env) request {
+		x.admin.must(x.t, "DELETE", x.issuePath(), nil)
+		x.admin.must(x.t, "DELETE", x.pagePath(), nil)
+		return get(x.wsPath() + "/trash")
+	},
+	"GET /live": func(x *env) request { return get("/live") },
+
+	"GET /projects/{id}/export": func(x *env) request { return get(x.projectPath() + "/export?format=json") },
+	"POST /workspaces/{id}/import": func(x *env) request {
+		return request{path: x.wsPath() + "/import", body: upload{name: "issues.csv", mimeType: "text/csv",
+			content: []byte("title\nImported issue\n"), fields: map[string]string{"project_id": str(x.proj, "id")}}, watch: x.projectPath()}
+	},
+
+	"GET /admin/overview": func(x *env) request { return get("/admin/overview") },
+	"GET /admin/users":    func(x *env) request { return get("/admin/users") },
+	"PATCH /admin/users/{id}": func(x *env) request {
+		who := x.register(x.t, x.ws, "newcomer", "viewer")
+		return request{path: "/admin/users/" + who.id, body: obj{"is_admin": true}, watch: "/admin/users"}
+	},
+	"POST /admin/users": func(x *env) request {
+		return request{path: "/admin/users", body: obj{"name": "Example person", "email": x.newEmail()}, watch: "/admin/users"}
+	},
+	"DELETE /admin/users/{id}": func(x *env) request {
+		return request{path: "/admin/users/" + x.register(x.t, x.ws, "newcomer", "viewer").id, watch: "/admin/users"}
+	},
+	"GET /admin/users/{id}/sessions": func(x *env) request { return get("/admin/users/" + x.callers[member].id + "/sessions") },
+	"DELETE /admin/users/{id}/sessions": func(x *env) request {
+		return get("/admin/users/" + x.register(x.t, x.ws, "newcomer", "viewer").id + "/sessions")
+	},
+	"DELETE /admin/users/{id}/sessions/{session_id}": func(x *env) request {
+		who := x.register(x.t, x.ws, "newcomer", "viewer")
+		return get("/admin/users/" + who.id + "/sessions/" + str(who.list(x.t, "/me/sessions", "Session[]")[0], "id"))
+	},
+	"GET /admin/users/{id}/api-keys": func(x *env) request { return get("/admin/users/" + x.callers[owner].id + "/api-keys") },
+	"DELETE /admin/users/{id}/api-keys/{key_id}": func(x *env) request {
+		path := "/admin/users/" + x.callers[owner].id + "/api-keys"
+		key := x.callers[owner].object(x.t, "POST", "/me/api-keys", obj{"name": "Lost", "scopes": []string{"read"}}, "ApiKey & {token}")
+		return request{path: path + "/" + str(key, "id"), watch: path}
+	},
+	"GET /admin/workspaces/{id}": func(x *env) request { return get("/admin" + x.wsPath()) },
+	"DELETE /admin/workspaces/{id}": func(x *env) request {
+		return request{path: "/admin/workspaces/" + x.spareWorkspace(x.t), watch: "/admin/workspaces"}
+	},
+	"PUT /admin/workspaces/{id}/members/{user_id}": func(x *env) request {
+		who := x.register(x.t, x.ws2, "newcomer", "viewer")
+		return request{path: "/admin" + x.wsPath() + "/members/" + who.id, body: obj{"role": "member"}, watch: "/admin" + x.wsPath()}
+	},
+	"DELETE /admin/workspaces/{id}/members/{user_id}": func(x *env) request {
+		who := x.register(x.t, x.ws, "newcomer", "viewer")
+		return request{path: "/admin" + x.wsPath() + "/members/" + who.id, watch: "/admin" + x.wsPath()}
+	},
+	"POST /admin/users/{id}/reset-password": func(x *env) request {
+		return get("/admin/users/" + x.register(x.t, x.ws, "newcomer", "viewer").id + "/reset-password")
+	},
+	"GET /admin/workspaces": func(x *env) request { return get("/admin/workspaces") },
+	"GET /admin/audit":      func(x *env) request { return get("/admin/audit") },
+	"GET /admin/system":     func(x *env) request { return get("/admin/system") },
+	"GET /admin/settings":   func(x *env) request { return get("/admin/settings") },
+	"PATCH /admin/settings": func(x *env) request {
+		return request{path: "/admin/settings", body: obj{"registration": "closed"}, watch: "/admin/settings"}
+	},
+	"POST /admin/test-email": func(x *env) request { return get("/admin/test-email") },
+	"GET /admin/webhooks":    func(x *env) request { x.webhook(); return get("/admin/webhooks") },
+	"POST /admin/webhooks": func(x *env) request {
+		return request{path: "/admin/webhooks", body: x.webhookBody(), watch: "/admin/webhooks"}
+	},
+	"PATCH /admin/webhooks/{id}": func(x *env) request {
+		return request{path: "/admin/webhooks/" + x.webhook(), body: obj{"name": "Renamed"}, watch: "/admin/webhooks"}
+	},
+	"DELETE /admin/webhooks/{id}": func(x *env) request {
+		return request{path: "/admin/webhooks/" + x.webhook(), watch: "/admin/webhooks"}
+	},
+	"GET /admin/webhooks/{id}/deliveries":     func(x *env) request { return get("/admin/webhooks/" + x.webhook() + "/deliveries") },
+	"POST /admin/webhooks/{id}/rotate-secret": func(x *env) request { return get("/admin/webhooks/" + x.webhook() + "/rotate-secret") },
+	"POST /admin/webhooks/{id}/test":          func(x *env) request { return get("/admin/webhooks/" + x.webhook() + "/test") },
+	"POST /admin/deliveries/{id}/retry": func(x *env) request {
+		id := x.webhook()
+		x.admin.must(x.t, "PATCH", "/admin/webhooks/"+id, obj{"enabled": true})
+		sent := x.admin.object(x.t, "POST", "/admin/webhooks/"+id+"/test", nil, "Delivery")
+		return get("/admin/deliveries/" + str(sent, "id") + "/retry")
+	},
+}
+
+const unknownID = "00000000-0000-7000-8000-000000000000"
+
+func (w *world) newStatus(t *testing.T, p obj) string {
+	t.Helper()
+	return str(w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/statuses",
+		obj{"name": "Step " + letters(6), "category": "in_progress", "color": "blue", "icon": "circle"}, "Status"), "id")
+}
+
+func (w *world) newType(t *testing.T, p obj) string {
+	t.Helper()
+	return str(w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/types",
+		obj{"name": "Kind " + letters(6), "icon": "bug", "level": "standard"}, "IssueType"), "id")
+}
+
+func (w *world) newField(t *testing.T, p obj, kind string, options ...string) string {
+	t.Helper()
+	return str(w.admin.object(t, "POST", "/projects/"+str(p, "id")+"/fields",
+		obj{"name": "Field " + letters(6), "type": kind, "options": append([]string{}, options...), "required": false}, "CustomField"), "id")
+}
+
+func (x *env) comments(path string, post bool) request {
+	if post {
+		return request{path: path + "/comments", body: obj{"body": "Hello"}, watch: path + "/comments"}
+	}
+	x.by.comment(x.t, path, "Hello")
+	return get(path + "/comments")
+}
+
+// file returns the path of a new file and of the issue it belongs to.
+func (x *env) file() (string, string) {
+	issue := x.issuePath()
+	f := x.by.object(x.t, "POST", issue+"/files", textFile("made-up text"), "File")
+	return "/files/" + str(f, "id"), issue
+}
+
+// issueURL returns the ID of an address and the path of its issue.
+func (x *env) issueURL() (string, string) {
+	issue := x.issuePath()
+	return str(x.by.object(x.t, "POST", issue+"/urls", obj{"url": "https://example.com/doc", "title": "Doc"}, "IssueUrl"), "id"), issue
+}
+
+func (x *env) standard() string {
+	return x.make(x.wsPath()+"/standards", obj{"type_name": "Kind " + letters(6), "body": "## Why"}, "WorkspaceStandard")
+}
+
+func (x *env) pageRevision() string {
+	page := x.by.page(x.t, x.proj, nil)
+	return "/pages/" + str(page, "id") + "/revisions/" + str(page, "revision")
+}
+
+func (x *env) template() string {
+	return x.make(x.wsPath()+"/templates", obj{"name": "Notes " + letters(6), "icon": "file", "body": "# Notes"}, "Template")
+}
+
+// ownProject makes a project for this request alone. A key that is limited to
+// projects needs one for it.
+func (x *env) ownProject(change obj) obj {
+	x.t.Helper()
+	p := x.newProject(x.t, change)
+	if x.p == hereKey {
+		x.caller = x.callers[owner].key(x.t, hereKey, obj{"scopes": allScopes, "project_ids": []string{str(p, "id")}})
+	}
+	return p
+}
+
+func (x *env) sprintProject() obj {
+	return x.ownProject(obj{"visibility": "private", "sprints_enabled": true})
+}
+
+func (x *env) activeSprint(p obj) string {
+	id := x.sprint(p)
+	x.admin.must(x.t, "POST", "/sprints/"+id+"/start", obj{"start_date": "2030-01-07", "end_date": "2030-01-18"})
+	return id
+}
+
+func (w *world) env(t *testing.T, p persona) *env {
+	x := &env{world: w, t: t, p: p, by: w.admin}
+	if p.writes() {
+		x.by = w.callers[p]
+	}
+	return x
+}
+
+// TestDocumentIsCovered needs no server. It fails when docs/api.md and the
+// table differ, and when an endpoint of the table has no test.
+func TestDocumentIsCovered(t *testing.T) {
+	doc, err := readDocument(documentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.endpoints) < 100 || len(doc.shapes) < 20 {
+		t.Fatalf("read only %d endpoints and %d types: the format of the document has changed", len(doc.endpoints), len(doc.shapes))
+	}
+	check, err := theChecker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := testNames(t)
+	inDoc := map[string]bool{}
+	for _, d := range doc.endpoints {
+		inDoc[d.key()] = true
+		e := findEndpoint(d.key())
+		if e == nil {
+			t.Errorf("docs/api.md:%d: %s has no test; add it to endpoints and cases", d.line, d.key())
+			continue
+		}
+		// So must the type that a cell begins with.
+		if name := typeInCell.FindString(d.answer); doc.shapes[name] != nil && e.answer != "" && !strings.Contains(e.answer, name) {
+			t.Errorf("docs/api.md:%d: %s answers %s, the suite expects %s", d.line, d.key(), name, e.answer)
+		}
+		// Fields written into the table must be the ones the suite expects.
+		written := inlineAnswer(d.answer)
+		if written == nil || e.answer == "" || e.answer == file {
+			continue
+		}
+		if s, err := parseShape(e.answer); err == nil && len(fieldNames(s)) > 0 && !slices.Equal(fieldNames(s), fieldNames(written)) {
+			t.Errorf("docs/api.md:%d: %s answers %v, the suite expects %v", d.line, d.key(), fieldNames(written), fieldNames(s))
+		}
+	}
+	seen := map[string]bool{}
+	for _, e := range endpoints {
+		if seen[e.key()] {
+			t.Errorf("%s is in the table twice", e.key())
+		}
+		seen[e.key()] = true
+		if !inDoc[e.key()] {
+			t.Errorf("%s is in the table but not in docs/api.md", e.key())
+		}
+		if e.flow != "" && !tests[e.flow] {
+			t.Errorf("%s: there is no test %s", e.key(), e.flow)
+		}
+		if cases[e.key()] == nil && (e.area != open || e.flow == "") {
+			t.Errorf("%s has no case", e.key())
+		}
+		if e.answer == "" || e.answer == file {
+			continue
+		}
+		s, err := parseShape(e.answer)
+		if err != nil {
+			t.Errorf("%s: answer %q: %v", e.key(), e.answer, err)
+			continue
+		}
+		for _, f := range check.untyped("answer", s) {
+			t.Errorf("%s: no type for %s", e.key(), f)
+		}
+	}
+	for key := range cases {
+		if !seen[key] {
+			t.Errorf("case %s belongs to no endpoint of the table", key)
+		}
+	}
+	for _, name := range doc.order {
+		if strings.HasSuffix(name, "Input") {
+			continue // sent, never received
+		}
+		for _, f := range check.untyped(name, doc.shapes[name]) {
+			t.Errorf("no type for %s; add it to fieldTypes", f)
+		}
+	}
+}
+
+var typeInCell = regexp.MustCompile(`^[A-Z]\w+`)
+
+// testNames lists the test functions of this folder.
+func testNames(t *testing.T) map[string]bool {
+	t.Helper()
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, name := range files {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^func (Test\w+)\(`).FindAllSubmatch(raw, -1) {
+			out[string(m[1])] = true
+		}
+	}
+	return out
+}
+
+// TestPermissions sends every endpoint as every caller. Allowed requests are
+// also the success test of the endpoint: status and answer are checked.
+func TestPermissions(t *testing.T) {
+	w := getWorld(t)
+	for _, e := range endpoints {
+		t.Run(strings.ReplaceAll(e.key(), "/", "."), func(t *testing.T) {
+			if e.flow != "" {
+				t.Log("success is tested by " + e.flow)
+			}
+			for _, p := range personas {
+				want := expect(e, p)
+				if e.flow != "" && want&allowed != 0 {
+					continue
+				}
+				t.Run(string(p), func(t *testing.T) { w.try(t, e, p, want) })
+			}
+		})
+	}
+}
+
+func (w *world) try(t *testing.T, e endpoint, p persona, want outcome) {
+	x := w.env(t, p)
+	req := cases[e.key()](x)
+	if path, _, _ := strings.Cut(req.path, "?"); !matchesPath(e.path, path) {
+		t.Fatalf("the case sends %s for %s", req.path, e.path)
+	}
+	var before []byte
+	watched := req.watch != "" && want&allowed == 0
+	if watched {
+		before = w.admin.send(t, "GET", req.watch, nil).want(t, 200).body
+	}
+	caller := x.caller
+	if caller == nil {
+		caller = w.callers[p]
+	}
+	r := caller.send(t, e.method, req.path, req.body)
+	code := ""
+	if r.status >= 400 {
+		code = str(r.errorBody(t), "code")
+	}
+	if outcomeOf(r.status, code)&want == 0 {
+		t.Errorf("%s: want %s, got %s", r.sent, want, r)
+		return
+	}
+	if r.status < 300 {
+		if r.want(t, e.status()); e.answer != "" && e.answer != file {
+			r.decode(t, e.answer)
+		}
+		return
+	}
+	if watched {
+		after := w.admin.send(t, "GET", req.watch, nil).want(t, 200).body
+		if !bytes.Equal(before, after) {
+			t.Errorf("%s was refused but changed GET %s", r.sent, req.watch)
+		}
+	}
+}
+
+// TestUnknownIDs asks for things that do not exist, as someone who may do
+// everything.
+func TestUnknownIDs(t *testing.T) {
+	w := getWorld(t)
+	for _, e := range endpoints {
+		names := params(e.path)
+		if len(names) == 0 || slices.Contains(names, "provider") || cases[e.key()] == nil ||
+			e.key() == "DELETE /me/notification-settings/workspaces/{id}" { // Nothing to delete is as good as deleted.
+			continue
+		}
+		status, code := 404, "not_found"
+		if strings.HasPrefix(e.path, "/invitations/{token}") {
+			status, code = 410, "expired"
+		}
+		unknown := []string{unknownID}
+		switch names[len(names)-1] {
+		case "issue":
+			unknown = append(unknown, "ZZZZZ-999999")
+		case "n":
+			unknown = []string{"999999"}
+		}
+		// All parameters are unknown at first, then only the last one.
+		for _, value := range unknown {
+			t.Run(strings.ReplaceAll(e.key(), "/", ".")+" "+value, func(t *testing.T) {
+				req := cases[e.key()](w.env(t, admin))
+				real, query, hasQuery := strings.Cut(req.path, "?")
+				all := make([]string, len(names))
+				for i := range all {
+					all[i] = unknownID
+				}
+				all[len(all)-1] = value
+				tries := []string{fill(e.path, all...)}
+				if len(names) > 1 && e.method != "PUT" {
+					tries = append(tries, real[:strings.LastIndex(real, "/")+1]+value)
+				}
+				for _, path := range tries {
+					if hasQuery {
+						path += "?" + query
+					}
+					w.admin.send(t, e.method, path, req.body).refused(t, status, code)
+				}
+			})
+		}
+	}
+}

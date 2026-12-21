@@ -1,0 +1,587 @@
+package contract
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
+
+type shapeKind int
+
+const (
+	kindName    shapeKind = iota // a built-in type or a type of the document
+	kindLiteral                  // "text"
+	kindObject
+	kindMap // {[key]: type}
+	kindArray
+	kindUnion
+	kindBoth // A & B
+)
+
+// shape is a type written in the small part of TypeScript that docs/api.md uses.
+type shape struct {
+	kind   shapeKind
+	name   string // kindName and kindLiteral
+	fields []shapeField
+	parts  []*shape // element, map value, or members of a union or "&"
+}
+
+type shapeField struct {
+	name     string
+	optional bool
+	typ      *shape // nil when the document gives no type
+}
+
+func (s *shape) String() string {
+	join := func(sep string) string {
+		var out []string
+		for _, p := range s.parts {
+			out = append(out, p.String())
+		}
+		return strings.Join(out, sep)
+	}
+	switch s.kind {
+	case kindLiteral:
+		return strconv.Quote(s.name)
+	case kindObject:
+		return "object"
+	case kindMap:
+		return "map of " + join("")
+	case kindArray:
+		return "array of " + join("")
+	case kindUnion:
+		return join("|")
+	case kindBoth:
+		return join(" & ")
+	}
+	return s.name
+}
+
+// shapeParser is a recursive descent parser over the text.
+type shapeParser struct {
+	text string
+	pos  int
+}
+
+var lineComment = regexp.MustCompile(`//[^\n]*`)
+
+func parseShape(text string) (*shape, error) {
+	p := &shapeParser{text: lineComment.ReplaceAllString(text, "")}
+	s, err := p.union()
+	if err != nil {
+		return nil, err
+	}
+	if p.peek() != 0 {
+		return nil, p.errorf("unexpected text")
+	}
+	return s, nil
+}
+
+// parseShapes reads "Name = type" definitions, one after another.
+func parseShapes(text string) ([]string, map[string]*shape, error) {
+	p := &shapeParser{text: lineComment.ReplaceAllString(text, "")}
+	var names []string
+	shapes := map[string]*shape{}
+	for p.peek() != 0 {
+		name := p.word()
+		if name == "" || !p.take('=') {
+			return nil, nil, p.errorf("want Name = type")
+		}
+		s, err := p.union()
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if shapes[name] != nil {
+			return nil, nil, fmt.Errorf("%s is defined twice", name)
+		}
+		names, shapes[name] = append(names, name), s
+	}
+	return names, shapes, nil
+}
+
+func (p *shapeParser) errorf(format string, args ...any) error {
+	rest := p.text[min(p.pos, len(p.text)):]
+	return fmt.Errorf("%s at %.30q", fmt.Sprintf(format, args...), rest)
+}
+
+func (p *shapeParser) peek() byte {
+	for p.pos < len(p.text) && unicode.IsSpace(rune(p.text[p.pos])) {
+		p.pos++
+	}
+	if p.pos == len(p.text) {
+		return 0
+	}
+	return p.text[p.pos]
+}
+
+func (p *shapeParser) take(c byte) bool {
+	if p.peek() != c {
+		return false
+	}
+	p.pos++
+	return true
+}
+
+func (p *shapeParser) word() string {
+	p.peek()
+	start := p.pos
+	for p.pos < len(p.text) {
+		c := rune(p.text[p.pos])
+		if c != '_' && !unicode.IsLetter(c) && !unicode.IsDigit(c) {
+			break
+		}
+		p.pos++
+	}
+	return p.text[start:p.pos]
+}
+
+func (p *shapeParser) list(sep byte, kind shapeKind, next func() (*shape, error)) (*shape, error) {
+	var parts []*shape
+	for {
+		s, err := next()
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, s)
+		if !p.take(sep) {
+			break
+		}
+	}
+	if len(parts) == 1 {
+		return parts[0], nil
+	}
+	return &shape{kind: kind, parts: parts}, nil
+}
+
+func (p *shapeParser) union() (*shape, error) { return p.list('|', kindUnion, p.both) }
+func (p *shapeParser) both() (*shape, error)  { return p.list('&', kindBoth, p.postfix) }
+
+func (p *shapeParser) postfix() (*shape, error) {
+	s, err := p.primary()
+	if err != nil {
+		return nil, err
+	}
+	for p.take('[') {
+		if !p.take(']') {
+			return nil, p.errorf("want ]")
+		}
+		s = &shape{kind: kindArray, parts: []*shape{s}}
+	}
+	return s, nil
+}
+
+func (p *shapeParser) primary() (*shape, error) {
+	switch {
+	case p.take('"'):
+		end := strings.IndexByte(p.text[p.pos:], '"')
+		if end < 0 {
+			return nil, p.errorf("text without end")
+		}
+		s := &shape{kind: kindLiteral, name: p.text[p.pos : p.pos+end]}
+		p.pos += end + 1
+		return s, nil
+	case p.take('('):
+		s, err := p.union()
+		if err == nil && !p.take(')') {
+			err = p.errorf("want )")
+		}
+		return s, err
+	case p.take('['):
+		s, err := p.union()
+		if err == nil && !p.take(']') {
+			err = p.errorf("want ]")
+		}
+		return &shape{kind: kindArray, parts: []*shape{s}}, err
+	case p.take('{'):
+		return p.object()
+	}
+	if name := p.word(); name != "" {
+		return &shape{kind: kindName, name: name}, nil
+	}
+	return nil, p.errorf("want a type")
+}
+
+func (p *shapeParser) object() (*shape, error) {
+	if p.take('[') { // {[field_id]: value}
+		p.word()
+		if !p.take(']') || !p.take(':') {
+			return nil, p.errorf("want ]:")
+		}
+		value, err := p.union()
+		if err == nil && !p.take('}') {
+			err = p.errorf("want }")
+		}
+		return &shape{kind: kindMap, parts: []*shape{value}}, err
+	}
+	s := &shape{kind: kindObject}
+	for !p.take('}') {
+		f := shapeField{name: p.word()}
+		if f.name == "" {
+			return nil, p.errorf("want a field name")
+		}
+		f.optional = p.take('?')
+		if p.take(':') {
+			var err error
+			if f.typ, err = p.union(); err != nil {
+				return nil, err
+			}
+		}
+		s.fields = append(s.fields, f)
+		if !p.take(',') && p.peek() != '}' {
+			return nil, p.errorf("want , or }")
+		}
+	}
+	return s, nil
+}
+
+// checker compares decoded JSON with shapes. shapes holds the types of the
+// document, fields the types of fields for which the document gives none:
+// first by "Type.field", then by "field".
+type checker struct {
+	shapes map[string]*shape
+	fields map[string]*shape
+}
+
+func newChecker(shapes map[string]*shape, fieldTypes map[string]string) (*checker, error) {
+	c := &checker{shapes: shapes, fields: map[string]*shape{}}
+	for name, text := range fieldTypes {
+		s, err := parseShape(text)
+		if err != nil {
+			return nil, fmt.Errorf("type of %s: %w", name, err)
+		}
+		c.fields[name] = s
+	}
+	return c, nil
+}
+
+// builtins are the types that need no definition. All but "object" and
+// "value" say more than JSON does, so that a wrong unit or format is found.
+var builtins = map[string]func(any) bool{
+	"string":  func(v any) bool { _, ok := v.(string); return ok },
+	"boolean": func(v any) bool { _, ok := v.(bool); return ok },
+	"number":  func(v any) bool { _, ok := v.(json.Number); return ok },
+	"null":    func(v any) bool { return v == nil },
+	"value":   func(any) bool { return true },
+	"object":  func(v any) bool { _, ok := v.(map[string]any); return ok },
+	"int":     func(v any) bool { _, ok := asInt(v); return ok },
+	"id":      func(v any) bool { s, ok := v.(string); return ok && s != "" },
+	"date": func(v any) bool {
+		s, ok := v.(string)
+		_, err := time.Parse(time.DateOnly, s)
+		return ok && err == nil
+	},
+	// Milliseconds between 2001 and 2286; seconds or microseconds do not fit.
+	"time": func(v any) bool { n, ok := asInt(v); return ok && n > 1e12 && n < 1e13 },
+}
+
+func asInt(v any) (int64, bool) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	i, err := strconv.ParseInt(n.String(), 10, 64)
+	return i, err == nil
+}
+
+// checkJSON returns what is wrong with a JSON text, nothing when it fits.
+func (c *checker) checkJSON(raw []byte, s *shape) (any, []string) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, []string{"not JSON: " + err.Error()}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return v, []string{"text after the JSON value"}
+	}
+	return v, c.check(rootName(s), "", s, v)
+}
+
+// rootName is the name used in messages for a value of this shape.
+func rootName(s *shape) string {
+	switch s.kind {
+	case kindName:
+		return s.name
+	case kindArray:
+		return rootName(s.parts[0]) + "[]"
+	case kindBoth:
+		return rootName(s.parts[0])
+	}
+	return "answer"
+}
+
+// check walks a value. path is for messages; owner is the document type that
+// the current fields belong to, used to look up types of untyped fields.
+func (c *checker) check(path, owner string, s *shape, v any) []string {
+	switch s.kind {
+	case kindName:
+		if ok := builtins[s.name]; ok != nil {
+			if !ok(v) {
+				return []string{fmt.Sprintf("%s: want %s, got %s", path, s.name, describe(v))}
+			}
+			return nil
+		}
+		def := c.shapes[s.name]
+		if def == nil {
+			return []string{fmt.Sprintf("%s: type %s is not in the document", path, s.name)}
+		}
+		return c.check(path, s.name, def, v)
+	case kindLiteral:
+		if v != any(s.name) {
+			return []string{fmt.Sprintf("%s: want %q, got %s", path, s.name, describe(v))}
+		}
+		return nil
+	case kindArray:
+		list, ok := v.([]any)
+		if !ok {
+			return []string{fmt.Sprintf("%s: want an array, got %s", path, describe(v))}
+		}
+		var out []string
+		for i, item := range list {
+			out = append(out, c.check(fmt.Sprintf("%s[%d]", path, i), owner, s.parts[0], item)...)
+		}
+		return out
+	case kindMap:
+		m, ok := v.(map[string]any)
+		if !ok {
+			return []string{fmt.Sprintf("%s: want an object, got %s", path, describe(v))}
+		}
+		var out []string
+		for k, item := range m {
+			out = append(out, c.check(path+"."+k, owner, s.parts[0], item)...)
+		}
+		return out
+	case kindUnion:
+		return c.checkUnion(path, owner, s, v)
+	}
+	return c.checkObject(path, owner, s, v)
+}
+
+func (c *checker) checkUnion(path, owner string, s *shape, v any) []string {
+	var rest []*shape
+	for _, p := range s.parts {
+		if len(c.check(path, owner, p, v)) == 0 {
+			return nil
+		}
+		if p.kind != kindName || p.name != "null" {
+			rest = append(rest, p)
+		}
+	}
+	// "Issue|null" with a wrong issue: say what is wrong inside the issue.
+	if _, isObject := v.(map[string]any); isObject && len(rest) == 1 {
+		return c.check(path, owner, rest[0], v)
+	}
+	return []string{fmt.Sprintf("%s: want %s, got %s", path, s, describe(v))}
+}
+
+func (c *checker) checkObject(path, owner string, s *shape, v any) []string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return []string{fmt.Sprintf("%s: want an object, got %s", path, describe(v))}
+	}
+	fields, err := c.flatten(owner, s)
+	if err != nil {
+		return []string{path + ": " + err.Error()}
+	}
+	var out []string
+	known := map[string]bool{}
+	for _, f := range fields {
+		known[f.name] = true
+		value, present := m[f.name]
+		if !present {
+			if !f.optional {
+				out = append(out, fmt.Sprintf("%s.%s: missing", path, f.name))
+			}
+			continue
+		}
+		if f.typ == nil {
+			out = append(out, fmt.Sprintf("%s.%s: the suite has no type for this field", path, f.name))
+			continue
+		}
+		out = append(out, c.check(path+"."+f.name, f.owner+"."+f.name, f.typ, value)...)
+	}
+	for name, value := range m {
+		if !known[name] {
+			out = append(out, fmt.Sprintf("%s.%s: not in the document, got %s", path, name, describe(value)))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+type flatField struct {
+	shapeField
+	owner string
+}
+
+// flatten collects the fields of an object or "A & B" and fills in the types
+// the document leaves out.
+func (c *checker) flatten(owner string, s *shape) ([]flatField, error) {
+	switch s.kind {
+	case kindObject:
+		var out []flatField
+		for _, f := range s.fields {
+			if f.typ == nil {
+				f.typ = c.fields[owner+"."+f.name]
+			}
+			if f.typ == nil {
+				f.typ = c.fields[f.name]
+			}
+			out = append(out, flatField{f, owner})
+		}
+		return out, nil
+	case kindBoth:
+		var out []flatField
+		for _, p := range s.parts {
+			more, err := c.flatten(owner, p)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, more...)
+		}
+		return out, nil
+	case kindName:
+		if def := c.shapes[s.name]; def != nil {
+			return c.flatten(s.name, def)
+		}
+	}
+	return nil, fmt.Errorf("%s has no fields", s)
+}
+
+// untyped lists the fields below a shape for which neither the document nor
+// the suite has a type, and the names of types that do not exist.
+func (c *checker) untyped(owner string, s *shape) []string {
+	var out []string
+	switch s.kind {
+	case kindName:
+		if builtins[s.name] == nil && c.shapes[s.name] == nil {
+			out = append(out, owner+": type "+s.name+" is not defined")
+		}
+	case kindObject:
+		fields, _ := c.flatten(owner, s)
+		for _, f := range fields {
+			if f.typ == nil {
+				out = append(out, owner+"."+f.name)
+				continue
+			}
+			out = append(out, c.untyped(owner+"."+f.name, f.typ)...)
+		}
+	default:
+		for _, p := range s.parts {
+			out = append(out, c.untyped(owner, p)...)
+		}
+	}
+	return out
+}
+
+// fieldNames lists the field names of an object shape or of the objects in an
+// array, with "?" behind optional ones, sorted. It is used to compare the
+// suite's own answers with those written into the tables of the document.
+func fieldNames(s *shape) []string {
+	for s.kind == kindArray {
+		s = s.parts[0]
+	}
+	var out []string
+	for _, f := range s.fields {
+		name := f.name
+		if f.optional {
+			name += "?"
+		}
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func describe(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%T", v)
+	}
+	if len(raw) > 60 {
+		return string(raw[:57]) + "..."
+	}
+	return string(raw)
+}
+
+// fieldTypes gives a type to every field that docs/api.md names without one.
+// The document says that optional references, dates and timestamps can be
+// cleared but not how an empty one looks; where it does show one it is null
+// ("parent: Issue|null", "project_id: string|null"), so null is expected
+// everywhere, and "" is an error. Optional text is a string, possibly empty.
+var fieldTypes = map[string]string{
+	"id": "id", "workspace_id": "id", "project_id": "id|null", "issue_id": "id|null", "page_id": "id|null",
+	"user_id": "id", "owner_id": "id|null", "parent_id": "id|null", "status_id": "id", "type_id": "id",
+	"sprint_id": "id|null", "assignee_id": "id|null", "reporter_id": "id|null", "author_id": "id|null",
+	"actor_id": "id|null", "space_id": "id", "agent_id": "id|null", "event_id": "id", "webhook_id": "id",
+	"target_id": "string|null", "invited_by": "id|null", "uploaded_by": "id|null", "created_by": "id|null",
+	"updated_by": "id|null", "avatar_file_id": "id|null", "from_status_id": "id|null", "to_status_id": "id",
+	"project_ids": "id[]", "release_ids": "id[]", "label_ids": "id[]",
+
+	"created_at": "time", "updated_at": "time", "joined_at": "time", "expires_at": "time", "started_at": "time",
+	"last_seen_at": "time", "checked_at": "time", "disabled_at": "time|null", "last_used_at": "time|null",
+	"archived_at": "time|null", "deleted_at": "time|null", "resolved_at": "time|null", "edited_at": "time|null",
+	"ended_at": "time|null", "closed_at": "time|null", "released_at": "time|null", "read_at": "time|null",
+	"delivered_at": "time|null", "last_backup_at": "time|null",
+	"start_date": "date|null", "due_date": "date|null", "end_date": "date|null", "release_date": "date|null",
+
+	"name": "string", "email": "string", "locale": "string", "slug": "id", "description": "string", "key": "id",
+	"icon": "string", "rank": "id", "title": "string", "body": "string", "note": "string", "notes": "string",
+	"goal": "string", "prefix": "id", "ip": "string", "user_agent": "string", "mime_type": "id", "url": "id",
+	"recurrence": "string|null", "action": "id", "target_type": "string", "actor_name": "string", "details": "value",
+	"last_error": "string|null", "version": "string", "go_version": "string", "engine": "string",
+	"kind": "id", "field": "string|null", "old_value": "value", "new_value": "value", "token": "id", "secret": "id",
+
+	"is_admin": "boolean", "has_password": "boolean", "two_factor": "boolean", "current": "boolean",
+	"sprints_enabled": "boolean", "agent_approval": "boolean", "required": "boolean", "watching": "boolean",
+	"is_shared": "boolean", "ok": "boolean", "configured": "boolean", "password": "boolean", "google": "boolean",
+	"github": "boolean", "enabled": "boolean",
+
+	"number": "int", "revision": "int", "size": "int", "seconds": "int", "seconds_spent": "int",
+	"issue_count": "int", "done_count": "int", "comment_count": "int", "child_count": "int", "child_done_count": "int",
+	"estimate": "number|null", "points": "number", "done_points": "number", "uptime_seconds": "number",
+	"memory_bytes": "int", "live_connections": "int", "size_bytes": "int", "files_bytes": "int", "free_bytes": "int",
+	"latency_ms": "number", "migrations": "int", "waiting": "int", "failed": "int", "attempts": "int",
+	"status_code": "int|null",
+
+	"time_zone": "id", "week_from": "date", "week_to": "date", "event": "Event", "next_due_date": "date|null", "heading": "id",
+	"guidance": "string", "type_name": "id", "template_id": "id|null", "bucket": "string", "last_success_at": "time|null",
+	"last_error_at": "time|null", "max_upload_bytes": "int", "invited_by_name": "string",
+
+	"role":          `"owner"|"admin"|"member"|"viewer"`,
+	"color":         "string",
+	"origin":        `"mention"|"manual"|"created_from"`,
+	"default_value": "value",
+	"query":         "object",
+	"registration":  `"open"|"closed"`,
+
+	"User.email":                 "string|null", // agents have none
+	"ApiKey.expires_at":          "time|null",
+	"Label.color":                `"gray"|"red"|"orange"|"amber"|"green"|"teal"|"blue"|"indigo"|"purple"|"pink"`,
+	"ProjectDetail.members.role": `"lead"|"member"|"viewer"`,
+	"CustomField.type":           `"text"|"number"|"date"|"checkbox"|"select"|"multi_select"|"user"|"url"`,
+	"CustomField.project_id":     "id",
+	"Status.project_id":          "id",
+	"IssueType.project_id":       "id",
+	"Issue.project_id":           "id",
+	"TimeEntry.issue_id":         "id",
+	"Sprint.project_id":          "id",
+	"Sprint.started_at":          "time|null",
+	"Release.project_id":         "id",
+	"Revision.page_id":           "id",
+	"Delivery.state":             `"pending"|"delivered"|"failed"`,
+	"AdminUser.last_seen_at":     "time|null",
+	"Delivery.event_id":          "id|null", // a test is in no history
+
+	"WebhookBody.kind": `"webhook.test"|WebhookKind`, "WebhookBody.project_key": "string", "WebhookBody.issue_key": "string",
+	"WebhookBody.assignee": "id|null", "WebhookBody.actor": "id|null", "WebhookBody.sent_at": "time",
+	"WebhookBody.comment_id": "id|null", "WebhookBody.release_id": "id|null", "WebhookBody.mentioned": "id|null",
+	"WebhookBody.status_id": "id|null", "WebhookBody.status_category": `"backlog"|"todo"|"in_progress"|"done"|null`,
+}
