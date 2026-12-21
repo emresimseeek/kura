@@ -65,6 +65,7 @@ func newServer(s *service.Service, a service.Actor, schemas *sdk.SchemaCache) *s
 	t.discussion()
 	t.planning()
 	t.pages()
+	t.standards()
 	return t.server
 }
 

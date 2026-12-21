@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -191,4 +192,80 @@ func (c *call) templates(ctx context.Context, workspaceID, projectID string) ([]
 		}
 	}
 	return out, nil
+}
+
+type sectionView struct {
+	Heading  string `json:"heading"`
+	Required bool   `json:"required"`
+	Guidance string `json:"guidance,omitempty"`
+}
+
+func sectionViews(sections []service.StandardSection) []sectionView {
+	out := []sectionView{}
+	for _, s := range sections {
+		out = append(out, sectionView{s.Heading, s.Required, s.Guidance})
+	}
+	return out
+}
+
+func (t *toolset) standards() {
+	type ask struct {
+		inProject
+		Type string `json:"type,omitempty" jsonschema:"issue type name or ID; all types when not given"`
+	}
+	add(t, "get_project_standards", reads, "Read what a complete task or page of a project has: the text to start from, its sections with their guidance, and the required fields. Read it before you write a task or page. When enabled is false, nothing is checked and it is only a suggestion.",
+		func(ctx context.Context, c *call, in ask) (any, error) {
+			p, err := c.project(ctx, in.Project, in.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			only := ""
+			if in.Type != "" {
+				if only, err = typeID(p, in.Type); err != nil {
+					return nil, err
+				}
+			}
+			all, err := c.s.ProjectStandards(ctx, c.a, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			type standard struct {
+				Type     string        `json:"type"`
+				Body     string        `json:"body"`
+				Sections []sectionView `json:"sections"`
+				Fields   []string      `json:"required_fields"`
+			}
+			standards := []standard{}
+			for _, one := range all {
+				i := slices.IndexFunc(p.Types, func(t service.IssueType) bool { return t.ID == one.TypeID })
+				if i < 0 || (only != "" && only != one.TypeID) {
+					continue
+				}
+				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), []string{}}
+				for _, name := range one.Fields {
+					if id, custom := strings.CutPrefix(name, customField); custom {
+						if name, err = c.fieldName(ctx, p.ID, id); err != nil {
+							return nil, err
+						}
+					}
+					v.Fields = append(v.Fields, firstOf(inputs[name], name))
+				}
+				standards = append(standards, v)
+			}
+			templates, err := c.templates(ctx, p.WorkspaceID, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			type template struct {
+				ID       string        `json:"id"`
+				Name     string        `json:"name"`
+				Body     string        `json:"body"`
+				Sections []sectionView `json:"sections"`
+			}
+			pages := []template{}
+			for _, t := range templates {
+				pages = append(pages, template{t.ID, t.Name, t.Body, sectionViews(t.Sections)})
+			}
+			return map[string]any{"enabled": p.StandardsEnabled, "standards": standards, "page_templates": pages}, nil
+		})
 }
