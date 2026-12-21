@@ -57,18 +57,25 @@ func (e Event) changed(field string, before, after *string) Event {
 	return e
 }
 
-// record writes events of one project or workspace to the history, notifies
-// people, queues webhooks and, after the commit, tells open browsers.
+// record writes events to the history, notifies people, queues webhooks and,
+// after the commit, tells open browsers. Everyone hears only what they can read.
 func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Event) error {
-	if len(events) == 0 {
-		return nil
-	}
-	audience, err := s.audience(ctx, q, events[0].WorkspaceID, deref(events[0].ProjectID))
-	if err != nil {
-		return err
-	}
+	type subject struct{ workspace, project, page, kind string }
+	known := map[subject]map[string]bool{}
 	sent := map[live.Message]bool{}
 	for _, e := range events {
+		about := subject{e.WorkspaceID, deref(e.ProjectID), deref(e.PageID), ""}
+		if about.project == "" && about.page == "" {
+			about.kind = e.Kind
+		}
+		audience, ok := known[about]
+		var err error
+		if !ok {
+			if audience, err = s.readers(ctx, q, e); err != nil {
+				return err
+			}
+			known[about] = audience
+		}
 		if e, err = insertEvent(ctx, q, a, e); err != nil {
 			return err
 		}
@@ -88,7 +95,7 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 
 // announce tells open browsers about a change that has no place in the history.
 func (s *Service) announce(ctx context.Context, q *store.Q, a Actor, e Event) error {
-	audience, err := s.audience(ctx, q, e.WorkspaceID, deref(e.ProjectID))
+	audience, err := s.readers(ctx, q, e)
 	if err != nil {
 		return err
 	}

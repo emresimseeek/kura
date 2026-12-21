@@ -331,11 +331,14 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err := q.Lock(ctx, "projects", id); err != nil {
 			return err
 		}
-		acc, err := s.project(ctx, q, a, id, canManage)
+		acc, err := s.anyProject(ctx, q, a, id, canManage)
 		if err != nil {
 			return err
 		}
 		p := acc.Project
+		if p.ArchivedAt != nil && (in.Archived == nil || *in.Archived) {
+			return fail(409, "archived", "The project is archived")
+		}
 		if err := in.apply(&p); err != nil {
 			return err
 		}
@@ -379,7 +382,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 
 func (s *Service) DeleteProject(ctx context.Context, a Actor, id string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, id, canManage)
+		acc, err := s.anyProject(ctx, q, a, id, canManage)
 		if err != nil {
 			return err
 		}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -30,18 +31,33 @@ type Actor struct {
 	Projects []string
 	// Set for browser sessions only.
 	SessionID string
+	// WorkspaceID settles which issue a key such as NOVA-12 means when several
+	// workspaces have one. Empty looks in all of them.
+	WorkspaceID string
 }
 
 func (a Actor) allows(scope string) bool {
 	return a.KeyID == "" || slices.Contains(a.Scopes, scope)
 }
 
-// limited reports whether the key works only on chosen projects.
+// mayDelete fails for keys without the scope delete. Every deletion needs it,
+// except unwatching and taking an issue off a page.
+func (a Actor) mayDelete() error {
+	if !a.allows(ScopeDelete) {
+		return fail(403, "forbidden", "This API key may not delete")
+	}
+	return nil
+}
+
+// limited reports whether the key works only on chosen projects. People can be
+// limited too, in one workspace: see limitedIn.
 func (a Actor) limited() bool { return a.KeyID != "" && a.Limited }
 
 func (a Actor) reaches(projectID string) bool {
 	return !a.limited() || slices.Contains(a.Projects, projectID)
 }
+
+var errSession = fail(403, "session_required", "This needs a signed-in person, not an API key")
 
 // Person rejects API keys, for account and administration actions.
 func (a Actor) Person() error {
@@ -49,7 +65,7 @@ func (a Actor) Person() error {
 		return errSignIn
 	}
 	if a.KeyID != "" {
-		return fail(403, "session_required", "This needs a signed-in person, not an API key")
+		return errSession
 	}
 	return nil
 }
@@ -84,45 +100,161 @@ func scopeFor(need level) string {
 	return ScopeWrite
 }
 
-// workspaceRole returns the caller's role after checking the needed level.
-func (s *Service) workspaceRole(ctx context.Context, q *store.Q, a Actor, workspaceID string, need level) (string, error) {
-	if a.UserID == "" {
-		return "", errSignIn
-	}
-	var role string
-	err := q.Get(ctx, &role, `SELECT role FROM workspace_members WHERE workspace_id = ? AND user_id = ?`, workspaceID, a.UserID)
-	if err != nil {
-		return "", orNotFound(err)
-	}
-	if workspaceLevel(role) < need || !a.allows(scopeFor(need)) || (need > canRead && a.limited()) {
-		return "", errForbidden
+// permits checks a level the caller has against the one that is needed. What
+// needs manage is not possible with an API key.
+func (a Actor) permits(got, need level) error {
+	if got < need || !a.allows(scopeFor(need)) {
+		return errForbidden
 	}
 	if need == canManage && a.KeyID != "" {
+		return errSession
+	}
+	return nil
+}
+
+// usable is the level that the caller can use with the key at hand.
+func (a Actor) usable(got level) level {
+	if a.KeyID == "" {
+		return got
+	}
+	if !a.allows(ScopeWrite) {
+		return min(got, canRead)
+	}
+	return min(got, canWrite)
+}
+
+type membership struct {
+	Role    string `db:"role"`
+	Limited bool   `db:"limited"`
+}
+
+// membership is the caller's place in a workspace. For an agent it is the lower
+// one of its own and its owner's. A limited key makes it limited as well.
+func (s *Service) membership(ctx context.Context, q *store.Q, a Actor, workspaceID string) (membership, error) {
+	if a.UserID == "" {
+		return membership{}, errSignIn
+	}
+	var rows []struct {
+		membership
+		OwnerID     *string `db:"owner_id"`
+		OwnerMember bool    `db:"owner_member"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT wm.role, wm.limited, CASE WHEN u.id = wm.user_id THEN u.owner_id END AS owner_id, u.id <> wm.user_id AS owner_member
+		FROM users u JOIN workspace_members wm ON wm.user_id = u.id OR wm.user_id = u.owner_id
+		WHERE u.id = ? AND wm.workspace_id = ?`, a.UserID, workspaceID); err != nil {
+		return membership{}, err
+	}
+	var own, owner *membership
+	var agent bool
+	for i, r := range rows {
+		if r.OwnerMember {
+			owner = &rows[i].membership
+		} else {
+			own, agent = &rows[i].membership, r.OwnerID != nil
+		}
+	}
+	if own == nil || (agent && owner == nil) {
+		return membership{}, errNotFound
+	}
+	m := *own
+	if agent {
+		if workspaceLevel(owner.Role) < workspaceLevel(m.Role) {
+			m.Role = owner.Role
+		}
+		m.Limited = m.Limited || owner.Limited
+	}
+	m.Limited = m.Limited || a.limited()
+	return m, nil
+}
+
+// limitedIn reports whether the caller sees only some projects of the
+// workspace, because of their membership, their key or, for an agent, its owner.
+// The shared wiki, workspace templates and filters without a project do not
+// exist for them.
+func (s *Service) limitedIn(ctx context.Context, q *store.Q, a Actor, workspaceID string) (bool, error) {
+	m, err := s.membership(ctx, q, a, workspaceID)
+	return m.Limited, err
+}
+
+// workspaceRole returns the caller's role after checking the needed level.
+// Limited callers can only read a workspace; what they write belongs to a project.
+func (s *Service) workspaceRole(ctx context.Context, q *store.Q, a Actor, workspaceID string, need level) (string, error) {
+	m, err := s.membership(ctx, q, a, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	if m.Limited && need > canRead {
 		return "", errForbidden
 	}
-	return role, nil
+	return m.Role, a.permits(workspaceLevel(m.Role), need)
+}
+
+// writesSomewhere checks that the caller can write in the workspace or in one
+// of its projects, for things that find their place later, such as an upload.
+func (s *Service) writesSomewhere(ctx context.Context, q *store.Q, a Actor, workspaceID string) error {
+	m, err := s.membership(ctx, q, a, workspaceID)
+	if err != nil {
+		return err
+	}
+	if !m.Limited {
+		return a.permits(workspaceLevel(m.Role), canWrite)
+	}
+	f := filter{args: []any{a.UserID}}
+	f.add("p.workspace_id = ?", workspaceID)
+	f.add(levelSQL + " >= 2")
+	if a.limited() {
+		f.in("p.id", a.Projects)
+	}
+	var n int
+	if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM projects p `+projectJoins+` WHERE `+f.String(), f.args...); err != nil {
+		return err
+	}
+	if n == 0 {
+		return errForbidden
+	}
+	return a.permits(canWrite, canWrite)
+}
+
+// seesEmails reports whether the caller sees the addresses of other people:
+// viewers and limited callers do not.
+func (m membership) seesEmails() bool { return !m.Limited && workspaceLevel(m.Role) > canRead }
+
+// hideEmail removes the address of someone else unless the caller may see it.
+func (m membership) hideEmail(a Actor, u *User) {
+	if u.ID != a.UserID && !m.seesEmails() {
+		u.Email = nil
+	}
 }
 
 type projectAccess struct {
 	Project Project
-	Level   level
+	// Level is what the person or agent may do, whatever key they use.
+	Level level
 	// WorkspaceRole is the caller's role in the project's workspace.
 	WorkspaceRole string
 }
 
-const levelSQL = `CASE
-	WHEN wm.role IN ('owner', 'admin') THEN 3
-	WHEN pm.role = 'lead' AND wm.role <> 'viewer' THEN 3
-	WHEN p.visibility = 'private' AND pm.role IS NULL THEN 0
-	WHEN pm.role = 'viewer' OR wm.role = 'viewer' THEN 1
-	ELSE 2 END`
+// levelSQL is the level of member wm in project p, from 0 to 3. For an agent it
+// is the lower one of its own and its owner's. Where p is null, as for pages of
+// the shared wiki, it is the level there, which is 0 for limited members.
+const levelSQL = `(SELECT MIN(CASE
+	WHEN lm.user_id IS NULL THEN 0
+	WHEN lm.role IN ('owner', 'admin') THEN 3
+	WHEN lp.role IS NULL AND (lm.limited OR p.visibility = 'private') THEN 0
+	WHEN lm.role = 'viewer' OR lp.role = 'viewer' THEN 1
+	WHEN lp.role = 'lead' THEN 3
+	ELSE 2 END)
+	FROM users la JOIN users lu ON lu.id IN (la.id, la.owner_id)
+	LEFT JOIN workspace_members lm ON lm.workspace_id = wm.workspace_id AND lm.user_id = lu.id
+	LEFT JOIN project_members lp ON lp.project_id = p.id AND lp.user_id = lu.id
+	WHERE la.id = wm.user_id)`
 
 const projectJoins = `JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
 	LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id`
 
-// project loads a project and checks access. Projects the caller cannot see
-// are reported as missing.
-func (s *Service) project(ctx context.Context, q *store.Q, a Actor, projectID string, need level) (projectAccess, error) {
+// anyProject loads a project and checks access, also when it is archived.
+// Projects the caller cannot see are reported as missing.
+func (s *Service) anyProject(ctx context.Context, q *store.Q, a Actor, projectID string, need level) (projectAccess, error) {
 	if a.UserID == "" {
 		return projectAccess{}, errSignIn
 	}
@@ -139,13 +271,20 @@ func (s *Service) project(ctx context.Context, q *store.Q, a Actor, projectID st
 	if got == none || !a.reaches(projectID) {
 		return projectAccess{}, errNotFound
 	}
-	if got < need || !a.allows(scopeFor(need)) || (need == canManage && a.KeyID != "") {
-		return projectAccess{}, errForbidden
-	}
-	if need == canWrite && row.ArchivedAt != nil {
-		return projectAccess{}, fail(409, "archived", "The project is archived")
+	if err := a.permits(got, need); err != nil {
+		return projectAccess{}, err
 	}
 	return projectAccess{Project: row.Project, Level: got, WorkspaceRole: row.WsRole}, nil
+}
+
+// project is anyProject for work inside a project: an archived one can only be
+// read.
+func (s *Service) project(ctx context.Context, q *store.Q, a Actor, projectID string, need level) (projectAccess, error) {
+	acc, err := s.anyProject(ctx, q, a, projectID, need)
+	if err == nil && need > canRead && acc.Project.ArchivedAt != nil {
+		return projectAccess{}, fail(409, "archived", "The project is archived")
+	}
+	return acc, err
 }
 
 // visibleProjects lists the IDs of projects the caller can read.
@@ -167,15 +306,38 @@ func (s *Service) visibleProjects(ctx context.Context, q *store.Q, a Actor, work
 // audience returns the users who may see a project, or the whole workspace
 // when projectID is empty.
 func (s *Service) audience(ctx context.Context, q *store.Q, workspaceID, projectID string) (map[string]bool, error) {
-	var ids []string
-	var err error
 	if projectID == "" {
-		err = q.Select(ctx, &ids, `SELECT user_id FROM workspace_members WHERE workspace_id = ?`, workspaceID)
-	} else {
-		err = q.Select(ctx, &ids, `SELECT wm.user_id FROM projects p JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
-			LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
-			WHERE p.id = ? AND `+levelSQL+` > 0`, projectID)
+		return userSet(ctx, q, `SELECT user_id FROM workspace_members WHERE workspace_id = ?`, workspaceID)
 	}
+	return userSet(ctx, q, `SELECT wm.user_id FROM projects p JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+		WHERE p.id = ? AND `+levelSQL+` > 0`, projectID)
+}
+
+// readers returns the users who may learn about an event.
+func (s *Service) readers(ctx context.Context, q *store.Q, e Event) (map[string]bool, error) {
+	if e.PageID != nil {
+		var n int
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM pages WHERE id = ?`, *e.PageID); err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			return userSet(ctx, q, `SELECT wm.user_id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
+				JOIN workspace_members wm ON wm.workspace_id = sp.workspace_id LEFT JOIN projects p ON p.id = sp.project_id
+				WHERE pg.id = ? AND (`+pageVisible+`)`, *e.PageID)
+		}
+	}
+	if e.ProjectID != nil {
+		return s.audience(ctx, q, e.WorkspaceID, *e.ProjectID)
+	}
+	if subject, _, _ := strings.Cut(e.Kind, "."); subject == "workspace" || subject == "label" {
+		return s.audience(ctx, q, e.WorkspaceID, "")
+	}
+	return userSet(ctx, q, `SELECT user_id FROM workspace_members WHERE workspace_id = ? AND NOT limited`, e.WorkspaceID)
+}
+
+func userSet(ctx context.Context, q *store.Q, query string, args ...any) (map[string]bool, error) {
+	var ids []string
+	err := q.Select(ctx, &ids, query, args...)
 	out := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		out[id] = true

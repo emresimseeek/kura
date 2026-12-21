@@ -59,6 +59,10 @@ func (s *Service) Filters(ctx context.Context, a Actor, workspaceID string) ([]S
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return nil, err
 	}
+	limited, err := s.limitedIn(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {
 		return nil, err
@@ -70,7 +74,7 @@ func (s *Service) Filters(ctx context.Context, a Actor, workspaceID string) ([]S
 	}
 	out := []SavedFilter{}
 	for _, f := range all {
-		if (f.ProjectID == nil && !a.limited()) || (f.ProjectID != nil && slices.Contains(visible, *f.ProjectID)) {
+		if (f.ProjectID == nil && !limited) || (f.ProjectID != nil && slices.Contains(visible, *f.ProjectID)) {
 			f.Query = fromJSON[map[string]string](f.QueryRaw)
 			out = append(out, f)
 		}
@@ -89,7 +93,9 @@ func (s *Service) filterAccess(ctx context.Context, q *store.Q, a Actor, f Saved
 		return none, errForbidden
 	}
 	if f.ProjectID == nil {
-		if a.limited() {
+		if limited, err := s.limitedIn(ctx, q, a, f.WorkspaceID); err != nil {
+			return none, err
+		} else if limited {
 			return none, errNotFound
 		}
 		role, err := s.workspaceRole(ctx, q, a, f.WorkspaceID, need)

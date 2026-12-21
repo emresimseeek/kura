@@ -47,7 +47,7 @@ type PageRef struct {
 }
 
 // space loads a space and checks access. The shared space of a workspace is
-// out of reach for keys that are limited to projects.
+// out of reach for members and keys that are limited to projects.
 func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, need level) (Space, error) {
 	var sp Space
 	err := q.Get(ctx, &sp, `SELECT * FROM spaces WHERE id = ?`, id)
@@ -56,10 +56,14 @@ func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, nee
 	}
 	if sp.ProjectID != nil {
 		_, err = s.project(ctx, q, a, *sp.ProjectID, need)
-	} else if a.limited() {
-		err = errNotFound
 	} else {
-		_, err = s.workspaceRole(ctx, q, a, sp.WorkspaceID, need)
+		var limited bool
+		if limited, err = s.limitedIn(ctx, q, a, sp.WorkspaceID); err == nil && limited {
+			err = errNotFound
+		}
+		if err == nil {
+			_, err = s.workspaceRole(ctx, q, a, sp.WorkspaceID, need)
+		}
 	}
 	if err != nil {
 		return Space{}, err
@@ -67,7 +71,8 @@ func (s *Service) space(ctx context.Context, q *store.Q, a Actor, id string, nee
 	return sp, nil
 }
 
-// anyPage loads a page, also from the trash.
+// anyPage loads a page, also from the trash. A draft does not exist for people
+// who cannot edit the wiki.
 func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, need level) (Page, Space, error) {
 	var spaceID string
 	if err := q.Get(ctx, &spaceID, `SELECT space_id FROM pages WHERE id = ?`, id); err != nil {
@@ -83,8 +88,19 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 		}
 	}
 	var p Page
-	err = q.Get(ctx, &p, `SELECT * FROM pages WHERE id = ?`, id)
-	return p, sp, orNotFound(err)
+	if err := q.Get(ctx, &p, `SELECT * FROM pages WHERE id = ?`, id); err != nil {
+		return Page{}, Space{}, orNotFound(err)
+	}
+	if p.State == "draft" && need < canWrite {
+		var n int
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM pages pg `+pageJoins+` WHERE pg.id = ? AND `+pageVisible, a.UserID, id); err != nil {
+			return Page{}, Space{}, err
+		}
+		if n == 0 {
+			return Page{}, Space{}, errNotFound
+		}
+	}
+	return p, sp, nil
 }
 
 // page loads a page and checks access. With canWrite the row is locked until
@@ -97,14 +113,15 @@ func (s *Service) page(ctx context.Context, q *store.Q, a Actor, id string, need
 	return p, sp, err
 }
 
-// pageJoins and pageVisible limit pages pg to those a user can read. The
-// joins take the user ID. Limited keys need f.in("sp.project_id", a.Projects).
+// pageJoins and pageVisible limit pages pg to those a user can read, which
+// leaves out drafts of a wiki they cannot edit. The joins take the user ID.
+// Limited keys also need f.in("sp.project_id", a.Projects).
 const (
 	pageJoins = `JOIN spaces sp ON sp.id = pg.space_id
 		JOIN workspace_members wm ON wm.workspace_id = sp.workspace_id AND wm.user_id = ?
 		LEFT JOIN projects p ON p.id = sp.project_id
 		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id`
-	pageVisible = `sp.project_id IS NULL OR ` + levelSQL + ` > 0`
+	pageVisible = levelSQL + ` >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END`
 )
 
 // issuePages lists the pages linked to an issue that the caller can read.
