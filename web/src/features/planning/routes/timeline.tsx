@@ -9,7 +9,8 @@ import {
 } from "date-fns";
 import { CalendarCog, ChartNoAxesGantt } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
-import { type DateChange, useReschedule, useScheduleIssues } from "@/api/planning";
+import { useIssues, useUpdateIssue } from "@/api/issues";
+import { canWriteProject } from "@/api/projects";
 import type { Issue } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -20,15 +21,14 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
+import { CutOffNotice, IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { getLocale, t } from "@/i18n";
 import { formatDay, parseDay, toDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
-import { DatesDialog } from "../dates-dialog";
+import { type DateChange, DatesDialog } from "../dates-dialog";
 import { isDated, type Row, timelineRows } from "../timeline-model";
-import { canWrite } from "../writable";
 
 /** Pixels per day. */
 const zooms = { week: 32, month: 12, quarter: 4 };
@@ -65,13 +65,13 @@ export default function TimelineRoute() {
   const zoom: Zoom = stored in zooms ? (stored as Zoom) : "month";
   const dayWidth = zooms[zoom];
   const { filters, setFilters } = useIssueFilters();
-  const issues = useScheduleIssues(workspace.id, { ...filters, project_id: project.id });
-  const reschedule = useReschedule(workspace.id);
+  const issues = useIssues(workspace.id, { ...filters, project_id: project.id });
+  const reschedule = useUpdateIssue();
   const [undated, setUndated] = useState(false);
   const [editing, setEditing] = useState<Issue | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
-  const writable = canWrite(project);
+  const writable = canWriteProject(project);
 
   const items = issues.data?.items ?? [];
   const rows = timelineRows(items, undated);
@@ -157,6 +157,7 @@ export default function TimelineRoute() {
       {writable && (
         <p className="px-4 py-1 text-muted-foreground text-xs">{t("planning.timeline.hint")}</p>
       )}
+      <CutOffNotice list={issues.data} />
       {issues.isPending && <ListSkeleton />}
       {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}
       {issues.data && rows.length === 0 && (

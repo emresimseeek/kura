@@ -1,6 +1,7 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useState } from "react";
 import type { PageNode } from "@/api/types";
 import { useMovePage, usePages, useSpaces } from "@/api/wiki";
+import { LabeledChoice } from "@/components/choice";
 import { FormError } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,14 +12,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { t } from "@/i18n";
 import { useWiki } from "./space";
 import { buildTree, flatten, isWithin } from "./tree-data";
@@ -74,7 +67,7 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
 
   return (
     <form onSubmit={submit} className="grid gap-4">
-      <Choice
+      <LabeledChoice
         label={t("wiki.move.space")}
         value={spaceId}
         onChange={(value) => {
@@ -84,7 +77,7 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
         }}
         options={(spaces.data ?? []).map((space) => ({ value: space.id, label: space.name }))}
       />
-      <Choice
+      <LabeledChoice
         label={t("wiki.move.parent")}
         value={parent}
         onChange={(value) => {
@@ -99,7 +92,7 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
           })),
         ]}
       />
-      <Choice
+      <LabeledChoice
         label={t("wiki.move.position")}
         value={position}
         onChange={setPosition}
@@ -122,33 +115,5 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
         </Button>
       </DialogFooter>
     </form>
-  );
-}
-
-interface ChoiceProps {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: { value: string; label: string }[];
-}
-
-function Choice({ label, value, onChange, options }: ChoiceProps) {
-  const id = useId();
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={id}>{label}</Label>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger id={id} className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
   );
 }

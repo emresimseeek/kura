@@ -78,11 +78,11 @@ export function useTextDraft({ name, current, save, reload }: TextDraftOptions) 
   };
 
   /** True once everything is saved. False after an error, which is in error or conflict. */
-  const send = async (revision: number): Promise<boolean> => {
+  const send = async (revision: number, part?: "title"): Promise<boolean> => {
     if (!draft) return true;
     if (mutation.isPending) return false;
     try {
-      await mutation.mutateAsync({ ...draft, revision });
+      await mutation.mutateAsync(part ? { title: draft.title, revision } : { ...draft, revision });
       return readDraft(key) === null;
     } catch {
       return false;
@@ -99,6 +99,11 @@ export function useTextDraft({ name, current, save, reload }: TextDraftOptions) 
     setTitle: (title: string) => edit({ title }),
     setText: (text: string) => edit({ text }),
     save: () => (conflict ? Promise.resolve(false) : send(draft?.revision ?? current.revision)),
+    /** Saves the title alone. An edited text stays unsaved. */
+    saveTitle: () =>
+      conflict || draft?.title === undefined
+        ? Promise.resolve(false)
+        : send(draft.revision, "title"),
     saving: mutation.isPending,
     error: draft && !conflict ? mutation.error : null,
     /** Someone else saved a newer version, which is in current. */

@@ -8,6 +8,21 @@ const server = "http://127.0.0.1:8080";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  build: {
+    rolldownOptions: {
+      output: {
+        // Changes less often than the app, so browsers keep it after an update.
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor",
+              test: /node_modules\/(?:react|react-dom|scheduler|@tanstack\/(?!react-virtual|virtual)[^/]+|sonner|cn)\//,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       // The server checks Origin, so requests must look like they come from its own address.

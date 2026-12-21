@@ -1,7 +1,8 @@
 import { CircleAlert } from "lucide-react";
+import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { type ErrorMessages, errorMessage } from "@/lib/errors";
+import { type ErrorMessages, errorMessage, markErrorShown } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 
 interface ErrorStateProps {
@@ -36,6 +37,7 @@ export function ErrorState({ error, onRetry, title, messages, className }: Error
 
 /** A server error above or below the fields of a form. Renders nothing without one. */
 export function FormError({ error, messages }: { error: unknown; messages?: ErrorMessages }) {
+  useEffect(() => markErrorShown(error), [error]);
   if (!error) return null;
   return (
     <p role="alert" className="flex items-start gap-1.5 text-destructive text-sm">

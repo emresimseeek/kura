@@ -4,6 +4,7 @@ import { useActivity } from "@/api/activity";
 import { useFindUser } from "@/api/members";
 import { useProjects } from "@/api/projects";
 import type { ActivityEntry, Person } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
@@ -14,7 +15,6 @@ import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { useActivityText } from "../activity-text";
-import { Choice } from "../choice";
 import { DayGroups } from "../day-groups";
 
 const rowClass =

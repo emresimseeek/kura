@@ -18,12 +18,14 @@ import { useProjects } from "@/api/projects";
 import type { Project } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { LogoMark } from "@/components/logo";
 import { ProjectIcon } from "@/components/project-icon";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
+import { modKey } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { CreateProjectDialog } from "./create-dialogs";
 import { navItem } from "./nav-item";
@@ -34,8 +36,6 @@ import { WorkspaceSwitcher } from "./workspace-switcher";
 
 /** Which projects were opened or closed by hand. The open project is expanded by itself. */
 const expanded = persisted<Record<string, boolean>>("projects", {});
-
-export const modKey = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
 
 interface SidebarProps {
   onSearch: () => void;
@@ -51,6 +51,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
   return (
     <>
       <div className="flex h-11 shrink-0 items-center gap-1 px-2">
+        <LogoMark className="mx-1.5" />
         <div className="min-w-0 flex-1">
           <WorkspaceSwitcher />
         </div>

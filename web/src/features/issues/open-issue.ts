@@ -1,6 +1,11 @@
 type Opener = (key: string) => void;
 
-let opener: Opener = () => {};
+/** Screens without the panel, such as the settings, keep what is typed there. */
+const openTab: Opener = (key) => {
+  window.open(`/i/${encodeURIComponent(key)}`, "_blank", "noopener");
+};
+
+let opener = openTab;
 
 /** Opens an issue in the side panel over the current screen. Takes an ID or a key. */
 export function openIssue(key: string) {
@@ -11,6 +16,6 @@ export function openIssue(key: string) {
 export function serveOpenIssue(next: Opener): () => void {
   opener = next;
   return () => {
-    if (opener === next) opener = () => {};
+    if (opener === next) opener = openTab;
   };
 }

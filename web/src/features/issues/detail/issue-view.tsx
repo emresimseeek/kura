@@ -91,7 +91,7 @@ function Loaded({
     >
       <div className="grid min-w-0 content-start gap-3">
         <Notices issue={issue} project={project} lookup={lookup} />
-        <TitleField texts={texts} editable={editable} />
+        <TitleField issue={issue} texts={texts} editable={editable} />
       </div>
       {/* On a page the properties stand beside the text, on small screens above it. */}
       <Properties

@@ -1,5 +1,7 @@
 import {
+  keepPreviousData,
   type QueryClient,
+  queryOptions,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -10,65 +12,15 @@ import { keys } from "./keys";
 import type {
   Burndown,
   ImportResult,
-  IssueList,
-  IssueQuery,
   NotificationList,
   Release,
   ReleaseState,
   SearchKind,
   SearchResult,
-  Space,
   Sprint,
   Trash,
   VelocityEntry,
 } from "./types";
-
-/** One screen shows every match, so this asks for as much as the server gives. */
-export function useScheduleIssues(workspaceId: string, query: IssueQuery, enabled = true) {
-  const full: IssueQuery = { ...query, limit: 5000 };
-  return useQuery({
-    queryKey: keys.issueList(workspaceId, full),
-    queryFn: ({ signal }) => api.get<IssueList>(`/workspaces/${workspaceId}/issues`, full, signal),
-    placeholderData: (previous) => previous,
-    enabled,
-  });
-}
-
-export interface DateChange {
-  id: string;
-  start_date?: string;
-  due_date?: string;
-}
-
-/** Changes the dates of an issue. Lists show the new dates before the server answers. */
-export function useReschedule(workspaceId: string) {
-  const queryClient = useQueryClient();
-  const lists = { queryKey: keys.issues(workspaceId) };
-  return useMutation({
-    mutationFn: ({ id, ...dates }: DateChange) => api.patch(`/issues/${id}`, dates),
-    onMutate: async ({ id, ...dates }: DateChange) => {
-      await queryClient.cancelQueries(lists);
-      const before = queryClient.getQueriesData<IssueList>(lists);
-      queryClient.setQueriesData<IssueList>(lists, (list) =>
-        list?.items
-          ? {
-              ...list,
-              items: list.items.map((item) => (item.id === id ? { ...item, ...dates } : item)),
-            }
-          : list,
-      );
-      return { before };
-    },
-    onError: (_error, _change, context) => {
-      for (const [key, data] of context?.before ?? []) queryClient.setQueryData(key, data);
-    },
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries(lists),
-        queryClient.invalidateQueries({ queryKey: ["issue"] }),
-      ]),
-  });
-}
 
 // Sprints and releases
 
@@ -253,15 +205,26 @@ export function useDeleteNotifications() {
 
 // Search
 
-export function useSearchResults(
-  workspaceId: string,
-  query: { q: string; project_id?: string; kind?: SearchKind },
-) {
-  return useQuery({
-    queryKey: keys.search(workspaceId, query),
+export interface SearchInput {
+  q: string;
+  project_id?: string;
+  kind?: SearchKind;
+}
+
+export function searchQuery(workspaceId: string, input: SearchInput) {
+  return queryOptions({
+    queryKey: keys.search(workspaceId, input),
     queryFn: ({ signal }) =>
-      api.get<SearchResult[]>(`/workspaces/${workspaceId}/search`, query, signal),
-    enabled: query.q !== "",
+      api.get<SearchResult[]>(`/workspaces/${workspaceId}/search`, { ...input }, signal),
+  });
+}
+
+/** Asks from the given length on. While the text changes, the previous matches stay on screen. */
+export function useSearchResults(workspaceId: string, input: SearchInput, minLength = 1) {
+  return useQuery({
+    ...searchQuery(workspaceId, input),
+    enabled: input.q.length >= minLength,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -271,14 +234,6 @@ export function useTrash(workspaceId: string) {
   return useQuery({
     queryKey: keys.trash(workspaceId),
     queryFn: ({ signal }) => api.get<Trash>(`/workspaces/${workspaceId}/trash`, undefined, signal),
-  });
-}
-
-export function useSpaces(workspaceId: string) {
-  return useQuery({
-    queryKey: keys.spaces(workspaceId),
-    queryFn: ({ signal }) =>
-      api.get<Space[]>(`/workspaces/${workspaceId}/spaces`, undefined, signal),
   });
 }
 

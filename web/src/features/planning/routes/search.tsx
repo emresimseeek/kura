@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { SearchKind, SearchResult } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
@@ -14,7 +15,6 @@ import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
-import { Choice } from "../choice";
 import type { PlanningSearch } from "../search";
 
 const kinds: SearchKind[] = ["issue", "page", "comment"];

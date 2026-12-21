@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useCloseSprint, useSaveSprint, useStartSprint } from "@/api/planning";
 import type { Sprint } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DatePicker } from "@/components/date-picker";
 import { FormError } from "@/components/error-state";
@@ -16,7 +17,6 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
-import { Choice } from "./choice";
 
 interface Scope {
   workspaceId: string;

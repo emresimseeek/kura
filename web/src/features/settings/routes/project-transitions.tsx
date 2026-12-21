@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useSetTransitions } from "@/api/projects";
 import type { TransitionInput } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -12,7 +13,6 @@ import {
 } from "@/components/ui/table";
 import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
-import { Picker } from "../components/form";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
@@ -76,8 +76,8 @@ export default function ProjectTransitionsRoute() {
               {project.statuses.map((to) => (
                 <TableCell key={to.id}>
                   {from.id !== to.id && (
-                    <Picker
-                      aria-label={t("settings.transitions.cell", { from: from.name, to: to.name })}
+                    <Choice
+                      label={t("settings.transitions.cell", { from: from.name, to: to.name })}
                       value={cells.get(cellKey(from.id, to.id)) ?? ""}
                       disabled={!manage}
                       options={[

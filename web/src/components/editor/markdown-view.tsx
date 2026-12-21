@@ -17,6 +17,7 @@ import { workspacesQuery } from "@/api/workspaces";
 import { IconButton } from "@/components/icon-button";
 import { openIssue } from "@/features/issues";
 import { t } from "@/i18n";
+import { copyText } from "@/lib/clipboard";
 import type { HighlightNode } from "./code-highlight";
 import { chipAttributes, chipColor, type IssueRefs, useIssueRefs } from "./issue-refs";
 import { parseMarkdown } from "./markdown/blocks";
@@ -297,12 +298,8 @@ function CodeBlock({ language, text }: { language: string | null; text: string }
   }, [copied]);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch {
-      toast.error(t("editor.copyFailed"));
-    }
+    if (await copyText(text)) setCopied(true);
+    else toast.error(t("editor.copyFailed"));
   };
 
   const nodes = language && colored?.text === text ? colored.nodes : [];

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { Logo } from "@/components/logo";
 import { t } from "@/i18n";
 
 /** The centered column of every screen without a session. */
@@ -14,6 +15,7 @@ export function AuthShell({
 }) {
   return (
     <main className="mx-auto flex min-h-full w-full max-w-sm flex-col justify-center gap-6 p-6">
+      <Logo className="mx-auto" />
       <div className="text-center">
         <h1 className="font-semibold text-lg tracking-tight">{title}</h1>
         {description && <p className="mt-1 text-balance text-muted-foreground">{description}</p>}

@@ -2,6 +2,17 @@ import { ApiError } from "@/api/client";
 import type { ErrorCode } from "@/api/types";
 import { t } from "@/i18n";
 
+const shown = new WeakSet<object>();
+
+/** Notes that a screen shows this error, so that no toast repeats it. */
+export function markErrorShown(error: unknown) {
+  if (typeof error === "object" && error !== null) shown.add(error);
+}
+
+export function isErrorShown(error: unknown): boolean {
+  return typeof error === "object" && error !== null && shown.has(error);
+}
+
 /** Texts for one place that say more than the general ones, by code. */
 export type ErrorMessages = Partial<Record<ErrorCode, string>>;
 

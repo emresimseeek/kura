@@ -1,6 +1,5 @@
 import { persisted } from "@/lib/persisted";
-import { en } from "./en";
-import { tr } from "./tr";
+import type { en } from "./en";
 import type { Plural, Translation, VariablesOf } from "./types";
 
 export const locales = ["en", "tr"] as const;
@@ -28,7 +27,16 @@ type Arguments<Key> = [VariablesOf<MessageAt<Key>>] extends [never]
   ? []
   : [variables: Variables<Key>];
 
-const messages: Record<Locale, { [A in Area]: Translation<Messages[A]> }> = { en, tr };
+type Texts = { [A in Area]: Translation<Messages[A]> };
+
+/** Each language is a file of its own, and only the one in use is loaded. */
+const load: Record<Locale, () => Promise<Texts>> = {
+  en: () => import("./en").then((file) => file.en),
+  tr: () => import("./tr").then((file) => file.tr),
+};
+const messages: Partial<Record<Locale, Texts>> = {};
+/** The last language that was loaded, for the time until another one is. */
+let loaded: Locale | undefined;
 
 const stored = persisted<string>("locale", "");
 
@@ -36,15 +44,35 @@ function isLocale(value: string): value is Locale {
   return (locales as readonly string[]).includes(value);
 }
 
-export function getLocale(): Locale {
+function wantedLocale(): Locale {
   const chosen = stored.get();
   if (isLocale(chosen)) return chosen;
   return navigator.language.toLowerCase().startsWith("tr") ? "tr" : "en";
 }
 
+/** Call it before the first text is shown. */
+export async function loadLocale(locale = wantedLocale()) {
+  messages[locale] ??= await load[locale]();
+  loaded = locale;
+}
+
+export function getLocale(): Locale {
+  const wanted = wantedLocale();
+  // Another tab can choose a language that this one has not loaded.
+  return messages[wanted] ? wanted : (loaded ?? wanted);
+}
+
 /** Switches the language. The app is rendered again from the top, so t() needs no hook. */
 export function setLocale(locale: string) {
-  if (isLocale(locale) && locale !== stored.get()) stored.set(locale);
+  if (!isLocale(locale) || locale === stored.get()) return;
+  if (messages[locale]) {
+    stored.set(locale);
+    return;
+  }
+  loadLocale(locale).then(
+    () => stored.set(locale),
+    () => {}, // The language stays, and the next visit tries again.
+  );
 }
 
 export function useLocale(): Locale {
@@ -59,8 +87,10 @@ export function useLocale(): Locale {
 export function t<Key extends MessageKey>(key: Key, ...args: Arguments<Key>): string {
   const locale = getLocale();
   const dot = key.indexOf(".");
-  const area = messages[locale][key.slice(0, dot) as Area] as Record<string, string | Plural>;
-  const message = area[key.slice(dot + 1)] ?? key;
+  const area = messages[locale]?.[key.slice(0, dot) as Area] as
+    | Record<string, string | Plural>
+    | undefined;
+  const message = area?.[key.slice(dot + 1)] ?? key;
   const variables = (args[0] ?? {}) as Record<string, string | number>;
 
   let text: string;

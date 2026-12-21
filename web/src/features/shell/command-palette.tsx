@@ -1,4 +1,3 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import {
   BookOpen,
@@ -16,9 +15,8 @@ import {
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useSignOut } from "@/api/account";
-import { api } from "@/api/client";
-import { keys } from "@/api/keys";
 import { useWorkspaceAccess } from "@/api/members";
+import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { SearchResult } from "@/api/types";
 import { ProjectIcon } from "@/components/project-icon";
@@ -77,13 +75,7 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
   const signOut = useSignOut();
   const params = { slug: workspace.slug };
 
-  const results = useQuery({
-    queryKey: keys.search(workspace.id, { q: query }),
-    queryFn: ({ signal }) =>
-      api.get<SearchResult[]>(`/workspaces/${workspace.id}/search`, { q: query }, signal),
-    enabled: query.length >= 2,
-    placeholderData: keepPreviousData,
-  });
+  const results = useSearchResults(workspace.id, { q: query }, 2);
 
   const openResult = (result: SearchResult) => {
     const pageId = result.kind === "page" ? result.id : result.page_id;

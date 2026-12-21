@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { IterationCw, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useDeleteSprint, useReorder, useSprints } from "@/api/planning";
+import { canWriteProject } from "@/api/projects";
 import type { Sprint, SprintState } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
@@ -15,7 +16,6 @@ import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { IssueProgress } from "../progress";
 import { CloseSprintDialog, SprintDialog } from "../sprint-dialogs";
-import { canWrite } from "../writable";
 
 const order: SprintState[] = ["active", "planned", "closed"];
 
@@ -31,7 +31,7 @@ export default function SprintsRoute() {
   const remove = useDeleteSprint(workspace.id, project.id);
   const reorder = useReorder(workspace.id, project.id, "sprints");
   const [open, setOpen] = useState<Open>(null);
-  const writable = canWrite(project);
+  const writable = canWriteProject(project);
   const close = () => setOpen(null);
   const scope = { workspaceId: workspace.id, projectId: project.id, onClose: close };
   const list = sprints.data ?? [];

@@ -113,12 +113,7 @@ export const IssueRow = memo(function IssueRow({
       </Controls>
       {type && <IssueTypeIcon type={type} className="max-sm:hidden" />}
       {editing ? (
-        <TitleInput
-          issue={issue}
-          onUpdate={onUpdate}
-          onDone={onEditDone}
-          className="h-7 min-w-0 flex-1"
-        />
+        <TitleInput issue={issue} onDone={onEditDone} className="h-7 min-w-0 flex-1" />
       ) : (
         <PanelLink
           issueKey={issue.key}

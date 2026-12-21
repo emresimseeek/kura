@@ -111,7 +111,7 @@ export function CardFace({
         </span>
       </div>
       {editing ? (
-        <TitleInput issue={issue} onUpdate={onUpdate} onDone={onEditDone} className="h-7" />
+        <TitleInput issue={issue} onDone={onEditDone} className="h-7" />
       ) : (
         <PanelLink
           issueKey={issue.key}

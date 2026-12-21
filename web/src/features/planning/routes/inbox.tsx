@@ -5,6 +5,7 @@ import { useUnreadCount } from "@/api/notifications";
 import { useDeleteNotifications, useInbox, useMarkRead } from "@/api/planning";
 import type { Notification } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -24,7 +25,6 @@ import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { Choice } from "../choice";
 import { DayGroups } from "../day-groups";
 import { notificationText } from "../notification-text";
 

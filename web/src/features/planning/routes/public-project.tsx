@@ -5,6 +5,7 @@ import { usePublicIssues, usePublicProject } from "@/api/public";
 import type { PublicProject } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
+import { Logo } from "@/components/logo";
 import { ProjectIcon } from "@/components/project-icon";
 import { BoardSkeleton, ListSkeleton } from "@/components/skeletons";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -54,6 +55,7 @@ function Project({ project }: { project: PublicProject }) {
   return (
     <main className="flex h-full flex-col">
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-b px-4 py-3">
+        <Logo className="h-5" />
         <div className="min-w-0 max-w-prose flex-1">
           <h1 className="flex items-center gap-2 font-semibold text-lg tracking-tight">
             <ProjectIcon project={project} className="size-5" />

@@ -25,6 +25,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
+import { modKey } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import type { EditorProps } from "../types";
 import { blockKinds } from "./blocks";
@@ -63,8 +64,7 @@ const marks = [
   { name: "code", label: "editor.code", shortcut: "Mod+E", icon: Code },
 ] as const;
 
-const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent);
-const keysOf = (shortcut: string) => shortcut.replace("Mod", isMac ? "⌘" : "Ctrl");
+const keysOf = (shortcut: string) => shortcut.replace("Mod", modKey);
 
 interface ToolbarProps {
   editor: Editor;

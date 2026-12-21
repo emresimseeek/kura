@@ -1,13 +1,10 @@
 import { ChevronDown, ChevronRight, Package, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import {
-  useDeleteRelease,
-  useReleases,
-  useReorder,
-  useSaveRelease,
-  useScheduleIssues,
-} from "@/api/planning";
+import { useIssues } from "@/api/issues";
+import { useDeleteRelease, useReleases, useReorder, useSaveRelease } from "@/api/planning";
+import { canWriteProject } from "@/api/projects";
 import type { Release, ReleaseState } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DatePicker } from "@/components/date-picker";
 import { Editor, Markdown } from "@/components/editor";
@@ -26,13 +23,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { openIssue } from "@/features/issues";
+import { CutOffNotice, openIssue } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
-import { Choice } from "../choice";
 import { IssueProgress } from "../progress";
-import { canWrite } from "../writable";
 
 const states: ReleaseState[] = ["planned", "released", "archived"];
 
@@ -46,7 +41,7 @@ export default function ReleasesRoute() {
   const reorder = useReorder(workspace.id, project.id, "releases");
   const [open, setOpen] = useState<Open>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const writable = canWrite(project);
+  const writable = canWriteProject(project);
   const close = () => setOpen(null);
 
   const create = writable && (
@@ -146,7 +141,7 @@ export default function ReleasesRoute() {
 function ReleaseDetail({ release }: { release: Release }) {
   const workspace = useWorkspace();
   const project = useProject();
-  const issues = useScheduleIssues(workspace.id, {
+  const issues = useIssues(workspace.id, {
     project_id: project.id,
     release_id: [release.id],
   });
@@ -160,6 +155,7 @@ function ReleaseDetail({ release }: { release: Release }) {
         <p className="text-muted-foreground">{t("planning.release.noNotes")}</p>
       )}
       <h2 className="font-medium">{t("planning.release.issues")}</h2>
+      <CutOffNotice list={issues.data} />
       {issues.isPending && <ListSkeleton rows={3} />}
       {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}
       {issues.data?.items.length === 0 && (
@@ -190,7 +186,7 @@ function ReleaseDetail({ release }: { release: Release }) {
 function ReleaseDialog({ release, onClose }: { release: Release | null; onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto">
+      <DialogContent aria-describedby={undefined}>
         <ReleaseForm release={release} onClose={onClose} />
       </DialogContent>
     </Dialog>

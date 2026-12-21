@@ -1,7 +1,5 @@
-import { zodResolver } from "@hookform/resolvers/zod";
 import { useNavigate } from "@tanstack/react-router";
 import { useForm } from "react-hook-form";
-import { z } from "zod";
 import { limits, projectKeyPattern } from "@/api/limits";
 import { useCreateProject } from "@/api/projects";
 import { useCreateWorkspace } from "@/api/workspaces";
@@ -19,23 +17,13 @@ import {
 import { t } from "@/i18n";
 import { useWorkspace } from "./scope";
 
-const name = z
-  .string()
-  .trim()
-  .min(1, { error: () => t("common.required") })
-  .max(limits.name, { error: () => t("common.tooLong", { count: limits.name }) });
-
-const workspaceForm = z.object({ name });
-const projectForm = z.object({
-  name,
-  key: z
-    .string()
-    .trim()
-    .toUpperCase()
-    .refine((key) => key === "" || projectKeyPattern.test(key), {
-      error: () => t("common.project.keyInvalid"),
-    }),
+/** Call it while rendering, so the texts are in the right language. */
+const nameRules = () => ({
+  validate: (name: string) => name.trim() !== "" || t("common.required"),
+  maxLength: { value: limits.name, message: t("common.tooLong", { count: limits.name }) },
 });
+
+const isKey = (key: string) => key === "" || projectKeyPattern.test(key);
 
 interface DialogProps {
   open: boolean;
@@ -55,11 +43,11 @@ export function CreateWorkspaceDialog({ open, onOpenChange }: DialogProps) {
 function WorkspaceForm({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate();
   const create = useCreateWorkspace();
-  const form = useForm({ resolver: zodResolver(workspaceForm), defaultValues: { name: "" } });
+  const form = useForm({ defaultValues: { name: "" } });
 
-  const submit = form.handleSubmit(async (input) => {
+  const submit = form.handleSubmit(async ({ name }) => {
     try {
-      const workspace = await create.mutateAsync(input);
+      const workspace = await create.mutateAsync({ name: name.trim() });
       onDone();
       await navigate({ to: "/w/$slug", params: { slug: workspace.slug } });
     } catch {
@@ -78,7 +66,7 @@ function WorkspaceForm({ onDone }: { onDone: () => void }) {
         placeholder={t("common.workspace.namePlaceholder")}
         autoComplete="off"
         error={form.formState.errors.name?.message}
-        {...form.register("name")}
+        {...form.register("name", nameRules())}
       />
       <FormError error={create.error} />
       <DialogFooter>
@@ -105,13 +93,15 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
   const workspace = useWorkspace();
   const create = useCreateProject(workspace.id);
   const form = useForm({
-    resolver: zodResolver(projectForm),
     defaultValues: { name: "", key: "" },
   });
 
-  const submit = form.handleSubmit(async (input) => {
+  const submit = form.handleSubmit(async ({ name, key }) => {
     try {
-      const project = await create.mutateAsync({ name: input.name, key: input.key || undefined });
+      const project = await create.mutateAsync({
+        name: name.trim(),
+        key: key.trim().toUpperCase() || undefined,
+      });
       onDone();
       await navigate({
         to: "/w/$slug/p/$projectKey/board",
@@ -133,7 +123,7 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
         placeholder={t("common.project.namePlaceholder")}
         autoComplete="off"
         error={form.formState.errors.name?.message}
-        {...form.register("name")}
+        {...form.register("name", nameRules())}
       />
       <TextField
         label={t("common.project.key")}
@@ -141,7 +131,9 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
         autoComplete="off"
         spellCheck={false}
         error={form.formState.errors.key?.message}
-        {...form.register("key")}
+        {...form.register("key", {
+          validate: (key) => isKey(key.trim().toUpperCase()) || t("common.project.keyInvalid"),
+        })}
       />
       <FormError error={create.error} messages={{ exists: t("common.project.keyTaken") }} />
       <DialogFooter>

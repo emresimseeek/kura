@@ -96,7 +96,7 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
         </>
       )}
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>
               {t(editing === "new" ? "wiki.templates.create" : "wiki.templates.edit")}

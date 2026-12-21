@@ -44,9 +44,12 @@ export function userLink(
     : null;
 }
 
-/** A path on this site. "//host" and "/\host" lead somewhere else. */
+/**
+ * A path on this site. "//host" and "/\host" lead somewhere else, and so does "/", a tab and
+ * "/host", because browsers drop tabs and line breaks from an address.
+ */
 export function isOwnPath(href: string): boolean {
-  return /^\/(?![/\\])/.test(href);
+  return /^\/(?![/\\])[^\t\n\r]*$/.test(href);
 }
 
 /** Only addresses that cannot run code. Everything else is shown as text. */

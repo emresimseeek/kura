@@ -38,8 +38,6 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     [...keys.workspace(workspace), "activity"],
     [...keys.workspace(workspace), "search"],
   ];
-  // The running timer is shown on every screen.
-  if (kind.startsWith("time.")) history.push(keys.timer);
   if (message.page_id) {
     // An issue shows the pages that mention it.
     return [["pages"], ...openItems, keys.trash(workspace), ...history];
@@ -48,7 +46,8 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     // Projects count their issues, and sprints and releases do too. A page shows its issues.
     const stale: QueryKey[] = [keys.issues(workspace), keys.projects(workspace), ["sprint"]];
     if (project) stale.push(keys.project(project));
-    return [...stale, ...openItems, keys.trash(workspace), ...history];
+    // A started or stopped timer is a change of its issue. It is shown on every screen.
+    return [...stale, ...openItems, keys.timer, keys.trash(workspace), ...history];
   }
   // A project, its settings or its sprints changed, or a member or the workspace itself. The last
   // two can change what the person may see, so nothing of the workspace is kept.

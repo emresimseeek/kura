@@ -84,9 +84,6 @@ export const common: Translation<typeof english> = {
   "issueLink.title": "Issue seç",
   "issueLink.description": "Birden fazla workspace'te {key} key'li bir issue var.",
 
-  "placeholder.title": "Henüz hazır değil",
-  "placeholder.description": "Bu ekran daha sonra eklenecek.",
-
   "nav.main": "Ana menü",
   "nav.skip": "İçeriğe geç",
   "nav.inbox": "Gelen kutusu",

@@ -5,17 +5,16 @@ import { apiUrl } from "@/api/client";
 import { useInstance } from "@/api/instance";
 import { useWorkspaceAccess } from "@/api/members";
 import { useImport } from "@/api/planning";
-import { useProjects } from "@/api/projects";
+import { canWriteProject, useProjects } from "@/api/projects";
 import type { ImportResult, Project, Workspace } from "@/api/types";
 import { useSpaces } from "@/api/wiki";
+import { Choice } from "@/components/choice";
 import { ErrorState, FormError } from "@/components/error-state";
 import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { formatBytes } from "@/lib/format";
-import { Choice } from "./choice";
-import { canWrite } from "./writable";
 
 interface TransferPanelProps {
   workspace: Workspace;
@@ -107,7 +106,7 @@ function Import({
   const [chosen, setChosen] = useState(initial);
   const [key, setKey] = useState("");
 
-  const writable = projects.filter(canWrite);
+  const writable = projects.filter(canWriteProject);
   const target = writable.find((item) => item.id === chosen) ?? writable[0];
   const csv = file?.name.toLowerCase().endsWith(".csv") ?? false;
   const tooLarge = file !== null && file.size > maxBytes;

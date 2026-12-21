@@ -12,6 +12,7 @@ import {
 import { useProjects } from "@/api/projects";
 import type { Invitation, InvitationRole, Member, WorkspaceRole } from "@/api/types";
 import { canManageWorkspace } from "@/api/workspaces";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
-import { CheckRow, CopyField, Form, Modal, Picker, SelectField } from "../components/form";
+import { CheckRow, CopyField, Form, Modal, SelectField } from "../components/form";
 import { Loaded, Rows, RowText, Section } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
@@ -84,8 +85,8 @@ export default function WorkspaceMembersRoute() {
                           {t("settings.members.projects")}
                         </Button>
                       )}
-                      <Picker
-                        aria-label={t("settings.members.roleFor", { name: member.user.name })}
+                      <Choice
+                        label={t("settings.members.roleFor", { name: member.user.name })}
                         value={member.role}
                         options={roles.map(roleOption)}
                         onChange={(role) =>

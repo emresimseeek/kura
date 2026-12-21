@@ -10,6 +10,7 @@ import {
   useWorkspaceAccess,
 } from "@/api/members";
 import type { Member, WorkspaceRole } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { ApiKeys } from "../components/api-keys";
-import { Form, Modal, Picker } from "../components/form";
+import { Form, Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
@@ -70,8 +71,8 @@ export default function WorkspaceAgentsRoute() {
                   )}
                   {manage ? (
                     <>
-                      <Picker
-                        aria-label={t("settings.members.roleFor", { name: member.user.name })}
+                      <Choice
+                        label={t("settings.members.roleFor", { name: member.user.name })}
                         value={member.role}
                         options={(["member", "viewer"] as const).map((value) => ({
                           value,

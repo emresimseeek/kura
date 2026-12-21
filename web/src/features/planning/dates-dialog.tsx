@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { DateChange } from "@/api/planning";
+import type { IssueUpdate } from "@/api/issues";
 import type { Issue } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { t } from "@/i18n";
+
+export type DateChange = Pick<IssueUpdate, "id" | "start_date" | "due_date">;
 
 interface DatesDialogProps {
   issue: Issue | null;

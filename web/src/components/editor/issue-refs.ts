@@ -1,7 +1,6 @@
 import { type UseQueryResult, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { api } from "@/api/client";
-import { keys } from "@/api/keys";
+import { issueQuery } from "@/api/issues";
 import { projectQuery, projectsQuery } from "@/api/projects";
 import type { IssueDetail, Status } from "@/api/types";
 import { colorValue } from "@/lib/colors";
@@ -37,11 +36,7 @@ export function useIssueRefs(workspaceId: string | undefined, found: readonly st
   }, [projects, found]);
 
   const issues = useQueries({
-    queries: known.map((key) => ({
-      queryKey: keys.issue(key),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        api.get<IssueDetail>(`/issues/${key}`, undefined, signal),
-    })),
+    queries: known.map((key) => issueQuery(workspaceId ?? "", key)),
     combine: issuesOf,
   });
   const projectIds = [...new Set(issues.flatMap((issue) => (issue ? [issue.projectId] : [])))];

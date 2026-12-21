@@ -5,13 +5,7 @@ import { useAccount } from "@/api/account";
 import { useProjects } from "@/api/projects";
 import type { Workspace } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Choice } from "@/components/choice";
 import { Frame } from "@/features/shell/frame";
 import { navItem } from "@/features/shell/nav-item";
 import { lastWorkspace } from "@/features/shell/scope";
@@ -75,7 +69,9 @@ function WorkspaceGroups({
     <>
       <Group title={t("settings.group.workspace")} pages={workspacePages} params={params}>
         {workspaces.length > 1 && (
-          <Picker
+          <Choice
+            size="sm"
+            className="mb-1.5 w-full"
             label={t("settings.chooseWorkspace")}
             value={workspace.slug}
             options={workspaces.map((item) => ({ value: item.slug, label: item.name }))}
@@ -91,7 +87,9 @@ function WorkspaceGroups({
           pages={projectPages}
           params={{ ...params, projectKey: project.key }}
         >
-          <Picker
+          <Choice
+            size="sm"
+            className="mb-1.5 w-full"
             label={t("settings.chooseProject")}
             value={project.key}
             options={projects.map((item) => ({ value: item.key, label: item.name }))}
@@ -134,29 +132,5 @@ function Group({ title, pages, params, children }: GroupProps) {
         ))}
       </ul>
     </section>
-  );
-}
-
-interface PickerProps {
-  label: string;
-  value: string;
-  options: { value: string; label: string }[];
-  onChange: (value: string) => void;
-}
-
-function Picker({ label, value, options, onChange }: PickerProps) {
-  return (
-    <Select value={value} onValueChange={onChange}>
-      <SelectTrigger aria-label={label} size="sm" className="mb-1.5 w-full">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
   );
 }

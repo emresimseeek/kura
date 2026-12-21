@@ -1,5 +1,6 @@
 import { Check, Copy } from "lucide-react";
 import { type ComponentProps, type FormEvent, type ReactNode, useId, useState } from "react";
+import { Choice } from "@/components/choice";
 import { FormError } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -13,68 +14,22 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 
-export interface Option {
-  value: string;
-  label: ReactNode;
-}
-
-// The select component has no empty value, so "" travels under this name.
-const empty = "__empty__";
-
-interface PickerProps {
-  value: string;
-  onChange: (value: string) => void;
-  options: readonly Option[];
-  id?: string;
-  "aria-label"?: string;
-  disabled?: boolean;
-  className?: string;
-}
-
-export function Picker({ value, onChange, options, className, disabled, ...trigger }: PickerProps) {
-  return (
-    <Select
-      value={value || empty}
-      onValueChange={(next) => onChange(next === empty ? "" : next)}
-      disabled={disabled}
-    >
-      <SelectTrigger className={className} {...trigger}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((option) => (
-          <SelectItem key={option.value} value={option.value || empty}>
-            {option.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
 export function SelectField({
   label,
   description,
-  ...picker
-}: PickerProps & { label: string; description?: ReactNode }) {
+  ...choice
+}: ComponentProps<typeof Choice> & { label: string; description?: ReactNode }) {
   const id = useId();
   return (
     <Field>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Picker id={id} className="w-full" {...picker} />
+      <Choice id={id} className="w-full" {...choice} />
       {description && <FieldDescription>{description}</FieldDescription>}
     </Field>
   );
@@ -190,7 +145,7 @@ export function Modal({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className={cn("max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md", className)}
+        className={cn("sm:max-w-md", className)}
         {...(description ? {} : { "aria-describedby": undefined })}
       >
         <DialogHeader>

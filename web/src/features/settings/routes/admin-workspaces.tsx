@@ -8,10 +8,11 @@ import {
   useAdminWorkspaces,
 } from "@/api/admin";
 import type { AdminWorkspace, AdminWorkspaceDetail, UserKind, WorkspaceRole } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { Form, Modal, Picker, SelectField } from "../components/form";
+import { Form, Modal, SelectField } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
@@ -110,8 +111,8 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
         {(member) => (
           <>
             <RowText title={member.user.name} meta={member.user.email} />
-            <Picker
-              aria-label={t("settings.members.roleFor", { name: member.user.name })}
+            <Choice
+              label={t("settings.members.roleFor", { name: member.user.name })}
               value={member.role}
               options={roleOptions(member.user.kind)}
               onChange={(next) =>

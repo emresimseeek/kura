@@ -74,10 +74,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
 
   return (
     <Dialog open onOpenChange={(open) => !open && onDone(created)}>
-      <DialogContent
-        instant
-        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl"
-      >
+      <DialogContent instant className="grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("issues.create.title")}</DialogTitle>
           <DialogDescription className="sr-only">

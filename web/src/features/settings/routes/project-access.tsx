@@ -2,12 +2,13 @@ import { useState } from "react";
 import { useMembers } from "@/api/members";
 import { useRemoveProjectMember, useSetProjectMember, useUpdateProject } from "@/api/projects";
 import type { ProjectMember, ProjectRole, Visibility } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { CopyField, Form, Modal, Picker, SelectField } from "../components/form";
+import { CopyField, Form, Modal, SelectField } from "../components/form";
 import { Rows, RowText, Section } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
@@ -72,8 +73,8 @@ export default function ProjectAccessRoute() {
               <RowText title={nameOf(member.user_id)} />
               {manage ? (
                 <>
-                  <Picker
-                    aria-label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
+                  <Choice
+                    label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
                     value={member.role}
                     options={roleOptions()}
                     onChange={(role) =>

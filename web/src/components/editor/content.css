@@ -473,3 +473,8 @@
     transform: rotate(360deg);
   }
 }
+
+/* The editor adds its own styles outside of any layer, and those wrap the lines of code. */
+.rich-text.ProseMirror pre:not(.raw-html) {
+  white-space: pre;
+}

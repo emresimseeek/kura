@@ -56,7 +56,8 @@ export function UserPicker({
   const findUser = useFindUser(workspaceId);
   // Someone who left the workspace can still be chosen here, but is not offered again.
   const selected = users.find((user) => user.id === value) ?? findUser(value);
-  const name = value && members.data ? (selected?.name ?? t("common.unknownUser")) : noneLabel;
+  const missing = members.isPending ? t("common.loading") : t("common.unknownUser");
+  const name = value ? (selected?.name ?? missing) : noneLabel;
 
   const choose = (userId: string | null) => {
     onChange(userId);

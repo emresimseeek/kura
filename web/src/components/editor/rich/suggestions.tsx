@@ -9,10 +9,8 @@ import {
   type SuggestionProps,
 } from "@tiptap/suggestion";
 import { FileText } from "lucide-react";
-import { api } from "@/api/client";
-import { keys } from "@/api/keys";
 import { membersQuery } from "@/api/members";
-import type { SearchResult } from "@/api/types";
+import { searchQuery } from "@/api/planning";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -226,13 +224,14 @@ export const Suggestions = Extension.create<{ getContext: GetContext | null }>({
       enabled: () => Boolean(workspaceId()),
       find: async (query, _editor, signal) => {
         const id = workspaceId() ?? "";
-        const search = { q: query.replace(/\]+$/, ""), kind: "page" as const };
-        if (!search.q) return [];
+        const q = query.replace(/\]+$/, "");
+        if (!q) return [];
         const results = await getContext().queryClient.fetchQuery({
-          queryKey: keys.search(id, search),
-          queryFn: () => api.get<SearchResult[]>(`/workspaces/${id}/search`, search, signal),
+          ...searchQuery(id, { q, kind: "page" }),
           retry: false,
         });
+        // The person typed on, and this answer belongs to an older text.
+        if (signal.aborted) return [];
         return results
           .filter(({ kind }) => kind === "page")
           .slice(0, most)

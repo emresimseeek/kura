@@ -19,6 +19,7 @@ import { instanceQuery } from "@/api/instance";
 import { queryClient } from "@/api/query-client";
 import type { Account } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
+import { isOwnPath } from "@/components/editor/references";
 import { ErrorState } from "@/components/error-state";
 import { Spinner } from "@/components/ui/spinner";
 import { parseIssueSearch } from "@/features/issues/search";
@@ -37,7 +38,7 @@ const text = (value: unknown) => (typeof value === "string" && value ? value : u
 /** Only paths on this site, so a crafted sign-in link cannot lead somewhere else. */
 export function safePath(value: unknown): string | undefined {
   const path = text(value);
-  return path && /^\/(?![/\\])/.test(path) ? path : undefined;
+  return path && isOwnPath(path) ? path : undefined;
 }
 
 /** The account, or null without a session. */

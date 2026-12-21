@@ -8,13 +8,13 @@ import {
 } from "@/api/issue-extras";
 import { limits } from "@/api/limits";
 import type { IssueUrl, IssueUrlKind, PullRequestState } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { ListSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
-import { Choice } from "@/features/planning/choice";
 import { t } from "@/i18n";
 import { PullRequestStateMark } from "./pull-request-mark";
 

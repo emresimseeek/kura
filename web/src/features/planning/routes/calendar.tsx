@@ -1,4 +1,12 @@
-import { DndContext, PointerSensor, useDraggable, useDroppable, useSensor } from "@dnd-kit/core";
+import {
+  DndContext,
+  MouseSensor,
+  TouchSensor,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 import {
   addDays,
   addMonths,
@@ -10,7 +18,8 @@ import {
 } from "date-fns";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { type KeyboardEvent, useRef, useState } from "react";
-import { useReschedule, useScheduleIssues } from "@/api/planning";
+import { useIssues, useUpdateIssue } from "@/api/issues";
+import { canWriteProject } from "@/api/projects";
 import type { Issue } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -19,14 +28,13 @@ import { StatusIcon } from "@/components/issue-icons";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
+import { CutOffNotice, IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { getLocale, t } from "@/i18n";
 import { formatDay, parseDay, toDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
 import { groupBy } from "../group";
-import { canWrite } from "../writable";
 
 type View = "month" | "week";
 const storedView = persisted<string>("calendar-view", "month");
@@ -42,10 +50,14 @@ export default function CalendarRoute() {
   const [announcement, setAnnouncement] = useState("");
   const focusNext = useRef<string | null>(null);
   const { filters, setFilters } = useIssueFilters();
-  const issues = useScheduleIssues(workspace.id, { ...filters, project_id: project.id });
-  const reschedule = useReschedule(workspace.id);
-  const sensor = useSensor(PointerSensor, { activationConstraint: { distance: 4 } });
-  const writable = canWrite(project);
+  const issues = useIssues(workspace.id, { ...filters, project_id: project.id });
+  const reschedule = useUpdateIssue();
+  // A finger scrolls the page, and drags only after it rests on a card.
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
+  );
+  const writable = canWriteProject(project);
 
   const first = startOfWeek(view === "month" ? startOfMonth(cursor) : cursor, week);
   const last = endOfWeek(view === "month" ? endOfMonth(cursor) : cursor, week);
@@ -140,11 +152,12 @@ export default function CalendarRoute() {
       {writable && (
         <p className="px-4 pt-2 text-muted-foreground text-xs">{t("planning.calendar.hint")}</p>
       )}
+      <CutOffNotice list={issues.data} />
       {issues.isPending && <ListSkeleton />}
       {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}
       {issues.data && (
         <DndContext
-          sensors={[sensor]}
+          sensors={sensors}
           onDragEnd={({ active, over }) => {
             const issue = items.find((item) => item.id === active.id);
             if (issue && over) move(issue, String(over.id));
@@ -298,7 +311,7 @@ function Card({
       style={transform ? { transform: `translate(${transform.x}px, ${transform.y}px)` } : undefined}
       className={cn(
         "flex h-7 min-w-0 shrink-0 items-center gap-1.5 rounded-md border bg-card px-1.5 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
-        draggable && "cursor-grab touch-none",
+        draggable && "cursor-grab touch-manipulation",
         isDragging && "relative z-10 shadow-md",
       )}
     >

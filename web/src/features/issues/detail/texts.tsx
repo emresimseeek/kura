@@ -1,22 +1,26 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import { use, useRef, useState } from "react";
 import { useSaveIssueTexts, useUploadFile } from "@/api/issues";
-import { limits } from "@/api/limits";
+import { byteLength, limits } from "@/api/limits";
 import type { IssueDetail } from "@/api/types";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, Markdown } from "@/components/editor";
 import { FormError } from "@/components/error-state";
 import { TextConflict } from "@/components/text-conflict";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 import { useTextDraft } from "@/hooks/use-draft";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { modKey } from "@/lib/platform";
 import { openNewIssue } from "../new-issue";
 import { SurfaceContext } from "./parts";
 
-const saveDelay = 800;
-
-/** The title and description, saved a moment after typing stops and when the issue is closed. */
+/**
+ * The title is saved when its field is left, the description only on request. Unsaved text is
+ * kept in the browser.
+ */
 export function useIssueTexts(issue: IssueDetail) {
   const queryClient = useQueryClient();
   const update = useSaveIssueTexts();
@@ -27,38 +31,25 @@ export function useIssueTexts(issue: IssueDetail) {
       update.mutateAsync({ id: issue.id, ...change, description: text }),
     reload: () => queryClient.invalidateQueries({ queryKey: ["issue"] }),
   });
-  const content = `${draft.title}\n${draft.text}`;
-  // After a failure it waits for the next edit or for "Try again".
-  const [failed, setFailed] = useState<string>();
-  const waiting =
-    draft.dirty &&
-    !draft.conflict &&
-    !draft.saving &&
-    draft.title.trim() !== "" &&
-    failed !== content;
-
-  const save = async () => {
-    const saved = await draft.save();
-    setFailed(saved ? undefined : content);
-  };
-  const flush = useEffectEvent(() => {
-    if (waiting) void save();
-  });
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: every edit starts the pause again
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setTimeout(() => flush(), saveDelay);
-    return () => clearTimeout(timer);
-  }, [waiting, content]);
-  useEffect(() => () => flush(), []);
+  /** Changes when the text is thrown away, so that the editor starts again. */
+  const [generation, setGeneration] = useState(0);
+  const titleMissing = draft.title.trim() === "";
+  const tooLarge = byteLength(draft.text) > limits.textBytes;
 
   return {
     ...draft,
-    retry: () => void save(),
-    /** For leaving a field. */
-    saveNow: () => {
-      if (waiting) void save();
+    editorKey: generation,
+    titleMissing,
+    tooLarge,
+    saveTitle: () => {
+      if (!titleMissing) void draft.saveTitle();
+    },
+    save: () => {
+      if (!titleMissing && !tooLarge) void draft.save();
+    },
+    discard: () => {
+      draft.discard();
+      setGeneration((value) => value + 1);
     },
   };
 }
@@ -66,9 +57,17 @@ export function useIssueTexts(issue: IssueDetail) {
 type IssueTexts = ReturnType<typeof useIssueTexts>;
 
 /** The title as the heading of the issue. E puts the cursor in it. */
-export function TitleField({ texts, editable }: { texts: IssueTexts; editable: boolean }) {
+export function TitleField({
+  issue,
+  texts,
+  editable,
+}: {
+  issue: IssueDetail;
+  texts: IssueTexts;
+  editable: boolean;
+}) {
   const input = useRef<HTMLTextAreaElement>(null);
-  const empty = !texts.title.trim();
+  const cancelled = useRef(false);
   // Beside another screen, that screen has the h1.
   const Heading = use(SurfaceContext) === "page" ? "h1" : "h2";
 
@@ -95,19 +94,26 @@ export function TitleField({ texts, editable }: { texts: IssueTexts; editable: b
         maxLength={limits.title}
         aria-label={t("issues.field.title")}
         aria-keyshortcuts="E"
-        aria-invalid={empty}
+        aria-invalid={texts.titleMissing}
         value={texts.title}
         className="-mx-2.5 min-h-9 w-[calc(100%+1.25rem)] resize-none border-transparent py-1 font-semibold text-lg tracking-tight hover:border-input md:text-lg dark:bg-transparent"
         onChange={(event) => texts.setTitle(event.target.value.replaceAll("\n", " "))}
-        onBlur={texts.saveNow}
+        onBlur={() => {
+          if (!cancelled.current) texts.saveTitle();
+          cancelled.current = false;
+        }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key !== "Enter" && event.key !== "Escape") return;
           event.preventDefault();
+          if (event.key === "Escape") {
+            cancelled.current = true;
+            texts.setTitle(issue.title);
+          }
           event.currentTarget.blur();
         }}
       />
-      {empty && (
+      {texts.titleMissing && (
         <p role="alert" className="text-destructive text-xs">
           {t("issues.draft.titleRequired")}
         </p>
@@ -135,11 +141,11 @@ export function DescriptionField({ issue, texts, editable, workspaceId }: Descri
   }
   return (
     <div className="grid gap-2">
-      <SaveState issue={issue} texts={texts} workspaceId={workspaceId} />
       <Editor
+        key={texts.editorKey}
         value={texts.text}
         onChange={texts.setText}
-        onSubmit={texts.saveNow}
+        onSubmit={texts.save}
         placeholder={t("issues.description.placeholder")}
         workspaceId={workspaceId}
         onUpload={upload}
@@ -151,6 +157,7 @@ export function DescriptionField({ issue, texts, editable, workspaceId }: Descri
           if (created) replace(created.key);
         }}
       />
+      <SaveState issue={issue} texts={texts} workspaceId={workspaceId} />
     </div>
   );
 }
@@ -173,7 +180,10 @@ export function useUpload(issueId: string) {
   };
 }
 
+/** What to do with unsaved text. Below the text, so that it does not move while typing. */
 function SaveState({ issue, texts, workspaceId }: Omit<DescriptionFieldProps, "editable">) {
+  const [discarding, setDiscarding] = useState(false);
+  if (!texts.dirty) return null;
   if (texts.conflict) {
     return (
       <>
@@ -190,19 +200,39 @@ function SaveState({ issue, texts, workspaceId }: Omit<DescriptionFieldProps, "e
       </>
     );
   }
-  if (texts.error) {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <FormError error={texts.error} />
-        <Button variant="outline" size="sm" onClick={texts.retry}>
-          {t("common.retry")}
+  return (
+    <div className="sticky bottom-0 z-10 grid gap-2 bg-background py-2">
+      {texts.tooLarge && (
+        <p role="alert" className="text-destructive">
+          {t("issues.draft.tooLarge")}
+        </p>
+      )}
+      <FormError error={texts.error} />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <p role="status" className="mr-auto text-muted-foreground text-xs">
+          {t(texts.saving ? "issues.draft.saving" : "issues.draft.unsaved")}
+        </p>
+        <Button variant="ghost" size="sm" onClick={() => setDiscarding(true)}>
+          {t("issues.draft.discard")}
+        </Button>
+        <Button
+          size="sm"
+          pending={texts.saving}
+          disabled={texts.titleMissing || texts.tooLarge}
+          onClick={texts.save}
+        >
+          {t("common.save")}
+          <Kbd>{modKey} ↵</Kbd>
         </Button>
       </div>
-    );
-  }
-  return (
-    <p role="status" className="sr-only">
-      {texts.saving && t("issues.draft.saving")}
-    </p>
+      <ConfirmDialog
+        open={discarding}
+        onOpenChange={setDiscarding}
+        title={t("issues.draft.discardTitle")}
+        description={t("issues.draft.discardDescription")}
+        confirmLabel={t("issues.draft.discard")}
+        onConfirm={texts.discard}
+      />
+    </div>
   );
 }

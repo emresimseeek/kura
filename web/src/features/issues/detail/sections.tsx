@@ -1,9 +1,8 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Download, FileText, Link2, Paperclip, Plus, Trash2, Unlink } from "lucide-react";
 import { type DragEvent, type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, fileUrl } from "@/api/client";
+import { fileUrl } from "@/api/client";
 import {
   useAddIssueLink,
   useCreateIssue,
@@ -12,15 +11,8 @@ import {
   useLinkPage,
   useUploadFile,
 } from "@/api/issues";
-import { keys } from "@/api/keys";
-import type {
-  Issue,
-  IssueDetail,
-  IssueLinkKind,
-  ProjectDetail,
-  SearchResult,
-  StoredFile,
-} from "@/api/types";
+import { useSearchResults } from "@/api/planning";
+import type { Issue, IssueDetail, IssueLinkKind, ProjectDetail, StoredFile } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -294,14 +286,7 @@ function PagePicker({
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const q = useDebounced(text.trim());
-  const query = { q, kind: "page" as const };
-  const pages = useQuery({
-    queryKey: keys.search(workspaceId, query),
-    queryFn: ({ signal }) =>
-      api.get<SearchResult[]>(`/workspaces/${workspaceId}/search`, query, signal),
-    enabled: q.length >= 2,
-    placeholderData: keepPreviousData,
-  });
+  const pages = useSearchResults(workspaceId, { q, kind: "page" }, 2);
   const label = t("issues.pages.add");
 
   return (

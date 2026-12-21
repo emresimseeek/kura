@@ -83,9 +83,6 @@ export const common = {
   "issueLink.title": "Choose an issue",
   "issueLink.description": "Several workspaces have an issue with the key {key}.",
 
-  "placeholder.title": "Not built yet",
-  "placeholder.description": "This screen is still to come.",
-
   "nav.main": "Main navigation",
   "nav.skip": "Skip to content",
   "nav.inbox": "Inbox",

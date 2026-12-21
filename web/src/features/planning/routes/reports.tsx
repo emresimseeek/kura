@@ -1,6 +1,7 @@
 import { ChartSpline } from "lucide-react";
 import { useState } from "react";
 import { useBurndown, useSprints, useVelocity } from "@/api/planning";
+import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { TextSkeleton } from "@/components/skeletons";
@@ -8,7 +9,6 @@ import { TopBar, useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { Chart } from "../charts";
-import { Choice } from "../choice";
 
 export default function ReportsRoute() {
   const project = useProject();
