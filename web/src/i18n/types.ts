@@ -15,4 +15,5 @@ type TextOf<Message> = Message extends Plural ? Message["one"] | Message["other"
 
 /** The {names} in a message. A plural always takes count. */
 export type VariablesOf<Message> =
-  NamesIn<TextOf<Message>> | (Message extends Plural ? "count" : never);
+  | NamesIn<TextOf<Message>>
+  | (Message extends Plural ? "count" : never);

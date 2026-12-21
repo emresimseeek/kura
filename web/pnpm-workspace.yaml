@@ -1,6 +1,6 @@
-# Versions are exact and at least 14 days old (in minutes), transitive ones too.
-# A security fix that is younger goes into minimumReleaseAgeExclude as
-# name@version, with its advisory in a comment.
+# 14 days, in minutes. It covers transitive packages too. A security fix that
+# is younger goes into minimumReleaseAgeExclude as name@version, with its
+# advisory in a comment.
 minimumReleaseAge: 20160
 minimumReleaseAgeStrict: true
 minimumReleaseAgeIgnoreMissingTime: false

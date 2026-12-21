@@ -239,7 +239,16 @@ export interface ActivityEntry {
 }
 
 export type Color =
-  "gray" | "red" | "orange" | "amber" | "green" | "teal" | "blue" | "indigo" | "purple" | "pink";
+  | "gray"
+  | "red"
+  | "orange"
+  | "amber"
+  | "green"
+  | "teal"
+  | "blue"
+  | "indigo"
+  | "purple"
+  | "pink";
 
 export interface Label {
   id: string;
@@ -331,7 +340,14 @@ export interface Transition extends TransitionInput {
 }
 
 export type CustomFieldType =
-  "text" | "number" | "date" | "checkbox" | "select" | "multi_select" | "user" | "url";
+  | "text"
+  | "number"
+  | "date"
+  | "checkbox"
+  | "select"
+  | "multi_select"
+  | "user"
+  | "url";
 
 export type FieldValue = string | number | boolean | string[] | null;
 
@@ -567,7 +583,8 @@ export interface Timer extends TimeEntry {
 }
 
 export type TimeEntryInput =
-  { note?: string; started_at?: number; seconds?: number } | { note?: string; start: true };
+  | { note?: string; started_at?: number; seconds?: number }
+  | { note?: string; start: true };
 
 // Comments, files, history
 
