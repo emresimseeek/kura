@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -152,9 +153,15 @@ func serve(ctx context.Context) error {
 	handler := api.New(s, web.Files())
 	handler.Mux.Handle("/mcp", mcp.Handler(s, api.ActorOf))
 	server := &http.Server{
-		Addr: s.Cfg.Addr, Handler: handler,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		ErrorLog: slog.NewLogLogger(s.Log.Handler(), slog.LevelWarn),
+	}
+	// Nothing may start when the address is taken, perhaps by another Kura on
+	// the same data.
+	listener, err := net.Listen("tcp", s.Cfg.Addr)
+	if err != nil {
+		return err
 	}
 	// Background work must end before the database closes.
 	work, stopWork := context.WithCancel(ctx)
@@ -164,7 +171,7 @@ func serve(ctx context.Context) error {
 	running.Go(func() { jobs.Run(work, s) })
 
 	failed := make(chan error, 1)
-	go func() { failed <- server.ListenAndServe() }()
+	go func() { failed <- server.Serve(listener) }()
 	s.Log.Info("Kura is running", "url", s.Cfg.BaseURL, "address", s.Cfg.Addr, "database", s.DB.Dialect, "version", s.Version)
 
 	select {
