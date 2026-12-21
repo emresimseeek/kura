@@ -8,7 +8,7 @@ import { useImport } from "@/api/planning";
 import { canWriteProject, useProjects } from "@/api/projects";
 import type { ImportResult, Project, Workspace } from "@/api/types";
 import { useSpaces } from "@/api/wiki";
-import { Choice } from "@/components/choice";
+import { Choice, LabeledChoice } from "@/components/choice";
 import { ErrorState, FormError } from "@/components/error-state";
 import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
@@ -141,12 +141,11 @@ function Import({
         }}
       />
       {file && csv && target && (
-        <Choice
+        <LabeledChoice
           label={t("planning.transfer.into")}
           value={target.id}
           onChange={setChosen}
           options={writable.map((item) => ({ value: item.id, label: item.name }))}
-          className="w-full"
         />
       )}
       {file && !csv && (

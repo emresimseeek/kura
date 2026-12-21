@@ -177,6 +177,11 @@
       white-space: pre;
     }
 
+    /* Leaves the first line free of the tools. */
+    & .code-block > pre {
+      padding-top: 2rem;
+    }
+
     & .code-tools {
       position: absolute;
       top: 0.3125rem;
