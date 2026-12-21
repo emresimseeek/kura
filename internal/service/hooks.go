@@ -401,6 +401,9 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	if err := q.Get(ctx, &person, `SELECT COALESCE(MAX(id), '') FROM events WHERE `+column+` = ? AND via = 'web'`, id); err != nil {
 		return noWake, err
 	}
+	// An event that is not written yet comes after all others. IDs have no g, and
+	// it sorts behind them in every collation.
+	before := firstNonEmpty(e.ID, "g")
 	for _, limit := range []struct {
 		column, value, since string
 		most                 int
@@ -411,7 +414,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM events e JOIN users u ON u.id = e.actor_id
 			WHERE e.`+limit.column+` = ? AND e.id > ? AND e.id < ? AND e.kind IN ('agent.assigned', 'mentioned') AND e.new_value = ?
-				AND u.kind = 'agent' AND u.id <> e.new_value`, limit.value, limit.since, firstNonEmpty(e.ID, "~"), agentID); err != nil {
+				AND u.kind = 'agent' AND u.id <> e.new_value`, limit.value, limit.since, before, agentID); err != nil {
 			return noWake, err
 		}
 		if n >= limit.most {
