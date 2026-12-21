@@ -232,4 +232,13 @@ export const planning = {
   "activity.revision": "{actor} restored version {number}",
   "activity.field": "{actor} changed a custom field",
   "activity.changed": "{actor} made a change",
+  "inbox.mentions": "Mentions",
+  "inbox.noMentions": "No mentions",
+  "home.next": "My next issues",
+  "home.week": "This week",
+  "home.unread": "Unread",
+  "home.activity": "Recent activity",
+  "home.noNext": "No other open issues are assigned to you.",
+  "home.noWeek": "Nothing of yours is due or starts this week.",
+  "home.noUnread": "You are up to date.",
 } as const;

@@ -1,3 +1,4 @@
+export { CreateProjectDialog } from "./create-dialogs";
 export {
   lastWorkspace,
   useOptionalProject,

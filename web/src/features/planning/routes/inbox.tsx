@@ -1,4 +1,3 @@
-import { useNavigate } from "@tanstack/react-router";
 import { CheckCheck, ChevronDown, Inbox, Mail, MailOpen, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
@@ -19,47 +18,42 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
-import { openIssue } from "@/features/issues";
-import { TopBar, useWorkspace } from "@/features/shell";
+import { TopBar } from "@/features/shell";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
 import { notificationText } from "../notification-text";
+import { useOpenNotification } from "../use-open-notification";
 
 export default function InboxRoute() {
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [filter, setFilter] = useState<string>();
+  const [mentions, setMentions] = useState(false);
   const [clearing, setClearing] = useState<"read" | "all" | null>(null);
-  const here = useWorkspace();
   const workspaces = useWorkspaces().data ?? [];
-  const inbox = useInbox({ unread: unreadOnly, workspaceId: filter });
+  const inbox = useInbox({ unread: unreadOnly, mentions, workspaceId: filter });
   const unread = useUnreadCount();
   const mark = useMarkRead();
   const remove = useDeleteNotifications();
-  const navigate = useNavigate();
+  const open = useOpenNotification();
 
   const items = inbox.data?.pages.flatMap((page) => page.items) ?? [];
   const ids = (group: Notification[]) => group.map((item) => item.id);
   const unreadItems = items.filter((item) => item.read_at === null);
-  const filtered = unreadOnly || filter !== undefined;
+  const filtered = unreadOnly || mentions || filter !== undefined;
+  // Some of what arrived is left out, so "all" can only mean what is shown.
+  const narrowed = mentions || filter !== undefined;
 
   // The server changes the whole inbox or the notifications it is given. So with a filter only
   // what is on screen changes, and the buttons say so.
-  const markAll = () => mark.mutate(filter ? { ids: ids(unreadItems) } : { all: true });
+  const markAll = () => mark.mutate(narrowed ? { ids: ids(unreadItems) } : { all: true });
   const clear = (what: "read" | "all") => {
     if (!filtered) return remove.mutateAsync(what === "read" ? { read: true } : { all: true });
     const chosen = what === "read" ? items.filter((item) => item.read_at !== null) : items;
     return remove.mutateAsync({ ids: ids(chosen) });
-  };
-
-  const open = (item: Notification) => {
-    if (item.read_at === null) mark.mutate({ ids: [item.id] });
-    const { issue_id: issue, page_id: page, workspace_id: workspaceId } = item.event;
-    if (issue && workspaceId === here.id) openIssue(issue);
-    else if (issue) void navigate({ to: "/i/$ref", params: { ref: issue } });
-    else if (page) void navigate({ to: "/p/$id", params: { id: page } });
   };
 
   return (
@@ -67,10 +61,10 @@ export default function InboxRoute() {
       <TopBar
         title={t("common.nav.inbox")}
         actions={
-          (filter ? unreadItems.length > 0 : unread > 0) && (
+          (narrowed ? unreadItems.length > 0 : unread > 0) && (
             <Button variant="outline" onClick={markAll}>
               <CheckCheck aria-hidden="true" />
-              {t(filter ? "planning.inbox.markShown" : "planning.inbox.markAll")}
+              {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
             </Button>
           )
         }
@@ -88,6 +82,9 @@ export default function InboxRoute() {
           <ToggleGroupItem value="all">{t("planning.inbox.all")}</ToggleGroupItem>
           <ToggleGroupItem value="unread">{t("planning.inbox.unread")}</ToggleGroupItem>
         </ToggleGroup>
+        <Toggle variant="outline" size="sm" pressed={mentions} onPressedChange={setMentions}>
+          {t("planning.inbox.mentions")}
+        </Toggle>
         {workspaces.length > 1 && (
           <Choice
             label={t("planning.inbox.workspace")}
@@ -126,7 +123,13 @@ export default function InboxRoute() {
       {inbox.data && items.length === 0 && (
         <EmptyState
           icon={Inbox}
-          title={t(unreadOnly ? "planning.inbox.noUnread" : "planning.inbox.emptyTitle")}
+          title={t(
+            mentions
+              ? "planning.inbox.noMentions"
+              : unreadOnly
+                ? "planning.inbox.noUnread"
+                : "planning.inbox.emptyTitle",
+          )}
           description={t("planning.inbox.emptyDescription")}
           action={
             filtered && (
@@ -134,6 +137,7 @@ export default function InboxRoute() {
                 variant="outline"
                 onClick={() => {
                   setUnreadOnly(false);
+                  setMentions(false);
                   setFilter(undefined);
                 }}
               >

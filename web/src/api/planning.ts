@@ -12,6 +12,7 @@ import { keys } from "./keys";
 import type {
   Burndown,
   ImportResult,
+  NotificationKind,
   NotificationList,
   Release,
   ReleaseState,
@@ -155,15 +156,26 @@ export function useVelocity(projectId: string) {
 const inboxPage = 50;
 
 /** Leave workspaceId out for every workspace. */
-export function useInbox({ unread, workspaceId }: { unread: boolean; workspaceId?: string }) {
+export function useInbox({
+  unread,
+  mentions,
+  workspaceId,
+}: {
+  unread: boolean;
+  /** Only where the person was mentioned. */
+  mentions?: boolean;
+  workspaceId?: string;
+}) {
+  const kind: NotificationKind[] | undefined = mentions ? ["mentioned"] : undefined;
   return useInfiniteQuery({
-    queryKey: keys.notificationList({ unread, workspace_id: workspaceId }),
+    queryKey: keys.notificationList({ unread, workspace_id: workspaceId, kind }),
     queryFn: ({ pageParam, signal }) =>
       api.get<NotificationList>(
         "/me/notifications",
         {
           unread: unread || undefined,
           workspace_id: workspaceId,
+          kind,
           before: pageParam,
           limit: inboxPage,
         },

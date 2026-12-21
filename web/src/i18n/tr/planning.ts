@@ -231,4 +231,13 @@ export const planning: Translation<typeof english> = {
   "activity.revision": "{actor} {number} sürümüne döndü",
   "activity.field": "{actor} özel bir alanı değiştirdi",
   "activity.changed": "{actor} değişiklik yaptı",
+  "inbox.mentions": "Bahsedilmeler",
+  "inbox.noMentions": "Senden bahseden yok",
+  "home.next": "Sıradaki issue'larım",
+  "home.week": "Bu hafta",
+  "home.unread": "Okunmamış",
+  "home.activity": "Son hareketler",
+  "home.noNext": "Sana atanmış başka açık issue yok.",
+  "home.noWeek": "Bu hafta başlayan ya da biten işin yok.",
+  "home.noUnread": "Okunmamış bildirimin yok.",
 };

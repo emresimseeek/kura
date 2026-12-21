@@ -190,6 +190,12 @@ const workspaceRoute = createRoute({
 const workspaceHomeRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/",
+  component: screen(() => import("@/features/planning/routes/home")),
+});
+
+const projectsRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/projects",
   component: screen(() => import("@/features/shell/routes/workspace-home")),
 });
 
@@ -521,6 +527,7 @@ const routeTree = rootRoute.addChildren([
     pageLinkRoute,
     workspaceRoute.addChildren([
       workspaceHomeRoute,
+      projectsRoute,
       inboxRoute,
       myIssuesRoute,
       searchRoute,

@@ -4,7 +4,9 @@ import {
   CircleDot,
   CircleUserRound,
   FileText,
+  FolderKanban,
   History,
+  House,
   Inbox,
   LogOut,
   MessageSquare,
@@ -168,6 +170,12 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
                 void navigate({ to: view.to, params: { ...params, projectKey: current.key } });
               }),
             )}
+          {item(t("common.nav.home"), <House aria-hidden="true" />, () => {
+            void navigate({ to: "/w/$slug", params });
+          })}
+          {item(t("common.nav.projects"), <FolderKanban aria-hidden="true" />, () => {
+            void navigate({ to: "/w/$slug/projects", params });
+          })}
           {item(t("common.nav.inbox"), <Inbox aria-hidden="true" />, () => {
             void navigate({ to: "/w/$slug/inbox", params });
           })}

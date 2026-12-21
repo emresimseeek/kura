@@ -84,6 +84,7 @@ export const common: Translation<typeof english> = {
 
   "nav.main": "Ana menü",
   "nav.skip": "İçeriğe geç",
+  "nav.home": "Ana sayfa",
   "nav.inbox": "Gelen kutusu",
   "nav.unread": "{count} okunmamış bildirim",
   "nav.myIssues": "Issue'larım",

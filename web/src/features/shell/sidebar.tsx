@@ -4,6 +4,7 @@ import {
   ChevronRight,
   CircleUserRound,
   History,
+  House,
   Inbox,
   Lock,
   Plus,
@@ -76,6 +77,17 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
             </button>
           </li>
           <li>
+            <Link
+              to="/w/$slug"
+              params={params}
+              activeOptions={{ exact: true, includeSearch: false }}
+              className={navItem}
+            >
+              <House aria-hidden="true" />
+              {t("common.nav.home")}
+            </Link>
+          </li>
+          <li>
             <Link to="/w/$slug/inbox" params={params} className={navItem}>
               <Inbox aria-hidden="true" />
               {t("common.nav.inbox")}
@@ -130,7 +142,15 @@ function ProjectList() {
   return (
     <section className="mt-4">
       <div className="mb-0.5 flex h-7 items-center pl-2">
-        <h2 className="font-medium text-muted-foreground text-xs">{t("common.nav.projects")}</h2>
+        <h2 className="font-medium text-muted-foreground text-xs">
+          <Link
+            to="/w/$slug/projects"
+            params={{ slug: workspace.slug }}
+            className="rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring data-[status=active]:text-foreground"
+          >
+            {t("common.nav.projects")}
+          </Link>
+        </h2>
         {access.writeShared && (
           <IconButton
             size="icon-xs"
