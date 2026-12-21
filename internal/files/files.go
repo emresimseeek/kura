@@ -93,6 +93,8 @@ func (s *Store) Save(r io.Reader, limit int64) (Blob, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return Blob{}, fmt.Errorf("create folder: %w", err)
 	}
+	placing.RLock()
+	defer placing.RUnlock()
 	if err := os.Rename(tmp.Name(), dst); err != nil {
 		// Windows refuses to replace a file that is open; the content is the same.
 		if info, statErr := os.Stat(dst); statErr != nil || info.Size() != size {

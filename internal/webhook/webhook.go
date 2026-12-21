@@ -45,6 +45,10 @@ func CheckURL(raw string, allowPrivate bool) error {
 	case u.Fragment != "" || bytes.ContainsRune([]byte(raw), '#'):
 		return errors.New("URL must not contain a fragment")
 	}
+	// Names are checked when they are resolved for a delivery.
+	if ip, err := netip.ParseAddr(u.Hostname()); !allowPrivate && (u.Hostname() == "localhost" || (err == nil && blocked(ip))) {
+		return ErrBlockedAddress
+	}
 	return nil
 }
 
