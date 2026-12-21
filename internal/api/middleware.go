@@ -1,0 +1,203 @@
+package api
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+const (
+	sessionCookie = "kura_session"
+	// maxJSON leaves room for the escaping of the longest allowed text.
+	maxJSON = 2 << 20
+)
+
+// exchange is one request with what the middleware learned about it.
+type exchange struct {
+	w         http.ResponseWriter
+	ip, agent string
+	actor     service.Actor
+}
+
+type exchangeKey struct{}
+
+func exchangeOf(ctx context.Context) *exchange {
+	if x, ok := ctx.Value(exchangeKey{}).(*exchange); ok {
+		return x
+	}
+	return &exchange{}
+}
+
+// ActorOf returns the caller. It has no UserID for requests without sign-in,
+// which service methods refuse on their own.
+func ActorOf(ctx context.Context) service.Actor { return exchangeOf(ctx).actor }
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 || w.status < 200 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// logged writes one line per API request and turns panics into errors.
+func (srv *Server) logged(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w}
+		x := &exchange{w: sw, ip: srv.clientIP(r), agent: r.UserAgent()}
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				srv.s.Log.Error("panic", "path", safePath(r.URL.Path), "value", v, "stack", string(debug.Stack()))
+				if sw.status == 0 {
+					writeError(sw, http.StatusInternalServerError, "internal", "Something went wrong on the server")
+				}
+			}
+			if isAPI(r.URL.Path) {
+				srv.s.Log.Info("request", "method", r.Method, "path", safePath(r.URL.Path), "status", sw.status,
+					"ms", time.Since(start).Milliseconds(), "user", x.actor.UserID, "ip", x.ip)
+			}
+		}()
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, x)))
+	})
+}
+
+func isAPI(path string) bool {
+	return strings.HasPrefix(path, "/api/") || path == "/mcp" || strings.HasPrefix(path, "/mcp/")
+}
+
+// safePath hides tokens that are part of a path. Queries are never logged.
+func safePath(path string) string {
+	for _, p := range []string{prefix + "/invitations/", prefix + "/calendar/"} {
+		if strings.HasPrefix(path, p) {
+			return p + "..."
+		}
+	}
+	return path
+}
+
+// clientIP trusts X-Forwarded-For only behind a proxy, and then its last entry,
+// which is the one the proxy itself added.
+func (srv *Server) clientIP(r *http.Request) string {
+	if srv.s.Cfg.TrustProxy {
+		if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
+			last := values[len(values)-1]
+			last = strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])
+			if net.ParseIP(last) != nil {
+				return last
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// The editor and some components set inline styles; scripts come only from here.
+const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
+	"connect-src 'self'; media-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+func secured(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", contentPolicy)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if isAPI(r.URL.Path) {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// authenticated finds the caller of API requests and limits their bodies. An
+// API key that does not work is refused; an expired session only means that
+// nobody is signed in.
+func (srv *Server) authenticated(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAPI(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		x := exchangeOf(r.Context())
+		x.actor = service.Actor{Via: "web", IP: x.ip}
+		if header := r.Header.Get("Authorization"); header != "" {
+			scheme, token, _ := strings.Cut(header, " ")
+			if !strings.EqualFold(scheme, "Bearer") {
+				writeError(w, http.StatusUnauthorized, "unauthenticated", "Use Authorization: Bearer with an API key")
+				return
+			}
+			via := "api"
+			if !strings.HasPrefix(r.URL.Path, "/api/") {
+				via = "mcp"
+			}
+			a, err := srv.s.KeyActor(r.Context(), strings.TrimSpace(token), via, x.ip)
+			if err != nil {
+				srv.writeFailure(w, err)
+				return
+			}
+			x.actor = a
+		} else {
+			// Browsers attach the cookie to any request, so writes must come from our own pages.
+			if err := srv.origins.Check(r); err != nil {
+				writeError(w, http.StatusForbidden, "bad_origin", "This request came from another site")
+				return
+			}
+			if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+				a, err := srv.s.SessionActor(r.Context(), c.Value, x.ip)
+				if status, _, _ := service.StatusOf(err); err != nil && status != http.StatusUnauthorized {
+					srv.writeFailure(w, err)
+					return
+				} else if err == nil {
+					x.actor = a
+				}
+			}
+		}
+		limit := int64(maxJSON)
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			limit = srv.s.Cfg.MaxUploadBytes + 1<<20
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// setSession signs the browser in, or out with an empty token. The server
+// decides when a session ends, so the cookie itself lives as long as allowed.
+func (srv *Server) setSession(ctx context.Context, token string) {
+	c := &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: strings.HasPrefix(srv.s.Cfg.BaseURL, "https://"), MaxAge: 400 * 24 * 3600}
+	if token == "" {
+		c.MaxAge = -1
+	}
+	if x := exchangeOf(ctx); x.w != nil {
+		http.SetCookie(x.w, c)
+	}
+}

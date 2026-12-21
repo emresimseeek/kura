@@ -1,0 +1,88 @@
+package api
+
+import (
+	"context"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+type MemberPath struct {
+	ID     string `path:"id"`
+	UserID string `path:"user_id"`
+}
+
+type nameBody struct {
+	ID   string `path:"id"`
+	Body struct {
+		Name string `json:"name"`
+	}
+}
+
+func registerWorkspaces(r *router) {
+	route(r, "GET", "/workspaces", "List workspaces", func(ctx context.Context, a service.Actor, _ *struct{}) ([]service.Workspace, error) {
+		return r.s.Workspaces(ctx, a)
+	})
+	route(r, "POST", "/workspaces", "Create a workspace", func(ctx context.Context, a service.Actor, in *struct{ Body service.WorkspaceInput }) (service.Workspace, error) {
+		return r.s.CreateWorkspace(ctx, a, in.Body)
+	})
+	route(r, "PATCH", "/workspaces/{id}", "Update a workspace", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.WorkspaceInput
+	}) (service.Workspace, error) {
+		return r.s.UpdateWorkspace(ctx, a, in.ID, in.Body)
+	})
+	action(r, "DELETE", "/workspaces/{id}", "Delete a workspace", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeleteWorkspace(ctx, a, in.ID)
+	})
+
+	route(r, "GET", "/workspaces/{id}/members", "List members", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Member, error) {
+		return r.s.Members(ctx, a, in.ID)
+	})
+	route(r, "PATCH", "/workspaces/{id}/members/{user_id}", "Change a member role", func(ctx context.Context, a service.Actor, in *struct {
+		MemberPath
+		Body struct {
+			Role string `json:"role" enum:"owner,admin,member,viewer"`
+		}
+	}) (service.Member, error) {
+		return r.s.SetMemberRole(ctx, a, in.ID, in.UserID, in.Body.Role)
+	})
+	action(r, "DELETE", "/workspaces/{id}/members/{user_id}", "Remove a member", func(ctx context.Context, a service.Actor, in *MemberPath) error {
+		return r.s.RemoveMember(ctx, a, in.ID, in.UserID)
+	})
+	route(r, "POST", "/workspaces/{id}/agents", "Create an agent", func(ctx context.Context, a service.Actor, in *nameBody) (service.Member, error) {
+		return r.s.CreateAgent(ctx, a, in.ID, in.Body.Name)
+	})
+	route(r, "PATCH", "/agents/{id}", "Rename an agent", func(ctx context.Context, a service.Actor, in *nameBody) (service.User, error) {
+		return r.s.RenameAgent(ctx, a, in.ID, in.Body.Name)
+	})
+
+	route(r, "GET", "/workspaces/{id}/invitations", "List invitations", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Invitation, error) {
+		return r.s.Invitations(ctx, a, in.ID)
+	})
+	type newInvitation struct {
+		service.Invitation
+		URL string `json:"url" doc:"Shown only once"`
+	}
+	route(r, "POST", "/workspaces/{id}/invitations", "Invite someone", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Email string `json:"email"`
+			Role  string `json:"role" enum:"admin,member,viewer"`
+		}
+	}) (newInvitation, error) {
+		inv, url, err := r.s.Invite(ctx, a, in.ID, in.Body.Email, in.Body.Role)
+		return newInvitation{inv, url}, err
+	})
+	action(r, "DELETE", "/invitations/{id}", "Delete an invitation", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeleteInvitation(ctx, a, in.ID)
+	})
+	type tokenPath struct {
+		Token string `path:"token"`
+	}
+	route(r, "GET", "/invitations/{token}", "Show an invitation", func(ctx context.Context, _ service.Actor, in *tokenPath) (service.InvitationInfo, error) {
+		return r.s.InvitationInfo(ctx, in.Token)
+	})
+	route(r, "POST", "/invitations/{token}/accept", "Accept an invitation", func(ctx context.Context, a service.Actor, in *tokenPath) (service.Workspace, error) {
+		return r.s.AcceptInvitation(ctx, a, in.Token)
+	})
+}
