@@ -74,6 +74,12 @@ function State({ system }: { system: System }) {
       <Section title={t("settings.system.storage")}>
         <Facts
           items={[
+            [
+              t("settings.system.files"),
+              storage.backend === "s3"
+                ? t("settings.system.bucket", { name: storage.bucket })
+                : t("settings.system.folder"),
+            ],
             [t("settings.system.writable"), yes(storage.ok)],
             [t("settings.system.used"), formatBytes(storage.files_bytes)],
             [t("settings.system.free"), formatBytes(storage.free_bytes)],

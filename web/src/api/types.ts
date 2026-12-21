@@ -948,7 +948,14 @@ export interface System {
     size_bytes: number;
     latency_ms: number;
   };
-  storage: { ok: boolean; files_bytes: number; free_bytes: number; last_backup_at: number | null };
+  storage: {
+    ok: boolean;
+    backend: "disk" | "s3";
+    bucket: string;
+    files_bytes: number;
+    free_bytes: number;
+    last_backup_at: number | null;
+  };
   jobs: { waiting: number; failed: number };
   webhooks: { waiting: number; failed: number };
   email: { configured: boolean };
