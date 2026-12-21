@@ -1,0 +1,213 @@
+# Architecture
+
+A ten-minute tour of Kura for new contributors. The approved decisions live in
+[docs/design.md](docs/design.md), [docs/api.md](docs/api.md) (the contract
+between server and web app) and [docs/schema.md](docs/schema.md) (the data
+model). Where this guide and those documents differ, the documents win.
+
+---
+
+## The Shape
+
+Kura is one binary: a Go server with the React app embedded in it, on SQLite or
+PostgreSQL, with files on disk.
+
+```text
+browser ──┐
+agents ───┼─► HTTP ─► api / mcp ─► service ──► store ─► SQLite or PostgreSQL
+CLI ──────┘             ▲              │
+                        └── live bus ◄─┴─► jobs (reminders, trash, recurrence)
+                                       └─► files on disk
+```
+
+---
+
+## Packages and Dependency Rules
+
+| Package | Responsibility |
+|---|---|
+| `cmd/kura` | Commands: `serve`, `migrate`, `import`, `user`, `backup` |
+| `internal/api` | REST handlers: decode, authenticate, call a service, encode |
+| `internal/mcp` | MCP tools, over the same service methods |
+| `internal/service` | Rules, permissions, queries, transactions, events |
+| `internal/store` | Connection, dialect differences, migrations, search index |
+| `internal/store/storetest` | Runs a test against every supported database |
+| `internal/live` | In-process hub for live updates |
+| `internal/jobs` | Scheduled work |
+| `internal/importer` | source import |
+| `internal/config` | Settings from the environment |
+| `internal/files` | Content-addressed file storage on disk |
+| `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
+| `internal/mailer` | Plain-text mail over SMTP |
+| `internal/refs` | Finds issue, person and page references in Markdown |
+| `internal/recurrence` | Next date of rules such as `2w` or `1m` |
+| `internal/ics` | Calendar feeds |
+| `web/` | The React app |
+
+Dependencies point one way:
+
+- `api` and `mcp` call `service`. They hold no rules and no SQL.
+- `service` uses `store`, `live`, `config` and the small packages. It knows
+  nothing about handlers or requests.
+- `store` does not decide who may do what, and does not import `service`.
+- `importer` writes through `store` and `files`.
+- `live`, `config`, `files`, `webhook`, `mailer`, `refs`, `recurrence` and `ics`
+  import no other Kura package.
+
+---
+
+## The Path of a Request
+
+1. `api` authenticates the caller: the `kura_session` cookie for browsers, or
+   `Authorization: Bearer kura_...` for programs. Cookie requests that change
+   state also have their `Origin` checked.
+2. The result is a `service.Actor`: who is asking, through what (`web`, `api`,
+   `mcp`, `import` or `system`), and for API keys, which scopes and projects.
+3. The handler decodes the input and calls one service method with the actor.
+4. The method checks access, validates, and reads or writes through
+   `store.Q`. Writes that belong together run in one `DB.Tx`.
+5. Work that must only happen after a successful commit is registered with
+   `Q.AfterCommit`.
+6. The handler encodes the answer. A `service.Error` carries the status and the
+   code (`invalid`, `not_found`, `stale`, ...); any other error is a 500 that
+   says nothing about its cause.
+
+Writes on issues and pages may carry `revision`. A stale one is answered with
+409, so one person never silently overwrites another.
+
+---
+
+## Permissions
+
+All access checks live in `internal/service` (`access.go`), so people, API keys
+and agents follow the same rules.
+
+- A caller has one of four levels on a project: none, read, write or manage.
+  It follows from the workspace role (`owner`, `admin`, `member`, `viewer`),
+  the project role (`lead`, `member`, `viewer`) and the project's visibility.
+- What the caller cannot see is **404, not 403**. 403 means "you can see it,
+  but may not do this".
+- An API key needs the matching scope (`read`, `write`, `delete`), may be
+  limited to chosen projects, and cannot manage projects or workspaces.
+  Account and administration actions need a signed-in person.
+- An agent is a user of kind `agent`. It cannot sign in to the web app and
+  works only through its keys.
+
+Every endpoint has a test for denied access, not only for success and invalid
+input.
+
+---
+
+## Events and What Follows From Them
+
+A change to an issue or page is recorded as a row in `events`: who did it, via
+which interface, the kind, the field, and the old and new value. The table is
+append-only and ordered, and it is the single source for:
+
+- the history of an issue or page,
+- notifications for watchers and mentioned people,
+- burndown and velocity, which therefore need no counters of their own.
+
+Webhooks use the same event ID, so a receiver can drop repeats. An assignment
+to an agent sends one signed request whose body holds keys and names, never the
+title or description; the agent reads those through MCP.
+
+---
+
+## Live Updates
+
+After the transaction commits, the service publishes a small message to the
+`live.Hub`: the kind, the IDs and the actor, never the content. The hub sends it
+only to connected users who may see that project or workspace. `GET /live` is
+the WebSocket.
+
+The client refetches what it shows. A slow subscriber is disconnected rather
+than allowed to block, and after reconnecting the client refetches everything,
+so a missed message never leaves a stale screen.
+
+---
+
+## Search
+
+One index covers issues, pages and comments. The rows are in
+`search_documents`; SQLite adds an FTS5 table kept current by triggers, and
+PostgreSQL a generated `tsvector` column with a GIN index.
+
+`store.Normalize` folds case and accents, including the Turkish dotted and
+dotless i, both when indexing and when querying, so the two databases split text
+into the same words. Ranking is each database's own.
+
+---
+
+## Storage on Two Databases
+
+- One set of tables, created by the same migrations in
+  `internal/store/migrations`. A file named `*.sqlite.sql` or `*.postgres.sql`
+  applies to that database only.
+- SQL is handwritten with `?` placeholders; `store.Q` rebinds them.
+- IDs are UUIDv7 strings, timestamps are UTC milliseconds, calendar dates are
+  `YYYY-MM-DD` text, fixed value sets are `TEXT` with a `CHECK`.
+- Manual ordering uses a `rank` string (a fractional index), so a move updates
+  one row.
+- Migrations only move forward. SQLite is backed up before they run.
+- Uploaded files are stored under the data folder by SHA-256 and served only
+  after a permission check.
+
+Write store and service tests with `storetest.Each`. They run on SQLite, and
+also on PostgreSQL when `KURA_TEST_POSTGRES_URL` is set.
+
+---
+
+## Jobs
+
+Reminders, emptying the trash after 30 days, recurring issues and webhook
+retries run inside the server process; there is no separate worker. Queued work
+is kept in the `jobs` and `webhook_deliveries` tables with its attempts and next
+run time, so it survives a restart. Kura supports one instance per database.
+
+---
+
+## Web App
+
+React, TypeScript and Vite, built to static files in `web/dist` and embedded
+into the binary.
+
+| Path in `web/src` | Contents |
+|---|---|
+| `api/` | HTTP client, API types, query keys and the live connection |
+| `features/` | Screens by area: `auth`, `shell`, `issues`, `planning`, `wiki`, `settings` |
+| `components/ui/` | shadcn/ui components, part of this repository |
+| `components/editor/` | The Tiptap editor |
+| `i18n/` | English and Turkish texts; a missing key fails the type check |
+| `lib/`, `test/` | Small helpers and test setup |
+
+Routing is TanStack Router and server data is TanStack Query. Query keys are
+defined in `api/keys.ts`, and `api/live.ts` maps a live message to the keys that
+became stale. `make dev` runs the server on port 8080 and the app with hot
+reload on http://localhost:5173.
+
+---
+
+## Adding an Endpoint
+
+1. Describe it in [docs/api.md](docs/api.md): method, path, body and answer.
+2. If it needs new data, add a migration and update
+   [docs/schema.md](docs/schema.md).
+3. Add the method to `internal/service`. Take the `Actor`, check access first,
+   validate, write in a transaction, record the event and publish after commit.
+4. Add the handler in `internal/api`: decode, call, encode. Nothing else.
+5. If agents need it, add an MCP tool in `internal/mcp` that calls the same
+   method.
+6. Test success, invalid input and denied access; service and store tests run on
+   both databases.
+7. In the web app, add the type and query key in `web/src/api`, make sure
+   `live.ts` refetches it, and add texts in both languages.
+
+---
+
+## Licenses
+
+Dependencies must be permissively licensed. `go run ./scripts/notices` rewrites
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and fails when one is not.
+Notices for copied source code are kept in `scripts/notices/extra.md`. Kura
+itself is [MIT](LICENSE) licensed.
