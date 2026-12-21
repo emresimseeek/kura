@@ -98,13 +98,15 @@ export function IssueFilterBar({
   without = [],
 }: IssueFilterBarProps) {
   const { dimensions, loading } = useDimensions(workspaceId, projectId);
-  // What cannot be chosen any more, such as a deleted sprint, still shows while it filters.
+  const canChoose = (dimension: Dimension) => {
+    // A project has its own statuses, and the categories only come with a link.
+    if (dimension.name === "category") return !projectId;
+    return dimension.kind !== "options" || dimension.options.length > 0;
+  };
+  // What cannot be chosen, such as a deleted sprint, still shows while it filters.
   const offered = dimensions.filter(
     (dimension) =>
-      !without.includes(dimension.name) &&
-      (dimension.kind !== "options" ||
-        dimension.options.length > 0 ||
-        isActive(dimension, filters)),
+      !without.includes(dimension.name) && (canChoose(dimension) || isActive(dimension, filters)),
   );
   const active = offered.filter((dimension) => isActive(dimension, filters));
   const known = new Set<string>(["q", ...offered.flatMap(namesOf)]);
@@ -202,9 +204,7 @@ function useDimensions(
       kind: "options",
       name: "category",
       label: t("issues.field.status"),
-      options: projectId
-        ? []
-        : categories.map((value) => ({ value, label: t(`common.category.${value}`) })),
+      options: categories.map((value) => ({ value, label: t(`common.category.${value}`) })),
     },
     {
       kind: "options",

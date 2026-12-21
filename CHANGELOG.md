@@ -10,6 +10,8 @@ All notable changes are listed here. The format follows
 
 - Projects with board, list, backlog, calendar and timeline views, epics,
   sprints, releases, custom fields, time tracking and saved filters.
+- Choice of what cards and rows show, sorting on the board, subtasks nested in
+  the list, filters remembered per project, and changes to a whole column.
 - Project and workspace wikis with nested pages, templates, revisions and links
   between pages and issues.
 - Markdown editor with tables, task lists, mentions, images that can be resized,

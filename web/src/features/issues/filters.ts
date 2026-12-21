@@ -169,8 +169,9 @@ export function useIssueFilters(without: readonly FilterName[] = []): {
   const { slug = "", projectKey = "" } = useParams({ strict: false });
   const place = `${useAccount().id}/${slug}/${projectKey}`;
   const navigate = useNavigate();
+  const last = remembered.use()[place];
   // Used before the address has them too, so the screen never shows everything for a moment.
-  const text = address ?? remembered.use()[place];
+  const text = address ?? last;
 
   const show = (next: string | undefined) => {
     void navigate({
