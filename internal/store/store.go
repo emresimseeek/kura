@@ -124,14 +124,34 @@ func (q *Q) AfterCommit(f func()) {
 	*q.after = append(*q.after, f)
 }
 
+// clean makes texts storable. PostgreSQL refuses a NUL and bytes that are not
+// UTF-8, and both databases should keep and find the same.
+func clean(args []any) []any {
+	for i, arg := range args {
+		switch v := arg.(type) {
+		case string:
+			args[i] = cleanText(v)
+		case *string:
+			if v != nil {
+				args[i] = cleanText(*v)
+			}
+		}
+	}
+	return args
+}
+
+func cleanText(v string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(v, "\uFFFD"), "\x00", "")
+}
+
 // Get scans one row into dest and returns sql.ErrNoRows when there is none.
 func (q *Q) Get(ctx context.Context, dest any, query string, args ...any) error {
-	return q.x.GetContext(ctx, dest, q.x.Rebind(query), args...)
+	return q.x.GetContext(ctx, dest, q.x.Rebind(query), clean(args)...)
 }
 
 // Select scans all rows into the slice dest.
 func (q *Q) Select(ctx context.Context, dest any, query string, args ...any) error {
-	return q.x.SelectContext(ctx, dest, q.x.Rebind(query), args...)
+	return q.x.SelectContext(ctx, dest, q.x.Rebind(query), clean(args)...)
 }
 
 // SelectIn is Select for queries with IN (?) and slice arguments.
@@ -144,13 +164,13 @@ func (q *Q) SelectIn(ctx context.Context, dest any, query string, args ...any) e
 }
 
 func (q *Q) Exec(ctx context.Context, query string, args ...any) error {
-	_, err := q.x.ExecContext(ctx, q.x.Rebind(query), args...)
+	_, err := q.x.ExecContext(ctx, q.x.Rebind(query), clean(args)...)
 	return err
 }
 
 // ExecN is Exec that also returns the number of affected rows.
 func (q *Q) ExecN(ctx context.Context, query string, args ...any) (int64, error) {
-	r, err := q.x.ExecContext(ctx, q.x.Rebind(query), args...)
+	r, err := q.x.ExecContext(ctx, q.x.Rebind(query), clean(args)...)
 	if err != nil {
 		return 0, err
 	}
@@ -164,12 +184,14 @@ func (q *Q) Insert(ctx context.Context, table, columns string, args ...any) erro
 }
 
 // Lock makes other transactions that lock the same row wait until this one
-// ends. SQLite already runs one writing transaction at a time.
+// ends. SQLite already runs one writing transaction at a time. Rows that refer
+// to the locked one can still be added, or two transactions that do both would
+// wait for each other.
 func (q *Q) Lock(ctx context.Context, table, id string) error {
 	if q.Dialect == SQLite {
 		return nil
 	}
-	return q.Exec(ctx, "SELECT 1 FROM "+table+" WHERE id = ? FOR UPDATE", id)
+	return q.Exec(ctx, "SELECT 1 FROM "+table+" WHERE id = ? FOR NO KEY UPDATE", id)
 }
 
 func NotFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }
@@ -185,6 +207,18 @@ func Conflict(err error) bool {
 		return lite.Code() == 2067 || lite.Code() == 1555
 	}
 	return false
+}
+
+// Broken reports whether err is about the values of a statement: one that
+// refers to nothing, fails a check or does not fit its column.
+func Broken(err error) bool {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return strings.HasPrefix(pg.Code, "22") || strings.HasPrefix(pg.Code, "23")
+	}
+	var lite *sqlite.Error
+	// The low byte is the primary code, here SQLITE_CONSTRAINT.
+	return errors.As(err, &lite) && lite.Code()&0xff == 19
 }
 
 func NewID() string { return uuid.Must(uuid.NewV7()).String() }

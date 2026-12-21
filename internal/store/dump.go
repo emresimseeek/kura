@@ -141,6 +141,10 @@ func dumpRows(ctx context.Context, q *Q, out *json.Encoder, name string, columns
 		return err
 	}
 	defer rows.Close()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return err
+	}
 	for rows.Next() {
 		row, err := rows.SliceScan()
 		if err != nil {
@@ -149,6 +153,10 @@ func dumpRows(ctx context.Context, q *Q, out *json.Encoder, name string, columns
 		for i, v := range row {
 			if raw, ok := v.([]byte); ok {
 				row[i] = string(raw)
+			}
+			// SQLite keeps truth values as numbers, which PostgreSQL refuses.
+			if n, ok := v.(int64); ok && types[i].DatabaseTypeName() == "BOOLEAN" {
+				row[i] = n != 0
 			}
 		}
 		if err := out.Encode(row); err != nil {
