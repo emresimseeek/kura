@@ -117,7 +117,7 @@ export const wiki: Translation<typeof english> = {
   "labels.search": "Label ara",
   "labels.chosen": "Seçili",
   "issues.title": "Bağlı issue'lar",
-  "issues.empty": "Bağlı issue yok. Metne bir issue anahtarı yaz veya bir issue bağla.",
+  "issues.empty": "Bağlı issue yok. Metne bir issue key'i yaz veya bir issue bağla.",
   "issues.link": "Issue bağla",
   "issues.search": "Issue ara",
   "issues.unlink": "{key} bağlantısını kaldır",
@@ -132,7 +132,7 @@ export const wiki: Translation<typeof english> = {
   "comments.title": "Yorumlar",
   "outline.title": "Bu sayfada",
   "space.noneShared":
-    "Yalnızca bazı projelere erişimin var. Bu projelerin wiki’leri kenar çubuğunda, projenin altında.",
+    "Yalnızca bazı projelere erişimin var. Bu projelerin wiki'leri kenar çubuğunda, projenin altında.",
   "history.versions": "Sürümler",
   "history.events": "Hareketler",
   "save.note": "Ne değişti? (isteğe bağlı)",

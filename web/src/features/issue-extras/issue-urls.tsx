@@ -117,7 +117,7 @@ function Row({
         target="_blank"
         rel="noreferrer"
         title={item.url}
-        className="min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        className="min-w-0 flex-1 truncate rounded-sm underline decoration-foreground/30 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         {name}
       </a>

@@ -49,7 +49,7 @@ export default function UserRoute() {
       {email && (
         <a
           href={`mailto:${email}`}
-          className="text-muted-foreground underline-offset-4 hover:underline"
+          className="text-muted-foreground underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
         >
           {email}
         </a>

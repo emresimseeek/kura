@@ -78,7 +78,7 @@ export function FieldInput({ field, value = null, onChange, lookup, editable }: 
               target="_blank"
               rel="noreferrer noopener"
               aria-label={t("issues.fields.open", { name: label })}
-              className="flex min-w-0 items-center gap-1.5 p-1.5 text-primary hover:underline"
+              className="flex min-w-0 items-center gap-1.5 p-1.5 text-primary underline decoration-primary/50 underline-offset-4 hover:decoration-primary"
             >
               {!editable && <span className="truncate">{text}</span>}
               <ExternalLink aria-hidden="true" className="size-4 shrink-0" />

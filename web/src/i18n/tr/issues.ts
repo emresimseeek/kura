@@ -123,7 +123,7 @@ export const issues: Translation<typeof english> = {
   "bulk.selected": "{count} seçili",
   "bulk.clear": "Seçimi kaldır",
   "bulk.failed": "{count} issue değiştirilemedi. {detail}",
-  "bulk.trashTitle": "{count} issue çöpe taşınsın mı?",
+  "bulk.trashTitle": "{count} issue çöp kutusuna taşınsın mı?",
 
   // Actions
   "action.archive": "Arşivle",
@@ -135,11 +135,11 @@ export const issues: Translation<typeof english> = {
   "action.unwatch": "Takibi bırak",
   "action.transfer": "Başka projeye taşı",
   "action.undo": "Geri al",
-  "trash.title": "{key} çöpe taşınsın mı?",
+  "trash.title": "{key} çöp kutusuna taşınsın mı?",
   "trash.description":
-    "Alt görevler de birlikte gider. 30 gün boyunca hepsini çöpten geri alabilirsin.",
-  "trash.done": "{key} çöpe taşındı",
-  "trash.notice": "Bu issue çöpte ve değiştirilemez.",
+    "Alt görevler de birlikte gider. 30 gün boyunca hepsini çöp kutusundan geri alabilirsin.",
+  "trash.done": "{key} çöp kutusuna taşındı",
+  "trash.notice": "Bu issue çöp kutusunda ve değiştirilemez.",
   "trash.restore": "Geri yükle",
   "archive.notice": "Bu issue arşivde. Listelerde ve board'da görünmez.",
   "transfer.title": "{key} başka projeye taşınsın",
@@ -284,7 +284,7 @@ export const issues: Translation<typeof english> = {
   "history.fileDeleted": "{actor} dosya sildi: {name}",
   "history.archived": "{actor} bu issue'yu arşivledi",
   "history.unarchived": "{actor} bu issue'yu arşivden çıkardı",
-  "history.trashed": "{actor} bu issue'yu çöpe taşıdı",
+  "history.trashed": "{actor} bu issue'yu çöp kutusuna taşıdı",
   "history.restored": "{actor} bu issue'yu geri yükledi",
   "history.commentEdited": "{actor} bir yorumu düzenledi",
   "history.commentDeleted": "{actor} bir yorumu sildi",

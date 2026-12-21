@@ -421,7 +421,7 @@ export function Files({ issue, editable }: SectionProps) {
                   href={fileUrl(file.id)}
                   target="_blank"
                   rel="noreferrer"
-                  className="min-w-0 flex-1 truncate hover:underline"
+                  className="min-w-0 flex-1 truncate underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
                 >
                   {file.name}
                 </a>

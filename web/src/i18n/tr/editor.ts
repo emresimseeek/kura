@@ -3,7 +3,7 @@ import type { Translation } from "../types";
 
 export const editor: Translation<typeof english> = {
   label: "Metin düzenleyici",
-  placeholder: "Bir şeyler yazın ya da komutlar için / yazın",
+  placeholder: "Bir şeyler yaz ya da komutlar için / yaz",
   untitled: "Başlıksız",
 
   formatting: "Metin biçimi",
@@ -18,7 +18,7 @@ export const editor: Translation<typeof english> = {
   linkAddress: "Bağlantı adresi",
   linkEdit: "Bağlantıyı düzenle",
   linkRemove: "Bağlantıyı kaldır",
-  linkInvalid: "Bir web adresi, e-posta adresi veya / ile başlayan bir yol girin.",
+  linkInvalid: "Bir web adresi, e-posta adresi veya / ile başlayan bir yol gir.",
 
   "block.text": "Metin",
   "block.heading1": "Başlık 1",
@@ -38,7 +38,7 @@ export const editor: Translation<typeof english> = {
   pageLink: "Sayfaya bağlantı ver",
   people: "Kişiler",
   pages: "Sayfalar",
-  pagesHint: "Sayfa aramak için yazın",
+  pagesHint: "Sayfa aramak için yaz",
 
   tableTools: "Tablo",
   tableDelete: "Tabloyu sil",
@@ -57,7 +57,7 @@ export const editor: Translation<typeof english> = {
   attach: "Dosya ekle",
   uploading: "{name} yükleniyor",
   uploadFailed: "{name} yüklenemedi",
-  stillUploading: "Dosyalar yüklenene kadar bekleyin.",
+  stillUploading: "Dosyalar yüklenene kadar bekle.",
 
   codeLanguage: "Kodun dili",
   plainText: "Düz metin",

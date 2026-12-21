@@ -266,7 +266,7 @@ export function PageFiles({ page }: { page: Page }) {
             <a
               href={fileUrl(file.id, { download: true })}
               download
-              className="min-w-0 flex-1 truncate rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              className="min-w-0 flex-1 truncate rounded-sm underline decoration-foreground/30 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               {file.name}
             </a>
