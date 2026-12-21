@@ -560,7 +560,14 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   with the shapes in this document. Importing needs the right to create projects and always
   makes a new project with new IDs; IDs in the file only connect its rows. Issue numbers and
   dates are kept. A taken key answers 409 `exists`; send `key` as a form field to change it.
-  Files, history, archived members and trashed items are not included.
+  Files, history, archived members and trashed items are not included. `issues` carry `number`
+  and `key`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
+  `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, note,
+  created_at}]`.
+- The Markdown ZIP has `Title.md` for each page, the pages below it in a folder `Title/`, the
+  files of the pages under `_files/`, and relative links between them.
+- An import is one multipart request, at most `max_upload_bytes` plus 1 MiB. CSV takes at most
+  5,000 rows.
 - CSV header: `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
   labels separated by commas. Only `title` is required, `key` is ignored except to match
   `parent_key`, and unknown names fall back to the default. Importing needs write access.
