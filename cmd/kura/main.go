@@ -38,7 +38,6 @@ Usage: kura [command]
   user create [--admin] EMAIL NAME  add an account
   user reset-password EMAIL         set a new password
   user disable-2fa EMAIL            turn two-factor sign-in off
-  import                            import issues and pages from a file
   backup ARCHIVE                    write the database and files to one archive
   restore [--new-key] ARCHIVE       fill an empty installation from a backup
   files copy --to s3|disk           copy all files to or from the S3 bucket
@@ -76,8 +75,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return nil
 	case "user":
 		return userCommand(ctx, args, in, out)
-	case "import":
-		return importCommand(ctx, args, out)
 	case "backup":
 		return backupCommand(ctx, args, out)
 	case "restore":

@@ -184,12 +184,11 @@ test a restore now and then.
 
 With `KURA_BACKUP_DIR` set, the server writes `kura-nightly-YYYY-MM-DD.tar.gz`
 there once a day after 03:00 server time and keeps the last `KURA_BACKUP_KEEP`
-(7 by default). With Compose, add the lines under `environment` in
-`compose.yaml`; `.env` alone does not reach the container.
+(7 by default). With Compose, set them in `.env`:
 
-```yaml
-      KURA_BACKUP_DIR: /data/backups
-      KURA_BACKUP_KEEP: "7"
+```sh
+KURA_BACKUP_DIR=/data/backups
+KURA_BACKUP_KEEP=7
 ```
 
 A folder inside the data volume does not protect against losing that disk. Copy

@@ -27,6 +27,10 @@ services:
       KURA_MAX_UPLOAD_MB: ${KURA_MAX_UPLOAD_MB:-}
       KURA_TRUST_PROXY: ${KURA_TRUST_PROXY:-}
       KURA_ALLOW_PRIVATE_WEBHOOKS: ${KURA_ALLOW_PRIVATE_WEBHOOKS:-}
+      # A folder for nightly backups, for example /data/backups, and how many
+      # to keep. See docs/install.md.
+      KURA_BACKUP_DIR: ${KURA_BACKUP_DIR:-}
+      KURA_BACKUP_KEEP: ${KURA_BACKUP_KEEP:-}
       # Files in an S3-compatible bucket instead of the volume, see docs/install.md.
       # Empty means the volume. Endpoint, bucket and both keys belong together.
       KURA_S3_ENDPOINT: ${KURA_S3_ENDPOINT:-}
