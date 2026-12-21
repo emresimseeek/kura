@@ -53,7 +53,7 @@ func TestRankBetween(t *testing.T) {
 func TestNormalize(t *testing.T) {
 	for in, want := range map[string]string{
 		"İstanbul IŞIK ılık": "istanbul isik ilik",
-		"NOVA-12: Çağrı!":     "koz 12 cagri",
+		"NOVA-12: Çağrı!":     "nova 12 cagri",
 		"  ":                 "",
 	} {
 		if got := store.Normalize(in); got != want {
