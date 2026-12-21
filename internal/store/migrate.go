@@ -54,7 +54,10 @@ func (db *DB) MigrateTo(ctx context.Context, last string) error {
 			return err
 		}
 	}
-	if err := db.Q().Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)`); err != nil {
+	err := db.migrating(ctx, func(q *Q) error {
+		return q.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)`)
+	})
+	if err != nil {
 		return err
 	}
 	all, err := migrationsFor(db.Dialect)
@@ -87,12 +90,7 @@ func (db *DB) MigrateTo(ctx context.Context, last string) error {
 		}
 	}
 	for _, m := range pending {
-		err := db.Tx(ctx, func(q *Q) error {
-			if db.Dialect == Postgres {
-				if err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(727372)`); err != nil {
-					return err
-				}
-			}
+		err := db.migrating(ctx, func(q *Q) error {
 			var n int
 			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.version); err != nil || n > 0 {
 				return err
@@ -108,4 +106,16 @@ func (db *DB) MigrateTo(ctx context.Context, last string) error {
 		}
 	}
 	return nil
+}
+
+// migrating is Tx for one server at a time, as several may start together.
+func (db *DB) migrating(ctx context.Context, fn func(q *Q) error) error {
+	return db.Tx(ctx, func(q *Q) error {
+		if db.Dialect == Postgres {
+			if err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(727372)`); err != nil {
+				return err
+			}
+		}
+		return fn(q)
+	})
 }
