@@ -1,0 +1,163 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/geist/wght.css";
+@import "@fontsource-variable/geist-mono/wght.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* State variants used by src/components/ui. */
+@custom-variant data-open (&:where([data-state="open"]));
+@custom-variant data-closed (&:where([data-state="closed"]));
+@custom-variant data-checked (&:where([data-state="checked"]));
+@custom-variant data-unchecked (&:where([data-state="unchecked"]));
+@custom-variant data-active (&:where([data-state="active"]));
+@custom-variant data-selected (&:where([data-selected="true"]));
+@custom-variant data-disabled (&:where([data-disabled]:not([data-disabled="false"])));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"]));
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+:root {
+  color-scheme: light;
+  --radius: 0.5rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.21 0.006 285.9);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.006 285.9);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.21 0.006 285.9);
+  --primary: oklch(0.42 0.17 277);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.967 0.001 286.4);
+  --secondary-foreground: oklch(0.21 0.006 285.9);
+  --muted: oklch(0.967 0.001 286.4);
+  --muted-foreground: oklch(0.5 0.014 285.9);
+  --accent: oklch(0.967 0.001 286.4);
+  --accent-foreground: oklch(0.21 0.006 285.9);
+  --destructive: oklch(0.55 0.22 27);
+  --border: oklch(0.92 0.004 286.3);
+  --input: oklch(0.885 0.005 286.3);
+  --ring: oklch(0.5 0.17 277);
+  --sidebar: oklch(0.982 0.001 286.4);
+  --sidebar-accent: oklch(0.945 0.002 286.4);
+
+  --tag-gray: oklch(0.55 0.014 285.9);
+  --tag-red: oklch(0.58 0.21 26);
+  --tag-orange: oklch(0.63 0.18 47);
+  --tag-amber: oklch(0.68 0.15 75);
+  --tag-green: oklch(0.58 0.14 150);
+  --tag-teal: oklch(0.58 0.1 185);
+  --tag-blue: oklch(0.56 0.17 255);
+  --tag-indigo: oklch(0.5 0.17 277);
+  --tag-purple: oklch(0.54 0.2 303);
+  --tag-pink: oklch(0.6 0.2 355);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.155 0.004 285.8);
+  --foreground: oklch(0.955 0.001 286.4);
+  --card: oklch(0.185 0.005 285.8);
+  --card-foreground: oklch(0.955 0.001 286.4);
+  --popover: oklch(0.205 0.006 285.9);
+  --popover-foreground: oklch(0.955 0.001 286.4);
+  --primary: oklch(0.52 0.17 277);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.26 0.006 286);
+  --secondary-foreground: oklch(0.955 0.001 286.4);
+  --muted: oklch(0.255 0.006 286);
+  --muted-foreground: oklch(0.7 0.013 286);
+  --accent: oklch(0.255 0.006 286);
+  --accent-foreground: oklch(0.955 0.001 286.4);
+  --destructive: oklch(0.7 0.18 23);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.65 0.15 277);
+  --sidebar: oklch(0.175 0.005 285.8);
+  --sidebar-accent: oklch(0.24 0.006 286);
+
+  --tag-gray: oklch(0.68 0.013 286);
+  --tag-red: oklch(0.69 0.18 24);
+  --tag-orange: oklch(0.73 0.16 52);
+  --tag-amber: oklch(0.79 0.15 80);
+  --tag-green: oklch(0.72 0.15 152);
+  --tag-teal: oklch(0.73 0.11 185);
+  --tag-blue: oklch(0.69 0.15 253);
+  --tag-indigo: oklch(0.68 0.15 280);
+  --tag-purple: oklch(0.71 0.17 305);
+  --tag-pink: oklch(0.72 0.17 355);
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-4xl: calc(var(--radius) + 18px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-accent: var(--sidebar-accent);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background font-sans text-sm text-foreground antialiased;
+  }
+
+  a,
+  [tabindex] {
+    @apply rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      /* biome-ignore lint/complexity/noImportantStyles: it must win over every utility class. */
+      animation-duration: 0.01ms !important;
+      /* biome-ignore lint/complexity/noImportantStyles: it must win over every utility class. */
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
