@@ -64,7 +64,10 @@ func Write(w io.Writer, name string, events []Event) error {
 		line(b, "DTSTAMP:"+stamp)
 		line(b, "LAST-MODIFIED:"+stamp)
 		line(b, "DTSTART;VALUE=DATE:"+dates[i].Format("20060102"))
-		line(b, "DTEND;VALUE=DATE:"+dates[i].AddDate(0, 0, 1).Format("20060102"))
+		// Without an end the event lasts one day. A year has only four digits.
+		if end := dates[i].AddDate(0, 0, 1); end.Year() <= 9999 {
+			line(b, "DTEND;VALUE=DATE:"+end.Format("20060102"))
+		}
 		line(b, "SUMMARY:"+text(title))
 		if e.Description != "" {
 			line(b, "DESCRIPTION:"+text(e.Description))

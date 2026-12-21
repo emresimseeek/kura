@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"mime"
@@ -14,6 +15,7 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -72,11 +74,16 @@ func parseAddress(s string) (*mail.Address, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid address: %w", err)
 	}
+	// The address goes unquoted into SMTP commands, where these characters
+	// would end it early or name a second mailbox.
+	if strings.ContainsAny(a.Address, " \t<>\"\\") || strings.Count(a.Address, "@") != 1 {
+		return nil, errors.New("address contains characters that are not supported")
+	}
 	return a, nil
 }
 
 func (m *Mailer) local() bool {
-	return m.host == "localhost" || m.host == "127.0.0.1"
+	return m.host == "localhost" || m.host == "127.0.0.1" || m.host == "::1"
 }
 
 // Send delivers one message. Without a context deadline it gives up after 30 s.
@@ -104,16 +111,17 @@ func (m *Mailer) Send(ctx context.Context, to, subject, text string) (err error)
 		}
 	}()
 
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(m.host, m.port))
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(m.host, m.port))
 	if err != nil {
 		return fmt.Errorf("connect to mail server: %w", err)
 	}
-	defer conn.Close()
+	defer raw.Close()
 	// Closing the connection unblocks any pending read or write.
-	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	defer context.AfterFunc(ctx, func() { _ = raw.Close() })()
 
+	conn := raw
 	if m.implicit {
-		conn = tls.Client(conn, m.tls)
+		conn = tls.Client(raw, m.tls)
 	}
 	c, err := smtp.NewClient(conn, m.host)
 	if err != nil {
@@ -175,7 +183,18 @@ func (m *Mailer) message(to *mail.Address, subject, text string) ([]byte, error)
 	return b.Bytes(), nil
 }
 
-// encodeSubject returns encoded words folded onto separate header lines.
+// encodeSubject returns s as is when it is short plain text, and otherwise as
+// encoded words of at most 75 characters folded onto separate header lines.
 func encodeSubject(s string) string {
-	return strings.ReplaceAll(mime.QEncoding.Encode("utf-8", s), "?= =?", "?=\r\n =?")
+	encoded := mime.QEncoding.Encode("utf-8", s)
+	if encoded == s && (len(s) > 60 || strings.Contains(s, "=?")) {
+		// Encode leaves ASCII alone, but the line may be too long for a mail
+		// server, or the reader may take the text for an encoded word.
+		var words []string
+		for chunk := range slices.Chunk([]byte(s), 39) {
+			words = append(words, "=?utf-8?b?"+base64.StdEncoding.EncodeToString(chunk)+"?=")
+		}
+		return strings.Join(words, "\r\n ")
+	}
+	return strings.ReplaceAll(encoded, "?= =?", "?=\r\n =?")
 }
