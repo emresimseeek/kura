@@ -1,0 +1,54 @@
+import type { Editor } from "@tiptap/core";
+import { AtSign, FileText, type LucideIcon, Minus, Paperclip, Table } from "lucide-react";
+import { t } from "@/i18n";
+import { fold } from "@/lib/text";
+import { blockKinds } from "./blocks";
+import type { Choice } from "./choice-list";
+import { chooseFiles, type GetContext } from "./context";
+import { uploadFiles } from "./uploads";
+
+/** The commands that fit the place of the cursor, and the letters typed after the slash. */
+export function slashChoices(query: string, editor: Editor, getContext: GetContext): Choice[] {
+  const { compact, onUpload, workspaceId } = getContext().props;
+  const inTable = editor.isActive("table");
+  const all: (Choice & { words: string })[] = [];
+
+  const add = (id: string, label: string, words: string, Icon: LucideIcon, run: Choice["run"]) => {
+    all.push({ id, label, words, icon: <Icon aria-hidden="true" />, run });
+  };
+
+  if (!inTable) {
+    for (const { id, label, words, icon, turnInto } of blockKinds) {
+      if (compact && (id === "text" || id.startsWith("heading"))) continue;
+      add(id, t(label), words, icon, (editor, range) =>
+        turnInto(editor.chain().focus().deleteRange(range)).run(),
+      );
+    }
+    if (!compact) {
+      add("table", t("editor.table"), "table", Table, (editor, range) =>
+        editor.chain().focus().deleteRange(range).insertTable({ rows: 3, cols: 3 }).run(),
+      );
+      add("divider", t("editor.divider"), "divider line hr", Minus, (editor, range) =>
+        editor.chain().focus().deleteRange(range).setHorizontalRule().run(),
+      );
+    }
+  }
+  if (onUpload) {
+    add("file", t("editor.file"), "image picture file upload", Paperclip, (editor, range) => {
+      editor.chain().focus().deleteRange(range).run();
+      chooseFiles((files) => void uploadFiles(editor, getContext, files));
+    });
+  }
+  if (workspaceId) {
+    // These open the next menu by typing its sign.
+    add("person", t("editor.mention"), "mention person user @", AtSign, (editor, range) =>
+      editor.chain().focus().insertContentAt(range, "@").run(),
+    );
+    add("page", t("editor.pageLink"), "page wiki link [[", FileText, (editor, range) =>
+      editor.chain().focus().insertContentAt(range, "[[").run(),
+    );
+  }
+
+  const text = fold(query);
+  return all.filter(({ label, words }) => fold(`${label} ${words}`).includes(text));
+}

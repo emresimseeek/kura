@@ -1,0 +1,60 @@
+import type { Inline } from "./markdown/syntax";
+
+const issueKey = /[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/g;
+const address = /(?:\b[a-z][a-z\d+.-]*:\/\/|\bwww\.|\bmailto:)[^\s<>[\]()]*/gi;
+const wordEnd = /[\p{L}\p{N}_]/u;
+
+export interface KeyMatch {
+  key: string;
+  from: number;
+  to: number;
+}
+
+/**
+ * Finds issue keys the way the server does: whole words only, so not in NOVA-12-rc, in a path or in
+ * a web address.
+ */
+export function findIssueKeys(text: string): KeyMatch[] {
+  const found: KeyMatch[] = [];
+  let addresses: [number, number][] | undefined;
+  for (const match of text.matchAll(issueKey)) {
+    const from = match.index;
+    const to = from + match[0].length;
+    const before = text[from - 1] ?? "";
+    const after = text[to] ?? "";
+    if (wordEnd.test(before) || (before && "-/\\".includes(before)) || wordEnd.test(after))
+      continue;
+    if ((after === "-" || after === "/") && wordEnd.test(text[to + 1] ?? "")) continue;
+    addresses ??= [...text.matchAll(address)].map((m) => [m.index, m.index + m[0].length]);
+    if (addresses.some(([start, end]) => from >= start && to <= end)) continue;
+    found.push({ key: match[0], from, to });
+  }
+  return found;
+}
+
+/** The person behind a mention, [@Name](/u/ID). Null for every other link. */
+export function userLink(
+  link: Extract<Inline, { type: "link" }>,
+): { id: string; label: string } | null {
+  const id = /^\/u\/([\w-]+)$/.exec(link.href)?.[1];
+  const [name, ...rest] = link.children;
+  if (!id || link.title !== null || rest.length > 0 || name?.type !== "text") return null;
+  return name.text.length > 1 && name.text.startsWith("@")
+    ? { id, label: name.text.slice(1) }
+    : null;
+}
+
+/** A path on this site. "//host" and "/\host" lead somewhere else. */
+export function isOwnPath(href: string): boolean {
+  return /^\/(?![/\\])/.test(href);
+}
+
+/** Only addresses that cannot run code. Everything else is shown as text. */
+export function isSafeHref(href: string): boolean {
+  return isOwnPath(href) || /^(?:https?:\/\/|mailto:)[^\s]/i.test(href);
+}
+
+/** A path that a screen of this app answers, and not the server with a file. */
+export function isScreenPath(href: string): boolean {
+  return isOwnPath(href) && !href.startsWith("/api/");
+}

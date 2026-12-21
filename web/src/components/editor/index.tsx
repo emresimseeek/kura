@@ -1,52 +1,33 @@
-import { useId } from "react";
-import { Textarea } from "@/components/ui/textarea";
+import { lazy, Suspense } from "react";
 import { t } from "@/i18n";
+import { contentClass, frameClass } from "./frame";
+import { Markdown } from "./markdown-view";
+import type { EditorProps } from "./types";
 
-/** What the selection menu hands over, for example to create an issue from the selected text. */
-export interface EditorSelection {
-  /** The selected text as Markdown. */
-  text: string;
-  /** Replaces the selection with Markdown. */
-  replace: (markdown: string) => void;
-}
+export { Markdown } from "./markdown-view";
+export type { EditorProps, EditorSelection } from "./types";
 
-export interface EditorProps {
-  /** Markdown in and out. */
-  value: string;
-  onChange?: (value: string) => void;
-  /** Cmd/Ctrl+Enter. */
-  onSubmit?: () => void;
-  placeholder?: string;
-  readOnly?: boolean;
-  /** Lower and without block controls, for comments. */
-  compact?: boolean;
-  /** Stores a pasted or dropped file and returns its URL and name. */
-  onUpload?: (file: File) => Promise<{ url: string; name: string }>;
-  /** Turns on mentions of the people, issues and pages of this workspace. */
-  workspaceId?: string;
-  /** Turns on the "create issue" button on selected text. */
-  onSelectionAction?: (selection: EditorSelection) => void;
-}
+const RichEditor = lazy(() => import("./rich/rich-editor").catch(() => import("./plain-editor")));
 
-export function Editor({ value, onChange, onSubmit, placeholder, readOnly, compact }: EditorProps) {
-  const id = useId();
+/** The Markdown editor of issues, comments and pages. Its code loads when it is first shown. */
+export function Editor(props: EditorProps) {
+  const { value, workspaceId, readOnly, compact, placeholder } = props;
+  if (readOnly) return <Markdown value={value} workspaceId={workspaceId} />;
   return (
-    <Textarea
-      id={id}
-      aria-label={placeholder ?? t("editor.label")}
-      value={value}
-      placeholder={placeholder}
-      readOnly={readOnly}
-      rows={compact ? 3 : 12}
-      onChange={(event) => onChange?.(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) onSubmit?.();
-      }}
-    />
+    <Suspense
+      fallback={
+        <div aria-busy="true" className={frameClass(compact)}>
+          <div className={contentClass(compact)}>
+            {value ? (
+              <Markdown value={value} workspaceId={workspaceId} />
+            ) : (
+              <p className="text-muted-foreground">{placeholder ?? t("common.loading")}</p>
+            )}
+          </div>
+        </div>
+      }
+    >
+      <RichEditor {...props} />
+    </Suspense>
   );
-}
-
-/** Rendered Markdown, without an editor. */
-export function Markdown({ value }: { value: string; workspaceId?: string }) {
-  return <div className="whitespace-pre-wrap break-words">{value}</div>;
 }
