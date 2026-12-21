@@ -1,0 +1,35 @@
+name: Feature Request
+description: Propose a new feature, enhancement, or performance improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A clear and concise description of the feature or improvement you want.
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation / Use Case
+      description: What problem does this solve, and for whom (people, agents, administrators)?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: >-
+        Optional notes on the interface, API or data model. See
+        [docs/design.md](https://github.com/emresimseeek/kura/blob/main/docs/design.md) for what Kura
+        deliberately leaves out.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative solutions or workarounds you considered.

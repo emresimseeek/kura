@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Security vulnerability
+  - name: Questions & Discussions
+    url: https://github.com/emresimseeek/kura/discussions
+    about: Ask questions, share ideas, and discuss Kura in GitHub Discussions.
+  - name: Security Vulnerability Report
     url: https://github.com/emresimseeek/kura/security/advisories/new
-    about: Report it privately, not as a public issue.
+    about: Report security vulnerabilities privately, as described in SECURITY.md.

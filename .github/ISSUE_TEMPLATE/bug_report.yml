@@ -1,0 +1,94 @@
+name: Bug Report
+description: Report a crash, incorrect behavior, or regression in Kura.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please include enough detail to reproduce the issue.
+        For security vulnerabilities, see [SECURITY.md](https://github.com/emresimseeek/kura/blob/main/SECURITY.md) instead of opening a public issue.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: The smallest set of steps or requests that shows the problem. Use made-up data.
+      placeholder: |
+        1. Open the board of a project
+        2. Drag an issue to ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: What actually happened, including the error message if there was one.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Kura Version / Commit
+      description: The version shown under Administration > System, a release tag, or a git commit SHA.
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install Method
+      options:
+        - Docker or Compose
+        - Release binary
+        - Built from source
+    validations:
+      required: true
+
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      options:
+        - SQLite
+        - PostgreSQL
+    validations:
+      required: true
+
+  - type: input
+    id: browser
+    attributes:
+      label: Browser or Client
+      description: Browser and version, or the API or MCP client if no browser was involved.
+      placeholder: "Firefox 150 on Linux"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >-
+        Server or browser console output. Remove secrets first: passwords, session cookies, API keys,
+        webhook secrets, database URLs, and anything private from your issues and pages.
+      render: text
