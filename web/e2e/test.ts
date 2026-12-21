@@ -1,5 +1,11 @@
-import { type APIRequestContext, test as base, expect, type Page } from "@playwright/test";
-import { password, slug } from "./env";
+import {
+  type APIRequestContext,
+  type Browser,
+  test as base,
+  expect,
+  type Page,
+} from "@playwright/test";
+import { origin, password, slug } from "./env";
 
 export { expect };
 
@@ -60,6 +66,13 @@ export async function signIn(page: Page, email: string) {
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page).not.toHaveURL(/sign-in/);
+}
+
+/** A window of another person, signed in without the form. Close it with its context. */
+export async function signedIn(browser: Browser, email: string): Promise<Page> {
+  const context = await browser.newContext({ baseURL: origin, storageState: signedOut });
+  await new Api(context.request).post("/auth/login", { email, password });
+  return context.newPage();
 }
 
 export const signedOut = { cookies: [], origins: [] };

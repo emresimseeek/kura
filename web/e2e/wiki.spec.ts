@@ -1,0 +1,261 @@
+import type { Locator, Page } from "@playwright/test";
+import { member, slug } from "./env";
+import { type Api, expect, type Project, signedIn, test } from "./test";
+
+type WikiPage = {
+  id: string;
+  title: string;
+  body: string;
+  state: string;
+  parent_id: string | null;
+};
+
+const createPage = (api: Api, project: Project, title: string, fields: object = {}) =>
+  api.post<WikiPage>(`/spaces/${project.space_id}/pages`, { title, ...fields });
+
+const addressOf = (project: Project, page?: WikiPage) =>
+  `/w/${slug}/p/${project.key}/wiki${page ? `/${page.id}` : ""}`;
+
+const textOf = (page: Page) => page.getByRole("textbox", { name: "Page text" });
+const tree = (page: Page) => page.getByRole("navigation", { name: "Pages" });
+const saved = (page: Page) => expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+async function save(page: Page) {
+  await page.keyboard.press("Control+s");
+  await saved(page);
+}
+
+async function dragTo(page: Page, from: Locator, to: Locator) {
+  const [start, end] = [await from.boundingBox(), await to.boundingBox()];
+  if (!start || !end) throw new Error("Nothing to drag");
+  await page.mouse.move(start.x + 20, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 20, start.y + start.height / 2 + 10, { steps: 3 });
+  await page.mouse.move(end.x + 20, end.y + end.height / 2, { steps: 8 });
+  await page.mouse.up();
+}
+
+test("writes a page with every kind of block and finds it again", async ({ page, api }) => {
+  const project = await api.createProject();
+  const issue = await api.createIssue(project, "Grind size chart");
+  const wikiPage = await createPage(api, project, "Notes");
+  await page.goto(addressOf(project, wikiPage));
+  await textOf(page).click();
+
+  await page.keyboard.type("## Plan\nSome **bold** text\n[ ] First task\nSecond task\n\n");
+  await page.keyboard.type(`Ask @${member.name.split(" ")[0]}`);
+  await page.getByRole("option", { name: member.name }).click();
+  await page.keyboard.type(`about ${issue.key} today\n`);
+  await page.keyboard.type("/table");
+  await page.getByRole("option", { name: "Table" }).click();
+  await page.keyboard.type("Ürün");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("Adet");
+  await textOf(page).getByRole("checkbox").first().click();
+  await save(page);
+
+  const { body } = await api.get<WikiPage>(`/pages/${wikiPage.id}`);
+  expect(body).toContain("## Plan\n\nSome **bold** text");
+  expect(body).toContain("[x] First task");
+  expect(body).toContain(`[@${member.name}](/u/`);
+  expect(body).toContain("| Ürün | Adet |");
+
+  await page.reload();
+  await expect(textOf(page).getByRole("heading", { name: "Plan" })).toBeVisible();
+  await expect(textOf(page).getByRole("checkbox").first()).toBeChecked();
+  await expect(page.getByRole("button", { name: `${issue.key} Grind size chart` })).toBeVisible();
+});
+
+test("draws a diagram under the content security policy", async ({ page, api }) => {
+  const project = await api.createProject();
+  const body = "```mermaid\ngraph TD\nA[Bean] --> B[Cup]\n```\n";
+  await page.goto(addressOf(project, await createPage(api, project, "Diagram", { body })));
+  const drawing = page.getByRole("img", { name: "Diagram" });
+  await expect(drawing).toBeVisible();
+  await expect
+    .poll(() => drawing.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0);
+});
+
+test("opens the table menu next to its button", async ({ page, api }) => {
+  const project = await api.createProject();
+  const body = "| Name | Count |\n| --- | --- |\n| Tea | 3 |\n";
+  const wikiPage = await createPage(api, project, "Table", { body });
+  await page.goto(addressOf(project, wikiPage));
+  await page.getByRole("cell", { name: "Tea" }).click();
+  const button = page.getByRole("button", { name: "Column", exact: true });
+  await button.click();
+  const [menu, anchor] = [await page.getByRole("menu").boundingBox(), await button.boundingBox()];
+  expect(Math.abs((menu?.x ?? 0) - (anchor?.x ?? 0))).toBeLessThan(20);
+  await page.getByRole("menuitem", { name: "Add column to the right" }).click();
+  await save(page);
+  expect((await api.get<WikiPage>(`/pages/${wikiPage.id}`)).body).toContain("| Name |  | Count |");
+});
+
+test("changes the size of a picture", async ({ page, api }) => {
+  const project = await api.createProject();
+  const wikiPage = await createPage(api, project, "Picture", { body: "Look:" });
+  await page.goto(addressOf(project, wikiPage));
+  await textOf(page).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("\n/image");
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("option", { name: "Image or file" }).click();
+  const picture = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 300;
+    return canvas.toDataURL().split(",")[1] ?? "";
+  });
+  await (await chooser).setFiles({
+    name: "beans.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(picture, "base64"),
+  });
+  await page.getByRole("img", { name: "beans.png" }).click();
+  await page.getByRole("button", { name: "Smaller" }).click();
+  await save(page);
+  expect((await api.get<WikiPage>(`/pages/${wikiPage.id}`)).body).toMatch(
+    /!\[beans\.png\]\(\/api\/v1\/files\/\S+#width=2\d\d\)/,
+  );
+});
+
+test("makes an issue out of selected text", async ({ page, api }) => {
+  const project = await api.createProject();
+  const body = "Order new filters.\n\nThe rest stays.";
+  const wikiPage = await createPage(api, project, "Meeting", { body });
+  await page.goto(addressOf(project, wikiPage));
+  await textOf(page).getByText("Order new filters.").click({ clickCount: 3 });
+  await page.getByRole("button", { name: "Create issue" }).click();
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await expect(dialog.getByRole("textbox", { name: "Title" })).toHaveValue("Order new filters.");
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(textOf(page).getByText(`${project.key}-1`)).toBeVisible();
+  await save(page);
+  expect((await api.get<WikiPage>(`/pages/${wikiPage.id}`)).body).toBe(
+    `${project.key}-1\n\nThe rest stays.`,
+  );
+});
+
+test("nests, moves, trashes and restores pages", async ({ page, api }) => {
+  const project = await api.createProject();
+  const guide = await createPage(api, project, "Guide");
+  const brewing = await createPage(api, project, "Brewing");
+  await createPage(api, project, "A long title that does not fit into the narrow list of pages");
+  const parentOf = async (id: string) => (await api.get<WikiPage>(`/pages/${id}`)).parent_id;
+  await page.goto(addressOf(project));
+  const row = (name: string) => tree(page).getByRole("link", { name });
+
+  await dragTo(page, row("Brewing"), row("Guide"));
+  await expect.poll(() => parentOf(brewing.id)).toBe(guide.id);
+
+  await tree(page).getByRole("button", { name: "Actions for Brewing" }).click();
+  await page.getByRole("menuitem", { name: "Move to", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Move page" });
+  await dialog.getByLabel("Parent page").click();
+  await page.getByRole("option", { name: "Top level" }).click();
+  await dialog.getByRole("button", { name: "Move page" }).click();
+  await expect.poll(() => parentOf(brewing.id)).toBeNull();
+
+  // The menu of a page is inside the list, however long the title is.
+  const list = await tree(page).boundingBox();
+  const menu = await tree(page)
+    .getByRole("button", { name: "Actions for A long title" })
+    .boundingBox();
+  expect((menu?.x ?? 0) + (menu?.width ?? 0)).toBeLessThan((list?.x ?? 0) + (list?.width ?? 0));
+
+  await tree(page).getByRole("button", { name: "Actions for Guide" }).click();
+  await page.getByRole("menuitem", { name: "Move to trash" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Move to trash" }).click();
+  await expect(row("Guide")).toHaveCount(0);
+  await page.goto(addressOf(project, guide));
+  await expect(page.getByText("This page is in the trash.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add label" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Restore page" }).click();
+  await expect(row("Guide")).toBeVisible();
+});
+
+test("keeps the text of two people who write at once", async ({ page, api, browser }) => {
+  const project = await api.createProject();
+  const wikiPage = await createPage(api, project, "Shared", { body: "First.\n\nSecond." });
+  const other = await signedIn(browser, member.email);
+  await page.goto(addressOf(project, wikiPage));
+  await other.goto(addressOf(project, wikiPage));
+
+  await textOf(other).getByText("Second.").click();
+  await other.keyboard.press("End");
+  await other.keyboard.type(" Theirs.");
+  await textOf(page).getByText("First.").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Mine.");
+  await save(page);
+
+  await expect(other.getByText("Someone else changed this while you were writing")).toBeVisible();
+  await expect(textOf(other)).toContainText("Second. Theirs.");
+  await other.getByRole("button", { name: "Keep mine" }).click();
+  await expect(textOf(page)).toContainText("Second. Theirs.");
+
+  // Nothing is lost: the version that was replaced is in the history.
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "Page history" });
+  await history.getByRole("button", { name: "Version 2" }).click();
+  await history.getByRole("button", { name: "Restore this version" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Restore this version" }).click();
+  await expect(textOf(page)).toContainText("First. Mine.");
+  await other.context().close();
+});
+
+test("publishes a draft once its required sections are filled in", async ({ page, api }) => {
+  const project = await api.createProject({ standards: "on" });
+  await page.goto(addressOf(project));
+  await page.getByRole("button", { name: "New page" }).click();
+  const dialog = page.getByRole("dialog", { name: "New page" });
+  await dialog.getByLabel("Title").fill("Pick a roaster");
+  await dialog.getByLabel("Template").click();
+  await page.getByRole("option", { name: "Decision" }).click();
+  await dialog.getByRole("button", { name: "Create page" }).click();
+  await page.waitForURL(/\/wiki\/.+/);
+  const id = page.url().split("/").at(-1);
+
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  const missing = page.getByRole("dialog", { name: "Complete this page" });
+  for (const name of ["Context", "Decision", "Consequences"]) {
+    await missing.getByRole("textbox", { name }).fill(`Our ${name.toLowerCase()}.`);
+  }
+  await missing.getByRole("button", { name: "Save and continue" }).click();
+  await expect(page.getByRole("button", { name: "Make draft" })).toBeVisible();
+  const published = await api.get<WikiPage>(`/pages/${id}`);
+  expect(published.state).toBe("published");
+  expect(published.body).toContain("## Decision\n\nOur decision.");
+});
+
+test("publishes the text that is on the screen", async ({ page, api }) => {
+  const project = await api.createProject();
+  const fields = { body: "Old", state: "draft" };
+  const wikiPage = await createPage(api, project, "Draft", fields);
+  await page.goto(addressOf(project, wikiPage));
+  await textOf(page).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and new");
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Make draft" })).toBeVisible();
+  expect(await api.get(`/pages/${wikiPage.id}`)).toMatchObject({
+    state: "published",
+    body: "Old and new",
+  });
+});
+
+test("finds Turkish text from the command menu of a board", async ({ page, api }) => {
+  const project = await api.createProject();
+  await api.createIssue(project, "Açılış");
+  await createPage(api, project, "Işıklı tabela");
+  await page.goto(`/w/${slug}/p/${project.key}/board`);
+  await expect(page.getByText("Açılış")).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("ışıklı");
+  await expect(page.getByRole("option", { name: "Işıklı tabela" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Işıklı tabela");
+});

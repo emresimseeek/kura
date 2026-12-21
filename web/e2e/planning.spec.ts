@@ -1,0 +1,151 @@
+import { readFile } from "node:fs/promises";
+import type { Page } from "@playwright/test";
+import { admin, member, slug } from "./env";
+import { Api, expect, type Project, signedIn, signedOut, test } from "./test";
+
+type Sprint = { name: string; state: string; issue_count: number; done_count: number };
+
+const view = (project: Project, name: string) => `/w/${slug}/p/${project.key}/${name}`;
+
+test("takes a sprint from planning to closing", async ({ page, api }) => {
+  const project = await api.createProject({ sprints_enabled: true });
+  const { statuses } = await api.get<{ statuses: { id: string; category: string }[] }>(
+    `/projects/${project.id}`,
+  );
+  const done = await api.createIssue(project, "Clean the grinder", { estimate: 5 });
+  await api.createIssue(project, "Descale the machine", { estimate: 3 });
+
+  await page.goto(view(project, "sprints"));
+  await page.getByRole("button", { name: "Create sprint" }).click();
+  const create = page.getByRole("dialog", { name: "Create sprint" });
+  await create.getByLabel("Name").fill("Sprint one");
+  await create.getByRole("button", { name: "Create sprint" }).click();
+  await expect(page.getByText("Sprint one")).toBeVisible();
+
+  await page.goto(view(project, "backlog"));
+  await page.getByLabel(`Select ${project.key}-1`).click();
+  await page.getByLabel(`Select ${project.key}-2`).click();
+  await page.getByRole("button", { name: "Sprint", exact: true }).click();
+  await page.getByRole("option", { name: "Sprint one" }).click();
+  const planned = page.getByRole("region", { name: "Sprint one" });
+  await expect(planned.getByText("8 points")).toBeVisible();
+
+  await page.goto(view(project, "sprints"));
+  await page.getByRole("button", { name: "Start sprint" }).click();
+  const start = page.getByRole("dialog", { name: "Start Sprint one" });
+  await start.getByRole("button", { name: "Start date" }).click();
+  await page
+    .getByRole("button", { name: /^Today Mon|^Today/ })
+    .last()
+    .click();
+  await start.getByRole("button", { name: "End date" }).click();
+  await page.getByRole("button", { name: /^In two weeks/ }).click();
+  await start.getByRole("button", { name: "Start sprint" }).click();
+  await expect(page.getByRole("button", { name: "Close sprint" })).toBeVisible();
+
+  await api.patch(`/issues/${done.id}`, {
+    status_id: statuses.find((status) => status.category === "done")?.id,
+  });
+  await api.post(`/projects/${project.id}/sprints`, { name: "Sprint two" });
+  await expect(page.getByText("Sprint two")).toBeVisible();
+  await page.getByRole("button", { name: "Close sprint" }).click();
+  const close = page.getByRole("alertdialog", { name: "Close Sprint one" });
+  await close.getByRole("combobox", { name: "Move open issues to" }).click();
+  await page.getByRole("option", { name: "Sprint two" }).click();
+  await close.getByRole("button", { name: "Close sprint" }).click();
+  await expect(page.getByRole("heading", { name: "Closed" })).toBeVisible();
+  const sprints = await api.get<Sprint[]>(`/projects/${project.id}/sprints`);
+  expect(sprints).toMatchObject([
+    { name: "Sprint one", state: "closed", issue_count: 1, done_count: 1 },
+    { name: "Sprint two", state: "planned", issue_count: 1, done_count: 0 },
+  ]);
+
+  await page.goto(view(project, "reports"));
+  await expect(page.getByText("8 points at the start")).toBeVisible();
+  await page.getByRole("button", { name: "Show as table" }).last().click();
+  await expect(page.getByRole("row", { name: "Sprint one 8 5" })).toBeVisible();
+});
+
+test("exports a project and imports it again", async ({ page, api }) => {
+  const project = await api.createProject();
+  await api.createIssue(project, "Çekirdek siparişi");
+  await api.post(`/spaces/${project.space_id}/pages`, { title: "Depo", body: "Raf A" });
+  await page.goto(`/settings/w/${slug}/transfer`);
+  await page.getByRole("main").getByRole("combobox", { name: "Project" }).click();
+  await page.getByRole("option", { name: project.name }).click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("link", { name: "JSON" }).click();
+  const file = await (await download).path();
+
+  await page.getByLabel("File", { exact: true }).setInputFiles({
+    name: "project.json",
+    mimeType: "application/json",
+    buffer: await readFile(file),
+  });
+  await page.getByRole("button", { name: "Import file" }).click();
+  await expect(page.getByText("Another project uses this key")).toBeVisible();
+  const key = `X${project.key.slice(1)}`;
+  await page.getByLabel("Project key").fill(key);
+  await page.getByRole("button", { name: "Import file" }).click();
+  await expect(page.getByText("1 issue imported")).toBeVisible();
+  await page.getByRole("link", { name: `Open ${project.name}` }).click();
+  await expect(page).toHaveURL(`/w/${slug}/p/${key}/list`);
+  await expect(page.getByText("Çekirdek siparişi")).toBeVisible();
+});
+
+test("shows a public project without a session", async ({ api, browser }) => {
+  const project = await api.createProject({ visibility: "public" });
+  await api.createIssue(project, "Open on Sundays");
+  const context = await browser.newContext({ storageState: signedOut });
+  const visitor = await context.newPage();
+  await visitor.goto(`/public/${project.id}`);
+  await visitor.getByRole("link", { name: "Open on Sundays" }).click();
+  await expect(
+    visitor.getByRole("dialog").getByRole("heading", { name: "Open on Sundays" }),
+  ).toBeVisible();
+  await api.patch(`/projects/${project.id}`, { visibility: "workspace" });
+  await visitor.reload();
+  await expect(visitor.getByText("Open on Sundays")).toHaveCount(0);
+  await context.close();
+});
+
+test("tells about a mention while the inbox is open", async ({ page, api, browser }) => {
+  const project = await api.createProject();
+  const issue = await api.createIssue(project, `Ask about ${project.key}`);
+  const me = await api.get<{ id: string }>("/me");
+  await page.goto(`/w/${slug}/inbox`);
+  const other = await signedIn(browser, member.email);
+  await new Api(other.request).post(`/issues/${issue.id}/comments`, {
+    body: `Could you look, [@${admin.name}](/u/${me.id})?`,
+  });
+  const entry = page.getByRole("listitem").filter({ hasText: `Ask about ${project.key}` });
+  await expect(entry.getByText("mentioned you")).toBeVisible();
+  await entry.getByText(`Ask about ${project.key}`).click();
+  await expect(page.getByText("Could you look,")).toBeVisible();
+  await other.context().close();
+});
+
+test.describe("in Turkish", () => {
+  const texts = {
+    "": "Ana sayfa",
+    inbox: "Gelen kutusu",
+    activity: "Hareketler",
+    trash: "Çöp kutusu",
+    "p/APP/calendar": "Takvim",
+    "p/APP/timeline": "Zaman çizelgesi",
+    "p/APP/reports": "Raporlar",
+  };
+
+  test("shows the screens in the language of the account", async ({ browser }) => {
+    const page: Page = await signedIn(browser, "mara.ostrin@example.com");
+    const api = new Api(page.request);
+    await api.patch("/me", { locale: "tr" });
+    for (const [path, title] of Object.entries(texts)) {
+      await page.goto(`/w/${slug}/${path}`);
+      await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+    }
+    await expect(page.locator("html")).toHaveAttribute("lang", "tr");
+    await api.patch("/me", { locale: "en" });
+    await page.context().close();
+  });
+});
