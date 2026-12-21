@@ -813,10 +813,11 @@ func (in TimeInput) apply(e *TimeEntry) (err error) {
 	if e.Seconds < 1 || e.Seconds > maxTimed {
 		return invalid("The time must be between one second and 31 days")
 	}
-	end := e.StartedAt + e.Seconds*1000
-	if e.StartedAt <= 0 || end > store.Now()+dayMilli {
+	latest := store.Now() + dayMilli
+	if e.StartedAt <= 0 || e.StartedAt > latest || e.StartedAt+e.Seconds*1000 > latest {
 		return invalid("The start time is not valid")
 	}
+	end := e.StartedAt + e.Seconds*1000
 	e.EndedAt = &end
 	return nil
 }
@@ -832,9 +833,10 @@ func (s *Service) TimeEntries(ctx context.Context, a Actor, ref string) ([]TimeE
 	return orEmpty(out), err
 }
 
-// timeChanged stores nothing; it tells browsers and the agent state.
+// timeChanged stores nothing; it tells browsers and the agent state. Time has no
+// place in the history.
 func (s *Service) timeChanged(ctx context.Context, q *store.Q, a Actor, c container) error {
-	if err := s.announce(ctx, q, a, c.event("time.updated")); err != nil {
+	if err := s.announce(ctx, q, a, c.updated()); err != nil {
 		return err
 	}
 	return s.touched(ctx, q, a, c)
@@ -909,7 +911,7 @@ func (s *Service) StartTimer(ctx context.Context, a Actor, ref, note string) (Ti
 				return err
 			}
 			old := container{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, IssueID: &r.IssueID}
-			if err := s.announce(ctx, q, a, old.event("time.updated")); err != nil {
+			if err := s.announce(ctx, q, a, old.updated()); err != nil {
 				return err
 			}
 		}
@@ -1222,7 +1224,7 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 		if err := s.announce(ctx, q, a, issueEvent(t.from, is.ID, "issue.moved")); err != nil {
 			return err
 		}
-		is, err = loadIssue(ctx, q, is.ID)
+		is, err = s.shownIssue(ctx, q, a, is.ID)
 		return err
 	})
 	return is, err
@@ -1402,13 +1404,7 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 		if err := s.queueAgent(ctx, q, a, acc.Project, &is); err != nil {
 			return err
 		}
-		if is.AgentState == nil {
-			// No webhook is left to start it, and nothing was recorded.
-			if err := s.announce(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated")); err != nil {
-				return err
-			}
-		}
-		is, err = loadIssue(ctx, q, is.ID)
+		is, err = s.shownIssue(ctx, q, a, is.ID)
 		return err
 	})
 	return is, err

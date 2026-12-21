@@ -171,7 +171,7 @@ func (s *Service) UpdateFilter(ctx context.Context, a Actor, id string, in Filte
 		if f.OwnerID != a.UserID {
 			return errForbidden
 		}
-		wasShared := f.IsShared
+		before, wasShared := f, f.IsShared
 		if err := in.apply(&f); err != nil {
 			return err
 		}
@@ -182,6 +182,12 @@ func (s *Service) UpdateFilter(ctx context.Context, a Actor, id string, in Filte
 		if err := q.Exec(ctx, `UPDATE saved_filters SET project_id = ?, name = ?, query = ?, is_shared = ?, updated_at = ? WHERE id = ?`,
 			f.ProjectID, f.Name, f.QueryRaw, f.IsShared, f.UpdatedAt, id); err != nil {
 			return err
+		}
+		if wasShared && deref(f.ProjectID) != deref(before.ProjectID) {
+			// Its new place may be hidden from those who saw it in the old one.
+			if err := s.filterChanged(ctx, q, a, before, true); err != nil {
+				return err
+			}
 		}
 		return s.filterChanged(ctx, q, a, f, wasShared)
 	})
@@ -194,8 +200,13 @@ func (s *Service) DeleteFilter(ctx context.Context, a Actor, id string) error {
 		if err != nil {
 			return err
 		}
-		if !a.allows(ScopeDelete) || (f.OwnerID != a.UserID && got < canManage) {
-			return errForbidden
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		if f.OwnerID != a.UserID {
+			if err := a.permits(got, canManage); err != nil {
+				return err
+			}
 		}
 		if err := q.Exec(ctx, `DELETE FROM saved_filters WHERE id = ?`, id); err != nil {
 			return err
@@ -497,6 +508,9 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 	issues.in("i.project_id", visible)
 	issues.add("i.deleted_at IS NOT NULL")
 	if out.Issues, err = selectIssues(ctx, q, "WHERE "+issues.String()+" ORDER BY i.deleted_at DESC, i.id", issues.args...); err != nil {
+		return out, err
+	}
+	if err := s.checkBlocked(ctx, q, a, out.Issues); err != nil {
 		return out, err
 	}
 	pages := filter{args: []any{a.UserID}}
