@@ -35,6 +35,12 @@ export default function ProjectTransitionsRoute() {
   // "" stands for any status.
   const sources = [{ id: "", name: t("settings.transitions.any") }, ...project.statuses];
 
+  /** What an empty cell means: the first rule closes every move that has none. */
+  const unset = (from: string, to: string) => {
+    if (cells.size === 0) return t("settings.transitions.everyone");
+    if (from && cells.has(cellKey("", to))) return t("settings.transitions.asAny");
+    return t("settings.transitions.nobody");
+  };
   const choose = (key: string, role: string) => {
     const next = new Map(cells);
     if (role) next.set(key, role as Role);
@@ -81,7 +87,7 @@ export default function ProjectTransitionsRoute() {
                       value={cells.get(cellKey(from.id, to.id)) ?? ""}
                       disabled={!manage}
                       options={[
-                        { value: "", label: t("settings.transitions.none") },
+                        { value: "", label: unset(from.id, to.id) },
                         { value: "member", label: t("settings.transitions.member") },
                         { value: "admin", label: t("settings.transitions.admin") },
                       ]}
