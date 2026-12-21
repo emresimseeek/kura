@@ -283,7 +283,9 @@ CREATE TABLE issues (
   FOREIGN KEY (project_id, sprint_id) REFERENCES sprints (project_id, id)
 );
 CREATE INDEX issues_board ON issues (project_id, status_id, rank);
+CREATE INDEX issues_rank ON issues (project_id, rank);
 CREATE INDEX issues_parent ON issues (parent_id);
+CREATE INDEX issues_type ON issues (type_id, id);
 CREATE INDEX issues_assignee ON issues (assignee_id);
 CREATE INDEX issues_sprint ON issues (sprint_id);
 CREATE INDEX issues_due ON issues (due_date);
@@ -295,6 +297,7 @@ CREATE TABLE issue_keys (
   issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
   PRIMARY KEY (project_id, number)
 );
+CREATE INDEX issue_keys_issue ON issue_keys (issue_id);
 
 CREATE TABLE issue_links (
   id TEXT PRIMARY KEY,
@@ -435,6 +438,7 @@ CREATE TABLE pages (
   updated_at BIGINT NOT NULL
 );
 CREATE INDEX pages_tree ON pages (space_id, parent_id, rank);
+CREATE INDEX pages_parent ON pages (parent_id);
 CREATE INDEX pages_template ON pages (template_id);
 
 CREATE TABLE page_revisions (
@@ -480,6 +484,7 @@ CREATE TABLE comments (
 );
 CREATE INDEX comments_issue ON comments (issue_id, created_at);
 CREATE INDEX comments_page ON comments (page_id, created_at);
+CREATE INDEX comments_parent ON comments (parent_id);
 
 CREATE TABLE files (
   id TEXT PRIMARY KEY,
@@ -531,8 +536,8 @@ CREATE TABLE watchers (
   issue_id TEXT REFERENCES issues (id) ON DELETE CASCADE,
   page_id TEXT REFERENCES pages (id) ON DELETE CASCADE,
   created_at BIGINT NOT NULL,
-  UNIQUE (user_id, issue_id),
-  UNIQUE (user_id, page_id),
+  UNIQUE (issue_id, user_id),
+  UNIQUE (page_id, user_id),
   CHECK ((issue_id IS NULL) <> (page_id IS NULL))
 );
 
@@ -561,7 +566,7 @@ CREATE TABLE notifications (
   event_id TEXT NOT NULL REFERENCES events (id) ON DELETE CASCADE,
   read_at BIGINT,
   created_at BIGINT NOT NULL,
-  UNIQUE (user_id, event_id)
+  UNIQUE (event_id, user_id)
 );
 CREATE INDEX notifications_user ON notifications (user_id, id);
 
@@ -639,6 +644,8 @@ CREATE TABLE webhook_deliveries (
   delivered_at BIGINT
 );
 CREATE INDEX webhook_deliveries_due ON webhook_deliveries (state, next_attempt_at);
+CREATE INDEX webhook_deliveries_webhook ON webhook_deliveries (webhook_id, id);
+CREATE INDEX webhook_deliveries_event ON webhook_deliveries (event_id);
 
 CREATE TABLE audit_log (
   id TEXT PRIMARY KEY,
@@ -666,3 +673,5 @@ CREATE TABLE search_documents (
   body TEXT NOT NULL,
   PRIMARY KEY (kind, id)
 );
+CREATE INDEX search_documents_issue ON search_documents (issue_id);
+CREATE INDEX search_documents_page ON search_documents (page_id);
