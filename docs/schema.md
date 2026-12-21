@@ -11,15 +11,15 @@ full-text search differs.
 
 | Topic | Rule |
 |---|---|
-| Primary keys | `id TEXT`, UUIDv7 for new rows. Imported rows keep their original ID. |
+| Primary keys | `id TEXT`, UUIDv7. Imported rows get new IDs too. |
 | Timestamps | `BIGINT`, UTC milliseconds since 1970. |
-| Calendar dates | `TEXT` as `YYYY-MM-DD` (due and start dates have no time zone). |
+| Calendar dates | `TEXT` as `YYYY-MM-DD`. They have no time zone; `users.time_zone` says when a day ends for a person. |
 | Booleans, JSON | `BOOLEAN`, and JSON as `TEXT` that Go encodes and validates. |
 | Fixed value sets | `TEXT` with a `CHECK`, no database enums. |
 | Manual ordering | `rank TEXT`, a fractional index compared byte by byte, so a move updates one row. |
 | Rich text | Markdown is the stored form, for issues, comments and pages alike. |
-| Concurrent edits | `revision INTEGER`; a write with a stale revision is rejected. |
-| Deletion | Issues and pages get `deleted_at` and stay in the trash for 30 days. |
+| Concurrent edits | `revision BIGINT`, raised only when the title or text changes; a text change with a stale revision is rejected. |
+| Deletion | Issues and pages get `deleted_at` and stay in the trash for 30 days. What goes together (a page and the pages below it, an issue and its subtasks) shares the same value. |
 | Secrets | Session tokens, API keys and invitation tokens are stored as hashes only. |
 | Foreign keys | Enforced on both databases. |
 
@@ -31,27 +31,32 @@ real foreign keys instead of an untyped `target_id`.
 
 | Table | Columns |
 |---|---|
-| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), name, avatar_file_id, is_admin, disabled_at, created_at, updated_at |
+| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), is_admin, disabled_at, created_at, updated_at |
 | `passwords` | user_id (PK), hash (argon2id), updated_at |
+| `password_resets` | token_hash (PK), user_id, expires_at |
+| `email_verifications` | token_hash (PK), user_id, email, expires_at. `email` differs from the user's while a change is pending |
 | `identities` | id, user_id, provider (`google`, `github`), subject, email, created_at; unique (provider, subject) |
 | `two_factor` | user_id (PK), secret (encrypted), confirmed_at, last_used_step |
 | `recovery_codes` | id, user_id, code_hash, used_at |
 | `sessions` | id, user_id, token_hash (unique), ip, user_agent, last_seen_at, expires_at, created_at |
-| `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), last_used_at, expires_at, revoked_at, created_at |
-| `api_key_projects` | (api_key_id, project_id) PK. No rows means every project the user can see |
-| `workspaces` | id, slug (unique), name, description, logo_file_id, created_at, updated_at |
-| `workspace_members` | (workspace_id, user_id) PK, role (`owner`, `admin`, `member`, `viewer`), joined_at |
-| `invitations` | id, workspace_id, email, role, token_hash, invited_by, expires_at, accepted_at, created_at |
+| `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, last_used_at, expires_at, revoked_at, created_at |
+| `api_key_projects` | (api_key_id, project_id) PK. Used when the key is `limited`; no rows then means no project |
+| `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), created_at, updated_at |
+| `workspace_members` | (workspace_id, user_id) PK, role (`owner`, `admin`, `member`, `viewer`), limited (default false), joined_at |
+| `invitations` | id, workspace_id, email, role, project_ids (JSON, null = not limited), token_hash, invited_by, expires_at, accepted_at, created_at |
 | `project_members` | (project_id, user_id) PK, role (`lead`, `member`, `viewer`) |
 
-`project_members` matters only for projects with `visibility = 'private'`.
+`project_members` gives someone a role in one project, before their workspace
+role. Without a row, people see projects by their workspace role, but not
+`private` ones, and `limited` members see none. docs/api.md, "Access", has the rules.
 An agent is a user with its own API keys, so history shows who really acted.
 
 ## Projects and workflow
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
 | `statuses` | id, project_id, name, slug, category (`backlog`, `todo`, `in_progress`, `done`), color, icon, rank; unique (project_id, slug) |
 | `status_transitions` | id, project_id, from_status_id (null = any), to_status_id, min_role |
@@ -64,19 +69,22 @@ statuses Backlog, Todo, In Progress, In Review and Done. A project without
 
 | Table | Columns |
 |---|---|
-| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
+| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state (`needs_approval`, `queued`, `working`, `not_started`), agent_state_at, checklist_total, checklist_done, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
 | `issue_keys` | (project_id, number) PK, issue_id. Keeps old keys working after an issue moves to another project |
 | `issue_links` | id, source_id, target_id, kind (`blocks`, `relates`, `duplicates`), created_by, created_at; unique (source_id, target_id, kind) |
-| `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank |
-| `releases` | id, project_id, name, notes, state (`planned`, `released`, `archived`), release_date, released_at, rank |
-| `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`) |
+| `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), created_by, created_at |
+| `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank, created_at |
+| `releases` | id, project_id, name, notes, state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
+| `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`). Version 1 uses only `fixes` |
 | `time_entries` | id, issue_id, user_id, note, started_at, ended_at, seconds, created_at |
-| `custom_fields` | id, project_id, name, type (`text`, `number`, `date`, `checkbox`, `select`, `multi_select`, `user`, `url`), options, default_value, required, rank |
+| `custom_fields` | id, project_id, name, type (`text`, `number`, `date`, `checkbox`, `select`, `multi_select`, `user`, `url`), options, hidden_options (JSON, default `[]`), default_value, required, rank |
 | `custom_field_values` | (issue_id, field_id) PK, value (JSON) |
 | `saved_filters` | id, workspace_id, project_id (nullable), owner_id, name, query, is_shared, created_at, updated_at |
 
-- The backlog is every issue whose status category is `backlog`. It does not
-  depend on sprints, so projects without sprints work the same way.
+- Without sprints, the backlog is every issue whose status category is `backlog`.
+  With sprints on, it is every open issue that is not in the active sprint.
+- `checklist_total` and `checklist_done` are counted when a description is saved,
+  because lists do not load descriptions.
 - Type, status and sprint use composite foreign keys with `project_id`, so an
   issue cannot point at another project's status.
 - Parent rules (a subtask needs a parent, an epic cannot have one, no cycles)
@@ -87,16 +95,20 @@ statuses Backlog, Todo, In Progress, In Review and Done. A project without
 
 | Table | Columns |
 |---|---|
-| `spaces` | id, workspace_id, project_id (nullable, unique), key, name, icon, visibility, rank, archived_at, created_at, updated_at |
-| `pages` | id, space_id, parent_id, title, body, state (`draft`, `published`), created_by, updated_by, rank, revision, archived_at, deleted_at, created_at, updated_at |
-| `page_revisions` | (page_id, revision) PK, title, body, author_id, note, created_at |
-| `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_at |
+| `spaces` | id, workspace_id, project_id (nullable, unique), name, created_at, updated_at |
+| `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), created_by, updated_by, rank, revision, archived_at, deleted_at, created_at, updated_at |
+| `page_revisions` | (page_id, revision) PK, title, body, author_id, note, created_at. Holds every version, the current one included |
+| `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_at. `manual` and `created_from` go before `mention` |
 | `page_links` | (from_page_id, to_page_id) PK. Drives the "linked from" list |
 | `page_templates` | id, workspace_id, project_id (null = whole workspace), name, icon, body, rank, created_by, created_at, updated_at |
 
-Every project gets a space. A space without a project is shared by the whole
-workspace, for example a handbook. Mentions in a page body maintain
+Every project gets a space, and every workspace has exactly one space without a
+project, for example for a handbook. Mentions in a page body maintain
 `page_issues` and `page_links` when the page is saved.
+
+Foreign keys remove child pages with their parent. Pages are therefore trashed
+and restored as described in docs/api.md, so that removing a page from the trash
+never takes a page along that nobody deleted.
 
 A new workspace starts with Spec, Decision, Runbook and Meeting notes templates.
 A page copies the template's body, so later template edits do not change it.
@@ -106,38 +118,42 @@ A page copies the template's body, so later template edits do not change it.
 | Table | Columns |
 |---|---|
 | `comments` | id, issue_id / page_id, parent_id, author_id, body, resolved_at, edited_at, created_at |
-| `files` | id, workspace_id, issue_id / page_id (both null for avatars and logos), uploaded_by, name, mime_type, size, sha256, storage_path, created_at |
+| `files` | id, workspace_id, issue_id / page_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place on disk), created_at |
 | `labels` | id, workspace_id, name, color; unique (workspace_id, name) |
 | `issue_labels` | (issue_id, label_id) PK |
 | `page_labels` | (page_id, label_id) PK |
 | `watchers` | id, user_id, issue_id / page_id, created_at |
-| `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, via (`web`, `api`, `mcp`, `import`), kind, field, old_value, new_value, created_at |
+| `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, via (`web`, `api`, `mcp`, `import`, `system`), kind, field, old_value, new_value, created_at |
 | `notifications` | id, user_id, event_id, read_at, created_at |
-| `notification_settings` | user_id (PK), email, webhook_url, webhook_secret, kinds, due_reminder_minutes |
+| `notification_settings` | user_id (PK), email, kinds, due_reminder_minutes |
+| `notification_rules` | (user_id, workspace_id) PK, enabled, email, project_ids (JSON, null = all) |
 
-`events` is append-only and ordered, so a client can resume from the last event
-it saw. It feeds the activity list, notifications, burndown
-and velocity, so reports need no separate counters.
+A file without an issue and a page is an avatar when `workspace_id` is null too.
+Otherwise it waits for the text it was uploaded for, and is removed after 24 hours.
+
+`events` is append-only and ordered. It feeds the activity list, notifications,
+burndown and velocity, so reports need no separate counters.
 
 ## System
 
 | Table | Columns |
 |---|---|
-| `settings` | key (PK), value |
-| `calendar_feeds` | id, user_id, token_hash (unique), project_id (null = all), created_at |
-| `jobs` | id, kind, payload, run_at, attempts, locked_until, last_error, created_at |
+| `settings` | key (PK), value. Keys: `name`, `registration`, `google`, `github`, `workspace_creation`, `require_email_verification`, `last_backup_at` (written by `kura backup`) |
+| `calendar_feeds` | id, user_id (unique), token_hash (unique), project_id (null = all), created_at |
+| `jobs` | id, kind, payload, run_at, attempts, locked_until, last_error, created_at. A job that used up its attempts counts as failed and is kept for 30 days |
 | `webhooks` | id, workspace_id, project_id (nullable), agent_id (nullable), name, url, secret (encrypted), event_kinds, enabled, created_by, created_at |
-| `webhook_deliveries` | id, webhook_id, event_id, state (`pending`, `delivered`, `failed`), attempts, next_attempt_at, status_code, last_error, created_at, delivered_at |
-| `audit_log` | id, actor_id, action, target_type, target_id, details, ip, created_at |
+| `webhook_deliveries` | id, webhook_id, event_id (null for a test), payload, state (`pending`, `delivered`, `failed`), attempts, next_attempt_at, status_code, last_error, created_at, delivered_at |
+| `audit_log` | id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at. The names stay when the account or target is deleted |
 | `schema_migrations` | version (PK), applied_at |
 
 ## Search
 
-One index covers issues, pages and comments.
+One index covers issues, pages and comments. `search_documents` has one row per
+text: (kind, id) PK, workspace_id, project_id, issue_id, page_id, title, body.
 
-- SQLite: an FTS5 table, `search_index`.
-- PostgreSQL: a `search_index` table with a `tsvector` column (`simple`
-  configuration) and a GIN index.
+- SQLite: an FTS5 table, `search_fts`, kept up to date by triggers.
+- PostgreSQL: a generated `tsvector` column `tsv` (`simple` configuration) on
+  `search_documents`, with a GIN index.
 
 Text is normalized in Go before indexing and before querying, including the
 Turkish dotted and dotless i, so both databases return the same matches.
