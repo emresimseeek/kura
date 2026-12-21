@@ -555,7 +555,7 @@ TimeEntry = {id, issue_id, user_id, note, started_at, ended_at, seconds}
   comment. `queued` becomes `not_started` after ten minutes, and people with write access can
   resend from both. The state is cleared when the assignee changes or the issue is `done`.
   Any other approve or resend answers 409 `wrong_state`.
-- Time: `started_at` is not in the future. Starting a timer stops the caller's running one. A running entry has
+- Time: an entry has 1 second to 31 days and ends at most a day from now. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and
   `seconds`, which can be changed on finished entries. When an issue is archived or moved to the trash,
   in any way and with the subtasks that go along, or its project is archived, running timers on
