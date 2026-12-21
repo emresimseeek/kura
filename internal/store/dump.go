@@ -223,7 +223,15 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 		if err := l.finish(ctx); err != nil {
 			return err
 		}
-		return then(q)
+		if err := then(q); err != nil || db.Dialect == SQLite {
+			return err
+		}
+		// Without statistics about the new rows, PostgreSQL plans badly at first.
+		names := make([]string, len(tables))
+		for i, t := range tables {
+			names[i] = t.name
+		}
+		return q.Exec(ctx, "ANALYZE "+strings.Join(names, ", "))
 	})
 }
 
