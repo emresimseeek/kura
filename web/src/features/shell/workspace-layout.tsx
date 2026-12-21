@@ -1,6 +1,7 @@
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useProjects } from "@/api/projects";
+import { canWriteWorkspace } from "@/api/workspaces";
 import { IssuePanelHost, openNewIssue } from "@/features/issues";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { CommandPalette } from "./command-palette";
@@ -21,7 +22,7 @@ function WorkspaceShell() {
   const { projectKey } = useParams({ strict: false });
   const projects = useProjects(workspace.id);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const canWrite = workspace.role !== "viewer";
+  const canWrite = canWriteWorkspace(workspace);
 
   const newIssue = () => {
     const project = projects.data?.find((item) => item.key === projectKey);

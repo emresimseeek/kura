@@ -1,7 +1,7 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ChevronsUpDown, Plus, Settings } from "lucide-react";
 import { useState } from "react";
-import { useWorkspaces } from "@/api/workspaces";
+import { useCanCreateWorkspace, useWorkspaces } from "@/api/workspaces";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -21,6 +21,7 @@ export function WorkspaceSwitcher() {
   const navigate = useNavigate();
   const current = useWorkspace();
   const workspaces = useWorkspaces();
+  const canCreate = useCanCreateWorkspace();
   const [creating, setCreating] = useState(false);
 
   return (
@@ -57,10 +58,12 @@ export function WorkspaceSwitcher() {
               {t("common.workspace.settings")}
             </Link>
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setCreating(true)}>
-            <Plus aria-hidden="true" />
-            {t("common.workspace.new")}
-          </DropdownMenuItem>
+          {canCreate && (
+            <DropdownMenuItem onSelect={() => setCreating(true)}>
+              <Plus aria-hidden="true" />
+              {t("common.workspace.new")}
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <CreateWorkspaceDialog open={creating} onOpenChange={setCreating} />

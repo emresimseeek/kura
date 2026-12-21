@@ -14,6 +14,7 @@ export const common = {
   search: "Search",
   noResults: "No results",
   required: "This field is required",
+  tooLong: { one: "Use at most {count} character", other: "Use at most {count} characters" },
   unknownUser: "Deleted user",
   toasts: "Messages",
   you: "You",
@@ -119,6 +120,9 @@ export const common = {
   "workspace.emptyDescription":
     "Create one, or ask someone to send you an invitation to an existing workspace.",
 
+  "workspace.emptyInviteOnly":
+    "Only administrators create workspaces here. Ask someone to invite you to one.",
+
   "project.new": "New project",
   "project.create": "Create project",
   "project.name": "Name",
@@ -127,9 +131,13 @@ export const common = {
   "project.keyHint":
     "Starts every issue number, for example {example}. Leave it empty to pick one.",
   "project.keyInvalid": "Use 2 to 10 letters and digits, starting with a letter",
+  "project.keyTaken": "Another project uses this key. Choose a different one.",
   "project.createDescription": "A project has its own board, backlog and wiki.",
   "project.emptyTitle": "No projects yet",
   "project.emptyDescription": "Create a project to plan its work and write its wiki.",
+  "project.emptyLimited": "You see only the projects that are shared with you.",
+  "project.nextDue": "Next due {date}",
+  "project.overdueSince": "Overdue since {date}",
   "project.progress": "{done} of {total} issues done",
   "project.settings": "Project settings",
   "project.private": "Private",

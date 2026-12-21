@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
+import { useWorkspaceAccess } from "@/api/members";
 import { useUnreadCount } from "@/api/notifications";
 import { useProjects } from "@/api/projects";
 import type { Project } from "@/api/types";
@@ -42,6 +43,7 @@ interface SidebarProps {
 
 export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
   const workspace = useWorkspace();
+  const access = useWorkspaceAccess(workspace);
   const params = { slug: workspace.slug };
   const unread = useUnreadCount();
 
@@ -51,7 +53,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
         <div className="min-w-0 flex-1">
           <WorkspaceSwitcher />
         </div>
-        {workspace.role !== "viewer" && (
+        {access.write && (
           <IconButton
             variant="outline"
             label={t("common.palette.newIssue")}
@@ -89,12 +91,14 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
               {t("common.nav.myIssues")}
             </Link>
           </li>
-          <li>
-            <Link to="/w/$slug/wiki/{-$pageId}" params={params} className={navItem}>
-              <BookOpen aria-hidden="true" />
-              {t("common.nav.workspaceWiki")}
-            </Link>
-          </li>
+          {access.limited === false && (
+            <li>
+              <Link to="/w/$slug/wiki/{-$pageId}" params={params} className={navItem}>
+                <BookOpen aria-hidden="true" />
+                {t("common.nav.workspaceWiki")}
+              </Link>
+            </li>
+          )}
         </ul>
         <ProjectList />
       </nav>
@@ -111,6 +115,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
 
 function ProjectList() {
   const workspace = useWorkspace();
+  const access = useWorkspaceAccess(workspace);
   const projects = useProjects(workspace.id);
   const [creating, setCreating] = useState(false);
 
@@ -118,7 +123,7 @@ function ProjectList() {
     <section className="mt-4">
       <div className="mb-0.5 flex h-7 items-center pl-2">
         <h2 className="font-medium text-muted-foreground text-xs">{t("common.nav.projects")}</h2>
-        {workspace.role !== "viewer" && (
+        {access.createProjects && (
           <IconButton
             size="icon-xs"
             className="ml-auto"

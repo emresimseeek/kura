@@ -1,5 +1,5 @@
 import { type ReactElement, useState } from "react";
-import { useMembers } from "@/api/members";
+import { useFindUser, useMembers } from "@/api/members";
 import type { User } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
@@ -53,7 +53,9 @@ export function UserPicker({
   const [open, setOpen] = useState(false);
   const members = useMembers(workspaceId);
   const users = (members.data ?? []).map((member) => member.user);
-  const selected = users.find((user) => user.id === value);
+  const findUser = useFindUser(workspaceId);
+  // Someone who left the workspace can still be chosen here, but is not offered again.
+  const selected = users.find((user) => user.id === value) ?? findUser(value);
   const name = value && members.data ? (selected?.name ?? t("common.unknownUser")) : noneLabel;
 
   const choose = (userId: string | null) => {

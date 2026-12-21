@@ -17,6 +17,7 @@ export const common: Translation<typeof english> = {
   search: "Ara",
   noResults: "Sonuç yok",
   required: "Bu alan zorunlu",
+  tooLong: "En fazla {count} karakter kullan",
   unknownUser: "Silinmiş kullanıcı",
   toasts: "Bildirimler",
   you: "Sen",
@@ -121,6 +122,9 @@ export const common: Translation<typeof english> = {
   "workspace.emptyDescription":
     "Yeni bir tane oluştur ya da mevcut bir workspace için birinden davet iste.",
 
+  "workspace.emptyInviteOnly":
+    "Burada workspace'leri yalnızca yöneticiler oluşturur. Birinden seni davet etmesini iste.",
+
   "project.new": "Yeni proje",
   "project.create": "Proje oluştur",
   "project.name": "Ad",
@@ -129,9 +133,13 @@ export const common: Translation<typeof english> = {
   "project.keyHint":
     "Her issue numarasının başında yer alır, örneğin {example}. Boş bırakırsan otomatik seçilir.",
   "project.keyInvalid": "Harfle başlayan, 2-10 karakterlik harf ve rakam kullan",
+  "project.keyTaken": "Bu key'i başka bir proje kullanıyor. Farklı bir tane seç.",
   "project.createDescription": "Her projenin kendi board'u, backlog'u ve wiki'si olur.",
   "project.emptyTitle": "Henüz proje yok",
   "project.emptyDescription": "İşleri planlamak ve wiki yazmak için bir proje oluştur.",
+  "project.emptyLimited": "Yalnızca seninle paylaşılan projeleri görürsün.",
+  "project.nextDue": "Sıradaki bitiş tarihi {date}",
+  "project.overdueSince": "{date} tarihinden beri gecikmiş",
   "project.progress": "{total} issue'dan {done} tanesi tamamlandı",
   "project.settings": "Proje ayarları",
   "project.private": "Özel",

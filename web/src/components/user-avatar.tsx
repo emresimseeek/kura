@@ -1,6 +1,6 @@
 import { Bot, CircleUserRound } from "lucide-react";
 import { fileUrl } from "@/api/client";
-import type { User } from "@/api/types";
+import type { Person } from "@/api/types";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { t } from "@/i18n";
 import { initials } from "@/lib/text";
@@ -16,7 +16,7 @@ const sizes = {
 
 interface UserAvatarProps {
   /** Nothing shows the empty outline used for "unassigned". */
-  user: Pick<User, "name" | "kind" | "avatar_file_id"> | null | undefined;
+  user: Pick<Person, "name" | "kind" | "avatar_file_id"> | null | undefined;
   size?: keyof typeof sizes;
   /** Set it when the name stands next to the picture, so it is not read twice. */
   decorative?: boolean;

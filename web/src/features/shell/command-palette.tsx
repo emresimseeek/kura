@@ -17,6 +17,7 @@ import { type ReactNode, useState } from "react";
 import { useSignOut } from "@/api/account";
 import { api } from "@/api/client";
 import { keys } from "@/api/keys";
+import { useWorkspaceAccess } from "@/api/members";
 import { useProjects } from "@/api/projects";
 import type { SearchResult } from "@/api/types";
 import { ProjectIcon } from "@/components/project-icon";
@@ -67,6 +68,7 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
   const [text, setText] = useState("");
   const query = useDebounced(text.trim());
   const workspace = useWorkspace();
+  const access = useWorkspaceAccess(workspace);
   const { projectKey } = useParams({ strict: false });
   const projects = useProjects(workspace.id);
   const current = projects.data?.find((project) => project.key === projectKey);
@@ -161,7 +163,7 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
             </CommandItem>
           </CommandGroup>
         )}
-        {workspace.role !== "viewer" && (
+        {access.write && (
           <CommandGroup heading={t("common.palette.actions")}>
             {item(t("common.palette.newIssue"), <SquarePen aria-hidden="true" />, onNewIssue, "C")}
           </CommandGroup>
@@ -179,9 +181,10 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
           {item(t("common.nav.myIssues"), <CircleUserRound aria-hidden="true" />, () => {
             void navigate({ to: "/w/$slug/my-issues", params });
           })}
-          {item(t("common.nav.workspaceWiki"), <BookOpen aria-hidden="true" />, () => {
-            void navigate({ to: "/w/$slug/wiki/{-$pageId}", params });
-          })}
+          {access.limited === false &&
+            item(t("common.nav.workspaceWiki"), <BookOpen aria-hidden="true" />, () => {
+              void navigate({ to: "/w/$slug/wiki/{-$pageId}", params });
+            })}
           {item(t("common.nav.trash"), <Trash2 aria-hidden="true" />, () => {
             void navigate({ to: "/w/$slug/trash", params });
           })}

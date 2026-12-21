@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
-import { createContext, type ReactNode, use, useEffect } from "react";
+import { createContext, type ReactNode, use } from "react";
 import { createPortal } from "react-dom";
 import { ProjectIcon } from "@/components/project-icon";
+import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { useOptionalProject, useWorkspace } from "./scope";
 
@@ -30,9 +31,7 @@ export function TopBar({ title, crumbs = [], heading = true, actions }: TopBarPr
   const project = useOptionalProject();
   const Title = heading ? "h1" : "span";
 
-  useEffect(() => {
-    document.title = `${title} · Kura`;
-  }, [title]);
+  useDocumentTitle(title);
 
   return (
     <>

@@ -2,6 +2,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useNavigate } from "@tanstack/react-router";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
+import { limits, projectKeyPattern } from "@/api/limits";
 import { useCreateProject } from "@/api/projects";
 import { useCreateWorkspace } from "@/api/workspaces";
 import { FormError } from "@/components/error-state";
@@ -21,7 +22,8 @@ import { useWorkspace } from "./scope";
 const name = z
   .string()
   .trim()
-  .min(1, { error: () => t("common.required") });
+  .min(1, { error: () => t("common.required") })
+  .max(limits.name, { error: () => t("common.tooLong", { count: limits.name }) });
 
 const workspaceForm = z.object({ name });
 const projectForm = z.object({
@@ -30,7 +32,9 @@ const projectForm = z.object({
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^([A-Z][A-Z0-9]{1,9})?$/, { error: () => t("common.project.keyInvalid") }),
+    .refine((key) => key === "" || projectKeyPattern.test(key), {
+      error: () => t("common.project.keyInvalid"),
+    }),
 });
 
 interface DialogProps {
@@ -139,7 +143,7 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
         error={form.formState.errors.key?.message}
         {...form.register("key")}
       />
-      <FormError error={create.error} />
+      <FormError error={create.error} messages={{ exists: t("common.project.keyTaken") }} />
       <DialogFooter>
         <Button type="submit" pending={create.isPending}>
           {t("common.project.create")}
