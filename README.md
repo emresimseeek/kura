@@ -1,4 +1,9 @@
-<h1 align="center">Kura</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img alt="Kura" src="docs/images/logo-light.svg" height="75">
+  </picture>
+</h1>
 
 <p align="center"><strong>A self-hosted issue tracker and wiki that people and agents work in together.</strong></p>
 

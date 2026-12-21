@@ -2,80 +2,54 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../images/logo-dark.svg">
-  <img alt="Kura" src="../images/logo-light.svg" height="64">
+  <img alt="Kura" src="../images/logo-light.svg" height="75">
 </picture>
 
 ## Idea
 
-A kura is a Japanese storehouse with thick white walls, where a family kept what
-mattered. Its heavy doors have stepped edges that fit into each other, so the
-closed door leaves no straight gap.
-
-The mark is that seam: two leaves that meet along a staircase and close into one
-square. Kura does the same with issues and wiki pages.
+A kura is a Japanese storehouse with thick walls and heavy, stepped doors. The
+mark is its doorway seen from above, with both doors swung open to form a K.
 
 ## Files
 
 | File | Use |
 |---|---|
-| `mark.svg` | Mark in colour, for light backgrounds |
-| `mark-mono.svg` | Mark in one colour; inline it and it takes the text colour |
-| `favicon.svg` | Browser tab; follows the system's light or dark setting |
-| `app-icon.svg` | Source for app icons, square with no rounded corners |
+| `mark.svg` | Mark in black, for light backgrounds |
+| `mark-mono.svg` | Inline it and it takes the text colour |
+| `favicon.svg` | Browser tab; follows light and dark, with its own drawing at 16 px |
+| `app-icon.svg` | Source for app icons, square |
 | `apple-touch-icon.png` | 180 px, square; iOS rounds the corners |
-| `icon-192.png`, `icon-512.png` | Web manifest icons with their own rounded corners |
+| `icon-192.png`, `icon-512.png` | Web manifest icons with rounded corners |
 | `icon-maskable-512.png` | Web manifest icon with `"purpose": "maskable"` |
-| `../images/logo-light.svg`, `../images/logo-dark.svg` | Mark and name, for light and dark backgrounds |
+| `../images/logo-light.svg`, `../images/logo-dark.svg` | Logo for light and dark backgrounds |
 | `../images/social.svg`, `../images/social.png` | Link preview, 1280 x 640 |
 
-## Size and clear space
+The favicon and the PNG icons are also in `web/public`. Change both copies together.
 
-- The mark is drawn on a 16 by 16 grid, two units per cell. Every straight edge
-  lies on a whole pixel at 16, 32, 48 and 64 px, so prefer those sizes.
-- Smallest size: 16 px for the mark, 24 px high for the logo.
-- Keep free space of at least a quarter of the mark's width on every side.
-- The name is set in Geist SemiBold and stored as outlines. Geist is licensed
-  under the SIL Open Font License 1.1.
+## Clear space and sizes
+
+- Keep free space of at least the width of the wall, a third of the mark's
+  height, on every side.
+- Smallest size: 16 px for the icon, 20 px high for the mark and the logo.
+- The walls lie on whole pixels when the mark is 24, 48, 72 or 96 px high.
+- The K is the first letter of the logo. Do not put the mark next to it. In
+  running text, write "Kura".
 
 ## Colours
 
-The back leaf is the upper left one, the front leaf the lower right one.
+Black, white and neutral grays. In the interface, colour only carries meaning:
+status, priority, labels, projects and errors.
 
-| Name | Hex | oklch | Used for |
+| Name | Hex | On white | On `#141414` |
 |---|---|---|---|
-| Indigo | `#3b39a6` | `0.42 0.17 277` | Front leaf on light, app icon background |
-| Indigo mid | `#7882e0` | `0.64 0.14 277` | Back leaf on light and dark |
-| Indigo pale | `#b6c0fb` | `0.82 0.085 277` | Front leaf on dark, back leaf on the app icon |
-| White | `#ffffff` | `1 0 0` | Light background, front leaf on the app icon |
-| Ink | `#18181b` | `0.21 0.006 285.9` | Name on light |
-| Paper | `#f0f0f1` | `0.955 0.001 286.4` | Name on dark |
-| Night | `#0c0c0e` | `0.155 0.004 285.8` | Dark background |
+| Black | `#000000` | 21.00 | 1.14 |
+| Ink | `#141414` | 18.42 | - |
+| Gray | `#6B6B6B` | 5.33 | 3.46 |
+| Line | `#E3E3E3` | 1.28 | 14.35 |
+| White | `#FFFFFF` | - | 18.42 |
 
-Contrast, calculated from the hex values with the WCAG 2 formula. Graphics need
-3:1, body text 4.5:1.
+Contrast is calculated with the WCAG 2 formula. Text needs 4.5:1, controls 3:1.
+Gray is for text on white only, and Line is for separators only.
 
-| Colour | On white | On night | On indigo |
-|---|---|---|---|
-| Indigo | 9.04 | 2.16 | - |
-| Indigo mid | 3.46 | 5.65 | 2.61 |
-| Indigo pale | 1.76 | 11.09 | 5.13 |
-| White | - | 19.54 | 9.04 |
-| Ink | 17.72 | 1.10 | 1.96 |
-| Paper | 1.14 | 17.16 | 7.94 |
-
-Indigo mid is for shapes only. It is too light for body text on white.
-
-## Do
-
-- Use the one-colour mark when only one ink is available or the background is
-  neither white nor near black.
-- Use `logo-dark.svg` on dark backgrounds, not `logo-light.svg`.
-- Write the name as "Kura" in running text.
-
-## Do not
-
-- Rotate, mirror, stretch or outline the mark, or change the width of the seam.
-- Fill the seam. It always shows the background.
-- Use `mark.svg` on dark backgrounds; its front leaf reaches only 2.16:1 there.
-- Add gradients, shadows or other colours.
-- Set the name in another typeface.
+Do not rotate, stretch or outline the mark, fill the doorway, or add colours,
+gradients or shadows.

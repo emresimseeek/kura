@@ -1,8 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>Kura</title>
   <style>
-    .front { fill: #3b39a6 }
-    @media (prefers-color-scheme: dark) { .front { fill: #b6c0fb } }
+    .mark, .small { fill: #fff }
+    .small { display: none }
+    @media (max-width: 23px) { .mark { display: none } .small { display: inline } }
+    @media (prefers-color-scheme: dark) { .tile { fill: #fff } .mark, .small { fill: #000 } }
   </style>
-  <path fill="#7882e0" d="M2 4a2 2 0 0 1 2-2h18v8h-8v8H6v12H4a2 2 0 0 1-2-2z"/>
-  <path class="front" d="M26 2h2a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H10v-8h8v-8h8z"/>
+  <rect class="tile" width="32" height="32" rx="7"/>
+  <path class="mark" d="M7 4v10h8L23 10 21.75 7.5 25 5.88 24.06 4 15 8.53V4zM7 28V18h8L23 22 21.75 24.5 25 26.12 24.06 28 15 23.47V28z"/>
+  <path class="small" transform="scale(2)" d="M3 1v6h4l6-3-1.5-3L7 3.25V1zM3 15V9h4l6 3-1.5 3L7 12.75V15z"/>
 </svg>
