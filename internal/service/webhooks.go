@@ -228,11 +228,13 @@ func (s *Service) Deliveries(ctx context.Context, a Actor, webhookID string, in 
 	var f filter
 	f.add("webhook_id = ?", webhookID)
 	var out []Delivery
-	err := q.Select(ctx, &out, `SELECT * FROM webhook_deliveries WHERE `+f.page(in.Before, in.Limit), f.args...)
+	where := f.page(in.Before, in.Limit)
+	err := q.Select(ctx, &out, `SELECT * FROM webhook_deliveries WHERE `+where, f.args...)
 	return orEmpty(out), err
 }
 
-// page finishes a query for a list that is read newest first.
+// page finishes a query for a list that is read newest first. It adds to the
+// arguments, so call it before they are used.
 func (f *filter) page(before string, limit int) string {
 	if before != "" {
 		f.add("id < ?", before)

@@ -64,7 +64,7 @@ session is over.
 | 413 | `too_large` |
 | 422 | `invalid` |
 | 429 | `rate_limited` |
-| 500, 502 | `internal`, `oauth_failed` |
+| 500, 502 | `internal`, `oauth_failed`, `mail_failed` |
 
 ### Limits
 
@@ -166,7 +166,9 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   provider's verified email is the invited one. A provider that is switched off is 404.
 - Email: opening a mailed link (verification or password reset) or signing in through a
   provider with the same verified address verifies it. An invitation link does not,
-  because the person who invites sees it too. Notifications are mailed only to verified
+  because the person who invites sees it too. A mailed password reset that verifies an
+  address for the first time also unlinks providers and ends API keys and the calendar feed,
+  because someone else may have made the account. Notifications are mailed only to verified
   addresses. When the server sends email, a new account is mailed a link, and a new
   address in PATCH `/me` is `pending_email` until its link is opened. Without email a new
   address is used at once, unverified. With
@@ -420,6 +422,8 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 - People start watching an issue or page when they create it, are assigned, are mentioned or
   comment. Watchers and the assignee hear about comments, status changes and due dates.
   Nobody is notified of their own actions, and `mentioned` counts only names added by the edit.
+  Publishing a draft also tells those named in it who could not read it before. Of one text,
+  the first 500 different people, issues and pages count as mentions.
 - Event kinds are `workspace`, `member`, `project`, `status`, `type`, `field`, `sprint`, `release`,
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,

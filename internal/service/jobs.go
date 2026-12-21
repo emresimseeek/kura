@@ -292,7 +292,8 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM sessions WHERE expires_at < ?`, now},
 			{`DELETE FROM password_resets WHERE expires_at < ?`, now},
 			{`DELETE FROM email_verifications WHERE expires_at < ?`, now},
-			{`DELETE FROM invitations WHERE expires_at < ?`, now},
+			// Expired ones stay in the list for a while, to be renewed.
+			{`DELETE FROM invitations WHERE expires_at < ?`, ago(keepFinished)},
 			{`DELETE FROM api_keys WHERE revoked_at < ?`, ago(keepFinished)},
 			{`DELETE FROM jobs WHERE attempts >= ` + strconv.Itoa(maxAttempts) + ` AND run_at < ?`, ago(keepFinished)},
 			{`DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < ?`, ago(keepFinished)},

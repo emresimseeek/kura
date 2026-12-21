@@ -513,7 +513,8 @@ func (s *Service) AuditLog(ctx context.Context, a Actor, in AuditQuery) ([]Audit
 		}
 	}
 	var out []AuditEntry
-	err := s.DB.Q().Select(ctx, &out, `SELECT * FROM audit_log WHERE `+f.page(in.Before, in.Limit), f.args...)
+	where := f.page(in.Before, in.Limit)
+	err := s.DB.Q().Select(ctx, &out, `SELECT * FROM audit_log WHERE `+where, f.args...)
 	for i := range out {
 		out[i].Details = json.RawMessage(out[i].DetailsRaw)
 	}

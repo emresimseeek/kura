@@ -337,8 +337,7 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		}
 	}
 	now := store.Now()
-	if err := q.Exec(ctx, `UPDATE time_entries SET ended_at = ?, seconds = (? - started_at) / 1000 WHERE ended_at IS NULL
-		AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, now, now, id, id); err != nil {
+	if err := q.Exec(ctx, stopTimers+`user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, now, now, id, id); err != nil {
 		return err
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET agent_state = NULL, agent_state_at = NULL WHERE agent_state IS NOT NULL

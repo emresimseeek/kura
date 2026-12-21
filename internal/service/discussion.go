@@ -390,6 +390,9 @@ func (s *Service) AddWorkspaceFile(ctx context.Context, a Actor, workspaceID, na
 
 var fileRe = regexp.MustCompile(regexp.QuoteMeta(filesPath) + `([A-Za-z0-9-]+)`)
 
+// maxClaimed keeps the statement within what the databases accept.
+const maxClaimed = 1000
+
 // claimFiles gives the caller's waiting files to the issue or page whose text
 // uses them.
 func (s *Service) claimFiles(ctx context.Context, q *store.Q, a Actor, c container, markdown string) error {
@@ -402,7 +405,8 @@ func (s *Service) claimFiles(ctx context.Context, q *store.Q, a Actor, c contain
 	}
 	var f filter
 	f.add("workspace_id = ? AND uploaded_by = ? AND issue_id IS NULL AND page_id IS NULL", c.WorkspaceID, a.UserID)
-	f.in("id", slices.Compact(slices.Sorted(slices.Values(ids))))
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	f.in("id", ids[:min(len(ids), maxClaimed)])
 	return q.Exec(ctx, `UPDATE files SET issue_id = ?, page_id = ? WHERE `+f.String(), append([]any{c.IssueID, c.PageID}, f.args...)...)
 }
 
@@ -685,7 +689,10 @@ func (s *Service) LinkIssue(ctx context.Context, a Actor, ref, kind, target stri
 		}
 		source, dest := is.ID, other.ID
 		switch kind {
-		case "blocks", "relates", "duplicates":
+		case "blocks", "duplicates":
+		case "relates":
+			// The same both ways, so one order lets the database refuse a second one.
+			source, dest = min(source, dest), max(source, dest)
 		case "blocked_by":
 			kind, source, dest = "blocks", dest, source
 		case "duplicated_by":
@@ -850,6 +857,9 @@ func insertTime(ctx context.Context, q *store.Q, e TimeEntry) error {
 func saveTime(ctx context.Context, q *store.Q, e TimeEntry) error {
 	return q.Exec(ctx, `UPDATE time_entries SET note = ?, started_at = ?, ended_at = ?, seconds = ? WHERE id = ?`, e.Note, e.StartedAt, e.EndedAt, e.Seconds, e.ID)
 }
+
+// stopTimers ends running timers. It takes the time twice.
+const stopTimers = `UPDATE time_entries SET ended_at = ?, seconds = (? - started_at) / 1000 WHERE ended_at IS NULL AND `
 
 func stopTime(ctx context.Context, q *store.Q, e *TimeEntry) error {
 	e.Seconds = max((store.Now()-e.StartedAt)/1000, 1)

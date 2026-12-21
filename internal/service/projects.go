@@ -504,14 +504,15 @@ type MovedProject struct {
 func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MoveProjectInput) (MovedProject, error) {
 	var out MovedProject
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		// Locked before it is read, because its old key and workspace are used below.
+		if err := q.Lock(ctx, "projects", id); err != nil {
+			return err
+		}
 		acc, err := s.project(ctx, q, a, id, canManage)
 		if err != nil {
 			return err
 		}
 		if _, err := s.workspaceRole(ctx, q, a, in.WorkspaceID, canWrite); err != nil {
-			return err
-		}
-		if err := q.Lock(ctx, "projects", id); err != nil {
 			return err
 		}
 		from, p := acc.Project, acc.Project

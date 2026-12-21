@@ -599,6 +599,17 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 				return err
 			}
 		}
+		mentions := newMentions(before.Body, p.Body)
+		if p.State != "draft" && before.State == "draft" {
+			// Those who could not read the draft hear of all their mentions now.
+			told, err := s.readers(ctx, q, pageEvent(sp, id, "page.updated"))
+			if err != nil {
+				return err
+			}
+			mentions = slices.DeleteFunc(mentions, func(user string) bool { return !told[user] })
+			i := slices.IndexFunc(events, func(e Event) bool { return e.Field == "state" })
+			events[i].Mentions = slices.DeleteFunc(newMentions("", p.Body), func(user string) bool { return told[user] })
+		}
 		merged, err := s.savePage(ctx, q, a, sp, before, &p, note, true)
 		if err != nil {
 			return err
@@ -606,7 +617,7 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		if p.Body != before.Body {
 			e := pageEvent(sp, id, "page.updated").changed("body", nil, nil)
 			// Saves that become one version are one entry in the history.
-			if e.Mentions = newMentions(before.Body, p.Body); !merged || len(e.Mentions) > 0 {
+			if e.Mentions = mentions; !merged || len(e.Mentions) > 0 {
 				events = append(events, e)
 			}
 		}

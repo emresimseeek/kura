@@ -816,6 +816,9 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 	for _, is := range d.Issues {
 		records += len(is.URLs)
 	}
+	for _, p := range d.Pages {
+		records += len(p.Revisions)
+	}
 	if records > maxImportRecord {
 		return res, invalid("The file has too many records")
 	}
@@ -837,6 +840,9 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 	})
 	if store.Conflict(err) {
 		err = invalid("The file lists something twice that must be unique")
+	} else if store.Broken(err) {
+		// Such as a type that is the ID of a status.
+		err = errBadExport
 	}
 	if err != nil {
 		return ImportResult{Failed: []ImportFailure{}}, err
@@ -926,6 +932,9 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		if m.p.Rank, err = store.RankBetween(last, ""); err != nil {
 			return err
 		}
+	}
+	if src.NextIssueNumber > math.MaxInt32 {
+		return errBadExport
 	}
 	next := max(src.NextIssueNumber, 1)
 	for _, is := range m.d.Issues {
@@ -1383,8 +1392,12 @@ func (m *importer) pages(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			oldTitle, err := text("Title", r.Title, 1, 300)
+			if err != nil {
+				return err
+			}
 			if err := m.q.Insert(ctx, "page_revisions", "page_id, revision, title, body, author_id, note, created_at",
-				id, r.Revision, r.Title, old, m.ref(r.AuthorID), note, r.CreatedAt); err != nil {
+				id, r.Revision, oldTitle, old, m.ref(r.AuthorID), note, r.CreatedAt); err != nil {
 				return err
 			}
 		}

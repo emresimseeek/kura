@@ -97,7 +97,9 @@ func validPassword(p string) error {
 
 func normalEmail(v string) (string, error) {
 	a, err := mail.ParseAddress(strings.TrimSpace(v))
-	if err != nil || a.Name != "" || len(a.Address) > 254 {
+	// Quoted parts could hold characters that end the address early in a mail
+	// command.
+	if err != nil || a.Name != "" || len(a.Address) > 254 || strings.ContainsAny(a.Address, " \t<>\"\\,;") {
 		return "", invalid("Enter a valid email address")
 	}
 	return strings.ToLower(a.Address), nil
@@ -612,8 +614,14 @@ func (s *Service) ResetPassword(ctx context.Context, token, next, ip string) err
 			return expired
 		}
 		if strings.HasPrefix(token, mailedReset) {
-			if err := q.Exec(ctx, `UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`, store.Now(), userID); err != nil {
+			n, err := q.ExecN(ctx, `UPDATE users SET email_verified_at = ? WHERE id = ? AND email_verified_at IS NULL`, store.Now(), userID)
+			if err != nil {
 				return err
+			}
+			if n > 0 {
+				if err := dropOtherAccess(ctx, q, userID); err != nil {
+					return err
+				}
 			}
 		}
 		if err := s.replacePassword(ctx, q, userID, hash, ""); err != nil {
@@ -621,6 +629,20 @@ func (s *Service) ResetPassword(ctx context.Context, token, next, ip string) err
 		}
 		return s.audit(ctx, q, Actor{UserID: userID, Via: "web", IP: ip}, "password.reset", "user", userID, nil)
 	})
+}
+
+// dropOtherAccess ends every way into an account besides its password. Someone
+// else may have made the account with an address that was not theirs, and left
+// themselves a way back.
+func dropOtherAccess(ctx context.Context, q *store.Q, userID string) error {
+	if err := q.Exec(ctx, `DELETE FROM identities WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `DELETE FROM calendar_feeds WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE api_keys SET revoked_at = ? WHERE revoked_at IS NULL
+		AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, store.Now(), userID, userID)
 }
 
 // replacePassword also ends open links and all sessions but the one to keep.

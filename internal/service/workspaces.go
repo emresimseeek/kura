@@ -604,7 +604,13 @@ func (s *Service) dropMember(ctx context.Context, q *store.Q, a Actor, workspace
 		workspaceID, userID, userID); err != nil {
 		return err
 	}
+	now := store.Now()
 	for _, id := range gone {
+		// Nobody could stop these any more.
+		if err := q.Exec(ctx, stopTimers+`user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
+			now, now, id, workspaceID); err != nil {
+			return err
+		}
 		for _, query := range []string{
 			`DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`,
 			`DELETE FROM watchers WHERE user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,

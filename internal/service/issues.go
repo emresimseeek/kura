@@ -283,6 +283,10 @@ func (s *Service) anyIssue(ctx context.Context, q *store.Q, a Actor, ref string,
 		}
 	}
 	is, err := loadIssue(ctx, q, id)
+	if err == nil && is.ProjectID != projectID {
+		// It moved after the check, and the caller may not reach its new project.
+		err = errStale
+	}
 	return is, acc, err
 }
 
@@ -1368,7 +1372,7 @@ func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Projec
 	from := firstNonEmpty(deref(done.DueDate), deref(done.StartDate), today)
 	next, err := recurrence.Next(rule, from, today)
 	if err != nil {
-		return err
+		return nil // The series ends with the year 9999.
 	}
 	is := Issue{ID: store.NewID(), Title: done.Title, Description: done.Description, Priority: done.Priority, TypeID: done.TypeID, ParentID: done.ParentID,
 		AssigneeID: done.AssigneeID, ReporterID: done.ReporterID, Estimate: done.Estimate, Recurrence: &rule, DueDate: &next}
@@ -1377,7 +1381,7 @@ func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Projec
 		start, _ := time.Parse(time.DateOnly, *done.StartDate)
 		old, _ := time.Parse(time.DateOnly, from)
 		due, _ := time.Parse(time.DateOnly, next)
-		is.StartDate = optional(start.Add(due.Sub(old)).Format(time.DateOnly))
+		is.StartDate = optional(start.AddDate(0, 0, int((due.Unix()-old.Unix())/86400)).Format(time.DateOnly))
 		if done.DueDate == nil {
 			is.DueDate = nil
 		}
