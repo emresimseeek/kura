@@ -1,4 +1,4 @@
-import { use, useMemo } from "react";
+import { use, useMemo, useRef } from "react";
 import { useIssue, useUpdateIssue } from "@/api/issues";
 import { canWriteProject, useProjectDetail } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
@@ -16,6 +16,7 @@ import { Notices } from "./notices";
 import { SurfaceContext } from "./parts";
 import { Properties } from "./properties";
 import { Files, LinkedIssues, LinkedPages, SubIssues } from "./sections";
+import { StandardCheck } from "./standard-check";
 import { DescriptionField, TitleField, useIssueTexts } from "./texts";
 import { TimeSection } from "./time";
 
@@ -68,6 +69,7 @@ function Loaded({
   issue: IssueDetail;
   project: ProjectDetail;
 }) {
+  const root = useRef<HTMLDivElement>(null);
   const update = useUpdateIssue();
   const texts = useIssueTexts(issue);
   // Linked issues can belong to other projects, with statuses of their own.
@@ -83,6 +85,7 @@ function Loaded({
 
   return (
     <div
+      ref={root}
       className={cn(
         "mx-auto grid w-full gap-6 p-4",
         page &&
@@ -92,6 +95,13 @@ function Loaded({
       <div className="grid min-w-0 content-start gap-3">
         <Notices issue={issue} project={project} lookup={lookup} />
         <TitleField issue={issue} texts={texts} editable={editable} />
+        <StandardCheck
+          issue={issue}
+          project={project}
+          texts={texts}
+          editable={editable}
+          root={root}
+        />
       </div>
       {/* On a page the properties stand beside the text, on small screens above it. */}
       <Properties

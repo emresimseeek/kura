@@ -33,6 +33,7 @@ export const standards = {
   "new.putBack": "Undo",
   "new.toBacklog": "It starts in {status} until everything is filled in.",
   "new.createInBacklog": "Create in {status}",
+  "transfer.toBacklog": "Move to {status}",
 
   // Settings: the switch
   "switch.workspace": "Check standards",

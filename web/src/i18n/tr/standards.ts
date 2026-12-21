@@ -36,6 +36,7 @@ export const standards: Translation<typeof english> = {
   "new.putBack": "Geri al",
   "new.toBacklog": "Her şey dolana kadar şu durumda başlar: {status}",
   "new.createInBacklog": "Şu durumda oluştur: {status}",
+  "transfer.toBacklog": "Şu duruma taşı: {status}",
 
   // Settings: the switch
   "switch.workspace": "Standartları denetle",

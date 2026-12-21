@@ -6,14 +6,7 @@ import { useAttach } from "@/api/discussion";
 import { issueQuery } from "@/api/issues";
 import { useProjectDetail } from "@/api/projects";
 import { useProjectStandards } from "@/api/standards";
-import type {
-  FieldValue,
-  IssueInput,
-  PageInput,
-  ProjectDetail,
-  Standard,
-  StandardMissing,
-} from "@/api/types";
+import type { IssueInput, PageInput, ProjectDetail, Standard, StandardMissing } from "@/api/types";
 import { pageQuery, useTemplates } from "@/api/wiki";
 import { DatePicker } from "@/components/date-picker";
 import { Editor, Markdown } from "@/components/editor";
@@ -41,6 +34,7 @@ import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { missingName } from "./checklist";
+import { isFilled } from "./fields";
 import { fillSection, missingSections, noStandard, sectionKey } from "./sections";
 
 interface CompleteDialogProps {
@@ -433,32 +427,6 @@ function Gap({
       )}
     </fieldset>
   );
-}
-
-const hasValue = (value: FieldValue | undefined) =>
-  Array.isArray(value)
-    ? value.length > 0
-    : value !== undefined && value !== null && value !== "" && value !== false;
-
-function isFilled(name: string, values: IssueInput): boolean {
-  if (name.startsWith("field:")) return hasValue(values.fields?.[name.slice("field:".length)]);
-  switch (name) {
-    case "assignee_id":
-      return hasValue(values.assignee_id);
-    case "priority":
-      return values.priority !== undefined && values.priority !== "none";
-    case "due_date":
-      return hasValue(values.due_date);
-    case "start_date":
-      return hasValue(values.start_date);
-    case "estimate":
-      return (values.estimate ?? 0) > 0;
-    case "label_ids":
-      return hasValue(values.label_ids);
-    default:
-      // A field of a newer server. It answers again when the value is missing.
-      return true;
-  }
 }
 
 function GapField({

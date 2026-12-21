@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
+import { fieldPlace } from "@/features/standards/jump";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
@@ -65,9 +66,16 @@ export function Section({ title, detail, action, children }: SectionProps) {
   );
 }
 
-export function Property({ label, children }: { label: string; children: ReactNode }) {
+interface PropertyProps {
+  label: string;
+  /** What a standard calls the field, so that its checklist can lead here. */
+  field?: string;
+  children: ReactNode;
+}
+
+export function Property({ label, field, children }: PropertyProps) {
   return (
-    <div className="flex min-h-8 items-start gap-2">
+    <div className="flex min-h-8 items-start gap-2" {...(field && fieldPlace(field))}>
       <span aria-hidden="true" className="w-28 shrink-0 truncate pt-1.5 text-muted-foreground">
         {label}
       </span>

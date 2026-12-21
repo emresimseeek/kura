@@ -106,7 +106,7 @@ export function Properties({
           statusValue
         )}
       </Property>
-      <Property label={t("issues.field.priority")}>
+      <Property label={t("issues.field.priority")} field="priority">
         {editable ? (
           <PriorityPicker
             value={issue.priority}
@@ -117,7 +117,7 @@ export function Properties({
           priorityValue
         )}
       </Property>
-      <Property label={t("issues.field.assignee")}>
+      <Property label={t("issues.field.assignee")} field="assignee_id">
         {editable ? (
           <UserPicker
             workspaceId={lookup.workspaceId}
@@ -130,7 +130,7 @@ export function Properties({
           assigneeValue
         )}
       </Property>
-      <Property label={t("issues.field.labels")}>
+      <Property label={t("issues.field.labels")} field="label_ids">
         {editable ? (
           <LabelPicker
             value={issue.label_ids}
@@ -167,12 +167,14 @@ export function Properties({
       )}
       <DateProperty
         label={t("issues.field.start")}
+        field="start_date"
         value={issue.start_date}
         editable={editable}
         onChange={(start_date) => change({ start_date })}
       />
       <DateProperty
         label={t("issues.field.due")}
+        field="due_date"
         value={issue.due_date}
         note={lookup.isOverdue(issue) ? t("issues.mark.overdue") : undefined}
         editable={editable}
@@ -183,7 +185,7 @@ export function Properties({
         editable={editable}
         onChange={(recurrence) => change({ recurrence })}
       />
-      <Property label={t("issues.field.estimate")}>
+      <Property label={t("issues.field.estimate")} field="estimate">
         {editable ? (
           <InlineInput
             numeric
@@ -205,7 +207,7 @@ export function Properties({
         </Property>
       )}
       {project.fields.map((field) => (
-        <Property key={field.id} label={field.name}>
+        <Property key={field.id} label={field.name} field={`field:${field.id}`}>
           <FieldInput
             field={field}
             value={issue.fields[field.id]}
@@ -325,12 +327,14 @@ function ReleaseValue({
 
 function DateProperty({
   label,
+  field,
   value,
   note,
   editable,
   onChange,
 }: {
   label: string;
+  field: string;
   value: string | null;
   /** Follows a date that needs attention. */
   note?: string;
@@ -347,7 +351,7 @@ function DateProperty({
     />
   );
   return (
-    <Property label={label}>
+    <Property label={label} field={field}>
       {editable ? (
         <DatePicker
           label={label}

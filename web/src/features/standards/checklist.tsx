@@ -14,7 +14,8 @@ interface ChecklistProps {
   missing: StandardMissing[];
   /** The custom fields of the project, for their names. */
   fields?: CustomField[];
-  onJump: (item: StandardMissing) => void;
+  /** Left out for people who cannot change anything here. */
+  onJump?: (item: StandardMissing) => void;
   /** Says so when nothing is missing, instead of showing nothing. */
   showComplete?: boolean;
   /** After an attempt that was refused. */
@@ -53,14 +54,18 @@ export function Checklist({
               const name = missingName(item, fields);
               return (
                 <li key={`${item.kind}:${item.name}`} className="min-w-0">
-                  <button
-                    type="button"
-                    aria-label={t("standards.check.jump", { name })}
-                    onClick={() => onJump(item)}
-                    className="max-w-full truncate rounded-sm py-0.5 text-foreground underline decoration-foreground/40 underline-offset-2 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring active:text-muted-foreground"
-                  >
-                    {name}
-                  </button>
+                  {onJump ? (
+                    <button
+                      type="button"
+                      aria-label={t("standards.check.jump", { name })}
+                      onClick={() => onJump(item)}
+                      className="max-w-full truncate rounded-sm py-0.5 text-foreground underline decoration-foreground/40 underline-offset-2 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring active:text-muted-foreground"
+                    >
+                      {name}
+                    </button>
+                  ) : (
+                    <span className="block truncate py-0.5">{name}</span>
+                  )}
                 </li>
               );
             })}

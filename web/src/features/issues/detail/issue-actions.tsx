@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { use, useState } from "react";
 import { toast } from "sonner";
+import { isApiError } from "@/api/client";
 import {
   useDeleteIssue,
   useRestoreIssue,
@@ -18,7 +19,7 @@ import {
   useUpdateIssue,
   useWatch,
 } from "@/api/issues";
-import { canWriteProject, useProjects } from "@/api/projects";
+import { canWriteProject, useProjectDetail, useProjects } from "@/api/projects";
 import type { IssueDetail } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
@@ -167,16 +168,22 @@ function TransferForm({ issue, onDone }: { issue: IssueDetail; onDone: (key: str
     (project) => project.id !== issue.project_id && canWriteProject(project),
   );
   const chosen = others.find((project) => project.id === target);
+  // The standards of the other project hold there, and its backlog takes what is incomplete.
+  const refused = isApiError(transfer.error, "standard_unmet");
+  const there = useProjectDetail(refused ? target : undefined).data;
+  const backlog = there?.statuses.find((status) => status.category === "backlog");
+  const send = (status_id?: string) =>
+    transfer.mutate(
+      { id: issue.id, project_id: target, status_id },
+      { onSuccess: (moved) => onDone(moved.key) },
+    );
 
   return (
     <form
       className="grid gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        transfer.mutate(
-          { id: issue.id, project_id: target },
-          { onSuccess: (moved) => onDone(moved.key) },
-        );
+        send();
       }}
     >
       <DialogHeader>
@@ -194,7 +201,10 @@ function TransferForm({ issue, onDone }: { issue: IssueDetail; onDone: (key: str
             icon: <ProjectIcon project={project} />,
           }))}
           value={[target]}
-          onChange={([next = ""]) => setTarget(next)}
+          onChange={([next = ""]) => {
+            transfer.reset();
+            setTarget(next);
+          }}
           trigger={
             <Button
               variant="outline"
@@ -212,6 +222,16 @@ function TransferForm({ issue, onDone }: { issue: IssueDetail; onDone: (key: str
         messages={{ in_use: t("issues.transfer.hasChildren") }}
       />
       <DialogFooter>
+        {backlog && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={transfer.isPending}
+            onClick={() => send(backlog.id)}
+          >
+            {t("standards.transfer.toBacklog", { status: backlog.name })}
+          </Button>
+        )}
         <Button type="submit" pending={transfer.isPending} disabled={!chosen}>
           {t("issues.transfer.submit")}
         </Button>
