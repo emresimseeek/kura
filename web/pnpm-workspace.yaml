@@ -5,3 +5,7 @@ minimumReleaseAge: 20160
 minimumReleaseAgeStrict: true
 minimumReleaseAgeIgnoreMissingTime: false
 saveExact: true
+
+# Every earlier version is deprecated. Remove from 2026-12-29 on.
+minimumReleaseAgeExclude:
+  - tw-animate-css@1.5.0
