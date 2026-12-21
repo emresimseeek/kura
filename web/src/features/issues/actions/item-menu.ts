@@ -4,7 +4,7 @@ import { type Place, placeOf } from "./request";
 /** How long a finger rests on a card before letting go opens its menu, in milliseconds. */
 const hold = 450;
 /** How far it may move meanwhile, in pixels. Farther is scrolling or dragging. */
-const tolerance = 10;
+export const holdTolerance = 10;
 
 const fields = "input:not([type=checkbox]), textarea, [contenteditable='true']";
 
@@ -48,7 +48,7 @@ export function useItemMenu(onOpen: (id: string, at: Place) => void) {
       const [finger] = event.touches;
       if (!touch || !finger) return;
       const distance = Math.hypot(finger.clientX - touch.x, finger.clientY - touch.y);
-      if (distance > tolerance) touch = null;
+      if (distance > holdTolerance) touch = null;
     };
     const onEnd = (event: TouchEvent) => {
       const held = touch;

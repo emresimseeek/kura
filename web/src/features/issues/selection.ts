@@ -78,10 +78,17 @@ function useFollow(order: Issue[], focus: (id: string) => void) {
   useEffect(() => {
     const target = followed.current;
     if (!target || performance.now() > target.until) return;
-    // Someone went on to something else meanwhile.
-    if (document.activeElement !== document.body) return;
-    const issue = order.find(({ id }) => id === target.id) ?? order[target.index] ?? order.at(-1);
-    if (issue) focus(issue.id);
+    const index = order.findIndex(({ id }) => id === target.id);
+    const moved = index >= 0 && index !== target.index;
+    if (moved) target.index = index;
+    if (document.activeElement === document.body) {
+      const issue = order[target.index] ?? order.at(-1);
+      if (issue) focus(issue.id);
+    } else if (moved && focusedIssue() === target.id) {
+      // It kept the focus, but may have left the visible part.
+      document.activeElement?.closest("[data-issue-item]")?.scrollIntoView({ block: "nearest" });
+    }
+    // Otherwise someone went on to something else meanwhile.
   }, [order, focus]);
 
   return (id: string) => {

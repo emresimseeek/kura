@@ -142,6 +142,9 @@ export const issues = {
   "drag.overPlace": "{key} is over {place}.",
   "drag.nowhere": "{key} cannot be dropped here.",
   "drag.dropped": "Dropped {key}.",
+  "drag.moved": "{key} moved to {place}, position {position}.",
+  "drag.movedTo": "{key} moved to {place}.",
+  "drag.stuck": "{key} cannot move further that way.",
   "drag.cancelled": "{key} is back in its place.",
 
   // Selection

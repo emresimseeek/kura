@@ -28,6 +28,8 @@ function isInOverlay(target: EventTarget | null): boolean {
 
 interface Listener {
   id: ShortcutId;
+  /** Asked when the key is pressed. The key keeps its usual meaning when this says no. */
+  when: () => boolean;
   run: (event: KeyboardEvent) => void;
 }
 
@@ -51,7 +53,7 @@ function onKeyDown(event: KeyboardEvent) {
 
   const keys = started ? `${started} ${pressed}` : pressed;
   const enabled = listeners.filter(({ id }) => characterKeys.get() || !isCharacterKey(id));
-  const match = enabled.findLast(({ id }) => shortcuts[id].keys === keys);
+  const match = enabled.findLast(({ id, when }) => shortcuts[id].keys === keys && when());
   if (match) {
     event.preventDefault();
     if (!event.repeat || shortcuts[match.id].repeat) match.run(event);
@@ -67,14 +69,19 @@ function onKeyDown(event: KeyboardEvent) {
 export function useShortcut(
   id: ShortcutId,
   handler: (event: KeyboardEvent) => void,
-  options: { enabled?: boolean } = {},
+  options: {
+    enabled?: boolean;
+    /** Decides when the key is pressed, for what depends on the focus. */
+    when?: () => boolean;
+  } = {},
 ) {
-  const { enabled = true } = options;
+  const { enabled = true, when = () => true } = options;
   const run = useEffectEvent(handler);
+  const applies = useEffectEvent(when);
 
   useEffect(() => {
     if (!enabled) return;
-    const listener: Listener = { id, run: (event) => run(event) };
+    const listener: Listener = { id, when: () => applies(), run: (event) => run(event) };
     if (listeners.length === 0) window.addEventListener("keydown", onKeyDown);
     listeners.push(listener);
     return () => {

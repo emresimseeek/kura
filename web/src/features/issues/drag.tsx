@@ -2,6 +2,7 @@ import {
   type Active,
   type Announcements,
   DndContext,
+  type DragEndEvent,
   type DragMoveEvent,
   DragOverlay,
   type DragStartEvent,
@@ -29,9 +30,12 @@ import {
   useState,
 } from "react";
 import type { Issue } from "@/api/types";
+import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import type { Selection } from "./selection";
+import { followIssue } from "./actions/current";
+import { holdTolerance } from "./actions/item-menu";
+import { focusedIssue, type Selection } from "./selection";
 
 /** What a cell can tell about itself, including the issues it does not render. */
 interface Cell {
@@ -164,8 +168,10 @@ export function DragArea({
     aim(null);
   };
 
-  const drop = () => {
-    const place = latest.current;
+  const drop = ({ delta }: DragEndEvent) => {
+    // Letting go without a move opens the menu of the issue on touch screens.
+    const still = Math.hypot(delta.x, delta.y) <= holdTolerance;
+    const place = still ? null : latest.current;
     const cell = place && cells.get(place.cell);
     if (place && cell) {
       const ids = new Set(moving.map((issue) => issue.id));
@@ -175,6 +181,18 @@ export function DragArea({
       if (!ordered || !unmoved) onDrop(place.cell, moving, after ?? null);
     }
     stop();
+  };
+
+  /** The next cell to the side, above or below that takes the issues. */
+  const nextCell = (from: Cell, horizontal: boolean, step: number, issues: Issue[]) => {
+    const ahead = (cell: Cell) =>
+      step * (horizontal ? cell.column - from.column : cell.row - from.row);
+    return [...cells]
+      .filter(([name, cell]) => {
+        const inLine = horizontal ? cell.row === from.row : cell.column === from.column;
+        return inLine && ahead(cell) > 0 && canDrop(name, issues);
+      })
+      .sort(([, a], [, b]) => ahead(a) - ahead(b))[0];
   };
 
   /** Up and down go from place to place, left and right to the next cell that takes the issue. */
@@ -197,14 +215,7 @@ export function DragArea({
       if (cell.items[slot - 1]?.id === id) slot += step;
     }
     if (horizontal || !ordered || slot < 0 || slot > cell.items.length) {
-      const line = [...cells].filter(([name, other]) => {
-        const inLine = horizontal ? other.row === cell.row : other.column === cell.column;
-        const ahead = horizontal ? other.column - cell.column : other.row - cell.row;
-        return inLine && ahead * step > 0 && canDrop(name, moving);
-      });
-      const distance = (other: Cell) =>
-        Math.abs(horizontal ? other.column - cell.column : other.row - cell.row);
-      const found = line.sort(([, a], [, b]) => distance(a) - distance(b))[0]?.[1];
+      const found = nextCell(cell, horizontal, step, moving)?.[1];
       if (!found) return;
       next = found;
       if (!ordered) slot = 0;
@@ -218,6 +229,55 @@ export function DragArea({
       y: next.heightOf(slot) - rect.height / 2,
     };
   };
+
+  const [announcement, setAnnouncement] = useState("");
+  /** Moves the issue with the focus, or the whole selection, by one place or to the next cell. */
+  const moveBy = (horizontal: boolean, step: number) => {
+    const id = focusedIssue();
+    const from = [...cells].find(([, cell]) => cell.items.some((issue) => issue.id === id));
+    const issue = from?.[1].items.find((item) => item.id === id);
+    if (!from || !issue) return;
+    const issues = selection.has(issue.id) ? selection.issues : [issue];
+    const ids = new Set(issues.map((item) => item.id));
+    const others = (cell: Cell) => cell.items.filter((item) => !ids.has(item.id));
+
+    let [name, cell] = from;
+    const first = cell.items.findIndex((item) => ids.has(item.id));
+    let slot = horizontal ? first : first + step;
+    if (horizontal || !ordered || slot < 0 || slot > others(cell).length) {
+      const next = nextCell(cell, horizontal, step, issues);
+      if (next) {
+        [name, cell] = next;
+        if (!horizontal) slot = step > 0 ? 0 : others(cell).length;
+      } else if (ordered || horizontal) {
+        setAnnouncement(t("issues.drag.stuck", { key: issue.key }));
+        return;
+      }
+    }
+    // Without an order the screen says why an issue keeps its place.
+    const stays = name === from[0];
+    const chosen = stays && !ordered ? issues.filter((item) => cell.items.includes(item)) : issues;
+    if (!canDrop(name, chosen)) {
+      setAnnouncement(t("issues.drag.stuck", { key: issue.key }));
+      return;
+    }
+    const rest = others(cell);
+    slot = Math.min(slot, rest.length);
+    followIssue(issue.id);
+    onDrop(name, chosen, rest[slot - 1] ?? null);
+    const values = { key: issue.key, place: cellName(name) };
+    if (ordered) setAnnouncement(t("issues.drag.moved", { ...values, position: slot + 1 }));
+    else setAnnouncement(stays ? "" : t("issues.drag.movedTo", values));
+  };
+  const movable = {
+    enabled: active === null,
+    // Elsewhere these keys select text.
+    when: () => focusedIssue() !== undefined,
+  };
+  useShortcut("moveUp", () => moveBy(false, -1), movable);
+  useShortcut("moveDown", () => moveBy(false, 1), movable);
+  useShortcut("moveLeft", () => moveBy(true, -1), movable);
+  useShortcut("moveRight", () => moveBy(true, 1), movable);
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -281,6 +341,9 @@ export function DragArea({
           </div>
         </MovingContext>
       </AreaContext>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
       <DragOverlay dropAnimation={null}>
         {active && (
           <div className="relative cursor-grabbing">

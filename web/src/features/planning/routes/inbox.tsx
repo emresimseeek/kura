@@ -1,5 +1,5 @@
 import { CheckCheck, ChevronDown, Inbox, Mail, MailOpen, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
 import { useDeleteNotifications, useInbox, useMarkRead } from "@/api/planning";
 import type { Notification } from "@/api/types";
@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { RelativeTime } from "@/components/relative-time";
+import { ShortcutKeys } from "@/components/shortcut-keys";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,13 +21,25 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { UserAvatar } from "@/components/user-avatar";
 import { TopBar } from "@/features/shell";
+import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
 import { notificationText } from "../notification-text";
 import { useOpenNotification } from "../use-open-notification";
+
+/** The notification that holds the focus, also when that is on one of its buttons. */
+function focusedNotification(): string | undefined {
+  return document.activeElement?.closest<HTMLElement>("[data-notification]")?.dataset.notification;
+}
+
+function focusNotification(id: string) {
+  document.querySelector<HTMLElement>(`[data-notification="${CSS.escape(id)}"] button`)?.focus();
+}
 
 export default function InboxRoute() {
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -56,16 +69,75 @@ export default function InboxRoute() {
     return remove.mutateAsync({ ids: ids(chosen) });
   };
 
+  const cursor = useRef<string>(undefined);
+  const step = (by: number) => {
+    const current = focusedNotification() ?? cursor.current;
+    const from = items.findIndex((item) => item.id === current);
+    const next = items[from < 0 ? 0 : Math.max(0, from + by)];
+    if (next) {
+      cursor.current = next.id;
+      focusNotification(next.id);
+    } else if (inbox.hasNextPage && !inbox.isFetchingNextPage) {
+      void inbox.fetchNextPage();
+    }
+  };
+  /** Gives the focus to the notification below, or above the last one, before this one goes. */
+  const leave = (id: string) => {
+    if (focusedNotification() !== id) return;
+    const index = items.findIndex((item) => item.id === id);
+    const next = items[index + 1] ?? items[index - 1];
+    if (next) focusNotification(next.id);
+  };
+  const toggleRead = (item: Notification) => {
+    const read = item.read_at === null;
+    if (read && unreadOnly) leave(item.id);
+    mark.mutate({ ids: [item.id], read });
+  };
+  const discard = (id: string) => {
+    leave(id);
+    remove.mutate({ ids: [id] });
+  };
+
+  const canMarkAll = narrowed ? unreadItems.length > 0 : unread > 0;
+  const onFocused = { when: () => focusedNotification() !== undefined };
+  useShortcut("nextNotification", () => step(1));
+  useShortcut("previousNotification", () => step(-1));
+  useShortcut("readAll", markAll, { enabled: canMarkAll });
+  useShortcut(
+    "toggleRead",
+    () => {
+      const item = items.find(({ id }) => id === focusedNotification());
+      if (item) toggleRead(item);
+    },
+    onFocused,
+  );
+  useShortcut(
+    "deleteNotification",
+    () => {
+      const id = focusedNotification();
+      if (id) discard(id);
+    },
+    onFocused,
+  );
+
   return (
     <>
       <TopBar
         title={t("common.nav.inbox")}
         actions={
-          (narrowed ? unreadItems.length > 0 : unread > 0) && (
-            <Button variant="outline" onClick={markAll}>
-              <CheckCheck aria-hidden="true" />
-              {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
-            </Button>
+          canMarkAll && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="outline" aria-keyshortcuts={ariaKeys("readAll")} onClick={markAll}>
+                  <CheckCheck aria-hidden="true" />
+                  {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
+                <ShortcutKeys id="readAll" decorative />
+              </TooltipContent>
+            </Tooltip>
           )
         }
       />
@@ -152,7 +224,11 @@ export default function InboxRoute() {
           const isUnread = item.read_at === null;
           const from = workspaces.find((other) => other.id === item.event.workspace_id);
           return (
-            <li key={item.id} className="group flex items-center gap-1 pr-2 hover:bg-muted/60">
+            <li
+              key={item.id}
+              data-notification={item.id}
+              className="group flex items-center gap-1 pr-2 hover:bg-muted/60"
+            >
               <button
                 type="button"
                 onClick={() => open(item)}
@@ -184,13 +260,15 @@ export default function InboxRoute() {
               </button>
               <IconButton
                 label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
-                onClick={() => mark.mutate({ ids: [item.id], read: isUnread })}
+                shortcut="toggleRead"
+                onClick={() => toggleRead(item)}
               >
                 {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
               </IconButton>
               <IconButton
                 label={t("planning.inbox.delete")}
-                onClick={() => remove.mutate({ ids: [item.id] })}
+                shortcut="deleteNotification"
+                onClick={() => discard(item.id)}
               >
                 <Trash2 aria-hidden="true" />
               </IconButton>

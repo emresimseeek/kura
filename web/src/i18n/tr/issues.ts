@@ -145,6 +145,9 @@ export const issues: Translation<typeof english> = {
   "drag.overPlace": "{key}, {place} üzerinde.",
   "drag.nowhere": "{key} buraya bırakılamaz.",
   "drag.dropped": "{key} bırakıldı.",
+  "drag.moved": "{key} taşındı: {place}, {position}. sıra.",
+  "drag.movedTo": "{key} taşındı: {place}.",
+  "drag.stuck": "{key} o yönde daha fazla ilerleyemez.",
   "drag.cancelled": "{key} eski yerine döndü.",
 
   // Selection
