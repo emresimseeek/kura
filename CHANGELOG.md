@@ -14,8 +14,14 @@ All notable changes are listed here. The format follows
   the list, filters remembered per project, and changes to a whole column.
 - Project and workspace wikis with nested pages, templates, revisions and links
   between pages and issues.
-- Markdown editor with tables, task lists, mentions, images that can be resized,
-  code with colors and Mermaid diagrams.
+- Standards, optional and off by default: required sections and fields that an
+  issue has before it leaves the backlog or goes to an agent, and a page before
+  it is published, with a count of what is incomplete.
+- A start page for each workspace with what is next and what is due this week.
+- One menu of actions for issues, by right click, long press or key, and
+  keyboard shortcuts for issues, screens and the inbox, listed on `?`.
+- Markdown editor with underline, tables, task lists, mentions, images that can
+  be resized, code with colors and Mermaid diagrams.
 - Search over issues, pages and comments.
 - Email and password sign-in, email verification, optional Google and GitHub
   sign-in and optional two-factor sign-in.

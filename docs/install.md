@@ -442,7 +442,7 @@ Export needs read access to the project.
 | Format | Contents |
 |---|---|
 | CSV | The issues of a project |
-| JSON | A project: workflow, fields, labels, sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates |
+| JSON | A project: workflow, fields, labels, its own [standards](../README.md#standards), sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates |
 | Markdown (ZIP) | The pages of a wiki as folders of `.md` files, with their attached files |
 
 JSON leaves out attached files, issue history, archived members and trashed
@@ -460,7 +460,8 @@ Import under Settings, Workspace, Import and export:
 
 People are matched by email among those with access; others are left empty and
 listed. An import notifies nobody and starts no agent. The file may be about as
-large as the upload limit. Markdown cannot be imported. Cells that a spreadsheet
+large as the upload limit. Where [standards](../README.md#standards) are on, incomplete
+issues and pages keep their status and are marked and counted. Markdown cannot be imported. Cells that a spreadsheet
 would run as a formula get a leading apostrophe, which importing removes.
 
 ## Calendar feed

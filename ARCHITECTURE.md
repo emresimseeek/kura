@@ -25,7 +25,7 @@ CLI ──────┘             ▲              │
 
 | Package | Responsibility |
 |---|---|
-| `cmd/kura` | Commands: `serve`, `migrate`, `user`, `backup` |
+| `cmd/kura` | Commands: `serve`, `migrate`, `user`, `files`, `backup`, `restore`, `health`, `mcp` |
 | `internal/api` | REST handlers: decode, authenticate, call a service, encode |
 | `internal/mcp` | MCP tools, over the same service methods |
 | `internal/service` | Rules, permissions, queries, transactions, events |
@@ -37,7 +37,7 @@ CLI ──────┘             ▲              │
 | `internal/files` | Content-addressed file storage, on disk or in an S3-compatible bucket, and the bucket for backups |
 | `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
 | `internal/mailer` | Plain-text mail over SMTP |
-| `internal/refs` | Finds issue, person and page references in Markdown |
+| `internal/refs` | Finds issue, person and page references, headings and their sections in Markdown |
 | `internal/recurrence` | Next date of rules such as `2w` or `1m` |
 | `internal/ics` | Calendar feeds |
 | `web/` | The React app |
@@ -92,6 +92,23 @@ and agents follow the same rules.
 
 Every endpoint has a test for denied access, not only for success and invalid
 input.
+
+---
+
+## Standards
+
+A standard lists the sections and fields that an issue of one type needs, and a
+page template the sections of a page. The rules are in
+`internal/service/standards.go`, and every write goes through them inside its
+transaction, whether it comes from the app, the API, MCP, a bulk change, a move
+or a job. A refusal is the error `standard_unmet` with what is missing.
+
+What an issue or page lacks is also stored in `standard_missing`, for lists and
+filters only; the rules never read it. Where standards are off, which is the
+default, nothing is refused and the column stays empty.
+
+In the web app a refused change passes `api/completion.ts`, which asks for what
+is missing in one dialog and sends the change again.
 
 ---
 
@@ -176,7 +193,7 @@ into the binary.
 | Path in `web/src` | Contents |
 |---|---|
 | `api/` | HTTP client, API types, query keys and the live connection |
-| `features/` | Screens by area: `auth`, `shell`, `issues`, `planning`, `wiki`, `settings` |
+| `features/` | Screens by area: `auth`, `shell`, `issues`, `planning`, `wiki`, `settings`, and `standards` for what is missing |
 | `components/ui/` | shadcn/ui components, part of this repository |
 | `components/editor/` | The Tiptap editor |
 | `i18n/` | English and Turkish texts; a missing key fails the type check |

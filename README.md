@@ -19,6 +19,7 @@
   <a href="#highlights">Highlights</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#configuration">Configuration</a> ·
+  <a href="#standards">Standards</a> ·
   <a href="#agents-and-mcp">Agents and MCP</a> ·
   <a href="#development">Development</a> ·
   <a href="#community">Community</a> ·
@@ -59,6 +60,8 @@ long-established trackers, and keep backups.
 - Agents have their own accounts and keys, and history names them.
 - Assigning an issue to an agent can start work on your computer.
 - Sprints with burndown and velocity reports, releases and custom fields.
+- Optional [standards](#standards) for what a complete issue or page has.
+- Right-click menus and keyboard shortcuts for issues; press `?` for the list.
 - Members and API keys can be limited to chosen projects.
 - A project can be [public and read-only](docs/install.md#public-projects).
 - [Export and import](docs/install.md#import-and-export), and a
@@ -164,6 +167,24 @@ and similar choices are under Settings, Administration.
 | `KURA_BACKUP_S3_ACCESS_KEY_ID`, `KURA_BACKUP_S3_SECRET_ACCESS_KEY` | empty | Access to that bucket, needed with it |
 | `KURA_BACKUP_S3_REGION`, `KURA_BACKUP_S3_PREFIX`, `KURA_BACKUP_S3_PATH_STYLE` | empty | Same meaning as the `KURA_S3_` settings |
 | `KURA_VERSION` | `latest` | Compose only: the image tag |
+
+## Standards
+
+Standards are optional and off by default. Without them, any issue can take any
+status, and nothing is checked or marked.
+
+A standard says what an issue of one type needs: headings with a text of their
+own, such as "Steps to reproduce", and fields, such as the priority. Page
+templates can require headings in the same way. A workspace has them under
+Settings, Workspace, Standards; a project can follow it, replace the standard of
+a type or go its own way with the switch.
+
+- With standards on, an issue must be complete to leave the backlog or to go to
+  an agent, and a page to be published. This holds in the app, the API and MCP.
+  The app asks for what is missing and then makes the change.
+- Turning them on changes no status. What is incomplete is marked and needs
+  completing at its next status change. Turning them off removes the marks.
+- While they are off, a standard only gives new issues their starting text.
 
 ## Agents and MCP
 
