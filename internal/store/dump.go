@@ -212,7 +212,7 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 			if l == nil {
 				return errors.New("this is not a dump")
 			}
-			row, err := q.decodeRow(line)
+			row, err := decodeRow(line)
 			if err != nil {
 				return err
 			}
@@ -227,7 +227,7 @@ func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) erro
 	})
 }
 
-func (q *Q) decodeRow(line json.RawMessage) ([]any, error) {
+func decodeRow(line json.RawMessage) ([]any, error) {
 	in := json.NewDecoder(strings.NewReader(string(line)))
 	in.UseNumber()
 	var row []any
@@ -235,17 +235,11 @@ func (q *Q) decodeRow(line json.RawMessage) ([]any, error) {
 		return nil, fmt.Errorf("read dump: %w", err)
 	}
 	for i, v := range row {
-		switch v := v.(type) {
-		case json.Number:
+		if v, ok := v.(json.Number); ok {
 			if n, err := v.Int64(); err == nil {
 				row[i] = n
 			} else if row[i], err = v.Float64(); err != nil {
 				return nil, fmt.Errorf("read dump: %w", err)
-			}
-		case string:
-			// PostgreSQL cannot store this character, SQLite can.
-			if q.Dialect == Postgres {
-				row[i] = strings.ReplaceAll(v, "\x00", "")
 			}
 		}
 	}
