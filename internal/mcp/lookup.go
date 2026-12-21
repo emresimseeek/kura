@@ -1,0 +1,313 @@
+package mcp
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+// call is one tool call with what it has looked up so far.
+type call struct {
+	s *service.Service
+	a service.Actor
+
+	spacesList []service.Workspace
+	byWS       map[string][]service.Project
+	names      map[string]map[string]string
+	labelList  map[string][]service.Label
+	sprintList map[string][]service.Sprint
+}
+
+func refuse(message string) error {
+	return &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: message}
+}
+
+var errNotFound = &service.Error{Status: http.StatusNotFound, Code: "not_found", Message: "Not found, or you do not have access to it"}
+
+// pick finds the item that ref names, by ID or else by one of its names.
+func pick[T any](what, ref string, items []T, keys func(T) (id string, names []string)) (T, error) {
+	var found []T
+	var known []string
+	for _, item := range items {
+		id, names := keys(item)
+		if id == ref {
+			return item, nil
+		}
+		if slices.ContainsFunc(names, func(n string) bool { return n != "" && strings.EqualFold(n, strings.TrimSpace(ref)) }) {
+			found = append(found, item)
+		}
+		if len(names) > 0 && !slices.Contains(known, names[0]) {
+			known = append(known, names[0])
+		}
+	}
+	var none T
+	switch {
+	case len(found) == 1:
+		return found[0], nil
+	case len(found) > 1:
+		ids := make([]string, len(found))
+		for i, item := range found {
+			ids[i], _ = keys(item)
+		}
+		return none, refuse("Several match the " + what + " \"" + ref + "\". Use an ID: " + strings.Join(ids, ", "))
+	}
+	available := "none"
+	if len(known) > 0 {
+		available = strings.Join(known[:min(len(known), 50)], ", ")
+	}
+	return none, refuse("There is no " + what + " \"" + ref + "\". Available: " + available)
+}
+
+func (c *call) workspaces(ctx context.Context) ([]service.Workspace, error) {
+	if c.spacesList != nil {
+		return c.spacesList, nil
+	}
+	out, err := c.s.Workspaces(ctx, c.a)
+	c.spacesList = out
+	return out, err
+}
+
+// workspace finds a workspace. An empty ref means the only one.
+func (c *call) workspace(ctx context.Context, ref string) (service.Workspace, error) {
+	all, err := c.workspaces(ctx)
+	if err != nil {
+		return service.Workspace{}, err
+	}
+	if ref == "" {
+		ref = c.a.WorkspaceID
+	}
+	if ref == "" && len(all) == 1 {
+		return all[0], nil
+	}
+	if ref == "" {
+		names := make([]string, len(all))
+		for i, w := range all {
+			names[i] = w.Slug
+		}
+		return service.Workspace{}, refuse("Say which workspace: " + strings.Join(names, ", "))
+	}
+	return pick("workspace", ref, all, func(w service.Workspace) (string, []string) { return w.ID, []string{w.Slug, w.Name} })
+}
+
+// inWorkspaces lists the workspaces to look in: the given one, or all.
+func (c *call) inWorkspaces(ctx context.Context, ref string) ([]service.Workspace, error) {
+	if ref == "" {
+		return c.workspaces(ctx)
+	}
+	w, err := c.workspace(ctx, ref)
+	return []service.Workspace{w}, err
+}
+
+// projects lists the projects of a workspace, archived ones included.
+func (c *call) projects(ctx context.Context, workspaceID string) ([]service.Project, error) {
+	if out, ok := c.byWS[workspaceID]; ok {
+		return out, nil
+	}
+	out, err := c.s.Projects(ctx, c.a, workspaceID, true)
+	if err != nil {
+		return nil, err
+	}
+	if c.byWS == nil {
+		c.byWS = map[string][]service.Project{}
+	}
+	c.byWS[workspaceID] = out
+	return out, nil
+}
+
+func (c *call) allProjects(ctx context.Context, workspaceRef string) ([]service.Project, error) {
+	spaces, err := c.inWorkspaces(ctx, workspaceRef)
+	if err != nil {
+		return nil, err
+	}
+	var out []service.Project
+	for _, w := range spaces {
+		projects, err := c.projects(ctx, w.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, projects...)
+	}
+	return out, nil
+}
+
+// project finds a project by ID, key or name.
+func (c *call) project(ctx context.Context, ref, workspaceRef string) (service.Project, error) {
+	if ref == "" {
+		return service.Project{}, refuse("Say which project")
+	}
+	all, err := c.allProjects(ctx, workspaceRef)
+	if err != nil {
+		return service.Project{}, err
+	}
+	return pick("project", ref, all, func(p service.Project) (string, []string) { return p.ID, []string{p.Key, p.Name} })
+}
+
+func (c *call) projectByID(ctx context.Context, id string) (service.Project, error) {
+	spaces, err := c.workspaces(ctx)
+	if err != nil {
+		return service.Project{}, err
+	}
+	for _, w := range spaces {
+		projects, err := c.projects(ctx, w.ID)
+		if err != nil {
+			return service.Project{}, err
+		}
+		if i := slices.IndexFunc(projects, func(p service.Project) bool { return p.ID == id }); i >= 0 {
+			return projects[i], nil
+		}
+	}
+	return service.Project{}, errNotFound
+}
+
+// people maps user IDs to names, former members included.
+func (c *call) people(ctx context.Context, workspaceID string) (map[string]string, error) {
+	if out, ok := c.names[workspaceID]; ok {
+		return out, nil
+	}
+	list, err := c.s.People(ctx, c.a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(list))
+	for _, p := range list {
+		out[p.ID] = p.Name
+	}
+	if c.names == nil {
+		c.names = map[string]map[string]string{}
+	}
+	c.names[workspaceID] = out
+	return out, nil
+}
+
+// person turns a name, email address, ID or "me" into a user ID. "none" and
+// an empty ref are nobody.
+func (c *call) person(ctx context.Context, workspaceID, ref string) (string, error) {
+	switch strings.ToLower(ref) {
+	case "", "none":
+		return "", nil
+	case "me":
+		return c.a.UserID, nil
+	}
+	members, err := c.s.Members(ctx, c.a, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	m, err := pick("person", ref, members, func(m service.Member) (string, []string) {
+		return m.User.ID, []string{m.User.Name, deref(m.User.Email)}
+	})
+	return m.User.ID, err
+}
+
+func (c *call) labels(ctx context.Context, workspaceID string) ([]service.Label, error) {
+	if out, ok := c.labelList[workspaceID]; ok {
+		return out, nil
+	}
+	out, err := c.s.Labels(ctx, c.a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if c.labelList == nil {
+		c.labelList = map[string][]service.Label{}
+	}
+	c.labelList[workspaceID] = out
+	return out, nil
+}
+
+func (c *call) labelIDs(ctx context.Context, workspaceID string, refs []string) ([]string, error) {
+	all, err := c.labels(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, ref := range refs {
+		l, err := pick("label", ref, all, func(l service.Label) (string, []string) { return l.ID, []string{l.Name} })
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l.ID)
+	}
+	return out, nil
+}
+
+func (c *call) sprints(ctx context.Context, projectID string) ([]service.Sprint, error) {
+	if out, ok := c.sprintList[projectID]; ok {
+		return out, nil
+	}
+	out, err := c.s.Sprints(ctx, c.a, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if c.sprintList == nil {
+		c.sprintList = map[string][]service.Sprint{}
+	}
+	c.sprintList[projectID] = out
+	return out, nil
+}
+
+// sprint finds a sprint of a project by ID, name or "active".
+func (c *call) sprint(ctx context.Context, projectID, ref string) (service.Sprint, error) {
+	all, err := c.sprints(ctx, projectID)
+	if err != nil {
+		return service.Sprint{}, err
+	}
+	if strings.EqualFold(ref, "active") {
+		if i := slices.IndexFunc(all, func(s service.Sprint) bool { return s.State == "active" }); i >= 0 {
+			return all[i], nil
+		}
+		return service.Sprint{}, refuse("No sprint is active in this project")
+	}
+	return pick("sprint", ref, all, func(s service.Sprint) (string, []string) { return s.ID, []string{s.Name} })
+}
+
+// sprintID is sprint for fields where "none" or an empty ref clears the value.
+func (c *call) sprintID(ctx context.Context, projectID, ref string) (string, error) {
+	if ref == "" || strings.EqualFold(ref, "none") {
+		return "", nil
+	}
+	s, err := c.sprint(ctx, projectID, ref)
+	return s.ID, err
+}
+
+func statusKeys(s service.Status) (string, []string) { return s.ID, []string{s.Name, s.Slug} }
+
+func typeKeys(t service.IssueType) (string, []string) { return t.ID, []string{t.Name} }
+
+func statusID(p service.Project, ref string) (string, error) {
+	s, err := pick("status", ref, p.Statuses, statusKeys)
+	return s.ID, err
+}
+
+func typeID(p service.Project, ref string) (string, error) {
+	t, err := pick("type", ref, p.Types, typeKeys)
+	return t.ID, err
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// at formats a time in milliseconds as ISO 8601.
+func at(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
+
+func atPtr(ms *int64) string {
+	if ms == nil {
+		return ""
+	}
+	return at(*ms)
+}
+
+// when reads an ISO 8601 time into milliseconds.
+func when(field, value string) (int64, error) {
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return 0, refuse(field + " must be a time like 2026-01-31T14:00:00Z")
+	}
+	return t.UnixMilli(), nil
+}

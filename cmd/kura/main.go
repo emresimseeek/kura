@@ -20,6 +20,7 @@ import (
 	"github.com/emresimseeek/kura/internal/api"
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/jobs"
+	"github.com/emresimseeek/kura/internal/mcp"
 	"github.com/emresimseeek/kura/internal/service"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/web"
@@ -41,6 +42,7 @@ Usage: kura [command]
   backup ARCHIVE                    write the database and files to one archive
   restore [--new-key] ARCHIVE       fill an empty installation from a backup
   health                            check that the server answers
+  mcp                               serve MCP over stdio for a remote server
   version                           print the version
 
 Settings are read from the environment, see the documentation.
@@ -81,6 +83,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return restoreCommand(ctx, args, out)
 	case "health":
 		return healthCommand(ctx)
+	case "mcp":
+		return mcpCommand(ctx)
 	case "version", "--version":
 		fmt.Fprintln(out, "kura", versionName())
 		return nil
@@ -140,6 +144,7 @@ func serve(ctx context.Context) error {
 	defer s.DB.Close()
 
 	handler := api.New(s, web.Files())
+	handler.Mux.Handle("/mcp", mcp.Handler(s, api.ActorOf))
 	server := &http.Server{
 		Addr: s.Cfg.Addr, Handler: handler,
 		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,

@@ -1,0 +1,62 @@
+package mcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// bearer adds the API key to every request. The transport follows redirects
+// only within one origin, so the key does not reach another server.
+type bearer string
+
+func (key bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(key))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// Proxy offers the tools of the Kura server at address over stdio. The server
+// does all the work, so both ways in behave the same.
+func Proxy(ctx context.Context, address, key, version string) error {
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("KURA_URL must be an http or https address")
+	}
+	if !strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/mcp") {
+		u = u.JoinPath("mcp")
+	}
+	client := sdk.NewClient(&sdk.Implementation{Name: "kura-stdio", Version: version}, nil)
+	session, err := client.Connect(ctx, &sdk.StreamableClientTransport{
+		Endpoint: u.String(), HTTPClient: &http.Client{Transport: bearer(key)}, DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("cannot reach Kura, check KURA_URL and KURA_API_KEY: %w", err)
+	}
+	defer session.Close()
+
+	options := &sdk.ServerOptions{Instructions: instructions}
+	server := sdk.NewServer(&sdk.Implementation{Name: "kura", Version: version}, options)
+	forward := func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		params := &sdk.CallToolParams{Name: req.Params.Name}
+		if len(req.Params.Arguments) > 0 {
+			params.Arguments = req.Params.Arguments
+		}
+		return session.CallTool(ctx, params)
+	}
+	for tool, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			return err
+		}
+		server.AddTool(tool, forward)
+	}
+	if err := server.Run(ctx, &sdk.StdioTransport{}); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
+}

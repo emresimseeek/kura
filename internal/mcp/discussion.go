@@ -1,0 +1,360 @@
+package mcp
+
+import (
+	"context"
+	"strconv"
+	"strings"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+type comment struct {
+	ID         string `json:"id"`
+	ParentID   string `json:"reply_to,omitempty"`
+	AuthorID   string `json:"author_id,omitempty"`
+	Author     string `json:"author,omitempty"`
+	Body       string `json:"body"`
+	CreatedAt  string `json:"created_at"`
+	EditedAt   string `json:"edited_at,omitempty"`
+	ResolvedAt string `json:"resolved_at,omitempty"`
+}
+
+func commentView(people map[string]string, m service.Comment) comment {
+	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), people[deref(m.AuthorID)], m.Body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt)}
+}
+
+// comments lists the comments of a task or page in one workspace.
+func (c *call) comments(ctx context.Context, workspaceID, issueID, pageID string) (any, error) {
+	list, err := c.s.Comments(ctx, c.a, issueID, pageID)
+	if err != nil {
+		return nil, err
+	}
+	people, err := c.people(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	out := []comment{}
+	for _, m := range list {
+		out = append(out, commentView(people, m))
+	}
+	return map[string]any{"comments": out}, nil
+}
+
+func (c *call) addComment(ctx context.Context, issueID, pageID, body, replyTo string) (any, error) {
+	m, err := c.s.AddComment(ctx, c.a, issueID, pageID, body, replyTo)
+	if err != nil {
+		return nil, err
+	}
+	return commentView(map[string]string{c.a.UserID: c.a.Name}, m), nil
+}
+
+type activity struct {
+	At    string `json:"at"`
+	ID    string `json:"id"`
+	Actor string `json:"actor,omitempty"`
+	Via   string `json:"via"`
+	Kind  string `json:"kind"`
+	Field string `json:"field,omitempty"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to,omitempty"`
+}
+
+// valueNames maps the IDs that history entries of a task can hold to names.
+func (c *call) valueNames(ctx context.Context, p service.Project) (map[string]string, error) {
+	people, err := c.people(ctx, p.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for id, name := range people {
+		out[id] = name
+	}
+	for _, s := range p.Statuses {
+		out[s.ID] = s.Name
+	}
+	for _, t := range p.Types {
+		out[t.ID] = t.Name
+	}
+	labels, err := c.labels(ctx, p.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range labels {
+		out[l.ID] = l.Name
+	}
+	sprints, err := c.sprints(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range sprints {
+		out[s.ID] = s.Name
+	}
+	return out, nil
+}
+
+// readable replaces the known IDs in a value, which can be a list.
+func readable(names map[string]string, value *string) string {
+	parts := strings.Split(deref(value), ",")
+	for i, id := range parts {
+		if name, ok := names[id]; ok {
+			parts[i] = name
+		} else {
+			return deref(value)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// isoValue formats a time that the history keeps in milliseconds.
+func isoValue(value *string) *string {
+	ms, err := strconv.ParseInt(deref(value), 10, 64)
+	if err != nil {
+		return value
+	}
+	s := at(ms)
+	return &s
+}
+
+type timeEntry struct {
+	ID        string `json:"id"`
+	User      string `json:"user,omitempty"`
+	Note      string `json:"note,omitempty"`
+	StartedAt string `json:"started_at"`
+	EndedAt   string `json:"ended_at,omitempty"`
+	Seconds   int64  `json:"seconds"`
+}
+
+func timeView(people map[string]string, e service.TimeEntry) timeEntry {
+	return timeEntry{e.ID, people[deref(e.UserID)], e.Note, at(e.StartedAt), atPtr(e.EndedAt), e.Seconds}
+}
+
+func (t *toolset) discussion() {
+	type add_ struct {
+		TaskRef
+		Body    string `json:"body" jsonschema:"Markdown"`
+		ReplyTo string `json:"reply_to,omitempty" jsonschema:"ID of the comment to answer"`
+	}
+	add(t, "create_task_comment", adds, "Comment on a task, for example to report progress or a result.",
+		func(ctx context.Context, c *call, in add_) (any, error) {
+			d, _, err := c.task(ctx, in.TaskRef)
+			if err != nil {
+				return nil, err
+			}
+			return c.addComment(ctx, d.ID, "", in.Body, in.ReplyTo)
+		})
+	add(t, "list_task_comments", reads, "Read the comments of a task, oldest first.",
+		func(ctx context.Context, c *call, ref TaskRef) (any, error) {
+			d, p, err := c.task(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+			return c.comments(ctx, p.WorkspaceID, d.ID, "")
+		})
+	type edit struct {
+		CommentID string  `json:"comment_id"`
+		Body      *string `json:"body,omitempty" jsonschema:"new Markdown text; only for your own comments"`
+		Resolved  *bool   `json:"resolved,omitempty" jsonschema:"resolve or reopen a thread"`
+	}
+	add(t, "update_task_comment", changes, "Edit your comment or resolve a comment thread.",
+		func(ctx context.Context, c *call, in edit) (any, error) {
+			m, err := c.s.UpdateComment(ctx, c.a, in.CommentID, service.CommentInput{Body: in.Body, Resolved: in.Resolved})
+			if err != nil {
+				return nil, err
+			}
+			author := map[string]string{}
+			if deref(m.AuthorID) == c.a.UserID {
+				author[c.a.UserID] = c.a.Name
+			}
+			return commentView(author, m), nil
+		})
+
+	type history struct {
+		TaskRef
+		Before string `json:"before,omitempty" jsonschema:"id of the last entry you have, to read older ones"`
+		Limit  int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
+	}
+	add(t, "list_task_activity", reads, "History of a task, newest first: who changed what and when.",
+		func(ctx context.Context, c *call, in history) (any, error) {
+			d, p, err := c.task(ctx, in.TaskRef)
+			if err != nil {
+				return nil, err
+			}
+			events, err := c.s.History(ctx, c.a, d.ID, "", in.Before, in.Limit)
+			if err != nil {
+				return nil, err
+			}
+			names, err := c.valueNames(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			out := []activity{}
+			for _, e := range events {
+				if e.Field == "archived_at" {
+					e.OldValue, e.NewValue = isoValue(e.OldValue), isoValue(e.NewValue)
+				}
+				out = append(out, activity{at(e.CreatedAt), e.ID, names[deref(e.ActorID)], e.Via, e.Kind, e.Field,
+					readable(names, e.OldValue), readable(names, e.NewValue)})
+			}
+			return map[string]any{"activity": out}, nil
+		})
+
+	type spent struct {
+		TaskRef
+		Minutes   float64 `json:"minutes,omitempty" jsonschema:"time spent; or give started_at and ended_at"`
+		StartedAt string  `json:"started_at,omitempty" jsonschema:"ISO 8601 time"`
+		EndedAt   string  `json:"ended_at,omitempty" jsonschema:"ISO 8601 time"`
+		Note      *string `json:"note,omitempty"`
+	}
+	add(t, "create_time_entry", adds, "Log time spent on a task.",
+		func(ctx context.Context, c *call, in spent) (any, error) {
+			input := service.TimeInput{Note: in.Note}
+			if in.StartedAt != "" {
+				ms, err := when("started_at", in.StartedAt)
+				if err != nil {
+					return nil, err
+				}
+				input.StartedAt = &ms
+			}
+			seconds := int64(in.Minutes * 60)
+			switch {
+			case in.EndedAt != "":
+				if input.StartedAt == nil || in.Minutes != 0 {
+					return nil, refuse("Give either minutes, or started_at with ended_at")
+				}
+				end, err := when("ended_at", in.EndedAt)
+				if err != nil {
+					return nil, err
+				}
+				seconds = (end - *input.StartedAt) / 1000
+			case in.Minutes == 0:
+				return nil, refuse("Give either minutes, or started_at with ended_at")
+			}
+			input.Seconds = &seconds
+			d, _, err := c.task(ctx, in.TaskRef)
+			if err != nil {
+				return nil, err
+			}
+			e, err := c.s.AddTime(ctx, c.a, d.ID, input)
+			if err != nil {
+				return nil, err
+			}
+			return timeView(map[string]string{c.a.UserID: c.a.Name}, e), nil
+		})
+	add(t, "list_task_time_entries", reads, "List the time logged on a task.",
+		func(ctx context.Context, c *call, ref TaskRef) (any, error) {
+			d, p, err := c.task(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+			entries, err := c.s.TimeEntries(ctx, c.a, d.ID)
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.people(ctx, p.WorkspaceID)
+			if err != nil {
+				return nil, err
+			}
+			out := []timeEntry{}
+			for _, e := range entries {
+				out = append(out, timeView(people, e))
+			}
+			return map[string]any{"time_entries": out, "seconds_spent": d.SecondsSpent}, nil
+		})
+
+	type inbox struct {
+		Workspace string `json:"workspace,omitempty"`
+		Unread    bool   `json:"unread,omitempty" jsonschema:"only unread ones"`
+		Before    string `json:"before,omitempty" jsonschema:"id of the last item you have"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
+	}
+	add(t, "list_notifications", reads, "Your inbox: assignments, mentions and changes to what you watch.",
+		func(ctx context.Context, c *call, in inbox) (any, error) {
+			query := service.NotificationQuery{Unread: in.Unread, Before: in.Before, Limit: max(min(in.Limit, 200), 0)}
+			if in.Workspace != "" {
+				w, err := c.workspace(ctx, in.Workspace)
+				if err != nil {
+					return nil, err
+				}
+				query.WorkspaceID = w.ID
+			}
+			list, err := c.s.Notifications(ctx, c.a, query)
+			if err != nil {
+				return nil, err
+			}
+			type item struct {
+				ID     string `json:"id"`
+				At     string `json:"at"`
+				Kind   string `json:"kind"`
+				Field  string `json:"field,omitempty"`
+				Actor  string `json:"actor,omitempty"`
+				Title  string `json:"title"`
+				Key    string `json:"key,omitempty"`
+				TaskID string `json:"task_id,omitempty"`
+				PageID string `json:"page_id,omitempty"`
+				ReadAt string `json:"read_at,omitempty"`
+			}
+			out := []item{}
+			for _, n := range list.Items {
+				v := item{ID: n.ID, At: at(n.CreatedAt), Kind: n.Event.Kind, Field: n.Event.Field, Title: n.Title, Key: n.Key,
+					TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID), ReadAt: atPtr(n.ReadAt)}
+				if n.Actor != nil {
+					v.Actor = n.Actor.Name
+				}
+				out = append(out, v)
+			}
+			return map[string]any{"notifications": out, "unread": list.Unread}, nil
+		})
+
+	type search struct {
+		Query     string `json:"query" jsonschema:"words to look for, or a task key"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"needed without a project when there are several"`
+		Project   string `json:"project,omitempty" jsonschema:"search only this project and its wiki"`
+		Kind      string `json:"kind,omitempty" jsonschema:"task, page or comment"`
+	}
+	add(t, "search", reads, "Full text search over tasks, wiki pages and comments. Use it to find something by words.",
+		func(ctx context.Context, c *call, in search) (any, error) {
+			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
+			switch in.Kind {
+			case "", "page", "comment":
+			case "task", "issue":
+				query.Kind = "issue"
+			default:
+				return nil, refuse("kind must be task, page or comment")
+			}
+			var workspaceID string
+			if in.Project != "" {
+				p, err := c.project(ctx, in.Project, in.Workspace)
+				if err != nil {
+					return nil, err
+				}
+				workspaceID, query.ProjectID = p.WorkspaceID, p.ID
+			} else {
+				w, err := c.workspace(ctx, in.Workspace)
+				if err != nil {
+					return nil, err
+				}
+				workspaceID = w.ID
+			}
+			hits, err := c.s.Search(ctx, c.a, workspaceID, query)
+			if err != nil {
+				return nil, err
+			}
+			type hit struct {
+				Kind      string `json:"kind"`
+				ID        string `json:"id"`
+				Title     string `json:"title"`
+				Key       string `json:"key,omitempty"`
+				TaskID    string `json:"task_id,omitempty"`
+				PageID    string `json:"page_id,omitempty"`
+				ProjectID string `json:"project_id,omitempty"`
+			}
+			out := []hit{}
+			for _, h := range hits {
+				if h.Kind == "issue" {
+					h.Kind = "task"
+				}
+				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID)})
+			}
+			return map[string]any{"results": out}, nil
+		})
+}

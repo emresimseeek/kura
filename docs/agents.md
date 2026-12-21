@@ -38,9 +38,45 @@ bearer token:
 }
 ```
 
-The exact configuration file and field names differ between clients. The tools
-cover issues (`list_tasks`, `create_task`, `move_task` and others), pages,
-sprints and epics. They follow the same permissions as the web app.
+The exact configuration file and field names differ between clients.
+
+A client that only starts local programs can run `kura mcp`. It speaks MCP over
+stdio and passes every call to your server, so it needs no database:
+
+```json
+{
+  "mcpServers": {
+    "kura": {
+      "command": "kura",
+      "args": ["mcp"],
+      "env": {
+        "KURA_URL": "https://kura.example.com",
+        "KURA_API_KEY": "kura_REPLACE_ME"
+      }
+    }
+  }
+}
+```
+
+### Tools
+
+Tasks are Kura's issues. Tools take a task ID or a key such as `NOVA-12`, and
+accept names as well as IDs for workspaces, projects, statuses, types, labels,
+sprints and people. `me` is the agent itself. Times are ISO 8601 in UTC.
+
+| Area | Tools |
+|---|---|
+| Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project` |
+| Tasks | `list_tasks`, `get_task`, `get_task_by_ticket_id`, `create_task`, `update_task`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
+| Relations and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `list_workspace_labels`, `create_label`, `attach_label_to_task`, `detach_label_from_task` |
+| Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `create_time_entry`, `list_task_time_entries` |
+| Sprints | `list_sprints`, `create_sprint`, `start_sprint`, `close_sprint` |
+| Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
+| Finding | `search`, `list_notifications` |
+
+The tools follow the same permissions as the web app, and history shows that a
+change came through MCP. `delete_task` and `delete_task_relation` are only listed
+for keys with the `delete` scope; deleting a task moves it to the trash.
 
 ## Webhooks
 
