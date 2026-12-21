@@ -14,7 +14,7 @@ export function LabelBadge({ label, onRemove, className }: LabelBadgeProps) {
   return (
     <span
       className={cn(
-        "inline-flex h-5 max-w-40 items-center gap-1.5 rounded-full border px-2 text-muted-foreground text-xs",
+        "inline-flex h-5 max-w-40 items-center gap-1.5 rounded-md border px-1.5 text-muted-foreground text-xs",
         className,
       )}
     >
@@ -25,7 +25,7 @@ export function LabelBadge({ label, onRemove, className }: LabelBadgeProps) {
           type="button"
           onClick={onRemove}
           aria-label={t("common.label.remove", { name: label.name })}
-          className="-mr-1 rounded-full p-0.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="-mr-1 rounded-sm p-0.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <X aria-hidden="true" className="size-3" />
         </button>

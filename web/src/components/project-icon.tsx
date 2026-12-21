@@ -13,7 +13,7 @@ export function ProjectIcon({
     <span
       aria-hidden="true"
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-[4px] text-[10px] leading-none",
+        "flex size-4 shrink-0 items-center justify-center rounded-sm text-xs leading-none",
         !project.icon && "bg-foreground/10 font-semibold text-muted-foreground",
         project.icon && "text-sm",
         className,

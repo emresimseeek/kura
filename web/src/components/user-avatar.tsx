@@ -7,11 +7,11 @@ import { initials } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
 const sizes = {
-  xs: "size-4 text-[8px]",
-  sm: "size-5 text-[9px]",
-  md: "size-6 text-[10px]",
-  lg: "size-10 text-sm",
-  xl: "size-16 text-xl",
+  xs: { box: "size-4", text: "text-xs", letters: 1 },
+  sm: { box: "size-5", text: "text-xs", letters: 1 },
+  md: { box: "size-6", text: "text-xs", letters: 2 },
+  lg: { box: "size-10", text: "text-sm", letters: 2 },
+  xl: { box: "size-16", text: "text-lg", letters: 2 },
 };
 
 interface UserAvatarProps {
@@ -25,7 +25,8 @@ interface UserAvatarProps {
 
 /** An agent is a rounded square with a small robot, a person is a circle. */
 export function UserAvatar({ user, size = "md", decorative = false, className }: UserAvatarProps) {
-  const box = cn(sizes[size].split(" ")[0], "shrink-0", className);
+  const style = sizes[size];
+  const box = cn(style.box, "shrink-0", className);
   if (!user) {
     return (
       <CircleUserRound
@@ -39,7 +40,7 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
   }
 
   const agent = user.kind === "agent";
-  const shape = agent ? "rounded-[28%]" : "rounded-full";
+  const shape = agent ? "rounded-sm" : "rounded-full";
   const name = agent ? `${user.name} (${t("common.agent")})` : user.name;
   return (
     <span
@@ -50,12 +51,12 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
         {user.avatar_file_id && (
           <AvatarImage src={fileUrl(user.avatar_file_id)} alt="" className={shape} />
         )}
-        <AvatarFallback className={cn("font-medium", sizes[size].split(" ")[1], shape)}>
-          {initials(user.name)}
+        <AvatarFallback className={cn("font-medium", style.text, shape)}>
+          {[...initials(user.name)].slice(0, style.letters).join("")}
         </AvatarFallback>
       </Avatar>
       {agent && (
-        <span className="absolute -right-0.5 -bottom-0.5 flex size-[55%] max-h-5 max-w-5 items-center justify-center rounded-[3px] bg-foreground text-background ring-1 ring-background">
+        <span className="absolute -right-0.5 -bottom-0.5 flex size-[55%] max-h-5 max-w-5 items-center justify-center rounded-sm bg-foreground text-background ring-1 ring-background">
           <Bot aria-hidden="true" className="size-[80%]" />
         </span>
       )}
