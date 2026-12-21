@@ -165,6 +165,7 @@ func (s *Service) UpdateSprint(ctx context.Context, a Actor, id string, in Sprin
 		if sp.State == "closed" {
 			return errSprintState
 		}
+		before := sp
 		if err := in.apply(&sp); err != nil {
 			return err
 		}
@@ -176,13 +177,32 @@ func (s *Service) UpdateSprint(ctx context.Context, a Actor, id string, in Sprin
 				return err
 			}
 		}
+		events := sprintChanges(p, before, sp, in.AfterID)
+		if len(events) == 0 {
+			return nil
+		}
 		if err := q.Exec(ctx, `UPDATE sprints SET name = ?, goal = ?, start_date = ?, end_date = ?, rank = ? WHERE id = ?`,
 			sp.Name, sp.Goal, sp.StartDate, sp.EndDate, sp.Rank, id); err != nil {
 			return err
 		}
-		return s.record(ctx, q, a, projectEvent(p, "sprint.updated").changed("", nil, &sp.Name))
+		return s.record(ctx, q, a, events...)
 	})
 	return sp, err
+}
+
+// sprintChanges lists what differs between two versions of a sprint. afterID is
+// where it was moved to.
+func sprintChanges(p Project, before, after Sprint, afterID *string) (events changes) {
+	e := projectEvent(p, "sprint.updated")
+	events.add(e, "name", before.Name, after.Name)
+	events.add(e, "goal", before.Goal, after.Goal)
+	events.add(e, "state", before.State, after.State)
+	events.add(e, "start_date", deref(before.StartDate), deref(after.StartDate))
+	events.add(e, "end_date", deref(before.EndDate), deref(after.EndDate))
+	if after.Rank != before.Rank {
+		events = append(events, e.changed("after_id", nil, optional(deref(afterID))))
+	}
+	return events
 }
 
 // moveSprintIssues moves the issues of a sprint that match where to another
@@ -236,6 +256,7 @@ func (s *Service) StartSprint(ctx context.Context, a Actor, id string, startDate
 		if sp.State != "planned" {
 			return errSprintState
 		}
+		before := sp
 		if err := (SprintInput{StartDate: startDate, EndDate: endDate}).apply(&sp); err != nil {
 			return err
 		}
@@ -248,8 +269,7 @@ func (s *Service) StartSprint(ctx context.Context, a Actor, id string, startDate
 			sp.StartDate, sp.EndDate, now, id); err != nil {
 			return orConflict(err, "Another sprint is already active")
 		}
-		before := "planned"
-		return s.record(ctx, q, a, projectEvent(p, "sprint.updated").changed("state", &before, &sp.State))
+		return s.record(ctx, q, a, sprintChanges(p, before, sp, nil)...)
 	})
 	return sp, err
 }
@@ -429,6 +449,7 @@ func (s *Service) UpdateRelease(ctx context.Context, a Actor, id string, in Rele
 		if r, p, err = s.release(ctx, q, a, id); err != nil {
 			return err
 		}
+		before := r
 		if err := in.apply(&r); err != nil {
 			return err
 		}
@@ -437,11 +458,23 @@ func (s *Service) UpdateRelease(ctx context.Context, a Actor, id string, in Rele
 				return err
 			}
 		}
+		e := projectEvent(p, "release.updated")
+		var events changes
+		events.add(e, "name", before.Name, r.Name)
+		events.addText(e, "notes", before.Notes, r.Notes)
+		events.add(e, "state", before.State, r.State)
+		events.add(e, "release_date", deref(before.ReleaseDate), deref(r.ReleaseDate))
+		if r.Rank != before.Rank {
+			events = append(events, e.changed("after_id", nil, optional(*in.AfterID)))
+		}
+		if len(events) == 0 {
+			return nil
+		}
 		if err := q.Exec(ctx, `UPDATE releases SET name = ?, notes = ?, state = ?, release_date = ?, released_at = ?, rank = ? WHERE id = ?`,
 			r.Name, r.Notes, r.State, r.ReleaseDate, r.ReleasedAt, r.Rank, id); err != nil {
 			return orConflict(err, releaseTaken)
 		}
-		return s.record(ctx, q, a, projectEvent(p, "release.updated").changed("", nil, &r.Name))
+		return s.record(ctx, q, a, events...)
 	})
 	return r, err
 }
