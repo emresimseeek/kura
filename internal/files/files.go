@@ -100,6 +100,11 @@ func (s *Store) Save(r io.Reader, limit int64) (Blob, error) {
 		if info, statErr := os.Stat(dst); statErr != nil || info.Size() != size {
 			return Blob{}, fmt.Errorf("store file: %w", err)
 		}
+		// Counts as saved now, so that Sweep leaves it alone.
+		now := time.Now()
+		if err := os.Chtimes(dst, now, now); err != nil {
+			return Blob{}, fmt.Errorf("renew file: %w", err)
+		}
 	}
 	return blob, nil
 }
