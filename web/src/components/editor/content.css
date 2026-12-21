@@ -11,6 +11,8 @@
     font-size: 0.875rem;
     line-height: 1.6;
     outline: none;
+    /* The frame shows the focus, and on a page the cursor does. */
+    box-shadow: none;
 
     & li > * + :is(ul, ol),
     & li > div > * + :is(ul, ol) {

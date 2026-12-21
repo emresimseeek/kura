@@ -58,7 +58,10 @@ export function BodyField({
             <TabsTrigger value="preview">{t("standards.form.preview")}</TabsTrigger>
           </TabsList>
         </div>
-        <TabsContent value="edit">
+        <TabsContent
+          value="edit"
+          className="rounded-lg border border-input p-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"
+        >
           <Editor
             value={value}
             onChange={onChange}

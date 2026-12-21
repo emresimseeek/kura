@@ -33,12 +33,14 @@ export function usePageDraft(page: Page) {
     titleMissing,
     note,
     setNote,
-    save: () => {
-      if (!draft.dirty || tooLarge || titleMissing) return;
-      void draft.save().then((done) => {
-        setSaved(done);
-        if (done) setNote("");
-      });
+    /** True when nothing is left to save. */
+    save: async (): Promise<boolean> => {
+      if (!draft.dirty) return true;
+      if (tooLarge || titleMissing) return false;
+      const done = await draft.save();
+      setSaved(done);
+      if (done) setNote("");
+      return done;
     },
     discard: () => {
       draft.discard();

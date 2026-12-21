@@ -39,7 +39,7 @@ export function codeMessage(code: ErrorCode, detail = ""): string {
 
 /** What to show for any failure. */
 export function errorMessage(error: unknown, messages: ErrorMessages = {}): string {
-  if (!(error instanceof ApiError)) return t("common.error.unknown");
+  if (!(error instanceof ApiError)) return t("common.error.app");
   const names = error.missing.flatMap((item) =>
     item.kind === "section" ? item.name : (standardFieldName(item.name) ?? []),
   );

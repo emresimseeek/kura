@@ -96,7 +96,13 @@ function LoadedPage({ page }: { page: Page }) {
   const editable = useCanEdit(page);
   const headings = outline(draft.text);
 
-  useShortcut("save", draft.save, { enabled: editable });
+  const save = () => void draft.save();
+  useShortcut("save", save, { enabled: editable });
+
+  /** Readers get the text that is on the screen, so it is saved first. */
+  const publish = async () => {
+    if (await draft.save()) update.mutate({ state: "published" });
+  };
 
   const createIssue = async ({ text, replace }: EditorSelection) => {
     const issue = await openNewIssue({
@@ -174,7 +180,7 @@ function LoadedPage({ page }: { page: Page }) {
                     onKeyDown={(event) => {
                       if (event.key !== "Enter") return;
                       event.preventDefault();
-                      draft.save();
+                      save();
                     }}
                     className="field-sizing-content block w-full resize-none rounded-sm bg-transparent py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
@@ -194,8 +200,9 @@ function LoadedPage({ page }: { page: Page }) {
                 <Button
                   variant="outline"
                   size="xs"
+                  pending={update.isPending}
                   onClick={() =>
-                    update.mutate({ state: page.state === "draft" ? "published" : "draft" })
+                    page.state === "draft" ? void publish() : update.mutate({ state: "draft" })
                   }
                 >
                   {t(page.state === "draft" ? "wiki.page.publish" : "wiki.page.makeDraft")}
@@ -233,7 +240,7 @@ function LoadedPage({ page }: { page: Page }) {
                 key={draft.editorKey}
                 value={draft.text}
                 onChange={draft.setText}
-                onSubmit={draft.save}
+                onSubmit={save}
                 placeholder={t("wiki.page.body")}
                 workspaceId={wiki.workspaceId}
                 onUpload={attach}
@@ -340,10 +347,10 @@ function SaveBar({ draft }: { draft: PageDraft }) {
               aria-label={t("wiki.save.note")}
               placeholder={t("wiki.save.note")}
               maxLength={300}
-              className="h-7 w-56 max-sm:order-last max-sm:w-full"
+              className="h-7 max-w-56 grow basis-32 max-sm:order-last max-sm:max-w-none max-sm:basis-full"
               value={draft.note}
               onChange={(event) => draft.setNote(event.target.value)}
-              onKeyDown={(event) => event.key === "Enter" && draft.save()}
+              onKeyDown={(event) => event.key === "Enter" && void draft.save()}
             />
             <Button variant="ghost" size="sm" onClick={() => setDiscarding(true)}>
               {t("wiki.save.discard")}
@@ -352,7 +359,7 @@ function SaveBar({ draft }: { draft: PageDraft }) {
               size="sm"
               pending={draft.saving}
               disabled={draft.titleMissing || draft.tooLarge}
-              onClick={draft.save}
+              onClick={() => void draft.save()}
             >
               {t("wiki.save.save")}
               <ShortcutKeys id="save" decorative />

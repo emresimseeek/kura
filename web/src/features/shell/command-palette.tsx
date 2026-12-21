@@ -103,7 +103,15 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const signOut = useSignOut();
   const params = { slug: workspace.slug };
 
-  const results = useSearchResults(workspace.id, { q: query }, 2);
+  // Starts in the open project. The last entry looks in the whole workspace.
+  const results = useSearchResults(workspace.id, { q: query, project_id: current?.id }, 2);
+  const hits = (query.length >= 2 && results.data?.slice(0, 8)) || [];
+  const hitValue = (hit: SearchResult) => `result-${hit.kind}-${hit.id}`;
+  const hitValues = hits.map(hitValue);
+  const [chosen, setChosen] = useState("");
+  // Results come after the typing, when the list has already made its choice.
+  const isGone = chosen === "" || (chosen.startsWith("result-") && !hitValues.includes(chosen));
+  const selected = isGone && query.length >= 2 ? (hitValues[0] ?? "all-results") : chosen;
 
   const openResult = (result: SearchResult) => {
     const pageId = result.kind === "page" ? result.id : result.page_id;
@@ -131,7 +139,7 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   );
 
   return (
-    <Command filter={commandFilter} loop>
+    <Command filter={commandFilter} loop value={selected} onValueChange={setChosen}>
       <CommandInput
         value={text}
         onValueChange={setText}
@@ -139,9 +147,7 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
         aria-label={t("common.palette.placeholder")}
       />
       <CommandList className="max-h-96">
-        <CommandEmpty>
-          {results.isFetching ? t("common.loading") : t("common.noResults")}
-        </CommandEmpty>
+        {text.trim().length < 2 && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
         {query.length >= 2 && (
           <CommandGroup heading={t("common.palette.results")} forceMount>
             {results.isError && (
@@ -149,12 +155,12 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                 {errorMessage(results.error)}
               </p>
             )}
-            {results.data?.slice(0, 8).map((result) => {
+            {hits.map((result) => {
               const Icon = resultIcons[result.kind];
               return (
                 <CommandItem
                   key={`${result.kind}-${result.id}`}
-                  value={`${result.kind}-${result.id}`}
+                  value={hitValue(result)}
                   forceMount
                   onSelect={() => {
                     onClose();
@@ -180,7 +186,9 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
               }}
             >
               <Search aria-hidden="true" />
-              <span className="truncate">{t("common.palette.all", { query })}</span>
+              <span className="truncate">
+                {t(current ? "common.palette.everywhere" : "common.palette.all", { query })}
+              </span>
             </CommandItem>
           </CommandGroup>
         )}

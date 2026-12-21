@@ -21,6 +21,7 @@ export const common = {
 
   "error.title": "Something went wrong",
   "error.unknown": "The server answered with an unexpected error.",
+  "error.app": "This part of the app stopped working. Try again, or reload the page.",
   "error.network": "The server could not be reached. Check your connection and try again.",
   "error.unauthenticated": "Your session has ended. Sign in again.",
   "error.stale": "Someone else changed this in the meantime. Reload to see the latest version.",
@@ -143,6 +144,7 @@ export const common = {
   "palette.placeholder": "Search or jump to…",
   "palette.results": "Search results",
   "palette.all": "See all results for “{query}”",
+  "palette.everywhere": "Search the whole workspace for “{query}”",
   "palette.actions": "Actions",
   "palette.go": "Go to",
   "palette.newIssue": "New issue",

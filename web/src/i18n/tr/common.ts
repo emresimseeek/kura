@@ -24,6 +24,7 @@ export const common: Translation<typeof english> = {
 
   "error.title": "Bir şeyler ters gitti",
   "error.unknown": "Sunucu beklenmeyen bir hata döndürdü.",
+  "error.app": "Uygulamanın bu bölümü çalışmayı durdurdu. Tekrar dene ya da sayfayı yenile.",
   "error.network": "Sunucuya ulaşılamadı. Bağlantını kontrol edip tekrar dene.",
   "error.unauthenticated": "Oturumun sona erdi. Tekrar giriş yap.",
   "error.stale": "Bu sırada başka biri burayı değiştirdi. Son hâlini görmek için sayfayı yenile.",
@@ -145,6 +146,7 @@ export const common: Translation<typeof english> = {
   "palette.placeholder": "Ara ya da bir yere git…",
   "palette.results": "Arama sonuçları",
   "palette.all": "“{query}” için tüm sonuçları gör",
+  "palette.everywhere": "“{query}” için bütün workspace içinde ara",
   "palette.actions": "İşlemler",
   "palette.go": "Git",
   "palette.newIssue": "Yeni issue",

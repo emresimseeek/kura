@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Issue } from "@/api/types";
 
 /** A screen with cards or rows. */
@@ -15,32 +15,39 @@ let items: IssueItems | null = null;
 /** Issues with a panel or page of their own. The last one lies on top. */
 const opened: (() => Issue)[] = [];
 
+/** Holds what the last render gave. An effect event does not do, because it cannot be read while rendering. */
+function useLatest<T>(value: T) {
+  const latest = useRef(value);
+  useLayoutEffect(() => {
+    latest.current = value;
+  });
+  return latest;
+}
+
 /** The cards or rows on screen take part in the keys, the menus and the command menu. */
 export function useCurrentItems(next: IssueItems) {
-  const current = useEffectEvent(next.current);
-  const pick = useEffectEvent(next.pick);
-  const follow = useEffectEvent(next.follow);
+  const latest = useLatest(next);
   useEffect(() => {
     const entry: IssueItems = {
-      current: () => current(),
-      pick: (id) => pick(id),
-      follow: (id) => follow(id),
+      current: () => latest.current.current(),
+      pick: (id) => latest.current.pick(id),
+      follow: (id) => latest.current.follow(id),
     };
     items = entry;
     return () => {
       if (items === entry) items = null;
     };
-  }, []);
+  }, [latest]);
 }
 
 /** So does an issue that is open. Its panel or page carries surfaceOf(issue.id). */
 export function useCurrentIssue(issue: Issue) {
-  const read = useEffectEvent(() => issue);
+  const latest = useLatest(issue);
   useEffect(() => {
-    const entry = () => read();
+    const entry = () => latest.current;
     opened.push(entry);
     return () => void opened.splice(opened.indexOf(entry), 1);
-  }, []);
+  }, [latest]);
 }
 
 export const surfaceOf = (issueId: string | undefined) => ({ "data-issue-surface": issueId });
