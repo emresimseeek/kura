@@ -133,9 +133,12 @@ func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, mark
 		if cm.Body, err = commentBody(markdown); err != nil {
 			return err
 		}
+		column, id := c.column()
+		if cm.Body, err = s.ownCopies(ctx, q, a, c.WorkspaceID, column, id, cm.Body); err != nil {
+			return err
+		}
 		if parentID != "" {
 			var parent Comment
-			column, id := c.column()
 			err := q.Get(ctx, &parent, "SELECT * FROM comments WHERE id = ? AND "+column+" = ?", parentID, id)
 			if store.NotFound(err) {
 				return invalid("The comment to reply to does not exist")
@@ -191,6 +194,10 @@ func (s *Service) UpdateComment(ctx context.Context, a Actor, id string, in Comm
 				return errForbidden
 			}
 			if cm.Body, err = commentBody(*in.Body); err != nil {
+				return err
+			}
+			column, id := c.column()
+			if cm.Body, err = s.ownCopies(ctx, q, a, c.WorkspaceID, column, id, cm.Body); err != nil {
 				return err
 			}
 			if cm.Body != before {
@@ -375,7 +382,7 @@ func (s *Service) AddFile(ctx context.Context, a Actor, issueID, pageID, name st
 }
 
 // AddWorkspaceFile stores a file for a text that is not saved yet. Only the
-// uploader can read it until claimFiles gives it to an issue or page.
+// uploader can read it until a text that is saved takes it over.
 func (s *Service) AddWorkspaceFile(ctx context.Context, a Actor, workspaceID, name string, r io.Reader) (File, error) {
 	q := s.DB.Q()
 	if err := s.writesSomewhere(ctx, q, a, workspaceID); err != nil {
@@ -394,25 +401,37 @@ var fileRe = regexp.MustCompile(regexp.QuoteMeta(filesPath) + `([A-Za-z0-9-]+)`)
 // maxClaimed keeps the statement within what the databases accept.
 const maxClaimed = 1000
 
-// claimFiles gives the caller's waiting files to the issue or page whose text
-// uses them.
-func (s *Service) claimFiles(ctx context.Context, q *store.Q, a Actor, c container, markdown string) error {
+// fileIDs lists the files that a text uses, each once.
+func fileIDs(markdown string) []string {
 	var ids []string
 	for _, m := range fileRe.FindAllStringSubmatch(markdown, -1) {
 		ids = append(ids, m[1])
 	}
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+	return ids[:min(len(ids), maxClaimed)]
+}
+
+// claimFiles gives the caller's waiting files to the issue or page whose text
+// uses them.
+func (s *Service) claimFiles(ctx context.Context, q *store.Q, a Actor, c container, markdown string) error {
+	column, id := c.column()
+	return s.claimFor(ctx, q, a, c.WorkspaceID, column, id, markdown)
+}
+
+// claimFor is claimFiles for any owner of a text. column is that of files.
+func (s *Service) claimFor(ctx context.Context, q *store.Q, a Actor, workspaceID, column, id, markdown string) error {
+	ids := fileIDs(markdown)
 	if len(ids) == 0 {
 		return nil
 	}
 	var f filter
-	f.add("workspace_id = ? AND uploaded_by = ? AND issue_id IS NULL AND page_id IS NULL", c.WorkspaceID, a.UserID)
-	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-	f.in("id", ids[:min(len(ids), maxClaimed)])
-	return q.Exec(ctx, `UPDATE files SET issue_id = ?, page_id = ? WHERE `+f.String(), append([]any{c.IssueID, c.PageID}, f.args...)...)
+	f.add("workspace_id = ? AND uploaded_by = ? AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL", workspaceID, a.UserID)
+	f.in("id", ids)
+	return q.Exec(ctx, `UPDATE files SET `+column+` = ? WHERE `+f.String(), append([]any{id}, f.args...)...)
 }
 
 // file loads a file and checks access to it. c is empty for files that belong
-// to no issue or page.
+// to no issue or page, and those of a template or standard can only be read.
 func (s *Service) file(ctx context.Context, q *store.Q, a Actor, id string, need level) (f File, c container, err error) {
 	if a.UserID == "" {
 		return f, c, errSignIn
@@ -424,6 +443,9 @@ func (s *Service) file(ctx context.Context, q *store.Q, a Actor, id string, need
 	if f.IssueID != nil || f.PageID != nil {
 		c, err = s.target(ctx, q, a, deref(f.IssueID), deref(f.PageID), need)
 		return f, c, err
+	}
+	if f.TemplateID != nil || f.StandardID != nil {
+		return f, c, s.fileAccess(ctx, q, a, f, need)
 	}
 	avatar := f.WorkspaceID == nil && need == canRead
 	if !avatar && deref(f.UploadedBy) != a.UserID {
@@ -660,7 +682,17 @@ func (s *Service) DeleteLabel(ctx context.Context, a Actor, id string) error {
 				return errForbidden
 			}
 		}
-		return q.Exec(ctx, `DELETE FROM labels WHERE id = ?`, l.ID)
+		if err := q.Lock(ctx, "workspaces", l.WorkspaceID); err != nil {
+			return err
+		}
+		var issues []string
+		if err := q.Select(ctx, &issues, `SELECT issue_id FROM issue_labels WHERE label_id = ?`, l.ID); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `DELETE FROM labels WHERE id = ?`, l.ID); err != nil {
+			return err
+		}
+		return markIssueIDs(ctx, q, issues)
 	})
 }
 
@@ -1171,6 +1203,9 @@ type transfer struct {
 	types    []IssueType
 	fields   []CustomField
 	people   map[string]bool
+	// waiting is the backlog status that was chosen. Subtasks that are not
+	// complete go there too.
+	waiting *Status
 }
 
 // firstOf returns the first item that fits the earliest of the wishes.
@@ -1253,6 +1288,9 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 			var ok bool
 			if status, ok = firstOf(t.statuses, func(st Status) bool { return st.ID == id }); !ok {
 				return invalid("The status is not in this project")
+			}
+			if status.Category == "backlog" {
+				t.waiting = &status
 			}
 		}
 		if id := deref(in.TypeID); id != "" {
@@ -1346,24 +1384,42 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	if is.Rank, err = nextRank(ctx, q, "issues", "project_id = ?", t.to.ID); err != nil {
 		return err
 	}
-	is.ProjectID, is.StatusID, is.TypeID, is.SprintID, is.UpdatedAt = t.to.ID, status.ID, kind.ID, nil, store.Now()
+	if is.AssigneeID != nil && !t.people[*is.AssigneeID] {
+		is.AssigneeID = nil
+	}
+	if err := t.moveFields(ctx, q, is.ID); err != nil {
+		return err
+	}
+	is.ProjectID, is.TypeID, is.SprintID, is.UpdatedAt = t.to.ID, kind.ID, nil, store.Now()
+	gaps, err := issueGaps(ctx, q, &is)
+	if err != nil {
+		return err
+	}
+	// What is in the trash is only marked, like everything that is restored.
+	if len(gaps) > 0 && is.DeletedAt == nil {
+		agent, err := isAgent(ctx, q, is.AssigneeID)
+		if err != nil {
+			return err
+		}
+		if status.Category != "backlog" && t.waiting != nil {
+			status = *t.waiting
+		}
+		if agent || status.Category != "backlog" {
+			return unmet(gaps, before.Key)
+		}
+	}
+	is.StatusID = status.ID
 	if status.Category != "done" {
 		is.ResolvedAt = nil
 	} else if is.ResolvedAt == nil {
 		is.ResolvedAt = &is.UpdatedAt
 	}
-	if is.AssigneeID != nil && !t.people[*is.AssigneeID] {
-		is.AssigneeID = nil
-	}
 	if err := q.Exec(ctx, `UPDATE issues SET project_id = ?, number = ?, type_id = ?, parent_id = ?, status_id = ?, sprint_id = NULL, assignee_id = ?,
-		rank = ?, resolved_at = ?, updated_at = ? WHERE id = ?`,
-		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.Rank, is.ResolvedAt, is.UpdatedAt, is.ID); err != nil {
+		rank = ?, resolved_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
+		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.Rank, is.ResolvedAt, gaps, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
 	if err := q.Exec(ctx, `DELETE FROM issue_releases WHERE issue_id = ?`, is.ID); err != nil {
-		return err
-	}
-	if err := t.moveFields(ctx, q, is.ID); err != nil {
 		return err
 	}
 	// The history and the search entries follow the issue. Otherwise they would
@@ -1459,6 +1515,11 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 		}
 		if err := check(q, is); err != nil {
 			return err
+		}
+		if gaps, err := issueGaps(ctx, q, &is); err != nil {
+			return err
+		} else if len(gaps) > 0 {
+			return unmet(gaps, "")
 		}
 		// A request that is still being retried would start the same work twice.
 		if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND event_id IN

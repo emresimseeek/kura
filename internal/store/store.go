@@ -217,6 +217,15 @@ func (q *Q) Lock(ctx context.Context, table, id string) error {
 	return q.Exec(ctx, "SELECT 1 FROM "+table+" WHERE id = ? FOR NO KEY UPDATE", id)
 }
 
+// Share lets other transactions share the row as well, but makes those that lock
+// it wait, and waits for them.
+func (q *Q) Share(ctx context.Context, table, id string) error {
+	if q.Dialect == SQLite {
+		return nil
+	}
+	return q.Exec(ctx, "SELECT 1 FROM "+table+" WHERE id = ? FOR SHARE", id)
+}
+
 func NotFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }
 
 // Conflict reports whether err is a unique constraint violation.

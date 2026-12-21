@@ -304,7 +304,7 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM jobs WHERE attempts >= ` + strconv.Itoa(maxAttempts) + ` AND run_at < ?`, ago(keepFinished)},
 			{`DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < ?`, ago(keepFinished)},
 			// Uploads that no text took over, and avatars that were replaced.
-			{`DELETE FROM files WHERE workspace_id IS NOT NULL AND issue_id IS NULL AND page_id IS NULL AND created_at < ?`, ago(unusedFiles)},
+			{`DELETE FROM files WHERE workspace_id IS NOT NULL AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL AND created_at < ?`, ago(unusedFiles)},
 			{`DELETE FROM files WHERE workspace_id IS NULL AND created_at < ?
 				AND NOT EXISTS (SELECT 1 FROM users u WHERE u.avatar_file_id = files.id)`, ago(unusedFiles)},
 		} {

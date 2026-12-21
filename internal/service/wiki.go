@@ -84,9 +84,16 @@ type Template struct {
 	Name        string  `db:"name" json:"name"`
 	Icon        string  `db:"icon" json:"icon"`
 	Body        string  `db:"body" json:"body"`
+
+	SectionsRaw string            `db:"required_sections" json:"-"`
+	Sections    []StandardSection `db:"-" json:"sections" doc:"All headings of the body, in their order"`
 }
 
-const templateColumns = "id, workspace_id, project_id, name, icon, body"
+const templateColumns = "id, workspace_id, project_id, name, icon, body, required_sections"
+
+func (t *Template) required() []string { return fromJSON[[]string](t.SectionsRaw) }
+
+func (t *Template) decode() { t.Sections = sectionsOf(t.Body, t.required()) }
 
 // PageRef names a page that is linked to an issue.
 type PageRef struct {
@@ -178,6 +185,16 @@ func (s *Service) page(ctx context.Context, q *store.Q, a Actor, id string, need
 	return p, sp, err
 }
 
+// shareStandards keeps the standards and templates that hold in a space as they
+// are until the transaction ends. Call it before locking the space or its pages.
+func shareStandards(ctx context.Context, q *store.Q, spaceID string) error {
+	var workspaceID string
+	if err := q.Get(ctx, &workspaceID, `SELECT workspace_id FROM spaces WHERE id = ?`, spaceID); err != nil {
+		return orNotFound(err)
+	}
+	return q.Share(ctx, "workspaces", workspaceID)
+}
+
 // lockPage loads a page for a change that others can depend on, also from the
 // trash. Its space and otherSpaces are locked before the page, always in the
 // same order, so trees change one at a time and nobody waits in a circle.
@@ -185,6 +202,9 @@ func (s *Service) lockPage(ctx context.Context, q *store.Q, a Actor, id string, 
 	var spaceID string
 	if err := q.Get(ctx, &spaceID, `SELECT space_id FROM pages WHERE id = ?`, id); err != nil {
 		return Page{}, Space{}, orNotFound(err)
+	}
+	if err := shareStandards(ctx, q, spaceID); err != nil {
+		return Page{}, Space{}, err
 	}
 	for _, id := range slices.Compact(slices.Sorted(slices.Values(append(otherSpaces, spaceID)))) {
 		if err := q.Lock(ctx, "spaces", id); err != nil {
@@ -415,6 +435,9 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, State: "published", UpdatedAt: now},
 		Revision: 1, CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := shareStandards(ctx, q, spaceID); err != nil {
+			return err
+		}
 		if err := q.Lock(ctx, "spaces", spaceID); err != nil {
 			return err
 		}
@@ -430,10 +453,19 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 			if t.WorkspaceID != sp.WorkspaceID || (t.ProjectID != nil && *t.ProjectID != deref(sp.ProjectID)) {
 				return invalid("The template belongs to another wiki")
 			}
-			p.Body, p.Icon = t.Body, t.Icon
+			p.Body, p.Icon, p.TemplateID = t.Body, t.Icon, &t.ID
 		}
 		if err := (PageInput{Title: &in.Title, Icon: in.Icon, Body: in.Body, State: in.State}).apply(&p); err != nil {
 			return err
+		}
+		if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", p.ID, p.Body); err != nil {
+			return err
+		}
+		if err := meetTemplate(ctx, q, nil, &p); err != nil {
+			if in.State != nil || len(p.StandardMissing) == 0 {
+				return err
+			}
+			p.State = "draft"
 		}
 		if p.ParentID = optional(deref(in.ParentID)); p.ParentID != nil {
 			if err := checkParentPage(ctx, q, spaceID, *p.ParentID); err != nil {
@@ -444,8 +476,8 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 		if p.Rank, err = nextRank(ctx, q, "pages", where, args...); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "pages", "id, space_id, parent_id, title, icon, body, state, created_by, updated_by, rank, revision, created_at, updated_at",
-			p.ID, p.SpaceID, p.ParentID, p.Title, p.Icon, p.Body, p.State, p.CreatedBy, p.UpdatedBy, p.Rank, p.Revision, now, now); err != nil {
+		if err := q.Insert(ctx, "pages", "id, space_id, parent_id, title, icon, body, state, template_id, standard_missing, created_by, updated_by, rank, revision, created_at, updated_at",
+			p.ID, p.SpaceID, p.ParentID, p.Title, p.Icon, p.Body, p.State, p.TemplateID, p.StandardMissing, p.CreatedBy, p.UpdatedBy, p.Rank, p.Revision, now, now); err != nil {
 			return err
 		}
 		if err := insertRevision(ctx, q, a, p, ""); err != nil {
@@ -510,8 +542,8 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 	if changed {
 		p.Revision++
 	}
-	if err := q.Exec(ctx, `UPDATE pages SET title = ?, icon = ?, body = ?, state = ?, revision = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
-		p.Title, p.Icon, p.Body, p.State, p.Revision, p.UpdatedBy, p.UpdatedAt, p.ID); err != nil {
+	if err := q.Exec(ctx, `UPDATE pages SET title = ?, icon = ?, body = ?, state = ?, standard_missing = ?, revision = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
+		p.Title, p.Icon, p.Body, p.State, p.StandardMissing, p.Revision, p.UpdatedBy, p.UpdatedAt, p.ID); err != nil {
 		return false, err
 	}
 	if !changed {
@@ -554,8 +586,16 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		if err := in.apply(&p); err != nil {
 			return err
 		}
+		if in.Body != nil {
+			if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", id, p.Body); err != nil {
+				return err
+			}
+		}
 		if in.Revision != nil && *in.Revision != p.Revision && (p.Title != before.Title || p.Body != before.Body) {
 			return errStale
+		}
+		if err := meetTemplate(ctx, q, &before, &p); err != nil {
+			return err
 		}
 		note, err := text("Note", deref(in.Note), 0, 300)
 		if err != nil {
@@ -832,6 +872,11 @@ func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageI
 			if err := moveToSpace(ctx, q, ids, to); err != nil {
 				return err
 			}
+			var moved filter
+			moved.in("pg.id", ids)
+			if err := markPages(ctx, q, moved.String(), moved.args...); err != nil {
+				return err
+			}
 			for _, id := range ids {
 				events = append(events, pageEvent(to, id, "page.updated").changed("space_id", &from.ID, &to.ID))
 			}
@@ -982,8 +1027,15 @@ func (s *Service) restoreRevision(ctx context.Context, q *store.Q, a Actor, sp S
 		return err
 	}
 	before := p
-	if p.Title, p.Body = r.Title, deref(r.Body); p.Title == before.Title && p.Body == before.Body {
+	p.Title = r.Title
+	if p.Body, err = s.ownCopies(ctx, q, a, sp.WorkspaceID, "page_id", p.ID, deref(r.Body)); err != nil {
+		return err
+	}
+	if p.Title == before.Title && p.Body == before.Body {
 		return nil
+	}
+	if err := meetTemplate(ctx, q, &before, &p); err != nil {
+		return err
 	}
 	if _, err := s.savePage(ctx, q, a, sp, before, &p, "", false); err != nil {
 		return err
@@ -1054,10 +1106,11 @@ func (s *Service) changePageIssue(ctx context.Context, a Actor, id, ref string, 
 // Templates
 
 type TemplateInput struct {
-	Name      *string `json:"name,omitempty"`
-	Icon      *string `json:"icon,omitempty"`
-	Body      *string `json:"body,omitempty"`
-	ProjectID *string `json:"project_id,omitempty" doc:"An empty text offers the template in the whole workspace"`
+	Name      *string         `json:"name,omitempty"`
+	Icon      *string         `json:"icon,omitempty"`
+	Body      *string         `json:"body,omitempty"`
+	Sections  *[]SectionInput `json:"sections,omitempty" doc:"Headings of the body. Those left out are not required"`
+	ProjectID *string         `json:"project_id,omitempty" doc:"An empty text offers the template in the whole workspace"`
 }
 
 func (in TemplateInput) apply(t *Template) (err error) {
@@ -1079,7 +1132,9 @@ func (in TemplateInput) apply(t *Template) (err error) {
 	if in.ProjectID != nil {
 		t.ProjectID = optional(*in.ProjectID)
 	}
-	return nil
+	required, err := requiredSections(t.Body, t.required(), in.Sections)
+	t.SectionsRaw = toJSON(required)
+	return err
 }
 
 // templateAccess checks access to where a template belongs.
@@ -1095,6 +1150,38 @@ func (s *Service) templateAccess(ctx context.Context, q *store.Q, a Actor, t Tem
 	return err
 }
 
+// manageTemplate checks that the caller may make or change a template that is a
+// standard, which means that it has required sections.
+func (s *Service) manageTemplate(ctx context.Context, q *store.Q, a Actor, t Template) error {
+	if len(t.required()) == 0 {
+		return nil
+	}
+	return s.templateAccess(ctx, q, a, t, canManage)
+}
+
+// ownTemplate loads a template that is about to change, and checks whether the
+// caller may do that. Pages that follow it wait until the transaction ends.
+func (s *Service) ownTemplate(ctx context.Context, q *store.Q, a Actor, id string) (Template, error) {
+	t, err := s.template(ctx, q, a, id, canRead)
+	if err != nil {
+		return t, err
+	}
+	if err := q.Lock(ctx, "workspaces", t.WorkspaceID); err != nil {
+		return t, err
+	}
+	if t, err = s.template(ctx, q, a, id, canWrite); err != nil {
+		return t, err
+	}
+	return t, s.manageTemplate(ctx, q, a, t)
+}
+
+// templateFiles gives a template its own files, before it is stored.
+func (s *Service) templateFiles(ctx context.Context, q *store.Q, a Actor, t *Template) (err error) {
+	t.Body, err = s.ownCopies(ctx, q, a, t.WorkspaceID, "template_id", t.ID, t.Body)
+	t.decode()
+	return err
+}
+
 func (s *Service) template(ctx context.Context, q *store.Q, a Actor, id string, need level) (Template, error) {
 	if need > canRead {
 		if err := q.Lock(ctx, "page_templates", id); err != nil {
@@ -1105,6 +1192,7 @@ func (s *Service) template(ctx context.Context, q *store.Q, a Actor, id string, 
 	if err := q.Get(ctx, &t, `SELECT `+templateColumns+` FROM page_templates WHERE id = ?`, id); err != nil {
 		return Template{}, orNotFound(err)
 	}
+	t.decode()
 	return t, s.templateAccess(ctx, q, a, t, need)
 }
 
@@ -1121,6 +1209,9 @@ func (s *Service) Templates(ctx context.Context, a Actor, workspaceID string) ([
 	}
 	var out []Template
 	err = q.Select(ctx, &out, `SELECT `+templateColumns+` FROM page_templates WHERE workspace_id = ? ORDER BY rank, id`, workspaceID)
+	for i := range out {
+		out[i].decode()
+	}
 	return orEmpty(slices.DeleteFunc(out, func(t Template) bool { return hidden(t.ProjectID) })), err
 }
 
@@ -1137,13 +1228,22 @@ func (s *Service) CreateTemplate(ctx context.Context, a Actor, workspaceID strin
 		if err := in.apply(&t); err != nil {
 			return err
 		}
+		if err := s.manageTemplate(ctx, q, a, t); err != nil {
+			return err
+		}
+		if err := s.templateFiles(ctx, q, a, &t); err != nil {
+			return err
+		}
 		rank, err := nextRank(ctx, q, "page_templates", "workspace_id = ?", workspaceID)
 		if err != nil {
 			return err
 		}
 		now := store.Now()
 		if err := q.Insert(ctx, "page_templates", templateColumns+", rank, created_by, created_at, updated_at",
-			t.ID, t.WorkspaceID, t.ProjectID, t.Name, t.Icon, t.Body, rank, optional(a.UserID), now, now); err != nil {
+			t.ID, t.WorkspaceID, t.ProjectID, t.Name, t.Icon, t.Body, t.SectionsRaw, rank, optional(a.UserID), now, now); err != nil {
+			return err
+		}
+		if err := s.claimFor(ctx, q, a, t.WorkspaceID, "template_id", t.ID, t.Body); err != nil {
 			return err
 		}
 		return s.announceTemplate(ctx, q, a, t)
@@ -1157,7 +1257,7 @@ func (s *Service) UpdateTemplate(ctx context.Context, a Actor, id string, in Tem
 	var t Template
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var err error
-		if t, err = s.template(ctx, q, a, id, canWrite); err != nil {
+		if t, err = s.ownTemplate(ctx, q, a, id); err != nil {
 			return err
 		}
 		before := t
@@ -1173,9 +1273,23 @@ func (s *Service) UpdateTemplate(ctx context.Context, a Actor, id string, in Tem
 				return err
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE page_templates SET project_id = ?, name = ?, icon = ?, body = ?, updated_at = ? WHERE id = ?`,
-			t.ProjectID, t.Name, t.Icon, t.Body, store.Now(), id); err != nil {
+		if err := s.manageTemplate(ctx, q, a, t); err != nil {
 			return err
+		}
+		if err := s.templateFiles(ctx, q, a, &t); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE page_templates SET project_id = ?, name = ?, icon = ?, body = ?, required_sections = ?, updated_at = ? WHERE id = ?`,
+			t.ProjectID, t.Name, t.Icon, t.Body, t.SectionsRaw, store.Now(), id); err != nil {
+			return err
+		}
+		if t.Body != before.Body || t.SectionsRaw != before.SectionsRaw {
+			if err := s.claimFor(ctx, q, a, t.WorkspaceID, "template_id", id, t.Body); err != nil {
+				return err
+			}
+			if err := markPages(ctx, q, "pg.template_id = ?", id); err != nil {
+				return err
+			}
 		}
 		if afterID != nil {
 			rank, err := rankAfter(ctx, q, "page_templates", id, *afterID, "workspace_id = ? AND COALESCE(project_id, '') = ?", t.WorkspaceID, deref(t.ProjectID))
@@ -1193,11 +1307,14 @@ func (s *Service) UpdateTemplate(ctx context.Context, a Actor, id string, in Tem
 
 func (s *Service) DeleteTemplate(ctx context.Context, a Actor, id string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		t, err := s.template(ctx, q, a, id, canWrite)
+		t, err := s.ownTemplate(ctx, q, a, id)
 		if err != nil {
 			return err
 		}
 		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE pages SET standard_missing = NULL WHERE template_id = ?`, id); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `DELETE FROM page_templates WHERE id = ?`, id); err != nil {

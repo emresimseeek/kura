@@ -54,6 +54,13 @@ type dump struct {
 	TimeEntries []dumpTime    `json:"time_entries"`
 	Pages       []dumpPage    `json:"pages"`
 	Templates   []dumpTmpl    `json:"templates"`
+	// Standards are the project's own ones.
+	Standards []dumpStandard `json:"standards"`
+}
+
+type dumpStandard struct {
+	TypeID string `json:"type_id"`
+	Standard
 }
 
 type dumpProject struct {
@@ -66,6 +73,7 @@ type dumpProject struct {
 	Visibility      string `db:"visibility" json:"visibility"`
 	SprintsEnabled  bool   `db:"sprints_enabled" json:"sprints_enabled"`
 	AgentApproval   bool   `db:"agent_approval" json:"agent_approval"`
+	Standards       string `db:"standards" json:"standards"`
 	Rank            string `db:"rank" json:"rank"`
 	NextIssueNumber int64  `db:"next_issue_number" json:"next_issue_number"`
 	ArchivedAt      *int64 `db:"archived_at" json:"archived_at"`
@@ -182,6 +190,7 @@ type dumpPage struct {
 	State      string          `db:"state" json:"state"`
 	Rank       string          `db:"rank" json:"rank"`
 	Revision   int64           `db:"revision" json:"revision"`
+	TemplateID *string         `db:"template_id" json:"template_id"`
 	CreatedBy  *string         `db:"created_by" json:"created_by"`
 	UpdatedBy  *string         `db:"updated_by" json:"updated_by"`
 	ArchivedAt *int64          `db:"archived_at" json:"archived_at"`
@@ -219,6 +228,9 @@ type dumpTmpl struct {
 	Rank        string `db:"rank" json:"rank"`
 	CreatedAt   int64  `db:"created_at" json:"created_at"`
 	UpdatedAt   int64  `db:"updated_at" json:"updated_at"`
+
+	SectionsRaw string            `db:"required_sections" json:"-"`
+	Sections    []StandardSection `db:"-" json:"sections"`
 }
 
 // Export
@@ -289,8 +301,8 @@ func (s *Service) ExportSpace(ctx context.Context, a Actor, id string) (Download
 func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, drafts bool) (*dump, error) {
 	d := &dump{Format: "kura", Version: 1, Statuses: []Status{}, Types: []IssueType{}, Transitions: []Transition{}, Labels: []dumpLabel{},
 		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
-		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}}
-	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, rank,
+		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, Standards: []dumpStandard{}}
+	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, standards, rank,
 		next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
 	if err != nil {
 		return nil, orNotFound(err)
@@ -346,7 +358,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 			WHERE issue_id IN (` + liveIssues + `) OR page_id IN (` + livePages + `) ORDER BY id`, []any{id, id}},
 		{&d.TimeEntries, `SELECT id, issue_id, user_id, note, started_at, ended_at, seconds, created_at FROM time_entries
 			WHERE ended_at IS NOT NULL AND issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
-		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.created_by, pg.updated_by,
+		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, pg.created_by, pg.updated_by,
 			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
 			WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown + ` ORDER BY pg.rank, pg.id`, []any{id}},
 		{&pageLabels, `SELECT page_id, label_id AS id FROM page_labels WHERE page_id IN (` + livePages + `)`, []any{id}},
@@ -354,12 +366,27 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 			WHERE pi.page_id IN (` + livePages + `) AND i.project_id = ? AND i.deleted_at IS NULL ORDER BY i.number`, []any{id, id}},
 		{&revisions, `SELECT page_id, revision, title, body, author_id, note, created_at FROM page_revisions
 			WHERE page_id IN (` + livePages + `) ORDER BY page_id, revision`, []any{id}},
-		{&d.Templates, `SELECT id, workspace_id, project_id, name, icon, body, rank, created_at, updated_at FROM page_templates
+		{&d.Templates, `SELECT id, workspace_id, project_id, name, icon, body, required_sections, rank, created_at, updated_at FROM page_templates
 			WHERE project_id = ? ORDER BY rank, id`, []any{id}},
 	} {
 		if err := q.Select(ctx, l.dest, l.query, l.args...); err != nil {
 			return nil, err
 		}
+	}
+
+	standards, err := projectStandards(ctx, q, Project{ID: id, WorkspaceID: d.Project.WorkspaceID})
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range standards {
+		if deref(st.Source) == "project" {
+			d.Standards = append(d.Standards, dumpStandard{st.TypeID, st.Standard})
+		}
+	}
+	templates := map[string]bool{}
+	for i := range d.Templates {
+		t := &d.Templates[i]
+		t.Sections, templates[t.ID] = sectionsOf(t.Body, fromJSON[[]string](t.SectionsRaw)), true
 	}
 
 	// Lists follow the order of what they point to, which an import keeps.
@@ -418,6 +445,9 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	for i := range d.Pages {
 		if p := d.Pages[i].ParentID; p != nil && pages[*p] == nil {
 			d.Pages[i].ParentID = nil
+		}
+		if t := d.Pages[i].TemplateID; t != nil && !templates[*t] {
+			d.Pages[i].TemplateID = nil
 		}
 	}
 	for _, l := range pageLabels {
@@ -770,9 +800,11 @@ type ImportInput struct {
 }
 
 type ImportResult struct {
-	ProjectID string          `json:"project_id"`
-	Created   int             `json:"created"`
-	Failed    []ImportFailure `json:"failed"`
+	ProjectID string `json:"project_id"`
+	Created   int    `json:"created"`
+	// Incomplete counts the issues and pages that lack what a standard asks for.
+	Incomplete int             `json:"incomplete"`
+	Failed     []ImportFailure `json:"failed"`
 }
 
 type ImportFailure struct {
@@ -807,9 +839,11 @@ type importer struct {
 	p   Project
 	res *ImportResult
 	// ids maps the IDs of the file to new or existing ones.
-	ids    map[string]string
-	keys   *regexp.Regexp
-	number map[int64]bool
+	ids map[string]string
+	// templates does the same for page templates.
+	templates map[string]string
+	keys      *regexp.Regexp
+	number    map[int64]bool
 }
 
 func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, in ImportInput) (ImportResult, error) {
@@ -838,10 +872,13 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
 		}
+		if err := q.Share(ctx, "workspaces", workspaceID); err != nil {
+			return err
+		}
 		m := &importer{s: s, q: q, a: a, d: &d, res: &res, ids: map[string]string{}, number: map[int64]bool{}}
 		for _, step := range []func(context.Context) error{
 			func(ctx context.Context) error { return m.project(ctx, workspaceID, in.Key) },
-			m.people, m.workflow, m.labels, m.planning, m.issues, m.pages, m.discussion,
+			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.pages, m.discussion, m.marks,
 		} {
 			if err := step(ctx); err != nil {
 				return err
@@ -926,6 +963,15 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		SprintsEnabled: &src.SprintsEnabled, AgentApproval: &src.AgentApproval}).apply(&m.p); err != nil {
 		return err
 	}
+	m.p.Standards = "inherit"
+	if m.a.KeyID != "" {
+		m.leaveStandards()
+	}
+	if m.d.Project.Standards != "" {
+		if err := (ProjectInput{Standards: &m.d.Project.Standards}).apply(&m.p); err != nil {
+			return err
+		}
+	}
 	m.p.ArchivedAt = src.ArchivedAt
 	m.ids[src.ID] = m.p.ID
 	if m.p.Key != src.Key && keyRe.MatchString(src.Key) {
@@ -957,8 +1003,8 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		next = max(next, is.Number+1)
 	}
 	if err := m.q.Insert(ctx, "projects", `id, workspace_id, key, name, description, icon, visibility, next_issue_number, sprints_enabled,
-		agent_approval, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
-		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
+		agent_approval, standards, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
+		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.Standards, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
 		return orConflict(err, keyTaken)
 	}
 	if err := m.q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at",
@@ -966,6 +1012,108 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		return err
 	}
 	return addLeads(ctx, m.q, m.p.ID, m.a)
+}
+
+// leaveStandards takes everything out of the file that needs manage, which keys
+// never have.
+func (m *importer) leaveStandards() {
+	src := &m.d.Project
+	found := !oneOf(src.Standards, "", "inherit") || len(m.d.Standards) > 0
+	src.Standards, m.d.Standards = "", nil
+	for i := range m.d.Templates {
+		for j := range m.d.Templates[i].Sections {
+			sec := &m.d.Templates[i].Sections[j]
+			found = found || sec.Required
+			sec.Required = false
+		}
+	}
+	if found {
+		m.res.Failed = append(m.res.Failed, ImportFailure{Detail: "An API key cannot set standards, so those in the file were left out"})
+	}
+}
+
+// sections returns the sections of a standard or template for a request. Their
+// headings change like the text they are in.
+func (m *importer) sections(src []StandardSection) (*[]SectionInput, error) {
+	out := make([]SectionInput, len(src))
+	for i, sec := range src {
+		heading, err := m.text(sec.Heading)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = SectionInput{heading, sec.Required}
+	}
+	return &out, nil
+}
+
+// standards adds the project's own standards and its page templates.
+func (m *importer) standards(ctx context.Context) error {
+	fields, err := projectFields(ctx, m.q, m.p.ID)
+	if err != nil {
+		return err
+	}
+	now := store.Now()
+	for _, src := range m.d.Standards {
+		if !slices.ContainsFunc(m.d.Types, func(t IssueType) bool { return t.ID == src.TypeID }) {
+			return errBadExport
+		}
+		typeID := m.ids[src.TypeID]
+		content, err := m.text(src.Body)
+		if err != nil {
+			return err
+		}
+		sections, err := m.sections(src.Sections)
+		if err != nil {
+			return err
+		}
+		asked := make([]string, len(src.Fields))
+		for i, f := range src.Fields {
+			if id, custom := strings.CutPrefix(f, fieldPrefix); custom {
+				f = fieldPrefix + m.ids[id]
+			}
+			asked[i] = f
+		}
+		r := standardRow{ID: store.NewID(), TypeID: &typeID, SectionsRaw: "[]", FieldsRaw: "[]", CreatedAt: now, UpdatedAt: now}
+		if err := (StandardInput{Body: &content, Sections: sections, Fields: &asked}).apply(&r, projectField(fields)); err != nil {
+			return err
+		}
+		if err := insertStandard(ctx, m.q, r); err != nil {
+			return err
+		}
+	}
+	m.templates = map[string]string{}
+	for _, src := range m.d.Templates {
+		content, err := m.text(src.Body)
+		if err != nil {
+			return err
+		}
+		sections, err := m.sections(src.Sections)
+		if err != nil {
+			return err
+		}
+		if !validRank(src.Rank) {
+			return errBadExport
+		}
+		t := Template{ID: store.NewID(), WorkspaceID: m.p.WorkspaceID}
+		if err := (TemplateInput{Name: &src.Name, Icon: &src.Icon, Body: &content, Sections: sections, ProjectID: &m.p.ID}).apply(&t); err != nil {
+			return err
+		}
+		m.templates[src.ID] = t.ID
+		if err := m.q.Insert(ctx, "page_templates", templateColumns+", rank, created_by, created_at, updated_at",
+			t.ID, t.WorkspaceID, t.ProjectID, t.Name, t.Icon, t.Body, t.SectionsRaw, src.Rank, m.a.UserID, src.CreatedAt, src.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// marks marks what is incomplete and counts it. An import refuses nothing.
+func (m *importer) marks(ctx context.Context) error {
+	if err := markProject(ctx, m.q, m.p.ID); err != nil {
+		return err
+	}
+	return m.q.Get(ctx, &m.res.Incomplete, `SELECT (SELECT COUNT(*) FROM issues WHERE project_id = ? AND standard_missing IS NOT NULL)
+		+ (SELECT COUNT(*) FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ? AND pg.standard_missing IS NOT NULL)`, m.p.ID, m.p.ID)
 }
 
 // accessByEmail maps the lower-case addresses of those with access to their IDs.
@@ -1380,8 +1528,8 @@ func (m *importer) pages(ctx context.Context) error {
 			return errBadExport
 		}
 		revision := max(p.Revision, 1)
-		if err := m.q.Insert(ctx, "pages", `id, space_id, title, icon, body, state, created_by, updated_by, rank, revision, archived_at, created_at, updated_at`,
-			id, spaceID, title, icon, content, p.State, m.ref(p.CreatedBy), m.ref(p.UpdatedBy), p.Rank, revision, p.ArchivedAt, p.CreatedAt, p.UpdatedAt); err != nil {
+		if err := m.q.Insert(ctx, "pages", `id, space_id, title, icon, body, state, template_id, created_by, updated_by, rank, revision, archived_at, created_at, updated_at`,
+			id, spaceID, title, icon, content, p.State, optional(m.templates[deref(p.TemplateID)]), m.ref(p.CreatedBy), m.ref(p.UpdatedBy), p.Rank, revision, p.ArchivedAt, p.CreatedAt, p.UpdatedAt); err != nil {
 			return err
 		}
 		if parent := m.ref(p.ParentID); parent != nil {
@@ -1457,7 +1605,7 @@ func (m *importer) pages(ctx context.Context) error {
 	return nil
 }
 
-// discussion adds comments and page templates.
+// discussion adds the comments.
 func (m *importer) discussion(ctx context.Context) error {
 	issues, pages := map[string]bool{}, map[string]bool{}
 	for _, is := range m.d.Issues {
@@ -1494,27 +1642,6 @@ func (m *importer) discussion(ctx context.Context) error {
 		}
 		if err := m.q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: id, WorkspaceID: m.p.WorkspaceID, ProjectID: &m.p.ID,
 			IssueID: issueID, PageID: pageID, Body: content}); err != nil {
-			return err
-		}
-	}
-	for _, t := range m.d.Templates {
-		name, err := text("Template name", t.Name, 1, 80)
-		if err != nil {
-			return err
-		}
-		icon, err := iconName(t.Icon)
-		if err != nil {
-			return err
-		}
-		content, err := m.text(t.Body)
-		if err != nil {
-			return err
-		}
-		if !validRank(t.Rank) {
-			return errBadExport
-		}
-		if err := m.q.Insert(ctx, "page_templates", "id, workspace_id, project_id, name, icon, body, rank, created_by, created_at, updated_at",
-			store.NewID(), m.p.WorkspaceID, m.p.ID, name, icon, content, t.Rank, m.a.UserID, t.CreatedAt, t.UpdatedAt); err != nil {
 			return err
 		}
 	}
@@ -1645,7 +1772,7 @@ func (s *Service) importCSV(ctx context.Context, a Actor, workspaceID string, in
 					}
 				}
 			}
-			id, people, err := s.importRow(ctx, a, in.ProjectID, target, r, parent)
+			id, people, incomplete, err := s.importRow(ctx, a, in.ProjectID, target, r, parent)
 			if err != nil {
 				var known *Error
 				if !errors.As(err, &known) {
@@ -1661,6 +1788,9 @@ func (s *Service) importCSV(ctx context.Context, a Actor, workspaceID string, in
 				created[key] = id
 			}
 			res.Created++
+			if incomplete {
+				res.Incomplete++
+			}
 		}
 		force = len(later) == len(waiting)
 		waiting = later
@@ -1673,8 +1803,9 @@ func (s *Service) importCSV(ctx context.Context, a Actor, workspaceID string, in
 	})
 }
 
-// importRow creates one issue. unknown is an address that matched nobody.
-func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t csvTarget, r csvRow, parentID string) (id, unknown string, err error) {
+// importRow creates one issue. unknown is an address that matched nobody. An
+// incomplete issue keeps its status and is marked.
+func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t csvTarget, r csvRow, parentID string) (id, unknown string, incomplete bool, err error) {
 	cell := func(name string) string { return strings.TrimSpace(r.cells[name]) }
 	named := func(m map[string]string, name string) string { return m[strings.ToLower(cell(name))] }
 	title, description := cell("title"), r.cells["description"]
@@ -1701,13 +1832,16 @@ func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t cs
 	if v := cell("estimate"); v != "" {
 		n, err := strconv.ParseFloat(v, 64)
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-			return "", "", invalid("The estimate must be a positive number")
+			return "", "", false, invalid("The estimate must be a positive number")
 		}
 		in.Estimate = &n
 	}
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
+			return err
+		}
+		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
 			return err
 		}
 		is := Issue{ID: store.NewID(), ProjectID: projectID, Priority: "none", ReporterID: &a.UserID, StatusID: named(t.statuses, "status")}
@@ -1724,6 +1858,15 @@ func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t cs
 		}
 		if _, err := s.setIssueParts(ctx, q, acc.Project, is, in, true); err != nil {
 			return err
+		}
+		gaps, err := issueGaps(ctx, q, &is)
+		if err != nil {
+			return err
+		}
+		if incomplete = len(gaps) > 0; incomplete {
+			if err := q.Exec(ctx, `UPDATE issues SET standard_missing = ? WHERE id = ?`, gaps, is.ID); err != nil {
+				return err
+			}
 		}
 		if err := indexIssue(ctx, q, acc.Project, is); err != nil {
 			return err
@@ -1742,7 +1885,7 @@ func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t cs
 		_, err = insertEvent(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.created"))
 		return err
 	})
-	return id, unknown, err
+	return id, unknown, incomplete, err
 }
 
 // Calendar

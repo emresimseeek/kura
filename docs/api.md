@@ -359,8 +359,8 @@ StandardMissing = {kind: "section"|"field", name}
   at the next heading of the same or a higher level, or at any heading that is another section
   of the standard. When a heading is there twice, one complete section is enough.
 - A section is complete when a line in it, apart from headings, has a letter or digit and is not
-  a line of the guidance. List marks, checkboxes and spaces are ignored in this comparison, and
-  so is the ID in the address of a file. Lines in code blocks, tables and task lists count
+  a line of the guidance. List marks, checkboxes, spaces and signs of formatting are ignored in
+  this comparison, and so is the ID in the address of a file. Lines in code blocks, tables and task lists count
   like all others. An empty `- [ ]` does not count, an image does.
 - When the guidance is changed later, its old lines count as text.
 - A field is complete when it has a value: `priority` other than `none`, at least one label, a custom
@@ -421,7 +421,7 @@ the whole request, so one PATCH can add what is missing and change the status.
   and trashed ones too. This changes neither `updated_at` nor `revision` and writes no history. The checks
   above never use the stored value. While standards are off it is `[]` everywhere.
 - The two counts tell what would be marked with standards on, whatever the switch says, without
-  archived and trashed issues and pages. `projects` has only projects that are set to `inherit`; the
+  archived and trashed issues and pages. The workspace's leaves out archived projects. `projects` has only projects that are set to `inherit`; the
   shared wiki is only in the total. The app shows the count before someone turns standards on.
 - Turning standards on marks what is incomplete and moves or changes nothing. Turning them off
   removes the marks. The standards themselves stay.
@@ -753,7 +753,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, note,
   created_at}]`. `project` carries `standards`, and `standards: [{type_id, body, sections, fields}]` are the
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
-  template is not among them. A file without these is still accepted.
+  template is not among them. A file without these is still accepted. API keys cannot set standards:
+  the switch, own standards and required sections in their file are left out, and `failed` says so.
 - The Markdown ZIP has `Title.md` for each page, the pages below it in a folder `Title/`, the
   files of the pages under `_files/`, and relative links between them. Archived pages are in the
   folder `_archived/`, in a tree of their own: one whose parent is not archived is at its top.

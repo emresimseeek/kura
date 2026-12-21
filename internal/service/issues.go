@@ -88,11 +88,14 @@ func issueKey(projectKey string, number int64) string {
 const parentColumn = `CASE WHEN i.deleted_at IS NULL AND EXISTS (SELECT 1 FROM issues pa WHERE pa.id = i.parent_id AND pa.deleted_at IS NOT NULL)
 	THEN NULL ELSE i.parent_id END`
 
+// partColumns are what decode turns into LabelIDs and Fields.
+const partColumns = `(SELECT COALESCE(string_agg(il.label_id, ','), '') FROM issue_labels il WHERE il.issue_id = i.id) AS labels_raw,
+	(SELECT COALESCE(string_agg('"' || v.field_id || '":' || v.value, ','), '') FROM custom_field_values v WHERE v.issue_id = i.id) AS fields_raw`
+
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.title,
 	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.agent_state, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
-	(SELECT COALESCE(string_agg(il.label_id, ','), '') FROM issue_labels il WHERE il.issue_id = i.id) AS labels_raw,
-	(SELECT COALESCE(string_agg('"' || v.field_id || '":' || v.value, ','), '') FROM custom_field_values v WHERE v.issue_id = i.id) AS fields_raw,
+	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
@@ -279,6 +282,9 @@ func (s *Service) anyIssue(ctx context.Context, q *store.Q, a Actor, ref string,
 		return Issue{}, projectAccess{}, err
 	}
 	if need > canRead {
+		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
+			return Issue{}, projectAccess{}, err
+		}
 		if err := q.Lock(ctx, "issues", id); err != nil {
 			return Issue{}, projectAccess{}, err
 		}
@@ -939,6 +945,9 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		if is.Description, err = body(*in.Description); err != nil {
 			return err
 		}
+		if is.Description, err = s.ownCopies(ctx, q, a, acc.Project.WorkspaceID, "issue_id", is.ID, is.Description); err != nil {
+			return err
+		}
 	}
 	if in.Priority != nil {
 		if !oneOf(*in.Priority, "none", "low", "medium", "high", "urgent") {
@@ -1318,6 +1327,9 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in
 		if err != nil {
 			return err
 		}
+		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
+			return err
+		}
 		if in.Title == nil {
 			return invalid("Title is required")
 		}
@@ -1352,6 +1364,9 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 		return err
 	}
 	if _, err := s.setIssueParts(ctx, q, p, *is, in, true); err != nil {
+		return err
+	}
+	if err := startIssue(ctx, q, is, in.StatusID != nil); err != nil {
 		return err
 	}
 	if in.PageID != nil && *in.PageID != "" {
@@ -1435,15 +1450,18 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if events = append(events, parts...); len(events) == 0 {
 		return s.agentWorked(ctx, q, a, is)
 	}
+	if err := meetStandard(ctx, q, before, is); err != nil {
+		return err
+	}
 	if rewritten {
 		is.Revision++
 		is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	}
 	is.UpdatedAt = store.Now()
 	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,
-		start_date = ?, due_date = ?, recurrence = ?, checklist_total = ?, checklist_done = ?, revision = ?, resolved_at = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+		start_date = ?, due_date = ?, recurrence = ?, checklist_total = ?, checklist_done = ?, revision = ?, resolved_at = ?, archived_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
 		is.TypeID, is.StatusID, is.SprintID, is.Title, is.Description, is.Priority, is.AssigneeID, is.Estimate,
-		is.StartDate, is.DueDate, is.Recurrence, is.ChecklistTotal, is.ChecklistDone, is.Revision, is.ResolvedAt, is.ArchivedAt, is.UpdatedAt, is.ID); err != nil {
+		is.StartDate, is.DueDate, is.Recurrence, is.ChecklistTotal, is.ChecklistDone, is.Revision, is.ResolvedAt, is.ArchivedAt, is.StandardMissing, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
 	if before.ArchivedAt == nil && is.ArchivedAt != nil {
@@ -1559,7 +1577,8 @@ func (s *Service) DuplicateIssue(ctx context.Context, a Actor, ref string, title
 
 // copyIssue stores is as a copy of another issue in the same project, with its
 // labels, custom fields and the files its description uses. An assignee who
-// lost access is left out. The caller records it.
+// lost access is left out, and settleCopy decides where an incomplete copy
+// starts. The caller records it.
 func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project, from string, is *Issue) error {
 	if is.AssigneeID != nil {
 		people, err := s.audience(ctx, q, p.WorkspaceID, p.ID)
@@ -1596,6 +1615,9 @@ func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project,
 		if err := q.Exec(ctx, query, is.ID, from); err != nil {
 			return err
 		}
+	}
+	if err := settleCopy(ctx, q, is); err != nil {
+		return err
 	}
 	for _, userID := range []*string{is.ReporterID, is.AssigneeID} {
 		if userID != nil {

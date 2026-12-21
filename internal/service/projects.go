@@ -194,6 +194,7 @@ type ProjectInput struct {
 	Visibility     *string `json:"visibility,omitempty" enum:"workspace,private,public"`
 	SprintsEnabled *bool   `json:"sprints_enabled,omitempty"`
 	AgentApproval  *bool   `json:"agent_approval,omitempty"`
+	Standards      *string `json:"standards,omitempty" enum:"inherit,on,off"`
 	Archived       *bool   `json:"archived,omitempty"`
 	AfterID        *string `json:"after_id,omitempty"`
 }
@@ -247,6 +248,12 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	}
 	if in.AgentApproval != nil {
 		p.AgentApproval = *in.AgentApproval
+	}
+	if in.Standards != nil {
+		if !oneOf(*in.Standards, "inherit", "on", "off") {
+			return invalid("Unknown choice for standards")
+		}
+		p.Standards = *in.Standards
 	}
 	if in.Archived != nil && *in.Archived != (p.ArchivedAt != nil) {
 		p.ArchivedAt = nil
@@ -315,7 +322,7 @@ func addLeads(ctx context.Context, q *store.Q, projectID string, a Actor) error 
 
 func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput) (ProjectDetail, error) {
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -328,6 +335,12 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		}
 		if err := in.apply(&p); err != nil {
 			return err
+		}
+		if p.Standards != "inherit" {
+			// Standards need manage, which keys never have.
+			if err := a.Person(); err != nil {
+				return err
+			}
 		}
 		if in.Key == nil {
 			var taken []string
@@ -343,8 +356,8 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, standards, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -379,10 +392,38 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 	return s.Project(ctx, a, p.ID)
 }
 
+// lockProject makes changes to a project and to the standards of its workspace
+// wait for each other. Workspaces come first and in the same order everywhere,
+// so that nobody waits in a circle. It does not check access.
+func lockProject(ctx context.Context, q *store.Q, id string, others ...string) error {
+	var before, now string
+	if err := q.Get(ctx, &before, `SELECT workspace_id FROM projects WHERE id = ?`, id); err != nil {
+		if store.NotFound(err) {
+			return nil
+		}
+		return err
+	}
+	for _, w := range slices.Compact(slices.Sorted(slices.Values(append(others, before)))) {
+		if err := q.Lock(ctx, "workspaces", w); err != nil {
+			return err
+		}
+	}
+	if err := q.Lock(ctx, "projects", id); err != nil {
+		return err
+	}
+	if err := q.Get(ctx, &now, `SELECT workspace_id FROM projects WHERE id = ?`, id); err != nil {
+		return orNotFound(err)
+	}
+	if now != before {
+		return errStale
+	}
+	return nil
+}
+
 func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in ProjectInput) (ProjectDetail, error) {
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		// Locked before it is read, because the update writes every column.
-		if err := q.Lock(ctx, "projects", id); err != nil {
+		if err := lockProject(ctx, q, id); err != nil {
 			return err
 		}
 		need := canManage
@@ -418,6 +459,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "visibility", before.Visibility, p.Visibility)
 		events.add(e, "sprints_enabled", strconv.FormatBool(before.SprintsEnabled), strconv.FormatBool(p.SprintsEnabled))
 		events.add(e, "agent_approval", strconv.FormatBool(before.AgentApproval), strconv.FormatBool(p.AgentApproval))
+		events.add(e, "standards", before.Standards, p.Standards)
 		events.add(e, "archived_at", timeText(before.ArchivedAt), timeText(p.ArchivedAt))
 		if p.Rank != before.Rank {
 			events = append(events, e.changed("after_id", nil, optional(*in.AfterID)))
@@ -442,12 +484,17 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.Rank, p.ArchivedAt, now, id); err != nil {
+			standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {
 			return err
+		}
+		if p.Standards != before.Standards {
+			if err := markProject(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		if before.ArchivedAt == nil && p.ArchivedAt != nil {
 			if err := s.stopIssueTimers(ctx, q, a, "issue_id IN (SELECT id FROM issues WHERE project_id = ?)", id); err != nil {
@@ -505,6 +552,10 @@ func (s *Service) DeleteProject(ctx context.Context, a Actor, id string) error {
 		if err := s.audit(ctx, q, a, "project.deleted", "project", id, map[string]any{"key": acc.Project.Key, "name": acc.Project.Name}); err != nil {
 			return err
 		}
+		// Pages that moved to another wiki lose their template with the project.
+		if err := q.Exec(ctx, `UPDATE pages SET standard_missing = NULL WHERE template_id IN (SELECT id FROM page_templates WHERE project_id = ?)`, id); err != nil {
+			return err
+		}
 		return q.Exec(ctx, `DELETE FROM projects WHERE id = ?`, id)
 	})
 }
@@ -520,14 +571,14 @@ type MovedProject struct {
 	Unassigned int `json:"unassigned"`
 }
 
-// MoveProject takes a project with its wiki, files, history, filters and
-// templates to another workspace. People and webhooks that do not fit there are
+// MoveProject takes a project with its wiki, files, history, filters, templates
+// and own standards to another workspace. People and webhooks that do not fit there are
 // left behind.
 func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MoveProjectInput) (MovedProject, error) {
 	var out MovedProject
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		// Locked before it is read, because its old key and workspace are used below.
-		if err := q.Lock(ctx, "projects", id); err != nil {
+		if err := lockProject(ctx, q, id, in.WorkspaceID); err != nil {
 			return err
 		}
 		acc, err := s.project(ctx, q, a, id, canManage)
@@ -571,6 +622,17 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 			{`UPDATE spaces SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
 			{`UPDATE files SET workspace_id = ? WHERE issue_id IN (SELECT id FROM issues WHERE project_id = ?)`, []any{p.WorkspaceID, id}},
 			{`UPDATE files SET workspace_id = ? WHERE page_id IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ?)`, []any{p.WorkspaceID, id}},
+			{`UPDATE files SET workspace_id = ? WHERE template_id IN (SELECT id FROM page_templates WHERE project_id = ?)`, []any{p.WorkspaceID, id}},
+			{`UPDATE files SET workspace_id = ? WHERE standard_id IN (SELECT st.id FROM issue_standards st JOIN issue_types t ON t.id = st.type_id WHERE t.project_id = ?)`,
+				[]any{p.WorkspaceID, id}},
+			// Pages of other wikis lose the templates that leave.
+			{`UPDATE pages SET template_id = NULL, standard_missing = NULL WHERE template_id IN (SELECT id FROM page_templates WHERE project_id = ?)
+				AND space_id NOT IN (SELECT id FROM spaces WHERE project_id = ?)`, []any{id, id}},
+			// Templates that stay are replaced by those with the same name.
+			{`UPDATE pages SET template_id = (SELECT n.id FROM page_templates o JOIN page_templates n ON LOWER(n.name) = LOWER(o.name)
+					WHERE o.id = pages.template_id AND n.workspace_id = ? AND n.project_id IS NULL ORDER BY n.rank, n.id LIMIT 1)
+				WHERE template_id IS NOT NULL AND space_id IN (SELECT id FROM spaces WHERE project_id = ?)
+				AND template_id NOT IN (SELECT id FROM page_templates WHERE project_id = ?)`, []any{p.WorkspaceID, id, id}},
 			{`UPDATE events SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
 			{`UPDATE search_documents SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
 			{`UPDATE page_templates SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
@@ -601,6 +663,9 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 			return err
 		}
 		if out.Unassigned, err = s.unassignOthers(ctx, q, a, p, see); err != nil {
+			return err
+		}
+		if err := markProject(ctx, q, id); err != nil {
 			return err
 		}
 		if err := s.audit(ctx, q, a, "project.moved", "project", id, map[string]any{"from": from.WorkspaceID, "to": p.WorkspaceID}); err != nil {
@@ -720,11 +785,11 @@ func (s *Service) unassignOthers(ctx context.Context, q *store.Q, a Actor, p Pro
 // fn returns.
 func (s *Service) changeProject(ctx context.Context, a Actor, id string, fn func(q *store.Q, p Project) (changes, error)) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		acc, err := s.project(ctx, q, a, id, canManage)
-		if err != nil {
+		if err := lockProject(ctx, q, id); err != nil {
 			return err
 		}
-		if err := q.Lock(ctx, "projects", id); err != nil {
+		acc, err := s.project(ctx, q, a, id, canManage)
+		if err != nil {
 			return err
 		}
 		events, err := fn(q, acc.Project)
@@ -1089,6 +1154,11 @@ func (s *Service) UpdateType(ctx context.Context, a Actor, id string, in TypeInp
 		if err := q.Exec(ctx, `UPDATE issue_types SET name = ?, icon = ?, level = ?, rank = ? WHERE id = ?`, t.Name, t.Icon, t.Level, t.Rank, id); err != nil {
 			return e, orConflict(err, typeTaken)
 		}
+		if typeKey(t.Name) != typeKey(before.Name) {
+			if err := markIssues(ctx, q, "i.type_id = ?", id); err != nil {
+				return e, err
+			}
+		}
 		event := projectEvent(p, "type.updated")
 		e.add(event, "name", before.Name, t.Name)
 		e.add(event, "icon", before.Icon, t.Icon)
@@ -1135,6 +1205,9 @@ func (s *Service) DeleteType(ctx context.Context, a Actor, id, moveTo string) er
 				return e, err
 			}
 			if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, updated_at = ? WHERE type_id = ?`, moveTo, store.Now(), id); err != nil {
+				return e, err
+			}
+			if err := markIssueIDs(ctx, q, issues); err != nil {
 				return e, err
 			}
 			events := make([]Event, len(issues))
@@ -1395,9 +1468,12 @@ func (s *Service) CreateField(ctx context.Context, a Actor, projectID string, in
 		if err := s.checkDefaultUser(ctx, q, p, f); err != nil {
 			return e, err
 		}
-		return changes{projectEvent(p, "field.created").changed("", nil, &f.Name)},
-			orConflict(q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, hidden_options, default_value, required, rank",
-				f.ID, projectID, f.Name, f.Type, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, f.Rank), fieldTaken)
+		if err := q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, hidden_options, default_value, required, rank",
+			f.ID, projectID, f.Name, f.Type, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, f.Rank); err != nil {
+			return e, orConflict(err, fieldTaken)
+		}
+		// The workspace can already ask for a field with this name.
+		return changes{projectEvent(p, "field.created").changed("", nil, &f.Name)}, markIssues(ctx, q, "i.project_id = ?", projectID)
 	})
 	return f, err
 }
@@ -1442,8 +1518,14 @@ func (s *Service) UpdateField(ctx context.Context, a Actor, id string, in FieldI
 		if f.Rank != before.Rank {
 			e = append(e, event.changed("after_id", nil, optional(*in.AfterID)))
 		}
-		return e, orConflict(q.Exec(ctx, `UPDATE custom_fields SET name = ?, options = ?, hidden_options = ?, default_value = ?, required = ?, rank = ? WHERE id = ?`,
-			f.Name, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, f.Rank, id), fieldTaken)
+		if err := q.Exec(ctx, `UPDATE custom_fields SET name = ?, options = ?, hidden_options = ?, default_value = ?, required = ?, rank = ? WHERE id = ?`,
+			f.Name, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, f.Rank, id); err != nil {
+			return e, orConflict(err, fieldTaken)
+		}
+		if typeKey(f.Name) != typeKey(before.Name) {
+			return e, markIssues(ctx, q, "i.project_id = ?", projectID)
+		}
+		return e, nil
 	})
 	return f, err
 }
@@ -1495,6 +1577,9 @@ func (s *Service) DeleteField(ctx context.Context, a Actor, id string) error {
 		if err := q.Get(ctx, &name, `SELECT name FROM custom_fields WHERE id = ?`, id); err != nil {
 			return e, orNotFound(err)
 		}
-		return changes{projectEvent(p, "field.deleted").changed("", &name, nil)}, q.Exec(ctx, `DELETE FROM custom_fields WHERE id = ?`, id)
+		if err := q.Exec(ctx, `DELETE FROM custom_fields WHERE id = ?`, id); err != nil {
+			return e, err
+		}
+		return changes{projectEvent(p, "field.deleted").changed("", &name, nil)}, markIssues(ctx, q, "i.project_id = ?", projectID)
 	})
 }

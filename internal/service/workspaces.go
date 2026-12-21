@@ -124,6 +124,8 @@ type WorkspaceInput struct {
 	Name        *string `json:"name,omitempty"`
 	Slug        *string `json:"slug,omitempty"`
 	Description *string `json:"description,omitempty"`
+
+	StandardsEnabled *bool `json:"standards_enabled,omitempty"`
 }
 
 func (in WorkspaceInput) apply(w *Workspace) (err error) {
@@ -138,6 +140,9 @@ func (in WorkspaceInput) apply(w *Workspace) (err error) {
 		}
 		w.Slug = *in.Slug
 	}
+	if in.StandardsEnabled != nil {
+		w.StandardsEnabled = *in.StandardsEnabled
+	}
 	if in.Description != nil {
 		w.Description, err = text("Description", *in.Description, 0, 2000)
 	}
@@ -146,8 +151,8 @@ func (in WorkspaceInput) apply(w *Workspace) (err error) {
 
 func saveWorkspace(ctx context.Context, q *store.Q, w *Workspace) error {
 	w.UpdatedAt = store.Now()
-	return orConflict(q.Exec(ctx, `UPDATE workspaces SET name = ?, slug = ?, description = ?, updated_at = ? WHERE id = ?`,
-		w.Name, w.Slug, w.Description, w.UpdatedAt, w.ID), "This address is already in use")
+	return orConflict(q.Exec(ctx, `UPDATE workspaces SET name = ?, slug = ?, description = ?, standards_enabled = ?, updated_at = ? WHERE id = ?`,
+		w.Name, w.Slug, w.Description, w.StandardsEnabled, w.UpdatedAt, w.ID), "This address is already in use")
 }
 
 func (s *Service) CreateWorkspace(ctx context.Context, a Actor, in WorkspaceInput) (Workspace, error) {
@@ -215,6 +220,9 @@ func (s *Service) workspace(ctx context.Context, q *store.Q, a Actor, id string,
 func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in WorkspaceInput) (Workspace, error) {
 	var w Workspace
 	err := s.DB.Tx(ctx, func(q *store.Q) (err error) {
+		if err := q.Lock(ctx, "workspaces", id); err != nil {
+			return err
+		}
 		if w, err = s.workspace(ctx, q, a, id, canManage); err != nil {
 			return err
 		}
@@ -227,6 +235,7 @@ func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in Wo
 		events.add(e, "name", before.Name, w.Name)
 		events.add(e, "slug", before.Slug, w.Slug)
 		events.addText(e, "description", before.Description, w.Description)
+		events.add(e, "standards_enabled", strconv.FormatBool(before.StandardsEnabled), strconv.FormatBool(w.StandardsEnabled))
 		if len(events) == 0 {
 			return nil
 		}
@@ -235,6 +244,11 @@ func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in Wo
 		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE workspace_id = ? AND project_id IS NULL`, w.Name, w.UpdatedAt, id); err != nil {
 			return err
+		}
+		if w.StandardsEnabled != before.StandardsEnabled {
+			if err := markWorkspace(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		return s.record(ctx, q, a, events...)
 	})

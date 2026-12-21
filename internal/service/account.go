@@ -344,8 +344,20 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		AND assignee_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, id, id); err != nil {
 		return err
 	}
+	for _, m := range gone {
+		if err := q.Share(ctx, "workspaces", m.WorkspaceID); err != nil {
+			return err
+		}
+	}
+	var assigned []string
+	if err := q.Select(ctx, &assigned, `SELECT id FROM issues WHERE assignee_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, id, id); err != nil {
+		return err
+	}
 	q.AfterCommit(func() { s.Live.Disconnect(id) })
-	return q.Exec(ctx, `DELETE FROM users WHERE id = ?`, id)
+	if err := q.Exec(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return markIssueIDs(ctx, q, assigned)
 }
 
 // Invitations to the caller
