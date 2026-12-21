@@ -24,16 +24,23 @@ export function CompletionHost() {
   const [waiting, setWaiting] = useState<Waiting[]>([]);
   const [finished, setFinished] = useState(0);
   const count = useRef(0);
+  const open = useRef(waiting);
 
-  useEffect(
-    () =>
-      serveCompletions((completion) => {
-        count.current += 1;
-        const id = count.current;
-        setWaiting((now) => [...now, { ...completion, id }]);
-      }),
-    [],
-  );
+  useEffect(() => {
+    open.current = waiting;
+  }, [waiting]);
+  useEffect(() => {
+    const stop = serveCompletions((completion) => {
+      count.current += 1;
+      const id = count.current;
+      setWaiting((now) => [...now, { ...completion, id }]);
+    });
+    return () => {
+      stop();
+      // Whoever waits for an answer gets one when the workspace is left.
+      for (const item of open.current) item.onCancel?.();
+    };
+  }, []);
 
   const [current] = waiting;
   if (!current) return null;

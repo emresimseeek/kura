@@ -72,6 +72,8 @@ interface NewIssueDialogProps {
   onDone: (created: Issue | null) => void;
 }
 
+const noStandards: ProjectStandard[] = [];
+
 /** The project of the issue that was created last. */
 const lastProject = persisted("new-issue-project", "");
 
@@ -84,10 +86,22 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
   const project = useProjectDetail(projectId);
   // The text starts with the standard of the type, so the form waits for it.
   const standards = useProjectStandards(projectId);
-  const ready = project.data && !standards.isPending;
+  // Choosing another project keeps the form and what is in it until that project is loaded.
+  const [shown, setShown] = useState<{ project: ProjectDetail; standards?: ProjectStandard[] }>();
+  if (
+    project.data &&
+    !standards.isPending &&
+    (shown?.project !== project.data || shown.standards !== standards.data)
+  ) {
+    setShown({ project: project.data, standards: standards.data });
+  }
   // With "create more" the dialog answers when it is closed.
   const [created, setCreated] = useState<Issue | null>(null);
   const failed = projects.isError ? projects : project.isError ? project : null;
+  const problem = failed && (
+    <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />
+  );
+  const noProject = projects.data !== undefined && writable.length === 0;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onDone(created)}>
@@ -98,12 +112,14 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
             {t("issues.create.description")}
           </DialogDescription>
         </DialogHeader>
-        {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
-        {!failed && ready && (
+        {!shown && problem}
+        {shown && (
           <NewIssueForm
             options={options}
-            project={project.data}
-            standards={standards.data ?? []}
+            project={shown.project}
+            standards={shown.standards ?? noStandards}
+            loading={shown.project.id !== projectId}
+            problem={problem}
             onCreated={(issue, more) => {
               lastProject.set(issue.project_id);
               setCreated(issue);
@@ -117,30 +133,30 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
                   label: item.name,
                   icon: <ProjectIcon project={item} />,
                 }))}
-                value={[project.data.id]}
+                value={[projectId ?? shown.project.id]}
                 onChange={([next = ""]) => setChosen(next)}
                 trigger={
                   <Button
                     type="button"
                     variant="outline"
                     className="min-w-0 font-normal"
-                    aria-label={`${t("issues.field.project")}: ${project.data.name}`}
+                    aria-label={`${t("issues.field.project")}: ${shown.project.name}`}
                   >
-                    <ProjectIcon project={project.data} />
-                    <span className="truncate">{project.data.name}</span>
+                    <ProjectIcon project={shown.project} />
+                    <span className="truncate">{shown.project.name}</span>
                   </Button>
                 }
               />
             }
           />
         )}
-        {!failed && !project.data && projects.data && writable.length === 0 && (
+        {!failed && !shown && noProject && (
           <EmptyState
             title={t("issues.create.noProject")}
             description={t("issues.create.noProjectDescription")}
           />
         )}
-        {!failed && !ready && !(projects.data && writable.length === 0) && <FormSkeleton />}
+        {!failed && !shown && !noProject && <FormSkeleton />}
       </DialogContent>
     </Dialog>
   );
@@ -179,12 +195,18 @@ function NewIssueForm({
   options,
   project,
   standards,
+  loading,
+  problem,
   picker,
   onCreated,
 }: {
   options: NewIssueOptions;
   project: ProjectDetail;
   standards: ProjectStandard[];
+  /** Another project was chosen, which is not here yet. */
+  loading: boolean;
+  /** Why that project cannot be loaded. */
+  problem: ReactNode;
   /** Chooses the project. */
   picker: ReactNode;
   onCreated: (issue: Issue, more: boolean) => void;
@@ -219,7 +241,13 @@ function NewIssueForm({
   let values = chosen;
   if (valuesOf !== project.id) {
     // Another project has other statuses, types and fields.
-    values = { ...startValues(options, project), priority: chosen.priority };
+    values = {
+      ...chosen,
+      ...startValues(options, project),
+      priority: chosen.priority,
+      assignee_id: chosen.assignee_id,
+      label_ids: chosen.label_ids,
+    };
     setValuesOf(project.id);
     setValues(values);
     setFields({});
@@ -297,7 +325,7 @@ function NewIssueForm({
 
   const submit = (statusId = values.status_id) => {
     setTried(true);
-    if (!ready || create.isPending) return;
+    if (!ready || loading || create.isPending) return;
     create.mutate(
       {
         ...values,
@@ -368,6 +396,7 @@ function NewIssueForm({
             }
           />
         </div>
+        {problem}
         <div className="grid gap-1">
           <Input
             key={round}
@@ -570,7 +599,7 @@ function NewIssueForm({
         )}
         <Button
           type="submit"
-          pending={create.isPending}
+          pending={create.isPending || loading}
           aria-keyshortcuts="Meta+Enter Control+Enter"
         >
           {t("issues.create.submit")}

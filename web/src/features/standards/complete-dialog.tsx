@@ -50,8 +50,10 @@ interface CompleteDialogProps {
 /** Says what a standard misses, takes it, and sends the refused change again. */
 export default function CompleteDialog({ completion, ...props }: CompleteDialogProps) {
   const { refused, missing } = completion;
+  const [pending, setPending] = useState(false);
+  const sending = { pending, setPending };
   return (
-    <Dialog open onOpenChange={(open) => !open && props.onCancel()}>
+    <Dialog open onOpenChange={(open) => !open && !pending && props.onCancel()}>
       {/* A click beside it would throw away what was typed. */}
       <DialogContent className="sm:max-w-xl" onInteractOutside={(event) => event.preventDefault()}>
         {refused.kind === "issue" ? (
@@ -59,6 +61,7 @@ export default function CompleteDialog({ completion, ...props }: CompleteDialogP
             key={`${refused.id}/${props.step}`}
             refused={refused}
             missing={missing}
+            {...sending}
             {...props}
           />
         ) : (
@@ -66,6 +69,7 @@ export default function CompleteDialog({ completion, ...props }: CompleteDialogP
             key={`${refused.id}/${props.step}`}
             refused={refused}
             missing={missing}
+            {...sending}
             {...props}
           />
         )}
@@ -74,7 +78,15 @@ export default function CompleteDialog({ completion, ...props }: CompleteDialogP
   );
 }
 
-interface PartProps<Kind extends Refused["kind"]> extends Omit<CompleteDialogProps, "completion"> {
+/** A change that is on its way cannot be cancelled. */
+interface Sending {
+  pending: boolean;
+  setPending: (pending: boolean) => void;
+}
+
+interface PartProps<Kind extends Refused["kind"]>
+  extends Omit<CompleteDialogProps, "completion">,
+    Sending {
   refused: Extract<Refused, { kind: Kind }>;
   missing: StandardMissing[];
 }
@@ -146,6 +158,8 @@ function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
   return (
     <CompleteForm
       {...props}
+      draftName={`complete.issue.${id}`}
+      onStale={() => void query.refetch()}
       title={t("standards.complete.issue", { key: issue.key })}
       subject={issue.title}
       reason={reason}
@@ -205,6 +219,8 @@ function CompletePage({ refused, ...props }: PartProps<"page">) {
   return (
     <CompleteForm
       {...props}
+      draftName={`complete.page.${id}`}
+      onStale={() => void query.refetch()}
       title={t("standards.complete.page")}
       subject={change.title ?? page.title}
       reason={t(
@@ -251,8 +267,12 @@ function Failed(props: { error: unknown; onRetry: () => void }) {
   );
 }
 
-interface CompleteFormProps extends Omit<CompleteDialogProps, "completion"> {
+interface CompleteFormProps extends Omit<CompleteDialogProps, "completion">, Sending {
   missing: StandardMissing[];
+  /** Keeps the sections that were written when the dialog is closed. */
+  draftName: string;
+  /** Someone else saved a newer version. */
+  onStale: () => void;
   title: string;
   /** The title of the issue or page. */
   subject: string;
@@ -270,6 +290,10 @@ interface CompleteFormProps extends Omit<CompleteDialogProps, "completion"> {
 
 function CompleteForm({
   missing: first,
+  draftName,
+  onStale,
+  pending,
+  setPending,
   title,
   subject,
   reason,
@@ -288,9 +312,9 @@ function CompleteForm({
 }: CompleteFormProps) {
   const workspace = useWorkspace();
   const [missing, setMissing] = useState(first);
-  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [draft, setDraft] = useDraft<Record<string, string>>(draftName);
+  const texts = draft ?? {};
   const [tried, setTried] = useState(false);
-  const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   // The unsaved text can already have what the saved one lacks.
@@ -315,10 +339,13 @@ function CompleteForm({
     try {
       await send(text !== base.text || base.fromDraft ? text : undefined);
       base.settle();
+      setDraft(null);
       await onDone();
     } catch (failure) {
       if (isApiError(failure, "standard_unmet")) setMissing(failure.missing);
+      if (isApiError(failure, "stale")) onStale();
       setError(failure);
+    } finally {
       setPending(false);
     }
   };
@@ -362,7 +389,10 @@ function CompleteForm({
             <Editor
               compact
               value={texts[item.name] ?? ""}
-              onChange={(text) => setTexts((now) => ({ ...now, [item.name]: text }))}
+              onChange={(text) => {
+                const next = { ...texts, [item.name]: text };
+                setDraft(Object.values(next).some((part) => part.trim()) ? next : null);
+              }}
               onSubmit={() => void submit()}
               onUpload={upload}
               workspaceId={workspace.id}
