@@ -138,8 +138,8 @@ func splitKey(ref string) (project string, number int64, ok bool) {
 }
 
 // issueID turns an ID or key into an ID. Keys are looked up in one workspace,
-// or in all workspaces of the caller when workspaceID is empty. Former keys of
-// moved issues and renamed projects work too.
+// or without workspaceID in the one the caller named, or else in all of theirs.
+// Former keys of moved issues and renamed projects work too.
 func (s *Service) issueID(ctx context.Context, q *store.Q, a Actor, workspaceID, ref string) (string, error) {
 	if a.UserID == "" {
 		return "", errSignIn
@@ -151,7 +151,7 @@ func (s *Service) issueID(ctx context.Context, q *store.Q, a Actor, workspaceID,
 	f := filter{args: []any{a.UserID}}
 	f.add(levelSQL + " > 0")
 	f.add("p.key = ? OR p.id IN (SELECT k.project_id FROM project_keys k WHERE k.workspace_id = p.workspace_id AND k.key = ?)", key, key)
-	if workspaceID != "" {
+	if workspaceID = firstNonEmpty(workspaceID, a.WorkspaceID); workspaceID != "" {
 		f.add("p.workspace_id = ?", workspaceID)
 	}
 	if a.limited() {
@@ -168,13 +168,34 @@ func (s *Service) issueID(ctx context.Context, q *store.Q, a Actor, workspaceID,
 			return "", err
 		}
 	}
+	if len(found) > 1 {
+		// An issue may have moved on to a project the caller cannot see.
+		seen, err := s.readableIssues(ctx, q, a, found)
+		if err != nil {
+			return "", err
+		}
+		found = seen
+	}
 	switch len(found) {
 	case 0:
 		return "", errNotFound
 	case 1:
 		return found[0], nil
 	}
-	return "", fail(409, "ambiguous", "Several of your workspaces have an issue "+strings.ToUpper(ref)+". Use its ID")
+	return "", fail(409, "ambiguous", "Several of your workspaces have an issue "+strings.ToUpper(strings.TrimSpace(ref))+". Add workspace_id or use its ID")
+}
+
+// readableIssues returns those of the IDs that the caller can read.
+func (s *Service) readableIssues(ctx context.Context, q *store.Q, a Actor, ids []string) ([]string, error) {
+	f := filter{args: []any{a.UserID}}
+	f.in("i.id", ids)
+	f.add(levelSQL + " > 0")
+	if a.limited() {
+		f.in("p.id", a.Projects)
+	}
+	var out []string
+	err := q.Select(ctx, &out, `SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id `+projectJoins+` WHERE `+f.String()+` ORDER BY i.id`, f.args...)
+	return out, err
 }
 
 // anyIssue loads an issue by ID or key, also from the trash.

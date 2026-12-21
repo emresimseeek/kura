@@ -6,9 +6,11 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
-// IssuePath takes an ID or a key such as NOVA-12.
+// IssuePath takes an ID or a key such as NOVA-12. The middleware hands
+// workspace_id to the service with the caller.
 type IssuePath struct {
-	Issue string `path:"issue"`
+	Issue       string `path:"issue" doc:"An ID or a key"`
+	WorkspaceID string `query:"workspace_id" doc:"The workspace of the key, when several have one like it"`
 }
 
 func registerIssues(r *router) {

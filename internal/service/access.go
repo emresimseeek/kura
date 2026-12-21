@@ -189,32 +189,6 @@ func (s *Service) workspaceRole(ctx context.Context, q *store.Q, a Actor, worksp
 	return m.Role, a.permits(workspaceLevel(m.Role), need)
 }
 
-// writesSomewhere checks that the caller can write in the workspace or in one
-// of its projects, for things that find their place later, such as an upload.
-func (s *Service) writesSomewhere(ctx context.Context, q *store.Q, a Actor, workspaceID string) error {
-	m, err := s.membership(ctx, q, a, workspaceID)
-	if err != nil {
-		return err
-	}
-	if !m.Limited {
-		return a.permits(workspaceLevel(m.Role), canWrite)
-	}
-	f := filter{args: []any{a.UserID}}
-	f.add("p.workspace_id = ?", workspaceID)
-	f.add(levelSQL + " >= 2")
-	if a.limited() {
-		f.in("p.id", a.Projects)
-	}
-	var n int
-	if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM projects p `+projectJoins+` WHERE `+f.String(), f.args...); err != nil {
-		return err
-	}
-	if n == 0 {
-		return errForbidden
-	}
-	return a.permits(canWrite, canWrite)
-}
-
 // seesEmails reports whether the caller sees the addresses of other people:
 // viewers and limited callers do not.
 func (m membership) seesEmails() bool { return !m.Limited && workspaceLevel(m.Role) > canRead }

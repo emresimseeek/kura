@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,7 +82,9 @@ func createWorkspace(ctx context.Context, q *store.Q, ownerID, name string) (Wor
 	if w.Name, err = text("Workspace name", name, 1, 80); err != nil {
 		return w, err
 	}
-	base := firstNonEmpty(slugify(w.Name), "workspace")
+	// Leaves room for a number within the 40 characters of a slug.
+	base := slugify(w.Name)
+	base = firstNonEmpty(strings.Trim(base[:min(len(base), 36)], "-"), "workspace")
 	var taken []string
 	if err := q.Select(ctx, &taken, `SELECT slug FROM workspaces WHERE slug LIKE ?`, base+"%"); err != nil {
 		return w, err
@@ -150,6 +154,11 @@ func (s *Service) CreateWorkspace(ctx context.Context, a Actor, in WorkspaceInpu
 	}
 	var w Workspace
 	err := s.DB.Tx(ctx, func(q *store.Q) (err error) {
+		if who, err := setting(ctx, q, "workspace_creation", "everyone"); err != nil {
+			return err
+		} else if who == "admins" && !a.IsAdmin {
+			return fail(403, "forbidden", "Only administrators can create workspaces on this server")
+		}
 		if w, err = createWorkspace(ctx, q, a.UserID, deref(in.Name)); err != nil {
 			return err
 		}
@@ -167,7 +176,12 @@ func (s *Service) CreateWorkspace(ctx context.Context, a Actor, in WorkspaceInpu
 	return w, err
 }
 
-const workspaceSQL = `SELECT w.*, wm.role FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id WHERE wm.user_id = ?`
+// workspaceSQL lists the workspaces of a user. An agent has at most the role of
+// its owner, and no access without them.
+const workspaceSQL = `SELECT w.*, CASE WHEN om.role = 'viewer' THEN om.role ELSE wm.role END AS role
+	FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id JOIN users wu ON wu.id = wm.user_id
+	LEFT JOIN workspace_members om ON om.workspace_id = w.id AND om.user_id = wu.owner_id
+	WHERE wm.user_id = ? AND (wu.owner_id IS NULL OR om.user_id IS NOT NULL)`
 
 func (s *Service) Workspaces(ctx context.Context, a Actor) ([]Workspace, error) {
 	if a.UserID == "" {
@@ -182,7 +196,7 @@ func (s *Service) Workspaces(ctx context.Context, a Actor) ([]Workspace, error) 
 		query += ` AND w.id IN (SELECT p.workspace_id FROM projects p WHERE ` + f.String() + `)`
 	}
 	var out []Workspace
-	err := s.DB.Q().Select(ctx, &out, query+` ORDER BY w.name, w.id`, f.args...)
+	err := s.DB.Q().Select(ctx, &out, query+` ORDER BY LOWER(w.name), w.id`, f.args...)
 	return orEmpty(out), err
 }
 
@@ -202,13 +216,25 @@ func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in Wo
 		if w, err = s.workspace(ctx, q, a, id, canManage); err != nil {
 			return err
 		}
+		before := w
 		if err := in.apply(&w); err != nil {
 			return err
+		}
+		e := Event{WorkspaceID: id, Kind: "workspace.updated"}
+		var events changes
+		events.add(e, "name", before.Name, w.Name)
+		events.add(e, "slug", before.Slug, w.Slug)
+		events.addText(e, "description", before.Description, w.Description)
+		if len(events) == 0 {
+			return nil
 		}
 		if err := saveWorkspace(ctx, q, &w); err != nil {
 			return err
 		}
-		return s.record(ctx, q, a, Event{WorkspaceID: id, Kind: "workspace.updated"})
+		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE workspace_id = ? AND project_id IS NULL`, w.Name, w.UpdatedAt, id); err != nil {
+			return err
+		}
+		return s.record(ctx, q, a, events...)
 	})
 	return w, err
 }
@@ -226,10 +252,10 @@ func (s *Service) DeleteWorkspace(ctx context.Context, a Actor, id string) error
 		if err := s.announce(ctx, q, a, Event{WorkspaceID: id, Kind: "workspace.deleted"}); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `DELETE FROM workspaces WHERE id = ?`, id); err != nil {
+		if err := s.audit(ctx, q, a, "workspace.deleted", "workspace", id, map[string]any{"name": w.Name}); err != nil {
 			return err
 		}
-		return s.audit(ctx, q, a, "workspace.deleted", "workspace", id, map[string]any{"name": w.Name})
+		return q.Exec(ctx, `DELETE FROM workspaces WHERE id = ?`, id)
 	})
 }
 
@@ -240,26 +266,176 @@ const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id A
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
 	FROM workspace_members wm JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ?`
 
+// loadMembers lists the members of a workspace, or one of them, with the
+// projects that limited ones are limited to. It does not check access.
+func loadMembers(ctx context.Context, q *store.Q, workspaceID, userID string) ([]Member, error) {
+	query, args := memberSQL, []any{workspaceID}
+	if userID != "" {
+		query, args = query+` AND u.id = ?`, append(args, userID)
+	}
+	out := []Member{}
+	if err := q.Select(ctx, &out, query+` ORDER BY LOWER(u.name), u.id`, args...); err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		UserID    string `db:"user_id"`
+		ProjectID string `db:"project_id"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT pm.user_id, pm.project_id FROM project_members pm JOIN projects p ON p.id = pm.project_id
+		JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = pm.user_id
+		WHERE p.workspace_id = ? AND wm.limited ORDER BY p.rank, p.id`, workspaceID); err != nil {
+		return nil, err
+	}
+	projects := map[string][]string{}
+	for _, r := range rows {
+		projects[r.UserID] = append(projects[r.UserID], r.ProjectID)
+	}
+	for i := range out {
+		out[i].ProjectIDs = orEmpty(projects[out[i].User.ID])
+	}
+	return out, nil
+}
+
+func loadMember(ctx context.Context, q *store.Q, workspaceID, userID string) (Member, error) {
+	found, err := loadMembers(ctx, q, workspaceID, userID)
+	if err != nil {
+		return Member{}, err
+	}
+	if len(found) == 0 {
+		return Member{}, errNotFound
+	}
+	return found[0], nil
+}
+
+// Members lists the members of a workspace. Limited callers get the people of
+// their projects.
 func (s *Service) Members(ctx context.Context, a Actor, workspaceID string) ([]Member, error) {
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return nil, err
 	}
-	var out []Member
-	err := q.Select(ctx, &out, memberSQL+` ORDER BY u.name, u.id`, workspaceID)
-	return orEmpty(out), err
+	me, err := s.membership(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := loadMembers(ctx, q, workspaceID, "")
+	if err != nil {
+		return nil, err
+	}
+	if me.Limited {
+		known, err := s.colleagues(ctx, q, a, workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		out = slices.DeleteFunc(out, func(m Member) bool { return !known[m.User.ID] })
+	}
+	for i := range out {
+		me.hideEmail(a, &out[i].User)
+		if out[i].User.ID != a.UserID && workspaceLevel(me.Role) < canManage {
+			out[i].Limited, out[i].ProjectIDs = false, []string{}
+		}
+	}
+	return out, nil
+}
+
+// colleagues are the caller and everyone with access to a project the caller
+// can see.
+func (s *Service) colleagues(ctx context.Context, q *store.Q, a Actor, workspaceID string) (map[string]bool, error) {
+	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var f filter
+	f.in("p.id", visible)
+	out, err := userSet(ctx, q, `SELECT DISTINCT wm.user_id FROM projects p JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+		WHERE `+f.String()+` AND `+levelSQL+` > 0`, f.args...)
+	out[a.UserID] = true
+	return out, err
+}
+
+// People lists the members and everyone else whose name appears in what the
+// caller can read, so that former members can be shown too.
+func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Person, error) {
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return nil, err
+	}
+	limited, err := s.limitedIn(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var ids map[string]bool
+	if limited {
+		ids, err = s.colleagues(ctx, q, a, workspaceID)
+	} else {
+		ids, err = s.audience(ctx, q, workspaceID, "")
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, from := range []struct {
+		project, query string
+		// shared sources also cover the wiki of the workspace.
+		shared bool
+	}{
+		{"e.project_id", `SELECT DISTINCT e.actor_id FROM events e WHERE e.actor_id IS NOT NULL AND e.workspace_id = ? AND `, true},
+		{"i.project_id", `SELECT DISTINCT i.reporter_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.reporter_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+		{"i.project_id", `SELECT DISTINCT i.assignee_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.assignee_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+		{"i.project_id", `SELECT DISTINCT c.author_id FROM comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
+			WHERE c.author_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+		{"i.project_id", `SELECT DISTINCT t.user_id FROM time_entries t JOIN issues i ON i.id = t.issue_id JOIN projects p ON p.id = i.project_id
+			WHERE t.user_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+		{"f.project_id", `SELECT DISTINCT REPLACE(v.value, '"', '') FROM custom_field_values v JOIN custom_fields f ON f.id = v.field_id
+			JOIN projects p ON p.id = f.project_id WHERE f.type = 'user' AND p.workspace_id = ? AND `, false},
+		{"sp.project_id", `SELECT DISTINCT c.author_id FROM comments c JOIN pages pg ON pg.id = c.page_id JOIN spaces sp ON sp.id = pg.space_id
+			WHERE c.author_id IS NOT NULL AND sp.workspace_id = ? AND `, true},
+		{"sp.project_id", `SELECT DISTINCT pr.author_id FROM page_revisions pr JOIN pages pg ON pg.id = pr.page_id JOIN spaces sp ON sp.id = pg.space_id
+			WHERE pr.author_id IS NOT NULL AND sp.workspace_id = ? AND `, true},
+	} {
+		var f filter
+		f.in(from.project, visible)
+		where := f.String()
+		if from.shared && !limited {
+			where = "(" + where + " OR " + from.project + " IS NULL)"
+		}
+		found, err := userSet(ctx, q, from.query+where, append([]any{workspaceID}, f.args...)...)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(ids, found)
+	}
+	var rows []struct {
+		ID           string  `db:"id"`
+		Kind         string  `db:"kind"`
+		Name         string  `db:"name"`
+		AvatarFileID *string `db:"avatar_file_id"`
+	}
+	var f filter
+	f.in("id", slices.Sorted(maps.Keys(ids)))
+	if err := q.Select(ctx, &rows, `SELECT id, kind, name, avatar_file_id FROM users WHERE `+f.String()+` ORDER BY LOWER(name), id`, f.args...); err != nil {
+		return nil, err
+	}
+	out := make([]Person, len(rows))
+	for i, r := range rows {
+		out[i] = Person(r)
+	}
+	return out, nil
 }
 
 // memberForChange loads a member that the caller wants to change or remove and
 // checks the rules about owners. Only owners may touch owners, and one must
 // always remain.
 func (s *Service) memberForChange(ctx context.Context, q *store.Q, workspaceID, callerRole, userID, newRole string) (Member, error) {
-	var m Member
 	if err := q.Lock(ctx, "workspaces", workspaceID); err != nil {
-		return m, err
+		return Member{}, err
 	}
-	if err := q.Get(ctx, &m, memberSQL+` AND u.id = ?`, workspaceID, userID); err != nil {
-		return m, orNotFound(err)
+	m, err := loadMember(ctx, q, workspaceID, userID)
+	if err != nil {
+		return m, err
 	}
 	if (m.Role == "owner" || newRole == "owner") && callerRole != "owner" {
 		return m, fail(403, "forbidden", "Only an owner can change owners")
@@ -276,39 +452,126 @@ func (s *Service) memberForChange(ctx context.Context, q *store.Q, workspaceID, 
 	return m, nil
 }
 
-func (s *Service) SetMemberRole(ctx context.Context, a Actor, workspaceID, userID, role string) (Member, error) {
+type MemberInput struct {
+	Role       *string   `json:"role,omitempty" enum:"owner,admin,member,viewer"`
+	Limited    *bool     `json:"limited,omitempty" doc:"Only for members and viewers"`
+	ProjectIDs *[]string `json:"project_ids,omitempty" doc:"The projects of a limited member"`
+}
+
+// UpdateMember changes a role or limits someone to projects. The owner of an
+// agent can change its role too.
+func (s *Service) UpdateMember(ctx context.Context, a Actor, workspaceID, userID string, in MemberInput) (Member, error) {
 	var m Member
-	if !oneOf(role, "owner", "admin", "member", "viewer") {
+	if in.Role != nil && !oneOf(*in.Role, "owner", "admin", "member", "viewer") {
 		return m, invalid("Unknown role")
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		caller, err := s.workspaceRole(ctx, q, a, workspaceID, canManage)
+		if err := a.Person(); err != nil {
+			return err
+		}
+		caller, err := s.workspaceRole(ctx, q, a, workspaceID, canRead)
 		if err != nil {
 			return err
 		}
-		if m, err = s.memberForChange(ctx, q, workspaceID, caller, userID, role); err != nil {
+		if err := q.Lock(ctx, "workspaces", workspaceID); err != nil {
 			return err
 		}
-		if m.User.Kind == "agent" && workspaceLevel(role) == canManage {
-			return invalid("An agent can be a member or a viewer")
-		}
-		before := m.Role
-		if err := q.Exec(ctx, `UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?`, role, workspaceID, userID); err != nil {
+		before, err := loadMember(ctx, q, workspaceID, userID)
+		if err != nil {
 			return err
 		}
-		// Agents must not keep rights that their owner has lost.
-		if role == "viewer" {
-			if err := q.Exec(ctx, `UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id IN (SELECT id FROM users WHERE owner_id = ?)`, workspaceID, userID); err != nil {
+		mine := before.User.Kind == "agent" && deref(before.User.OwnerID) == a.UserID
+		if workspaceLevel(caller) < canManage && (!mine || in.Limited != nil || in.ProjectIDs != nil) {
+			return errForbidden
+		}
+		role := firstNonEmpty(deref(in.Role), before.Role)
+		if role != before.Role {
+			if _, err := s.memberForChange(ctx, q, workspaceID, caller, userID, role); err != nil {
 				return err
 			}
 		}
-		m.Role = role
-		if err := s.audit(ctx, q, a, "member.role", "user", userID, map[string]any{"workspace_id": workspaceID, "from": before, "to": role}); err != nil {
+		if before.User.Kind == "agent" && workspaceLevel(role) == canManage {
+			return invalid("An agent can be a member or a viewer")
+		}
+		canLimit := oneOf(role, "member", "viewer")
+		limited := before.Limited && canLimit
+		if in.Limited != nil {
+			limited = *in.Limited
+		}
+		if limited && !canLimit {
+			return invalid("Only members and viewers can be limited to projects")
+		}
+		if in.ProjectIDs != nil && len(*in.ProjectIDs) > 0 && !limited {
+			return invalid("Projects can be chosen only for limited members")
+		}
+		if err := q.Exec(ctx, `UPDATE workspace_members SET role = ?, limited = ? WHERE workspace_id = ? AND user_id = ?`, role, limited, workspaceID, userID); err != nil {
 			return err
 		}
-		return s.record(ctx, q, a, Event{WorkspaceID: workspaceID, Kind: "member.updated"}.changed("role", &before, &role))
+		if limited && in.ProjectIDs != nil {
+			if err := setMemberProjects(ctx, q, workspaceID, userID, *in.ProjectIDs); err != nil {
+				return err
+			}
+		}
+		if m, err = loadMember(ctx, q, workspaceID, userID); err != nil {
+			return err
+		}
+		e := Event{WorkspaceID: workspaceID, Kind: "member.updated"}
+		var events changes
+		events.add(e, "role", before.Role, role)
+		events.add(e, "limited", strconv.FormatBool(before.Limited), strconv.FormatBool(limited))
+		events.add(e, "project_ids", strings.Join(before.ProjectIDs, ","), strings.Join(m.ProjectIDs, ","))
+		if len(events) == 0 {
+			return nil
+		}
+		if role != before.Role {
+			if err := s.audit(ctx, q, a, "member.role", "user", userID, map[string]any{"workspace_id": workspaceID, "from": before.Role, "to": role}); err != nil {
+				return err
+			}
+		}
+		if limited != before.Limited || !slices.Equal(before.ProjectIDs, m.ProjectIDs) {
+			if err := s.audit(ctx, q, a, "member.projects", "user", userID,
+				map[string]any{"workspace_id": workspaceID, "limited": limited, "project_ids": m.ProjectIDs}); err != nil {
+				return err
+			}
+		}
+		// Their browser connects again and loads what they can see now.
+		q.AfterCommit(func() { s.Live.Disconnect(userID) })
+		return s.record(ctx, q, a, events...)
 	})
 	return m, err
+}
+
+// setMemberProjects gives a limited member exactly these projects. Roles they
+// already have stay; the workspace role still keeps a viewer from writing.
+func setMemberProjects(ctx context.Context, q *store.Q, workspaceID, userID string, projectIDs []string) error {
+	if err := checkProjects(ctx, q, workspaceID, projectIDs); err != nil {
+		return err
+	}
+	f := filter{args: []any{userID, workspaceID}}
+	f.in("project_id", projectIDs)
+	if err := q.Exec(ctx, `DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)
+		AND NOT `+f.String(), f.args...); err != nil {
+		return err
+	}
+	for _, id := range projectIDs {
+		if err := q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member') ON CONFLICT DO NOTHING`, id, userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkProjects(ctx context.Context, q *store.Q, workspaceID string, projectIDs []string) error {
+	var known []string
+	if err := q.Select(ctx, &known, `SELECT id FROM projects WHERE workspace_id = ?`, workspaceID); err != nil {
+		return err
+	}
+	for _, id := range projectIDs {
+		if !slices.Contains(known, id) {
+			return invalid("A project is not in this workspace")
+		}
+	}
+	return nil
 }
 
 // RemoveMember removes someone and the agents they own. Anyone may leave, and
@@ -373,7 +636,7 @@ func (s *Service) CreateAgent(ctx context.Context, a Actor, workspaceID, name st
 		if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", workspaceID, id, "member", now); err != nil {
 			return err
 		}
-		if err := q.Get(ctx, &m, memberSQL+` AND u.id = ?`, workspaceID, id); err != nil {
+		if m, err = loadMember(ctx, q, workspaceID, id); err != nil {
 			return err
 		}
 		if err := s.audit(ctx, q, a, "agent.created", "user", id, map[string]any{"workspace_id": workspaceID, "name": name}); err != nil {
@@ -397,15 +660,39 @@ func (s *Service) RenameAgent(ctx context.Context, a Actor, id, name string) (Us
 		if err != nil {
 			return err
 		}
+		var before string
+		if err := q.Get(ctx, &before, `SELECT name FROM users WHERE id = ?`, id); err != nil {
+			return err
+		}
 		if err := q.Exec(ctx, `UPDATE users SET name = ?, updated_at = ? WHERE id = ?`, name, store.Now(), id); err != nil {
 			return err
 		}
-		return q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, id)
+		if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, id); err != nil {
+			return err
+		}
+		var workspaces []string
+		if err := q.Select(ctx, &workspaces, `SELECT workspace_id FROM workspace_members WHERE user_id = ?`, id); err != nil {
+			return err
+		}
+		var events changes
+		for _, w := range workspaces {
+			events.add(Event{WorkspaceID: w, Kind: "member.updated"}, "name", before, name)
+		}
+		return s.record(ctx, q, a, events...)
 	})
 	return u, err
 }
 
 // Invitations
+
+func (inv *Invitation) decode() {
+	inv.Limited, inv.ProjectIDs = inv.ProjectsRaw != nil, []string{}
+	if inv.Limited {
+		inv.ProjectIDs = orEmpty(fromJSON[[]string](*inv.ProjectsRaw))
+	}
+}
+
+const openInvitations = `accepted_at IS NULL AND expires_at > ?`
 
 func (s *Service) Invitations(ctx context.Context, a Actor, workspaceID string) ([]Invitation, error) {
 	q := s.DB.Q()
@@ -413,26 +700,81 @@ func (s *Service) Invitations(ctx context.Context, a Actor, workspaceID string) 
 		return nil, err
 	}
 	var out []Invitation
-	err := q.Select(ctx, &out, `SELECT * FROM invitations WHERE workspace_id = ? AND accepted_at IS NULL AND expires_at > ? ORDER BY id DESC`, workspaceID, store.Now())
+	// Expired ones stay in the list, so they can be renewed.
+	err := q.Select(ctx, &out, `SELECT * FROM invitations WHERE workspace_id = ? AND accepted_at IS NULL ORDER BY id DESC`, workspaceID)
+	for i := range out {
+		out[i].decode()
+	}
 	return orEmpty(out), err
 }
 
-// Invite returns the invitation and its link. The link is not stored, so it can
-// be shown only once. A new invitation replaces an open one for the same address.
-func (s *Service) Invite(ctx context.Context, a Actor, workspaceID, email, role string) (Invitation, string, error) {
-	now := store.Now()
-	inv := Invitation{ID: store.NewID(), WorkspaceID: workspaceID, Role: role, InvitedBy: &a.UserID, ExpiresAt: now + invitationLifetime.Milliseconds(), CreatedAt: now}
+type InvitationInput struct {
+	Email      string    `json:"email"`
+	Role       string    `json:"role" enum:"admin,member,viewer"`
+	ProjectIDs *[]string `json:"project_ids,omitempty" doc:"Limits the person to these projects"`
+}
+
+// invitationLink replaces the token of an invitation. The link is not stored,
+// so it can be shown only once. It is mailed when the server sends email.
+func (s *Service) invitationLink(ctx context.Context, q *store.Q, a Actor, w Workspace, inv *Invitation) (string, error) {
 	token := randomToken("")
+	inv.TokenHash, inv.ExpiresAt = hashToken(token), store.Now()+invitationLifetime.Milliseconds()
+	if err := q.Exec(ctx, `UPDATE invitations SET token_hash = ?, expires_at = ? WHERE id = ?`, inv.TokenHash, inv.ExpiresAt, inv.ID); err != nil {
+		return "", err
+	}
 	link := s.Cfg.BaseURL + "/invite/" + url.PathEscape(token)
+	if s.Cfg.SMTPURL == "" {
+		return link, nil
+	}
+	name, err := setting(ctx, q, "name", "")
+	if err != nil {
+		return "", err
+	}
+	name = firstNonEmpty(name, "Kura")
+	var locales []string
+	if err := q.Select(ctx, &locales, `SELECT locale FROM users WHERE email = ? OR id = ? ORDER BY CASE WHEN email = ? THEN 0 ELSE 1 END`,
+		inv.Email, a.UserID, inv.Email); err != nil {
+		return "", err
+	}
+	m := Mail{To: inv.Email, Subject: a.Name + " invited you to " + w.Name,
+		Text: "Open this link to join " + w.Name + " on " + name + ":\n\n" + link + "\n\nIt works for two weeks.\n"}
+	if len(locales) > 0 && locales[0] == "tr" {
+		m.Subject = a.Name + " seni " + w.Name + " çalışma alanına davet etti"
+		m.Text = name + " üzerindeki " + w.Name + " çalışma alanına katılmak için bu bağlantıyı aç:\n\n" + link + "\n\nBağlantı iki hafta geçerli.\n"
+	}
+	return link, s.enqueue(ctx, q, "mail", m)
+}
+
+// Invite returns the invitation and its link. A new invitation replaces an open
+// one for the same address.
+func (s *Service) Invite(ctx context.Context, a Actor, workspaceID string, in InvitationInput) (Invitation, string, error) {
+	inv := Invitation{ID: store.NewID(), WorkspaceID: workspaceID, Role: in.Role, InvitedBy: &a.UserID, CreatedAt: store.Now()}
+	var link string
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		w, err := s.workspace(ctx, q, a, workspaceID, canManage)
 		if err != nil {
 			return err
 		}
-		if !oneOf(role, "admin", "member", "viewer") {
+		if !oneOf(in.Role, "admin", "member", "viewer") {
 			return invalid("Unknown role")
 		}
-		if inv.Email, err = normalEmail(email); err != nil {
+		if inv.Email, err = normalEmail(in.Email); err != nil {
+			return err
+		}
+		if in.ProjectIDs != nil {
+			if in.Role == "admin" {
+				return invalid("Only members and viewers can be limited to projects")
+			}
+			if len(*in.ProjectIDs) == 0 {
+				return invalid("Choose at least one project")
+			}
+			if err := checkProjects(ctx, q, workspaceID, *in.ProjectIDs); err != nil {
+				return err
+			}
+			inv.ProjectsRaw = optional(toJSON(*in.ProjectIDs))
+		}
+		inv.decode()
+		if err := q.Lock(ctx, "workspaces", workspaceID); err != nil {
 			return err
 		}
 		var n int
@@ -445,41 +787,73 @@ func (s *Service) Invite(ctx context.Context, a Actor, workspaceID, email, role 
 		if err := q.Exec(ctx, `DELETE FROM invitations WHERE workspace_id = ? AND email = ? AND accepted_at IS NULL`, workspaceID, inv.Email); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "invitations", "id, workspace_id, email, role, token_hash, invited_by, expires_at, created_at",
-			inv.ID, workspaceID, inv.Email, role, hashToken(token), a.UserID, inv.ExpiresAt, now); err != nil {
+		if err := q.Insert(ctx, "invitations", "id, workspace_id, email, role, project_ids, token_hash, invited_by, expires_at, created_at",
+			inv.ID, workspaceID, inv.Email, inv.Role, inv.ProjectsRaw, inv.ID, a.UserID, 0, inv.CreatedAt); err != nil {
 			return err
 		}
-		if s.Cfg.SMTPURL != "" {
-			if err := s.enqueue(ctx, q, "mail", Mail{To: inv.Email, Subject: a.Name + " invited you to " + w.Name,
-				Text: "Open this link to join " + w.Name + " on Kura:\n\n" + link + "\n\nIt works for two weeks.\n"}); err != nil {
-				return err
-			}
+		if link, err = s.invitationLink(ctx, q, a, w, &inv); err != nil {
+			return err
 		}
-		return s.audit(ctx, q, a, "invitation.created", "invitation", inv.ID, map[string]any{"workspace_id": workspaceID, "email": inv.Email, "role": role})
+		return s.audit(ctx, q, a, "invitation.created", "invitation", inv.ID,
+			map[string]any{"workspace_id": workspaceID, "email": inv.Email, "role": inv.Role, "project_ids": inv.ProjectIDs})
+	})
+	return inv, link, err
+}
+
+// managedInvitation loads an invitation that was not accepted yet, for people
+// who manage its workspace.
+func (s *Service) managedInvitation(ctx context.Context, q *store.Q, a Actor, id string) (Invitation, Workspace, error) {
+	var inv Invitation
+	if err := q.Get(ctx, &inv, `SELECT * FROM invitations WHERE id = ? AND accepted_at IS NULL`, id); err != nil {
+		return inv, Workspace{}, orNotFound(err)
+	}
+	inv.decode()
+	w, err := s.workspace(ctx, q, a, inv.WorkspaceID, canManage)
+	return inv, w, err
+}
+
+// RenewInvitation makes a new link that lasts as long as a new invitation. The
+// old one stops working.
+func (s *Service) RenewInvitation(ctx context.Context, a Actor, id string) (Invitation, string, error) {
+	var inv Invitation
+	var link string
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var w Workspace
+		var err error
+		if inv, w, err = s.managedInvitation(ctx, q, a, id); err != nil {
+			return err
+		}
+		if link, err = s.invitationLink(ctx, q, a, w, &inv); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "invitation.renewed", "invitation", id, map[string]any{"workspace_id": w.ID, "email": inv.Email})
 	})
 	return inv, link, err
 }
 
 func (s *Service) DeleteInvitation(ctx context.Context, a Actor, id string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		var workspaceID string
-		if err := q.Get(ctx, &workspaceID, `SELECT workspace_id FROM invitations WHERE id = ? AND accepted_at IS NULL`, id); err != nil {
-			return orNotFound(err)
+		inv, w, err := s.managedInvitation(ctx, q, a, id)
+		if err != nil {
+			return err
 		}
-		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canManage); err != nil {
+		if err := s.audit(ctx, q, a, "invitation.deleted", "invitation", id, map[string]any{"workspace_id": w.ID, "email": inv.Email}); err != nil {
 			return err
 		}
 		return q.Exec(ctx, `DELETE FROM invitations WHERE id = ?`, id)
 	})
 }
 
+var errInvitationGone = fail(410, "expired", "This invitation has expired or was already used. Ask for a new one")
+
 // openInvitation finds an invitation that can still be accepted.
 func openInvitation(ctx context.Context, q *store.Q, token string) (Invitation, error) {
 	var inv Invitation
-	err := q.Get(ctx, &inv, `SELECT * FROM invitations WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > ?`, hashToken(token), store.Now())
+	err := q.Get(ctx, &inv, `SELECT * FROM invitations WHERE token_hash = ? AND `+openInvitations, hashToken(token), store.Now())
 	if store.NotFound(err) {
-		return inv, fail(410, "expired", "This invitation has expired or was already used. Ask for a new one")
+		return inv, errInvitationGone
 	}
+	inv.decode()
 	return inv, err
 }
 
@@ -488,6 +862,8 @@ type InvitationInfo struct {
 	Email         string `db:"email" json:"email"`
 	Role          string `db:"role" json:"role" enum:"admin,member,viewer"`
 	HasAccount    bool   `db:"has_account" json:"has_account"`
+	InvitedByName string `db:"invited_by_name" json:"invited_by_name"`
+	ExpiresAt     int64  `db:"expires_at" json:"expires_at"`
 }
 
 // InvitationInfo shows an invitation to whoever holds its link.
@@ -497,11 +873,17 @@ func (s *Service) InvitationInfo(ctx context.Context, token string) (InvitationI
 	if err != nil {
 		return InvitationInfo{}, err
 	}
-	out := InvitationInfo{Email: inv.Email, Role: inv.Role}
-	err = q.Get(ctx, &out, `SELECT name AS workspace_name, EXISTS (SELECT 1 FROM users WHERE email = ?) AS has_account FROM workspaces WHERE id = ?`, inv.Email, inv.WorkspaceID)
+	var out InvitationInfo
+	err = q.Get(ctx, &out, `SELECT w.name AS workspace_name, inv.email, inv.role, EXISTS (SELECT 1 FROM users u WHERE u.email = inv.email) AS has_account,
+		COALESCE(b.name, '') AS invited_by_name, inv.expires_at
+		FROM invitations inv JOIN workspaces w ON w.id = inv.workspace_id LEFT JOIN users b ON b.id = inv.invited_by WHERE inv.id = ?`, inv.ID)
+	if store.NotFound(err) {
+		err = errInvitationGone
+	}
 	return out, err
 }
 
+// AcceptInvitation joins with a link. The account needs the invited address.
 func (s *Service) AcceptInvitation(ctx context.Context, a Actor, token string) (Workspace, error) {
 	var w Workspace
 	if err := a.Person(); err != nil {
@@ -534,13 +916,26 @@ func (s *Service) joinWorkspace(ctx context.Context, q *store.Q, inv Invitation,
 		return err
 	}
 	if n == 0 {
-		return fail(410, "expired", "This invitation has expired or was already used. Ask for a new one")
+		return errInvitationGone
 	}
-	if err := q.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
-		inv.WorkspaceID, userID, inv.Role, store.Now()); err != nil {
+	inv.decode()
+	n, err = q.ExecN(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, limited, joined_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		inv.WorkspaceID, userID, inv.Role, inv.Limited, store.Now())
+	if err != nil || n == 0 {
+		return err // Already a member: their role stays as it is.
+	}
+	for _, id := range inv.ProjectIDs {
+		// A project that was deleted or moved in the meantime is left out.
+		if err := q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role) SELECT id, CAST(? AS TEXT), 'member' FROM projects
+			WHERE id = ? AND workspace_id = ? ON CONFLICT DO NOTHING`, userID, id, inv.WorkspaceID); err != nil {
+			return err
+		}
+	}
+	a := Actor{UserID: userID, Via: "web"}
+	if err := s.audit(ctx, q, a, "member.joined", "user", userID, map[string]any{"workspace_id": inv.WorkspaceID, "role": inv.Role}); err != nil {
 		return err
 	}
-	return s.record(ctx, q, Actor{UserID: userID, Via: "web"}, Event{WorkspaceID: inv.WorkspaceID, Kind: "member.created", NewValue: &userID})
+	return s.record(ctx, q, a, Event{WorkspaceID: inv.WorkspaceID, Kind: "member.created", NewValue: &userID})
 }
 
 var defaultTemplates = []struct{ name, icon, body string }{

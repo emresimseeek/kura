@@ -38,16 +38,23 @@ func registerWorkspaces(r *router) {
 	route(r, "GET", "/workspaces/{id}/members", "List members", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Member, error) {
 		return r.s.Members(ctx, a, in.ID)
 	})
-	route(r, "PATCH", "/workspaces/{id}/members/{user_id}", "Change a member role", func(ctx context.Context, a service.Actor, in *struct {
+	route(r, "PATCH", "/workspaces/{id}/members/{user_id}", "Update a member", func(ctx context.Context, a service.Actor, in *struct {
 		MemberPath
-		Body struct {
-			Role string `json:"role" enum:"owner,admin,member,viewer"`
-		}
+		Body service.MemberInput
 	}) (service.Member, error) {
-		return r.s.SetMemberRole(ctx, a, in.ID, in.UserID, in.Body.Role)
+		return r.s.UpdateMember(ctx, a, in.ID, in.UserID, in.Body)
 	})
 	action(r, "DELETE", "/workspaces/{id}/members/{user_id}", "Remove a member", func(ctx context.Context, a service.Actor, in *MemberPath) error {
 		return r.s.RemoveMember(ctx, a, in.ID, in.UserID)
+	})
+	route(r, "GET", "/workspaces/{id}/people", "List people", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Person, error) {
+		return r.s.People(ctx, a, in.ID)
+	})
+	route(r, "GET", "/workspaces/{id}/activity", "List activity", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		service.ActivityQuery
+	}) ([]service.Activity, error) {
+		return r.s.Activity(ctx, a, in.ID, in.ActivityQuery)
 	})
 	route(r, "POST", "/workspaces/{id}/agents", "Create an agent", func(ctx context.Context, a service.Actor, in *nameBody) (service.Member, error) {
 		return r.s.CreateAgent(ctx, a, in.ID, in.Body.Name)
@@ -65,12 +72,13 @@ func registerWorkspaces(r *router) {
 	}
 	route(r, "POST", "/workspaces/{id}/invitations", "Invite someone", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
-		Body struct {
-			Email string `json:"email"`
-			Role  string `json:"role" enum:"admin,member,viewer"`
-		}
+		Body service.InvitationInput
 	}) (newInvitation, error) {
-		inv, url, err := r.s.Invite(ctx, a, in.ID, in.Body.Email, in.Body.Role)
+		inv, url, err := r.s.Invite(ctx, a, in.ID, in.Body)
+		return newInvitation{inv, url}, err
+	})
+	route(r, "POST", "/invitations/{id}/renew", "Renew an invitation", func(ctx context.Context, a service.Actor, in *IDPath) (newInvitation, error) {
+		inv, url, err := r.s.RenewInvitation(ctx, a, in.ID)
 		return newInvitation{inv, url}, err
 	})
 	action(r, "DELETE", "/invitations/{id}", "Delete an invitation", func(ctx context.Context, a service.Actor, in *IDPath) error {

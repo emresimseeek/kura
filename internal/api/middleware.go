@@ -180,6 +180,7 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 				}
 			}
 		}
+		x.actor.WorkspaceID = r.URL.Query().Get("workspace_id")
 		limit := int64(maxJSON)
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 			limit = srv.s.Cfg.MaxUploadBytes + 1<<20

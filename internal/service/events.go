@@ -57,6 +57,23 @@ func (e Event) changed(field string, before, after *string) Event {
 	return e
 }
 
+// changes collects one event for each field that differs.
+type changes []Event
+
+// add compares two values as they are stored. Empty ones become null.
+func (c *changes) add(e Event, field, before, after string) {
+	if before != after {
+		*c = append(*c, e.changed(field, optional(before), optional(after)))
+	}
+}
+
+// addText names a long text that changed, without its content.
+func (c *changes) addText(e Event, field, before, after string) {
+	if before != after {
+		*c = append(*c, e.changed(field, nil, nil))
+	}
+}
+
 // record writes events to the history, notifies people, queues webhooks and,
 // after the commit, tells open browsers. Everyone hears only what they can read.
 func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Event) error {
@@ -378,4 +395,75 @@ func targetName(ctx context.Context, q *store.Q, kind, id string) (string, error
 		return "", nil
 	}
 	return name, err
+}
+
+// Activity
+
+type Activity struct {
+	Event Event  `json:"event"`
+	Title string `json:"title"`
+	Key   string `json:"key,omitempty"`
+}
+
+type ActivityQuery struct {
+	ProjectID string `query:"project_id"`
+	Before    string `query:"before" doc:"The ID of the last item received"`
+	Limit     int    `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
+}
+
+// Activity lists what happened to the issues and pages the caller can read,
+// newest first.
+func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in ActivityQuery) ([]Activity, error) {
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return nil, err
+	}
+	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if in.ProjectID != "" {
+		if !slices.Contains(visible, in.ProjectID) {
+			return nil, errNotFound
+		}
+		visible = []string{in.ProjectID}
+	}
+	// The place is that of the issue or page itself, which may have moved since.
+	f := filter{args: []any{a.UserID}}
+	f.add("e.workspace_id = ?", workspaceID)
+	var issues, pages filter
+	issues.in("i.project_id", visible)
+	pages.in("sp.project_id", visible)
+	where := pages.String()
+	if in.ProjectID == "" && !a.limited() {
+		where += " OR sp.project_id IS NULL"
+	}
+	f.add("(i.id IS NOT NULL AND "+issues.String()+") OR (pg.id IS NOT NULL AND ("+where+") AND "+pageVisible+")", append(issues.args, pages.args...)...)
+	if in.Before != "" {
+		f.add("e.id < ?", in.Before)
+	}
+	if in.Limit <= 0 {
+		in.Limit = 50
+	}
+	var rows []struct {
+		Event
+		Title string `db:"title"`
+		Key   string `db:"issue_key"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT e.*, COALESCE(i.title, pg.title) AS title, COALESCE(ip.key || '-' || i.number, '') AS issue_key
+		FROM events e
+		JOIN workspace_members wm ON wm.workspace_id = e.workspace_id AND wm.user_id = ?
+		LEFT JOIN issues i ON i.id = e.issue_id
+		LEFT JOIN projects ip ON ip.id = i.project_id
+		LEFT JOIN pages pg ON pg.id = e.page_id
+		LEFT JOIN spaces sp ON sp.id = pg.space_id
+		LEFT JOIN projects p ON p.id = sp.project_id
+		WHERE `+f.String()+` ORDER BY e.id DESC LIMIT ?`, append(f.args, min(in.Limit, 200))...); err != nil {
+		return nil, err
+	}
+	out := make([]Activity, len(rows))
+	for i, r := range rows {
+		out[i] = Activity{Event: r.Event, Title: r.Title, Key: r.Key}
+	}
+	return out, nil
 }
