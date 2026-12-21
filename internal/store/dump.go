@@ -1,0 +1,349 @@
+package store
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// A dump holds every table as JSON lines: one object that names the table and
+// its columns, followed by one array for each row. It is the same for both
+// databases, so either can load what the other wrote.
+
+type dumpTable struct {
+	Table   string   `json:"table"`
+	Columns []string `json:"columns"`
+}
+
+type table struct {
+	name string
+	// parent is the column that refers to another row of the same table.
+	parent string
+}
+
+var (
+	createTable = regexp.MustCompile(`(?ms)^CREATE TABLE (\w+) \((.*?)^\);`)
+	reference   = regexp.MustCompile(`(?m)^\s*(\w+) .*REFERENCES (\w+) `)
+)
+
+// tablesUpTo lists the tables that the migrations up to a version create. The
+// order in which they are created is also the one in which they can be filled.
+func tablesUpTo(d Dialect, version string) ([]table, error) {
+	all, err := migrationsFor(d)
+	if err != nil {
+		return nil, err
+	}
+	var out []table
+	for _, m := range all {
+		if m.version > version {
+			break
+		}
+		for _, found := range createTable.FindAllStringSubmatch(m.sql, -1) {
+			t := table{name: found[1]}
+			for _, r := range reference.FindAllStringSubmatch(found[2], -1) {
+				if r[2] == t.name {
+					t.parent = r[1]
+				}
+			}
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// Version is the last migration that was applied, and empty for a new database.
+func (db *DB) Version(ctx context.Context) (string, error) {
+	query := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`
+	if db.Dialect == Postgres {
+		query = `SELECT COUNT(*) FROM pg_catalog.pg_tables WHERE schemaname = current_schema() AND tablename = 'schema_migrations'`
+	}
+	var n int
+	if err := db.Q().Get(ctx, &n, query); err != nil || n == 0 {
+		return "", err
+	}
+	var version string
+	err := db.Q().Get(ctx, &version, `SELECT COALESCE(MAX(version), '') FROM schema_migrations`)
+	return version, err
+}
+
+// knownVersion refuses databases and dumps of a newer Kura.
+func (db *DB) knownVersion(version string) error {
+	all, err := migrationsFor(db.Dialect)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(all, func(m migration) bool { return m.version == version }) {
+		return fmt.Errorf("the data has version %q, which this version of Kura does not know", version)
+	}
+	return nil
+}
+
+// columns leaves out generated ones, which the database fills itself.
+func (q *Q) columns(ctx context.Context, name string) ([]string, error) {
+	query := `SELECT name FROM pragma_table_info(?) ORDER BY cid`
+	if q.Dialect == Postgres {
+		query = `SELECT column_name FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = ? AND is_generated = 'NEVER' ORDER BY ordinal_position`
+	}
+	var out []string
+	err := q.Select(ctx, &out, query, name)
+	return out, err
+}
+
+// Dump writes all rows as they were at one moment.
+func (db *DB) Dump(ctx context.Context, w io.Writer) error {
+	version, err := db.Version(ctx)
+	if err != nil {
+		return err
+	}
+	if err := db.knownVersion(version); err != nil {
+		return err
+	}
+	tables, err := tablesUpTo(db.Dialect, version)
+	if err != nil {
+		return err
+	}
+	tx, err := db.x.BeginTxx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	q := &Q{x: tx, Dialect: db.Dialect}
+	buffered := bufio.NewWriterSize(w, 1<<16)
+	out := json.NewEncoder(buffered)
+	out.SetEscapeHTML(false)
+	for _, t := range tables {
+		columns, err := q.columns(ctx, t.name)
+		if err != nil {
+			return err
+		}
+		if err := out.Encode(dumpTable{t.name, columns}); err != nil {
+			return err
+		}
+		if err := dumpRows(ctx, q, out, t.name, columns); err != nil {
+			return fmt.Errorf("dump %s: %w", t.name, err)
+		}
+	}
+	return buffered.Flush()
+}
+
+func dumpRows(ctx context.Context, q *Q, out *json.Encoder, name string, columns []string) error {
+	rows, err := q.x.QueryxContext(ctx, "SELECT "+strings.Join(columns, ", ")+" FROM "+name)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		row, err := rows.SliceScan()
+		if err != nil {
+			return err
+		}
+		for i, v := range row {
+			if raw, ok := v.([]byte); ok {
+				row[i] = string(raw)
+			}
+		}
+		if err := out.Encode(row); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// Load replaces all rows of a database whose tables have the version of the
+// dump. It loads everything or nothing. then runs in the same transaction.
+func (db *DB) Load(ctx context.Context, r io.Reader, then func(q *Q) error) error {
+	version, err := db.Version(ctx)
+	if err != nil {
+		return err
+	}
+	tables, err := tablesUpTo(db.Dialect, version)
+	if err != nil {
+		return err
+	}
+	in := json.NewDecoder(bufio.NewReaderSize(r, 1<<16))
+	in.UseNumber()
+	return db.Tx(ctx, func(q *Q) error {
+		// A server that was started once has left a few rows of its own.
+		for _, t := range slices.Backward(tables) {
+			if err := q.Exec(ctx, "DELETE FROM "+t.name); err != nil {
+				return err
+			}
+		}
+		var l *loader
+		for {
+			var line json.RawMessage
+			err := in.Decode(&line)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("read dump: %w", err)
+			}
+			if bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")) {
+				if err := l.finish(ctx); err != nil {
+					return err
+				}
+				var head dumpTable
+				if err := json.Unmarshal(line, &head); err != nil {
+					return err
+				}
+				if l, err = q.newLoader(ctx, tables, head); err != nil {
+					return err
+				}
+				continue
+			}
+			if l == nil {
+				return errors.New("this is not a dump")
+			}
+			row, err := q.decodeRow(line)
+			if err != nil {
+				return err
+			}
+			if err := l.add(ctx, row); err != nil {
+				return err
+			}
+		}
+		if err := l.finish(ctx); err != nil {
+			return err
+		}
+		return then(q)
+	})
+}
+
+func (q *Q) decodeRow(line json.RawMessage) ([]any, error) {
+	in := json.NewDecoder(strings.NewReader(string(line)))
+	in.UseNumber()
+	var row []any
+	if err := in.Decode(&row); err != nil {
+		return nil, fmt.Errorf("read dump: %w", err)
+	}
+	for i, v := range row {
+		switch v := v.(type) {
+		case json.Number:
+			if n, err := v.Int64(); err == nil {
+				row[i] = n
+			} else if row[i], err = v.Float64(); err != nil {
+				return nil, fmt.Errorf("read dump: %w", err)
+			}
+		case string:
+			// PostgreSQL cannot store this character, SQLite can.
+			if q.Dialect == Postgres {
+				row[i] = strings.ReplaceAll(v, "\x00", "")
+			}
+		}
+	}
+	return row, nil
+}
+
+// loader inserts the rows of one table in groups. A row that refers to another
+// one of the table waits until that is inserted.
+type loader struct {
+	q          *Q
+	name       string
+	columns    []string
+	id, parent int
+	seen       map[string]bool
+	waiting    map[string][][]any
+	group      [][]any
+}
+
+func (q *Q) newLoader(ctx context.Context, tables []table, head dumpTable) (*loader, error) {
+	i := slices.IndexFunc(tables, func(t table) bool { return t.name == head.Table })
+	if i < 0 {
+		return nil, fmt.Errorf("unknown table %q in the dump", head.Table)
+	}
+	// Names become part of a statement, so only known ones are accepted.
+	known, err := q.columns(ctx, head.Table)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range head.Columns {
+		if !slices.Contains(known, c) {
+			return nil, fmt.Errorf("unknown column %q of %s in the dump", c, head.Table)
+		}
+	}
+	l := &loader{q: q, name: head.Table, columns: head.Columns, parent: -1, seen: map[string]bool{}, waiting: map[string][][]any{}}
+	if tables[i].parent != "" {
+		l.id, l.parent = slices.Index(head.Columns, "id"), slices.Index(head.Columns, tables[i].parent)
+	}
+	return l, nil
+}
+
+func (l *loader) add(ctx context.Context, row []any) error {
+	if len(row) != len(l.columns) {
+		return fmt.Errorf("a row of %s in the dump has %d values instead of %d", l.name, len(row), len(l.columns))
+	}
+	if l.parent < 0 {
+		return l.insert(ctx, row)
+	}
+	if parent, ok := row[l.parent].(string); ok && !l.seen[parent] {
+		l.waiting[parent] = append(l.waiting[parent], row)
+		return nil
+	}
+	ready := [][]any{row}
+	for len(ready) > 0 {
+		row, ready = ready[0], ready[1:]
+		if err := l.insert(ctx, row); err != nil {
+			return err
+		}
+		id, _ := row[l.id].(string)
+		l.seen[id] = true
+		ready = append(ready, l.waiting[id]...)
+		delete(l.waiting, id)
+	}
+	return nil
+}
+
+func (l *loader) insert(ctx context.Context, row []any) error {
+	l.group = append(l.group, row)
+	// SQLite takes at most 32766 values in one statement.
+	if len(l.group) < 100 {
+		return nil
+	}
+	return l.flush(ctx)
+}
+
+func (l *loader) flush(ctx context.Context) error {
+	if len(l.group) == 0 {
+		return nil
+	}
+	marks := "(" + strings.TrimSuffix(strings.Repeat("?, ", len(l.columns)), ", ") + ")"
+	args := make([]any, 0, len(l.group)*len(l.columns))
+	for _, row := range l.group {
+		args = append(args, row...)
+	}
+	err := l.q.Exec(ctx, "INSERT INTO "+l.name+" ("+strings.Join(l.columns, ", ")+") VALUES "+
+		strings.TrimSuffix(strings.Repeat(marks+", ", len(l.group)), ", "), args...)
+	if err != nil {
+		return fmt.Errorf("load %s: %w", l.name, err)
+	}
+	l.group = l.group[:0]
+	return nil
+}
+
+func (l *loader) finish(ctx context.Context) error {
+	if l == nil {
+		return nil
+	}
+	if len(l.waiting) > 0 {
+		return fmt.Errorf("the dump lacks rows of %s that others refer to", l.name)
+	}
+	return l.flush(ctx)
+}
+
+// CopyTo writes a consistent copy of a SQLite database to a new file.
+func (db *DB) CopyTo(ctx context.Context, path string) error {
+	return db.Q().Exec(ctx, `VACUUM INTO ?`, path)
+}
+
+// OpenFile opens a SQLite file.
+func OpenFile(ctx context.Context, path string) (*DB, error) { return openSQLite(ctx, path) }

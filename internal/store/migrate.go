@@ -45,7 +45,15 @@ func migrationsFor(d Dialect) ([]migration, error) {
 }
 
 // Migrate applies pending migrations. An existing SQLite file is copied first.
-func (db *DB) Migrate(ctx context.Context) error {
+func (db *DB) Migrate(ctx context.Context) error { return db.MigrateTo(ctx, "") }
+
+// MigrateTo stops after the given version, unless that is empty.
+func (db *DB) MigrateTo(ctx context.Context, last string) error {
+	if last != "" {
+		if err := db.knownVersion(last); err != nil {
+			return err
+		}
+	}
 	if err := db.Q().Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)`); err != nil {
 		return err
 	}
@@ -63,7 +71,7 @@ func (db *DB) Migrate(ctx context.Context) error {
 	}
 	var pending []migration
 	for _, m := range all {
-		if !done[m.version] {
+		if !done[m.version] && (last == "" || m.version <= last) {
 			pending = append(pending, m)
 		}
 	}
@@ -73,7 +81,7 @@ func (db *DB) Migrate(ctx context.Context) error {
 	if db.Dialect == SQLite && len(applied) > 0 {
 		copyPath := fmt.Sprintf("%s.before-%s", db.Path, pending[0].version)
 		if _, err := os.Stat(copyPath); os.IsNotExist(err) {
-			if err := db.Q().Exec(ctx, `VACUUM INTO ?`, copyPath); err != nil {
+			if err := db.CopyTo(ctx, copyPath); err != nil {
 				return fmt.Errorf("backup before migration: %w", err)
 			}
 		}
