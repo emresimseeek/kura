@@ -1,11 +1,283 @@
 package service
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
 
+	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
+// column names the foreign key that points to c, and its value.
+func (c container) column() (name, id string) {
+	if c.IssueID != nil {
+		return "issue_id", *c.IssueID
+	}
+	return "page_id", *c.PageID
+}
+
+func (c container) updated() Event {
+	if c.IssueID != nil {
+		return c.event("issue.updated")
+	}
+	return c.event("page.updated")
+}
+
+// moderate checks that the caller may change what authorID added to c: people
+// change their own things, and those who manage the place change everything.
+func (s *Service) moderate(ctx context.Context, q *store.Q, a Actor, c container, authorID *string) error {
+	if deref(authorID) == a.UserID {
+		return nil
+	}
+	var err error
+	if c.ProjectID != "" {
+		_, err = s.project(ctx, q, a, c.ProjectID, canManage)
+	} else {
+		_, err = s.workspaceRole(ctx, q, a, c.WorkspaceID, canManage)
+	}
+	return err
+}
+
+// touched updates the agent state after a write to something that belongs to c.
+func (s *Service) touched(ctx context.Context, q *store.Q, a Actor, c container) error {
+	if c.IssueID == nil || a.Kind != "agent" {
+		return nil
+	}
+	is, err := loadIssue(ctx, q, *c.IssueID)
+	if err != nil {
+		return err
+	}
+	return s.agentWorked(ctx, q, a, &is)
+}
+
+// Comments
+
+// Comment belongs to an issue or a page. A deleted comment with replies stays
+// without text and author, so the thread keeps its place.
+type Comment struct {
+	ID         string  `db:"id" json:"id"`
+	IssueID    *string `db:"issue_id" json:"issue_id"`
+	PageID     *string `db:"page_id" json:"page_id"`
+	ParentID   *string `db:"parent_id" json:"parent_id"`
+	AuthorID   *string `db:"author_id" json:"author_id"`
+	Body       string  `db:"body" json:"body"`
+	ResolvedAt *int64  `db:"resolved_at" json:"resolved_at"`
+	EditedAt   *int64  `db:"edited_at" json:"edited_at"`
+	CreatedAt  int64   `db:"created_at" json:"created_at"`
+}
+
+func (c Comment) removed() bool { return c.AuthorID == nil && c.Body == "" }
+
+func commentBody(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", invalid("The comment is empty")
+	}
+	return body(value)
+}
+
+// Comments lists the comments of an issue or a page, whichever ID is given.
+func (s *Service) Comments(ctx context.Context, a Actor, issueID, pageID string) ([]Comment, error) {
+	q := s.DB.Q()
+	c, err := s.target(ctx, q, a, issueID, pageID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	var out []Comment
+	column, id := c.column()
+	err = q.Select(ctx, &out, "SELECT * FROM comments WHERE "+column+" = ? ORDER BY created_at, id", id)
+	return orEmpty(out), err
+}
+
+// comment loads a comment with the place it belongs to.
+func (s *Service) comment(ctx context.Context, q *store.Q, a Actor, id string, need level) (Comment, container, error) {
+	var cm Comment
+	if err := q.Get(ctx, &cm, `SELECT * FROM comments WHERE id = ?`, id); err != nil {
+		return cm, container{}, orNotFound(err)
+	}
+	c, err := s.target(ctx, q, a, deref(cm.IssueID), deref(cm.PageID), need)
+	if err != nil {
+		return cm, c, err
+	}
+	// Again, because the first read was made before the issue or page was locked.
+	err = q.Get(ctx, &cm, `SELECT * FROM comments WHERE id = ?`, id)
+	return cm, c, orNotFound(err)
+}
+
+// commentSaved does what follows from a new comment text.
+func (s *Service) commentSaved(ctx context.Context, q *store.Q, a Actor, c container, cm Comment, before string) error {
+	if err := q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: cm.ID, WorkspaceID: c.WorkspaceID, ProjectID: optional(c.ProjectID),
+		IssueID: c.IssueID, PageID: c.PageID, Body: cm.Body}); err != nil {
+		return err
+	}
+	if c.IssueID != nil {
+		return s.linkPages(ctx, q, a, c.WorkspaceID, *c.IssueID, before, cm.Body)
+	}
+	return s.claimFiles(ctx, q, a, c, cm.Body)
+}
+
+func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, markdown, parentID string) (Comment, error) {
+	var cm Comment
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		c, err := s.target(ctx, q, a, issueID, pageID, canWrite)
+		if err != nil {
+			return err
+		}
+		cm = Comment{ID: store.NewID(), IssueID: c.IssueID, PageID: c.PageID, AuthorID: &a.UserID, CreatedAt: store.Now()}
+		if cm.Body, err = commentBody(markdown); err != nil {
+			return err
+		}
+		if parentID != "" {
+			var parent Comment
+			column, id := c.column()
+			err := q.Get(ctx, &parent, "SELECT * FROM comments WHERE id = ? AND "+column+" = ?", parentID, id)
+			if store.NotFound(err) {
+				return invalid("The comment to reply to does not exist")
+			}
+			if err != nil {
+				return err
+			}
+			// Threads are one level deep.
+			cm.ParentID = &parent.ID
+			if parent.ParentID != nil {
+				cm.ParentID = parent.ParentID
+			}
+		}
+		if err := q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, body, created_at",
+			cm.ID, cm.IssueID, cm.PageID, cm.ParentID, cm.AuthorID, cm.Body, cm.CreatedAt); err != nil {
+			return err
+		}
+		if err := s.commentSaved(ctx, q, a, c, cm, ""); err != nil {
+			return err
+		}
+		if err := s.watch(ctx, q, a.UserID, c.IssueID, c.PageID); err != nil {
+			return err
+		}
+		e := c.event("comment.created").changed("", nil, &cm.ID)
+		e.Mentions = newMentions("", cm.Body)
+		if err := s.record(ctx, q, a, e); err != nil {
+			return err
+		}
+		return s.touched(ctx, q, a, c)
+	})
+	return cm, err
+}
+
+type CommentInput struct {
+	Body     *string `json:"body,omitempty"`
+	Resolved *bool   `json:"resolved,omitempty" doc:"For the first comment of a thread"`
+}
+
+// UpdateComment changes the text, which only the author may do, or marks the
+// thread as resolved, which everyone who can comment may do.
+func (s *Service) UpdateComment(ctx context.Context, a Actor, id string, in CommentInput) (Comment, error) {
+	var cm Comment
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var c container
+		var err error
+		if cm, c, err = s.comment(ctx, q, a, id, canWrite); err != nil {
+			return err
+		}
+		var events []Event
+		before, now := cm.Body, store.Now()
+		if in.Body != nil {
+			if deref(cm.AuthorID) != a.UserID {
+				return errForbidden
+			}
+			if cm.Body, err = commentBody(*in.Body); err != nil {
+				return err
+			}
+			if cm.Body != before {
+				cm.EditedAt = &now
+				e := c.event("comment.updated").changed("body", nil, nil)
+				e.Mentions = newMentions(before, cm.Body)
+				events = append(events, e)
+			}
+		}
+		if in.Resolved != nil && *in.Resolved != (cm.ResolvedAt != nil) {
+			if cm.ParentID != nil {
+				return invalid("Only the first comment of a thread can be resolved")
+			}
+			was, is := "true", "false"
+			cm.ResolvedAt = nil
+			if *in.Resolved {
+				was, is = is, was
+				cm.ResolvedAt = &now
+			}
+			events = append(events, c.event("comment.updated").changed("resolved", &was, &is))
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		if err := q.Exec(ctx, `UPDATE comments SET body = ?, resolved_at = ?, edited_at = ? WHERE id = ?`, cm.Body, cm.ResolvedAt, cm.EditedAt, cm.ID); err != nil {
+			return err
+		}
+		if cm.Body != before {
+			if err := s.commentSaved(ctx, q, a, c, cm, before); err != nil {
+				return err
+			}
+		}
+		if err := s.record(ctx, q, a, events...); err != nil {
+			return err
+		}
+		return s.touched(ctx, q, a, c)
+	})
+	return cm, err
+}
+
+func (s *Service) DeleteComment(ctx context.Context, a Actor, id string) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		cm, c, err := s.comment(ctx, q, a, id, canWrite)
+		if err != nil {
+			return err
+		}
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		if err := s.moderate(ctx, q, a, c, cm.AuthorID); err != nil || cm.removed() {
+			return err
+		}
+		var replies int
+		if err := q.Get(ctx, &replies, `SELECT COUNT(*) FROM comments WHERE parent_id = ?`, cm.ID); err != nil {
+			return err
+		}
+		if replies > 0 {
+			err = q.Exec(ctx, `UPDATE comments SET body = '', author_id = NULL, edited_at = NULL WHERE id = ?`, cm.ID)
+		} else if err = q.Exec(ctx, `DELETE FROM comments WHERE id = ?`, cm.ID); err == nil && cm.ParentID != nil {
+			// The last reply takes an already deleted first comment with it.
+			err = q.Exec(ctx, `DELETE FROM comments WHERE id = ? AND author_id IS NULL AND body = ''
+				AND NOT EXISTS (SELECT 1 FROM comments r WHERE r.parent_id = comments.id)`, *cm.ParentID)
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.UnindexDoc(ctx, "comment", cm.ID); err != nil {
+			return err
+		}
+		if c.IssueID != nil {
+			if err := s.linkPages(ctx, q, a, c.WorkspaceID, *c.IssueID, cm.Body, ""); err != nil {
+				return err
+			}
+		}
+		if err := s.record(ctx, q, a, c.event("comment.deleted").changed("", &cm.ID, nil)); err != nil {
+			return err
+		}
+		return s.touched(ctx, q, a, c)
+	})
+}
+
+// Files
+
+// File without an issue and a page is an avatar when it has no workspace
+// either. Otherwise it waits for the text it was uploaded for.
 type File struct {
 	ID          string  `db:"id" json:"id"`
 	WorkspaceID *string `db:"workspace_id" json:"-"`
@@ -20,12 +292,1151 @@ type File struct {
 	URL         string  `db:"-" json:"url"`
 }
 
+const filesPath = "/api/v1/files/"
+
 // filesOf lists the files of an issue or page; column is issue_id or page_id.
 func filesOf(ctx context.Context, q *store.Q, column, id string) ([]File, error) {
 	var out []File
 	err := q.Select(ctx, &out, "SELECT * FROM files WHERE "+column+" = ? ORDER BY id", id)
 	for i := range out {
-		out[i].URL = "/api/v1/files/" + out[i].ID
+		out[i].URL = filesPath + out[i].ID
 	}
 	return orEmpty(out), err
+}
+
+// Inline reports whether browsers may show the file instead of saving it.
+// Only raster images qualify: they cannot carry scripts.
+func (f File) Inline() bool {
+	return oneOf(f.MimeType, "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
+}
+
+// saveFile stores content on disk. The row is written afterwards; content
+// without a row is removed by the scheduled cleaning.
+func (s *Service) saveFile(name string, r io.Reader) (File, error) {
+	// A path or control character in a name is never intended.
+	name = name[strings.LastIndexAny(name, `/\`)+1:]
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(name, ""))
+	name, err := text("File name", name, 1, 255)
+	if err != nil {
+		return File{}, err
+	}
+	in := bufio.NewReader(r)
+	head, _ := in.Peek(12)
+	blob, err := files.New(s.filesDir()).Save(in, s.Cfg.MaxUploadBytes)
+	if errors.Is(err, files.ErrTooLarge) {
+		return File{}, fail(413, "too_large", "The file is too large")
+	}
+	if err != nil {
+		return File{}, err
+	}
+	// The standard library does not know this format.
+	if len(head) == 12 && oneOf(string(head[4:]), "ftypavif", "ftypavis") {
+		blob.MIME = "image/avif"
+	}
+	id := store.NewID()
+	return File{ID: id, Name: name, MimeType: blob.MIME, Size: blob.Size, SHA256: blob.SHA256, CreatedAt: store.Now(), URL: filesPath + id}, nil
+}
+
+func insertFile(ctx context.Context, q *store.Q, f File) error {
+	return q.Insert(ctx, "files", "id, workspace_id, issue_id, page_id, uploaded_by, name, mime_type, size, sha256, created_at",
+		f.ID, f.WorkspaceID, f.IssueID, f.PageID, f.UploadedBy, f.Name, f.MimeType, f.Size, f.SHA256, f.CreatedAt)
+}
+
+// AddFile attaches a file to an issue or a page, whichever ID is given.
+func (s *Service) AddFile(ctx context.Context, a Actor, issueID, pageID, name string, r io.Reader) (File, error) {
+	// Checked before anything is written to disk, and again when it is attached.
+	if _, err := s.target(ctx, s.DB.Q(), a, issueID, pageID, canWrite); err != nil {
+		return File{}, err
+	}
+	f, err := s.saveFile(name, r)
+	if err != nil {
+		return File{}, err
+	}
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		c, err := s.target(ctx, q, a, issueID, pageID, canWrite)
+		if err != nil {
+			return err
+		}
+		f.WorkspaceID, f.IssueID, f.PageID, f.UploadedBy = &c.WorkspaceID, c.IssueID, c.PageID, &a.UserID
+		if err := insertFile(ctx, q, f); err != nil {
+			return err
+		}
+		if err := s.record(ctx, q, a, c.updated().changed("files", nil, &f.Name)); err != nil {
+			return err
+		}
+		return s.touched(ctx, q, a, c)
+	})
+	return f, err
+}
+
+// AddWorkspaceFile stores a file for a text that is not saved yet. Only the
+// uploader can read it until claimFiles gives it to an issue or page.
+func (s *Service) AddWorkspaceFile(ctx context.Context, a Actor, workspaceID, name string, r io.Reader) (File, error) {
+	q := s.DB.Q()
+	if err := s.writesSomewhere(ctx, q, a, workspaceID); err != nil {
+		return File{}, err
+	}
+	f, err := s.saveFile(name, r)
+	if err != nil {
+		return File{}, err
+	}
+	f.WorkspaceID, f.UploadedBy = &workspaceID, &a.UserID
+	return f, insertFile(ctx, q, f)
+}
+
+var fileRe = regexp.MustCompile(regexp.QuoteMeta(filesPath) + `([A-Za-z0-9-]+)`)
+
+// claimFiles gives the caller's waiting files to the issue or page whose text
+// uses them.
+func (s *Service) claimFiles(ctx context.Context, q *store.Q, a Actor, c container, markdown string) error {
+	var ids []string
+	for _, m := range fileRe.FindAllStringSubmatch(markdown, -1) {
+		ids = append(ids, m[1])
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var f filter
+	f.add("workspace_id = ? AND uploaded_by = ? AND issue_id IS NULL AND page_id IS NULL", c.WorkspaceID, a.UserID)
+	f.in("id", slices.Compact(slices.Sorted(slices.Values(ids))))
+	return q.Exec(ctx, `UPDATE files SET issue_id = ?, page_id = ? WHERE `+f.String(), append([]any{c.IssueID, c.PageID}, f.args...)...)
+}
+
+// file loads a file and checks access to it. c is empty for files that belong
+// to no issue or page.
+func (s *Service) file(ctx context.Context, q *store.Q, a Actor, id string, need level) (f File, c container, err error) {
+	if a.UserID == "" {
+		return f, c, errSignIn
+	}
+	if err := q.Get(ctx, &f, `SELECT * FROM files WHERE id = ?`, id); err != nil {
+		return f, c, orNotFound(err)
+	}
+	f.URL = filesPath + f.ID
+	if f.IssueID != nil || f.PageID != nil {
+		c, err = s.target(ctx, q, a, deref(f.IssueID), deref(f.PageID), need)
+		return f, c, err
+	}
+	avatar := f.WorkspaceID == nil && need == canRead
+	if !avatar && deref(f.UploadedBy) != a.UserID {
+		return f, c, errNotFound
+	}
+	if !a.allows(scopeFor(need)) {
+		return f, c, errForbidden
+	}
+	return f, c, nil
+}
+
+// OpenFile returns a file and its content, which the caller must close.
+func (s *Service) OpenFile(ctx context.Context, a Actor, id string) (File, *os.File, error) {
+	f, _, err := s.file(ctx, s.DB.Q(), a, id, canRead)
+	if err != nil {
+		return File{}, nil, err
+	}
+	content, err := files.New(s.filesDir()).Open(f.SHA256)
+	if errors.Is(err, fs.ErrNotExist) {
+		s.Log.Error("file is missing on disk", "file", f.ID, "sha256", f.SHA256)
+		return File{}, nil, fail(404, "not_found", "The content of this file is missing on the server")
+	}
+	return f, content, err
+}
+
+// DeleteFile removes the row. The content can be shared with other files, so
+// the scheduled cleaning decides about it.
+func (s *Service) DeleteFile(ctx context.Context, a Actor, id string) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		f, c, err := s.file(ctx, q, a, id, canWrite)
+		if err != nil {
+			return err
+		}
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		if f.WorkspaceID == nil {
+			// An account must not point to a missing avatar.
+			if err := q.Exec(ctx, `UPDATE users SET avatar_file_id = NULL, updated_at = ? WHERE avatar_file_id = ?`, store.Now(), f.ID); err != nil {
+				return err
+			}
+		}
+		if err := q.Exec(ctx, `DELETE FROM files WHERE id = ?`, f.ID); err != nil {
+			return err
+		}
+		if f.IssueID == nil && f.PageID == nil {
+			return nil
+		}
+		if err := s.record(ctx, q, a, c.updated().changed("files", &f.Name, nil)); err != nil {
+			return err
+		}
+		return s.touched(ctx, q, a, c)
+	})
+}
+
+// cleanFiles removes uploads that no text has used within a day, and content
+// that no row points to any more. It is for the scheduled cleaning.
+func (s *Service) cleanFiles(ctx context.Context) error {
+	q := s.DB.Q()
+	if err := q.Exec(ctx, `DELETE FROM files WHERE workspace_id IS NOT NULL AND issue_id IS NULL AND page_id IS NULL AND created_at < ?`,
+		store.Now()-dayMilli); err != nil {
+		return err
+	}
+	var used []string
+	if err := q.Select(ctx, &used, `SELECT DISTINCT sha256 FROM files`); err != nil {
+		return err
+	}
+	keep := make(map[string]bool, len(used))
+	for _, sha := range used {
+		keep[sha] = true
+	}
+	disk := files.New(s.filesDir())
+	return disk.List(func(sha string, modified time.Time, _ int64) error {
+		// New content is on disk before its row is written.
+		if keep[sha] || time.Since(modified) < 24*time.Hour {
+			return nil
+		}
+		return disk.Remove(sha)
+	})
+}
+
+// SetAvatar replaces the caller's picture.
+func (s *Service) SetAvatar(ctx context.Context, a Actor, name string, r io.Reader) (Account, error) {
+	if err := a.Person(); err != nil {
+		return Account{}, err
+	}
+	f, err := s.saveFile(name, r)
+	if err != nil {
+		return Account{}, err
+	}
+	if !f.Inline() {
+		return Account{}, invalid("Use a PNG, JPEG, GIF, WebP or AVIF image")
+	}
+	f.UploadedBy = &a.UserID
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := insertFile(ctx, q, f); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE users SET avatar_file_id = ?, updated_at = ? WHERE id = ?`, f.ID, store.Now(), a.UserID); err != nil {
+			return err
+		}
+		return q.Exec(ctx, `DELETE FROM files WHERE uploaded_by = ? AND workspace_id IS NULL AND id <> ?`, a.UserID, f.ID)
+	})
+	if err != nil {
+		return Account{}, err
+	}
+	return s.Me(ctx, a)
+}
+
+// History and watching
+
+// History lists events of an issue or page, newest first. before is the ID of
+// the last event the caller already has.
+func (s *Service) History(ctx context.Context, a Actor, issueID, pageID, before string, limit int) ([]Event, error) {
+	q := s.DB.Q()
+	c, err := s.target(ctx, q, a, issueID, pageID, canRead)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	var f filter
+	column, id := c.column()
+	f.add(column+" = ?", id)
+	if before != "" {
+		f.add("id < ?", before)
+	}
+	var out []Event
+	err = q.Select(ctx, &out, `SELECT * FROM events WHERE `+f.String()+` ORDER BY id DESC LIMIT ?`, append(f.args, min(limit, 200))...)
+	return orEmpty(out), err
+}
+
+// SetWatching subscribes the caller to an issue or page, or ends that.
+func (s *Service) SetWatching(ctx context.Context, a Actor, issueID, pageID string, on bool) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		c, err := s.target(ctx, q, a, issueID, pageID, canRead)
+		if err != nil {
+			return err
+		}
+		if !a.allows(ScopeWrite) {
+			return errForbidden
+		}
+		if on {
+			return s.watch(ctx, q, a.UserID, c.IssueID, c.PageID)
+		}
+		column, id := c.column()
+		return q.Exec(ctx, "DELETE FROM watchers WHERE user_id = ? AND "+column+" = ?", a.UserID, id)
+	})
+}
+
+// Labels
+
+type Label struct {
+	ID          string `db:"id" json:"id"`
+	WorkspaceID string `db:"workspace_id" json:"workspace_id"`
+	Name        string `db:"name" json:"name"`
+	Color       string `db:"color" json:"color"`
+}
+
+type LabelInput struct {
+	Name  *string `json:"name,omitempty"`
+	Color *string `json:"color,omitempty" enum:"gray,red,orange,amber,green,teal,blue,indigo,purple,pink"`
+}
+
+const labelTaken = "This workspace already has a label with this name"
+
+func (in LabelInput) apply(l *Label) (err error) {
+	if in.Name != nil {
+		if l.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+			return err
+		}
+	}
+	if in.Color != nil {
+		if !oneOf(*in.Color, "gray", "red", "orange", "amber", "green", "teal", "blue", "indigo", "purple", "pink") {
+			return invalid("Unknown color")
+		}
+		l.Color = *in.Color
+	}
+	return nil
+}
+
+func (s *Service) Labels(ctx context.Context, a Actor, workspaceID string) ([]Label, error) {
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return nil, err
+	}
+	var out []Label
+	err := q.Select(ctx, &out, `SELECT * FROM labels WHERE workspace_id = ? ORDER BY LOWER(name), id`, workspaceID)
+	return orEmpty(out), err
+}
+
+// changeLabel runs fn for a label and tells open browsers.
+func (s *Service) changeLabel(ctx context.Context, a Actor, id string, need level, fn func(q *store.Q, l *Label) error) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		var l Label
+		if err := q.Get(ctx, &l, `SELECT * FROM labels WHERE id = ?`, id); err != nil {
+			return orNotFound(err)
+		}
+		if _, err := s.workspaceRole(ctx, q, a, l.WorkspaceID, need); err != nil {
+			return err
+		}
+		if err := fn(q, &l); err != nil {
+			return err
+		}
+		return s.announce(ctx, q, a, Event{WorkspaceID: l.WorkspaceID, Kind: "label.updated"})
+	})
+}
+
+func (s *Service) CreateLabel(ctx context.Context, a Actor, workspaceID string, in LabelInput) (Label, error) {
+	l := Label{ID: store.NewID(), WorkspaceID: workspaceID, Color: "gray"}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
+			return err
+		}
+		if in.Name == nil {
+			return invalid("Name is required")
+		}
+		if err := in.apply(&l); err != nil {
+			return err
+		}
+		if err := q.Insert(ctx, "labels", "id, workspace_id, name, color", l.ID, l.WorkspaceID, l.Name, l.Color); err != nil {
+			return orConflict(err, labelTaken)
+		}
+		return s.announce(ctx, q, a, Event{WorkspaceID: workspaceID, Kind: "label.updated"})
+	})
+	return l, err
+}
+
+func (s *Service) UpdateLabel(ctx context.Context, a Actor, id string, in LabelInput) (Label, error) {
+	var out Label
+	err := s.changeLabel(ctx, a, id, canWrite, func(q *store.Q, l *Label) error {
+		if err := in.apply(l); err != nil {
+			return err
+		}
+		out = *l
+		return orConflict(q.Exec(ctx, `UPDATE labels SET name = ?, color = ? WHERE id = ?`, l.Name, l.Color, l.ID), labelTaken)
+	})
+	return out, err
+}
+
+// DeleteLabel also takes the label off every issue and page, so it needs the
+// right to manage the workspace.
+func (s *Service) DeleteLabel(ctx context.Context, a Actor, id string) error {
+	return s.changeLabel(ctx, a, id, canManage, func(q *store.Q, l *Label) error {
+		return q.Exec(ctx, `DELETE FROM labels WHERE id = ?`, l.ID)
+	})
+}
+
+// Issue links
+
+// recordLink writes the change into the history of both issues, which can
+// belong to different projects.
+func (s *Service) recordLink(ctx context.Context, q *store.Q, a Actor, one, two Event, added bool) error {
+	for _, side := range [][2]Event{{one, two}, {two, one}} {
+		e := side[0].changed("links", nil, side[1].IssueID)
+		if !added {
+			e = side[0].changed("links", side[1].IssueID, nil)
+		}
+		if err := s.record(ctx, q, a, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LinkIssue links an issue to target, an ID or key in the same workspace. The
+// caller needs to read the target only.
+func (s *Service) LinkIssue(ctx context.Context, a Actor, ref, kind, target string) (IssueLink, error) {
+	var out IssueLink
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
+		if err != nil {
+			return err
+		}
+		if target, err = s.issueID(ctx, q, a, acc.Project.WorkspaceID, target); err != nil {
+			return err
+		}
+		other, otherAcc, err := s.issue(ctx, q, a, target, canRead)
+		if err != nil {
+			return err
+		}
+		switch {
+		case other.ID == is.ID:
+			return invalid("An issue cannot be linked to itself")
+		case otherAcc.Project.WorkspaceID != acc.Project.WorkspaceID:
+			return invalid("Both issues must be in the same workspace")
+		case other.DeletedAt != nil:
+			return fail(409, "deleted", "The other issue is in the trash")
+		}
+		source, dest := is.ID, other.ID
+		switch kind {
+		case "blocks", "relates", "duplicates":
+		case "blocked_by":
+			kind, source, dest = "blocks", dest, source
+		case "duplicated_by":
+			kind, source, dest = "duplicates", dest, source
+		default:
+			return invalid("Unknown kind of link")
+		}
+		var linked int
+		if err := q.Get(ctx, &linked, `SELECT COUNT(*) FROM issue_links WHERE kind = ? AND ((source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?))`,
+			kind, source, dest, dest, source); err != nil {
+			return err
+		}
+		const taken = "These issues already have a link of this kind"
+		if linked > 0 {
+			return fail(409, "exists", taken)
+		}
+		id := store.NewID()
+		if err := q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at", id, source, dest, kind, a.UserID, store.Now()); err != nil {
+			return orConflict(err, taken)
+		}
+		if err := s.recordLink(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"), issueEvent(otherAcc.Project, other.ID, "issue.updated"), true); err != nil {
+			return err
+		}
+		if err := s.agentWorked(ctx, q, a, &is); err != nil {
+			return err
+		}
+		links, err := s.issueLinks(ctx, q, a, is.ID)
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(links, func(l IssueLink) bool { return l.ID == id }); i >= 0 {
+			out = links[i]
+		}
+		return nil
+	})
+	return out, err
+}
+
+// UnlinkIssues removes a link. Writing to either of the two issues is enough.
+func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		var ends struct {
+			Source string `db:"source_id"`
+			Target string `db:"target_id"`
+		}
+		if err := q.Get(ctx, &ends, `SELECT source_id, target_id FROM issue_links WHERE id = ?`, linkID); err != nil {
+			return orNotFound(err)
+		}
+		source, sourceAcc, err := s.issue(ctx, q, a, ends.Source, canRead)
+		if err != nil {
+			return err
+		}
+		target, targetAcc, err := s.issue(ctx, q, a, ends.Target, canRead)
+		if err != nil {
+			return err
+		}
+		mine := &source
+		if _, _, err := s.issue(ctx, q, a, source.ID, canWrite); err != nil {
+			mine = &target
+			if _, _, err := s.issue(ctx, q, a, target.ID, canWrite); err != nil {
+				return err
+			}
+		}
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `DELETE FROM issue_links WHERE id = ?`, linkID); err != nil {
+			return err
+		}
+		if err := s.recordLink(ctx, q, a, issueEvent(sourceAcc.Project, source.ID, "issue.updated"), issueEvent(targetAcc.Project, target.ID, "issue.updated"), false); err != nil {
+			return err
+		}
+		return s.agentWorked(ctx, q, a, mine)
+	})
+}
+
+// Time tracking
+
+type TimeEntry struct {
+	ID        string  `db:"id" json:"id"`
+	IssueID   string  `db:"issue_id" json:"issue_id"`
+	UserID    *string `db:"user_id" json:"user_id"`
+	Note      string  `db:"note" json:"note"`
+	StartedAt int64   `db:"started_at" json:"started_at"`
+	EndedAt   *int64  `db:"ended_at" json:"ended_at"`
+	Seconds   int64   `db:"seconds" json:"seconds"`
+	CreatedAt int64   `db:"created_at" json:"-"`
+}
+
+type TimeInput struct {
+	Note      *string `json:"note,omitempty"`
+	StartedAt *int64  `json:"started_at,omitempty"`
+	Seconds   *int64  `json:"seconds,omitempty"`
+}
+
+// RunningTimer is a time entry with the issue it runs on.
+type RunningTimer struct {
+	TimeEntry
+	IssueKey   string `json:"issue_key"`
+	IssueTitle string `json:"issue_title"`
+}
+
+const (
+	maxNote  = 1000
+	maxTimed = 31 * 24 * 3600
+	dayMilli = 24 * 3600 * 1000
+)
+
+// apply changes the note and, for finished entries, the start and duration.
+func (in TimeInput) apply(e *TimeEntry) (err error) {
+	if in.Note != nil {
+		if e.Note, err = text("Note", *in.Note, 0, maxNote); err != nil {
+			return err
+		}
+	}
+	if in.StartedAt == nil && in.Seconds == nil {
+		return nil
+	}
+	if in.StartedAt != nil {
+		e.StartedAt = *in.StartedAt
+	}
+	if in.Seconds != nil {
+		e.Seconds = *in.Seconds
+	}
+	if e.Seconds < 1 || e.Seconds > maxTimed {
+		return invalid("The time must be between one second and 31 days")
+	}
+	end := e.StartedAt + e.Seconds*1000
+	if e.StartedAt <= 0 || end > store.Now()+dayMilli {
+		return invalid("The start time is not valid")
+	}
+	e.EndedAt = &end
+	return nil
+}
+
+func (s *Service) TimeEntries(ctx context.Context, a Actor, ref string) ([]TimeEntry, error) {
+	q := s.DB.Q()
+	is, _, err := s.issue(ctx, q, a, ref, canRead)
+	if err != nil {
+		return nil, err
+	}
+	var out []TimeEntry
+	err = q.Select(ctx, &out, `SELECT * FROM time_entries WHERE issue_id = ? ORDER BY started_at, id`, is.ID)
+	return orEmpty(out), err
+}
+
+// timeChanged stores nothing; it tells browsers and the agent state.
+func (s *Service) timeChanged(ctx context.Context, q *store.Q, a Actor, c container) error {
+	if err := s.announce(ctx, q, a, c.event("time.updated")); err != nil {
+		return err
+	}
+	return s.touched(ctx, q, a, c)
+}
+
+func insertTime(ctx context.Context, q *store.Q, e TimeEntry) error {
+	return q.Insert(ctx, "time_entries", "id, issue_id, user_id, note, started_at, ended_at, seconds, created_at",
+		e.ID, e.IssueID, e.UserID, e.Note, e.StartedAt, e.EndedAt, e.Seconds, e.CreatedAt)
+}
+
+func saveTime(ctx context.Context, q *store.Q, e TimeEntry) error {
+	return q.Exec(ctx, `UPDATE time_entries SET note = ?, started_at = ?, ended_at = ?, seconds = ? WHERE id = ?`, e.Note, e.StartedAt, e.EndedAt, e.Seconds, e.ID)
+}
+
+func stopTime(ctx context.Context, q *store.Q, e *TimeEntry) error {
+	e.Seconds = max((store.Now()-e.StartedAt)/1000, 1)
+	end := e.StartedAt + e.Seconds*1000
+	e.EndedAt = &end
+	return saveTime(ctx, q, *e)
+}
+
+// AddTime records time already spent. Without a start it ended just now.
+func (s *Service) AddTime(ctx context.Context, a Actor, ref string, in TimeInput) (TimeEntry, error) {
+	var e TimeEntry
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		c, err := s.target(ctx, q, a, ref, "", canWrite)
+		if err != nil {
+			return err
+		}
+		if in.Seconds == nil {
+			return invalid("Give the time spent, or start a timer")
+		}
+		now := store.Now()
+		e = TimeEntry{ID: store.NewID(), IssueID: *c.IssueID, UserID: &a.UserID, StartedAt: now - *in.Seconds*1000, CreatedAt: now}
+		if err := in.apply(&e); err != nil {
+			return err
+		}
+		if err := insertTime(ctx, q, e); err != nil {
+			return err
+		}
+		return s.timeChanged(ctx, q, a, c)
+	})
+	return e, err
+}
+
+// StartTimer starts counting on an issue and stops the caller's running timer.
+func (s *Service) StartTimer(ctx context.Context, a Actor, ref, note string) (TimeEntry, error) {
+	var e TimeEntry
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		c, err := s.target(ctx, q, a, ref, "", canWrite)
+		if err != nil {
+			return err
+		}
+		if note, err = text("Note", note, 0, maxNote); err != nil {
+			return err
+		}
+		// Two starts at once would otherwise both see no running timer.
+		if err := q.Lock(ctx, "users", a.UserID); err != nil {
+			return err
+		}
+		var running []struct {
+			TimeEntry
+			ProjectID   string `db:"project_id"`
+			WorkspaceID string `db:"workspace_id"`
+		}
+		if err := q.Select(ctx, &running, `SELECT t.*, i.project_id, p.workspace_id FROM time_entries t JOIN issues i ON i.id = t.issue_id
+			JOIN projects p ON p.id = i.project_id WHERE t.user_id = ? AND t.ended_at IS NULL`, a.UserID); err != nil {
+			return err
+		}
+		for _, r := range running {
+			if err := stopTime(ctx, q, &r.TimeEntry); err != nil {
+				return err
+			}
+			old := container{WorkspaceID: r.WorkspaceID, ProjectID: r.ProjectID, IssueID: &r.IssueID}
+			if err := s.announce(ctx, q, a, old.event("time.updated")); err != nil {
+				return err
+			}
+		}
+		now := store.Now()
+		e = TimeEntry{ID: store.NewID(), IssueID: *c.IssueID, UserID: &a.UserID, Note: note, StartedAt: now, CreatedAt: now}
+		if err := insertTime(ctx, q, e); err != nil {
+			return err
+		}
+		return s.timeChanged(ctx, q, a, c)
+	})
+	return e, err
+}
+
+// Timer returns the caller's running timer, or nil.
+func (s *Service) Timer(ctx context.Context, a Actor) (*RunningTimer, error) {
+	if a.UserID == "" {
+		return nil, errSignIn
+	}
+	if !a.allows(ScopeRead) {
+		return nil, errForbidden
+	}
+	q := s.DB.Q()
+	var e TimeEntry
+	err := q.Get(ctx, &e, `SELECT * FROM time_entries WHERE user_id = ? AND ended_at IS NULL`, a.UserID)
+	if store.NotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	is, _, err := s.issue(ctx, q, a, e.IssueID, canRead)
+	if errors.Is(err, errNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &RunningTimer{e, is.Key, is.Title}, nil
+}
+
+// changeTime runs fn for a time entry the caller may change.
+func (s *Service) changeTime(ctx context.Context, a Actor, id string, fn func(q *store.Q, e *TimeEntry) error) (TimeEntry, error) {
+	var e TimeEntry
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Get(ctx, &e, `SELECT * FROM time_entries WHERE id = ?`, id); err != nil {
+			return orNotFound(err)
+		}
+		c, err := s.target(ctx, q, a, e.IssueID, "", canWrite)
+		if err != nil {
+			return err
+		}
+		if err := s.moderate(ctx, q, a, c, e.UserID); err != nil {
+			return err
+		}
+		// Again, because the first read was made before the issue was locked.
+		if err := q.Get(ctx, &e, `SELECT * FROM time_entries WHERE id = ?`, id); err != nil {
+			return orNotFound(err)
+		}
+		if err := fn(q, &e); err != nil {
+			return err
+		}
+		return s.timeChanged(ctx, q, a, c)
+	})
+	return e, err
+}
+
+// StopTimer ends a running entry. Stopping a finished one does nothing.
+func (s *Service) StopTimer(ctx context.Context, a Actor, id string) (TimeEntry, error) {
+	return s.changeTime(ctx, a, id, func(q *store.Q, e *TimeEntry) error {
+		if e.EndedAt != nil {
+			return nil
+		}
+		return stopTime(ctx, q, e)
+	})
+}
+
+func (s *Service) UpdateTime(ctx context.Context, a Actor, id string, in TimeInput) (TimeEntry, error) {
+	return s.changeTime(ctx, a, id, func(q *store.Q, e *TimeEntry) error {
+		if e.EndedAt == nil && (in.StartedAt != nil || in.Seconds != nil) {
+			return fail(409, "wrong_state", "Stop the timer before changing its time")
+		}
+		if err := in.apply(e); err != nil {
+			return err
+		}
+		return saveTime(ctx, q, *e)
+	})
+}
+
+func (s *Service) DeleteTime(ctx context.Context, a Actor, id string) error {
+	_, err := s.changeTime(ctx, a, id, func(q *store.Q, e *TimeEntry) error {
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		return q.Exec(ctx, `DELETE FROM time_entries WHERE id = ?`, e.ID)
+	})
+	return err
+}
+
+// Bulk changes
+
+type BulkInput struct {
+	IDs    []string    `json:"ids" minItems:"1" maxItems:"500"`
+	Change *IssueInput `json:"change,omitempty"`
+	Action string      `json:"action,omitempty" enum:"delete,archive"`
+}
+
+type BulkFailure struct {
+	ID     string `json:"id"`
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+}
+
+type BulkResult struct {
+	Changed int           `json:"changed"`
+	Failed  []BulkFailure `json:"failed"`
+}
+
+// BulkIssues changes every issue in a transaction of its own, so one refusal
+// does not stop the others.
+func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkResult, error) {
+	out := BulkResult{Failed: []BulkFailure{}}
+	if a.UserID == "" {
+		return out, errSignIn
+	}
+	if !a.allows(ScopeWrite) || (in.Action == "delete" && !a.allows(ScopeDelete)) {
+		return out, errForbidden
+	}
+	if len(in.IDs) == 0 || len(in.IDs) > 500 {
+		return out, invalid("Choose between 1 and 500 issues")
+	}
+	var change IssueInput
+	switch {
+	case (in.Change != nil) == (in.Action != ""):
+		return out, invalid("Give either a change or an action")
+	case in.Action == "archive":
+		archived := true
+		change.Archived = &archived
+	case in.Action == "delete":
+	case in.Action != "":
+		return out, invalid("Unknown action")
+	default:
+		change = *in.Change
+		if change.Title != nil || change.Description != nil || change.Revision != nil || change.PageID != nil {
+			return out, invalid("The title, description, revision and page cannot be changed in bulk")
+		}
+	}
+	seen := map[string]bool{}
+	for _, id := range in.IDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		var err error
+		if in.Action == "delete" {
+			err = s.DeleteIssue(ctx, a, id, false)
+		} else {
+			err = s.DB.Tx(ctx, func(q *store.Q) error {
+				is, acc, err := s.issue(ctx, q, a, id, canWrite)
+				if err != nil {
+					return err
+				}
+				return s.changeIssue(ctx, q, a, acc, &is, change)
+			})
+		}
+		if err == nil {
+			out.Changed++
+			continue
+		}
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		status, code, detail := StatusOf(err)
+		if status >= 500 {
+			s.Log.Error("bulk change failed", "issue", id, "err", err)
+		}
+		out.Failed = append(out.Failed, BulkFailure{id, code, detail})
+	}
+	return out, nil
+}
+
+// Transfer to another project
+
+type TransferInput struct {
+	ProjectID string  `json:"project_id"`
+	StatusID  *string `json:"status_id,omitempty"`
+	TypeID    *string `json:"type_id,omitempty"`
+}
+
+// transfer holds what is the same for an issue and its subtasks.
+type transfer struct {
+	from, to Project
+	statuses []Status
+	types    []IssueType
+	fields   []CustomField
+	people   map[string]bool
+}
+
+// firstOf returns the first item that fits the earliest of the wishes.
+func firstOf[T any](items []T, wishes ...func(T) bool) (none T, ok bool) {
+	for _, fits := range wishes {
+		if i := slices.IndexFunc(items, fits); i >= 0 {
+			return items[i], true
+		}
+	}
+	return none, false
+}
+
+// status finds the counterpart of a status by name, then by category.
+func (t transfer) status(old Status) Status {
+	st, _ := firstOf(t.statuses,
+		func(st Status) bool { return strings.EqualFold(st.Name, old.Name) },
+		func(st Status) bool { return st.Category == old.Category },
+		func(st Status) bool { return st.Category != "done" })
+	return st
+}
+
+// issueType finds the counterpart of a type by name, then by level. A level
+// that does not fit falls back to standard, which every project has.
+func (t transfer) issueType(old IssueType, unfit string) IssueType {
+	found, _ := firstOf(t.types,
+		func(it IssueType) bool { return it.Level != unfit && strings.EqualFold(it.Name, old.Name) },
+		func(it IssueType) bool { return it.Level != unfit && it.Level == old.Level },
+		func(it IssueType) bool { return it.Level == "standard" })
+	return found
+}
+
+// TransferIssue moves an issue with its subtasks to another project of the
+// workspace. Its old key keeps working.
+func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in TransferInput) (Issue, error) {
+	var is Issue
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var from projectAccess
+		var err error
+		if is, from, err = s.issue(ctx, q, a, ref, canWrite); err != nil {
+			return err
+		}
+		to, err := s.project(ctx, q, a, in.ProjectID, canWrite)
+		if err != nil {
+			return err
+		}
+		if to.Project.ID == from.Project.ID {
+			return invalid("The issue is already in this project")
+		}
+		if to.Project.WorkspaceID != from.Project.WorkspaceID {
+			return invalid("Both projects must be in the same workspace")
+		}
+		// Keeps the statuses, types and fields as they are until the end.
+		if err := q.Lock(ctx, "projects", to.Project.ID); err != nil {
+			return err
+		}
+		t := transfer{from: from.Project, to: to.Project}
+		if err := q.Select(ctx, &t.statuses, `SELECT * FROM statuses WHERE project_id = ? ORDER BY rank`, t.to.ID); err != nil {
+			return err
+		}
+		if err := q.Select(ctx, &t.types, `SELECT * FROM issue_types WHERE project_id = ? ORDER BY rank`, t.to.ID); err != nil {
+			return err
+		}
+		if t.fields, err = projectFields(ctx, q, t.to.ID); err != nil {
+			return err
+		}
+		if t.people, err = s.audience(ctx, q, t.to.WorkspaceID, t.to.ID); err != nil {
+			return err
+		}
+
+		status, kind, err := issueWorkflow(ctx, q, is)
+		if err != nil {
+			return err
+		}
+		subtasks, err := transferable(ctx, q, is.ID, kind.Level)
+		if err != nil {
+			return err
+		}
+		status, kind = t.status(status), t.issueType(kind, "subtask")
+		if id := deref(in.StatusID); id != "" {
+			var ok bool
+			if status, ok = firstOf(t.statuses, func(st Status) bool { return st.ID == id }); !ok {
+				return invalid("The status is not in this project")
+			}
+		}
+		if id := deref(in.TypeID); id != "" {
+			var ok bool
+			if kind, ok = firstOf(t.types, func(it IssueType) bool { return it.ID == id }); !ok {
+				return invalid("The issue type is not in this project")
+			}
+			if kind.Level == "subtask" {
+				return invalid("A subtask needs a parent")
+			}
+		}
+		is.ParentID = nil
+		if err := s.relocate(ctx, q, a, t, is, status, kind); err != nil {
+			return err
+		}
+		for _, id := range subtasks {
+			if err := q.Lock(ctx, "issues", id); err != nil {
+				return err
+			}
+			sub, err := loadIssue(ctx, q, id)
+			if err != nil {
+				return err
+			}
+			status, kind, err := issueWorkflow(ctx, q, sub)
+			if err != nil {
+				return err
+			}
+			if err := s.relocate(ctx, q, a, t, sub, t.status(status), t.issueType(kind, "epic")); err != nil {
+				return err
+			}
+		}
+		// People looking at the old project learn that the issue left.
+		if err := s.announce(ctx, q, a, issueEvent(t.from, is.ID, "issue.moved")); err != nil {
+			return err
+		}
+		is, err = loadIssue(ctx, q, is.ID)
+		return err
+	})
+	return is, err
+}
+
+func issueWorkflow(ctx context.Context, q *store.Q, is Issue) (st Status, it IssueType, err error) {
+	if err = q.Get(ctx, &st, `SELECT * FROM statuses WHERE id = ?`, is.StatusID); err != nil {
+		return st, it, err
+	}
+	return st, it, q.Get(ctx, &it, `SELECT * FROM issue_types WHERE id = ?`, is.TypeID)
+}
+
+// transferable returns the subtasks that move along with an issue, also those
+// in the trash. Other children would lose their parent, so they prevent the
+// transfer.
+func transferable(ctx context.Context, q *store.Q, id, level string) ([]string, error) {
+	var children []struct {
+		ID        string `db:"id"`
+		Level     string `db:"level"`
+		DeletedAt *int64 `db:"deleted_at"`
+	}
+	if err := q.Select(ctx, &children, `SELECT i.id, t.level, i.deleted_at FROM issues i JOIN issue_types t ON t.id = i.type_id
+		WHERE i.parent_id = ? ORDER BY i.rank, i.id`, id); err != nil {
+		return nil, err
+	}
+	var subtasks []string
+	for _, c := range children {
+		switch {
+		case c.DeletedAt == nil && (level == "epic" || c.Level != "subtask"):
+			return nil, fail(409, "in_use", "Other issues are below this one. Move them out first")
+		case c.Level == "subtask":
+			subtasks = append(subtasks, c.ID)
+		default:
+			if err := q.Exec(ctx, `UPDATE issues SET parent_id = NULL WHERE id = ?`, c.ID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return subtasks, nil
+}
+
+// relocate stores one issue in its new project. is.ParentID is already the
+// parent it will have there.
+func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer, is Issue, status Status, kind IssueType) error {
+	before, err := loadIssue(ctx, q, is.ID)
+	if err != nil {
+		return err
+	}
+	if err := q.Insert(ctx, "issue_keys", "project_id, number, issue_id", t.from.ID, is.Number, is.ID); err != nil {
+		return err
+	}
+	if err := q.Get(ctx, &is.Number, `UPDATE projects SET next_issue_number = next_issue_number + 1 WHERE id = ? RETURNING next_issue_number - 1`, t.to.ID); err != nil {
+		return err
+	}
+	if is.Rank, err = nextRank(ctx, q, "issues", "project_id = ?", t.to.ID); err != nil {
+		return err
+	}
+	is.ProjectID, is.StatusID, is.TypeID, is.SprintID, is.UpdatedAt = t.to.ID, status.ID, kind.ID, nil, store.Now()
+	if status.Category != "done" {
+		is.ResolvedAt = nil
+	} else if is.ResolvedAt == nil {
+		is.ResolvedAt = &is.UpdatedAt
+	}
+	if is.AssigneeID != nil && !t.people[*is.AssigneeID] {
+		is.AssigneeID = nil
+	}
+	if err := q.Exec(ctx, `UPDATE issues SET project_id = ?, number = ?, type_id = ?, parent_id = ?, status_id = ?, sprint_id = NULL, assignee_id = ?,
+		rank = ?, resolved_at = ?, updated_at = ? WHERE id = ?`,
+		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.Rank, is.ResolvedAt, is.UpdatedAt, is.ID); err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `DELETE FROM issue_releases WHERE issue_id = ?`, is.ID); err != nil {
+		return err
+	}
+	if err := t.moveFields(ctx, q, is.ID); err != nil {
+		return err
+	}
+	// The history and the search entries follow the issue. Otherwise they would
+	// be shown to, and deleted with, the old project.
+	for _, table := range []string{"events", "search_documents"} {
+		if err := q.Exec(ctx, "UPDATE "+table+" SET project_id = ? WHERE issue_id = ?", t.to.ID, is.ID); err != nil {
+			return err
+		}
+	}
+
+	// Status and type have new IDs but mean the same, so they are no change.
+	before.StatusID, before.TypeID = is.StatusID, is.TypeID
+	events := []Event{issueEvent(t.to, is.ID, "issue.updated").changed("project_id", &t.from.ID, &t.to.ID)}
+	if err := s.record(ctx, q, a, append(events, issueChanges(t.to, before, is)...)...); err != nil {
+		return err
+	}
+	if is.AssigneeID == nil {
+		return setAgentState(ctx, q, &is, "")
+	}
+	return s.agentWorked(ctx, q, a, &is)
+}
+
+// moveFields keeps custom field values that have a field of the same name and
+// type in the new project, and drops the others.
+func (t transfer) moveFields(ctx context.Context, q *store.Q, issueID string) error {
+	var values []struct {
+		Name  string `db:"name"`
+		Type  string `db:"type"`
+		Value string `db:"value"`
+	}
+	if err := q.Select(ctx, &values, `SELECT f.name, f.type, v.value FROM custom_field_values v JOIN custom_fields f ON f.id = v.field_id
+		WHERE v.issue_id = ?`, issueID); err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `DELETE FROM custom_field_values WHERE issue_id = ?`, issueID); err != nil {
+		return err
+	}
+	for _, v := range values {
+		f, ok := firstOf(t.fields, func(f CustomField) bool { return f.Name == v.Name && f.Type == v.Type })
+		if !ok {
+			continue
+		}
+		value := fromJSON[any](v.Value)
+		if f.check(value) != nil {
+			continue
+		}
+		if id, _ := value.(string); f.Type == "user" && !t.people[id] {
+			continue
+		}
+		if err := q.Insert(ctx, "custom_field_values", "issue_id, field_id, value", issueID, f.ID, v.Value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Agents
+
+// ApproveAgent lets the assigned agent start. Only its owner may do that.
+func (s *Service) ApproveAgent(ctx context.Context, a Actor, ref string) (Issue, error) {
+	return s.startAgent(ctx, a, ref, func(q *store.Q, is Issue) error {
+		if is.AssigneeID == nil || deref(is.AgentState) != "needs_approval" {
+			return fail(409, "wrong_state", "This issue is not waiting for approval")
+		}
+		var owner string
+		if err := q.Get(ctx, &owner, `SELECT COALESCE(owner_id, '') FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
+			return err
+		}
+		if owner != a.UserID {
+			return errForbidden
+		}
+		return nil
+	})
+}
+
+// ResendAgent asks the assigned agent again, when it did not start.
+func (s *Service) ResendAgent(ctx context.Context, a Actor, ref string) (Issue, error) {
+	return s.startAgent(ctx, a, ref, func(q *store.Q, is Issue) error {
+		if is.AssigneeID == nil || !oneOf(deref(is.AgentState), "queued", "not_started") {
+			return fail(409, "wrong_state", "No agent is waiting to start on this issue")
+		}
+		return nil
+	})
+}
+
+func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check func(q *store.Q, is Issue) error) (Issue, error) {
+	var is Issue
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var acc projectAccess
+		var err error
+		if is, acc, err = s.issue(ctx, q, a, ref, canWrite); err != nil {
+			return err
+		}
+		if err := check(q, is); err != nil {
+			return err
+		}
+		// A request that is still being retried would start the same work twice.
+		if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND event_id IN
+			(SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.assigned')`, is.ID); err != nil {
+			return err
+		}
+		if err := s.queueAgent(ctx, q, a, acc.Project, &is); err != nil {
+			return err
+		}
+		if is.AgentState == nil {
+			// No webhook is left to start it, and nothing was recorded.
+			if err := s.announce(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated")); err != nil {
+				return err
+			}
+		}
+		is, err = loadIssue(ctx, q, is.ID)
+		return err
+	})
+	return is, err
 }

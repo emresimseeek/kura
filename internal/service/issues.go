@@ -78,7 +78,7 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.agent_state, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at,
 	(SELECT COALESCE(string_agg(il.label_id, ','), '') FROM issue_labels il WHERE il.issue_id = i.id) AS labels_raw,
-	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id) AS comment_count,
+	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
 	(SELECT COUNT(c.resolved_at) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_done_count,
 	EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
@@ -141,6 +141,9 @@ func splitKey(ref string) (project string, number int64, ok bool) {
 // or in all workspaces of the caller when workspaceID is empty. Former keys of
 // moved issues and renamed projects work too.
 func (s *Service) issueID(ctx context.Context, q *store.Q, a Actor, workspaceID, ref string) (string, error) {
+	if a.UserID == "" {
+		return "", errSignIn
+	}
 	key, number, ok := splitKey(ref)
 	if !ok {
 		return ref, nil

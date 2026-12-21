@@ -17,7 +17,8 @@ func newMentions(before, after string) []string {
 
 // linkPages links an issue to the pages that its text started to mention, and
 // drops links to pages it no longer mentions. The new text must be saved
-// already. Comments use it too.
+// already. Files that were uploaded for the text move to the issue. Comments
+// use it too.
 func (s *Service) linkPages(ctx context.Context, q *store.Q, a Actor, workspaceID, issueID, before, after string) error {
 	old, now := refs.Parse(before).PageIDs, refs.Parse(after).PageIDs
 	for _, id := range now {
@@ -42,7 +43,7 @@ func (s *Service) linkPages(ctx context.Context, q *store.Q, a Actor, workspaceI
 			}
 		}
 	}
-	return nil
+	return s.claimFiles(ctx, q, a, container{WorkspaceID: workspaceID, IssueID: &issueID}, after)
 }
 
 // linkPageIssue keeps an existing link, whatever its origin.

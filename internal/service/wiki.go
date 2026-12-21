@@ -653,7 +653,8 @@ func setPageLabels(ctx context.Context, q *store.Q, sp Space, id string, labels 
 }
 
 // linkMentions updates the links that a page body makes. The new body must be
-// saved already. Subjects the caller cannot see are not linked.
+// saved already. Subjects the caller cannot see are not linked. Files that were
+// uploaded for the text move to the page.
 func (s *Service) linkMentions(ctx context.Context, q *store.Q, a Actor, sp Space, pageID, before, after string) error {
 	old, now := refs.Parse(before), refs.Parse(after)
 	for _, key := range now.IssueKeys {
@@ -702,7 +703,7 @@ func (s *Service) linkMentions(ctx context.Context, q *store.Q, a Actor, sp Spac
 			}
 		}
 	}
-	return nil
+	return s.claimFiles(ctx, q, a, container{WorkspaceID: sp.WorkspaceID, PageID: &pageID}, after)
 }
 
 // issueByKey finds an issue by a current or former key. It does not check access.

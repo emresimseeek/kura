@@ -139,6 +139,9 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		if err := s.addNotifications(ctx, q, m, "mentioned", []string{id}); err != nil {
 			return err
 		}
+		if err := s.watch(ctx, q, id, e.IssueID, e.PageID); err != nil {
+			return err
+		}
 	}
 
 	var kind string

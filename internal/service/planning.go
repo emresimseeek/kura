@@ -510,11 +510,12 @@ type sprintHistory struct {
 	changes []stateChange
 }
 
-func loadSprintHistory(ctx context.Context, q *store.Q, projectID string, sprintIDs []string, since int64) (h sprintHistory, err error) {
+// An issue can have left the project, so the project does not matter here.
+func loadSprintHistory(ctx context.Context, q *store.Q, sprintIDs []string, since int64) (h sprintHistory, err error) {
 	var ids []string
 	if err = q.SelectIn(ctx, &ids, `SELECT id FROM issues WHERE sprint_id IN (?)
-		UNION SELECT issue_id FROM events WHERE project_id = ? AND issue_id IS NOT NULL AND field = 'sprint_id' AND (old_value IN (?) OR new_value IN (?))`,
-		sprintIDs, projectID, sprintIDs, sprintIDs); err != nil || len(ids) == 0 {
+		UNION SELECT issue_id FROM events WHERE issue_id IS NOT NULL AND field = 'sprint_id' AND (old_value IN (?) OR new_value IN (?))`,
+		sprintIDs, sprintIDs, sprintIDs); err != nil || len(ids) == 0 {
 		return h, err
 	}
 	// Epics are not counted: their work is in the issues below them.
@@ -601,11 +602,11 @@ func doneIssueState(is issueState) bool { return is.Resolved }
 func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burndown, error) {
 	out := Burndown{Unit: "issues", Days: []BurndownDay{}}
 	q := s.DB.Q()
-	sp, p, err := s.sprint(ctx, q, a, sprintID, canRead)
+	sp, _, err := s.sprint(ctx, q, a, sprintID, canRead)
 	if err != nil || sp.StartedAt == nil || sp.StartDate == nil || sp.EndDate == nil {
 		return out, err
 	}
-	h, err := loadSprintHistory(ctx, q, p.ID, []string{sp.ID}, *sp.StartedAt)
+	h, err := loadSprintHistory(ctx, q, []string{sp.ID}, *sp.StartedAt)
 	if err != nil {
 		return out, err
 	}
@@ -668,7 +669,7 @@ func (s *Service) Velocity(ctx context.Context, a Actor, projectID string) ([]Ve
 	for i, sp := range sprints {
 		ids[i], since = sp.ID, min(since, *sp.StartedAt)
 	}
-	h, err := loadSprintHistory(ctx, q, projectID, ids, since)
+	h, err := loadSprintHistory(ctx, q, ids, since)
 	if err != nil {
 		return out, err
 	}
