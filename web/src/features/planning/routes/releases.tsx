@@ -1,0 +1,245 @@
+import { ChevronDown, ChevronRight, Package, Pencil, Plus, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { useDeleteRelease, useReleases, useSaveRelease, useScheduleIssues } from "@/api/planning";
+import type { Release, ReleaseState } from "@/api/types";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DatePicker } from "@/components/date-picker";
+import { Editor, Markdown } from "@/components/editor";
+import { EmptyState } from "@/components/empty-state";
+import { ErrorState, FormError } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
+import { StatusIcon } from "@/components/issue-icons";
+import { ListSkeleton } from "@/components/skeletons";
+import { TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { openIssue } from "@/features/issues";
+import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { t } from "@/i18n";
+import { formatDay } from "@/lib/format";
+import { Choice } from "../choice";
+import { IssueProgress } from "../progress";
+import { canWrite } from "../writable";
+
+const states: ReleaseState[] = ["planned", "released", "archived"];
+
+type Open = { kind: "edit"; release: Release | null } | { kind: "delete"; release: Release } | null;
+
+export default function ReleasesRoute() {
+  const workspace = useWorkspace();
+  const project = useProject();
+  const releases = useReleases(project.id);
+  const remove = useDeleteRelease(workspace.id, project.id);
+  const [open, setOpen] = useState<Open>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const writable = canWrite(project);
+  const close = () => setOpen(null);
+
+  const create = writable && (
+    <Button onClick={() => setOpen({ kind: "edit", release: null })}>
+      <Plus aria-hidden="true" />
+      {t("planning.release.create")}
+    </Button>
+  );
+
+  return (
+    <>
+      <TopBar title={t("planning.release.title")} actions={releases.data?.length ? create : null} />
+      {releases.isPending && <ListSkeleton rows={4} />}
+      {releases.isError && (
+        <ErrorState error={releases.error} onRetry={() => void releases.refetch()} />
+      )}
+      {releases.data?.length === 0 && (
+        <EmptyState
+          icon={Package}
+          title={t("planning.release.emptyTitle")}
+          description={t("planning.release.emptyDescription")}
+          action={create}
+        />
+      )}
+      <ul className="divide-y">
+        {releases.data?.map((release) => {
+          const shown = expanded === release.id;
+          return (
+            <li key={release.id} className="px-4 py-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  aria-expanded={shown}
+                  onClick={() => setExpanded(shown ? null : release.id)}
+                  className="flex min-w-0 flex-1 basis-56 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {shown ? (
+                    <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
+                  ) : (
+                    <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
+                  )}
+                  <span className="truncate font-medium">{release.name}</span>
+                  <span className="shrink-0 rounded-md border px-1.5 text-muted-foreground text-xs">
+                    {t(`planning.release.${release.state}`)}
+                  </span>
+                  {release.release_date && (
+                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                      {formatDay(release.release_date)}
+                    </span>
+                  )}
+                </button>
+                <IssueProgress done={release.done_count} total={release.issue_count} />
+                {writable && (
+                  <div className="flex gap-1">
+                    <IconButton
+                      label={t("planning.editNamed", { name: release.name })}
+                      onClick={() => setOpen({ kind: "edit", release })}
+                    >
+                      <Pencil aria-hidden="true" />
+                    </IconButton>
+                    <IconButton
+                      label={t("planning.deleteNamed", { name: release.name })}
+                      onClick={() => setOpen({ kind: "delete", release })}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                )}
+              </div>
+              {shown && <ReleaseDetail release={release} />}
+            </li>
+          );
+        })}
+      </ul>
+      {open?.kind === "edit" && <ReleaseDialog release={open.release} onClose={close} />}
+      {open?.kind === "delete" && (
+        <ConfirmDialog
+          open
+          onOpenChange={(next) => !next && close()}
+          title={t("planning.deleteNamed", { name: open.release.name })}
+          description={t("planning.release.deleteDescription")}
+          confirmLabel={t("common.delete")}
+          onConfirm={() => remove.mutateAsync(open.release.id)}
+        />
+      )}
+    </>
+  );
+}
+
+function ReleaseDetail({ release }: { release: Release }) {
+  const workspace = useWorkspace();
+  const project = useProject();
+  const issues = useScheduleIssues(workspace.id, {
+    project_id: project.id,
+    release_id: [release.id],
+  });
+  return (
+    <div className="grid gap-3 py-3 pl-6">
+      {release.notes ? (
+        <div className="max-w-prose">
+          <Markdown value={release.notes} workspaceId={workspace.id} />
+        </div>
+      ) : (
+        <p className="text-muted-foreground">{t("planning.release.noNotes")}</p>
+      )}
+      <h2 className="font-medium">{t("planning.release.issues")}</h2>
+      {issues.isPending && <ListSkeleton rows={3} />}
+      {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}
+      {issues.data?.items.length === 0 && (
+        <p className="text-muted-foreground">{t("planning.release.noIssues")}</p>
+      )}
+      <ul>
+        {issues.data?.items.map((issue) => {
+          const status = project.statuses.find((item) => item.id === issue.status_id);
+          return (
+            <li key={issue.id}>
+              <button
+                type="button"
+                onClick={() => openIssue(issue.key)}
+                className="flex h-8 w-full items-center gap-2 rounded-md px-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {status && <StatusIcon status={status} />}
+                <span className="shrink-0 text-muted-foreground tabular-nums">{issue.key}</span>
+                <span className="truncate">{issue.title}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function ReleaseDialog({ release, onClose }: { release: Release | null; onClose: () => void }) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent aria-describedby={undefined} className="max-h-[90dvh] overflow-y-auto">
+        <ReleaseForm release={release} onClose={onClose} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ReleaseForm({ release, onClose }: { release: Release | null; onClose: () => void }) {
+  const workspace = useWorkspace();
+  const project = useProject();
+  const save = useSaveRelease(workspace.id, project.id);
+  const [name, setName] = useState(release?.name ?? "");
+  const [notes, setNotes] = useState(release?.notes ?? "");
+  const [date, setDate] = useState(release?.release_date ?? null);
+  const [state, setState] = useState<ReleaseState>(release?.state ?? "planned");
+  const submit = release ? t("planning.release.save") : t("planning.release.create");
+  return (
+    <form
+      className="grid min-w-0 gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const input = { name: name.trim(), notes, release_date: date ?? "" };
+        save.mutate(
+          { id: release?.id, input: release ? { ...input, state } : input },
+          { onSuccess: onClose },
+        );
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>{release ? t("planning.release.editTitle") : submit}</DialogTitle>
+      </DialogHeader>
+      <TextField
+        label={t("planning.name")}
+        value={name}
+        maxLength={80}
+        required
+        onChange={(event) => setName(event.target.value)}
+      />
+      <div className="flex flex-wrap gap-2">
+        <DatePicker value={date} onChange={setDate} label={t("planning.release.date")} />
+        {release && (
+          <Choice
+            label={t("planning.release.state")}
+            value={state}
+            onChange={setState}
+            options={states.map((value) => ({ value, label: t(`planning.release.${value}`) }))}
+          />
+        )}
+      </div>
+      <Editor
+        value={notes}
+        onChange={setNotes}
+        placeholder={t("planning.release.notes")}
+        workspaceId={workspace.id}
+        compact
+      />
+      <FormError error={save.error} />
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose}>
+          {t("common.cancel")}
+        </Button>
+        <Button type="submit" pending={save.isPending} disabled={!name.trim()}>
+          {submit}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}

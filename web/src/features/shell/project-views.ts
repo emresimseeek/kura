@@ -6,6 +6,7 @@ import {
   CircleDashed,
   Columns3,
   IterationCw,
+  Package,
   Rows3,
 } from "lucide-react";
 import type { Project } from "@/api/types";
@@ -17,6 +18,7 @@ const views = [
   { to: "/w/$slug/p/$projectKey/calendar", label: "common.nav.calendar", icon: CalendarDays },
   { to: "/w/$slug/p/$projectKey/timeline", label: "common.nav.timeline", icon: ChartNoAxesGantt },
   { to: "/w/$slug/p/$projectKey/sprints", label: "common.nav.sprints", icon: IterationCw },
+  { to: "/w/$slug/p/$projectKey/releases", label: "planning.release.title", icon: Package },
   { to: "/w/$slug/p/$projectKey/reports", label: "common.nav.reports", icon: ChartSpline },
   { to: "/w/$slug/p/$projectKey/wiki/{-$pageId}", label: "common.nav.wiki", icon: BookOpen },
 ] as const;

@@ -282,6 +282,12 @@ const sprintsRoute = createRoute({
   component: screen(() => import("@/features/planning/routes/sprints")),
 });
 
+const releasesRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/releases",
+  component: screen(() => import("@/features/planning/routes/releases")),
+});
+
 const reportsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/reports",
@@ -517,6 +523,7 @@ const routeTree = rootRoute.addChildren([
         calendarRoute,
         timelineRoute,
         sprintsRoute,
+        releasesRoute,
         reportsRoute,
         projectWikiRoute,
       ]),

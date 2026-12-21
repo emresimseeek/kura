@@ -1,0 +1,304 @@
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { t } from "@/i18n";
+import { formatNumber } from "@/lib/format";
+
+export interface Series {
+  name: string;
+  /** null has no value yet. */
+  values: (number | null)[];
+  /** "solid" is what happened, "quiet" is what it is compared with. */
+  tone: "solid" | "quiet";
+}
+
+interface ChartProps {
+  kind: "line" | "bar";
+  title: string;
+  /** Names of the columns along the x axis. */
+  labels: string[];
+  labelHeading: string;
+  series: Series[];
+}
+
+const height = 240;
+const margin = { top: 8, right: 8, bottom: 24, left: 40 };
+
+function useWidth() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(600);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry?.contentRect.width) setWidth(entry.contentRect.width);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+/** A round step so that about four grid lines cover the largest value. */
+function ticks(largest: number): number[] {
+  const rough = Math.max(largest, 1) / 4;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step = Math.max(1, ([1, 2, 5, 10].find((n) => n * power >= rough) ?? 10) * power);
+  const count = Math.ceil(Math.max(largest, 1) / step);
+  return Array.from({ length: count + 1 }, (_, index) => index * step);
+}
+
+const shown = (value: number | null) =>
+  value === null ? "–" : formatNumber(Math.round(value * 10) / 10);
+
+/** A line or grouped bar chart with a tooltip, and the same numbers as a table. */
+export function Chart({ kind, title, labels, labelHeading, series }: ChartProps) {
+  const [ref, width] = useWidth();
+  const [active, setActive] = useState<number | null>(null);
+  const [table, setTable] = useState(false);
+  const marks = ticks(Math.max(0, ...series.flatMap((item) => item.values.map((v) => v ?? 0))));
+  const top = marks.at(-1) ?? 1;
+  const plotWidth = width - margin.left - margin.right;
+  const plotHeight = height - margin.top - margin.bottom;
+  const band = plotWidth / Math.max(labels.length, 1);
+  const x = (index: number) => margin.left + band * (index + 0.5);
+  const y = (value: number) => margin.top + plotHeight * (1 - value / top);
+  const every = Math.max(1, Math.ceil((labels.length * 64) / Math.max(plotWidth, 1)));
+  const barWidth = Math.max(2, Math.min(24, (band * 0.7) / series.length - 2));
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const next = active === null ? 0 : active + step;
+    setActive(Math.min(labels.length - 1, Math.max(0, next)));
+  };
+
+  const linePath = (values: (number | null)[]) =>
+    values
+      .map((value, index) =>
+        value === null
+          ? ""
+          : `${index === 0 || values[index - 1] === null ? "M" : "L"}${x(index)} ${y(value)}`,
+      )
+      .join("");
+
+  return (
+    <div className="grid min-w-0 gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ul className="flex flex-wrap gap-4 text-xs">
+          {series.map((item) => (
+            <li key={item.name} className="flex items-center gap-1.5">
+              <Swatch kind={kind} tone={item.tone} />
+              {item.name}
+            </li>
+          ))}
+        </ul>
+        <Button variant="outline" size="sm" aria-pressed={table} onClick={() => setTable(!table)}>
+          {table ? t("planning.report.showChart") : t("planning.report.showTable")}
+        </Button>
+      </div>
+      {table && <DataTable labels={labels} labelHeading={labelHeading} series={series} />}
+      <div ref={ref} className="relative" hidden={table}>
+        <svg
+          width={width}
+          height={height}
+          role="application"
+          aria-label={t("planning.report.chartLabel", { title })}
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: arrow keys read the values
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          onBlur={() => setActive(null)}
+          onPointerLeave={() => setActive(null)}
+          onPointerMove={(event) => {
+            const left = event.clientX - event.currentTarget.getBoundingClientRect().left;
+            const index = Math.floor((left - margin.left) / band);
+            setActive(index >= 0 && index < labels.length ? index : null);
+          }}
+          className="block rounded-md text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {marks.map((mark) => (
+            <g key={mark}>
+              <line
+                x1={margin.left}
+                x2={width - margin.right}
+                y1={y(mark)}
+                y2={y(mark)}
+                stroke="var(--border)"
+              />
+              <text
+                x={margin.left - 6}
+                y={y(mark) + 4}
+                textAnchor="end"
+                fill="var(--muted-foreground)"
+              >
+                {formatNumber(mark)}
+              </text>
+            </g>
+          ))}
+          {labels.map((label, index) =>
+            index % every === 0 ? (
+              <text
+                // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
+                key={index}
+                x={x(index)}
+                y={height - 6}
+                textAnchor="middle"
+                fill="var(--muted-foreground)"
+              >
+                {label.length > 10 ? `${label.slice(0, 9)}…` : label}
+              </text>
+            ) : null,
+          )}
+          {active !== null && (
+            <rect
+              x={x(active) - band / 2}
+              y={margin.top}
+              width={band}
+              height={plotHeight}
+              fill="var(--foreground)"
+              opacity={0.06}
+            />
+          )}
+          {series.map((item, at) =>
+            kind === "line" ? (
+              <g key={item.name}>
+                <path
+                  d={linePath(item.values)}
+                  fill="none"
+                  strokeWidth={2}
+                  stroke={item.tone === "solid" ? "var(--primary)" : "var(--muted-foreground)"}
+                  strokeDasharray={item.tone === "quiet" ? "4 4" : undefined}
+                />
+                {item.tone === "solid" &&
+                  item.values.map((value, index) =>
+                    value === null ? null : (
+                      <circle
+                        // biome-ignore lint/suspicious/noArrayIndexKey: a point is its position
+                        key={index}
+                        cx={x(index)}
+                        cy={y(value)}
+                        r={index === active ? 5 : 3}
+                        fill="var(--primary)"
+                        stroke="var(--background)"
+                      />
+                    ),
+                  )}
+              </g>
+            ) : (
+              item.values.map((value, index) => (
+                <rect
+                  // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its position
+                  key={`${item.name}-${index}`}
+                  x={x(index) + (at - series.length / 2) * (barWidth + 2) + 1}
+                  y={y(value ?? 0)}
+                  width={barWidth}
+                  height={y(0) - y(value ?? 0)}
+                  rx={2}
+                  fill={item.tone === "solid" ? "var(--primary)" : "var(--muted)"}
+                  stroke={item.tone === "solid" ? "none" : "var(--muted-foreground)"}
+                />
+              ))
+            ),
+          )}
+        </svg>
+        <div aria-live="polite">
+          {active !== null && (
+            <Tooltip left={x(active)} flip={x(active) > width / 2}>
+              <p className="font-medium">{labels[active]}</p>
+              {series.map((item) => (
+                <p key={item.name} className="flex justify-between gap-3 tabular-nums">
+                  <span className="text-muted-foreground">{item.name}</span>
+                  {shown(item.values[active] ?? null)}
+                </p>
+              ))}
+            </Tooltip>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Tooltip({ left, flip, children }: { left: number; flip: boolean; children: ReactNode }) {
+  return (
+    <div
+      className="pointer-events-none absolute top-2 min-w-32 rounded-lg border bg-popover px-2 py-1 text-popover-foreground text-xs shadow-md"
+      style={{ left, transform: flip ? "translateX(calc(-100% - 8px))" : "translateX(8px)" }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function Swatch({ kind, tone }: { kind: "line" | "bar"; tone: Series["tone"] }) {
+  const color = tone === "solid" ? "var(--primary)" : "var(--muted-foreground)";
+  return (
+    <svg width="16" height="10" aria-hidden="true">
+      {kind === "line" ? (
+        <line
+          x1="0"
+          x2="16"
+          y1="5"
+          y2="5"
+          stroke={color}
+          strokeWidth="2"
+          strokeDasharray={tone === "quiet" ? "4 4" : undefined}
+        />
+      ) : (
+        <rect
+          x="3.5"
+          y="0.5"
+          width="9"
+          height="9"
+          rx="2"
+          fill={tone === "solid" ? color : "var(--muted)"}
+          stroke={color}
+        />
+      )}
+    </svg>
+  );
+}
+
+function DataTable({
+  labels,
+  labelHeading,
+  series,
+}: Pick<ChartProps, "labels" | "labelHeading" | "series">) {
+  return (
+    <div className="max-h-80 overflow-auto">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{labelHeading}</TableHead>
+            {series.map((item) => (
+              <TableHead key={item.name} className="text-right">
+                {item.name}
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {labels.map((label, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
+            <TableRow key={index}>
+              <TableCell>{label}</TableCell>
+              {series.map((item) => (
+                <TableCell key={item.name} className="text-right tabular-nums">
+                  {shown(item.values[index] ?? null)}
+                </TableCell>
+              ))}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
