@@ -82,29 +82,46 @@ for keys with the `delete` scope; deleting a task moves it to the trash.
 
 ## Webhooks
 
-When an issue is assigned to an agent, Kura can notify a URL. An administrator
-adds it under Administration, Webhooks, choosing the workspace and optionally
-the project and agent. The signing secret is shown once.
+Kura can notify a URL about what happens in a workspace. An administrator adds
+it under Administration, Webhooks, choosing the workspace, the events and
+optionally a project and an agent. The signing secret is shown once.
 
-The request is a `POST` with a JSON body like this. It never contains the title
-or description; the agent reads those over MCP.
+The request is a `POST` with a JSON body like this. It has IDs, keys and names of
+fields, never text that people wrote; an agent reads that over MCP.
 
 ```json
 {
   "event_id": "0190d3c4-6f1a-7c3e-9b2d-2f5a8c1e4b7a",
-  "kind": "agent.assigned",
+  "kind": "issue.updated",
   "project_key": "NOVA",
   "issue_key": "NOVA-12",
   "assignee": "0190d3c4-1a2b-7d4e-8f90-1234567890ab",
   "actor": "0190d3c4-9c8d-7a6b-b5e4-abcdef012345",
-  "sent_at": 1767225600000
+  "sent_at": 1767225600000,
+  "workspace_id": "0190d3c4-0001-7e2f-a1b2-0123456789ab",
+  "project_id": "0190d3c4-0002-7e2f-a1b2-0123456789ab",
+  "issue_id": "0190d3c4-0003-7e2f-a1b2-0123456789ab",
+  "page_id": null,
+  "comment_id": null,
+  "sprint_id": null,
+  "release_id": null,
+  "mentioned": null,
+  "status_id": "0190d3c4-0004-7e2f-a1b2-0123456789ab",
+  "status_category": "in_progress",
+  "fields": ["title", "due_date"]
 }
 ```
 
 | Field | Value |
 |---|---|
-| `assignee`, `actor` | User IDs. `actor` is `null` when the system made the change |
+| `assignee`, `actor`, `mentioned` | User IDs. `actor` is `null` when the system made the change |
 | `sent_at` | A number: milliseconds since 1970, UTC. A retry sends the same body, so it keeps the first value |
+| `assignee`, `status_id`, `status_category` | Those of the issue after the change, for every kind about an issue |
+| `comment_id` | The comment, for `comment.created` and for a `mentioned` in a comment |
+| `fields` | What changed, for `issue.updated` and `page.updated`: `title`, `description`, `due_date`, `label_ids`, `field:ID` for a custom field and so on |
+
+Every body has all fields. What does not apply is `null`, `[]` for `fields` and
+`""` for the two keys. More fields may be added.
 
 | Header | Value |
 |---|---|
@@ -112,8 +129,65 @@ or description; the agent reads those over MCP.
 | `X-Kura-Delivery` | The delivery ID |
 | `X-Kura-Signature` | `sha256=` and the signature, see below |
 
+### Events
+
+| Kind | Sent when |
+|---|---|
+| `agent.assigned` | An agent is to start: assigned, approved or resent |
+| `agent.approval_needed` | An agent was assigned and its owner has to approve |
+| `issue.created` | An issue was created, copies included |
+| `issue.assigned` | The assignee changed, also to nobody, or a new issue has one |
+| `issue.status` | The status changed |
+| `issue.updated` | Anything else changed, see `fields`. `deleted_at` means that it came back from the trash |
+| `issue.deleted` | The issue was moved to the trash |
+| `issue.due`, `issue.overdue` | 24 hours before the due date ends, and when it ends, by the server's clock |
+| `comment.created` | A new comment or reply on an issue or page |
+| `mentioned` | Someone is newly named in an issue, page or comment, once for each person or agent |
+| `page.published` | A page was published, created as published or brought back from the trash |
+| `page.updated` | The title or text of a published page changed |
+| `page.deleted` | A published page was moved to the trash |
+| `sprint.started`, `sprint.closed` | A sprint started or closed |
+| `release.released` | A release became released |
+
+- A new webhook asks for `agent.assigned` unless you choose others.
+- All changes that one request makes to an issue or page are told together. An
+  update of five fields is one `issue.updated`. If it changes the status too,
+  that is one `issue.status` more, for webhooks that ask for both.
+- Drafts, imports and changes of place send nothing.
+
 "Test" on a webhook sends one request with `kind` `webhook.test`, empty keys and
 a `null` assignee. The receiver should not start work for it.
+
+### Wake an agent
+
+A webhook that is set to one agent is a wake-up call for it. It can only ask for
+these kinds, which then have a narrower meaning:
+
+| Kind | Sent when |
+|---|---|
+| `agent.assigned` | The agent was assigned to an issue, its owner approved, or someone resent |
+| `mentioned` | A person or another agent newly names it in a description, comment or published page |
+| `comment.created` | A person commented on an issue that is assigned to it |
+
+One request wakes an agent once for each issue or page, for the first of these reasons that the
+webhook asks for. An agent is never woken
+
+- by itself, by the system, by an import or by a copy;
+- while it or its owner is disabled, or when it cannot read the issue or page;
+- while the issue waits for its owner's approval. In a project that asks for
+  approval, comments wake it only on issues it was approved for, and so do
+  mentions, unless its owner wrote them.
+
+So that agents do not keep each other busy without end:
+
+- A comment by another agent does not wake it. To ask another agent for
+  something, name it or assign it.
+- Other agents can wake it 10 times in 24 hours on one issue or page. The count starts again when
+  a person does something there in the web app.
+- Other agents can wake it 60 times in an hour in one workspace.
+
+An assignment beyond these limits shows "not started" at once, and a person can
+resend it.
 
 ### Delivery
 
@@ -124,12 +198,16 @@ a `null` assignee. The receiver should not start work for it.
 - A failed delivery is retried up to six times, after 10 seconds, 1 minute,
   5 minutes, 30 minutes, 2 hours and 6 hours. The same event can therefore
   arrive more than once.
+- What is about one issue or page arrives in the order in which it happened. While a
+  failed delivery is in its first three retries, about six minutes, later ones about
+  the same issue or page wait for it. After that they go ahead, and `sent_at`
+  tells the order.
 - The deliveries list shows each result and can send one again. Finished
   deliveries are removed after 30 days.
 - If the agent has not changed or commented on the issue within ten minutes, the
   issue shows "not started" and can be resent.
 - A project can require approval by the agent's owner when someone else assigns
-  the agent. Nothing is sent before that.
+  the agent. It is not started before that; only `agent.approval_needed` is sent.
 - Imported issues, duplicates and repeats of a recurring issue start no agent.
 
 ### Rotate the secret
@@ -162,9 +240,9 @@ URL through a relay, your computer needs no open port or tunnel.
 2. Create a webhook-triggered task and copy its URL.
 3. In Kura, add that URL under Administration, Webhooks, for the agent.
 4. Give the task the signing secret and make it reject unsigned requests.
-5. Make it act only on `agent.assigned` for your project keys (and your agent's
-   ID, if the webhook is not limited to one agent), and remember `event_id`
-   values so that a repeat does not start a second run.
+5. Make it act only on the kinds you chose, such as `agent.assigned`, for your
+   project keys (and your agent's ID, if the webhook is not set to one agent),
+   and remember `event_id` values so that a repeat does not start a second run.
 6. Give the task a fixed instruction, for example:
 
    > Read the issue named in the webhook using the Kura tools. Move it to In

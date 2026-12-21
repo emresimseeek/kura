@@ -20,7 +20,8 @@ All notable changes are listed here. The format follows
 - Notifications in the app and by email, live updates and a calendar feed.
 - Burndown and velocity reports, status transition rules and recurring issues.
 - Administration: users, workspaces, settings, audit log and system state.
-- REST API, MCP server, scoped API keys, agent users and signed webhooks.
+- REST API, MCP server, scoped API keys, agent users and signed webhooks for
+  issues, comments, mentions, pages, sprints and releases.
 - Export to CSV, JSON and Markdown, and import from CSV and JSON.
 - Backup, restore and nightly backups; command line account recovery.
 - English and Turkish interface.

@@ -836,12 +836,12 @@ never text that people wrote:
 | `issue.created` | An issue was created, copies included |
 | `issue.assigned` | The assignee changed, also to nobody, or a new issue has one |
 | `issue.status` | The status changed |
-| `issue.updated` | Anything else changed. `fields` names it: `title`, `description`, `due_date`, `field:ID`, `archived_at` and so on. Once per request, not per field |
+| `issue.updated` | Anything else changed. `fields` names it: `title`, `description`, `due_date`, `field:ID`, `archived_at` and so on, `deleted_at` when it came back from the trash. Once per request, not per field |
 | `issue.deleted` | Moved to the trash. Permanent deletion sends nothing |
 | `issue.due`, `issue.overdue` | 24 hours before the due date ends, and when it ends, in the server's time zone; once for each due date of an open issue, whatever people chose for their reminders |
 | `comment.created` | A new comment or reply. `issue_id` or `page_id` says where |
 | `mentioned` | Someone is newly named in an issue, page or comment, once for each person or agent |
-| `page.published` | A page was published or created as published |
+| `page.published` | A page was published, created as published or, being published, restored from the trash |
 | `page.updated` | The title or text of a published page changed; `fields` names them |
 | `page.deleted` | A published page was moved to the trash |
 | `sprint.started`, `sprint.closed` | A sprint started or closed |
@@ -863,8 +863,14 @@ never text that people wrote:
   `needs_approval` where the project asks for that. In a project
   with `agent_approval`, a comment wakes it only on an issue it was approved for, and a mention there
   or by its owner.
-- One request wakes an agent at most once for each webhook: `agent.assigned` goes before
-  `mentioned`, and that before `comment.created`, among the kinds the webhook asks for.
+- One request wakes an agent at most once for each webhook and issue or page: `agent.assigned` goes
+  before `mentioned`, and that before `comment.created`, among the kinds the webhook asks for.
+- Other agents can wake an agent 10 times on one issue or page within 24 hours, counted anew after a
+  person did something there in the web app, and 60 times an hour in one workspace. An
+  assignment beyond that sets `not_started` at once, sends no `agent.assigned` to any webhook, and
+  people can resend it.
+- Deliveries of one webhook about one issue or page are sent in the order of the events. A failed one
+  holds back later ones during its first three retries, about six minutes.
 - Comments and mentions do not change `agent_state`. Only `agent.assigned` sets `queued`.
 
 ### Other rules

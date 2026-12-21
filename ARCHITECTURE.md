@@ -105,9 +105,11 @@ append-only and ordered, and it is the single source for:
 - notifications for watchers and mentioned people,
 - burndown and velocity, which therefore need no counters of their own.
 
-Webhooks use the same event ID, so a receiver can drop repeats. An assignment
-to an agent sends one signed request whose body holds keys and names, never the
-title or description; the agent reads those through MCP.
+Webhooks use the same event ID, so a receiver can drop repeats. Their deliveries
+are written at the end of the transaction, when everything a request did to an
+issue or page is known and can be told at once. The body of a request holds IDs,
+keys and names of fields, never text that people wrote; an agent reads that
+through MCP.
 
 ---
 
