@@ -55,6 +55,8 @@ export const issues = {
   "saved.name": "Name",
   "saved.replaces": "This replaces your filter “{name}”.",
   "saved.share": "Share with everyone who can see these issues",
+  "saved.edit": "Edit filter",
+  "saved.editDescription": "Change its name and who sees it. What it finds stays the same.",
   "saved.delete": "Delete filter",
   "saved.deleteDescription": "“{name}” is removed for everyone who uses it. The issues stay.",
 
@@ -236,23 +238,6 @@ export const issues = {
 
   // Comments
   "comments.title": "Comments",
-  "comments.empty": "No comments yet.",
-  "comments.hint": "Write a comment…",
-  "comments.replyHint": "Write a reply…",
-  "comments.add": "Add comment",
-  "comments.reply": "Reply",
-  "comments.edit": "Edit comment",
-  "comments.save": "Save comment",
-  "comments.edited": "edited",
-  "comments.resolve": "Resolve",
-  "comments.reopen": "Reopen",
-  "comments.resolved": {
-    one: "Resolved thread with {count} comment",
-    other: "Resolved thread with {count} comments",
-  },
-  "comments.deleted": "This comment was deleted.",
-  "comments.delete": "Delete comment",
-  "comments.deleteDescription": "This cannot be undone. Replies stay.",
 
   // History. The Turkish sentences keep names and values free of suffixes
   "history.title": "History",
@@ -293,6 +278,9 @@ export const issues = {
     "{actor} added this to the release {added} and took it out of {removed}",
   "history.linked": "{actor} linked {key}",
   "history.unlinked": "{actor} removed the link to {key}",
+  "history.urlAdded": "{actor} added the link {url}",
+  "history.urlChanged": "{actor} changed the link {url}",
+  "history.urlRemoved": "{actor} removed the link {url}",
   "history.fileAdded": "{actor} added the file {name}",
   "history.fileDeleted": "{actor} deleted the file {name}",
   "history.archived": "{actor} archived this issue",

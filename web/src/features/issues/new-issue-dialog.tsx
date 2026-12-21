@@ -172,9 +172,11 @@ function NewIssueForm({
   const lookup = useLookup(workspace.id, projects);
   const moreId = useId();
 
-  // Text that was given stays with this dialog. What someone typed survives closing it.
+  // What someone typed survives closing the dialog. Given text does so once it was edited, unless
+  // another text waits already.
   const given = options.title !== undefined || options.description !== undefined;
-  const [typed, setTyped] = useDraft<Text>("new-issue");
+  const [typed, setTyped, typedSent] = useDraft<Text>("new-issue");
+  const [free] = useState(typed === null);
   const [own, setOwn] = useState<Text>({
     title: options.title ?? "",
     description: options.description ?? "",
@@ -183,7 +185,7 @@ function NewIssueForm({
   const setText = (change: Partial<Text>) => {
     const next = { ...text, ...change };
     if (given) setOwn(next);
-    else setTyped(next.title || next.description ? next : null);
+    if (!given || free) setTyped(next.title || next.description ? next : null);
   };
 
   const [chosen, setValues] = useState(() => startValues(options, project));
@@ -234,8 +236,9 @@ function NewIssueForm({
           toast.success(t("issues.create.done", { key: issue.key }), {
             action: { label: t("issues.create.open"), onClick: () => openIssue(issue.key) },
           });
-          if (given) setOwn({ title: "", description: "" });
-          else setTyped(null);
+          // Text that was typed in the meantime is for the next one.
+          if (given) setOwn((now) => (now === text ? { title: "", description: "" } : now));
+          if (typed) typedSent(typed);
           setTried(false);
           setRound((count) => count + 1);
           onCreated(issue, more);

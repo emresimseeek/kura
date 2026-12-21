@@ -1,7 +1,14 @@
 import { CheckCircle2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount } from "@/api/account";
-import { useAddComment, useComments, useDeleteComment, useUpdateComment } from "@/api/issues";
+import {
+  type Owner,
+  useAddComment,
+  useAttach,
+  useComments,
+  useDeleteComment,
+  useUpdateComment,
+} from "@/api/discussion";
 import { useFindUser } from "@/api/members";
 import type { Comment } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -13,10 +20,9 @@ import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
-import { useUpload } from "./texts";
 
 interface CommentsProps {
-  issueId: string;
+  owner: Owner;
   workspaceId: string;
   /** Who can write may comment, reply and resolve threads. */
   editable: boolean;
@@ -24,8 +30,9 @@ interface CommentsProps {
   canModerate: boolean;
 }
 
+/** The comments of an issue or a wiki page, with their replies. */
 export function Comments(props: CommentsProps) {
-  const comments = useComments(props.issueId);
+  const comments = useComments(props.owner);
   const all = comments.data ?? [];
   const threads = all.filter((comment) => comment.parent_id === null);
 
@@ -38,7 +45,7 @@ export function Comments(props: CommentsProps) {
   return (
     <div className="grid gap-4">
       {threads.length === 0 && (
-        <p className="text-muted-foreground">{t("issues.comments.empty")}</p>
+        <p className="text-muted-foreground">{t("common.comments.empty")}</p>
       )}
       {threads.length > 0 && (
         <ul className="grid gap-4">
@@ -57,15 +64,20 @@ export function Comments(props: CommentsProps) {
   );
 }
 
+const replyDraft = (parentId: string) => `comment.${parentId}`;
+
 function Thread({
   first,
   replies,
   ...props
 }: CommentsProps & { first: Comment; replies: Comment[] }) {
-  const update = useUpdateComment();
+  const update = useUpdateComment(props.owner);
   const resolved = first.resolved_at !== null;
-  const [open, setOpen] = useState(!resolved);
-  const [replying, setReplying] = useState(false);
+  // A reply that was not sent is still there after coming back.
+  const [reply] = useDraft<string>(replyDraft(first.id));
+  const [open, setOpen] = useState(!resolved || reply !== null);
+  const [answering, setAnswering] = useState(false);
+  const replying = props.editable && (answering || reply !== null);
 
   const resolve = () => {
     update.mutate({ id: first.id, resolved: !resolved }, { onSuccess: () => setOpen(resolved) });
@@ -80,7 +92,7 @@ function Thread({
           onClick={() => setOpen(true)}
         >
           <CheckCircle2 aria-hidden="true" />
-          {t("issues.comments.resolved", { count: replies.length + 1 })}
+          {t("common.comments.resolved", { count: replies.length + 1 })}
         </Button>
       </li>
     );
@@ -97,18 +109,18 @@ function Thread({
           ))}
           {replying && (
             <li>
-              <CommentForm {...props} parentId={first.id} onDone={() => setReplying(false)} />
+              <CommentForm {...props} parentId={first.id} onDone={() => setAnswering(false)} />
             </li>
           )}
         </ul>
       )}
       {props.editable && !replying && (
         <div className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={() => setReplying(true)}>
-            {t("issues.comments.reply")}
+          <Button variant="ghost" size="sm" onClick={() => setAnswering(true)}>
+            {t("common.comments.reply")}
           </Button>
           <Button variant="ghost" size="sm" pending={update.isPending} onClick={resolve}>
-            {t(resolved ? "issues.comments.reopen" : "issues.comments.resolve")}
+            {t(resolved ? "common.comments.reopen" : "common.comments.resolve")}
           </Button>
         </div>
       )}
@@ -117,7 +129,7 @@ function Thread({
 }
 
 function CommentItem({
-  issueId,
+  owner,
   workspaceId,
   editable,
   canModerate,
@@ -125,20 +137,20 @@ function CommentItem({
 }: CommentsProps & { comment: Comment }) {
   const account = useAccount();
   const author = useFindUser(workspaceId)(comment.author_id);
-  const update = useUpdateComment();
-  const remove = useDeleteComment();
-  const upload = useUpload(issueId);
-  const [editing, setEditing] = useDraft<string>(`comment-edit.${comment.id}`);
+  const update = useUpdateComment(owner);
+  const remove = useDeleteComment(owner);
+  const upload = useAttach(owner);
+  const [editing, setEditing, editSent] = useDraft<string>(`comment-edit.${comment.id}`);
   const [deleting, setDeleting] = useState(false);
   const own = comment.author_id === account.id;
 
   if (comment.author_id === null && comment.body === "") {
-    return <p className="text-muted-foreground">{t("issues.comments.deleted")}</p>;
+    return <p className="text-muted-foreground">{t("common.comments.deleted")}</p>;
   }
 
   const save = () => {
     if (!editing?.trim()) return;
-    update.mutate({ id: comment.id, body: editing }, { onSuccess: () => setEditing(null) });
+    update.mutate({ id: comment.id, body: editing }, { onSuccess: () => editSent(editing) });
   };
 
   return (
@@ -152,7 +164,7 @@ function CommentItem({
         />
         {comment.edited_at !== null && (
           <span className="shrink-0 text-muted-foreground text-xs">
-            {t("issues.comments.edited")}
+            {t("common.comments.edited")}
           </span>
         )}
         {editable && editing === null && (own || canModerate) && (
@@ -179,7 +191,7 @@ function CommentItem({
             onSubmit={save}
             onUpload={upload}
             workspaceId={workspaceId}
-            placeholder={t("issues.comments.edit")}
+            placeholder={t("common.comments.edit")}
           />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setEditing(null)}>
@@ -192,7 +204,7 @@ function CommentItem({
               disabled={!editing.trim()}
               onClick={save}
             >
-              {t("issues.comments.save")}
+              {t("common.comments.save")}
             </Button>
           </div>
         </div>
@@ -200,9 +212,9 @@ function CommentItem({
       <ConfirmDialog
         open={deleting}
         onOpenChange={setDeleting}
-        title={t("issues.comments.delete")}
-        description={t("issues.comments.deleteDescription")}
-        confirmLabel={t("issues.comments.delete")}
+        title={t("common.comments.delete")}
+        description={t("common.comments.deleteDescription")}
+        confirmLabel={t("common.comments.delete")}
         onConfirm={() => remove.mutateAsync(comment.id)}
       />
     </article>
@@ -210,14 +222,14 @@ function CommentItem({
 }
 
 function CommentForm({
-  issueId,
+  owner,
   workspaceId,
   parentId,
   onDone,
 }: CommentsProps & { parentId?: string; onDone?: () => void }) {
-  const add = useAddComment(issueId);
-  const upload = useUpload(issueId);
-  const [draft, setDraft] = useDraft<string>(`comment.${parentId ?? issueId}`);
+  const add = useAddComment(owner);
+  const upload = useAttach(owner);
+  const [draft, setDraft, draftSent] = useDraft<string>(replyDraft(parentId ?? owner.id));
   // The editor starts again after sending.
   const [sent, setSent] = useState(0);
   const body = draft ?? "";
@@ -228,7 +240,7 @@ function CommentForm({
       { body, parent_id: parentId },
       {
         onSuccess: () => {
-          setDraft(null);
+          draftSent(body);
           setSent((count) => count + 1);
           onDone?.();
         },
@@ -246,7 +258,7 @@ function CommentForm({
         onSubmit={send}
         onUpload={upload}
         workspaceId={workspaceId}
-        placeholder={t(parentId ? "issues.comments.replyHint" : "issues.comments.hint")}
+        placeholder={t(parentId ? "common.comments.replyHint" : "common.comments.hint")}
       />
       <FormError error={add.error} />
       <div className="flex justify-end gap-2">
@@ -269,7 +281,7 @@ function CommentForm({
           disabled={!body.trim()}
           onClick={send}
         >
-          {t(parentId ? "issues.comments.reply" : "issues.comments.add")}
+          {t(parentId ? "common.comments.reply" : "common.comments.add")}
         </Button>
       </div>
     </div>

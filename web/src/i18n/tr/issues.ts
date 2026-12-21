@@ -58,6 +58,8 @@ export const issues: Translation<typeof english> = {
   "saved.name": "Ad",
   "saved.replaces": "“{name}” filtrenin yerine geçer.",
   "saved.share": "Bu issue'ları görebilen herkesle paylaş",
+  "saved.edit": "Filtreyi düzenle",
+  "saved.editDescription": "Adını ve kimlerin göreceğini değiştir. Bulduğu issue'lar aynı kalır.",
   "saved.delete": "Filtreyi sil",
   "saved.deleteDescription": "“{name}” onu kullanan herkes için silinir. Issue'lar kalır.",
 
@@ -234,20 +236,6 @@ export const issues: Translation<typeof english> = {
 
   // Comments
   "comments.title": "Yorumlar",
-  "comments.empty": "Henüz yorum yok.",
-  "comments.hint": "Yorum yaz…",
-  "comments.replyHint": "Yanıt yaz…",
-  "comments.add": "Yorum ekle",
-  "comments.reply": "Yanıtla",
-  "comments.edit": "Yorumu düzenle",
-  "comments.save": "Yorumu kaydet",
-  "comments.edited": "düzenlendi",
-  "comments.resolve": "Çözüldü olarak işaretle",
-  "comments.reopen": "Yeniden aç",
-  "comments.resolved": "Çözülen konuşma, {count} yorum",
-  "comments.deleted": "Bu yorum silindi.",
-  "comments.delete": "Yorumu sil",
-  "comments.deleteDescription": "Bu işlem geri alınamaz. Yanıtlar kalır.",
 
   // History. The Turkish sentences keep names and values free of suffixes
   "history.title": "Geçmiş",
@@ -289,6 +277,9 @@ export const issues: Translation<typeof english> = {
     "{actor} release'leri değiştirdi. Eklenen: {added}. Çıkarılan: {removed}",
   "history.linked": "{actor} issue bağladı: {key}",
   "history.unlinked": "{actor} bağlantıyı kaldırdı: {key}",
+  "history.urlAdded": "{actor} bağlantı ekledi: {url}",
+  "history.urlChanged": "{actor} bağlantıyı değiştirdi: {url}",
+  "history.urlRemoved": "{actor} bağlantıyı kaldırdı: {url}",
   "history.fileAdded": "{actor} dosya ekledi: {name}",
   "history.fileDeleted": "{actor} dosya sildi: {name}",
   "history.archived": "{actor} bu issue'yu arşivledi",

@@ -2,6 +2,7 @@ import { use, useMemo } from "react";
 import { useIssue, useUpdateIssue } from "@/api/issues";
 import { canWriteProject, useProjectDetail } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
+import { Comments } from "@/components/comments";
 import { ErrorState } from "@/components/error-state";
 import { TextSkeleton } from "@/components/skeletons";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -10,7 +11,6 @@ import { t } from "@/i18n";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useLookup, useProjectDetails } from "../lookup";
-import { Comments } from "./comments";
 import { History } from "./history";
 import { Notices } from "./notices";
 import { SurfaceContext } from "./parts";
@@ -129,7 +129,7 @@ function Loaded({
           </TabsList>
           <TabsContent value="comments">
             <Comments
-              issueId={issue.id}
+              owner={{ kind: "issue", id: issue.id }}
               workspaceId={workspaceId}
               editable={editable}
               canModerate={project.access === "manage"}

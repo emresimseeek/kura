@@ -1,12 +1,13 @@
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { Bell, BellOff, History } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
-import { fileUrl } from "@/api/client";
+import { useAttach } from "@/api/discussion";
 import { limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
 import { usePurge } from "@/api/planning";
 import type { Page } from "@/api/types";
-import { usePage, usePageFiles, useRestorePage, useUpdatePage, useWatchPage } from "@/api/wiki";
+import { usePage, useRestorePage, useUpdatePage, useWatchPage } from "@/api/wiki";
+import { Comments } from "@/components/comments";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, type EditorSelection, Markdown } from "@/components/editor";
 import { ErrorState, FormError } from "@/components/error-state";
@@ -25,7 +26,6 @@ import { modKey } from "@/lib/platform";
 import { HistoryDialog } from "./history-dialog";
 import { outline } from "./outline";
 import { PageActions } from "./page-actions";
-import { PageComments } from "./page-comments";
 import { IconPicker, PageIcon } from "./page-icon";
 import { LinkedFrom, LinkedIssues, PageFiles, PageLabels, Section } from "./page-meta";
 import { useWiki } from "./space";
@@ -82,7 +82,7 @@ function LoadedPage({ page }: { page: Page }) {
   const update = useUpdatePage(page.id);
   const restore = useRestorePage(page.id);
   const watch = useWatchPage(page.id);
-  const { upload } = usePageFiles(page.id);
+  const attach = useAttach({ kind: "page", id: page.id });
   const [history, setHistory] = useState(false);
   const [purging, setPurging] = useState(false);
   const purge = usePurge(wiki.workspaceId);
@@ -229,10 +229,7 @@ function LoadedPage({ page }: { page: Page }) {
                 onSubmit={draft.save}
                 placeholder={t("wiki.page.body")}
                 workspaceId={wiki.workspaceId}
-                onUpload={async (file) => {
-                  const stored = await upload.mutateAsync(file);
-                  return { url: fileUrl(stored.id), name: stored.name };
-                }}
+                onUpload={attach}
                 onSelectionAction={(selection) => void createIssue(selection)}
               />
             ) : page.body ? (
@@ -246,7 +243,14 @@ function LoadedPage({ page }: { page: Page }) {
             <LinkedIssues page={page} />
             <LinkedFrom page={page} />
             <PageFiles page={page} />
-            <PageComments pageId={page.id} />
+            <Section title={t("wiki.comments.title")}>
+              <Comments
+                owner={{ kind: "page", id: page.id }}
+                workspaceId={wiki.workspaceId}
+                editable={editable}
+                canModerate={wiki.canManage}
+              />
+            </Section>
           </div>
         </div>
       </article>

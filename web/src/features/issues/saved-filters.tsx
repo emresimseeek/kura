@@ -1,7 +1,10 @@
-import { Bookmark, Trash2 } from "lucide-react";
+import { Bookmark, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { useAccount } from "@/api/account";
 import { useDeleteFilter, useSavedFilters, useSaveFilter } from "@/api/issues";
+import { limits } from "@/api/limits";
+import { useWorkspaceAccess } from "@/api/members";
+import { canManageProject, useProjectDetail } from "@/api/projects";
 import type { SavedFilter } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
@@ -26,6 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Label } from "@/components/ui/label";
+import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { fold } from "@/lib/text";
@@ -42,7 +46,9 @@ export function SavedFilters({ workspaceId, projectId, filters, onChange }: Save
   const account = useAccount();
   const saved = useSavedFilters(workspaceId);
   const remove = useDeleteFilter(workspaceId);
-  const [saving, setSaving] = useState(false);
+  const workspaceAccess = useWorkspaceAccess(useWorkspace());
+  const project = useProjectDetail(projectId).data;
+  const [saving, setSaving] = useState<"new" | SavedFilter | null>(null);
   const [deleting, setDeleting] = useState<SavedFilter | null>(null);
 
   // Statuses and types belong to a project, so a filter only fits where it was made.
@@ -50,6 +56,9 @@ export function SavedFilters({ workspaceId, projectId, filters, onChange }: Save
   const current = hasFilters(filters)
     ? fitting.find((item) => sameFilters(readFilters(item.query), filters))
     : undefined;
+  const own = current?.owner_id === account.id;
+  // Whoever manages the place can also remove what others shared there.
+  const manages = projectId ? project && canManageProject(project) : workspaceAccess.manage;
 
   return (
     <>
@@ -85,12 +94,18 @@ export function SavedFilters({ workspaceId, projectId, filters, onChange }: Save
           <DropdownMenuSeparator />
           <DropdownMenuItem
             disabled={!hasFilters(filters) || current !== undefined}
-            onSelect={() => setSaving(true)}
+            onSelect={() => setSaving("new")}
           >
             <Bookmark aria-hidden="true" />
             {t("issues.saved.save")}
           </DropdownMenuItem>
-          {current && current.owner_id === account.id && (
+          {current && own && (
+            <DropdownMenuItem onSelect={() => setSaving(current)}>
+              <Pencil aria-hidden="true" />
+              {t("issues.saved.edit")}
+            </DropdownMenuItem>
+          )}
+          {current && (own || manages) && (
             <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(current)}>
               <Trash2 aria-hidden="true" />
               {t("issues.saved.delete")}
@@ -98,14 +113,15 @@ export function SavedFilters({ workspaceId, projectId, filters, onChange }: Save
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Dialog open={saving} onOpenChange={setSaving}>
+      <Dialog open={saving !== null} onOpenChange={(open) => !open && setSaving(null)}>
         <DialogContent>
           <SaveForm
             workspaceId={workspaceId}
             projectId={projectId}
             filters={filters}
+            edited={saving === "new" ? null : saving}
             own={fitting.filter((item) => item.owner_id === account.id)}
-            onDone={() => setSaving(false)}
+            onDone={() => setSaving(null)}
           />
         </DialogContent>
       </Dialog>
@@ -125,21 +141,26 @@ function SaveForm({
   workspaceId,
   projectId,
   filters,
+  edited,
   own,
   onDone,
 }: {
   workspaceId: string;
   projectId: string | undefined;
   filters: IssueFilters;
+  /** The filter whose name and sharing change, or null to save the current filters. */
+  edited: SavedFilter | null;
   own: SavedFilter[];
   onDone: () => void;
 }) {
   const save = useSaveFilter(workspaceId);
-  const [name, setName] = useState("");
-  const [shared, setShared] = useState(false);
+  const [name, setName] = useState(edited?.name ?? "");
+  const [chosen, setShared] = useState<boolean>();
   const [missing, setMissing] = useState(false);
   const sharedId = useId();
-  const existing = own.find((item) => fold(item.name) === fold(name.trim()));
+  const existing = edited ?? own.find((item) => fold(item.name) === fold(name.trim()));
+  const shared = chosen ?? existing?.is_shared ?? false;
+  const title = t(edited ? "issues.saved.edit" : "issues.saved.save");
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -147,23 +168,31 @@ function SaveForm({
       setMissing(true);
       return;
     }
-    const input = { name: name.trim(), query: writeFilters(filters), is_shared: shared };
-    save.mutate(existing ? { id: existing.id, ...input } : { ...input, project_id: projectId }, {
-      onSuccess: onDone,
-    });
+    save.mutate(
+      {
+        name: name.trim(),
+        is_shared: shared,
+        ...(!edited && { query: writeFilters(filters) }),
+        ...(existing ? { id: existing.id } : { project_id: projectId }),
+      },
+      { onSuccess: onDone },
+    );
   };
 
   return (
     <form onSubmit={submit} className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>{t("issues.saved.save")}</DialogTitle>
-        <DialogDescription>{t("issues.saved.saveDescription")}</DialogDescription>
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription>
+          {t(edited ? "issues.saved.editDescription" : "issues.saved.saveDescription")}
+        </DialogDescription>
       </DialogHeader>
       <TextField
         label={t("issues.saved.name")}
+        maxLength={limits.name}
         value={name}
         autoComplete="off"
-        description={existing && t("issues.saved.replaces", { name: existing.name })}
+        description={!edited && existing && t("issues.saved.replaces", { name: existing.name })}
         error={missing && !name.trim() ? t("common.required") : undefined}
         onChange={(event) => setName(event.target.value)}
       />
@@ -178,7 +207,7 @@ function SaveForm({
       <FormError error={save.error} />
       <DialogFooter>
         <Button type="submit" pending={save.isPending}>
-          {t("issues.saved.save")}
+          {edited ? t("common.save") : title}
         </Button>
       </DialogFooter>
     </form>

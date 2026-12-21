@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { IconPicker, PageIcon } from "./page-icon";
 
@@ -134,14 +135,22 @@ function TemplateForm({ workspaceId, projectId, template, onDone }: TemplateForm
   const { save } = useTemplateChanges(workspaceId);
   const [name, setName] = useState(template?.name ?? "");
   const [icon, setIcon] = useState(template?.icon ?? "");
-  const [body, setBody] = useState(template?.body ?? "");
+  // The long part survives closing the dialog.
+  const [draft, setDraft] = useDraft<string>(
+    `template.${template?.id ?? projectId ?? workspaceId}`,
+  );
+  const body = draft ?? template?.body ?? "";
   const bodyLabel = useId();
 
+  const discard = () => {
+    setDraft(null);
+    onDone();
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     save.mutate(
       { id: template?.id, name: name.trim(), icon, body, project_id: projectId },
-      { onSuccess: onDone },
+      { onSuccess: discard },
     );
   };
 
@@ -163,14 +172,14 @@ function TemplateForm({ workspaceId, projectId, template, onDone }: TemplateForm
         <Label id={bodyLabel}>{t("wiki.templates.body")}</Label>
         <Editor
           value={body}
-          onChange={setBody}
+          onChange={setDraft}
           workspaceId={workspaceId}
           placeholder={t("wiki.templates.body")}
         />
       </fieldset>
       <FormError error={save.error} />
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onDone}>
+        <Button type="button" variant="outline" onClick={discard}>
           {t("common.cancel")}
         </Button>
         <Button type="submit" pending={save.isPending} disabled={!name.trim()}>

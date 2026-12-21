@@ -1,7 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { Ban, IterationCw, Plus } from "lucide-react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
-import { type IssueUpdate, useIssues, useMoveIssue, useUpdateIssue } from "@/api/issues";
+import {
+  aboveFirst,
+  type IssueUpdate,
+  useIssues,
+  useMoveIssue,
+  useUpdateIssue,
+} from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, IssueQuery, ProjectDetail, Sprint, Status } from "@/api/types";
@@ -242,7 +248,7 @@ function Board({ project, issues, laneBy, lookup, create }: BoardProps) {
   const onDrop = (cell: string, moving: Issue[], after: Issue | null) => {
     const { lane, status } = readCell(cell);
     if (!lane || !status) return;
-    let previous = after;
+    let previous = after ?? aboveFirst(cellItems(lane, status), issues, moving);
     for (const issue of moving) {
       const status_id = issue.status_id === status.id ? undefined : status.id;
       move.mutate({ id: issue.id, after: previous, ...(status_id && { status_id }) });

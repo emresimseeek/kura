@@ -209,4 +209,23 @@ export const common = {
   "drag.dropped": "Dropped {name}",
   "drag.cancelled": "Moving {name} was cancelled",
   "nav.activity": "Activity",
+
+  // Comments of issues and pages
+  "comments.empty": "No comments yet.",
+  "comments.hint": "Write a comment…",
+  "comments.replyHint": "Write a reply…",
+  "comments.add": "Add comment",
+  "comments.reply": "Reply",
+  "comments.edit": "Edit comment",
+  "comments.save": "Save comment",
+  "comments.edited": "edited",
+  "comments.resolve": "Resolve",
+  "comments.reopen": "Reopen",
+  "comments.resolved": {
+    one: "Resolved thread with {count} comment",
+    other: "Resolved thread with {count} comments",
+  },
+  "comments.deleted": "This comment was deleted.",
+  "comments.delete": "Delete comment",
+  "comments.deleteDescription": "This cannot be undone. Replies stay.",
 } as const;

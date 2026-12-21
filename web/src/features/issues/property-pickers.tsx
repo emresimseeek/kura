@@ -2,9 +2,9 @@ import { CircleSlash } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { useIssues } from "@/api/issues";
 import { useCreateLabel, useLabels } from "@/api/labels";
+import { useWorkspaceAccess } from "@/api/members";
 import { useReleases, useSprints } from "@/api/planning";
 import type { Issue, IssueQuery, Priority, ProjectDetail, Sprint } from "@/api/types";
-import { canWriteWorkspace } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { ColorDot } from "@/components/label-badge";
@@ -121,6 +121,7 @@ export function LabelPicker(props: {
   trigger: ReactElement;
 }) {
   const workspace = useWorkspace();
+  const access = useWorkspaceAccess(workspace);
   const labels = useLabels(workspace.id).data ?? [];
   const create = useCreateLabel(workspace.id);
   const add = (name: string) => {
@@ -141,7 +142,7 @@ export function LabelPicker(props: {
       }))}
       value={props.value}
       onChange={props.onChange}
-      onCreate={canWriteWorkspace(workspace) ? add : undefined}
+      onCreate={access.writeShared ? add : undefined}
       trigger={props.trigger}
     />
   );

@@ -156,6 +156,11 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return after
           ? t("issues.history.linked", { actor, key: issueName(after) })
           : t("issues.history.unlinked", { actor, key: issueName(before ?? "") });
+      case "urls":
+        if (before && after) return t("issues.history.urlChanged", { actor, url: after });
+        return after
+          ? t("issues.history.urlAdded", { actor, url: after })
+          : t("issues.history.urlRemoved", { actor, url: before ?? "" });
       case "files":
         return after
           ? t("issues.history.fileAdded", { actor, name: after })

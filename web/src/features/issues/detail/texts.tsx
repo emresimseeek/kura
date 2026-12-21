@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { use, useRef, useState } from "react";
-import { useSaveIssueTexts, useUploadFile } from "@/api/issues";
+import { useAttach } from "@/api/discussion";
+import { useSaveIssueTexts } from "@/api/issues";
 import { byteLength, limits } from "@/api/limits";
 import type { IssueDetail } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -130,7 +131,7 @@ interface DescriptionFieldProps {
 }
 
 export function DescriptionField({ issue, texts, editable, workspaceId }: DescriptionFieldProps) {
-  const upload = useUpload(issue.id);
+  const upload = useAttach({ kind: "issue", id: issue.id });
 
   if (!editable) {
     return issue.description ? (
@@ -168,15 +169,6 @@ function splitSelection(text: string): { title: string; description: string } {
   return {
     title: first.replace(/^[#>*\-\s]+/, "").slice(0, limits.title),
     description: rest.join("\n").trim(),
-  };
-}
-
-/** Stores files that are pasted into or dropped on an editor. */
-export function useUpload(issueId: string) {
-  const upload = useUploadFile(issueId, { silent: false });
-  return async (file: File) => {
-    const stored = await upload.mutateAsync(file);
-    return { url: stored.url, name: stored.name };
   };
 }
 

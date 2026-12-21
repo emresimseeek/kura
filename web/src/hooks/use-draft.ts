@@ -5,11 +5,18 @@ import { readDraft, useDraftValue, writeDraft } from "@/lib/drafts";
 
 /**
  * Unsaved input that survives closing the page, for example useDraft<string>(`comment.${issue.id}`).
- * Set null once it is saved or dropped.
+ * Set null once it is dropped. Once it is saved, call the third function with what was sent: text
+ * that was typed while the request ran stays.
  */
-export function useDraft<T>(name: string): [value: T | null, set: (value: T | null) => void] {
+export function useDraft<T>(
+  name: string,
+): [value: T | null, set: (value: T | null) => void, sent: (value: T) => void] {
   const key = `${useAccount().id}.${name}`;
-  return [useDraftValue<T>(key), (value) => writeDraft(key, value)];
+  const set = (value: T | null) => writeDraft(key, value);
+  const sent = (value: T) => {
+    if (readDraft<T>(key) === value) set(null);
+  };
+  return [useDraftValue<T>(key), set, sent];
 }
 
 /** The title and text of an issue or page, as the server has them. */

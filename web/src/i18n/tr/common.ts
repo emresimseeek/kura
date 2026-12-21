@@ -211,4 +211,20 @@ export const common: Translation<typeof english> = {
   "drag.dropped": "{name} bırakıldı",
   "drag.cancelled": "{name} taşıma iptal edildi",
   "nav.activity": "Hareketler",
+
+  // Comments of issues and pages
+  "comments.empty": "Henüz yorum yok.",
+  "comments.hint": "Yorum yaz…",
+  "comments.replyHint": "Yanıt yaz…",
+  "comments.add": "Yorum ekle",
+  "comments.reply": "Yanıtla",
+  "comments.edit": "Yorumu düzenle",
+  "comments.save": "Yorumu kaydet",
+  "comments.edited": "düzenlendi",
+  "comments.resolve": "Çözüldü olarak işaretle",
+  "comments.reopen": "Yeniden aç",
+  "comments.resolved": "Çözülen konuşma, {count} yorum",
+  "comments.deleted": "Bu yorum silindi.",
+  "comments.delete": "Yorumu sil",
+  "comments.deleteDescription": "Bu işlem geri alınamaz. Yanıtlar kalır.",
 };

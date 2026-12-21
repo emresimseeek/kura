@@ -8,7 +8,6 @@ import {
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
-  Comment,
   IssueList,
   Page,
   PageCreate,
@@ -195,36 +194,6 @@ export function usePageFiles(pageId: string) {
       mutationFn: (fileId: string) => api.delete(`/files/${fileId}`),
       meta: { silent: true },
       onSuccess: refresh,
-    }),
-  };
-}
-
-export function usePageComments(pageId: string) {
-  return useQuery({
-    queryKey: keys.pageComments(pageId),
-    queryFn: ({ signal }) => api.get<Comment[]>(`/pages/${pageId}/comments`, undefined, signal),
-  });
-}
-
-export function usePageCommentChanges(pageId: string) {
-  const queryClient = useQueryClient();
-  const onSuccess = () => queryClient.invalidateQueries({ queryKey: keys.pageComments(pageId) });
-  return {
-    add: useMutation({
-      mutationFn: (input: { body: string; parent_id?: string }) =>
-        api.post(`/pages/${pageId}/comments`, input),
-      meta: { silent: true },
-      onSuccess,
-    }),
-    update: useMutation({
-      mutationFn: ({ id, ...input }: { id: string; body?: string; resolved?: boolean }) =>
-        api.patch(`/comments/${id}`, input),
-      onSuccess,
-    }),
-    remove: useMutation({
-      mutationFn: (id: string) => api.delete(`/comments/${id}`),
-      meta: { silent: true },
-      onSuccess,
     }),
   };
 }

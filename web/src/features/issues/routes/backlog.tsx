@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
-import { compareRank, useIssues, useMoveIssue } from "@/api/issues";
+import { aboveFirst, compareRank, useIssues, useMoveIssue } from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, IssueQuery, ProjectDetail, Sprint } from "@/api/types";
@@ -156,7 +156,9 @@ function Backlog({
   };
 
   const onDrop = (sectionId: string, moving: Issue[], after: Issue | null) => {
-    let previous = after;
+    const items = sections.find((section) => section.id === sectionId)?.items ?? [];
+    const all = sections.flatMap((section) => section.items);
+    let previous = after ?? aboveFirst(items, all, moving);
     for (const issue of moving) {
       const stays = (issue.sprint_id ?? backlogId) === sectionId;
       const status_id = stays ? undefined : statusFor(issue, sectionId);

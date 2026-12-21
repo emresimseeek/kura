@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dialog";
 import { CutOffNotice, openIssue } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { IssueProgress } from "../progress";
@@ -198,9 +199,15 @@ function ReleaseForm({ release, onClose }: { release: Release | null; onClose: (
   const project = useProject();
   const save = useSaveRelease(workspace.id, project.id);
   const [name, setName] = useState(release?.name ?? "");
-  const [notes, setNotes] = useState(release?.notes ?? "");
+  // The long part survives closing the dialog.
+  const [draft, setDraft] = useDraft<string>(`release.${release?.id ?? project.id}`);
+  const notes = draft ?? release?.notes ?? "";
   const [date, setDate] = useState(release?.release_date ?? null);
   const [state, setState] = useState<ReleaseState>(release?.state ?? "planned");
+  const discard = () => {
+    setDraft(null);
+    onClose();
+  };
   const submit = release ? t("planning.release.save") : t("planning.release.create");
   return (
     <form
@@ -210,7 +217,7 @@ function ReleaseForm({ release, onClose }: { release: Release | null; onClose: (
         const input = { name: name.trim(), notes, release_date: date ?? "" };
         save.mutate(
           { id: release?.id, input: release ? { ...input, state } : input },
-          { onSuccess: onClose },
+          { onSuccess: discard },
         );
       }}
     >
@@ -237,14 +244,14 @@ function ReleaseForm({ release, onClose }: { release: Release | null; onClose: (
       </div>
       <Editor
         value={notes}
-        onChange={setNotes}
+        onChange={setDraft}
         placeholder={t("planning.release.notes")}
         workspaceId={workspace.id}
         compact
       />
       <FormError error={save.error} />
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose}>
+        <Button type="button" variant="outline" onClick={discard}>
           {t("common.cancel")}
         </Button>
         <Button type="submit" pending={save.isPending} disabled={!name.trim()}>

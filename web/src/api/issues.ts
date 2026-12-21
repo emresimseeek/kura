@@ -13,7 +13,6 @@ import { limits } from "./limits";
 import type {
   BulkIssues,
   BulkResult,
-  Comment,
   HistoryEvent,
   Issue,
   IssueCreate,
@@ -52,6 +51,22 @@ const pending = new Set<Patch>();
 export function compareRank(a: Issue, b: Issue): number {
   if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1;
   return a.id < b.id ? -1 : 1;
+}
+
+/**
+ * The issue to follow for a place directly above the first of these, given the whole project. A
+ * list shows only a part of the one order, and null would put an issue above all the others too.
+ */
+export function aboveFirst(
+  items: Issue[],
+  project: Issue[],
+  moving: Issue[],
+): Issue | null | undefined {
+  const rest = (issue: Issue) => !moving.some(({ id }) => id === issue.id);
+  const first = items.find(rest);
+  if (!first) return undefined;
+  const before = project.filter((issue) => rest(issue) && compareRank(issue, first) < 0);
+  return before.sort(compareRank).at(-1) ?? null;
 }
 
 let placed = 0;
@@ -396,8 +411,8 @@ export function useSaveIssueTexts() {
 
 export interface IssuePlacement {
   id: string;
-  /** The issue to follow, or null for the front. */
-  after: Issue | null;
+  /** The issue to follow, or null for the front. Left out, the issue keeps its place. */
+  after?: Issue | null;
   status_id?: string;
   /** "" takes the issue out of its sprint. */
   sprint_id?: string;
@@ -409,10 +424,11 @@ export function useMoveIssue() {
     mutationFn: ({ id, after, ...change }: IssuePlacement) =>
       api.post<Issue>(`/issues/${id}/move`, {
         ...change,
-        after_id: after?.id ?? "",
+        after_id: after === undefined ? undefined : (after?.id ?? ""),
       } satisfies IssueMove),
     patches: ({ id, after, ...change }, queryClient) => {
       const patch = patchFrom(id, change);
+      if (after === undefined) return [patch];
       const neighbour = after && (cachedIssue(queryClient, after.id) ?? after);
       patch.issue.rank = rankAfter(neighbour?.rank ?? "");
       return [patch];
@@ -546,7 +562,7 @@ export function useDeleteTime() {
   return useTimeChange((id: string) => api.delete(`/time/${id}`), { silent: true });
 }
 
-// Comments, files, history
+// Files, watching, history
 
 function useIssueChange<Input, Answer>(
   mutationFn: (input: Input) => Promise<Answer>,
@@ -559,33 +575,6 @@ function useIssueChange<Input, Answer>(
     // The same issue can be cached by ID and by key.
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["issue"] }),
   });
-}
-
-/** Oldest first, replies among them. */
-export function useComments(issueId: string) {
-  return useQuery({
-    queryKey: keys.issueComments(issueId),
-    queryFn: ({ signal }) => api.get<Comment[]>(`/issues/${issueId}/comments`, undefined, signal),
-  });
-}
-
-/** The form keeps the text and shows the error. */
-export function useAddComment(issueId: string) {
-  return useIssueChange(
-    (input: { body: string; parent_id?: string }) =>
-      api.post<Comment>(`/issues/${issueId}/comments`, input),
-    { silent: true },
-  );
-}
-
-export function useUpdateComment() {
-  return useIssueChange(({ id, ...input }: { id: string; body?: string; resolved?: boolean }) =>
-    api.patch<Comment>(`/comments/${id}`, input),
-  );
-}
-
-export function useDeleteComment() {
-  return useIssueChange((id: string) => api.delete(`/comments/${id}`), { silent: true });
 }
 
 export function useUploadFile(issueId: string, options: { silent: boolean }) {
