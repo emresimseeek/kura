@@ -30,7 +30,7 @@ import { cn } from "@/lib/utils";
 import type { EditorProps } from "../types";
 import { blockKinds } from "./blocks";
 import { markdownSlice, sliceMarkdown } from "./clipboard";
-import { FloatingBar } from "./floating-bar";
+import { FloatingBar, isInUse } from "./floating-bar";
 import { LinkForm } from "./link-form";
 
 const toolbarKey = new PluginKey("textToolbar");
@@ -44,7 +44,7 @@ const shouldShow: NonNullable<BubbleMenuProps["shouldShow"]> = ({
   from,
   to,
 }) => {
-  if (!view.hasFocus() && !element.contains(document.activeElement)) return false;
+  if (!isInUse({ view, element })) return false;
   const { selection } = state;
   if (selection.empty) return editor.isActive("link");
   if (selection instanceof NodeSelection || selection instanceof CellSelection) return false;

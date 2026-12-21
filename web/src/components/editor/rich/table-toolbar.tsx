@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { FloatingBar } from "./floating-bar";
+import { FloatingBar, isInUse } from "./floating-bar";
 
 const tableToolbarKey = new PluginKey("tableToolbar");
 
@@ -36,7 +36,7 @@ const shouldShow: NonNullable<BubbleMenuProps["shouldShow"]> = ({
   view,
   state,
 }) => {
-  if (!view.hasFocus() && !element.contains(document.activeElement)) return false;
+  if (!isInUse({ view, element })) return false;
   if (!isInTable(state)) return false;
   const { selection } = state;
   return selection instanceof CellSelection || (selection.empty && !editor.isActive("link"));

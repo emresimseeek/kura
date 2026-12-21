@@ -4,6 +4,8 @@ import { BubbleMenu, type BubbleMenuProps } from "@tiptap/react/menus";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { onEscape } from "./context";
 
+type ShowProps = Parameters<NonNullable<BubbleMenuProps["shouldShow"]>>[0];
+
 interface FloatingBarProps {
   editor: Editor;
   pluginKey: PluginKey;
@@ -16,6 +18,12 @@ interface FloatingBarProps {
   onHide?: () => void;
   children: ReactNode;
 }
+
+/** For shouldShow: the focus is in the text, in the bar, or in a menu that the bar opened. */
+export const isInUse = ({ view, element }: Pick<ShowProps, "view" | "element">) =>
+  view.hasFocus() ||
+  element.contains(document.activeElement) ||
+  element.querySelector("[aria-expanded='true']") !== null;
 
 const steps: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1 };
 
@@ -87,6 +95,9 @@ export function FloatingBar(props: FloatingBarProps) {
         role="toolbar"
         aria-label={label}
         onKeyDown={onKeyDown}
+        // The bar stays for the focus that leaves the text after a press on it, but a menu takes
+        // the focus before that press arrives, and would then open next to nothing.
+        onPointerDownCapture={() => container.current?.dispatchEvent(new MouseEvent("mousedown"))}
         // The text keeps its selection when a button is pressed.
         onMouseDown={(event) => {
           if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
