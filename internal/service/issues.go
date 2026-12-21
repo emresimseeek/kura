@@ -872,7 +872,10 @@ func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in Is
 	}
 	in.Limit, in.Offset = min(in.Limit, 5000), max(in.Offset, 0)
 	where := "WHERE " + f.String()
-	if out.Items, err = selectIssues(ctx, q, where+" ORDER BY "+order+" LIMIT ? OFFSET ?", append(slices.Clone(f.args), in.Limit, in.Offset)...); err != nil {
+	// Which issues are on the page is settled first: SQLite would otherwise work
+	// out all columns of every match before it sorts them.
+	page := "WHERE i.id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?) ORDER BY " + order
+	if out.Items, err = selectIssues(ctx, q, page, append(slices.Clone(f.args), in.Limit, in.Offset)...); err != nil {
 		return out, err
 	}
 	if err := s.checkBlocked(ctx, q, a, out.Items); err != nil {
