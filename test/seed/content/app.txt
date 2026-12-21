@@ -1,0 +1,213 @@
+project APP | Tarnwick App | The phone app our regulars use to order ahead, collect stamps and track deliveries.
+sprint closed | -35 | -22 | Sprint 21 | Ordering ahead works end to end
+sprint closed | -21 | -8 | Sprint 22 | Version 3.0 in the stores
+sprint active | -7 | 6 | Sprint 23 | Stamp card people can trust
+sprint planned | 7 | 20 | Sprint 24 | Delivery tracking, first slice
+release released | -9 | 3.0 | Order ahead, the new home screen and faster start.
+release planned | 19 | 3.1 | Stamp card rewrite and first delivery tracking.
+field select | Platform | iOS, Android, Both
+field checkbox | Needs store review |
+field url | Design link |
+filter shared | Urgent and high, still open | priority=urgent,high&category=todo,in_progress
+filter private | My open work | assignee_id=me&category=todo,in_progress
+
+@ ordering epic done high nv - - labels=checkout release=3.0
+# Order ahead and pick up at the counter
+Customers choose a shop, fill a basket and pick a collection time. The counter sees the order on the till tablet.
+
+Out of scope for now: table service and tips.
+> nv: Closing this one. Follow-ups live on their own issues.
+
+@ slots story done high iq 5 -24 parent=ordering sprint=1 release=3.0 labels=checkout blocks=pay f.Platform=Both
+# Offer collection times based on the shop's queue
+As a customer I want to see times the shop can actually keep, so I am not waiting at the counter.
+
+- [x] Read opening hours and the current queue
+- [x] Hide slots that are already full
+- [x] Explain why a day has no slots
+> sa: On Sundays the first slot showed up before opening. The hours had no time zone attached.
+> iq: Fixed. Hours are now read in the shop's zone, not the phone's.
+~ iq 6 27 Slot calculation
+~ iq 2.5 25 Time zone fix
+
+@ pay story done urgent dk 8 -23 parent=ordering sprint=1 release=3.0 labels=checkout,payments f.Needs_store_review=true
+# Pay for an order inside the app
+Card and wallet payments through the payment page we already use on the web. No card numbers touch our servers.
+> dk: The wallet button needs a real device; the simulator always reports it as unavailable.
+> mo: Tested on two phones, both wallets work.
+
+@ slotsub subtask done medium iq 2 - parent=slots sprint=1
+# Cache opening hours for offline display
+Keep the last answer for a day and show when it was fetched.
+
+@ stamps epic progress high mo - 18 labels=design release=3.1
+# Stamp card that never loses a stamp
+The current card is stored on the phone, so a new phone starts from zero. Move it to the account and keep it working offline.
+
+Success looks like: no more "my stamps vanished" messages at the counter.
+
+@ ledger story progress high dk 8 2 parent=stamps sprint=3 release=3.1 blocks=migrate,scan f.Platform=Both
+# Keep stamps as a ledger on the account
+Every stamp is a row: where it was earned, when, and by which order. The balance is the sum, never a stored number.
+
+```
+earned  +1  order
+spent   -9  free drink
+fixed   +2  staff correction
+```
+> ag: I drafted the table and the balance query on a branch. The open question is whether corrections need a reason; I made it required.
+> nv: Required is right. {{@mo}} can you word the reasons the counter picks from?
+~ dk 5 4 Schema and balance query
+
+@ migrate task todo high dk 3 4 parent=stamps sprint=3 release=3.1
+# Move existing on-device cards to the account
+Upload the local count once, at first sign-in after the update. Running it twice must not add stamps.
+
+@ scan story review medium iq 5 1 parent=stamps sprint=3 release=3.1 labels=accessibility f.Platform=Both
+# Show a scannable code at the counter
+Large, high contrast, screen brightness up while it is open. The number is printed under it for scanners that give up.
+> mo: With large text turned on the number wraps onto two lines. Can it shrink instead?
+> iq: It scales down now and never wraps.
+
+@ coldstart bug done high sa 3 -12 sprint=2 release=3.0 labels=performance f.Platform=Android
+# App takes five seconds to open on older phones
+Measured on the slowest test phone: 5.1 s to the first usable screen. Most of it is loading the whole menu before drawing anything.
+> sa: Now 1.9 s. The menu loads after the home screen is visible.
+~ sa 4 14 Profiling start-up
+
+@ dblorder bug done urgent dk 3 -16 sprint=2 release=3.0 labels=payments,customer_report
+# Tapping Pay twice places two orders
+Reported by two customers in one morning. On a slow connection the button stays active while the first request is still running.
+
+Fix both sides: disable the button, and send one request key per basket.
+> ag: The server already accepts a request key. The app never sent it.
+> dk: Refunded both customers and added a test that taps twice.
+
+@ deliv epic todo medium nv - 34 labels=design
+# Delivery tracking for bean subscriptions
+Subscribers want to know when the box arrives without digging for the carrier's email.
+
+@ track story todo medium mo 5 16 parent=deliv sprint=4 labels=design f.Platform=Both
+# Show where the current box is
+Four steps: roasted, packed, on the way, delivered. No map, we do not get coordinates.
+
+@ push task todo medium sa 3 18 parent=deliv sprint=4
+# Notify when the box leaves the roastery
+One notification, sent in the morning if the box left overnight. Respect the quiet hours setting.
+
+@ reorder story done medium mo 3 -26 sprint=1 release=3.0 labels=design
+# Repeat a previous order from the home screen
+Show the last three orders as cards. Items that are no longer sold are crossed out, not silently dropped.
+
+@ allergen task done high sa 3 -25 sprint=1 release=3.0 labels=accessibility,customer_report
+# Show allergens before an item goes into the basket
+They were two taps deep. Put them on the item sheet, with words as well as icons.
+
+@ signin bug done high iq 2 -28 sprint=1 release=3.0 labels=security f.Platform=iOS
+# Sign-in link opens the browser instead of the app
+The link in the email only works if the app was opened at least once since installing.
+
+@ emptybasket bug done low sa 1 - sprint=1 release=3.0
+# Empty basket still shows last week's total
+The total is cached separately from the items.
+
+@ home story done high mo 8 -11 sprint=2 release=3.0 labels=design f.Needs_store_review=true
+# New home screen with the nearest shop first
+Opening state, next collection time and the stamp card, without scrolling on a small phone.
+> nv: This looks calm and clear. Ship it.
+~ mo 7 17 Layouts and states
+~ mo 3.5 13 Small screen pass
+
+@ storelist task done medium ph 2 -10 sprint=2 release=3.0 labels=release,docs
+# Write the store listing for 3.0
+New screenshots, a short description of ordering ahead and an honest "what changed".
+
+@ textsize bug done medium sa 2 -14 sprint=2 release=3.0 labels=accessibility
+# Prices are cut off with large text
+The price column has a fixed width.
+
+@ crashmenu bug done urgent iq 2 -18 sprint=2 release=3.0 f.Platform=Android
+# Crash when the menu has an item without a picture
+Started when the seasonal drinks were added before their photos.
+
+@ haptic task progress low ph 2 5 sprint=2 release=3.1
+# Small vibration when a stamp is earned
+Off when the phone's reduced motion setting is on.
+
+@ stampux task progress medium mo 3 0 parent=stamps sprint=3 labels=design
+# Design the empty and full states of the card
+An empty card should explain the reward. A full one should say how to claim it.
+> mo: Two variants are attached to the design link. I prefer the second, it reads without color.
+
+@ offlinescan bug todo high iq 3 3 parent=stamps sprint=3 labels=customer_report relates=scan
+# Code screen is blank without a connection
+The basement shop has no signal. The code must be generated on the phone.
+
+@ history story todo medium sa 3 5 parent=stamps sprint=2 release=3.1
+# Let customers see how each stamp was earned
+A simple list under the card. Staff corrections show their reason.
+
+@ terms task done low ph 1 -3 sprint=3 labels=docs
+# Update the stamp card terms
+Stamps no longer expire. Say so in one sentence.
+
+@ logs task review medium ag 2 1 sprint=3 labels=tech_debt,security
+# Remove email addresses from debug logs
+The network logger prints full request bodies in debug builds.
+> ag: Addresses and tokens are masked now. There is a test that fails if a body with an address reaches the log.
+
+@ eta story backlog medium - 5 - parent=deliv labels=design
+# Estimate the arrival day from past deliveries
+Only show an estimate when we have enough deliveries to the same area to be roughly right.
+
+@ skipbox story todo high nv 3 14 parent=deliv sprint=4
+# Skip or move next month's box
+Customers email us for this today. Cut-off is two days before roasting.
+
+@ address bug todo high sa 2 9 sprint=4 labels=customer_report
+# Long street names are cut on the delivery label
+The app allows 80 characters, the label printer takes 45.
+
+@ a11yaudit task todo medium mo 3 15 sprint=4 labels=accessibility
+# Screen reader pass over ordering and the stamp card
+- [ ] Every button has a name
+- [ ] The basket total is announced when it changes
+- [ ] Collection times read as times, not numbers
+
+@ darkmode story backlog low - 8 - labels=design
+# Dark appearance
+Follow the phone setting. The scannable code stays black on white.
+
+@ tablet story backlog none - 13 -
+# Use the width on tablets
+Two columns for menu and basket. Nobody has asked twice yet.
+
+@ favshop story backlog low - 2 -
+# Remember a favourite shop
+For people who live between two shops, nearest is not always right.
+
+@ gift story backlog low - 8 - labels=payments
+# Send a drink to a friend
+A link that holds one drink of a chosen value and expires after a year.
+
+@ widget story backlog none - 5 - f.Platform=iOS
+# Home screen widget for the next pickup
+Shows the shop, the time and the order number.
+
+@ animation task backlog none ph 1 - labels=design
+# Nicer transition when the card fills up
+Only after the ledger is in.
+
+@ analytics task backlog low - 3 - labels=tech_debt
+# Count where people give up during checkout
+Plain counts per step, no third-party tracking and nothing tied to a person.
+
+@ imagecache task backlog medium - 3 - labels=performance
+# Menu pictures are downloaded again on every visit
+Cache them by address and let the server say when they change.
+
+@ release31 task todo medium nv 2 19 release=3.1 labels=release
+# Prepare the 3.1 release
+- [ ] Release notes
+- [ ] Store screenshots
+- [ ] Ask the shops to watch for stamp complaints during the first week

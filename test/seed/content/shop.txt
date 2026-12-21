@@ -1,0 +1,191 @@
+project SHOP | Web Mağaza | Online shop for beans, equipment and subscriptions. The team writes in Turkish and English.
+release released | -30 | Sonbahar 2026 | Yeni ödeme adımı ve abonelik sayfası.
+release planned | 12 | Winter campaign | Gift boxes, delivery cut-off dates and campaign pages.
+field select | Müşteri grubu | Bireysel, Kurumsal, Abone
+field number | Etkilenen sipariş |
+field date | Yayın tarihi |
+filter shared | Açık hatalar (acil) | priority=urgent,high&category=todo,in_progress
+filter shared | Due this week | sort=due&category=todo,in_progress
+
+@ kampanya epic progress high nv - 10 labels=design release=Winter_campaign
+# Kış kampanyası: hediye kutuları
+Aralık sonuna kadar hediye kutuları satışta olacak. Kargo son günleri her sayfada açıkça yazmalı.
+
+@ kutu story progress high sa 8 3 parent=kampanya release=Winter_campaign labels=design,checkout blocks=sontarih
+# Hediye kutusu için ürün sayfası
+Müşteri kutunun içindeki ürünleri görür, isterse not ekler. Not en fazla 200 karakter olur ve faturada yer almaz.
+
+- [x] Ürün görselleri
+- [x] Not alanı
+- [ ] Stok bittiğinde gösterilecek mesaj
+> sa: Not alanında "ğ, ü, ş, ı, İ, ö, ç" karakterleri etiket yazıcısında sorun çıkarıyordu, yazı tipini değiştirdim.
+> nv: Harika. {{@mo}} görsellerin son hali hazır mı?
+> mo: Perşembe günü yüklüyorum.
+~ sa 5 5 Ürün sayfası
+~ sa 2.5 3 Etiket yazı tipi
+
+@ sontarih story todo urgent ph 3 5 parent=kampanya release=Winter_campaign labels=checkout f.Müşteri_grubu=Bireysel
+# Sepette son kargo gününü göster
+"20 Aralık 14.00'e kadar verilen siparişler yılbaşından önce ulaşır." Tarih yönetim panelinden değiştirilebilmeli.
+
+@ kutusub subtask done medium sa 1 - parent=kutu
+# Not alanına karakter sayacı ekle
+Kalan karakter sayısı ekran okuyucuya da okunmalı.
+
+@ odeme bug progress urgent dk 3 0 labels=payments,customer_report f.Etkilenen_sipariş=14 f.Müşteri_grubu=Bireysel
+# 3D Secure dönüşünde sepet boşalıyor
+Bankanın onay sayfasından dönen müşterilerin bir kısmı boş sepetle karşılaşıyor. Para çekiliyor ama sipariş oluşmuyor.
+
+Tekrar etme adımları:
+
+1. Sepete iki ürün ekle
+2. Onay sayfasında 10 dakikadan uzun bekle
+3. Onayla
+> dk: Oturum süresi onay sayfasından kısa. Sepeti oturuma değil sipariş taslağına bağlıyorum.
+> ag: I checked the last two weeks: 14 payments have no matching order. The list is in the incident notes.
+> ph: Hepsini aradım, 11 tanesi siparişi yeniden verdi, 3 tanesine iade yapıldı.
+~ dk 3 2 Sorunun yeniden üretilmesi
+
+@ iade task review high ph 2 1 labels=payments blocks=rapor
+# Refund the three unmatched payments
+Amounts and order drafts are in the incident notes. A second person checks before sending.
+> ph: Refunds sent, waiting for the bank statement to confirm.
+
+@ rapor task todo medium dk 2 6 labels=docs
+# Write up the checkout session incident
+What happened, how we noticed, what we changed. No blame, just the timeline.
+
+@ eposta bug done high sa 2 -6 labels=customer_report
+# Sipariş e-postasında Türkçe karakterler bozuk
+Konu satırında "Siparişiniz hazırlanıyor" yerine okunamayan karakterler görünüyor. Başlık kodlaması eksik.
+
+@ arama bug todo medium sa 2 8 labels=customer_report
+# "IŞIK" araması "ışık" ürününü bulmuyor
+Büyük küçük harf çevirisi Türkçe kurallarına göre yapılmıyor. Noktalı ve noktasız i ayrı ele alınmalı.
+
+@ hiz task progress medium iq 5 9 labels=performance
+# Product list takes four seconds on mobile
+The first page loads every photo at full size. Serve sized images and load below the fold later.
+> iq: With sized images alone it is down to 1.8 s.
+
+@ kurumsal epic todo medium nv - 45
+# Kurumsal siparişler
+Ofisler aylık fatura ile sipariş verebilsin. Onay akışı ve ayrı fiyat listesi gerekiyor.
+
+@ fatura story todo medium dk 8 24 parent=kurumsal labels=payments f.Müşteri_grubu=Kurumsal
+# Aylık toplu fatura
+Ay içindeki siparişler tek faturada birleşir. Ay sonunda muhasebeye taslak gider.
+
+@ fiyat story backlog medium - 5 - parent=kurumsal f.Müşteri_grubu=Kurumsal
+# Kuruma özel fiyat listesi
+Liste yoksa normal fiyat geçerli olur.
+
+@ abonelik bug done high dk 3 -34 release=Sonbahar_2026 labels=payments
+# Paused subscriptions were still charged
+The billing job did not look at the pause date.
+
+@ tekadim story done high iq 8 -33 release=Sonbahar_2026 labels=checkout,design
+# Tek sayfada ödeme
+Adres, kargo ve ödeme aynı sayfada. Misafir olarak da sipariş verilebilir.
+> mo: Terk edilme oranı düşmüş görünüyor, iki hafta sonra tekrar bakalım.
+
+@ aboneSayfa story done medium mo 5 -32 release=Sonbahar_2026 labels=design f.Müşteri_grubu=Abone
+# Abonelik yönetim sayfası
+Sıklık değiştirme, ara verme ve iptal tek ekranda. İptal için telefon açmak gerekmiyor.
+
+@ kvkk task done high ph 3 -20 labels=security,docs
+# Çerez bildirimi ve aydınlatma metni
+Zorunlu olmayan çerezler onaydan önce yüklenmemeli.
+
+@ stok bug todo high ph 3 2 labels=customer_report f.Etkilenen_sipariş=6
+# Stokta olmayan ürün sipariş edilebiliyor
+İki müşteri aynı anda son ürünü alabiliyor. Stok, ödeme başlarken ayrılmalı.
+
+@ kargo task progress medium ph 2 4
+# Kargo firmasının yeni takip adresine geçiş
+Eski bağlantılar ay sonunda kapanıyor.
+
+@ indirim bug review medium sa 1 -1 labels=checkout
+# İndirim kodu büyük harfle yazılınca geçmiyor
+"KIŞ10" ile "kış10" aynı kod sayılmalı.
+
+@ gorsel task done low mo 2 -9 parent=kampanya labels=design
+# Kampanya sayfası görselleri
+Üç boyut: geniş, kare ve dikey. Metin görselin içine yazılmayacak.
+
+@ sss task todo low ph 1 7 labels=docs
+# Sıkça sorulan sorulara hediye kutuları bölümü
+Teslimat süresi, not ekleme, iade koşulları.
+
+@ yuk task todo high iq 3 6 parent=kampanya labels=performance
+# Load test the campaign page before the newsletter
+Expect ten times the usual morning traffic for an hour.
+
+@ newsletter task todo medium mo 2 9 parent=kampanya
+# Kampanya bülteni
+Konu satırı kısa olsun, son kargo günü ilk cümlede yazsın.
+
+@ csv task done low ag 1 -4 labels=tech_debt
+# Export yesterday's orders as CSV for the roastery
+Columns: order number, product, grind, quantity. UTF-8 with a header row.
+> ag: Done. The file opens correctly in a spreadsheet, Turkish letters included.
+
+@ sifre bug done medium iq 2 -13 labels=security
+# Password reset link stays valid after use
+Make it single use.
+
+@ adres story backlog medium - 3 - labels=checkout
+# Kayıtlı adresler arasında seçim
+Ev ve iş adresi arasında tek dokunuşla geçiş.
+
+@ yorum story backlog low - 8 -
+# Ürün yorumları
+Sadece ürünü satın alanlar yorum yazabilir. Yayınlanmadan önce bir kişi okur.
+
+@ ogutum story backlog low - 3 - labels=design
+# Öğütme seçimini demleme yöntemine göre öner
+"French press" seçilince kalın öğütme önerilsin.
+
+@ istek story backlog none - 2 -
+# İstek listesi
+Stoka girince haber ver seçeneği ile birlikte düşünülebilir.
+
+@ dil story backlog low - 8 - labels=design
+# English version of the shop
+Menu and checkout first; product texts can follow.
+
+@ xml task backlog none - 2 - labels=tech_debt
+# Remove the old price feed
+Nothing has requested it since August.
+
+@ kontrast bug todo medium mo 1 11 labels=accessibility
+# Gri yazılar okunmuyor
+Fiyat altındaki açıklama metninin kontrastı düşük.
+
+@ pdf task backlog low - 3 - f.Müşteri_grubu=Kurumsal
+# Teklif formunu PDF olarak indirme
+Kurumsal müşteriler onay için çıktı istiyor.
+
+@ sitemap task done low iq 1 -11
+# Arama motorları için site haritasını yenile
+Satıştan kalkan ürünler listeden çıkmalı.
+
+@ telefon bug progress low sa 1 13
+# Telefon alanı yurt dışı numarayı kabul etmiyor
+Ülke kodu ile yazılan numaralar hata veriyor.
+
+@ hediyekart story backlog medium - 13 - labels=payments
+# Hediye kartı
+Bakiye birden fazla siparişte kullanılabilsin.
+
+@ olcum task todo low dk 2 20 parent=kampanya
+# Kampanya sonrası rapor
+Kaç kutu satıldı, hangi gün, kaç tanesi geç ulaştı.
+
+@ grinder task review medium ph 1 2 labels=docs
+# Publish the grinder cleaning guide
+Short steps with one photo each, linked from every grinder product page.
+
+@ etiket task done low sa 1 -7 parent=kampanya
+# Print the gift box shelf labels
+Turkish and English on one label, prices checked against the shop.

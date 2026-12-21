@@ -1,0 +1,174 @@
+project OPS | Platform | Servers, deploys, backups and the on-call notes behind the shop and the app.
+release planned | 9 | 2026.4 | New database server and tested restores.
+field select | Environment | production, staging, internal
+field multi_select | Area | network, database, build, monitoring
+field user | Second reviewer |
+filter shared | Production, urgent first | sort=priority&category=todo,in_progress
+filter private | Waiting for review | category=in_progress&sort=updated
+
+@ dbmove epic progress urgent iq - 8 release=2026.4 labels=tech_debt
+# Move the shop database to the new server
+The old server is out of disk headroom. Move with less than ten minutes of read-only time.
+
+@ rehearsal task done high iq 3 -5 parent=dbmove release=2026.4 blocks=cutover f.Environment=staging f.Area=database
+# Rehearse the move on staging
+Time every step and write it down. The rehearsal is only done when the rollback was run too.
+> iq: Copy took 6 minutes, switching the app 40 seconds. Rollback worked on the second try; a setting was cached.
+~ iq 4 7 Rehearsal run
+~ iq 1.5 6 Rollback retry
+
+@ cutover task todo urgent iq 5 5 parent=dbmove release=2026.4 labels=release f.Environment=production f.Area=database+network
+# Switch production to the new database
+Tuesday, early morning. Announce read-only time in the shop the day before.
+
+- [ ] Fresh backup and a restore check
+- [ ] Stop the billing job
+- [ ] Switch, verify, start the job again
+> nv: Please do not pick a campaign day.
+> iq: {{@dk}} can you be the second pair of eyes? The plan is in the runbook.
+
+@ cutsub subtask todo high dk 1 4 parent=cutover
+# Lower the cache time of the database address
+Two days before the switch.
+
+@ restore task progress high dk 3 2 release=2026.4 labels=security f.Environment=internal f.Area=database
+# Test restoring last night's backup every week
+A backup nobody restored is a guess. Restore into an empty database and compare row counts.
+> ag: The script restores and compares counts. It failed once because a table was added after the list was written, so it now reads the table list itself.
+~ dk 3 2 Restore script
+
+@ alerts task review medium ag 2 1 labels=tech_debt f.Area=monitoring
+# Remove alerts nobody acts on
+Over the last month, 31 of 38 alerts needed no action.
+> ag: Proposed removing four rules and raising two thresholds. The list is in the description of the change.
+> dk: Keep the disk alert at 80 percent, we were glad of it in October.
+
+@ disk bug done urgent iq 2 -19 labels=customer_report f.Environment=production f.Area=monitoring
+# Shop stopped taking orders when the log disk filled
+Logs were never rotated. Orders failed for 22 minutes.
+> iq: Rotation is on, logs live on their own volume, and we alert at 80 percent.
+
+@ monitoring epic progress medium dk - 30 labels=tech_debt
+# See problems before customers do
+Checks from outside, a status page and one place to look during an incident.
+
+@ uptime task done medium dk 2 -15 parent=monitoring f.Area=monitoring
+# Check the shop and the app API from outside every minute
+Page only after three failures in a row.
+
+@ statuspage story todo low ph 3 17 parent=monitoring labels=docs
+# Simple status page for the shop staff
+Green or not, and what to tell a customer.
+
+@ queue bug progress high dk 3 -1 labels=customer_report f.Environment=production
+# Order emails arrive hours late in the evenings
+The mail worker processes one message at a time and the evening newsletter shares its queue.
+
+@ certs task done high iq 1 -27 labels=security f.Area=network
+# Renew certificates automatically
+One of them was still renewed by hand with a calendar reminder.
+
+@ access task todo high nv 2 3 labels=security
+# Review who can reach production
+Remove accounts that have not been used since summer.
+
+@ builds task done medium ag 3 -8 labels=performance f.Area=build
+# Builds take eighteen minutes
+Dependencies are downloaded on every run.
+> ag: Cached by lockfile hash. A typical build is now 6 minutes.
+
+@ previews story backlog low - 8 - labels=design
+# A preview address for every change
+So design can look before the change is merged.
+
+@ secrets task todo high iq 3 7 labels=security f.Area=build
+# Move build secrets out of the repository settings
+One store, rotated, with an owner for each entry.
+
+@ patch task done medium dk 2 -2 release=2026.4 f.Environment=production
+# Monthly server updates for December
+Staging first, production two days later.
+
+@ runbook task progress medium ph 3 6 parent=monitoring labels=docs
+# Write the runbook for payment provider outages
+What to check, what to switch off, what to tell the shops.
+
+@ ratelimit task todo medium dk 2 12 labels=security f.Area=network
+# Limit sign-in attempts at the edge
+The app limits per account; add a limit per address too.
+
+@ oldserver task backlog medium iq 1 15 parent=dbmove
+# Retire the old database server
+Two weeks after the switch, once a restore from the new one has been tested.
+
+@ cost task backlog low nv 2 - labels=docs
+# List what we pay for and why
+Some services predate the current shop.
+
+@ logsearch story backlog medium - 5 - parent=monitoring f.Area=monitoring
+# Search all logs in one place
+Thirty days is enough.
+
+@ staging task backlog medium - 3 - labels=tech_debt
+# Refresh staging data monthly, with addresses scrambled
+Staging is a year behind and hides real bugs.
+
+@ images task done low ag 2 -23 labels=tech_debt f.Area=build
+# Shrink the container images
+Ship only the program and its files.
+
+@ dns task done low iq 1 -31 f.Area=network
+# Clean up unused DNS records
+
+@ ipv6 task backlog none - 3 - f.Area=network
+# Serve the shop over IPv6
+
+@ vpn task todo medium iq 2 14 labels=security f.Area=network
+# Replace the shared VPN password with per-person access
+Leaving someone's access on after they go is the risk we want to remove.
+
+@ power task done low ph 1 -6 f.Environment=internal
+# Label the cables and power in the office cupboard
+
+@ printer bug todo low ph 1 1 labels=customer_report f.Environment=internal
+# Till receipt printer loses the network after a power cut
+It gets a new address. Reserve one for it.
+
+@ drill task todo medium dk 3 22 parent=monitoring
+# Practise an incident once a quarter
+One hour, a made-up failure, and notes on what we could not find.
+
+@ audit task backlog low - 2 - labels=security
+# Keep a log of production commands
+
+@ cdn story backlog low - 5 - labels=performance f.Area=network
+# Put product pictures behind a cache
+
+@ upgrade task backlog medium - 8 - labels=tech_debt f.Area=database
+# Plan the next database major version
+Not before the new server has run a month.
+
+@ jobsui story backlog none - 5 -
+# A page that shows scheduled jobs and their last result
+
+@ backupenc task review high dk 2 2 release=2026.4 labels=security f.Area=database
+# Encrypt off-site backups
+The key is kept separately from the backups, and we tried a restore with it.
+
+@ tz bug done medium iq 1 -17 labels=customer_report
+# Nightly report is dated a day early
+The job runs before midnight in local time.
+
+@ healthcheck task progress medium ag 1 3 f.Area=monitoring
+# Health check should fail when the database is read only
+
+@ oncall task todo medium nv 1 0 labels=docs
+# Agree the holiday on-call rota
+Two people per week, nobody alone over new year.
+
+@ mailauth task done medium iq 2 -29 labels=security f.Area=network
+# Sign outgoing mail so it stops landing in spam
+
+@ apikeys task todo high dk 2 9 labels=security,payments blocks=cutover
+# Rotate the payment provider keys
+Do it before the database switch, not during it.
