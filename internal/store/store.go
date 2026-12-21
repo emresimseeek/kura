@@ -1,0 +1,183 @@
+// Package store opens the database, hides the differences between SQLite and
+// PostgreSQL, and applies migrations.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jmoiron/sqlx"
+	"modernc.org/sqlite"
+)
+
+type Dialect string
+
+const (
+	SQLite   Dialect = "sqlite"
+	Postgres Dialect = "postgres"
+)
+
+func init() { sqlx.BindDriver("sqlite", sqlx.QUESTION) }
+
+// DB is a connection pool. Queries use ? placeholders on both databases.
+type DB struct {
+	x       *sqlx.DB
+	Dialect Dialect
+	// Path is the database file, empty for PostgreSQL.
+	Path string
+}
+
+// Open connects to PostgreSQL when databaseURL is set, otherwise to a SQLite
+// file in dataDir.
+func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
+	if databaseURL == "" {
+		return openSQLite(ctx, filepath.Join(dataDir, "kura.db"))
+	}
+	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
+		return nil, errors.New("KURA_DATABASE_URL must start with postgres://")
+	}
+	x, err := sqlx.Open("pgx", databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	x.SetMaxOpenConns(10)
+	x.SetMaxIdleConns(2)
+	x.SetConnMaxIdleTime(5 * time.Minute)
+	if err := x.PingContext(ctx); err != nil {
+		x.Close()
+		return nil, fmt.Errorf("connect to postgres: %w", err)
+	}
+	return &DB{x: x, Dialect: Postgres}, nil
+}
+
+func openSQLite(ctx context.Context, path string) (*DB, error) {
+	q := url.Values{}
+	q.Set("_txlock", "immediate")
+	q.Set("_busy_timeout", "10000")
+	q.Set("_journal_mode", "WAL")
+	q.Set("_synchronous", "NORMAL")
+	q.Set("_foreign_keys", "on")
+	q.Add("_pragma", "cache_size(-8000)")
+	x, err := sqlx.Open("sqlite", (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: path}).EscapedPath(), RawQuery: q.Encode()}).String())
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	x.SetMaxOpenConns(4)
+	if err := x.PingContext(ctx); err != nil {
+		x.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return &DB{x: x, Dialect: SQLite, Path: path}, nil
+}
+
+func (db *DB) Close() error                   { return db.x.Close() }
+func (db *DB) Ping(ctx context.Context) error { return db.x.PingContext(ctx) }
+
+// Q runs queries, either directly on the pool or inside a transaction.
+type Q struct {
+	x interface {
+		sqlx.ExtContext
+		GetContext(ctx context.Context, dest any, query string, args ...any) error
+		SelectContext(ctx context.Context, dest any, query string, args ...any) error
+	}
+	Dialect Dialect
+	after   *[]func()
+}
+
+func (db *DB) Q() *Q { return &Q{x: db.x, Dialect: db.Dialect} }
+
+// Tx runs fn in a transaction. Functions passed to AfterCommit run only when
+// the transaction succeeded.
+func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
+	tx, err := db.x.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var after []func()
+	if err := fn(&Q{x: tx, Dialect: db.Dialect, after: &after}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, f := range after {
+		f()
+	}
+	return nil
+}
+
+func (q *Q) AfterCommit(f func()) {
+	if q.after == nil {
+		f()
+		return
+	}
+	*q.after = append(*q.after, f)
+}
+
+// Get scans one row into dest and returns sql.ErrNoRows when there is none.
+func (q *Q) Get(ctx context.Context, dest any, query string, args ...any) error {
+	return q.x.GetContext(ctx, dest, q.x.Rebind(query), args...)
+}
+
+// Select scans all rows into the slice dest.
+func (q *Q) Select(ctx context.Context, dest any, query string, args ...any) error {
+	return q.x.SelectContext(ctx, dest, q.x.Rebind(query), args...)
+}
+
+// SelectIn is Select for queries with IN (?) and slice arguments.
+func (q *Q) SelectIn(ctx context.Context, dest any, query string, args ...any) error {
+	query, args, err := sqlx.In(query, args...)
+	if err != nil {
+		return err
+	}
+	return q.Select(ctx, dest, query, args...)
+}
+
+func (q *Q) Exec(ctx context.Context, query string, args ...any) error {
+	_, err := q.x.ExecContext(ctx, q.x.Rebind(query), args...)
+	return err
+}
+
+// ExecN is Exec that also returns the number of affected rows.
+func (q *Q) ExecN(ctx context.Context, query string, args ...any) (int64, error) {
+	r, err := q.x.ExecContext(ctx, q.x.Rebind(query), args...)
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
+}
+
+// Insert writes one row. columns is a comma separated list matching args.
+func (q *Q) Insert(ctx context.Context, table, columns string, args ...any) error {
+	marks := strings.TrimSuffix(strings.Repeat("?, ", len(args)), ", ")
+	return q.Exec(ctx, "INSERT INTO "+table+" ("+columns+") VALUES ("+marks+")", args...)
+}
+
+func NotFound(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+
+// Conflict reports whether err is a unique constraint violation.
+func Conflict(err error) bool {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return pg.Code == "23505"
+	}
+	var lite *sqlite.Error
+	if errors.As(err, &lite) {
+		return lite.Code() == 2067 || lite.Code() == 1555
+	}
+	return false
+}
+
+func NewID() string { return uuid.Must(uuid.NewV7()).String() }
+
+func Now() int64 { return time.Now().UnixMilli() }
