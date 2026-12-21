@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .front { fill: #3b39a6 }
+    @media (prefers-color-scheme: dark) { .front { fill: #b6c0fb } }
+  </style>
+  <path fill="#7882e0" d="M2 4a2 2 0 0 1 2-2h18v8h-8v8H6v12H4a2 2 0 0 1-2-2z"/>
+  <path class="front" d="M26 2h2a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H10v-8h8v-8h8z"/>
+</svg>

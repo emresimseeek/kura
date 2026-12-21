@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Kura</title>
+  <rect width="512" height="512" fill="#3b39a6"/>
+  <g transform="translate(96 96) scale(10)">
+    <path fill="#b6c0fb" d="M2 4a2 2 0 0 1 2-2h18v8h-8v8H6v12H4a2 2 0 0 1-2-2z"/>
+    <path fill="#fff" d="M26 2h2a2 2 0 0 1 2 2v24a2 2 0 0 1-2 2H10v-8h8v-8h8z"/>
+  </g>
+</svg>
