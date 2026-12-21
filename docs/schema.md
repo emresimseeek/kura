@@ -141,21 +141,3 @@ One index covers issues, pages and comments.
 
 Text is normalized in Go before indexing and before querying, including the
 Turkish dotted and dotless i, so both databases return the same matches.
-
-## Import from source
-
-| source | Kura |
-|---|---|
-| user, account | `users`; passwords are not copied, users set a new one |
-| workspace, workspace_member | `workspaces`, `workspace_members` |
-| project (slug, last task number) | `projects` (key, next_issue_number) and one space each |
-| column | `statuses`; final columns become category `done` |
-| task | `issues` with the same number, type Task |
-| task_relation | subtask relations become `parent_id`, the rest `issue_links` |
-| label, comment, activity | `labels`, `comments`, `events` |
-| custom fields, time entries | `custom_fields`, `custom_field_values`, `time_entries` |
-| asset | `files`, with contents copied from object storage to disk |
-
-The import only reads from source and can be repeated on an empty Kura database.
-
-Not carried over: integrations, plugins, billing, calendar feeds.

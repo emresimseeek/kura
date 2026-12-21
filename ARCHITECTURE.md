@@ -26,7 +26,7 @@ CLI ──────┘             ▲              │
 
 | Package | Responsibility |
 |---|---|
-| `cmd/kura` | Commands: `serve`, `migrate`, `import`, `user`, `backup` |
+| `cmd/kura` | Commands: `serve`, `migrate`, `user`, `backup` |
 | `internal/api` | REST handlers: decode, authenticate, call a service, encode |
 | `internal/mcp` | MCP tools, over the same service methods |
 | `internal/service` | Rules, permissions, queries, transactions, events |
@@ -34,7 +34,6 @@ CLI ──────┘             ▲              │
 | `internal/store/storetest` | Runs a test against every supported database |
 | `internal/live` | In-process hub for live updates |
 | `internal/jobs` | Scheduled work |
-| `internal/importer` | source import |
 | `internal/config` | Settings from the environment |
 | `internal/files` | Content-addressed file storage on disk |
 | `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
@@ -50,7 +49,6 @@ Dependencies point one way:
 - `service` uses `store`, `live`, `config` and the small packages. It knows
   nothing about handlers or requests.
 - `store` does not decide who may do what, and does not import `service`.
-- `importer` writes through `store` and `files`.
 - `live`, `config`, `files`, `webhook`, `mailer`, `refs`, `recurrence` and `ics`
   import no other Kura package.
 

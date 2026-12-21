@@ -16,7 +16,7 @@ All notable changes are listed here. The format follows
 - Email and password sign-in, optional Google and GitHub sign-in and optional
   two-factor sign-in.
 - REST API, MCP server, scoped API keys, agent users and signed webhooks.
-- Import from source, export to CSV, JSON and Markdown, and backups.
+- Export to CSV, JSON and Markdown, import from CSV and JSON, and backups.
 - English and Turkish interface.
 - SQLite or PostgreSQL, one binary and a container image.
 

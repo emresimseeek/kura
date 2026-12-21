@@ -13,7 +13,6 @@
   <a href="#quickstart">Quickstart</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#agents-and-mcp">Agents and MCP</a> ·
-  <a href="#importing-from-source">Importing from source</a> ·
   <a href="#development">Development</a>
 </p>
 
@@ -168,11 +167,6 @@ An administrator adds the receiver's URL under Administration, Webhooks, and
 copies the signing secret into the receiver.
 [docs/agents.md](docs/agents.md) has the steps and the security notes.
 
-## Importing from source
-
-`kura import source` copies an existing source installation into an empty Kura
-database. See [docs/install.md](docs/install.md#import-from-source).
-
 ## Development
 
 `make dev` runs the server and web app with hot reload, `make test` and
@@ -190,9 +184,3 @@ database. See [docs/install.md](docs/install.md#import-from-source).
 ## License
 
 [MIT](LICENSE).
-
-## Trademarks
-
-source, Google and GitHub are trademarks of their respective owners. They are
-named only to say what Kura imports from or works with. Kura is not affiliated
-with or endorsed by any of them.

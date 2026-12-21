@@ -38,9 +38,6 @@ KURA_TEST_POSTGRES_URL='postgres://user:password@localhost:5432/postgres?sslmode
 - Migrations only move forward. Never edit a released one.
 - Interface texts exist in English and Turkish.
 - Test data is made up.
-- source is a reference for behaviour, not a source of code. If a piece of its
-  code is ever reused, its MIT notice goes into `THIRD_PARTY_NOTICES` in the
-  same commit.
 - Add user-visible changes to [CHANGELOG.md](CHANGELOG.md).
 
 ## Commits and pull requests
