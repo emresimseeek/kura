@@ -79,6 +79,9 @@ export const common: Translation<typeof english> = {
   "notFound.description": "Adres yanlış ya da buradaki içeriğe erişim yetkin yok.",
   "notFound.home": "Başlangıç sayfasına git",
 
+  "issueLink.title": "Issue seç",
+  "issueLink.description": "Birden fazla workspace'te {key} key'li bir issue var.",
+
   "placeholder.title": "Henüz hazır değil",
   "placeholder.description": "Bu ekran daha sonra eklenecek.",
 

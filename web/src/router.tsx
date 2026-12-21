@@ -121,6 +121,14 @@ const forgotPasswordRoute = createRoute({
   component: screen(() => import("@/features/auth/routes/forgot-password")),
 });
 
+/** A public project. Readable by everyone, signed in or not. */
+const publicProjectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/public/$projectId",
+  validateSearch: (search): { issue?: string } => ({ issue: text(search.issue) }),
+  component: screen(() => import("@/features/planning/routes/public-project")),
+});
+
 // With a session
 
 const accountRoute = createRoute({
@@ -153,6 +161,13 @@ const userRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/u/$id",
   component: screen(() => import("@/features/shell/routes/user")),
+});
+
+/** Where links to issues lead that name no workspace, such as those in mails. */
+const issueLinkRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/i/$ref",
+  component: screen(() => import("@/features/shell/routes/issue-link")),
 });
 
 const pageLinkRoute = createRoute({
@@ -479,10 +494,12 @@ const routeTree = rootRoute.addChildren([
   inviteRoute,
   resetPasswordRoute,
   verifyEmailRoute,
+  publicProjectRoute,
   guestRoute.addChildren([signInRoute, registerRoute, forgotPasswordRoute]),
   accountRoute.addChildren([
     startRoute,
     userRoute,
+    issueLinkRoute,
     pageLinkRoute,
     workspaceRoute.addChildren([
       workspaceHomeRoute,
