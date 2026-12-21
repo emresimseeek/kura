@@ -161,7 +161,7 @@ func unmet(tool, message string, missing []service.StandardMissing) error {
 	case tool == "update_task":
 		b.WriteString(", and send them together with this change.")
 	case tool == "move_task":
-		b.WriteString(" with update_task, then move it again.")
+		b.WriteString(" with update_task, then move it again. Or move it to a backlog status without an agent as assignee, and complete it there.")
 	default:
 		b.WriteString(" with update_task, which can also make this change in the same call.")
 	}

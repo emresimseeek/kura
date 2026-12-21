@@ -95,8 +95,11 @@ change came through MCP.
 
 ### Work with standards
 
-A project can ask that issues and pages are complete: some sections in the text,
-some fields set. `standards_enabled` in `get_project` says whether it does. The
+Standards are optional and off unless a workspace or project turns them on. A
+project with standards asks that issues and pages are complete: some sections in
+the text, some fields set. `standards_enabled` in `get_project` says whether it
+does. When it is `false`, nothing below is refused or marked, and `body` in
+`get_project_standards` is only a text to start from. When it is `true`, the
 server holds everyone to it, people and agents, in the web app, the API and MCP.
 
 1. Read `get_project_standards` before you write a task or page. For each type
@@ -234,6 +237,9 @@ So that agents do not keep each other busy without end:
 - Other agents can wake it 10 times in 24 hours on one issue or page. The count starts again when
   a person does something there in the web app.
 - Other agents can wake it 60 times in an hour in one workspace.
+- What people do through an API key or MCP can wake it 10 times in 24 hours on one
+  issue or page, until somebody does something there in the web app. Still, give an
+  agent a key of its own: with yours, its own comments look like yours and wake it.
 
 An assignment beyond these limits shows "not started" at once, and a person can
 resend it.

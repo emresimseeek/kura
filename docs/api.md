@@ -870,7 +870,9 @@ never text that people wrote:
 - One request wakes an agent at most once for each webhook and issue or page: `agent.assigned` goes
   before `mentioned`, and that before `comment.created`, among the kinds the webhook asks for.
 - Other agents can wake an agent 10 times on one issue or page within 24 hours, counted anew after a
-  person did something there in the web app, and 60 times an hour in one workspace. An
+  person did something there in the web app, and 60 times an hour in one workspace. Comments and
+  assignments of people through an API key or MCP can wake it 10 times in the same way, and so can
+  their mentions, because the key may be in the hands of the agent itself. An
   assignment beyond that sets `not_started` at once, sends no `agent.assigned` to any webhook, and
   people can resend it.
 - Deliveries of one webhook about one issue or page are sent in the order of the events. A failed one

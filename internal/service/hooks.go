@@ -25,7 +25,8 @@ var wakeKinds = []string{"agent.assigned", "mentioned", "comment.created"}
 
 const (
 	// Agents wake each other on one issue or page this many times before a
-	// person has to do something there.
+	// person has to do something there. So does a person's key, which an agent
+	// may be using.
 	wakesInARow = 10
 	// wakesPerHour counts those of one agent by others anywhere in a workspace,
 	// for agents that keep making new issues for each other.
@@ -361,7 +362,7 @@ type wakeAnswer int
 const (
 	noWake wakeAnswer = iota
 	wake
-	// wakeTooOften means that other agents already woke it many times.
+	// wakeTooOften means that programs already woke it many times.
 	wakeTooOften
 )
 
@@ -389,7 +390,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 			return noWake, err
 		}
 	}
-	if a.Kind != "agent" {
+	if a.Kind != "agent" && a.Via == "web" {
 		return wake, nil
 	}
 	column, id := "issue_id", deref(e.IssueID)
@@ -404,11 +405,33 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	// An event that is not written yet comes after all others. IDs have no g, and
 	// it sorts behind them in every collation.
 	before := firstNonEmpty(e.ID, "g")
+	recent := max(person, store.IDAt(ago(24*time.Hour)))
+	tooOften := func() (wakeAnswer, error) {
+		s.Log.Warn("an agent is not woken because programs did so too often", "agent", agentID, "by", a.UserID, column, id)
+		return wakeTooOften, nil
+	}
+	if a.Kind != "agent" {
+		// A comment that names the agent is two events, and must not count twice.
+		reason := `e.kind = 'mentioned' AND e.new_value = ?`
+		if e.Kind != "mentioned" {
+			reason = `(e.kind = 'comment.created' OR (e.kind = 'agent.assigned' AND e.new_value = ?))`
+		}
+		var n int
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM events e JOIN users u ON u.id = e.actor_id
+			WHERE e.`+column+` = ? AND e.id > ? AND e.id < ? AND `+reason+` AND e.via IN ('api', 'mcp') AND u.kind = 'human'`,
+			id, recent, before, agentID); err != nil {
+			return noWake, err
+		}
+		if n >= wakesInARow {
+			return tooOften()
+		}
+		return wake, nil
+	}
 	for _, limit := range []struct {
 		column, value, since string
 		most                 int
 	}{
-		{column, id, max(person, store.IDAt(ago(24*time.Hour))), wakesInARow},
+		{column, id, recent, wakesInARow},
 		{"workspace_id", e.WorkspaceID, store.IDAt(ago(time.Hour)), wakesPerHour},
 	} {
 		var n int
@@ -418,8 +441,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 			return noWake, err
 		}
 		if n >= limit.most {
-			s.Log.Warn("an agent is not woken because other agents did so too often", "agent", agentID, "by", a.UserID, column, id)
-			return wakeTooOften, nil
+			return tooOften()
 		}
 	}
 	return wake, nil
