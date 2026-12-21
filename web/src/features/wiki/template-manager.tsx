@@ -1,10 +1,11 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useState } from "react";
+import { useDraftUpload } from "@/api/issue-extras";
 import { limits } from "@/api/limits";
 import { useProjects } from "@/api/projects";
 import type { Template } from "@/api/types";
 import { useTemplateChanges, useTemplates } from "@/api/wiki";
+import { canManageWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Editor } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
@@ -19,7 +20,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
+import { useWorkspace } from "@/features/shell";
+import { BodyField, RequiredSections, requiredKeys, requiredSections } from "@/features/standards";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { IconPicker, PageIcon } from "./page-icon";
@@ -34,6 +36,7 @@ interface TemplateManagerProps {
 
 /** Lists, creates, edits and deletes page templates. */
 export function TemplateManager({ workspaceId, writeShared, projectId }: TemplateManagerProps) {
+  const workspace = useWorkspace();
   const templates = useTemplates(workspaceId);
   const project = useProjects(workspaceId, { archived: true }).data?.find(
     (item) => item.id === projectId,
@@ -41,6 +44,10 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
   const canWrite = projectId
     ? project !== undefined && project.access !== "read" && project.archived_at === null
     : writeShared;
+  // A template with required sections is a standard, which only people who manage it can change.
+  const canManage = projectId ? project?.access === "manage" : canManageWorkspace(workspace);
+  const canChange = (template: Template) =>
+    canWrite && (canManage || !template.sections.some((section) => section.required));
   const { move, remove } = useTemplateChanges(workspaceId);
   const [editing, setEditing] = useState<Template | "new" | null>(null);
   const [removing, setRemoving] = useState<Template | null>(null);
@@ -80,8 +87,8 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
               <>
                 {handle}
                 <PageIcon icon={template.icon} />
-                <span className="min-w-0 flex-1 truncate">{template.name}</span>
-                {canWrite && (
+                <TemplateName template={template} fixed={canWrite && !canChange(template)} />
+                {canChange(template) && (
                   <>
                     <Button variant="ghost" size="sm" onClick={() => setEditing(template)}>
                       {t("common.edit")}
@@ -108,6 +115,7 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
             <TemplateForm
               workspaceId={workspaceId}
               projectId={projectId}
+              canManage={canManage}
               template={editing === "new" ? undefined : editing}
               onDone={() => setEditing(null)}
             />
@@ -126,12 +134,29 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
   );
 }
 
+function TemplateName({ template, fixed }: { template: Template; fixed: boolean }) {
+  const count = template.sections.filter((section) => section.required).length;
+  return (
+    <div className="min-w-0 flex-1 py-1">
+      <div className="truncate">{template.name}</div>
+      {count > 0 && (
+        <div className="text-muted-foreground text-xs tabular-nums">
+          {t("standards.list.sections", { count })}
+          {fixed && `. ${t("standards.form.manage")}`}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface TemplateFormProps extends Omit<TemplateManagerProps, "writeShared"> {
+  /** Whether the caller may require sections. */
+  canManage: boolean;
   template?: Template;
   onDone: () => void;
 }
 
-function TemplateForm({ workspaceId, projectId, template, onDone }: TemplateFormProps) {
+function TemplateForm({ workspaceId, projectId, canManage, template, onDone }: TemplateFormProps) {
   const { save } = useTemplateChanges(workspaceId);
   const [name, setName] = useState(template?.name ?? "");
   const [icon, setIcon] = useState(template?.icon ?? "");
@@ -140,7 +165,8 @@ function TemplateForm({ workspaceId, projectId, template, onDone }: TemplateForm
     `template.${template?.id ?? projectId ?? workspaceId}`,
   );
   const body = draft ?? template?.body ?? "";
-  const bodyLabel = useId();
+  const [required, setRequired] = useState(() => requiredKeys(template?.sections));
+  const { upload } = useDraftUpload(workspaceId);
 
   const discard = () => {
     setDraft(null);
@@ -149,7 +175,14 @@ function TemplateForm({ workspaceId, projectId, template, onDone }: TemplateForm
   const submit = (event: FormEvent) => {
     event.preventDefault();
     save.mutate(
-      { id: template?.id, name: name.trim(), icon, body, project_id: projectId },
+      {
+        id: template?.id,
+        name: name.trim(),
+        icon,
+        body,
+        ...(canManage && { sections: requiredSections(body, required) }),
+        project_id: projectId,
+      },
       { onSuccess: discard },
     );
   };
@@ -168,15 +201,14 @@ function TemplateForm({ workspaceId, projectId, template, onDone }: TemplateForm
           />
         </div>
       </div>
-      <fieldset className="grid min-w-0 gap-2" aria-labelledby={bodyLabel}>
-        <Label id={bodyLabel}>{t("wiki.templates.body")}</Label>
-        <Editor
-          value={body}
-          onChange={setDraft}
-          workspaceId={workspaceId}
-          placeholder={t("wiki.templates.body")}
-        />
-      </fieldset>
+      <BodyField
+        label={t("wiki.templates.body")}
+        value={body}
+        onChange={setDraft}
+        onUpload={upload}
+        workspaceId={workspaceId}
+      />
+      {canManage && <RequiredSections body={body} required={required} onChange={setRequired} />}
       <FormError error={save.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={discard}>

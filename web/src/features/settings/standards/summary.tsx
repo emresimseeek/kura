@@ -1,0 +1,33 @@
+import { Link } from "@tanstack/react-router";
+import type { CustomField, Standard } from "@/api/types";
+import { useWorkspace } from "@/features/shell";
+import { t } from "@/i18n";
+import { Section } from "../components/layout";
+import { fieldLabel } from "./standard-form";
+
+/** What a standard requires, in one line. */
+export function standardSummary(standard: Standard, customFields?: CustomField[]): string {
+  const sections = standard.sections.filter((section) => section.required).length;
+  const names = standard.fields.map((name) => fieldLabel(name, customFields)).join(", ");
+  const parts = [
+    ...(sections > 0 ? [t("standards.list.sections", { count: sections })] : []),
+    ...(names ? [t("standards.list.fields", { names })] : []),
+  ];
+  return parts.join(" · ") || t("standards.list.nothing");
+}
+
+/** Pages have their standards in the templates. */
+export function TemplatesHint() {
+  const workspace = useWorkspace();
+  return (
+    <Section title={t("settings.page.templates")} description={t("standards.list.templates")}>
+      <Link
+        to="/settings/w/$slug/templates"
+        params={{ slug: workspace.slug }}
+        className="rounded-sm underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {t("standards.list.openTemplates")}
+      </Link>
+    </Section>
+  );
+}

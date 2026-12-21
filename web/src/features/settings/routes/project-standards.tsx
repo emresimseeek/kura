@@ -1,0 +1,227 @@
+import { useState } from "react";
+import { useWorkspaceAccess } from "@/api/members";
+import {
+  useDeleteProjectStandard,
+  useProjectIncomplete,
+  useProjectStandards,
+  useSaveProjectStandard,
+  useSwitchProjectStandards,
+  useWorkspaceStandards,
+} from "@/api/standards";
+import type { IssueType, ProjectStandard, ProjectStandardsSetting } from "@/api/types";
+import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Markdown } from "@/components/editor";
+import { FormError } from "@/components/error-state";
+import { IssueTypeIcon } from "@/components/issue-icons";
+import { Button } from "@/components/ui/button";
+import { useProject, useWorkspace } from "@/features/shell";
+import { noStandard, sectionKey } from "@/features/standards";
+import { t } from "@/i18n";
+import { Modal, SelectField } from "../components/form";
+import { Loaded, Rows, RowText, Section } from "../components/layout";
+import { useManage } from "../project/use-manage";
+import { SettingsPage } from "../settings-page";
+import { StandardForm } from "../standards/standard-form";
+import { standardSummary, TemplatesHint } from "../standards/summary";
+import { TurnOnDialog } from "../standards/turn-on-dialog";
+
+interface TypeStandard {
+  type: IssueType;
+  standard: ProjectStandard;
+}
+
+export default function ProjectStandardsRoute() {
+  const workspace = useWorkspace();
+  const project = useProject();
+  const { manage, notice } = useManage();
+  const standards = useProjectStandards(project.id);
+  const change = useSwitchProjectStandards(project.id);
+  /** The setting that would turn standards on, while the person is asked. */
+  const [asking, setAsking] = useState<ProjectStandardsSetting | null>(null);
+  const incomplete = useProjectIncomplete(project.id, asking !== null);
+  const [open, setOpen] = useState<TypeStandard | null>(null);
+  const [removing, setRemoving] = useState<TypeStandard | null>(null);
+  const remove = useDeleteProjectStandard(project.id);
+
+  const choose = (next: ProjectStandardsSetting) => {
+    const on = next === "on" || (next === "inherit" && workspace.standards_enabled);
+    if (on && !project.standards_enabled) setAsking(next);
+    else change.mutate(next);
+  };
+
+  return (
+    <SettingsPage title={t("settings.page.standards")} description={notice}>
+      <div className="grid max-w-md gap-2 pb-6">
+        <SelectField
+          label={t("standards.switch.project")}
+          description={t("standards.switch.projectHint")}
+          value={project.standards}
+          disabled={!manage || change.isPending}
+          onChange={(value) => choose(value as ProjectStandardsSetting)}
+          options={[
+            {
+              value: "inherit",
+              label: t(
+                workspace.standards_enabled
+                  ? "standards.switch.inheritOn"
+                  : "standards.switch.inheritOff",
+              ),
+            },
+            { value: "on", label: t("standards.switch.on") },
+            { value: "off", label: t("standards.switch.off") },
+          ]}
+        />
+        {!asking && <FormError error={change.error} />}
+      </div>
+      <Section
+        title={t("standards.list.title")}
+        description={
+          <>
+            {t("standards.list.projectHint")}
+            {!project.standards_enabled && ` ${t("standards.switch.offNote")}`}
+          </>
+        }
+      >
+        <Loaded query={standards}>
+          {(data) => (
+            <Rows
+              items={project.types.map((type) => ({
+                type,
+                standard: data.find((item) => item.type_id === type.id) ?? {
+                  ...noStandard,
+                  type_id: type.id,
+                  source: null,
+                },
+              }))}
+              rowKey={(item) => item.type.id}
+              empty={{ title: t("standards.list.empty") }}
+            >
+              {(item) => (
+                <TypeRow
+                  item={item}
+                  manage={manage}
+                  onOpen={() => setOpen(item)}
+                  onRemove={() => setRemoving(item)}
+                />
+              )}
+            </Rows>
+          )}
+        </Loaded>
+      </Section>
+      <TemplatesHint />
+      <TurnOnDialog
+        open={asking !== null}
+        onClose={() => setAsking(null)}
+        incomplete={incomplete}
+        onConfirm={() => (asking ? change.mutateAsync(asking) : Promise.resolve())}
+      />
+      <Modal
+        open={open !== null}
+        onOpenChange={() => setOpen(null)}
+        className="sm:max-w-2xl"
+        title={t(
+          manage && open?.standard.source === "workspace"
+            ? "standards.source.replace"
+            : "standards.form.title",
+          { name: open?.type.name ?? "" },
+        )}
+        description={t("standards.form.description")}
+      >
+        {open && manage && <EditStandard item={open} onDone={() => setOpen(null)} />}
+        {open && !manage && <Markdown value={open.standard.body} workspaceId={workspace.id} />}
+      </Modal>
+      <RemoveDialog
+        item={removing}
+        onClose={() => setRemoving(null)}
+        onConfirm={() => remove.mutateAsync(removing?.type.id ?? "")}
+      />
+    </SettingsPage>
+  );
+}
+
+function TypeRow({
+  item: { type, standard },
+  manage,
+  onOpen,
+  onRemove,
+}: {
+  item: TypeStandard;
+  manage: boolean;
+  onOpen: () => void;
+  onRemove: () => void;
+}) {
+  const { fields } = useProject();
+  const source = t(`standards.source.${standard.source ?? "none"}`);
+  return (
+    <>
+      <IssueTypeIcon type={type} decorative />
+      <RowText
+        title={type.name}
+        meta={standard.source ? `${source} · ${standardSummary(standard, fields)}` : source}
+      />
+      {manage && (
+        <Button variant="ghost" size="sm" onClick={onOpen}>
+          {t(standard.source === "project" ? "common.edit" : "standards.source.own")}
+        </Button>
+      )}
+      {!manage && standard.body && (
+        <Button variant="ghost" size="sm" onClick={onOpen}>
+          {t("standards.form.preview")}
+        </Button>
+      )}
+      {manage && standard.source === "project" && (
+        <Button variant="ghost" size="sm" onClick={onRemove}>
+          {t("common.delete")}
+        </Button>
+      )}
+    </>
+  );
+}
+
+function EditStandard({ item, onDone }: { item: TypeStandard; onDone: () => void }) {
+  const project = useProject();
+  const save = useSaveProjectStandard(project.id);
+  return (
+    <StandardForm
+      draftName={`standard.${project.id}.${item.type.id}`}
+      standard={item.standard}
+      customFields={project.fields.map((field) => ({
+        value: `field:${field.id}` as const,
+        label: field.name,
+      }))}
+      save={save}
+      onSave={({ body, sections, fields }, onSuccess) =>
+        save.mutate({ typeId: item.type.id, body, sections, fields }, { onSuccess })
+      }
+      onDone={onDone}
+    />
+  );
+}
+
+/** Without a standard of its own the project uses the one of the workspace, if there is one. */
+function RemoveDialog({
+  item,
+  onClose,
+  onConfirm,
+}: {
+  item: TypeStandard | null;
+  onClose: () => void;
+  onConfirm: () => Promise<unknown>;
+}) {
+  const workspace = useWorkspace();
+  const name = item?.type.name ?? "";
+  // People who are limited to some projects cannot read the standards of the workspace.
+  const { limited } = useWorkspaceAccess(workspace);
+  const shared = useWorkspaceStandards(limited === false ? workspace.id : undefined).data;
+  const falls = shared?.some((other) => sectionKey(other.type_name) === sectionKey(name)) ?? true;
+  return (
+    <ConfirmDialog
+      open={item !== null}
+      onOpenChange={onClose}
+      title={t(falls ? "standards.source.followTitle" : "standards.delete.title", { name })}
+      description={t(falls ? "standards.source.followHint" : "standards.delete.hint")}
+      confirmLabel={t(falls ? "standards.source.follow" : "common.delete")}
+      onConfirm={onConfirm}
+    />
+  );
+}

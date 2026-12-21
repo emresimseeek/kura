@@ -73,6 +73,7 @@ export const standards = {
   "source.project": "Own standard",
   "source.none": "No standard",
   "source.replace": "Use an own standard for {name}",
+  "source.own": "Write an own one",
   "source.follow": "Use the workspace standard",
   "source.followTitle": "Use the workspace standard for {name}?",
   "source.followHint": "The project's own standard for this type is deleted.",

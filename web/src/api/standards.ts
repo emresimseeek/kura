@@ -14,11 +14,12 @@ import type {
 } from "./types";
 
 /** By name. */
-export function useWorkspaceStandards(workspaceId: string) {
+export function useWorkspaceStandards(workspaceId: string | undefined) {
   return useQuery({
-    queryKey: keys.standards(workspaceId),
+    queryKey: keys.standards(workspaceId ?? ""),
     queryFn: ({ signal }) =>
       api.get<WorkspaceStandard[]>(`/workspaces/${workspaceId}/standards`, undefined, signal),
+    enabled: workspaceId !== undefined,
   });
 }
 

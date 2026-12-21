@@ -10,6 +10,7 @@ import {
   Gauge,
   IterationCw,
   KeyRound,
+  ListChecks,
   ListTree,
   type LucideIcon,
   ScrollText,
@@ -39,6 +40,7 @@ export const workspacePages = [
   { to: "/settings/w/$slug/members", label: "settings.page.members", icon: Users },
   { to: "/settings/w/$slug/agents", label: "settings.page.agents", icon: Bot },
   { to: "/settings/w/$slug/labels", label: "settings.page.labels", icon: Tag },
+  { to: "/settings/w/$slug/standards", label: "settings.page.standards", icon: ListChecks },
   { to: "/settings/w/$slug/templates", label: "settings.page.templates", icon: FileText },
   { to: "/settings/w/$slug/transfer", label: "settings.page.transfer", icon: ArrowLeftRight },
 ] as const;
@@ -60,6 +62,11 @@ export const projectPages = [
     to: "/settings/w/$slug/p/$projectKey/fields",
     label: "settings.page.fields",
     icon: TextCursorInput,
+  },
+  {
+    to: "/settings/w/$slug/p/$projectKey/standards",
+    label: "settings.page.standards",
+    icon: ListChecks,
   },
   {
     to: "/settings/w/$slug/p/$projectKey/sprints",

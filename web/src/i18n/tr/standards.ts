@@ -76,6 +76,7 @@ export const standards: Translation<typeof english> = {
   "source.project": "Kendi standardı",
   "source.none": "Standart yok",
   "source.replace": "Projeye özel standart yaz: {name}",
+  "source.own": "Projeye özel yaz",
   "source.follow": "Workspace standardını kullan",
   "source.followTitle": "{name} için workspace standardı kullanılsın mı?",
   "source.followHint": "Projenin bu tür için yazdığı standart silinir.",

@@ -19,6 +19,7 @@ export const settings: Translation<typeof english> = {
   "page.members": "Üyeler",
   "page.agents": "Agent'lar",
   "page.labels": "Label'lar",
+  "page.standards": "Standartlar",
   "page.templates": "Sayfa şablonları",
   "page.transfer": "İçe ve dışa aktarma",
   "page.access": "Erişim",

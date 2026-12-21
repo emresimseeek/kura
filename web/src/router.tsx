@@ -409,6 +409,12 @@ const workspaceLabelsRoute = createRoute({
   component: screen(() => import("@/features/settings/routes/workspace-labels")),
 });
 
+const workspaceStandardsRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/standards",
+  component: screen(() => import("@/features/settings/routes/workspace-standards")),
+});
+
 const workspaceTemplatesRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/templates",
@@ -455,6 +461,12 @@ const projectFieldsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/fields",
   component: screen(() => import("@/features/settings/routes/project-fields")),
+});
+
+const projectStandardsRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/standards",
+  component: screen(() => import("@/features/settings/routes/project-standards")),
 });
 
 const projectSprintsRoute = createRoute({
@@ -562,6 +574,7 @@ const routeTree = rootRoute.addChildren([
         workspaceMembersRoute,
         workspaceAgentsRoute,
         workspaceLabelsRoute,
+        workspaceStandardsRoute,
         workspaceTemplatesRoute,
         workspaceTransferRoute,
         projectSettingsRoute.addChildren([
@@ -570,6 +583,7 @@ const routeTree = rootRoute.addChildren([
           projectWorkflowRoute,
           projectTransitionsRoute,
           projectFieldsRoute,
+          projectStandardsRoute,
           projectSprintsRoute,
         ]),
       ]),

@@ -16,6 +16,7 @@ export const settings = {
   "page.members": "Members",
   "page.agents": "Agents",
   "page.labels": "Labels",
+  "page.standards": "Standards",
   "page.templates": "Page templates",
   "page.transfer": "Import and export",
   "page.access": "Access",
