@@ -1,0 +1,230 @@
+// Package service holds Kura's rules: who may do what, and what follows.
+// The HTTP API and the MCP server both call it.
+package service
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/live"
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+type Service struct {
+	DB      *store.DB
+	Cfg     config.Config
+	Live    *live.Hub
+	Log     *slog.Logger
+	Started time.Time
+	Version string
+	// HTTP calls OAuth providers.
+	HTTP *http.Client
+
+	aead    cipher.AEAD
+	limits  *limiter
+	hashing chan struct{}
+}
+
+func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
+	block, err := aes.NewCipher(cfg.SecretKey)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{
+		DB: db, Cfg: cfg, Live: live.NewHub(), Log: log, Started: time.Now(), Version: version,
+		HTTP: &http.Client{Timeout: 15 * time.Second},
+		aead: aead, limits: newLimiter(), hashing: make(chan struct{}, 2),
+	}, nil
+}
+
+func (s *Service) filesDir() string { return filepath.Join(s.Cfg.DataDir, "files") }
+
+// Error is a failure the caller can act on. Anything else is a server error.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+func fail(status int, code, message string) error { return &Error{status, code, message} }
+
+func invalid(message string) error { return fail(http.StatusUnprocessableEntity, "invalid", message) }
+
+var (
+	errNotFound  = fail(http.StatusNotFound, "not_found", "Not found, or you do not have access to it")
+	errForbidden = fail(http.StatusForbidden, "forbidden", "You do not have permission to do this")
+	errStale     = fail(http.StatusConflict, "stale", "Someone else changed this in the meantime")
+	errSignIn    = fail(http.StatusUnauthorized, "unauthenticated", "Sign in to continue")
+)
+
+func orNotFound(err error) error {
+	if store.NotFound(err) {
+		return errNotFound
+	}
+	return err
+}
+
+func orConflict(err error, message string) error {
+	if store.Conflict(err) {
+		return fail(http.StatusConflict, "exists", message)
+	}
+	return err
+}
+
+// StatusOf is used by outer layers that need a status for any error.
+func StatusOf(err error) (status int, code, message string) {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status, e.Code, e.Message
+	}
+	return http.StatusInternalServerError, "internal", "Something went wrong on the server"
+}
+
+func randomToken(prefix string) string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return prefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
+// hashToken is a plain SHA-256: tokens are 256 random bits, so they cannot be guessed.
+func hashToken(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
+
+// seal encrypts a value kept in the database. purpose binds it to its use.
+func (s *Service) seal(purpose, plain string) string {
+	nonce := make([]byte, s.aead.NonceSize())
+	rand.Read(nonce)
+	return base64.StdEncoding.EncodeToString(s.aead.Seal(nonce, nonce, []byte(plain), []byte(purpose)))
+}
+
+func (s *Service) unseal(purpose, sealed string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(sealed)
+	if err != nil || len(raw) < s.aead.NonceSize() {
+		return "", errors.New("damaged secret")
+	}
+	n := s.aead.NonceSize()
+	plain, err := s.aead.Open(nil, raw[:n], raw[n:], []byte(purpose))
+	if err != nil {
+		return "", errors.New("a stored secret cannot be read; was KURA_SECRET_KEY changed?")
+	}
+	return string(plain), nil
+}
+
+// text trims a value and checks its length in characters.
+func text(field, value string, minLen, maxLen int) (string, error) {
+	value = strings.TrimSpace(value)
+	if n := utf8.RuneCountInString(value); n < minLen {
+		return "", invalid(field + " is required")
+	} else if n > maxLen {
+		return "", invalid(field + " is too long")
+	}
+	return value, nil
+}
+
+const maxBody = 500_000
+
+func body(value string) (string, error) {
+	if len(value) > maxBody {
+		return "", invalid("The text is too long")
+	}
+	return strings.ReplaceAll(value, "\r\n", "\n"), nil
+}
+
+func date(field, value string) error {
+	if _, err := time.Parse(time.DateOnly, value); err != nil {
+		return invalid(field + " must be a date like 2026-01-31")
+	}
+	return nil
+}
+
+// optional turns "" into NULL.
+func optional(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func toJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+func fromJSON[T any](raw string) (v T) {
+	_ = json.Unmarshal([]byte(raw), &v)
+	return v
+}
+
+func orEmpty[T any](v []T) []T {
+	if v == nil {
+		return []T{}
+	}
+	return v
+}
+
+func oneOf(v string, allowed ...string) bool {
+	for _, a := range allowed {
+		if v == a {
+			return true
+		}
+	}
+	return false
+}
+
+// nextRank returns a rank after every row matching where.
+func nextRank(ctx context.Context, q *store.Q, table, where string, args ...any) (string, error) {
+	var last string
+	if err := q.Get(ctx, &last, "SELECT COALESCE(MAX(rank), '') FROM "+table+" WHERE "+where, args...); err != nil {
+		return "", err
+	}
+	return store.RankBetween(last, "")
+}
+
+// rankAfter returns a rank directly after the row afterID, or before all rows
+// when afterID is empty. where selects the siblings.
+func rankAfter(ctx context.Context, q *store.Q, table, movingID, afterID, where string, args ...any) (string, error) {
+	prev := ""
+	if afterID != "" {
+		if err := q.Get(ctx, &prev, "SELECT rank FROM "+table+" WHERE id = ? AND "+where, append([]any{afterID}, args...)...); err != nil {
+			return "", orNotFound(err)
+		}
+	}
+	var next string
+	if err := q.Get(ctx, &next, "SELECT COALESCE(MIN(rank), '') FROM "+table+" WHERE rank > ? AND id <> ? AND "+where,
+		append([]any{prev, movingID}, args...)...); err != nil {
+		return "", err
+	}
+	return store.RankBetween(prev, next)
+}
