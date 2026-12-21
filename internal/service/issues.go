@@ -1446,6 +1446,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		is.StartDate, is.DueDate, is.Recurrence, is.ChecklistTotal, is.ChecklistDone, is.Revision, is.ResolvedAt, is.ArchivedAt, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
+	if before.ArchivedAt == nil && is.ArchivedAt != nil {
+		if err := s.stopIssueTimers(ctx, q, a, "issue_id = ?", is.ID); err != nil {
+			return err
+		}
+	}
 	if in.ParentID != nil {
 		// Not saved otherwise: a parent in the trash is left out of is.
 		if err := q.Exec(ctx, `UPDATE issues SET parent_id = ? WHERE id = ?`, is.ParentID, is.ID); err != nil {
@@ -1862,6 +1867,13 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET deleted_at = ?, updated_at = ? WHERE `+f.String(), append([]any{value, now}, f.args...)...); err != nil {
 		return err
+	}
+	if value != nil {
+		for _, id := range ids {
+			if err := s.stopIssueTimers(ctx, q, a, "issue_id = ?", id); err != nil {
+				return err
+			}
+		}
 	}
 	events := make([]Event, len(ids))
 	for i, id := range ids {

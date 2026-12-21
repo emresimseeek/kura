@@ -590,6 +590,7 @@ type zipPage struct {
 	ParentID *string `db:"parent_id"`
 	Title    string  `db:"title"`
 	Body     string  `db:"body"`
+	Archived bool    `db:"archived"`
 }
 
 var reservedNames = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
@@ -654,47 +655,51 @@ func publishedOnly(drafts bool) string {
 }
 
 // wikiZip writes each page as Title.md, with the pages below it in a folder
-// of the same name, and the files of the pages under _files.
+// of the same name, and the files of the pages under _files. Archived pages
+// form a tree of their own under _archived.
 func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string, drafts bool) (Download, error) {
 	var pages []zipPage
-	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.body FROM pages pg
-		WHERE pg.space_id = ? AND pg.deleted_at IS NULL AND pg.archived_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
+	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.body, pg.archived_at IS NOT NULL AS archived FROM pages pg
+		WHERE pg.space_id = ? AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
 		return Download{}, err
 	}
 	var attached []File
 	if err := q.Select(ctx, &attached, `SELECT f.* FROM files f JOIN pages pg ON pg.id = f.page_id
-		WHERE pg.space_id = ? AND pg.deleted_at IS NULL AND pg.archived_at IS NULL`+publishedOnly(drafts)+` ORDER BY f.id`, spaceID); err != nil {
+		WHERE pg.space_id = ? AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY f.id`, spaceID); err != nil {
 		return Download{}, err
 	}
 
-	known := map[string]bool{}
+	// archived holds which of the exported pages are archived.
+	archived := map[string]bool{}
 	for _, p := range pages {
-		known[p.ID] = true
+		archived[p.ID] = p.Archived
 	}
 	children := map[string][]zipPage{}
+	var archivedTops []zipPage
 	for _, p := range pages {
 		parent := deref(p.ParentID)
-		if !known[parent] {
+		if in, known := archived[parent]; !known || in != p.Archived {
 			parent = ""
+		}
+		if parent == "" && p.Archived {
+			archivedTops = append(archivedTops, p)
+			continue
 		}
 		children[parent] = append(children[parent], p)
 	}
 	paths := map[string]string{}
 	var order []zipPage
-	var place func(parent, dir string)
-	place = func(parent, dir string) {
-		taken := map[string]bool{}
-		if parent == "" {
-			taken["_files"] = true
-		}
-		for _, p := range children[parent] {
+	var place func(list []zipPage, dir string, taken map[string]bool)
+	place = func(list []zipPage, dir string, taken map[string]bool) {
+		for _, p := range list {
 			base := freeName(taken, safeName(p.Title))
 			paths[p.ID] = path.Join(dir, base+".md")
 			order = append(order, p)
-			place(p.ID, path.Join(dir, base))
+			place(children[p.ID], path.Join(dir, base), map[string]bool{})
 		}
 	}
-	place("", "")
+	place(children[""], "", map[string]bool{"_files": true, "_archived": true})
+	place(archivedTops, "_archived", map[string]bool{})
 	filePaths := map[string]string{}
 	for i, f := range attached {
 		filePaths[f.ID] = path.Join("_files", strconv.Itoa(i+1), safeName(f.Name))

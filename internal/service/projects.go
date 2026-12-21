@@ -198,6 +198,13 @@ type ProjectInput struct {
 	AfterID        *string `json:"after_id,omitempty"`
 }
 
+// onlyDetails reports whether in changes nothing but what describes a project,
+// which a key may do as well.
+func (in ProjectInput) onlyDetails() bool {
+	in.Name, in.Description, in.Icon = nil, nil, nil
+	return in == ProjectInput{}
+}
+
 var keyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
 func projectKey(value string) (string, error) {
@@ -378,9 +385,16 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		if err := q.Lock(ctx, "projects", id); err != nil {
 			return err
 		}
-		acc, err := s.anyProject(ctx, q, a, id, canManage)
+		need := canManage
+		if a.KeyID != "" && in.onlyDetails() {
+			need = canWrite
+		}
+		acc, err := s.anyProject(ctx, q, a, id, need)
 		if err != nil {
 			return err
+		}
+		if acc.Level < canManage {
+			return errForbidden
 		}
 		p := acc.Project
 		if p.ArchivedAt != nil && (in.Archived == nil || *in.Archived) {
@@ -434,6 +448,11 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {
 			return err
+		}
+		if before.ArchivedAt == nil && p.ArchivedAt != nil {
+			if err := s.stopIssueTimers(ctx, q, a, "issue_id IN (SELECT id FROM issues WHERE project_id = ?)", id); err != nil {
+				return err
+			}
 		}
 		if p.Visibility != before.Visibility {
 			if err := s.audit(ctx, q, a, "project.visibility", "project", id, map[string]any{"from": before.Visibility, "to": p.Visibility}); err != nil {

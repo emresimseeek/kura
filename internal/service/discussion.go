@@ -640,9 +640,26 @@ func (s *Service) UpdateLabel(ctx context.Context, a Actor, id string, in LabelI
 }
 
 // DeleteLabel also takes the label off every issue and page, so it needs the
-// right to manage the workspace.
+// right to manage the workspace. A key with the scope delete may do it when its
+// user has that right.
 func (s *Service) DeleteLabel(ctx context.Context, a Actor, id string) error {
-	return s.changeLabel(ctx, a, id, canManage, func(q *store.Q, l *Label) error {
+	need := canManage
+	if a.KeyID != "" {
+		if err := a.mayDelete(); err != nil {
+			return err
+		}
+		need = canWrite
+	}
+	return s.changeLabel(ctx, a, id, need, func(q *store.Q, l *Label) error {
+		if a.KeyID != "" {
+			role, err := s.workspaceRole(ctx, q, a, l.WorkspaceID, canWrite)
+			if err != nil {
+				return err
+			}
+			if workspaceLevel(role) < canManage {
+				return errForbidden
+			}
+		}
 		return q.Exec(ctx, `DELETE FROM labels WHERE id = ?`, l.ID)
 	})
 }
@@ -861,6 +878,31 @@ func saveTime(ctx context.Context, q *store.Q, e TimeEntry) error {
 
 // stopTimers ends running timers. It takes the time twice.
 const stopTimers = `UPDATE time_entries SET ended_at = ?, seconds = (? - started_at) / 1000 WHERE ended_at IS NULL AND `
+
+// stopIssueTimers ends the timers on issues that are put away, whoever started
+// them. where selects time entries by their issue_id.
+func (s *Service) stopIssueTimers(ctx context.Context, q *store.Q, a Actor, where string, args ...any) error {
+	var issues []struct {
+		ID          string `db:"id"`
+		ProjectID   string `db:"project_id"`
+		WorkspaceID string `db:"workspace_id"`
+	}
+	if err := q.Select(ctx, &issues, `SELECT i.id, i.project_id, p.workspace_id FROM issues i JOIN projects p ON p.id = i.project_id
+		WHERE i.id IN (SELECT issue_id FROM time_entries WHERE ended_at IS NULL AND `+where+`)`, args...); err != nil || len(issues) == 0 {
+		return err
+	}
+	now := store.Now()
+	if err := q.Exec(ctx, stopTimers+where, append([]any{now, now}, args...)...); err != nil {
+		return err
+	}
+	for _, is := range issues {
+		c := container{WorkspaceID: is.WorkspaceID, ProjectID: is.ProjectID, IssueID: &is.ID}
+		if err := s.announce(ctx, q, a, c.updated()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func stopTime(ctx context.Context, q *store.Q, e *TimeEntry) error {
 	e.Seconds = max((store.Now()-e.StartedAt)/1000, 1)
