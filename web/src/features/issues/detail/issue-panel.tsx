@@ -53,7 +53,7 @@ export default function IssuePanel({
         {...surfaceOf(issue?.id)}
         tabIndex={-1}
         aria-label={t("issues.panel.label", { key: issue?.key ?? issueRef })}
-        className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l bg-background shadow-lg outline-none"
+        className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l bg-background shadow-lg focus-visible:ring-0"
       >
         <div className="flex h-11 shrink-0 items-center gap-1 border-b px-3">
           {project && <ProjectIcon project={project} />}

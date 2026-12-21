@@ -489,6 +489,8 @@ export const settings: Translation<typeof english> = {
   "audit.detail.scopes": "İzinler",
   "audit.detail.is_admin": "Yönetici",
   "audit.detail.disabled": "Devre dışı",
+  "audit.detail.email_verified": "E-posta doğrulandı",
+  "audit.detail.limited": "Yalnızca seçilen projeler",
   "audit.detail.enabled": "Etkin",
   "audit.detail.provider": "Sağlayıcı",
   "audit.detail.key": "Key",

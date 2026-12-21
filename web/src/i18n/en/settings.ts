@@ -485,6 +485,8 @@ export const settings = {
   "audit.detail.scopes": "Scopes",
   "audit.detail.is_admin": "Administrator",
   "audit.detail.disabled": "Disabled",
+  "audit.detail.email_verified": "Email verified",
+  "audit.detail.limited": "Only chosen projects",
   "audit.detail.enabled": "Enabled",
   "audit.detail.provider": "Provider",
   "audit.detail.key": "Key",
