@@ -104,9 +104,8 @@ func registerTransfer(r *router) {
 	action(r, "DELETE", "/me/calendar-feed", "Delete your calendar feed", func(ctx context.Context, a service.Actor, _ *struct{}) error {
 		return r.s.DeleteCalendarFeed(ctx, a)
 	})
-	// ServeMux cannot match "{token}.ics", so the suffix is cut here.
-	raw(r, "GET", "/calendar/{file}", "Read a calendar feed", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
-		token, _ := strings.CutSuffix(req.PathValue("file"), ".ics")
+	raw(r, "GET", "/calendar/{token}.ics", "Read a calendar feed", func(w http.ResponseWriter, req *http.Request, _ service.Actor) error {
+		token, _ := strings.CutSuffix(req.PathValue("token"), ".ics")
 		d, err := r.s.Calendar(req.Context(), token)
 		if err != nil {
 			return err

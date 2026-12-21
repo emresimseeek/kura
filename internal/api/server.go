@@ -151,7 +151,8 @@ func raw(r *router, method, path, summary string, fn func(w http.ResponseWriter,
 		}
 	}
 	r.API.OpenAPI().AddOperation(&op)
-	r.Mux.HandleFunc(method+" "+prefix+path, func(w http.ResponseWriter, req *http.Request) {
+	// ServeMux has no wildcards within a segment, so a suffix is left to fn.
+	r.Mux.HandleFunc(method+" "+prefix+strings.ReplaceAll(path, "}.ics", "}"), func(w http.ResponseWriter, req *http.Request) {
 		if err := fn(w, req, ActorOf(req.Context())); err != nil {
 			r.writeFailure(w, err)
 		}
