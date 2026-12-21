@@ -2,11 +2,10 @@
 
 ## Before you start
 
-For anything larger than a small fix, open an issue first. These documents
-record the approved decisions; a change that departs from them needs that
-discussion:
+For anything larger than a small fix, open an issue first. Read these
+before changing what they cover:
 
-- [docs/design.md](docs/design.md): what Kura is and how it is built
+- [ARCHITECTURE.md](ARCHITECTURE.md): how Kura is built
 - [docs/api.md](docs/api.md): the contract between server and web app
 - [docs/schema.md](docs/schema.md): the data model
 

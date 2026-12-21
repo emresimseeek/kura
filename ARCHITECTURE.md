@@ -1,9 +1,8 @@
 # Architecture
 
-A ten-minute tour of Kura for new contributors. The approved decisions live in
-[docs/design.md](docs/design.md), [docs/api.md](docs/api.md) (the contract
-between server and web app) and [docs/schema.md](docs/schema.md) (the data
-model). Where this guide and those documents differ, the documents win.
+A ten-minute tour of Kura for new contributors. The details live in
+[docs/api.md](docs/api.md) (the contract between server and web app) and
+[docs/schema.md](docs/schema.md) (the data model).
 
 ---
 

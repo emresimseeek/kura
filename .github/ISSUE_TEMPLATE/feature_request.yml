@@ -24,9 +24,7 @@ body:
     attributes:
       label: Proposed Design
       description: >-
-        Optional notes on the interface, API or data model. See
-        [docs/design.md](https://github.com/emresimseeek/kura/blob/main/docs/design.md) for what Kura
-        deliberately leaves out.
+        Optional notes on the interface, API or data model.
 
   - type: textarea
     id: alternatives

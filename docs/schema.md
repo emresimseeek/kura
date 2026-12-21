@@ -1,7 +1,5 @@
 # Kura data model
 
-Status: approved for version 1.
-
 Kura keeps issues and wiki pages in one database. SQLite is the default;
 PostgreSQL is used when a connection URL is configured. Both have the same
 tables, column types and constraints, created by the same migrations. Only
