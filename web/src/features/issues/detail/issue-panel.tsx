@@ -43,7 +43,7 @@ export default function IssuePanel({
     };
   }, []);
 
-  useShortcut("escape", onClose);
+  useShortcut("close", onClose);
 
   return (
     <SurfaceContext value="panel">
@@ -77,7 +77,7 @@ export default function IssuePanel({
               </Button>
             </>
           )}
-          <IconButton label={t("common.close")} shortcut="Esc" onClick={onClose}>
+          <IconButton label={t("common.close")} shortcut="close" onClick={onClose}>
             <X aria-hidden="true" />
           </IconButton>
         </div>

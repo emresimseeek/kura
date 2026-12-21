@@ -12,17 +12,16 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, type EditorSelection, Markdown } from "@/components/editor";
 import { ErrorState, FormError } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
+import { ShortcutKeys } from "@/components/shortcut-keys";
 import { TextSkeleton } from "@/components/skeletons";
 import { TextConflict } from "@/components/text-conflict";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 import { openNewIssue } from "@/features/issues";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
-import { modKey } from "@/lib/platform";
 import { HistoryDialog } from "./history-dialog";
 import { outline } from "./outline";
 import { PageActions } from "./page-actions";
@@ -92,7 +91,7 @@ function LoadedPage({ page }: { page: Page }) {
   const editable = wiki.canWrite && !trashed;
   const headings = outline(draft.text);
 
-  useShortcut("mod+s", draft.save, { enabled: editable });
+  useShortcut("save", draft.save, { enabled: editable });
 
   const createIssue = async ({ text, replace }: EditorSelection) => {
     const issue = await openNewIssue({
@@ -348,7 +347,7 @@ function SaveBar({ draft }: { draft: PageDraft }) {
               onClick={draft.save}
             >
               {t("wiki.save.save")}
-              <Kbd>{modKey} S</Kbd>
+              <ShortcutKeys id="save" decorative />
             </Button>
           </>
         )}

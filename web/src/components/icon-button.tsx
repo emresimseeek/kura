@@ -1,13 +1,14 @@
 import type { ComponentProps, ReactNode } from "react";
+import { ShortcutKeys } from "@/components/shortcut-keys";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ariaKeys, type ShortcutId } from "@/lib/shortcuts";
 
 interface IconButtonProps extends Omit<ComponentProps<typeof Button>, "aria-label" | "asChild"> {
   /** Names the button for screen readers and in the tooltip. */
   label: string;
-  /** A single key from useShortcut, shown in the tooltip, for example "C". */
-  shortcut?: string;
+  /** Does the same as the button. The tooltip shows its keys. */
+  shortcut?: ShortcutId;
   /** The icon. */
   children: ReactNode;
 }
@@ -28,13 +29,13 @@ export function IconButton({
           variant={variant}
           size={size}
           aria-label={label}
-          aria-keyshortcuts={shortcut}
+          aria-keyshortcuts={shortcut && ariaKeys(shortcut)}
           {...props}
         />
       </TooltipTrigger>
       <TooltipContent>
         {label}
-        {shortcut && <Kbd>{shortcut}</Kbd>}
+        {shortcut && <ShortcutKeys id={shortcut} decorative />}
       </TooltipContent>
     </Tooltip>
   );

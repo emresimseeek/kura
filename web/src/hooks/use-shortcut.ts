@@ -1,22 +1,20 @@
 import { useEffect, useEffectEvent } from "react";
+import {
+  characterKeys,
+  isCharacterKey,
+  pressedKeys,
+  type ShortcutId,
+  shortcuts,
+} from "@/lib/shortcuts";
 
-interface Shortcut {
-  key: string;
-  mod: boolean;
-  shift: boolean;
-}
-
-function parse(keys: string): Shortcut {
-  const parts = keys.toLowerCase().split("+");
-  return { key: parts.at(-1) ?? "", mod: parts.includes("mod"), shift: parts.includes("shift") };
-}
+const textless = "[type=checkbox], [type=radio], [type=button], [type=submit], [type=reset]";
 
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  return (
-    target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !==
-    null
+  const field = target.closest(
+    "input, textarea, select, [role='textbox'], [contenteditable]:not([contenteditable='false'])",
   );
+  return field !== null && !field.matches(textless);
 }
 
 /** Open menus and dialogs keep their keys for themselves. */
@@ -28,32 +26,60 @@ function isInOverlay(target: EventTarget | null): boolean {
   );
 }
 
+interface Listener {
+  id: ShortcutId;
+  run: (event: KeyboardEvent) => void;
+}
+
+/** Where two listeners share a key, the one that came last answers, such as an open issue. */
+const listeners: Listener[] = [];
+
+/** How long the second key of "g b" may take. */
+const patience = 1500;
+let first: { keys: string; until: number } | null = null;
+
+function onKeyDown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing) return;
+  const pressed = pressedKeys(event);
+  // Shift and its like on their own do not end a sequence.
+  if (!pressed) return;
+  const started = first && event.timeStamp < first.until ? first.keys : null;
+  first = null;
+
+  const plain = !pressed.startsWith("mod+");
+  if (plain && (isTyping(event.target) || isInOverlay(event.target))) return;
+
+  const keys = started ? `${started} ${pressed}` : pressed;
+  const enabled = listeners.filter(({ id }) => characterKeys.get() || !isCharacterKey(id));
+  const match = enabled.findLast(({ id }) => shortcuts[id].keys === keys);
+  if (match) {
+    event.preventDefault();
+    if (!event.repeat || shortcuts[match.id].repeat) match.run(event);
+  } else if (!started && enabled.some(({ id }) => shortcuts[id].keys.startsWith(`${keys} `))) {
+    first = { keys, until: event.timeStamp + patience };
+  }
+}
+
 /**
- * Runs a handler for a key such as "c", "j", "shift+x" or "mod+k" (Cmd on a Mac, Ctrl elsewhere).
- * Keys without mod do nothing while someone types, or inside a dialog or menu.
+ * Runs a handler for a shortcut of the catalog in lib/shortcuts. Keys without Cmd or Ctrl do
+ * nothing while someone types, or inside a dialog or menu.
  */
 export function useShortcut(
-  keys: string,
+  id: ShortcutId,
   handler: (event: KeyboardEvent) => void,
   options: { enabled?: boolean } = {},
 ) {
   const { enabled = true } = options;
-  const onMatch = useEffectEvent(handler);
+  const run = useEffectEvent(handler);
 
   useEffect(() => {
     if (!enabled) return;
-    const shortcut = parse(keys);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey) return;
-      if (event.key.toLowerCase() !== shortcut.key) return;
-      if ((event.metaKey || event.ctrlKey) !== shortcut.mod) return;
-      // "?" already needs shift on most keyboards, so shift only counts for letters.
-      if (/^[a-z]$/.test(shortcut.key) && event.shiftKey !== shortcut.shift) return;
-      if (!shortcut.mod && (isTyping(event.target) || isInOverlay(event.target))) return;
-      event.preventDefault();
-      onMatch(event);
+    const listener: Listener = { id, run: (event) => run(event) };
+    if (listeners.length === 0) window.addEventListener("keydown", onKeyDown);
+    listeners.push(listener);
+    return () => {
+      listeners.splice(listeners.indexOf(listener), 1);
+      if (listeners.length === 0) window.removeEventListener("keydown", onKeyDown);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [keys, enabled]);
+  }, [id, enabled]);
 }

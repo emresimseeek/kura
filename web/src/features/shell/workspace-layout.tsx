@@ -7,6 +7,7 @@ import { CompletionHost } from "@/features/standards";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { CommandPalette } from "./command-palette";
 import { Frame } from "./frame";
+import { GoToShortcuts } from "./go-to";
 import { useWorkspace, WorkspaceScope } from "./scope";
 import { Sidebar } from "./sidebar";
 
@@ -30,8 +31,8 @@ function WorkspaceShell() {
     void openNewIssue({ projectId: project?.id });
   };
 
-  useShortcut("mod+k", () => setPaletteOpen((open) => !open));
-  useShortcut("c", newIssue, { enabled: canWrite });
+  useShortcut("palette", () => setPaletteOpen((open) => !open));
+  useShortcut("newIssue", newIssue, { enabled: canWrite });
 
   return (
     <>
@@ -39,6 +40,7 @@ function WorkspaceShell() {
         {/* Another workspace starts with fresh screens. */}
         <Outlet key={workspace.id} />
       </Frame>
+      <GoToShortcuts />
       <IssuePanelHost />
       <CompletionHost />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNewIssue={newIssue} />

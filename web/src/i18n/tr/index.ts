@@ -5,7 +5,19 @@ import { extras } from "./issue-extras";
 import { issues } from "./issues";
 import { planning } from "./planning";
 import { settings } from "./settings";
+import { shortcuts } from "./shortcuts";
 import { standards } from "./standards";
 import { wiki } from "./wiki";
 
-export const tr = { common, auth, settings, editor, issues, wiki, planning, extras, standards };
+export const tr = {
+  common,
+  auth,
+  settings,
+  editor,
+  issues,
+  wiki,
+  planning,
+  extras,
+  shortcuts,
+  standards,
+};

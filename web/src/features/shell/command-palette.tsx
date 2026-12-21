@@ -8,6 +8,7 @@ import {
   History,
   House,
   Inbox,
+  Keyboard,
   LogOut,
   MessageSquare,
   Search,
@@ -22,6 +23,7 @@ import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { SearchResult } from "@/api/types";
 import { ProjectIcon } from "@/components/project-icon";
+import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
   Command,
   CommandDialog,
@@ -32,15 +34,16 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
-import { Kbd } from "@/components/ui/kbd";
 import { openIssue } from "@/features/issues";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
+import type { ShortcutId } from "@/lib/shortcuts";
 import { commandFilter } from "@/lib/text";
 import { setTheme, themes } from "@/lib/theme";
 import { projectViews } from "./project-views";
 import { useWorkspace } from "./scope";
+import { openShortcuts } from "./shortcut-list";
 import { themeIcons } from "./user-menu";
 
 interface CommandPaletteProps {
@@ -85,7 +88,7 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
     else openIssue(result.key ?? result.issue_id ?? result.id);
   };
 
-  const item = (label: string, icon: ReactNode, run: () => void, shortcut?: string) => (
+  const item = (label: string, icon: ReactNode, run: () => void, shortcut?: ShortcutId) => (
     <CommandItem
       key={label}
       value={label}
@@ -98,7 +101,7 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
       <span className="truncate">{label}</span>
       {shortcut && (
         <CommandShortcut>
-          <Kbd>{shortcut}</Kbd>
+          <ShortcutKeys id={shortcut} decorative />
         </CommandShortcut>
       )}
     </CommandItem>
@@ -160,35 +163,67 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
         )}
         {access.write && (
           <CommandGroup heading={t("common.palette.actions")}>
-            {item(t("common.palette.newIssue"), <SquarePen aria-hidden="true" />, onNewIssue, "C")}
+            {item(
+              t("common.palette.newIssue"),
+              <SquarePen aria-hidden="true" />,
+              onNewIssue,
+              "newIssue",
+            )}
           </CommandGroup>
         )}
         <CommandGroup heading={t("common.palette.go")}>
           {current &&
             projectViews(current).map((view) =>
-              item(`${current.name} › ${t(view.label)}`, <view.icon aria-hidden="true" />, () => {
-                void navigate({ to: view.to, params: { ...params, projectKey: current.key } });
-              }),
+              item(
+                `${current.name} › ${t(view.label)}`,
+                <view.icon aria-hidden="true" />,
+                () => {
+                  void navigate({ to: view.to, params: { ...params, projectKey: current.key } });
+                },
+                view.shortcut,
+              ),
             )}
-          {item(t("common.nav.home"), <House aria-hidden="true" />, () => {
-            void navigate({ to: "/w/$slug", params });
-          })}
-          {item(t("common.nav.projects"), <FolderKanban aria-hidden="true" />, () => {
-            void navigate({ to: "/w/$slug/projects", params });
-          })}
-          {item(t("common.nav.inbox"), <Inbox aria-hidden="true" />, () => {
-            void navigate({ to: "/w/$slug/inbox", params });
-          })}
-          {item(t("common.nav.myIssues"), <CircleUserRound aria-hidden="true" />, () => {
-            void navigate({ to: "/w/$slug/my-issues", params });
-          })}
+          {item(
+            t("common.nav.home"),
+            <House aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug", params }),
+            "goHome",
+          )}
+          {item(
+            t("common.nav.projects"),
+            <FolderKanban aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug/projects", params }),
+            "goProjects",
+          )}
+          {item(
+            t("common.nav.inbox"),
+            <Inbox aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug/inbox", params }),
+            "goInbox",
+          )}
+          {item(
+            t("common.nav.myIssues"),
+            <CircleUserRound aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug/my-issues", params }),
+            "goMyIssues",
+          )}
           {access.limited === false &&
-            item(t("common.nav.workspaceWiki"), <BookOpen aria-hidden="true" />, () => {
-              void navigate({ to: "/w/$slug/wiki/{-$pageId}", params });
-            })}
-          {item(t("common.nav.activity"), <History aria-hidden="true" />, () => {
-            void navigate({ to: "/w/$slug/activity", params });
-          })}
+            item(
+              t("common.nav.workspaceWiki"),
+              <BookOpen aria-hidden="true" />,
+              () => {
+                void navigate({ to: "/w/$slug/wiki/{-$pageId}", params });
+              },
+              current ? undefined : "goWiki",
+            )}
+          {item(
+            t("common.nav.activity"),
+            <History aria-hidden="true" />,
+            () => {
+              void navigate({ to: "/w/$slug/activity", params });
+            },
+            "goActivity",
+          )}
           {item(t("common.nav.trash"), <Trash2 aria-hidden="true" />, () => {
             void navigate({ to: "/w/$slug/trash", params });
           })}
@@ -222,6 +257,7 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
             const label = `${t("common.theme.label")}: ${t(`common.theme.${theme}`)}`;
             return item(label, <Icon aria-hidden="true" />, () => setTheme(theme));
           })}
+          {item(t("shortcuts.title"), <Keyboard aria-hidden="true" />, openShortcuts, "shortcuts")}
           {item(t("common.user.signOut"), <LogOut aria-hidden="true" />, () => signOut.mutate())}
         </CommandGroup>
       </CommandList>

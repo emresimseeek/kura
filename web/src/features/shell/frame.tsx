@@ -1,6 +1,6 @@
 import { useLocation } from "@tanstack/react-router";
 import { PanelLeft } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,6 +14,7 @@ import { RunningTimer } from "@/features/issue-extras/running-timer";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
+import { ShortcutList, serveShortcuts } from "./shortcut-list";
 import { TopBarContext } from "./top-bar";
 
 const sidebarOpen = persisted("sidebar", true);
@@ -29,7 +30,11 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
   const slots = useMemo(() => ({ breadcrumb, actions }), [breadcrumb, actions]);
   const toggle = () => sidebarOpen.set(!open);
 
-  useShortcut("[", toggle);
+  const [listing, setListing] = useState(false);
+  useEffect(() => serveShortcuts(() => setListing(true)), []);
+
+  useShortcut("sidebar", toggle);
+  useShortcut("shortcuts", () => setListing(true));
 
   return (
     <TopBarContext value={slots}>
@@ -71,7 +76,7 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
             <IconButton
               className="max-md:hidden"
               label={t(open ? "common.nav.closeSidebar" : "common.nav.openSidebar")}
-              shortcut="["
+              shortcut="sidebar"
               onClick={toggle}
             >
               <PanelLeft aria-hidden="true" />
@@ -85,6 +90,7 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
           </main>
         </div>
       </div>
+      <ShortcutList open={listing} onOpenChange={setListing} />
     </TopBarContext>
   );
 }

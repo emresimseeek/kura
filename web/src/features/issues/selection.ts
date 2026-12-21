@@ -99,22 +99,22 @@ export function useIssueItems(
     if (openRef) openIssue(next.key);
   };
 
-  useShortcut("j", () => move(1));
-  useShortcut("k", () => move(-1));
-  useShortcut("x", () => {
+  useShortcut("next", () => move(1));
+  useShortcut("previous", () => move(-1));
+  useShortcut("select", () => {
     const id = focusedIssue();
     if (id) selection.toggle(id);
   });
   // While an issue is open beside the list, E and Esc belong to that issue.
   useShortcut(
-    "e",
+    "editTitle",
     () => {
       const issue = order.find((item) => item.id === focusedIssue());
       if (issue && lookup.canWrite(issue)) setEditing(issue.id);
     },
     { enabled: !openRef },
   );
-  useShortcut("escape", selection.clear, { enabled: !openRef && selection.issues.length > 0 });
+  useShortcut("close", selection.clear, { enabled: !openRef && selection.issues.length > 0 });
 
   /** The props of a card or row. */
   const itemProps = (issue: Issue) => ({

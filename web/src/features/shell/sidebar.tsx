@@ -21,12 +21,12 @@ import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { LogoMark } from "@/components/logo";
 import { ProjectIcon } from "@/components/project-icon";
+import { ShortcutKeys } from "@/components/shortcut-keys";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
-import { modKey } from "@/lib/platform";
+import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { CreateProjectDialog } from "./create-dialogs";
 import { navItem } from "./nav-item";
@@ -60,7 +60,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
           <IconButton
             variant="outline"
             label={t("common.palette.newIssue")}
-            shortcut="C"
+            shortcut="newIssue"
             onClick={onNewIssue}
           >
             <SquarePen aria-hidden="true" />
@@ -70,10 +70,15 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
       <nav aria-label={t("common.nav.main")} className="min-h-0 flex-1 overflow-y-auto p-2">
         <ul className="grid gap-0.5">
           <li>
-            <button type="button" className={navItem} onClick={onSearch}>
+            <button
+              type="button"
+              aria-keyshortcuts={ariaKeys("palette")}
+              className={navItem}
+              onClick={onSearch}
+            >
               <Search aria-hidden="true" />
               {t("common.nav.search")}
-              <Kbd className="ml-auto">{modKey} K</Kbd>
+              <ShortcutKeys id="palette" decorative className="ml-auto" />
             </button>
           </li>
           <li>

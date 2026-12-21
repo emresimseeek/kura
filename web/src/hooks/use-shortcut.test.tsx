@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { useShortcut } from "./use-shortcut";
 
 function Keys({ onC, onK }: { onC: () => void; onK: () => void }) {
-  useShortcut("c", onC);
-  useShortcut("mod+k", onK);
+  useShortcut("newIssue", onC);
+  useShortcut("palette", onK);
   return (
     <>
       <input aria-label="Title" />

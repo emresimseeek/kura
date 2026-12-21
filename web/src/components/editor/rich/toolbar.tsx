@@ -26,7 +26,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
-import { modKey } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import type { EditorProps } from "../types";
 import { blockKinds } from "./blocks";
@@ -59,14 +58,12 @@ function showToolbar(editor: Editor) {
 }
 
 const marks = [
-  { name: "bold", label: "editor.bold", shortcut: "Mod+B", icon: Bold },
-  { name: "italic", label: "editor.italic", shortcut: "Mod+I", icon: Italic },
-  { name: "underline", label: "editor.underline", shortcut: "Mod+U", icon: Underline },
-  { name: "strike", label: "editor.strike", shortcut: "Mod+Shift+S", icon: Strikethrough },
-  { name: "code", label: "editor.code", shortcut: "Mod+E", icon: Code },
+  { name: "bold", label: "editor.bold", icon: Bold },
+  { name: "italic", label: "editor.italic", icon: Italic },
+  { name: "underline", label: "editor.underline", icon: Underline },
+  { name: "strike", label: "editor.strike", icon: Strikethrough },
+  { name: "code", label: "editor.code", icon: Code },
 ] as const;
-
-const keysOf = (shortcut: string) => shortcut.replace("Mod", modKey);
 
 interface ToolbarProps {
   editor: Editor;
@@ -129,11 +126,11 @@ export function Toolbar(props: ToolbarProps) {
         <>
           {!compact && !state.inTable && <TurnInto editor={editor} kind={state.kind} />}
           {!state.inCode &&
-            marks.map(({ name, label, shortcut, icon: Icon }) => (
+            marks.map(({ name, label, icon: Icon }) => (
               <IconButton
                 key={name}
                 label={t(label)}
-                shortcut={keysOf(shortcut)}
+                shortcut={name}
                 aria-pressed={state.active.includes(name)}
                 className="aria-pressed:bg-accent aria-pressed:text-foreground"
                 onClick={() => editor.chain().focus().toggleMark(name).run()}
@@ -144,7 +141,7 @@ export function Toolbar(props: ToolbarProps) {
           {!state.inCode && (
             <IconButton
               label={t("editor.link")}
-              shortcut={keysOf("Mod+K")}
+              shortcut="link"
               aria-pressed={state.href !== null}
               className="aria-pressed:bg-accent aria-pressed:text-foreground"
               onClick={() => setEditingLink(true)}

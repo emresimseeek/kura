@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { LogOut, Monitor, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
+import { Keyboard, LogOut, Monitor, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
 import { useAccount, useSignOut } from "@/api/account";
+import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -13,8 +14,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
+import { ariaKeys } from "@/lib/shortcuts";
 import { setTheme, type Theme, themes, useTheme } from "@/lib/theme";
 import { navItem } from "./nav-item";
+import { openShortcuts } from "./shortcut-list";
 
 export const themeIcons = { system: Monitor, light: Sun, dark: Moon };
 
@@ -48,6 +51,11 @@ export function UserMenu() {
             </Link>
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem aria-keyshortcuts={ariaKeys("shortcuts")} onSelect={openShortcuts}>
+          <Keyboard aria-hidden="true" />
+          {t("shortcuts.title")}
+          <ShortcutKeys id="shortcuts" decorative className="ml-auto" />
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t("common.theme.label")}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={(next) => setTheme(next as Theme)}>

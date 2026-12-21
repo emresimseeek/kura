@@ -7,14 +7,13 @@ import type { IssueDetail } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, Markdown } from "@/components/editor";
 import { FormError } from "@/components/error-state";
+import { ShortcutKeys } from "@/components/shortcut-keys";
 import { TextConflict } from "@/components/text-conflict";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 import { useTextDraft } from "@/hooks/use-draft";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
-import { modKey } from "@/lib/platform";
 import { openNewIssue } from "../new-issue";
 import { SurfaceContext } from "./parts";
 
@@ -73,7 +72,7 @@ export function TitleField({
   const Heading = use(SurfaceContext) === "page" ? "h1" : "h2";
 
   useShortcut(
-    "e",
+    "editTitle",
     () => {
       input.current?.focus();
       input.current?.select();
@@ -214,7 +213,7 @@ function SaveState({ issue, texts, workspaceId }: Omit<DescriptionFieldProps, "e
           onClick={texts.save}
         >
           {t("common.save")}
-          <Kbd>{modKey} ↵</Kbd>
+          <ShortcutKeys id="submit" decorative />
         </Button>
       </div>
       <ConfirmDialog

@@ -116,7 +116,7 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
       <IconButton
         size="icon"
         label={t("issues.bulk.clear")}
-        shortcut="Esc"
+        shortcut="close"
         onClick={selection.clear}
       >
         <X aria-hidden="true" />
