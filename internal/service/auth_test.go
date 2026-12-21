@@ -1,0 +1,377 @@
+package service
+
+import (
+	"encoding/base32"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/config"
+)
+
+const password = "correct horse"
+
+// login signs in and returns the session.
+func (e *env) login(email, password, code string) (Actor, error) {
+	e.t.Helper()
+	_, token, err := e.Login(e.t.Context(), LoginInput{email, password, code}, "192.0.2.1", "test")
+	if err != nil {
+		return Actor{}, err
+	}
+	return must(e.SessionActor(e.t.Context(), token, "192.0.2.1"))(e.t), nil
+}
+
+// mails takes the waiting mails out of the queue.
+func (e *env) mails() []Mail {
+	e.t.Helper()
+	var payloads []string
+	e.ok(e.DB.Q().Select(e.t.Context(), &payloads, `SELECT payload FROM jobs WHERE kind = 'mail' ORDER BY id`))
+	e.sql(`DELETE FROM jobs`)
+	out := make([]Mail, len(payloads))
+	for i, p := range payloads {
+		out[i] = fromJSON[Mail](must(e.unseal("job:mail", p))(e.t))
+	}
+	return out
+}
+
+var linkRe = regexp.MustCompile(`http://kura\.test/[^\s]+`)
+
+// token takes the secret out of the link in a mail or an answer.
+func (e *env) token(text string) string {
+	e.t.Helper()
+	u, err := url.Parse(linkRe.FindString(text))
+	e.ok(err)
+	if token := u.Query().Get("token"); token != "" {
+		return token
+	}
+	return u.Path[strings.LastIndex(u.Path, "/")+1:]
+}
+
+func TestSetupOnce(t *testing.T) {
+	each(t, func(e *env) {
+		in := SetupInput{Name: "A", Email: "a@example.com", Password: password, Workspace: "W"}
+		_, _, err := e.Setup(t.Context(), in, "", "")
+		e.refused(err, "already_set_up")
+	})
+}
+
+func TestTwoFactor(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		u := must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		_, err := e.login("tina@example.com", "wrong password", "")
+		e.refused(err, "bad_credentials")
+		me := must(e.login("Tina@Example.com ", password, ""))(t)
+
+		e.refused(skip(e.StartTwoFactor(ctx, me, "wrong password")), "bad_password")
+		setup := must(e.StartTwoFactor(ctx, me, password))(t)
+		secret := must(base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret))(t)
+		code := func(offset int64) string { return totp(secret, time.Now().Unix()/30+offset) }
+		// Until it is confirmed, the password is enough.
+		must(e.login("tina@example.com", password, ""))(t)
+		e.refused(skip(e.ConfirmTwoFactor(ctx, me, "000000x")), "bad_code")
+		first := code(-1)
+		codes := must(e.ConfirmTwoFactor(ctx, me, first))(t)
+		if len(codes) != 10 {
+			t.Fatalf("got %d recovery codes", len(codes))
+		}
+		e.refused(skip(e.ConfirmTwoFactor(ctx, me, code(1))), "already_on")
+		e.refused(skip(e.StartTwoFactor(ctx, me, password)), "already_on")
+
+		_, err = e.login("tina@example.com", password, "")
+		e.refused(err, "two_factor_required")
+		_, err = e.login("tina@example.com", "wrong password", code(1))
+		e.refused(err, "bad_credentials")
+		_, err = e.login("tina@example.com", password, first)
+		e.refused(err, "bad_code")
+		next := code(1)
+		must(e.login("tina@example.com", password, next))(t)
+		_, err = e.login("tina@example.com", password, next)
+		e.refused(err, "bad_code")
+
+		// A recovery code works once, also when it is used twice at the same time.
+		spaced := strings.ToUpper(strings.ReplaceAll(codes[0], "-", " "))
+		won := race(8, func() error {
+			_, _, err := e.Login(ctx, LoginInput{"tina@example.com", password, spaced}, "192.0.2.9", "")
+			return err
+		})
+		if won != 1 {
+			t.Errorf("a recovery code opened %d sessions", won)
+		}
+
+		// A reset of the password does not switch it off; the command line does.
+		e.ok(e.SetPasswordByEmail(ctx, "tina@example.com", "another password"))
+		if n := e.count(`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, u.ID); n != 0 {
+			t.Errorf("%d sessions survived a new password", n)
+		}
+		_, err = e.login("tina@example.com", "another password", "")
+		e.refused(err, "two_factor_required")
+		me = must(e.login("tina@example.com", "another password", codes[1]))(t)
+		e.refused(e.DisableTwoFactor(ctx, me, password), "bad_password")
+		e.ok(e.DisableTwoFactorByEmail(ctx, "tina@example.com"))
+		must(e.login("tina@example.com", "another password", ""))(t)
+	})
+}
+
+// race runs fn n times at once and returns how often it succeeded.
+func race(n int, fn func() error) int {
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	won := 0
+	for range n {
+		all.Go(func() {
+			if fn() == nil {
+				mu.Lock()
+				won++
+				mu.Unlock()
+			}
+		})
+	}
+	all.Wait()
+	return won
+}
+
+func TestLoginLimit(t *testing.T) {
+	each(t, func(e *env) {
+		must(e.AddUser(t.Context(), "Tina", "tina@example.com", password, false))(t)
+		for range 10 {
+			_, err := e.login("tina@example.com", "wrong password", "")
+			e.refused(err, "bad_credentials")
+		}
+		_, err := e.login("tina@example.com", password, "")
+		e.refused(err, "rate_limited")
+		if _, _, err := e.Login(t.Context(), LoginInput{"tina@example.com", password, ""}, "192.0.2.77", ""); err != nil {
+			t.Errorf("someone else locked the owner out: %v", err)
+		}
+	})
+}
+
+func TestPasswordReset(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		admin := must(e.AddUser(ctx, "Ada", "ada@example.com", password, true))(t)
+		boss := Actor{UserID: admin.ID, Kind: "human", Via: "web", IsAdmin: true, SessionID: "s"}
+		u := must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		e.refused(e.RequestPasswordReset(ctx, "tina@example.com", ""), "no_email")
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+
+		me := must(e.login("tina@example.com", password, ""))(t)
+		_, key, err := e.CreateAPIKey(ctx, me, APIKeyInput{Name: "Old"})
+		e.ok(err)
+		// Someone without an account gets the same answer and no mail.
+		e.ok(e.RequestPasswordReset(ctx, "nobody@example.com", ""))
+		e.ok(e.RequestPasswordReset(ctx, "tina@example.com", ""))
+		e.ok(e.RequestPasswordReset(ctx, "tina@example.com", ""))
+		mails := e.mails()
+		if len(mails) != 2 || mails[0].To != "tina@example.com" {
+			t.Fatalf("mails: %+v", mails)
+		}
+		one, two := e.token(mails[0].Text), e.token(mails[1].Text)
+		e.refused(e.ResetPassword(ctx, one, "short", ""), "invalid")
+		if won := race(6, func() error { return e.ResetPassword(ctx, one, "a new password", "") }); won != 1 {
+			t.Errorf("a link worked %d times", won)
+		}
+		// Using one ends the other, the sessions and, for an address that nobody
+		// had proven, everything else that opens the account.
+		e.refused(e.ResetPassword(ctx, two, "a newer password", ""), "expired")
+		if n := e.count(`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, u.ID); n != 0 {
+			t.Errorf("%d sessions survived", n)
+		}
+		e.refused(skip(e.KeyActor(ctx, key, "api", "")), "bad_key")
+		me = must(e.login("tina@example.com", "a new password", ""))(t)
+		if !must(e.Me(ctx, me))(t).EmailVerified {
+			t.Error("the mailed link did not verify the address")
+		}
+
+		// Expired, and handed over by an administrator.
+		link := must(e.AdminResetPassword(ctx, boss, u.ID))(t)
+		e.sql(`UPDATE password_resets SET expires_at = 1`)
+		e.refused(e.ResetPassword(ctx, e.token(link), "a newer password", ""), "expired")
+		link = must(e.AdminResetPassword(ctx, boss, u.ID))(t)
+		must(e.AdminUpdateUser(ctx, boss, u.ID, AdminUserInput{Disabled: ptr(true)}))(t)
+		e.refused(e.ResetPassword(ctx, e.token(link), "a newer password", ""), "expired")
+		_, err = e.login("tina@example.com", "a new password", "")
+		e.refused(err, "bad_credentials")
+		e.refused(skip(e.AdminUpdateUser(ctx, boss, boss.UserID, AdminUserInput{IsAdmin: ptr(false)})), "last_admin")
+		e.refused(e.AdminDeleteUser(ctx, boss, boss.UserID), "last_admin")
+	})
+}
+
+func TestEmailVerification(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		boss := e.person("Ada")
+		boss.IsAdmin = true
+		must(e.SetSettings(ctx, boss, SettingsInput{Registration: ptr("open"), RequireEmailVerification: ptr(true)}))(t)
+		_, token, err := e.Register(ctx, RegisterInput{Name: "New", Email: "new@example.com", Password: password}, "", "")
+		if e.refused(err, "email_unverified"); token != "" {
+			t.Error("a session was opened")
+		}
+		mails := e.mails()
+		if len(mails) != 1 {
+			t.Fatalf("%d mails", len(mails))
+		}
+		e.ok(e.VerifyEmail(ctx, e.token(mails[0].Text), ""))
+		e.refused(e.VerifyEmail(ctx, e.token(mails[0].Text), ""), "expired")
+		me := must(e.login("new@example.com", password, ""))(t)
+
+		// A new address counts only after its link was opened.
+		e.refused(skip(e.UpdateMe(ctx, me, ProfileInput{Email: ptr("other@example.com")})), "bad_password")
+		acc := must(e.UpdateMe(ctx, me, ProfileInput{Email: ptr("other@example.com"), Password: ptr(password)}))(t)
+		if *acc.Email != "new@example.com" || deref(acc.PendingEmail) != "other@example.com" {
+			t.Errorf("address %s, pending %v", *acc.Email, acc.PendingEmail)
+		}
+		e.ok(e.VerifyEmail(ctx, e.token(e.mails()[0].Text), ""))
+		if acc = must(e.Me(ctx, me))(t); *acc.Email != "other@example.com" || !acc.EmailVerified || acc.PendingEmail != nil {
+			t.Errorf("after the link: %+v", acc)
+		}
+	})
+}
+
+func TestInvitations(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		invite := func(email, role string, projects *[]string) (Invitation, string) {
+			inv, link, err := e.Invite(ctx, e.owner, e.ws.ID, InvitationInput{Email: email, Role: role, ProjectIDs: projects})
+			e.ok(err)
+			return inv, e.token(link)
+		}
+		mia, other := e.person("Mia"), e.person("Otto")
+		inv, token := invite("mia@example.com", "member", nil)
+		e.refused(skip(e.AcceptInvitation(ctx, other, token)), "wrong_email")
+		_, link, err := e.RenewInvitation(ctx, e.owner, inv.ID)
+		e.ok(err)
+		e.refused(skip(e.AcceptInvitation(ctx, mia, token)), "expired")
+		token = e.token(link)
+		if won := race(6, func() error { return skip(e.AcceptInvitation(ctx, mia, token)) }); won != 1 {
+			t.Errorf("an invitation was used %d times", won)
+		}
+		if w := must(e.Workspaces(ctx, mia))(t); len(w) != 1 || w[0].Role != "member" {
+			t.Errorf("workspaces after joining: %+v", w)
+		}
+		_, _, err = e.Invite(ctx, e.owner, e.ws.ID, InvitationInput{Email: "mia@example.com", Role: "admin"})
+		e.refused(err, "exists")
+
+		// A new one replaces an open one, a withdrawn or old one is gone.
+		inv, first := invite("otto@example.com", "viewer", nil)
+		_, second := invite("otto@example.com", "viewer", &[]string{e.p.ID})
+		e.refused(skip(e.AcceptInvitation(ctx, other, first)), "expired")
+		e.refused(e.DeleteInvitation(ctx, e.owner, inv.ID), "not_found")
+		if open := must(e.OwnInvitations(ctx, other))(t); len(open) != 1 {
+			t.Fatalf("%d open invitations", len(open))
+		}
+		e.sql(`UPDATE invitations SET expires_at = 1 WHERE email = 'otto@example.com'`)
+		e.refused(skip(e.AcceptInvitation(ctx, other, second)), "expired")
+		if open := must(e.OwnInvitations(ctx, other))(t); len(open) != 0 {
+			t.Error("an expired invitation is still offered")
+		}
+
+		// Registration is closed, but an invitation opens it for its address.
+		hidden := e.project("Hidden", "HID")
+		_, token = invite("lara@example.com", "member", &[]string{e.p.ID})
+		_, _, err = e.Register(ctx, RegisterInput{Name: "X", Email: "x@example.com", Password: password}, "", "")
+		e.refused(err, "registration_closed")
+		_, _, err = e.Register(ctx, RegisterInput{Name: "X", Email: "x@example.com", Password: password, Invite: token}, "", "")
+		e.refused(err, "wrong_email")
+		_, session, err := e.Register(ctx, RegisterInput{Name: "Lara", Email: "lara@example.com", Password: password, Invite: token}, "", "")
+		e.ok(err)
+		lara := must(e.SessionActor(ctx, session, ""))(t)
+		if got := must(e.Projects(ctx, lara, e.ws.ID, false))(t); len(got) != 1 || got[0].ID != e.p.ID || got[0].Access != "write" {
+			t.Errorf("a limited guest sees %+v", got)
+		}
+		e.refused(skip(e.Project(ctx, lara, hidden.ID)), "not_found")
+		_, _, err = e.Register(ctx, RegisterInput{Name: "L", Email: "lara2@example.com", Password: password, Invite: token}, "", "")
+		e.refused(err, "expired")
+	})
+}
+
+type roundTrip func(r *http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestProviderSignIn(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		e.Cfg.Google = config.OAuthApp{ClientID: "id", ClientSecret: "secret"}
+		profile := ""
+		e.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			body := profile
+			if r.Method == http.MethodPost {
+				body = `{"access_token": "t"}`
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
+		})}
+		sign := func(a Actor, invite string) (string, error) {
+			redirect, cookie, err := e.StartOAuth(ctx, a, "google", invite)
+			e.ok(err)
+			u := must(url.Parse(redirect))(t)
+			_, err = e.FinishOAuth(ctx, a, "google", "forged", "code", cookie, "")
+			e.refused(err, "oauth_expired")
+			return e.FinishOAuth(ctx, a, "google", u.Query().Get("state"), "code", cookie, "")
+		}
+		// It never opens sign-up, not even for a known address.
+		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		profile = `{"sub": "1", "email": "tina@example.com", "email_verified": true, "name": "Tina"}`
+		e.refused(skip(sign(Actor{}, "")), "not_linked")
+		_, link, err := e.Invite(ctx, e.owner, e.ws.ID, InvitationInput{Email: "gina@example.com", Role: "member"})
+		e.ok(err)
+		e.refused(skip(sign(Actor{}, e.token(link))), "wrong_email")
+		profile = `{"sub": "2", "email": "gina@example.com", "email_verified": false, "name": "Gina"}`
+		e.refused(skip(sign(Actor{}, e.token(link))), "wrong_email")
+		profile = `{"sub": "2", "email": "Gina@example.com", "email_verified": true, "name": "Gina"}`
+		gina := must(e.SessionActor(ctx, must(sign(Actor{}, e.token(link)))(t), ""))(t)
+		if acc := must(e.Me(ctx, gina))(t); !acc.EmailVerified || acc.HasPassword || len(acc.Providers) != 1 {
+			t.Errorf("the new account: %+v", acc)
+		}
+		e.refused(e.UnlinkProvider(ctx, gina, "google"), "last_sign_in")
+		must(sign(Actor{}, ""))(t)
+
+		// Linking needs the session it was started from, and one owner.
+		tina := must(e.login("tina@example.com", password, ""))(t)
+		e.refused(skip(sign(tina, "")), "already_linked")
+		profile = `{"sub": "3", "email": "tina@example.com", "email_verified": true}`
+		if token := must(sign(tina, ""))(t); token != "" {
+			t.Error("linking opened a session")
+		}
+		must(sign(Actor{}, ""))(t)
+		e.ok(e.UnlinkProvider(ctx, tina, "google"))
+		e.refused(skip(sign(Actor{}, "")), "not_linked")
+	})
+}
+
+func TestAPIKeysEnd(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		k, token, err := e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "Key", ProjectIDs: []string{e.p.ID}})
+		e.ok(err)
+		a := must(e.KeyActor(ctx, token, "api", ""))(t)
+		if a.allows(ScopeDelete) {
+			t.Error("a new key may delete")
+		}
+		// Its projects are gone, and it must not become an unlimited key.
+		e.project("Other", "OTH")
+		e.ok(e.DeleteProject(ctx, e.owner, e.p.ID))
+		a = must(e.KeyActor(ctx, token, "api", ""))(t)
+		if got := must(e.Projects(ctx, a, e.ws.ID, true))(t); len(got) != 0 {
+			t.Errorf("the key sees %d projects", len(got))
+		}
+		e.ok(e.RevokeAPIKey(ctx, e.owner, k.ID))
+		e.refused(skip(e.KeyActor(ctx, token, "api", "")), "bad_key")
+
+		// The key of an agent ends with the account of its owner.
+		mia := e.join("Mia Member", "member")
+		bot := must(e.CreateAgent(ctx, mia, e.ws.ID, "Bot"))(t)
+		_, token, err = e.CreateAPIKey(ctx, mia, APIKeyInput{UserID: bot.User.ID, Name: "Bot"})
+		e.ok(err)
+		_, _, err = e.CreateAPIKey(ctx, e.owner, APIKeyInput{UserID: bot.User.ID, Name: "Not mine"})
+		e.refused(err, "not_found")
+		e.sql(`UPDATE users SET disabled_at = 1 WHERE id = ?`, mia.UserID)
+		e.refused(skip(e.KeyActor(ctx, token, "api", "")), "bad_key")
+	})
+}
