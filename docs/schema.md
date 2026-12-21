@@ -29,7 +29,7 @@ real foreign keys instead of an untyped `target_id`.
 
 | Table | Columns |
 |---|---|
-| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), is_admin, disabled_at, created_at, updated_at |
+| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), is_admin, disabled_at, created_at, updated_at |
 | `passwords` | user_id (PK), hash (argon2id), updated_at |
 | `password_resets` | token_hash (PK), user_id, expires_at |
 | `email_verifications` | token_hash (PK), user_id, email, expires_at. `email` differs from the user's while a change is pending |
@@ -39,7 +39,7 @@ real foreign keys instead of an untyped `target_id`.
 | `sessions` | id, user_id, token_hash (unique), ip, user_agent, last_seen_at, expires_at, created_at |
 | `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, last_used_at, expires_at, revoked_at, created_at |
 | `api_key_projects` | (api_key_id, project_id) PK. Used when the key is `limited`; no rows then means no project |
-| `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), created_at, updated_at |
+| `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), standards_enabled (default false), created_at, updated_at |
 | `workspace_members` | (workspace_id, user_id) PK, role (`owner`, `admin`, `member`, `viewer`), limited (default false), joined_at |
 | `invitations` | id, workspace_id, email, role, project_ids (JSON, null = not limited), token_hash, invited_by, expires_at, accepted_at, created_at |
 | `project_members` | (project_id, user_id) PK, role (`lead`, `member`, `viewer`) |
@@ -53,9 +53,10 @@ An agent is a user with its own API keys, so history shows who really acted.
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), standards (`inherit`, `on`, `off`), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
 | `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
+| `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), created_at, updated_at; unique (workspace_id, type_key) |
 | `statuses` | id, project_id, name, slug, category (`backlog`, `todo`, `in_progress`, `done`), color, icon, rank; unique (project_id, slug) |
 | `status_transitions` | id, project_id, from_status_id (null = any), to_status_id, min_role |
 
@@ -63,11 +64,18 @@ New projects start with the types Epic, Story, Task, Bug and Subtask, and the
 statuses Backlog, Todo, In Progress, In Review and Done. A project without
 `status_transitions` rows allows every move.
 
+A row of `issue_standards` belongs either to a workspace, where it is found by the name of the
+type, or to one type of a project, where it goes before the workspace's. `type_key` is `type_name`
+as the search normalizes it. The headings and guidance of a standard are read from `body`; only
+the required headings are stored. `required_fields` has `assignee_id`, `priority`, `due_date`, `start_date`,
+`estimate`, `label_ids` and custom fields: `field:ID` for a type, `field:NAME` for a workspace. An ID
+whose field is gone is ignored. docs/api.md, "Standards", has the rules.
+
 ## Issues and planning
 
 | Table | Columns |
 |---|---|
-| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state (`needs_approval`, `queued`, `working`, `not_started`), agent_state_at, checklist_total, checklist_done, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
+| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state (`needs_approval`, `queued`, `working`, `not_started`), agent_state_at, checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
 | `issue_keys` | (project_id, number) PK, issue_id. Keeps old keys working after an issue moves to another project |
 | `issue_links` | id, source_id, target_id, kind (`blocks`, `relates`, `duplicates`), created_by, created_at; unique (source_id, target_id, kind) |
 | `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), created_by, created_at |
@@ -83,6 +91,9 @@ statuses Backlog, Todo, In Progress, In Review and Done. A project without
   With sprints on, it is every open issue that is not in the active sprint.
 - `checklist_total` and `checklist_done` are counted when a description is saved,
   because lists do not load descriptions.
+- `standard_missing` is the JSON list `[{kind, name}]` of docs/api.md, or null when nothing is
+  missing or standards are off, so that a partial index finds incomplete issues. It is for
+  showing and filtering; checks compute it again.
 - Type, status and sprint use composite foreign keys with `project_id`, so an
   issue cannot point at another project's status.
 - Parent rules (a subtask needs a parent, an epic cannot have one, no cycles)
@@ -94,11 +105,11 @@ statuses Backlog, Todo, In Progress, In Review and Done. A project without
 | Table | Columns |
 |---|---|
 | `spaces` | id, workspace_id, project_id (nullable, unique), name, created_at, updated_at |
-| `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), created_by, updated_by, rank, revision, archived_at, deleted_at, created_at, updated_at |
+| `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), template_id (null when it had none or the template was deleted), standard_missing (as in `issues`), created_by, updated_by, rank, revision, archived_at, deleted_at, created_at, updated_at |
 | `page_revisions` | (page_id, revision) PK, title, body, author_id, note, created_at. Holds every version, the current one included |
 | `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_at. `manual` and `created_from` go before `mention` |
 | `page_links` | (from_page_id, to_page_id) PK. Drives the "linked from" list |
-| `page_templates` | id, workspace_id, project_id (null = whole workspace), name, icon, body, rank, created_by, created_at, updated_at |
+| `page_templates` | id, workspace_id, project_id (null = whole workspace), name, icon, body, required_sections (JSON list of headings), rank, created_by, created_at, updated_at |
 
 Every project gets a space, and every workspace has exactly one space without a
 project, for example for a handbook. Mentions in a page body maintain
@@ -109,14 +120,15 @@ and restored as described in docs/api.md, so that removing a page from the trash
 never takes a page along that nobody deleted.
 
 A new workspace starts with Spec, Decision, Runbook and Meeting notes templates.
-A page copies the template's body, so later template edits do not change it.
+A page copies the template's body, so later template edits do not change its text. Its
+required sections are always the current ones of `template_id`.
 
 ## Shared by issues and pages
 
 | Table | Columns |
 |---|---|
 | `comments` | id, issue_id / page_id, parent_id, author_id, body, resolved_at, edited_at, created_at |
-| `files` | id, workspace_id, issue_id / page_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place in the data folder or bucket), created_at |
+| `files` | id, workspace_id, issue_id / page_id / template_id / standard_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place in the data folder or bucket), created_at |
 | `labels` | id, workspace_id, name, color; unique (workspace_id, name) |
 | `issue_labels` | (issue_id, label_id) PK |
 | `page_labels` | (page_id, label_id) PK |
@@ -126,7 +138,7 @@ A page copies the template's body, so later template edits do not change it.
 | `notification_settings` | user_id (PK), email, kinds, due_reminder_minutes |
 | `notification_rules` | (user_id, workspace_id) PK, enabled, email, project_ids (JSON, null = all) |
 
-A file without an issue and a page is an avatar when `workspace_id` is null too.
+A file without any of these four is an avatar when `workspace_id` is null too.
 Otherwise it waits for the text it was uploaded for, and is removed after 24 hours.
 
 `events` is append-only and ordered. It feeds the activity list, notifications,

@@ -44,7 +44,7 @@ at most 200, and fewer items than `limit` mean the end.
 | Comments, time entries | Oldest first |
 | History, activity, notifications, audit log, deliveries, revisions, keys, sessions, invitations | Newest first |
 | Projects, statuses, types, fields, sprints, releases, templates, pages | `rank` |
-| Workspaces, members, people, labels, filters | Name |
+| Workspaces, members, people, labels, filters, workspace standards | Name |
 | Search | Relevance, at most 50 |
 
 ### Errors
@@ -62,7 +62,7 @@ session is over.
 | 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email` |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
-| 422 | `invalid` |
+| 422 | `invalid`, `standard_unmet` (with `missing`, see Standards) |
 | 429 | `rate_limited` |
 | 500, 502 | `internal`, `oauth_failed`, `mail_failed` |
 
@@ -94,15 +94,18 @@ session is over.
 - Write: issues, comments, pages, files, links, time, sprints, releases, templates, shared
   filters, labels (deleting one needs manage), moving to the trash and restoring. At
   workspace level also creating projects and agents.
-- Manage: project settings, project members, statuses, types, transitions, fields and
-  permanent deletion; in a workspace its settings, members and invitations. Only owners
-  give or take the role `owner` and delete the workspace.
+- Manage: project settings, project members, statuses, types, transitions, fields, standards and
+  permanent deletion; in a workspace its settings, standards, members and invitations. Only owners
+  give or take the role `owner` and delete the workspace. A template with a required section
+  is a standard: making, changing and deleting one needs manage.
 - Comments are changed by their author. Comments, time entries and shared filters can be
   deleted by their owner or someone with manage; time entries can also be changed by them.
 - Keys need the scope `write` for everything but GET, and also `delete` for bulk deletion and
   every DELETE except unwatching and removing an issue from a page. What needs manage, `/live`,
   administration and `/me/*` need a browser session; of `/me/*`, keys may use only GET
-  `/me`, `/me/timer` and `/me/notifications`.
+  `/me`, `/me/timer` and `/me/notifications`. Two things that need manage also work with a key
+  whose user has that level: changing only `name`, `description` and `icon` of a project (scope
+  `write`), and deleting a label (scope `delete`).
 - A key limited to projects, and a member limited to projects (`limited`), see only those
   projects in every list. Of the workspace they can read its name, labels and the people in
   these projects. The shared wiki, workspace templates and filters without a project do not
@@ -126,7 +129,7 @@ session is over.
 | GET `/auth/oauth/{provider}/callback` | | Redirect |
 | GET `/invitations/{token}` | | `{workspace_name, email, role, has_account, invited_by_name, expires_at}` |
 | POST `/invitations/{token}/accept` | | Workspace |
-| GET, PATCH `/me` | `{name, email, locale, time_zone, avatar_file_id, password}` | Account |
+| GET, PATCH `/me` | `{name, email, locale, time_zone, week_start, project_view, avatar_file_id, password}` | Account |
 | POST `/me/delete` | `{password}` | 204, clears cookie |
 | POST `/me/verify-email` | | 204, sends the link again |
 | GET `/me/invitations` | | `[{id, workspace_name, role, invited_by_name, expires_at}]` |
@@ -149,7 +152,8 @@ session is over.
 
 ```ts
 User = {id, kind: "human"|"agent", owner_id, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
-Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null}
+Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
+  week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline"}
 Person = {id, kind: "human"|"agent", name, avatar_file_id}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, last_used_at, expires_at, created_at}
@@ -186,6 +190,9 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   empty `project_ids` means that the key's projects are gone, not that it sees all of them.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
   of the person who sees it or is reminded.
+- `week_start` (`monday` by default) is the first day in calendars and date pickers and decides what "this
+  week" is. `project_view` (`board` by default) is what a project opens with when the address names
+  no view. Both are only in the caller's own Account.
 - `kinds` is any of `assigned`, `mentioned`, `commented`, `status`, `due`. A kind that is off
   does not reach the inbox either. `due` comes `due_reminder_minutes` (5 to 43200) before
   the due date ends, and once more when the issue is overdue.
@@ -200,7 +207,8 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces` | `{name, slug?}` | Workspace[] |
-| PATCH, DELETE `/workspaces/{id}` | `{name, slug, description}` | Workspace |
+| PATCH, DELETE `/workspaces/{id}` | `{name, slug, description, standards_enabled}` | Workspace |
+| GET `/workspaces/{id}/home` | | Home |
 | GET `/workspaces/{id}/members` | | Member[] |
 | PATCH, DELETE `/workspaces/{id}/members/{user_id}` | `{role, limited, project_ids}` | Member |
 | GET `/workspaces/{id}/people` | | Person[] |
@@ -215,9 +223,10 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | PATCH, DELETE `/labels/{id}` | `{name, color}` | Label |
 
 ```ts
-Workspace = {id, slug, name, description, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
+Workspace = {id, slug, name, description, standards_enabled: boolean, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
 Member = {user: User, role, limited: boolean, project_ids: string[], joined_at}
 Invitation = {id, email, role, limited: boolean, project_ids: string[], invited_by, expires_at, created_at}
+Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: {event, title, key?}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
 
@@ -231,6 +240,11 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   assignee, reporter or actor, so that names of former members can be shown. An ID that is
   `null` belongs to a deleted account.
 - `activity` has the events of issues and pages the caller can read.
+- Home is for the caller: open issues assigned to them in projects of the workspace that are not
+  archived, today and the week in their time zone and with their `week_start`. `this_week` has those
+  that are overdue or whose start or due date is in the week, by due date, at most 50. `next` has the
+  others, at most 10: status category `in_progress` first, then `todo`, then `backlog`; within them by
+  due date, priority and rank. `activity` is the first 20 entries of `/activity`.
 - An agent belongs to the person who created it. Its owner or a workspace manager can
   change its role (`member`, `viewer`) or remove it; only the owner can rename it and use
   its keys.
@@ -238,16 +252,20 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   answers 409 `exists`. `role` is `admin`, `member` or `viewer`.
 - Deleting a workspace or project is immediate and permanent. An archived project is
   read-only (409 `archived`).
-- `/workspaces/{id}/files` is for text that is not saved yet, such as a new issue. Only the
-  uploader can read such a file until their issue, comment or page in that workspace uses
-  its address; then it belongs there. Unused ones are removed after 24 hours.
+- `/workspaces/{id}/files` is for text that is not saved yet, such as a new issue, a template or a
+  standard. Only the uploader can read such a file until their issue, comment, page, template
+  or standard in that workspace uses its address; then it belongs there. Unused ones are removed
+  after 24 hours.
+- A file of a template or standard stays as long as that does. It can be read by whoever can read
+  the template, or the standard in any project. When the text of an issue, comment or page is
+  saved with its address, the server gives that text its own copy and changes the address.
 
 ## Projects
 
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon}` | Status |
@@ -258,7 +276,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval,
-  rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  standards: "inherit"|"on"|"off", standards_enabled: boolean, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id}
 Status = {id, project_id, name, slug, category: "backlog"|"todo"|"in_progress"|"done", color, icon, rank}
@@ -273,7 +291,8 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   date among open issues, or `null`.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
 - Moving a project needs manage on it and write in the other workspace. Its wiki, files,
-  history, filters and templates move along. Labels are matched by name or created.
+  history, filters, templates and own standards move along. Labels are matched by name or created,
+  and workspace templates of its pages by name or cleared.
   Assignees, project members and webhooks that do not fit there are removed; `unassigned`
   counts the issues that lost their assignee. 409 `exists` when the key is taken.
 - Deleting a status or type that issues use needs `move_to` (409 `in_use`). A project keeps
@@ -289,6 +308,141 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - The type of a field cannot change. Removing an option that issues use answers 409 `in_use`.
   Options in `hidden_options` stay on issues that have them but are not offered any more.
 
+## Standards
+
+A standard says what a complete issue of one type has. Page templates do the same for pages.
+They are optional and off in a new workspace.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| GET, POST `/workspaces/{id}/standards` | `{type_name, body, sections, fields}` | WorkspaceStandard[], by name |
+| PATCH, DELETE `/standards/{id}` | same | WorkspaceStandard |
+| GET `/projects/{id}/standards` | | ProjectStandard[], one for each type of the project |
+| PUT, DELETE `/projects/{id}/standards/{type_id}` | `{body, sections, fields}` | ProjectStandard; DELETE 204, the workspace's holds again |
+| GET `/workspaces/{id}/standards/incomplete` | | `{issues, pages, projects: [{project_id, issues, pages}]}` |
+| GET `/projects/{id}/standards/incomplete` | | `{issues, pages}` |
+
+```ts
+Standard = {body, sections: {heading, required: boolean, guidance}[], fields: string[]}
+WorkspaceStandard = Standard & {id, workspace_id, type_name, created_at, updated_at}
+ProjectStandard = Standard & {type_id, source: "project"|"workspace"|null}
+StandardMissing = {kind: "section"|"field", name}
+```
+
+**Reading and changing**
+
+- Changing standards, their switches and the two counts need manage. The lists need read:
+  the workspace's is for people who can read the whole workspace, a project's for everyone who
+  can read the project, keys included.
+- `Workspace.standards_enabled` is the switch. `Project.standards` is `inherit`, `on` or `off`, and
+  `Project.standards_enabled` is what holds in the end. The shared wiki follows the workspace.
+- A type uses the standard of its project for it, or else the workspace standard whose
+  `type_name` is the same as its name. Names and headings are compared as in the search:
+  without case, accents and punctuation. So a workspace standard also holds for types made or
+  renamed later. 409 `exists` when the workspace has one for that name.
+- `source: null`, with an empty `body`, means that there is none: nothing is asked for. This is the
+  normal case for subtasks. To free one type from a workspace standard, PUT an empty one.
+- `body` is Markdown. `sections` has all its headings, in their order, with the text below each one
+  as `guidance`. Requests send only `{heading, required}`; headings left out are not required.
+  When PATCH sends `body` alone, headings that are still in it keep `required`. In a PUT, what is
+  left out is empty. 422 `invalid` when a heading is not in `body`, a required one is there twice
+  or has no letter or digit, and for more than 50 sections or fields.
+- `fields` can be `assignee_id`, `priority`, `due_date`, `start_date`, `estimate`, `label_ids` and custom
+  fields: `field:ID` in a project, `field:NAME` in a workspace. In a ProjectStandard they are always
+  `field:ID`, and workspace fields that the project does not have are left out.
+- With standards on or off, clients put `body` into the editor of a new issue. The server never
+  adds it to a description itself.
+
+**What is complete**
+
+- A heading is a Markdown heading of any level outside of code, lists and quotes. A section ends
+  at the next heading of the same or a higher level, or at any heading that is another section
+  of the standard. When a heading is there twice, one complete section is enough.
+- A section is complete when a line in it, apart from headings, has a letter or digit and is not
+  a line of the guidance. List marks, checkboxes and spaces are ignored in this comparison, and
+  so is the ID in the address of a file. Lines in code blocks, tables and task lists count
+  like all others. An empty `- [ ]` does not count, an image does.
+- When the guidance is changed later, its old lines count as text.
+- A field is complete when it has a value: `priority` other than `none`, at least one label, a custom
+  field that is not empty, a checkbox that is checked.
+
+**What is checked** when standards are on and the type has one. The rules look at the result of
+the whole request, so one PATCH can add what is missing and change the status.
+
+| Change | Rule |
+|---|---|
+| New issue with a `status_id` outside the backlog | Must be complete |
+| New issue without `status_id` | As usual when complete, otherwise the first `backlog` status; 422 if there is none |
+| Change to a status outside the backlog, `done` included | Must be complete |
+| Change to a `backlog` status | Free |
+| Assigning an agent, also in the backlog and on creating; approving and resending | Must be complete |
+| Any other change of an issue outside the backlog, or assigned to an agent | The list of what is missing must not get a new entry. So an old incomplete issue can be repaired step by step |
+| Change of type | Like any other change, against the standard of the new type |
+| Any other change in the backlog | Free |
+
+- The backlog is every status of the category `backlog`. Sprints do not count: adding issues to a
+  sprint and starting it change no status and are free. Before a start, the app shows how many
+  are incomplete (`sprint_id=ID&standard=incomplete`).
+- Moving on the board follows the same rules. A refused move changes nothing, not even the place.
+  A new place alone is free.
+- In bulk each issue is checked on its own; those refused are in `failed` with `missing`.
+- Transfer: the rules for a new issue hold in the new project, for every subtask too, with the
+  status and type each gets there. `detail` names the issue. `status_id` of a backlog status always
+  works, unless an agent is assigned.
+- Copies (duplicate, recurrence) are never refused. An incomplete one starts in the first
+  `backlog` status, if there is one, and without an assignee that is an agent.
+- Imports are never refused. Issues and pages keep their status and are marked; `incomplete`
+  counts them.
+- What follows from other changes is never refused and only marked: removing a person, label,
+  field, option, status or type, restoring from the trash, archiving, and moving a project.
+- A refused transition (409) and a stale revision (409) are reported first.
+- The error is 422 with everything that is missing in the result. `name` is the heading, or the
+  field; a custom field is `field:ID`. `detail` says the same in words, with names of fields.
+
+```json
+{"status": 422, "code": "standard_unmet", "detail": "Missing sections: Steps to reproduce. Missing fields: priority",
+  "missing": [{"kind": "section", "name": "Steps to reproduce"}, {"kind": "field", "name": "priority"}]}
+```
+
+**Pages**
+
+- A page keeps the `template_id` it was made with; it cannot be changed. The required sections of
+  that template hold for the page, also after a move to another space, where the switch of the new
+  space decides. Without a template, or once it is deleted, nothing is asked for.
+- A draft may be incomplete. Publishing, and creating with `state: "published"`, needs every
+  required section. Without `state`, an incomplete new page starts as a draft.
+- A change of a published page, going back to an old revision included, must not add a section to
+  what is missing. Moving, archiving and unpublishing are free.
+
+**Marks and the switch**
+
+- `standard_missing` of issues and pages is stored and kept current in the same transaction when
+  a text, field, type, standard, template or switch changes, in the backlog and for done, archived
+  and trashed ones too. This changes neither `updated_at` nor `revision` and writes no history. The checks
+  above never use the stored value. While standards are off it is `[]` everywhere.
+- The two counts tell what would be marked with standards on, whatever the switch says, without
+  archived and trashed issues and pages. `projects` has only projects that are set to `inherit`; the
+  shared wiki is only in the total. The app shows the count before someone turns standards on.
+- Turning standards on marks what is incomplete and moves or changes nothing. Turning them off
+  removes the marks. The standards themselves stay.
+- The history has `workspace.updated` or `project.updated` with the field `standards_enabled`,
+  `standards` or `standard` (`new_value`: the name or ID of the type). These messages and
+  `template.updated` also mean that marks may have changed.
+
+**Defaults** of a new workspace, in English, defined in `internal/service/standards.go` and
+`workspaces.go`:
+
+| For | Sections, required ones in bold | Fields |
+|---|---|---|
+| Epic | **Goal**, **Scope**, Not included, **Done when** | |
+| Story | **Need**, How it should work, **Acceptance criteria** | |
+| Task | **What to do**, Notes, **Done when** | |
+| Bug | **What happens**, **What should happen**, **Steps to reproduce**, Environment | `priority` |
+| Page: Spec | **Problem**, **Goals**, Not included, **Solution**, Open questions, **Done when** | |
+| Page: Decision | **Context**, Options, Option 1, Option 2, **Decision**, **Consequences** | |
+| Page: Runbook | **When to use this**, Before you start, **Steps**, **Check that it worked**, Undo, Who to ask | |
+| Page: Meeting notes | Agenda, **Notes**, Decisions, Actions | |
+
 ## Issues
 
 | Method and path | Body | Answer |
@@ -300,7 +454,9 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 | POST `/issues/{issue}/restore` | | Issue |
 | POST `/issues/{issue}/transfer` | `{project_id, status_id?, type_id?}` | Issue |
 | POST `/issues/{issue}/duplicate` | `{title?}` | IssueDetail |
-| POST `/issues/bulk` | `{ids, change: IssueInput}` or `{ids, action: "delete"\|"archive"}` | `{changed, failed: [{id, code, detail}]}` |
+| POST `/issues/bulk` | `{ids, change: IssueInput}` or `{ids, action: "delete"\|"archive"}` | `{changed, failed: [{id, code, detail, missing?}]}` |
+| POST `/projects/{id}/issues/archive-done` | `{status_id?, resolved_before?}` | as bulk |
+| POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id}` | as bulk |
 | POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target}`, target an ID or key | IssueLink |
 | GET, POST `/issues/{issue}/urls` | `{url, title?, kind?, state?}` | IssueUrl[] |
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
@@ -310,7 +466,9 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 
 List query: `project_id`, `key`, `q`, `status_id`, `category`, `type_id`, `priority`, `assignee_id`
 (`none` and `me` work), `label_id`, `sprint_id` (`none`, `active`), `parent_id` (`none`), `release_id`,
-`field.FIELD_ID`, `due_from`, `due_to`, `updated_since`, `archived`, `deleted`, `sort`
+`field.FIELD_ID`, `field_from.FIELD_ID`, `field_to.FIELD_ID`, `field_empty.FIELD_ID`, `due_from`, `due_to`, `due_date`
+(`none`, `any`), `start_from`, `start_to`, `start_date` (`none`, `any`), `standard` (`incomplete`, `complete`),
+`updated_since`, `archived`, `deleted`, `sort`
 (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`), `order` (`asc`, `desc`),
 `limit` (default 200, at most 5000), `offset`.
 Multi-value filters are comma separated.
@@ -318,6 +476,13 @@ Multi-value filters are comma separated.
 - Values of one filter are alternatives, and all filters must match. A leading `!` turns a
   multi-value filter around: `status_id=!A,B`. In `field.FIELD_ID`, a comma inside a value is
   written `\,`.
+- Custom fields: `field.ID` takes values of every type. `select`, `multi_select`, `number`, `date` and `checkbox`
+  compare the whole value (`false` also finds issues without one), `user` takes IDs and `me`, `text` and
+  `url` find values that contain the text, where A to Z match in both cases. `field_from.ID` and
+  `field_to.ID` are a range for `number` and `date`, both ends included. `field_empty.ID=true` finds issues
+  without a value, `false` those with one. A field finds only issues of its project.
+- `due_date=none` and `start_date=none` find issues without the date, `any` those with one.
+  `standard=incomplete` finds issues with something in `standard_missing`, `complete` all others.
 - `q` matches words of the title and description, or a key. `key` takes up to 100 current or
   former keys and also finds archived issues; use it to draw mentions. A mention without a
   result stays plain text.
@@ -334,7 +499,8 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started",
   rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
-  checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed"}
+  checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
+  standard_missing: StandardMissing[]}
 IssueDetail = Issue & {description, urls: IssueUrl[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
@@ -349,7 +515,12 @@ TimeEntry = {id, issue_id, user_id, note, started_at, ended_at, seconds}
 - `label_ids` replaces the whole set. `add_label_ids` and `remove_label_ids` change only the
   labels they name and cannot be sent together with it.
 - Bulk takes at most 500 IDs and changes each issue on its own. Issues the caller cannot
-  change are in `failed`. `title`, `description`, `revision` and `page_id` are refused.
+  change are in `failed`. `title`, `description`, `revision` and `page_id` are refused. A due date for
+  many issues is `change: {due_date}`, and `""` clears it.
+- `archive-done` archives every issue of the project whose status category is `done`, only those in
+  `status_id` or resolved before a timestamp when given. `move-all` moves every issue of one status to
+  another, in their order. Both leave out archived and trashed issues, have no limit of 500,
+  need write, and otherwise work like bulk: each issue on its own, with transitions, standards and history.
 - `rank` is one order for the whole project; columns and lanes show slices of it. Without
   `after_id` the place stays, `""` is the front of the project, and an ID means directly
   after that issue, whatever its status. If that issue is gone, the rest of the move is
@@ -383,7 +554,10 @@ TimeEntry = {id, issue_id, user_id, note, started_at, ended_at, seconds}
   Any other approve or resend answers 409 `wrong_state`.
 - Time: starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and
-  `seconds`, which can be changed on finished entries.
+  `seconds`, which can be changed on finished entries. When an issue is archived or moved to the trash,
+  in any way and with the subtasks that go along, or its project is archived, running timers on
+  it are stopped at that moment, whoever started them, and their time is kept. Restoring does not
+  start them again.
 
 ## Comments, files, history
 
@@ -482,17 +656,18 @@ SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 | POST `/pages/{id}/restore` | `{revision?}` | Page |
 | GET `/pages/{id}/revisions`, `/pages/{id}/revisions/{n}` | | Revision[] |
 | POST, DELETE `/pages/{id}/issues/{issue}` | | 204 |
-| GET, POST `/workspaces/{id}/templates` | `{name, icon, body, project_id?}` | Template[] |
+| GET, POST `/workspaces/{id}/templates` | `{name, icon, body, sections, project_id?}` | Template[] |
 | PATCH, DELETE `/templates/{id}` | same, `after_id` | Template |
 | GET `/spaces/{id}/export` | | ZIP of Markdown files |
 
 ```ts
 Space = {id, workspace_id, project_id: string|null, name}
-PageNode = {id, space_id, parent_id, title, icon, state: "draft"|"published", rank, archived_at, deleted_at, updated_at}
-Page = PageNode & {body, revision, created_by, updated_by, created_at, label_ids, files: File[], watching,
+PageNode = {id, space_id, parent_id, title, icon, state: "draft"|"published", rank, archived_at, deleted_at, updated_at,
+  standard_missing: StandardMissing[]}
+Page = PageNode & {body, revision, template_id, created_by, updated_by, created_at, label_ids, files: File[], watching,
   issues: (Issue & {origin})[], linked_from: PageNode[]}
 Revision = {page_id, revision, title, body?, author_id, note, created_at}
-Template = {id, workspace_id, project_id, name, icon, body}
+Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, required: boolean, guidance}[]}
 ```
 
 `DELETE` on an issue or page moves it to the trash; `?permanent=true` on a trashed one removes it.
@@ -503,7 +678,10 @@ Template = {id, workspace_id, project_id, name, icon, body}
   409 `parent_deleted`. Items are removed 30 days after `deleted_at`. In the trash they can
   be read, and changes answer 409 `deleted`.
 - `draft` is the state of a page that is not ready. People who can write in the space see
-  it; for everyone else it does not exist, nor do its files. New pages are `published`.
+  it; for everyone else it does not exist, nor do its files. New pages are `published`, unless
+  a standard asks for more (see Standards).
+- `sections` of a template work as in a standard. While standards are off, a template only gives the
+  text to start with.
 - `?archived=true` returns archived pages as well. `archived` also applies to the pages below.
   A page whose parent is not in the list is shown at the top level.
 - A move takes the pages below along, stays in the workspace and needs write access to both
@@ -523,11 +701,15 @@ Template = {id, workspace_id, project_id, name, icon, body}
 | Method and path | Answer |
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?}]` |
-| GET `/me/notifications?unread=&workspace_id=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at}]}` |
+| GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/workspaces/{id}/trash` | `{issues: Issue[], pages: PageNode[]}` |
 | GET `/live` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id}` |
+
+`kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
+separated, with the meaning they have in the notification settings. `unread` always counts all
+kinds.
 
 After any live message the client refetches what it shows. It reconnects with a
 growing delay and refetches everything after reconnecting.
@@ -543,7 +725,7 @@ taken away.
 | Method and path | Answer |
 |---|---|
 | GET `/projects/{id}/export?format=csv\|json\|markdown` | file; `markdown` is a ZIP of the wiki |
-| POST `/workspaces/{id}/import` | multipart `file` (Kura JSON, or CSV with `project_id`); `{project_id, created: number, failed: [{row?, id?, detail}]}` |
+| POST `/workspaces/{id}/import` | multipart `file` (Kura JSON, or CSV with `project_id`); `{project_id, created: number, incomplete: number, failed: [{row?, id?, detail}]}` |
 | GET `/calendar/{token}.ics` | calendar feed, no session |
 | GET `/public/projects/{id}` | PublicProject, no session |
 | GET `/public/projects/{id}/issues?limit=&offset=` | `{items: PublicIssue[], total}`, no session |
@@ -567,9 +749,12 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   Files, history, archived members and trashed items are not included. `issues` carry `number`,
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, note,
-  created_at}]`.
+  created_at}]`. `project` carries `standards`, and `standards: [{type_id, body, sections, fields}]` are the
+  project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
+  template is not among them. A file without these is still accepted.
 - The Markdown ZIP has `Title.md` for each page, the pages below it in a folder `Title/`, the
-  files of the pages under `_files/`, and relative links between them.
+  files of the pages under `_files/`, and relative links between them. Archived pages are in the
+  folder `_archived/`, in a tree of their own: one whose parent is not archived is at its top.
 - An import is one multipart request, at most `max_upload_bytes` plus 1 MiB. CSV takes at most
   5,000 rows.
 - CSV header: `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
@@ -617,21 +802,73 @@ System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_co
   storage: {ok, backend: "disk"|"s3", bucket, files_bytes, free_bytes, last_backup_at},
   jobs: {waiting, failed}, webhooks: {waiting, failed},
   email: {configured}, sign_in: {password, google, github, registration}}
-Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: string[], enabled, created_at}
+Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: WebhookKind[], enabled, created_at}
 Delivery = {id, webhook_id, event_id, state, attempts, status_code, last_error, created_at, delivered_at}
 ```
 
-Webhook requests carry `X-Kura-Event`, `X-Kura-Delivery` and
-`X-Kura-Signature: sha256=<hex HMAC-SHA256 of the body>`. Body:
-`{"event_id", "kind": "agent.assigned", "project_key", "issue_key", "assignee", "actor", "sent_at"}`.
+### Webhooks
 
+Requests carry `X-Kura-Event`, `X-Kura-Delivery` and
+`X-Kura-Signature: sha256=<hex HMAC-SHA256 of the body>`. The body has IDs, keys and names of fields,
+never text that people wrote:
+
+```ts
+{event_id, kind, project_key, issue_key, assignee, actor, sent_at,
+  workspace_id, project_id, issue_id, page_id, comment_id, sprint_id, release_id,
+  mentioned, status_id, status_category, fields: string[]}
+```
+
+- Every body has all of these. What does not apply is `null`, `project_key` and `issue_key` are `""`,
+  and `fields` is `[]`. The first line is unchanged from earlier versions, and more may be added.
 - `X-Kura-Event` is the event ID, the same as `event_id`, and stays the same when a delivery is
-  repeated; `X-Kura-Delivery` is the delivery ID. `assignee` and `actor` are user IDs, `actor`
-  is `null` for the system, and `sent_at` is a timestamp.
+  repeated; `X-Kura-Delivery` is the delivery ID. `assignee`, `actor` and `mentioned` are user IDs, `actor`
+  is `null` for the system, and `sent_at` is a timestamp. `assignee`, `status_id` and `status_category` are
+  those of the issue after the change, for every kind about an issue.
 - A webhook is created with `{workspace_id, project_id?, agent_id?, name, url, event_kinds?,
-  enabled?}` and changed with the same fields except `workspace_id`. `event_kinds` can only be
-  `agent.assigned`. A test sends the kind `webhook.test` with empty keys, `assignee: null` and an
-  `event_id` that is in no history; its Delivery has `event_id: null`.
+  enabled?}` and changed with the same fields except `workspace_id`. `event_kinds` has at least one
+  kind and is `["agent.assigned"]` unless given. A test sends the kind `webhook.test` with an `event_id`
+  that is in no history; its Delivery has `event_id: null`.
+
+| Kind | Sent when |
+|---|---|
+| `agent.assigned` | An agent is to start: assigned, approved or resent |
+| `agent.approval_needed` | An agent was assigned and its owner has to approve |
+| `issue.created` | An issue was created, copies included |
+| `issue.assigned` | The assignee changed, also to nobody, or a new issue has one |
+| `issue.status` | The status changed |
+| `issue.updated` | Anything else changed. `fields` names it: `title`, `description`, `due_date`, `field:ID`, `archived_at` and so on. Once per request, not per field |
+| `issue.deleted` | Moved to the trash. Permanent deletion sends nothing |
+| `issue.due`, `issue.overdue` | 24 hours before the due date ends, and when it ends, in the server's time zone; once for each due date of an open issue, whatever people chose for their reminders |
+| `comment.created` | A new comment or reply. `issue_id` or `page_id` says where |
+| `mentioned` | Someone is newly named in an issue, page or comment, once for each person or agent |
+| `page.published` | A page was published or created as published |
+| `page.updated` | The title or text of a published page changed; `fields` names them |
+| `page.deleted` | A published page was moved to the trash |
+| `sprint.started`, `sprint.closed` | A sprint started or closed |
+| `release.released` | The state of a release became `released` |
+
+- One change can match several kinds and then sends one delivery for each that the webhook asks
+  for. Drafts, comments and mentions in them, imports and changes of place send nothing.
+- `project_id` limits a webhook to events of that project; without it the shared wiki is included.
+- `agent_id` makes the webhook a wake-up call for that agent. It can only have the kinds
+  `agent.assigned`, `comment.created` and `mentioned` (422 `invalid`), and they then mean exactly this:
+  - `agent.assigned`: the agent was assigned to an issue, or its owner approved, or someone resent.
+  - `comment.created`: a person commented on an issue assigned to the agent, done ones included. A
+    comment by another agent does not count, so that two agents do not keep each other busy.
+  - `mentioned`: a saved description, comment or published page newly names the agent, by a person or
+    by another agent.
+- An agent is never woken by its own actions, by the system, by an import or by a copy, nor while
+  it is disabled, cannot read the issue or page, or its state on that issue is `needs_approval`.
+  Assigning itself sends no `agent.assigned` to any webhook; its state is `working` at once, or
+  `needs_approval` where the project asks for that. In a project
+  with `agent_approval`, a comment wakes it only on an issue it was approved for, and a mention there
+  or by its owner.
+- One request wakes an agent at most once for each webhook: `agent.assigned` goes before
+  `mentioned`, and that before `comment.created`, among the kinds the webhook asks for.
+- Comments and mentions do not change `agent_state`. Only `agent.assigned` sets `queued`.
+
+### Other rules
+
 - `/admin/users` has people and agents, and takes `?q=` for name and email. The last active
   administrator cannot be removed, disabled or demoted (409 `last_admin`). A link to choose a
   password lasts 24 hours, a mailed one an hour; neither switches two-factor sign-in off.
@@ -644,6 +881,44 @@ Webhook requests carry `X-Kura-Event`, `X-Kura-Delivery` and
   folder and the bucket can be written. `free_bytes` is always the space for the data folder.
 - `action` in the audit log also matches a group: `user` finds every `user.*`. The log keeps the
   names of the actor and the target after they are deleted.
+
+## MCP tools
+
+`/mcp`, described in docs/agents.md. These tools and inputs come on top of the ones there. All tools
+follow the rules of this document and call the same services. `task_id` takes an ID or key, with
+`workspace` when a key is ambiguous.
+
+| Tool | Input | Scope |
+|---|---|---|
+| `add_task_link` | `task_id, workspace?, url, title?, kind?: link\|pull_request, state?: open\|draft\|merged\|closed` | write |
+| `update_task_link` | `link_id, title?, state?` | write |
+| `delete_task_link` | `link_id` | delete |
+| `duplicate_task` | `task_id, workspace?, title?` | write |
+| `update_project` | `project, workspace?, name?, description?, icon?` | write |
+| `update_time_entry` | `time_entry_id, minutes?, started_at?, note?` | write |
+| `delete_task_comment` | `comment_id` | delete |
+| `delete_label` | `label` (name or ID), `workspace?` | delete |
+| `get_project_standards` | `project, workspace?, type?` | read |
+
+- `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears).
+  Tasks in answers have `recurrence` and, when something is missing, `missing`. `urls` of `get_task` have
+  `id` and `kind`.
+- `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from` and `start_to`.
+  `list_notifications` takes `kind`: assigned, mentioned, commented, status or due.
+- `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
+- `get_project_standards` answers `{enabled, standards: [{type, body, sections: [{heading, required,
+  guidance}], required_fields}], page_templates: [{id, name, body, sections}]}`. `required_fields` and
+  `missing` use the input names of the tools: `assignee`, `priority`, `due_date`, `start_date`, `estimate`,
+  `labels`, or the name of a custom field, which is set through `custom_fields`. `missing` is
+  `[{kind: "section"|"field"|"custom_field", name}]`.
+- A refusal is a tool error that tells how to repair it, with the guidance of each section:
+
+```text
+standard_unmet: The task is not complete. Missing sections: "Steps to reproduce" (Start where anyone can start. Name every click and input). Missing fields: priority. Write each section in description as a Markdown heading with your own text below it, set the fields, and send them together with this change. get_project_standards has the full standard.
+```
+
+- A new task without `status` that is incomplete is created in the backlog, and `missing` tells what to
+  add before it can move on.
 
 ## Web addresses
 
