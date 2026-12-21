@@ -1,12 +1,299 @@
-import { Placeholder } from "@/components/placeholder";
-import { TopBar } from "@/features/shell";
+import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { compareRank, useIssues, useMoveIssue } from "@/api/issues";
+import { useSprints } from "@/api/planning";
+import { canWriteProject } from "@/api/projects";
+import type { Issue, IssueQuery, ProjectDetail, Sprint } from "@/api/types";
+import { ErrorState } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
+import { ListSkeleton } from "@/components/skeletons";
+import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { formatDay, formatNumber } from "@/lib/format";
+import { BulkBar } from "../bulk-bar";
+import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag";
+import { IssueFilterBar } from "../filter-bar";
+import { hasFilters, useIssueFilters } from "../filters";
+import { CardFace } from "../issue-card";
+import { DraggableRow, rowHeight } from "../issue-row";
+import { canChangeStatus, type Lookup, useLookup } from "../lookup";
+import { type NewIssueOptions, openNewIssue } from "../new-issue";
+import { openSprints } from "../property-pickers";
+import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
+import { useIssueItems } from "../selection";
+
+/** The cell of issues without a sprint. */
+const backlogId = "backlog";
 
 export default function BacklogRoute() {
+  const workspace = useWorkspace();
+  const project = useProject();
+  const { filters, setFilters } = useIssueFilters();
+  const withSprints = project.sprints_enabled;
+  const sprints = useSprints(withSprints ? project.id : undefined);
+  const open = useMemo(() => openSprints(sprints.data), [sprints.data]);
+
+  const base: IssueQuery = { ...filters, project_id: project.id };
+  const waiting = useIssues(workspace.id, {
+    ...base,
+    ...(withSprints ? { category: ["!done"], sprint_id: ["none"] } : { category: ["backlog"] }),
+  });
+  const planned = useIssues(
+    workspace.id,
+    { ...base, sprint_id: open.map((sprint) => sprint.id) },
+    { enabled: open.length > 0 },
+  );
+  const projects = useMemo(() => [project], [project]);
+  const lookup = useLookup(workspace.id, projects);
+  const create = canWriteProject(project) ? { projectId: project.id } : null;
+
+  const waitingItems = waiting.data?.items;
+  const plannedItems = open.length > 0 ? planned.data?.items : undefined;
+  const sections = useMemo(
+    () => groupBySprint([...(waitingItems ?? []), ...(plannedItems ?? [])], open, project),
+    [waitingItems, plannedItems, open, project],
+  );
+
+  const failed = [sprints, waiting, planned].find((query) => query.isError && !query.data);
+  const loading =
+    !waiting.data || (withSprints && !sprints.data) || (open.length > 0 && !planned.data);
+  const empty = sections.every((section) => section.items.length === 0);
+
+  return (
+    <IssueScreen
+      title={t("common.nav.backlog")}
+      create={create && { ...create, statusId: backlogStatus(project)?.id }}
+      tools={
+        <IssueFilterBar
+          workspaceId={workspace.id}
+          projectId={project.id}
+          filters={filters}
+          onChange={setFilters}
+          without={["sprint_id"]}
+        />
+      }
+    >
+      <CutOffNotice list={waiting.data} />
+      {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
+      {!failed && loading && <ListSkeleton />}
+      {!failed && !loading && empty && (open.length === 0 || hasFilters(filters)) && (
+        <NoIssues
+          filtered={hasFilters(filters)}
+          onClear={() => setFilters({})}
+          title={t("issues.empty.backlog")}
+          description={t("issues.empty.backlogDescription")}
+          create={create && { ...create, statusId: backlogStatus(project)?.id }}
+        />
+      )}
+      {!failed && !loading && !(empty && (open.length === 0 || hasFilters(filters))) && (
+        <Backlog project={project} sections={sections} lookup={lookup} create={create} />
+      )}
+    </IssueScreen>
+  );
+}
+
+interface BacklogSection {
+  id: string;
+  sprint: Sprint | null;
+  items: Issue[];
+}
+
+const backlogStatus = (project: ProjectDetail) =>
+  project.statuses.find((status) => status.category === "backlog");
+const todoStatus = (project: ProjectDetail) =>
+  project.statuses.find((status) => status.category === "todo");
+
+/**
+ * Both lists show a change before the server answers, so an issue that moves to a sprint can be
+ * in either of them. What counts is the sprint the issue names.
+ */
+function groupBySprint(issues: Issue[], open: Sprint[], project: ProjectDetail): BacklogSection[] {
+  const unique = [...new Map(issues.map((issue) => [issue.id, issue])).values()].sort(compareRank);
+  const categories = new Map(project.statuses.map((status) => [status.id, status.category]));
+  const isWaiting = (issue: Issue) => {
+    const category = categories.get(issue.status_id);
+    if (!project.sprints_enabled) return category === "backlog";
+    return issue.sprint_id === null && category !== "done";
+  };
+  return [
+    ...open.map((sprint) => ({
+      id: sprint.id,
+      sprint,
+      items: unique.filter((issue) => issue.sprint_id === sprint.id),
+    })),
+    { id: backlogId, sprint: null, items: unique.filter(isWaiting) },
+  ];
+}
+
+function Backlog({
+  project,
+  sections,
+  lookup,
+  create,
+}: {
+  project: ProjectDetail;
+  sections: BacklogSection[];
+  lookup: Lookup;
+  create: NewIssueOptions | null;
+}) {
+  const area = useRef<DragAreaHandle>(null);
+  const move = useMoveIssue();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const order = useMemo(
+    () => sections.flatMap((section) => (collapsed.has(section.id) ? [] : section.items)),
+    [sections, collapsed],
+  );
+  const { selection, itemProps } = useIssueItems(order, lookup, (id) => area.current?.reveal(id));
+
+  /** An issue in a sprint is ready to start, and one that leaves it waits again. */
+  const statusFor = (issue: Issue, sprintId: string): string | undefined => {
+    const category = lookup.status(issue)?.category;
+    const planned = sprintId !== backlogId;
+    const target = planned ? todoStatus(project) : backlogStatus(project);
+    const applies = category === (planned ? "backlog" : "todo");
+    const allowed = target && canChangeStatus(project, issue.status_id, target.id);
+    return applies && allowed ? target.id : undefined;
+  };
+
+  const onDrop = (sectionId: string, moving: Issue[], after: Issue | null) => {
+    let previous = after;
+    for (const issue of moving) {
+      const stays = (issue.sprint_id ?? backlogId) === sectionId;
+      const status_id = stays ? undefined : statusFor(issue, sectionId);
+      move.mutate({
+        id: issue.id,
+        after: previous,
+        ...(!stays && { sprint_id: sectionId === backlogId ? "" : sectionId }),
+        ...(status_id && { status_id }),
+      });
+      previous = issue;
+    }
+  };
+
+  const nameOf = (id: string) =>
+    sections.find((section) => section.id === id)?.sprint?.name ?? t("common.nav.backlog");
+  const toggle = (id: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(id)) next.add(id);
+    setCollapsed(next);
+  };
+
   return (
     <>
-      <TopBar title={t("common.nav.backlog")} />
-      <Placeholder />
+      <DragArea
+        ref={area}
+        selection={selection}
+        canDrop={(_section, moving) => moving.every(lookup.canWrite)}
+        onDrop={onDrop}
+        cellName={nameOf}
+        renderOverlay={(issue) => (
+          <div className="w-72">
+            <CardFace {...itemProps(issue)} />
+          </div>
+        )}
+        className="pb-16"
+      >
+        {sections.map((section, row) => (
+          <section key={section.id} aria-label={nameOf(section.id)}>
+            <SectionHeading
+              section={section}
+              name={nameOf(section.id)}
+              open={!collapsed.has(section.id)}
+              onToggle={() => toggle(section.id)}
+              create={
+                create && {
+                  ...create,
+                  sprintId: section.sprint?.id,
+                  statusId: section.sprint ? undefined : backlogStatus(project)?.id,
+                }
+              }
+            />
+            {!collapsed.has(section.id) && (
+              <div className="relative">
+                {section.items.length === 0 && <EmptySection cell={section.id} />}
+                <IssueCell
+                  id={section.id}
+                  row={row}
+                  column={0}
+                  label={nameOf(section.id)}
+                  items={section.items}
+                  estimate={rowHeight}
+                  render={(issue) => <DraggableRow {...itemProps(issue)} />}
+                  className="min-h-12 pb-3"
+                />
+              </div>
+            )}
+          </section>
+        ))}
+      </DragArea>
+      <BulkBar selection={selection} lookup={lookup} />
     </>
+  );
+}
+
+function EmptySection({ cell }: { cell: string }) {
+  const { dragging } = useDropState(cell);
+  return (
+    <p className="pointer-events-none absolute inset-x-0 top-0 px-4 py-3 text-muted-foreground">
+      {t(dragging ? "issues.backlog.dropHere" : "issues.backlog.emptySection")}
+    </p>
+  );
+}
+
+function SectionHeading({
+  section,
+  name,
+  open,
+  onToggle,
+  create,
+}: {
+  section: BacklogSection;
+  name: string;
+  open: boolean;
+  onToggle: () => void;
+  create: NewIssueOptions | null;
+}) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const { sprint, items } = section;
+  const points = items.reduce((sum, issue) => sum + (issue.estimate ?? 0), 0);
+  return (
+    <div className="sticky top-0 z-20 flex h-9 items-center gap-2 border-b bg-muted pr-3">
+      <h2 className="flex h-full min-w-0">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex min-w-0 items-center gap-2 px-3 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          <Chevron aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <span className="truncate">{name}</span>
+        </button>
+      </h2>
+      <p className="flex min-w-0 gap-3 truncate text-muted-foreground text-xs tabular-nums">
+        {sprint?.state === "active" && (
+          <span className="font-medium text-foreground">{t("issues.sprint.active")}</span>
+        )}
+        {sprint?.start_date && sprint.end_date && (
+          <span className="max-sm:hidden">
+            {formatDay(sprint.start_date)} – {formatDay(sprint.end_date)}
+          </span>
+        )}
+        <span>{t("issues.backlog.count", { count: items.length })}</span>
+        {points > 0 && (
+          <span className="max-sm:hidden">
+            {t("issues.backlog.points", { points: formatNumber(points) })}
+          </span>
+        )}
+      </p>
+      {create && (
+        <IconButton
+          label={t("issues.backlog.add", { name })}
+          className="ml-auto text-muted-foreground"
+          onClick={() => void openNewIssue(create)}
+        >
+          <Plus aria-hidden="true" />
+        </IconButton>
+      )}
+    </div>
   );
 }

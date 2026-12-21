@@ -1,0 +1,126 @@
+import { useSearch } from "@tanstack/react-router";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useUpdateIssue } from "@/api/issues";
+import type { Issue } from "@/api/types";
+import { useShortcut } from "@/hooks/use-shortcut";
+import type { Lookup } from "./lookup";
+import { openIssue } from "./open-issue";
+
+export interface Selection {
+  /** The selected issues that are still on screen, in screen order. */
+  issues: Issue[];
+  has: (id: string) => boolean;
+  /** With range, everything between the last chosen issue and this one follows it. */
+  toggle: (id: string, range?: boolean) => void;
+  clear: () => void;
+}
+
+/** order holds every issue of the screen from top to bottom, also those that are not rendered. */
+export function useSelection(order: Issue[]): Selection {
+  const [ids, setIds] = useState<ReadonlySet<string>>(new Set());
+  const anchor = useRef<string>(undefined);
+  const latest = useRef(order);
+  useLayoutEffect(() => {
+    latest.current = order;
+  }, [order]);
+
+  // The same function for as long as the screen is open, so that rows do not render again.
+  const toggle = useCallback((id: string, range = false) => {
+    const all = latest.current.map((issue) => issue.id);
+    const to = all.indexOf(id);
+    const from = range && anchor.current ? all.indexOf(anchor.current) : -1;
+    anchor.current = id;
+    const touched = from < 0 ? [id] : all.slice(Math.min(from, to), Math.max(from, to) + 1);
+    setIds((previous) => {
+      const next = new Set(previous);
+      for (const item of touched) {
+        if (previous.has(id)) next.delete(item);
+        else next.add(item);
+      }
+      return next;
+    });
+  }, []);
+
+  return useMemo(
+    () => ({
+      issues: ids.size > 0 ? order.filter((issue) => ids.has(issue.id)) : [],
+      has: (id) => ids.has(id),
+      toggle,
+      clear: () => setIds(new Set()),
+    }),
+    [ids, order, toggle],
+  );
+}
+
+/** The issue whose card or row holds the focus. Its box has data-issue-item, its link data-issue. */
+function focusedIssue(): string | undefined {
+  const holder = document.activeElement?.closest("[data-issue-item]");
+  return holder?.querySelector<HTMLElement>("[data-issue]")?.dataset.issue;
+}
+
+export function focusIssue(id: string): boolean {
+  const link = document.querySelector<HTMLElement>(`[data-issue="${CSS.escape(id)}"]`);
+  link?.focus();
+  return link !== null;
+}
+
+/**
+ * What the board, the lists and the backlog share: selection, editing titles, changes and keys.
+ * J and K move, X selects, E edits the title and Esc clears the selection. Enter follows the link.
+ * reveal scrolls an issue into the rendered range.
+ */
+export function useIssueItems(order: Issue[], lookup: Lookup, reveal: (id: string) => void) {
+  const update = useUpdateIssue();
+  const selection = useSelection(order);
+  const [editing, setEditing] = useState<string | null>(null);
+  const onEditDone = useCallback(() => setEditing(null), []);
+  const { issue: openRef } = useSearch({ strict: false });
+  const cursor = useRef<string>(undefined);
+
+  const move = (step: number) => {
+    const current = focusedIssue() ?? (openRef ? undefined : cursor.current);
+    const from = order.findIndex((issue) =>
+      current ? issue.id === current : issue.key === openRef || issue.id === openRef,
+    );
+    const next = order[from < 0 ? 0 : Math.min(order.length - 1, Math.max(0, from + step))];
+    if (!next) return;
+    cursor.current = next.id;
+    if (!focusIssue(next.id)) {
+      reveal(next.id);
+      // The item is rendered in the frame after the scroll.
+      requestAnimationFrame(() => requestAnimationFrame(() => focusIssue(next.id)));
+    }
+    if (openRef) openIssue(next.key);
+  };
+
+  useShortcut("j", () => move(1));
+  useShortcut("k", () => move(-1));
+  useShortcut("x", () => {
+    const id = focusedIssue();
+    if (id) selection.toggle(id);
+  });
+  // While an issue is open beside the list, E and Esc belong to that issue.
+  useShortcut(
+    "e",
+    () => {
+      const issue = order.find((item) => item.id === focusedIssue());
+      if (issue && lookup.canWrite(issue)) setEditing(issue.id);
+    },
+    { enabled: !openRef },
+  );
+  useShortcut("escape", selection.clear, { enabled: !openRef && selection.issues.length > 0 });
+
+  /** The props of a card or row. */
+  const itemProps = (issue: Issue) => ({
+    issue,
+    lookup,
+    selected: selection.has(issue.id),
+    open: openRef === issue.key || openRef === issue.id,
+    editing: editing === issue.id,
+    onEditDone,
+    onSelect: selection.toggle,
+    onUpdate: update.mutate,
+  });
+
+  return { selection, itemProps };
+}

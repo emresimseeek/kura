@@ -1,12 +1,89 @@
-import { Placeholder } from "@/components/placeholder";
-import { TopBar } from "@/features/shell";
+import { useMemo } from "react";
+import { useAccount } from "@/api/account";
+import { useIssues } from "@/api/issues";
+import type { IssueQuery } from "@/api/types";
+import { canWriteWorkspace } from "@/api/workspaces";
+import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { persisted } from "@/lib/persisted";
+import { DisplayMenu, DisplaySwitch } from "../display-menu";
+import { IssueFilterBar } from "../filter-bar";
+import { hasFilters, useIssueFilters } from "../filters";
+import { useGroups } from "../groups";
+import { GroupChoice, known, ListView, SortChoice } from "../list-view";
+import { useLookup, useProjectDetails } from "../lookup";
+import { IssueScreen, NoIssues } from "../screen";
 
+const groupings = ["category", "project", "priority", "due", "none"] as const;
+const sorts = ["priority", "due", "updated", "created", "title"] as const;
+
+const storedGroup = persisted<string>("my-issues-group", "category");
+const storedSort = persisted<string>("my-issues-sort", "priority");
+const showDone = persisted("my-issues-done", false);
+
+/** What is assigned to the person, in every project of the workspace. */
 export default function MyIssuesRoute() {
+  const workspace = useWorkspace();
+  const account = useAccount();
+  const { filters, setFilters } = useIssueFilters();
+  const groupBy = known(storedGroup.use(), groupings);
+  const sort = known(storedSort.use(), sorts);
+  const done = showDone.use();
+
+  const query: IssueQuery = {
+    ...filters,
+    assignee_id: ["me"],
+    sort,
+    ...(done || filters.category ? {} : { category: ["!done"] }),
+  };
+  const issues = useIssues(workspace.id, query);
+  const items = issues.data?.items;
+  const projectIds = useMemo(() => (items ?? []).map((issue) => issue.project_id), [items]);
+  const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
+  const groups = useGroups(items ?? noItems, groupBy, lookup);
+  const create = canWriteWorkspace(workspace) ? { assigneeId: account.id } : null;
+
   return (
-    <>
-      <TopBar title={t("common.nav.myIssues")} />
-      <Placeholder />
-    </>
+    <IssueScreen
+      title={t("common.nav.myIssues")}
+      create={create}
+      tools={
+        <>
+          <IssueFilterBar
+            workspaceId={workspace.id}
+            filters={filters}
+            onChange={setFilters}
+            without={["assignee_id"]}
+          />
+          <DisplayMenu>
+            <GroupChoice value={groupBy} options={groupings} onChange={storedGroup.set} />
+            <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
+            <DisplaySwitch
+              label={t("issues.display.done")}
+              checked={done}
+              onChange={showDone.set}
+            />
+          </DisplayMenu>
+        </>
+      }
+    >
+      <ListView
+        issues={issues}
+        groups={groups}
+        lookup={lookup}
+        label={t("common.nav.myIssues")}
+        empty={
+          <NoIssues
+            filtered={hasFilters(filters)}
+            onClear={() => setFilters({})}
+            title={t("issues.empty.mine")}
+            description={t("issues.empty.mineDescription")}
+            create={create}
+          />
+        }
+      />
+    </IssueScreen>
   );
 }
+
+const noItems: never[] = [];

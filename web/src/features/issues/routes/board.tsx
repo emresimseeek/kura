@@ -1,12 +1,420 @@
-import { Placeholder } from "@/components/placeholder";
-import { TopBar } from "@/features/shell";
+import { Link } from "@tanstack/react-router";
+import { Ban, IterationCw, Plus } from "lucide-react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type IssueUpdate, useIssues, useMoveIssue, useUpdateIssue } from "@/api/issues";
+import { useSprints } from "@/api/planning";
+import { canWriteProject } from "@/api/projects";
+import type { Issue, IssueQuery, ProjectDetail, Sprint, Status } from "@/api/types";
+import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
+import { StatusIcon } from "@/components/issue-icons";
+import { BoardSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { formatDay, formatNumber, parseDay } from "@/lib/format";
+import { persisted } from "@/lib/persisted";
+import { cn } from "@/lib/utils";
+import { BulkBar } from "../bulk-bar";
+import { DisplayChoice, DisplayMenu } from "../display-menu";
+import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag";
+import { IssueFilterBar, useEpics } from "../filter-bar";
+import { hasFilters, priorities, useIssueFilters } from "../filters";
+import { type IssueGroup, useGroups } from "../groups";
+import { CardFace, cardHeight, IssueCard } from "../issue-card";
+import { GroupHeading } from "../issue-list";
+import { known } from "../list-view";
+import { canChangeStatus, type Lookup, useLookup } from "../lookup";
+import { type NewIssueOptions, openNewIssue } from "../new-issue";
+import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
+import { useIssueItems } from "../selection";
+
+const lanes = ["none", "epic", "assignee", "priority"] as const;
+type LaneBy = (typeof lanes)[number];
+
+const storedLanes = persisted<string>("board-lanes", "none");
+const noItems: Issue[] = [];
 
 export default function BoardRoute() {
+  const workspace = useWorkspace();
+  const project = useProject();
+  const { filters, setFilters } = useIssueFilters();
+  const laneBy = known(storedLanes.use(), lanes);
+  const sprints = useSprints(project.sprints_enabled ? project.id : undefined);
+  const active = sprints.data?.find((sprint) => sprint.state === "active");
+
+  const query: IssueQuery = {
+    ...filters,
+    project_id: project.id,
+    ...(project.sprints_enabled
+      ? { sprint_id: ["active"] }
+      : { category: ["todo", "in_progress", "done"] }),
+  };
+  const hasBoard = !project.sprints_enabled || active !== undefined;
+  const issues = useIssues(workspace.id, query, { enabled: hasBoard });
+  const projects = useMemo(() => [project], [project]);
+  const lookup = useLookup(workspace.id, projects);
+  const create = canWriteProject(project) ? { projectId: project.id, sprintId: active?.id } : null;
+
+  let content: ReactNode;
+  if (sprints.isError && !sprints.data) {
+    content = <ErrorState error={sprints.error} onRetry={() => void sprints.refetch()} />;
+  } else if (sprints.data && !active) {
+    content = <NoSprint project={project} />;
+  } else if (issues.isError && !issues.data) {
+    content = <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />;
+  } else if (!issues.data) {
+    content = <BoardSkeleton />;
+  } else if (issues.data.items.length === 0) {
+    content = (
+      <NoIssues
+        filtered={hasFilters(filters)}
+        onClear={() => setFilters({})}
+        title={t(active ? "issues.empty.sprint" : "issues.empty.board")}
+        description={t(active ? "issues.empty.sprintDescription" : "issues.empty.boardDescription")}
+        create={create}
+      />
+    );
+  } else {
+    content = (
+      <>
+        <CutOffNotice list={issues.data} />
+        <Board
+          project={project}
+          issues={issues.data.items}
+          laneBy={laneBy}
+          lookup={lookup}
+          create={create}
+        />
+      </>
+    );
+  }
+
+  return (
+    <IssueScreen
+      title={t("common.nav.board")}
+      create={create}
+      tools={
+        <>
+          <IssueFilterBar
+            workspaceId={workspace.id}
+            projectId={project.id}
+            filters={filters}
+            onChange={setFilters}
+            without={project.sprints_enabled ? ["sprint_id"] : []}
+          />
+          <DisplayMenu>
+            <DisplayChoice
+              label={t("issues.display.lanes")}
+              value={laneBy}
+              options={lanes.map((item) => ({ value: item, label: t(`issues.group.${item}`) }))}
+              onChange={storedLanes.set}
+            />
+          </DisplayMenu>
+        </>
+      }
+    >
+      {active && <SprintBar sprint={active} today={lookup.today} />}
+      {content}
+    </IssueScreen>
+  );
+}
+
+function NoSprint({ project }: { project: ProjectDetail }) {
+  const workspace = useWorkspace();
+  const params = { slug: workspace.slug, projectKey: project.key };
+  return (
+    <EmptyState
+      icon={IterationCw}
+      title={t("issues.empty.noSprint")}
+      description={t("issues.empty.noSprintDescription")}
+      action={
+        <>
+          <Button asChild variant="outline">
+            <Link to="/w/$slug/p/$projectKey/sprints" params={params}>
+              {t("issues.sprint.open")}
+            </Link>
+          </Button>
+          <Button asChild variant="ghost">
+            <Link to="/w/$slug/p/$projectKey/backlog" params={params}>
+              {t("issues.sprint.plan")}
+            </Link>
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
+const dayLength = 24 * 60 * 60 * 1000;
+
+function SprintBar({ sprint, today }: { sprint: Sprint; today: string }) {
+  const left = sprint.end_date
+    ? Math.round((parseDay(sprint.end_date).getTime() - parseDay(today).getTime()) / dayLength)
+    : null;
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 border-b px-4 py-1.5">
+      <h2 className="truncate font-medium">{sprint.name}</h2>
+      <p className="flex flex-wrap gap-x-3 text-muted-foreground text-xs tabular-nums">
+        {sprint.start_date && sprint.end_date && (
+          <span>
+            {formatDay(sprint.start_date)} – {formatDay(sprint.end_date)}
+          </span>
+        )}
+        {left !== null && (
+          <span className={cn(left < 0 && "text-destructive")}>
+            {left < 0
+              ? t("issues.sprint.late", { count: -left })
+              : t("issues.sprint.left", { count: left })}
+          </span>
+        )}
+        <span>
+          {t("issues.sprint.progress", { done: sprint.done_count, total: sprint.issue_count })}
+        </span>
+      </p>
+      {sprint.goal && <p className="w-full truncate text-muted-foreground">{sprint.goal}</p>}
+    </div>
+  );
+}
+
+/** Cells are named by their lane and column. Neither ID holds a "/". */
+const cellId = (laneId: string, statusId: string) => `${laneId}/${statusId}`;
+
+interface BoardProps {
+  project: ProjectDetail;
+  issues: Issue[];
+  laneBy: LaneBy;
+  lookup: Lookup;
+  create: NewIssueOptions | null;
+}
+
+function Board({ project, issues, laneBy, lookup, create }: BoardProps) {
+  const workspace = useWorkspace();
+  const area = useRef<DragAreaHandle>(null);
+  const move = useMoveIssue();
+  const update = useUpdateIssue();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+
+  const columns = project.statuses.filter((status) => status.category !== "backlog");
+  const columnIds = new Set(columns.map((status) => status.id));
+  const shown = issues.filter((issue) => columnIds.has(issue.status_id));
+  const epics = useEpics(workspace.id, project).data?.items;
+  const groups = useGroups(shown, laneBy, lookup, { project, epics });
+  const byStatus = new Map(
+    groups.map((lane) => [
+      lane.id,
+      new Map(
+        columns.map((status) => [
+          status.id,
+          lane.items.filter((issue) => issue.status_id === status.id),
+        ]),
+      ),
+    ]),
+  );
+  const cellItems = (lane: IssueGroup, status: Status) =>
+    byStatus.get(lane.id)?.get(status.id) ?? noItems;
+  const openLanes = groups.filter((lane) => !collapsed.has(lane.id));
+  const order = openLanes.flatMap((lane) => columns.flatMap((status) => cellItems(lane, status)));
+  const { selection, itemProps } = useIssueItems(order, lookup, (id) => area.current?.reveal(id));
+
+  const readCell = (cell: string) => {
+    const [laneId = "", statusId = ""] = cell.split("/");
+    return {
+      lane: groups.find((lane) => lane.id === laneId),
+      status: columns.find((status) => status.id === statusId),
+    };
+  };
+  const isIn = (lane: IssueGroup, issue: Issue) => lane.items.some((item) => item.id === issue.id);
+
+  const canDrop = (cell: string, moving: Issue[]) => {
+    const { lane, status } = readCell(cell);
+    if (!lane || !status) return false;
+    return moving.every(
+      (issue) =>
+        lookup.canWrite(issue) &&
+        canChangeStatus(project, issue.status_id, status.id) &&
+        // The epic of a subtask is that of its parent, and an epic has none.
+        (laneBy !== "epic" || isIn(lane, issue) || lookup.type(issue)?.level === "standard"),
+    );
+  };
+
+  const onDrop = (cell: string, moving: Issue[], after: Issue | null) => {
+    const { lane, status } = readCell(cell);
+    if (!lane || !status) return;
+    let previous = after;
+    for (const issue of moving) {
+      const status_id = issue.status_id === status.id ? undefined : status.id;
+      move.mutate({ id: issue.id, after: previous, ...(status_id && { status_id }) });
+      if (!isIn(lane, issue)) {
+        const change = laneChange(laneBy, lane.id);
+        if (change) update.mutate({ id: issue.id, ...change });
+      }
+      previous = issue;
+    }
+  };
+
+  const cellName = (cell: string) => {
+    const { lane, status } = readCell(cell);
+    return [status?.name, lane?.title].filter(Boolean).join(", ");
+  };
+
+  const toggle = (id: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(id)) next.add(id);
+    setCollapsed(next);
+  };
+
+  const hidden = issues.length - shown.length;
+  const [firstLane] = groups;
+  const single = laneBy === "none";
+
   return (
     <>
-      <TopBar title={t("common.nav.board")} />
-      <Placeholder />
+      {hidden > 0 && (
+        <p role="status" className="shrink-0 border-b px-4 py-1.5 text-muted-foreground text-xs">
+          {t("issues.board.inBacklog", { count: hidden })}{" "}
+          <Link
+            to="/w/$slug/p/$projectKey/backlog"
+            params={{ slug: workspace.slug, projectKey: project.key }}
+            className="text-foreground underline underline-offset-2"
+          >
+            {t("issues.board.showBacklog")}
+          </Link>
+        </p>
+      )}
+      <DragArea
+        ref={area}
+        selection={selection}
+        canDrop={canDrop}
+        onDrop={onDrop}
+        cellName={cellName}
+        renderOverlay={(issue) => <CardFace {...itemProps(issue)} />}
+      >
+        <div className="flex min-h-full w-max min-w-full flex-col">
+          <div className="sticky top-0 z-20 flex gap-2 border-b bg-background px-3">
+            {columns.map((status) => (
+              <ColumnHeader
+                key={status.id}
+                status={status}
+                count={shown.filter((issue) => issue.status_id === status.id).length}
+                cell={cellId(firstLane?.id ?? "", status.id)}
+                create={create && { ...create, statusId: status.id }}
+              />
+            ))}
+          </div>
+          {groups.map((lane, row) => (
+            <div key={lane.id} className={cn("flex flex-col", single && "flex-1")}>
+              {!single && (
+                <GroupHeading
+                  group={lane}
+                  open={!collapsed.has(lane.id)}
+                  onToggle={() => toggle(lane.id)}
+                  className="sticky left-0 w-[min(100%,100vw)]"
+                />
+              )}
+              {!collapsed.has(lane.id) && (
+                <div className="flex flex-1 gap-2 p-3 pt-2">
+                  {columns.map((status, column) => (
+                    <BoardCell
+                      key={status.id}
+                      id={cellId(lane.id, status.id)}
+                      row={row}
+                      column={column}
+                      label={cellName(cellId(lane.id, status.id))}
+                      items={cellItems(lane, status)}
+                      itemProps={itemProps}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </DragArea>
+      <BulkBar selection={selection} lookup={lookup} />
     </>
+  );
+}
+
+/** What an issue takes over from the lane it is dropped in. */
+function laneChange(laneBy: LaneBy, laneId: string): Omit<IssueUpdate, "id"> | null {
+  switch (laneBy) {
+    case "epic":
+      return { parent_id: laneId };
+    case "assignee":
+      return { assignee_id: laneId };
+    case "priority": {
+      const priority = priorities.find((item) => item === laneId);
+      return priority ? { priority } : null;
+    }
+    case "none":
+      return null;
+  }
+}
+
+function ColumnHeader({
+  status,
+  count,
+  cell,
+  create,
+}: {
+  status: Status;
+  count: number;
+  /** Any cell of the column, because the rules are the same in every lane. */
+  cell: string;
+  create: NewIssueOptions | null;
+}) {
+  const { dragging, allowed } = useDropState(cell);
+  return (
+    <div className="flex h-10 w-72 shrink-0 items-center gap-2 px-1.5">
+      <StatusIcon status={status} decorative />
+      <h2 className="truncate font-medium">{status.name}</h2>
+      <span className="text-muted-foreground text-xs tabular-nums">{formatNumber(count)}</span>
+      {dragging && !allowed ? (
+        <span className="ml-auto flex items-center gap-1 text-muted-foreground text-xs">
+          <Ban aria-hidden="true" className="size-3.5" />
+          {t("issues.board.refused")}
+        </span>
+      ) : (
+        create && (
+          <IconButton
+            label={t("issues.board.add", { status: status.name })}
+            className="ml-auto text-muted-foreground"
+            onClick={() => void openNewIssue(create)}
+          >
+            <Plus aria-hidden="true" />
+          </IconButton>
+        )
+      )}
+    </div>
+  );
+}
+
+function BoardCell({
+  id,
+  itemProps,
+  ...cell
+}: {
+  id: string;
+  row: number;
+  column: number;
+  label: string;
+  items: Issue[];
+  itemProps: ReturnType<typeof useIssueItems>["itemProps"];
+}) {
+  const { allowed } = useDropState(id);
+  return (
+    <IssueCell
+      {...cell}
+      id={id}
+      estimate={cardHeight}
+      gap={6}
+      render={(issue) => <IssueCard {...itemProps(issue)} />}
+      className={cn(
+        "min-h-20 w-72 shrink-0 rounded-lg bg-muted/50 p-1.5 pb-10",
+        !allowed && "opacity-40",
+      )}
+    />
   );
 }

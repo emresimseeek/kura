@@ -72,18 +72,20 @@ export function useReschedule(workspaceId: string) {
 
 // Sprints and releases
 
-export function useSprints(projectId: string) {
+export function useSprints(projectId: string | undefined) {
   return useQuery({
-    queryKey: keys.sprints(projectId),
+    queryKey: keys.sprints(projectId ?? ""),
     queryFn: ({ signal }) => api.get<Sprint[]>(`/projects/${projectId}/sprints`, undefined, signal),
+    enabled: projectId !== undefined,
   });
 }
 
-export function useReleases(projectId: string) {
+export function useReleases(projectId: string | undefined) {
   return useQuery({
-    queryKey: keys.releases(projectId),
+    queryKey: keys.releases(projectId ?? ""),
     queryFn: ({ signal }) =>
       api.get<Release[]>(`/projects/${projectId}/releases`, undefined, signal),
+    enabled: projectId !== undefined,
   });
 }
 

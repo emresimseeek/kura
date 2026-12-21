@@ -1,0 +1,240 @@
+import { Settings2 } from "lucide-react";
+import { useHistory } from "@/api/issues";
+import { useLabels } from "@/api/labels";
+import { useReleases, useSprints } from "@/api/planning";
+import { useProjects } from "@/api/projects";
+import type { HistoryEvent, IssueDetail, ProjectDetail } from "@/api/types";
+import { ErrorState } from "@/components/error-state";
+import { RelativeTime } from "@/components/relative-time";
+import { ListSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import { UserAvatar } from "@/components/user-avatar";
+import { t } from "@/i18n";
+import { formatDay, formatNumber } from "@/lib/format";
+import { priorities } from "../filters";
+import type { Lookup } from "../lookup";
+import { repeatText } from "./repeat";
+
+interface HistoryProps {
+  issue: IssueDetail;
+  project: ProjectDetail;
+  lookup: Lookup;
+}
+
+export function History({ issue, project, lookup }: HistoryProps) {
+  const history = useHistory(issue.id);
+  const describe = useDescribe({ issue, project, lookup });
+
+  if (history.isPending) return <ListSkeleton rows={4} />;
+  if (history.isError) {
+    return (
+      <ErrorState error={history.error} onRetry={() => void history.refetch()} className="py-6" />
+    );
+  }
+  return (
+    <div className="grid gap-2">
+      <ol className="grid gap-2">
+        {history.data.pages.flat().map((event) => {
+          const text = describe(event);
+          if (!text) return null;
+          return (
+            <li key={event.id} className="flex items-start gap-2">
+              {event.actor_id ? (
+                <UserAvatar user={lookup.user(event.actor_id)} size="sm" decorative />
+              ) : (
+                <Settings2 aria-hidden="true" className="m-0.5 size-4 text-muted-foreground" />
+              )}
+              <p className="min-w-0 flex-1 break-words">
+                {text}{" "}
+                <RelativeTime
+                  value={event.created_at}
+                  className="whitespace-nowrap text-muted-foreground text-xs"
+                />
+              </p>
+            </li>
+          );
+        })}
+      </ol>
+      {history.hasNextPage && (
+        <Button
+          variant="ghost"
+          className="w-fit"
+          pending={history.isFetchingNextPage}
+          onClick={() => void history.fetchNextPage()}
+        >
+          {t("issues.history.more")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+const nameOf = (items: { id: string; name: string }[] | undefined, id: string) =>
+  items?.find((item) => item.id === id)?.name ?? t("issues.history.deletedValue");
+
+/** Turns an event into a sentence. Null for events that another one already tells. */
+function useDescribe({ issue, project, lookup }: HistoryProps) {
+  const labels = useLabels(lookup.workspaceId).data;
+  const sprints = useSprints(project.id).data;
+  const releases = useReleases(project.id).data;
+  const projects = useProjects(lookup.workspaceId, { archived: true }).data;
+  const related = [issue.parent, ...issue.children, ...issue.links.map((link) => link.issue)];
+
+  const person = (id: string) => lookup.user(id)?.name ?? t("common.unknownUser");
+  const issueName = (id: string) =>
+    related.find((item) => item?.id === id)?.key ?? t("issues.history.otherIssue");
+
+  const fieldText = (id: string, value: string): string => {
+    const field = project.fields.find((item) => item.id === id);
+    const parsed = readJson(value);
+    if (Array.isArray(parsed)) return parsed.join(", ");
+    if (typeof parsed === "boolean") return t(parsed ? "issues.history.on" : "issues.history.off");
+    if (typeof parsed === "number") return formatNumber(parsed);
+    if (field?.type === "user") return person(String(parsed));
+    if (field?.type === "date") return formatDay(String(parsed));
+    return String(parsed);
+  };
+
+  const valueText = (name: string, value: string): string => {
+    if (name.startsWith("field:")) return fieldText(name.slice(6), value);
+    switch (name) {
+      case "status_id":
+        return nameOf(project.statuses, value);
+      case "type_id":
+        return nameOf(project.types, value);
+      case "sprint_id":
+        return nameOf(sprints, value);
+      case "project_id":
+        return nameOf(projects, value);
+      case "assignee_id":
+        return person(value);
+      case "parent_id":
+        return issueName(value);
+      case "start_date":
+      case "due_date":
+        return formatDay(value);
+      case "recurrence":
+        return repeatText(value) ?? value;
+      case "priority": {
+        const priority = priorities.find((item) => item === value);
+        return priority ? t(`common.priority.${priority}`) : value;
+      }
+      default:
+        return value;
+    }
+  };
+
+  /** Labels and releases are stored as lists, of which only the difference matters. */
+  const listText = (
+    event: HistoryEvent,
+    actor: string,
+    kind: "labels" | "releases",
+    items: { id: string; name: string }[] | undefined,
+  ) => {
+    const before = event.old_value?.split(",") ?? [];
+    const after = event.new_value?.split(",") ?? [];
+    const names = (ids: string[]) => ids.map((id) => nameOf(items, id)).join(", ");
+    const added = names(after.filter((id) => !before.includes(id)));
+    const removed = names(before.filter((id) => !after.includes(id)));
+    if (added && removed) return t(`issues.history.${kind}.changed`, { actor, added, removed });
+    if (added) return t(`issues.history.${kind}.added`, { actor, names: added });
+    return t(`issues.history.${kind}.removed`, { actor, names: removed });
+  };
+
+  const changeText = (event: HistoryEvent, actor: string): string => {
+    const { field, old_value: before, new_value: after } = event;
+    switch (field) {
+      case "description":
+        return t("issues.history.description", { actor });
+      case "label_ids":
+        return listText(event, actor, "labels", labels);
+      case "release_ids":
+        return listText(event, actor, "releases", releases);
+      case "archived_at":
+        return t(after ? "issues.history.archived" : "issues.history.unarchived", { actor });
+      case "links":
+        return after
+          ? t("issues.history.linked", { actor, key: issueName(after) })
+          : t("issues.history.unlinked", { actor, key: issueName(before ?? "") });
+      case "files":
+        return after
+          ? t("issues.history.fileAdded", { actor, name: after })
+          : t("issues.history.fileDeleted", { actor, name: before ?? "" });
+    }
+    const what = whatChanged(field, project);
+    if (!what) return t("issues.history.changedSomething", { actor });
+    const from = before && valueText(field, before);
+    const to = after && valueText(field, after);
+    if (field === "assignee_id" && to) return t("issues.history.assigned", { actor, name: to });
+    if (from && to) return t("issues.history.changed", { actor, what, from, to });
+    if (to) return t("issues.history.set", { actor, what, to });
+    return t("issues.history.cleared", { actor, what, from: from ?? "" });
+  };
+
+  return (event: HistoryEvent): string | null => {
+    const actor = actorName(event, person);
+    switch (event.kind) {
+      case "issue.created":
+        return t("issues.history.created", { actor });
+      case "issue.updated":
+        return changeText(event, actor);
+      case "issue.deleted":
+        return t("issues.history.trashed", { actor });
+      case "issue.restored":
+        return t("issues.history.restored", { actor });
+      case "comment.updated":
+        if (event.field !== "resolved") return t("issues.history.commentEdited", { actor });
+        return event.new_value === "true"
+          ? t("issues.history.threadResolved", { actor })
+          : t("issues.history.threadReopened", { actor });
+      case "comment.deleted":
+        return t("issues.history.commentDeleted", { actor });
+      case "agent.assigned":
+        return t("issues.history.agentStarted", { name: person(event.new_value ?? "") });
+      case "agent.approval_needed":
+        return t("issues.history.agentWaiting", { name: person(event.new_value ?? "") });
+      default:
+        return null;
+    }
+  };
+}
+
+function readJson(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+/** Says who did it, and how when it was not in the browser. */
+function actorName(event: HistoryEvent, person: (id: string) => string): string {
+  if (event.via === "system") return "Kura";
+  const name = event.actor_id ? person(event.actor_id) : t("common.unknownUser");
+  return event.via === "web" ? name : t(`issues.history.through.${event.via}`, { name });
+}
+
+/** The part of the sentence that names what changed, or null for a field this version does not know. */
+function whatChanged(field: string, project: ProjectDetail): string | null {
+  if (field.startsWith("field:")) {
+    const name = project.fields.find((item) => item.id === field.slice(6))?.name;
+    return t("issues.history.what.field", { name: name ?? t("issues.history.deletedValue") });
+  }
+  switch (field) {
+    case "title":
+    case "type_id":
+    case "status_id":
+    case "priority":
+    case "assignee_id":
+    case "parent_id":
+    case "sprint_id":
+    case "project_id":
+    case "estimate":
+    case "start_date":
+    case "due_date":
+    case "recurrence":
+      return t(`issues.history.what.${field}`);
+    default:
+      return null;
+  }
+}

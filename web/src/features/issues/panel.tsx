@@ -1,7 +1,57 @@
-/** Opens an issue in the side panel over the current screen. Takes an ID or a key. */
-export function openIssue(_key: string) {}
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type NewIssueRequest, serveNewIssue } from "./new-issue";
+import { serveOpenIssue } from "./open-issue";
+
+// Loaded with the first issue that is opened, not with the shell.
+const IssuePanel = lazy(() => import("./detail/issue-panel"));
+const NewIssueDialog = lazy(() => import("./new-issue-dialog"));
 
 /** The side panel and the "new issue" dialog. The shell renders it once per workspace. */
 export function IssuePanelHost() {
-  return null;
+  const { issue } = useSearch({ strict: false });
+  const navigate = useNavigate();
+  const [request, setRequest] = useState<NewIssueRequest | null>(null);
+  const current = useRef<NewIssueRequest | null>(null);
+
+  const show = (ref: string | undefined) => {
+    void navigate({ to: ".", search: (previous) => ({ ...previous, issue: ref }) });
+  };
+  const open = useEffectEvent(show);
+  useEffect(() => serveOpenIssue((ref) => open(ref)), []);
+  useEffect(
+    () =>
+      serveNewIssue((next) => {
+        // While the dialog is open, it keeps what was typed there.
+        if (current.current) {
+          next.resolve(null);
+          return;
+        }
+        current.current = next;
+        setRequest(next);
+      }),
+    [],
+  );
+
+  return (
+    <>
+      {issue && (
+        <Suspense>
+          <IssuePanel issueRef={issue} onClose={() => show(undefined)} />
+        </Suspense>
+      )}
+      {request && (
+        <Suspense>
+          <NewIssueDialog
+            options={request.options}
+            onDone={(created) => {
+              request.resolve(created);
+              current.current = null;
+              setRequest(null);
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  );
 }

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { Issue } from "@/api/types";
 
 export interface NewIssueOptions {
@@ -8,9 +9,49 @@ export interface NewIssueOptions {
   /** Links the issue to the page it was made from. */
   pageId?: string;
   statusId?: string;
+  /** The epic or issue above the new one. */
+  parentId?: string;
+  sprintId?: string;
+  assigneeId?: string;
+}
+
+export interface NewIssueRequest {
+  options: NewIssueOptions;
+  resolve: (issue: Issue | null) => void;
+}
+
+type Opener = (request: NewIssueRequest) => void;
+
+const cancel: Opener = ({ resolve }) => resolve(null);
+let opener = cancel;
+
+let defaults: NewIssueOptions | null = null;
+
+/**
+ * What new issues start with on the current screen, for example the active sprint on its board.
+ * Used when the dialog is opened for the same project and with nothing else, as the key C does.
+ */
+export function useNewIssueDefaults(next: NewIssueOptions | null) {
+  useEffect(() => {
+    defaults = next;
+    return () => {
+      if (defaults === next) defaults = null;
+    };
+  }, [next]);
 }
 
 /** Opens the "new issue" dialog. Resolves with the issue, or null when it was cancelled. */
-export function openNewIssue(_options: NewIssueOptions = {}): Promise<Issue | null> {
-  return Promise.resolve(null);
+export function openNewIssue(options: NewIssueOptions = {}): Promise<Issue | null> {
+  const { projectId, ...rest } = options;
+  const plain = Object.values(rest).every((value) => value === undefined);
+  const start = plain && defaults?.projectId === projectId ? { ...defaults } : options;
+  return new Promise((resolve) => opener({ options: start, resolve }));
+}
+
+/** The panel host answers openNewIssue for as long as it is on screen. */
+export function serveNewIssue(next: Opener): () => void {
+  opener = next;
+  return () => {
+    if (opener === next) opener = cancel;
+  };
 }

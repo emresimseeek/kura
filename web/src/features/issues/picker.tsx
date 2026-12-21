@@ -1,0 +1,109 @@
+import { Plus } from "lucide-react";
+import { type ReactElement, type ReactNode, useState } from "react";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { t } from "@/i18n";
+import { commandFilter, fold } from "@/lib/text";
+
+export interface Option {
+  value: string;
+  label: string;
+  icon?: ReactNode;
+}
+
+interface OptionPickerProps {
+  /** What is chosen, for example "Status". Names the list for screen readers. */
+  label: string;
+  options: Option[];
+  value: string[];
+  /** The list stays open and every option can be switched on and off. */
+  multiple?: boolean;
+  onChange: (next: string[]) => void;
+  /** Offers to create what was typed when nothing has that name. */
+  onCreate?: (text: string) => void;
+  /** The button that opens the list. It must accept a ref and click props. */
+  trigger: ReactElement;
+}
+
+export function OptionPicker({ trigger, label, ...content }: OptionPickerProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent align="start" className="w-60 p-0" aria-label={label}>
+        <OptionList {...content} label={label} onDone={() => setOpen(false)} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The list without the button, for menus that already are open. */
+export function OptionList({
+  label,
+  options,
+  value,
+  multiple = false,
+  onChange,
+  onCreate,
+  onDone,
+}: Omit<OptionPickerProps, "trigger"> & { onDone: () => void }) {
+  const [text, setText] = useState("");
+  const name = text.trim();
+  const isNew = name !== "" && !options.some((option) => fold(option.label) === fold(name));
+
+  const choose = (chosen: string) => {
+    if (!multiple) {
+      onChange([chosen]);
+      onDone();
+      return;
+    }
+    onChange(value.includes(chosen) ? value.filter((item) => item !== chosen) : [...value, chosen]);
+  };
+
+  return (
+    <Command filter={commandFilter} loop>
+      <CommandInput value={text} onValueChange={setText} placeholder={label} aria-label={label} />
+      <CommandList>
+        {!(onCreate && isNew) && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
+        <CommandGroup>
+          {options.map((option) => {
+            const checked = value.includes(option.value);
+            return (
+              <CommandItem
+                key={option.value}
+                value={option.value || "none"}
+                keywords={[option.label]}
+                data-checked={checked}
+                onSelect={() => choose(option.value)}
+              >
+                {option.icon}
+                <span className="truncate">{option.label}</span>
+                {checked && <span className="sr-only">{t("issues.picker.chosen")}</span>}
+              </CommandItem>
+            );
+          })}
+          {onCreate && isNew && (
+            <CommandItem
+              value="create"
+              forceMount
+              onSelect={() => {
+                onCreate(name);
+                setText("");
+              }}
+            >
+              <Plus aria-hidden="true" />
+              <span className="truncate">{t("issues.picker.create", { name })}</span>
+            </CommandItem>
+          )}
+        </CommandGroup>
+      </CommandList>
+    </Command>
+  );
+}
