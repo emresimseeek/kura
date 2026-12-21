@@ -19,7 +19,9 @@ import { canWrite } from "../writable";
 const order: SprintState[] = ["active", "planned", "closed"];
 
 type Open =
-  { kind: "create" } | { kind: "edit" | "start" | "close" | "delete"; sprint: Sprint } | null;
+  | { kind: "create" }
+  | { kind: "edit" | "start" | "close" | "delete"; sprint: Sprint }
+  | null;
 
 export default function SprintsRoute() {
   const workspace = useWorkspace();
