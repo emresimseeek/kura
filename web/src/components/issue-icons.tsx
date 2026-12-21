@@ -154,7 +154,7 @@ export const issueTypeIcons: Record<string, LucideIcon> = {
 
 const levelIcons = { epic: "zap", standard: "square-check", subtask: "list-tree" };
 const iconColors: Record<string, string> = {
-  zap: "purple",
+  zap: "orange",
   bookmark: "green",
   bug: "red",
   sparkles: "teal",
@@ -174,7 +174,7 @@ export function IssueTypeIcon({
       aria-label={decorative ? undefined : type.name}
       className={cn("size-4 shrink-0", className)}
       strokeWidth={1.75}
-      style={{ color: colorValue(iconColors[name] ?? (type.level === "epic" ? "purple" : "blue")) }}
+      style={{ color: colorValue(iconColors[name] ?? (type.level === "epic" ? "orange" : "blue")) }}
     />
   );
 }

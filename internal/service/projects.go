@@ -283,7 +283,7 @@ var defaultStatuses = []Status{
 	{Name: "Backlog", Slug: "backlog", Category: "backlog", Color: "gray", Icon: "circle-dashed"},
 	{Name: "Todo", Slug: "todo", Category: "todo", Color: "blue", Icon: "circle"},
 	{Name: "In Progress", Slug: "in-progress", Category: "in_progress", Color: "amber", Icon: "circle-dot"},
-	{Name: "In Review", Slug: "in-review", Category: "in_progress", Color: "purple", Icon: "circle-ellipsis"},
+	{Name: "In Review", Slug: "in-review", Category: "in_progress", Color: "teal", Icon: "circle-ellipsis"},
 	{Name: "Done", Slug: "done", Category: "done", Color: "green", Icon: "circle-check"},
 }
 

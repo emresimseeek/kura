@@ -73,7 +73,7 @@ func unique(base string, taken []string) string {
 	return name
 }
 
-var defaultLabels = [][2]string{{"Design", "purple"}, {"Frontend", "blue"}, {"Backend", "green"}, {"Documentation", "teal"}, {"Security", "red"}}
+var defaultLabels = [][2]string{{"Design", "pink"}, {"Frontend", "blue"}, {"Backend", "green"}, {"Documentation", "teal"}, {"Security", "red"}}
 
 func createWorkspace(ctx context.Context, q *store.Q, ownerID, name string) (Workspace, error) {
 	now := store.Now()
