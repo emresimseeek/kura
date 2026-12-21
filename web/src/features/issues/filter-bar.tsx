@@ -432,6 +432,11 @@ interface FilterControlProps {
 }
 
 /** First what to filter by, then the values. */
+/** The list that had the focus is gone when the values of a filter take its place. */
+function focusFirst(panel: HTMLElement | null) {
+  panel?.querySelector<HTMLElement>("input, button")?.focus();
+}
+
 function AddFilter({
   dimensions,
   filters,
@@ -458,13 +463,14 @@ function AddFilter({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-60 p-0" aria-label={dimension?.label ?? label}>
         {dimension ? (
-          <FilterPanel
-            key={dimension.name}
-            dimension={dimension}
-            filters={filters}
-            onChange={onChange}
-            onDone={() => setOpen(false)}
-          />
+          <div key={dimension.name} ref={focusFirst}>
+            <FilterPanel
+              dimension={dimension}
+              filters={filters}
+              onChange={onChange}
+              onDone={() => setOpen(false)}
+            />
+          </div>
         ) : (
           <OptionList
             label={label}
