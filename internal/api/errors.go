@@ -72,8 +72,7 @@ func (srv *Server) failure(err error) error {
 		return &Problem{Status: statusCanceled, Code: "canceled", Detail: "The request was canceled"}
 	}
 	status, code, message := service.StatusOf(err)
-	// Canceled means that the caller has gone, which is nobody's mistake.
-	if status >= 500 && code == "internal" && !errors.Is(err, context.Canceled) {
+	if status >= 500 && code == "internal" {
 		srv.s.Log.Error("request failed", "err", err)
 	}
 	return &Problem{status, code, message, service.MissingOf(err)}
