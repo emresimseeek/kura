@@ -46,7 +46,7 @@ export const common = {
   "error.not_linked":
     "No account is linked to this sign-in. Sign in with your password, then link it in the settings.",
   "error.disabled": "This account is disabled.",
-  "error.exists": "This already exists.",
+  "error.exists": "This already exists. Choose something else.",
   "error.ambiguous": "Several workspaces have an issue with this key.",
   "error.deleted": "This is in the trash. Restore it to change it.",
   "error.not_deleted": "This is not in the trash.",

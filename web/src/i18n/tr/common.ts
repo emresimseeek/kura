@@ -47,7 +47,7 @@ export const common: Translation<typeof english> = {
   "error.wrong_email": "Davet başka bir e-posta adresi için.",
   "error.not_linked": "Bu girişe bağlı bir hesap yok. Parolanla giriş yap, sonra ayarlardan bağla.",
   "error.disabled": "Bu hesap devre dışı.",
-  "error.exists": "Bu zaten var.",
+  "error.exists": "Bu zaten var. Başka bir şey seç.",
   "error.ambiguous": "Bu key ile birden fazla workspace'te issue var.",
   "error.deleted": "Bu, çöp kutusunda. Değiştirmek için geri yükle.",
   "error.not_deleted": "Bu, çöp kutusunda değil.",
