@@ -11,9 +11,10 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Download, Plus } from "lucide-react";
+import { ChevronRight, Download, ListX, Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { apiUrl } from "@/api/client";
+import type { PageNode } from "@/api/types";
 import { useMovePage, usePages } from "@/api/wiki";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -22,6 +23,7 @@ import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { NewPageDialog } from "./new-page-dialog";
@@ -53,17 +55,21 @@ function dropTarget(event: DragMoveEvent | DragEndEvent): Target | null {
 export function PageTree({ currentId }: { currentId?: string }) {
   const wiki = useWiki();
   const [showArchived, setShowArchived] = useState(false);
+  const [onlyIncomplete, setOnlyIncomplete] = useState(false);
   const [creating, setCreating] = useState(false);
   const pages = usePages(wiki.spaceId, showArchived);
   const move = useMovePage();
   const [target, setTarget] = useState<Target | null>(null);
-  const archivedId = useId();
   // Mouse and touch only. The keyboard uses "Move to" in the menu of a page.
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } }),
   );
   const list = pages.data ?? [];
+  // Incomplete pages are found faster without the pages around them.
+  const filtered = wiki.standardsOn && onlyIncomplete;
+  const incomplete = list.filter((page) => page.standard_missing.length > 0);
+  const tree = filtered ? incomplete.map((page) => ({ page, children: [] })) : buildTree(list);
   const openByDefault = new Set(ancestors(list, currentId).map((page) => page.id));
 
   const allowed = (dragged: string, next: Target | null) =>
@@ -127,6 +133,9 @@ export function PageTree({ currentId }: { currentId?: string }) {
             }
           />
         )}
+        {filtered && list.length > 0 && incomplete.length === 0 && (
+          <p className="px-2 py-1.5 text-muted-foreground">{t("standards.filter.noPages")}</p>
+        )}
         <DndContext
           sensors={sensors}
           collisionDetection={pointerWithin}
@@ -135,7 +144,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
           onDragEnd={drop}
         >
           <ul className="grid gap-px">
-            {buildTree(list).map((node) => (
+            {tree.map((node) => (
               <TreeItem
                 key={node.page.id}
                 node={node}
@@ -147,17 +156,41 @@ export function PageTree({ currentId }: { currentId?: string }) {
           </ul>
         </DndContext>
       </nav>
-      <div className="flex shrink-0 items-center gap-2 border-t px-3 py-2">
-        <Checkbox
-          id={archivedId}
+      <div className="grid shrink-0 gap-2 border-t px-3 py-2">
+        {wiki.standardsOn && (
+          <TreeOption
+            label={t("standards.filter.pages")}
+            checked={onlyIncomplete}
+            onChange={setOnlyIncomplete}
+          />
+        )}
+        <TreeOption
+          label={t("wiki.tree.showArchived")}
           checked={showArchived}
-          onCheckedChange={(on) => setShowArchived(on === true)}
+          onChange={setShowArchived}
         />
-        <Label htmlFor={archivedId} className="font-normal text-muted-foreground">
-          {t("wiki.tree.showArchived")}
-        </Label>
       </div>
       <NewPageDialog parentId={creating ? "" : null} onClose={() => setCreating(false)} />
+    </div>
+  );
+}
+
+function TreeOption({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-center gap-2">
+      <Checkbox id={id} checked={checked} onCheckedChange={(on) => onChange(on === true)} />
+      <Label htmlFor={id} className="font-normal text-muted-foreground">
+        {label}
+      </Label>
     </div>
   );
 }
@@ -225,6 +258,7 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           <PageIcon icon={page.icon} />
           <span className="truncate">{page.title}</span>
           {page.state === "draft" && <Mark>{t("wiki.state.draft")}</Mark>}
+          {page.standard_missing.length > 0 && <IncompleteMark page={page} />}
           {page.archived_at !== null && <Mark>{t("wiki.state.archived")}</Mark>}
         </Link>
         {wiki.canWrite && (
@@ -249,6 +283,18 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         </ul>
       )}
     </li>
+  );
+}
+
+/** An icon only, because the row is narrow. It names what is missing. */
+function IncompleteMark({ page }: { page: PageNode }) {
+  const names = page.standard_missing.map((item) => missingName(item)).join(", ");
+  const label = t("issues.mark.missing", { names });
+  return (
+    <span title={label} className="shrink-0 text-muted-foreground">
+      <ListX aria-hidden="true" className="size-3.5" />
+      <span className="sr-only">{label}</span>
+    </span>
   );
 }
 

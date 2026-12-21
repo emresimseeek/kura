@@ -21,10 +21,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { missingSections } from "@/features/standards";
 import { t } from "@/i18n";
+import { persisted } from "@/lib/persisted";
 import { useOpenPage, useWiki } from "./space";
 
 const blank = "blank";
+
+/** The template that was chosen last, or "blank". Before that a new page starts from the first one. */
+const lastTemplate = persisted("wiki.template", "");
 
 interface NewPageDialogProps {
   /** null is closed, "" creates at the top level, otherwise below that page. */
@@ -54,24 +59,33 @@ function NewPageForm({ parentId, onClose }: { parentId: string; onClose: () => v
   const create = useCreatePage(wiki.spaceId);
   const openPage = useOpenPage();
   const [title, setTitle] = useState("");
-  const [templateId, setTemplateId] = useState(blank);
+  const [chosen, setChosen] = useState(lastTemplate.get());
   const [draft, setDraft] = useState(false);
   const templateFieldId = useId();
   const draftId = useId();
   const available = templates.data?.filter(
     (item) => item.project_id === null || item.project_id === wiki.projectId,
   );
+  const template =
+    chosen === blank
+      ? undefined
+      : (available?.find((item) => item.id === chosen) ?? available?.[0]);
+  const startsAsDraft =
+    wiki.standardsOn &&
+    template !== undefined &&
+    missingSections(template.body, template.sections).length > 0;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const template = available?.find((item) => item.id === templateId);
+    lastTemplate.set(chosen);
     create.mutate(
       {
         title: title.trim(),
         parent_id: parentId || undefined,
         template_id: template?.id,
         icon: template?.icon,
-        state: draft ? "draft" : "published",
+        // An incomplete page starts as a draft anyway.
+        state: draft ? "draft" : undefined,
       },
       {
         onSuccess: (page) => {
@@ -94,7 +108,7 @@ function NewPageForm({ parentId, onClose }: { parentId: string; onClose: () => v
       />
       <div className="grid gap-2">
         <Label htmlFor={templateFieldId}>{t("wiki.page.template")}</Label>
-        <Select value={templateId} onValueChange={setTemplateId}>
+        <Select value={template?.id ?? blank} onValueChange={setChosen}>
           <SelectTrigger id={templateFieldId} className="w-full">
             <SelectValue />
           </SelectTrigger>
@@ -109,16 +123,24 @@ function NewPageForm({ parentId, onClose }: { parentId: string; onClose: () => v
         </Select>
         <FormError error={templates.error} />
       </div>
-      <div className="flex items-center gap-2">
-        <Checkbox id={draftId} checked={draft} onCheckedChange={(on) => setDraft(on === true)} />
-        <Label htmlFor={draftId}>{t("wiki.page.asDraft")}</Label>
-      </div>
+      {startsAsDraft ? (
+        <p className="text-muted-foreground">{t("standards.new.pageDraft")}</p>
+      ) : (
+        <div className="flex items-center gap-2">
+          <Checkbox id={draftId} checked={draft} onCheckedChange={(on) => setDraft(on === true)} />
+          <Label htmlFor={draftId}>{t("wiki.page.asDraft")}</Label>
+        </div>
+      )}
       <FormError error={create.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button type="submit" pending={create.isPending} disabled={!title.trim()}>
+        <Button
+          type="submit"
+          pending={create.isPending}
+          disabled={!title.trim() || templates.isPending}
+        >
           {t("wiki.page.create")}
         </Button>
       </DialogFooter>

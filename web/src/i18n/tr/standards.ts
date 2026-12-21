@@ -36,6 +36,7 @@ export const standards: Translation<typeof english> = {
   "new.putBack": "Geri al",
   "new.toBacklog": "Her şey dolana kadar şu durumda başlar: {status}",
   "new.createInBacklog": "Şu durumda oluştur: {status}",
+  "new.pageDraft": "Sayfa, zorunlu bölümleri dolana kadar taslak olarak başlar.",
   "transfer.toBacklog": "Şu duruma taşı: {status}",
 
   // Settings: the switch

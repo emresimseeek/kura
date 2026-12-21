@@ -62,6 +62,7 @@ export default function WikiRoute() {
     canManage: project
       ? project.access === "manage"
       : workspace.role === "owner" || workspace.role === "admin",
+    standardsOn: (project ?? workspace).standards_enabled,
   };
 
   return (

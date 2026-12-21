@@ -11,6 +11,8 @@ export interface WikiSpace {
   projectKey?: string;
   canWrite: boolean;
   canManage: boolean;
+  /** Whether pages need the required sections of their template to be published. */
+  standardsOn: boolean;
 }
 
 export const WikiContext = createContext<WikiSpace | null>(null);

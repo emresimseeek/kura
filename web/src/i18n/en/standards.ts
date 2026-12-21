@@ -33,6 +33,7 @@ export const standards = {
   "new.putBack": "Undo",
   "new.toBacklog": "It starts in {status} until everything is filled in.",
   "new.createInBacklog": "Create in {status}",
+  "new.pageDraft": "The page starts as a draft until its required sections are filled in.",
   "transfer.toBacklog": "Move to {status}",
 
   // Settings: the switch

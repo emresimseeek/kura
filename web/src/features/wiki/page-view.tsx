@@ -25,6 +25,7 @@ import { t } from "@/i18n";
 import { HistoryDialog } from "./history-dialog";
 import { outline } from "./outline";
 import { PageActions } from "./page-actions";
+import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
 import { LinkedFrom, LinkedIssues, PageFiles, PageLabels, Section } from "./page-meta";
 import { useWiki } from "./space";
@@ -215,6 +216,7 @@ function LoadedPage({ page }: { page: Page }) {
               </span>
             </div>
             <PageLabels page={page} />
+            <PageCheck page={page} draft={draft} editable={editable} content={content} />
           </header>
 
           {editable && <SaveBar draft={draft} />}
