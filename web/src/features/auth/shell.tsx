@@ -24,7 +24,7 @@ export function AuthShell({
 }
 
 export const linkClass =
-  "rounded-sm text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring";
+  "rounded-sm text-primary underline decoration-primary/50 underline-offset-4 outline-none hover:decoration-primary focus-visible:ring-2 focus-visible:ring-ring";
 
 export function BackToSignIn() {
   return (
