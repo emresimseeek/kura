@@ -48,4 +48,6 @@ export const auth: Translation<typeof english> = {
   passwordShort: "En az 10 karakter kullan",
   emailInvalid: "Geçerli bir e-posta adresi gir",
   workspaceName: "Workspace adı",
+  "register.checkMail":
+    "{email} adresine bir bağlantı gönderdik. Adresini doğrulamak için aç, sonra giriş yap.",
 };

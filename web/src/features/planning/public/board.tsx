@@ -1,0 +1,99 @@
+import { CalendarDays } from "lucide-react";
+import type { PublicIssue, PublicProject } from "@/api/types";
+import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
+import { LabelBadge } from "@/components/label-badge";
+import { t } from "@/i18n";
+import { formatDay, formatNumber } from "@/lib/format";
+import { groupBy } from "../group";
+import { VirtualList } from "../virtual-list";
+import { PublicIssueLink } from "./issue-link";
+import type { PublicLookup } from "./lookup";
+
+interface PublicViewProps {
+  project: PublicProject;
+  issues: PublicIssue[];
+  lookup: PublicLookup;
+}
+
+export function PublicBoard({ project, issues, lookup }: PublicViewProps) {
+  const columns = groupBy(issues, (issue) => issue.status_id);
+  return (
+    <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-4 pt-3">
+      {project.statuses.map((status) => {
+        const items = columns.get(status.id) ?? [];
+        return (
+          <section key={status.id} className="flex w-72 shrink-0 flex-col">
+            <h2 className="flex h-8 shrink-0 items-center gap-2 px-1 font-medium">
+              <StatusIcon status={status} decorative />
+              <span className="truncate">{status.name}</span>
+              <span className="font-normal text-muted-foreground text-xs tabular-nums">
+                {formatNumber(items.length)}
+              </span>
+            </h2>
+            <VirtualList
+              items={items}
+              itemKey={(issue) => issue.id}
+              height={() => 84}
+              gap={8}
+              label={status.name}
+              className="flex-1"
+            >
+              {(issue) => <Card projectId={project.id} issue={issue} lookup={lookup} />}
+            </VirtualList>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function Card({
+  projectId,
+  issue,
+  lookup,
+}: {
+  projectId: string;
+  issue: PublicIssue;
+  lookup: PublicLookup;
+}) {
+  const type = lookup.type(issue);
+  const labels = lookup.labels(issue);
+  return (
+    <PublicIssueLink
+      projectId={projectId}
+      issueKey={issue.key}
+      className="mx-1 grid gap-1.5 rounded-lg border bg-card p-2.5 hover:border-foreground/20 active:bg-muted/60 aria-[current]:border-foreground/30 aria-[current]:bg-muted/60"
+    >
+      <span className="flex h-5 items-center gap-1.5">
+        {type && <IssueTypeIcon type={type} />}
+        <span className="truncate text-muted-foreground text-xs tabular-nums">{issue.key}</span>
+        {issue.priority !== "none" && (
+          <PriorityIcon priority={issue.priority} className="ml-auto" />
+        )}
+      </span>
+      <span className="line-clamp-3 break-words">{issue.title}</span>
+      {labels.length > 0 && (
+        <span className="flex flex-wrap gap-1">
+          {labels.map((label) => (
+            <LabelBadge key={label.id} label={label} />
+          ))}
+        </span>
+      )}
+      {(issue.due_date || issue.child_count > 0) && (
+        <span className="flex flex-wrap items-center gap-x-3 text-muted-foreground text-xs tabular-nums">
+          {issue.due_date && (
+            <span className="flex items-center gap-1">
+              <CalendarDays aria-label={t("planning.dates.due")} className="size-3.5" />
+              {formatDay(issue.due_date)}
+            </span>
+          )}
+          {issue.child_count > 0 && (
+            <span>
+              {t("planning.progress", { done: issue.child_done_count, total: issue.child_count })}
+            </span>
+          )}
+        </span>
+      )}
+    </PublicIssueLink>
+  );
+}

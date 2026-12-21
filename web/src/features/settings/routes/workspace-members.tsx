@@ -202,6 +202,7 @@ function InviteForm({ onDone }: { onDone: () => void }) {
       submitLabel={t("settings.members.invite")}
       pending={create.isPending}
       error={create.error}
+      disabled={limited && limitable(role) && chosen.length === 0}
     >
       <TextField
         label={t("settings.email")}
@@ -251,7 +252,13 @@ function Invitations() {
                 <>
                   <RowText
                     title={invitation.email}
-                    meta={`${t(`common.role.${invitation.role}`)} · ${t("settings.expires")}: ${formatDateTime(invitation.expires_at)}`}
+                    meta={[
+                      t(`common.role.${invitation.role}`),
+                      invitation.limited && t("settings.members.limited"),
+                      `${t("settings.expires")}: ${formatDateTime(invitation.expires_at)}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   />
                   <Button variant="ghost" size="sm" onClick={() => renew.mutate(invitation.id)}>
                     {t("settings.members.renew")}

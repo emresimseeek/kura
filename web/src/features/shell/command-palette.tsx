@@ -5,6 +5,7 @@ import {
   CircleDot,
   CircleUserRound,
   FileText,
+  History,
   Inbox,
   LogOut,
   MessageSquare,
@@ -185,6 +186,9 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
             item(t("common.nav.workspaceWiki"), <BookOpen aria-hidden="true" />, () => {
               void navigate({ to: "/w/$slug/wiki/{-$pageId}", params });
             })}
+          {item(t("common.nav.activity"), <History aria-hidden="true" />, () => {
+            void navigate({ to: "/w/$slug/activity", params });
+          })}
           {item(t("common.nav.trash"), <Trash2 aria-hidden="true" />, () => {
             void navigate({ to: "/w/$slug/trash", params });
           })}

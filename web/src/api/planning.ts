@@ -164,6 +164,16 @@ export function useSaveRelease(workspaceId: string, projectId: string) {
   );
 }
 
+/** Puts a sprint or release after another one, or first with "". */
+export function useReorder(workspaceId: string, projectId: string, kind: "sprints" | "releases") {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, afterId }: { id: string; afterId: string }) =>
+      api.patch(`/${kind}/${id}`, { after_id: afterId }),
+    onSuccess: () => refreshPlanning(queryClient, workspaceId, projectId),
+  });
+}
+
 export function useDeleteRelease(workspaceId: string, projectId: string) {
   return usePlanningChange(workspaceId, projectId, (id: string) => api.delete(`/releases/${id}`));
 }
@@ -190,13 +200,19 @@ export function useVelocity(projectId: string) {
 
 const inboxPage = 50;
 
-export function useInbox(unread: boolean) {
+/** Leave workspaceId out for every workspace. */
+export function useInbox({ unread, workspaceId }: { unread: boolean; workspaceId?: string }) {
   return useInfiniteQuery({
-    queryKey: keys.notificationList({ unread }),
+    queryKey: keys.notificationList({ unread, workspace_id: workspaceId }),
     queryFn: ({ pageParam, signal }) =>
       api.get<NotificationList>(
         "/me/notifications",
-        { unread: unread || undefined, before: pageParam, limit: inboxPage },
+        {
+          unread: unread || undefined,
+          workspace_id: workspaceId,
+          before: pageParam,
+          limit: inboxPage,
+        },
         signal,
       ),
     initialPageParam: "",
@@ -219,9 +235,17 @@ export function useMarkRead() {
   );
 }
 
+/** How many IDs fit into one address. */
+const deletedAtOnce = 100;
+
 export function useDeleteNotifications() {
-  return useInboxChange((query: { ids?: string[]; read?: boolean }) =>
-    api.delete("/me/notifications", query),
+  return useInboxChange(
+    async ({ ids, ...query }: { ids?: string[]; read?: boolean; all?: boolean }) => {
+      if (!ids) return api.delete("/me/notifications", query);
+      for (let start = 0; start < ids.length; start += deletedAtOnce) {
+        await api.delete("/me/notifications", { ids: ids.slice(start, start + deletedAtOnce) });
+      }
+    },
   );
 }
 

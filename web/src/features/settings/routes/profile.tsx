@@ -45,7 +45,7 @@ function Invitations() {
               title={invitation.workspace_name}
               meta={t("settings.profile.invitedBy", {
                 role: t(`common.role.${invitation.role}`),
-                name: invitation.invited_by_name,
+                name: invitation.invited_by_name || t("common.unknownUser"),
               })}
             />
             <Button
@@ -116,11 +116,13 @@ function Details() {
   const newEmail = email.trim().toLowerCase() !== (account.email ?? "").toLowerCase();
 
   const save = async () => {
-    await update.mutateAsync({
+    const saved = await update.mutateAsync({
       name,
       ...(newEmail && { email, password: password || undefined }),
     });
     setPassword("");
+    // A new address takes effect once it is confirmed. Until then the note below names it.
+    setEmail(saved.email ?? "");
   };
 
   return (

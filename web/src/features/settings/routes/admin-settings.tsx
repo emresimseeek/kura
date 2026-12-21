@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useAdminSettings, useSaveAdminSettings, useSystem } from "@/api/admin";
+import { useAdminSettings, useSaveAdminSettings } from "@/api/admin";
 import { useInstance } from "@/api/instance";
 import type { AdminSettings, WorkspaceCreation } from "@/api/types";
 import { TextField } from "@/components/text-field";
@@ -21,8 +21,6 @@ export default function AdminSettingsRoute() {
 function Fields({ settings }: { settings: AdminSettings }) {
   const save = useSaveAdminSettings();
   const email = useInstance().data?.email ?? false;
-  // Which providers the server has credentials for. A switched-on one is configured too.
-  const configured = useSystem().data?.sign_in;
   const [draft, setDraft] = useState(settings);
   const change = (next: Partial<AdminSettings>) => {
     save.reset();
@@ -53,13 +51,13 @@ function Fields({ settings }: { settings: AdminSettings }) {
           />
           <SwitchRow
             label={t("settings.instance.google")}
-            description={configured?.google ? undefined : t("settings.instance.notConfigured")}
+            description={t("settings.instance.providerHint")}
             checked={draft.google}
             onChange={(google) => change({ google })}
           />
           <SwitchRow
             label={t("settings.instance.github")}
-            description={configured?.github ? undefined : t("settings.instance.notConfigured")}
+            description={t("settings.instance.providerHint")}
             checked={draft.github}
             onChange={(github) => change({ github })}
           />

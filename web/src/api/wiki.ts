@@ -256,6 +256,11 @@ export function useTemplateChanges(workspaceId: string) {
       meta: { silent: true },
       onSuccess,
     }),
+    move: useMutation({
+      mutationFn: ({ id, afterId }: { id: string; afterId: string }) =>
+        api.patch<Template>(`/templates/${id}`, { after_id: afterId }),
+      onSuccess,
+    }),
     remove: useMutation({
       mutationFn: (id: string) => api.delete(`/templates/${id}`),
       meta: { silent: true },

@@ -2,11 +2,12 @@ import { Link } from "@tanstack/react-router";
 import { FolderKanban, Plus } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
-import { useProjects } from "@/api/projects";
+import { canManageProject, useProjects, useReorderProjects } from "@/api/projects";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ProjectIcon } from "@/components/project-icon";
 import { ListSkeleton } from "@/components/skeletons";
+import { SortableList } from "@/components/sortable-list";
 import { Button } from "@/components/ui/button";
 import { useToday } from "@/hooks/use-today";
 import { t } from "@/i18n";
@@ -21,9 +22,11 @@ export default function WorkspaceHome() {
   const access = useWorkspaceAccess(workspace);
   const today = useToday();
   const projects = useProjects(workspace.id);
+  const reorder = useReorderProjects(workspace.id);
   const [creating, setCreating] = useState(false);
+  const sortable = (projects.data?.length ?? 0) > 1 && projects.data?.some(canManageProject);
 
-  const newProject = access.createProjects && (
+  const newProject = access.writeShared && (
     <Button onClick={() => setCreating(true)}>
       <Plus aria-hidden="true" />
       {t("common.project.new")}
@@ -50,13 +53,23 @@ export default function WorkspaceHome() {
           action={newProject}
         />
       )}
-      <ul className="divide-y">
-        {projects.data?.map((project) => (
-          <li key={project.id}>
+      <SortableList
+        items={projects.data ?? []}
+        isDisabled={(project) => !canManageProject(project)}
+        onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
+        className="divide-y"
+        rowClassName="flex items-center hover:bg-muted/60"
+      >
+        {(project, handle) => (
+          <>
+            {sortable && <span className="flex w-8 shrink-0 justify-end">{handle}</span>}
             <Link
               to="/w/$slug/p/$projectKey/board"
               params={{ slug: workspace.slug, projectKey: project.key }}
-              className="flex h-9 items-center gap-3 rounded-none px-4 hover:bg-muted/60 focus-visible:ring-inset"
+              className={cn(
+                "flex h-9 min-w-0 flex-1 items-center gap-3 rounded-none px-4 focus-visible:ring-inset",
+                sortable && "pl-2",
+              )}
             >
               <ProjectIcon project={project} />
               <span className="truncate font-medium">{project.name}</span>
@@ -88,9 +101,9 @@ export default function WorkspaceHome() {
                 })}
               </span>
             </Link>
-          </li>
-        ))}
-      </ul>
+          </>
+        )}
+      </SortableList>
       <CreateProjectDialog open={creating} onOpenChange={setCreating} />
     </>
   );

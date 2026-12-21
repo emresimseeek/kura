@@ -30,11 +30,6 @@ export default function AdminWebhooksRoute() {
       title={t("settings.page.webhooks")}
       actions={<Button onClick={() => setEditing("new")}>{t("settings.webhooks.create")}</Button>}
     >
-      {test.isSuccess && (
-        <p role="status" className="mb-3">
-          {t("settings.webhooks.testSent")}
-        </p>
-      )}
       <FormError error={test.error} />
       <Loaded query={webhooks}>
         {(data) => (
@@ -56,7 +51,13 @@ export default function AdminWebhooksRoute() {
                 <Button variant="ghost" size="sm" onClick={() => setShowing(webhook)}>
                   {t("settings.webhooks.deliveries")}
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => test.mutate(webhook.id)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  pending={test.isPending && test.variables === webhook.id}
+                  // The deliveries show how it went.
+                  onClick={() => test.mutate(webhook.id, { onSuccess: () => setShowing(webhook) })}
+                >
                   {t("settings.webhooks.test")}
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => setEditing(webhook)}>

@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { addDays, differenceInCalendarDays } from "date-fns";
 import { FileText, RotateCcw, SquareCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -98,7 +99,13 @@ export default function TrashRoute() {
                         <span className="truncate">{entry.title}</span>
                       </button>
                     ) : (
-                      <span className="truncate">{entry.title}</span>
+                      <Link
+                        to="/p/$id"
+                        params={{ id: entry.id }}
+                        className="truncate hover:underline"
+                      >
+                        {entry.title}
+                      </Link>
                     )}
                     <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums max-sm:hidden">
                       {entry.deletedAt !== null &&

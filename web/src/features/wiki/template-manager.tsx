@@ -3,12 +3,12 @@ import { limits } from "@/api/limits";
 import { useProjects } from "@/api/projects";
 import type { Template } from "@/api/types";
 import { useTemplateChanges, useTemplates } from "@/api/wiki";
-import { useWorkspaces } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
+import { SortableList } from "@/components/sortable-list";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,21 +25,22 @@ import { IconPicker, PageIcon } from "./page-icon";
 
 interface TemplateManagerProps {
   workspaceId: string;
+  /** Whether the caller may change the templates of the whole workspace. */
+  writeShared: boolean;
   /** Leave it out for the templates of the whole workspace. */
   projectId?: string;
 }
 
 /** Lists, creates, edits and deletes page templates. */
-export function TemplateManager({ workspaceId, projectId }: TemplateManagerProps) {
+export function TemplateManager({ workspaceId, writeShared, projectId }: TemplateManagerProps) {
   const templates = useTemplates(workspaceId);
-  const workspace = useWorkspaces().data?.find((item) => item.id === workspaceId);
   const project = useProjects(workspaceId, { archived: true }).data?.find(
     (item) => item.id === projectId,
   );
   const canWrite = projectId
     ? project !== undefined && project.access !== "read" && project.archived_at === null
-    : workspace !== undefined && workspace.role !== "viewer";
-  const { remove } = useTemplateChanges(workspaceId);
+    : writeShared;
+  const { move, remove } = useTemplateChanges(workspaceId);
   const [editing, setEditing] = useState<Template | "new" | null>(null);
   const [removing, setRemoving] = useState<Template | null>(null);
   const own = templates.data?.filter((item) => item.project_id === (projectId ?? null));
@@ -67,9 +68,16 @@ export function TemplateManager({ workspaceId, projectId }: TemplateManagerProps
               {t("wiki.templates.create")}
             </Button>
           )}
-          <ul className="divide-y">
-            {own?.map((template) => (
-              <li key={template.id} className="flex min-h-9 items-center gap-2">
+          <SortableList
+            items={own ?? []}
+            disabled={!canWrite || (own?.length ?? 0) < 2}
+            onMove={(id, afterId) => move.mutateAsync({ id, afterId })}
+            className="divide-y"
+            rowClassName="flex min-h-9 items-center gap-2"
+          >
+            {(template, handle) => (
+              <>
+                {handle}
                 <PageIcon icon={template.icon} />
                 <span className="min-w-0 flex-1 truncate">{template.name}</span>
                 {canWrite && (
@@ -82,9 +90,9 @@ export function TemplateManager({ workspaceId, projectId }: TemplateManagerProps
                     </Button>
                   </>
                 )}
-              </li>
-            ))}
-          </ul>
+              </>
+            )}
+          </SortableList>
         </>
       )}
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
@@ -117,7 +125,7 @@ export function TemplateManager({ workspaceId, projectId }: TemplateManagerProps
   );
 }
 
-interface TemplateFormProps extends TemplateManagerProps {
+interface TemplateFormProps extends Omit<TemplateManagerProps, "writeShared"> {
   template?: Template;
   onDone: () => void;
 }

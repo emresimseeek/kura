@@ -7,9 +7,9 @@ import {
   useRemoveMember,
   useRenameAgent,
   useUpdateMember,
+  useWorkspaceAccess,
 } from "@/api/members";
 import type { Member, WorkspaceRole } from "@/api/types";
-import { canManageWorkspace, canWriteWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -30,9 +30,8 @@ export default function WorkspaceAgentsRoute() {
   const [naming, setNaming] = useState<Member | "new" | null>(null);
   const [keysOf, setKeysOf] = useState<Member | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
-  // Anyone who can write may have an agent.
-  const canCreate = canWriteWorkspace(workspace);
-  const create = canCreate && (
+  const access = useWorkspaceAccess(workspace);
+  const create = access.writeShared && (
     <Button onClick={() => setNaming("new")}>{t("settings.agents.create")}</Button>
   );
 
@@ -51,7 +50,7 @@ export default function WorkspaceAgentsRoute() {
           >
             {(member) => {
               const own = member.user.owner_id === account.id;
-              const manage = own || canManageWorkspace(workspace);
+              const manage = own || access.manage;
               return (
                 <>
                   <UserAvatar user={member.user} decorative />

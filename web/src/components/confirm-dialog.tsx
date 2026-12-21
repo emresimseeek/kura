@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
+import type { ErrorMessages } from "@/lib/errors";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -26,6 +27,8 @@ interface ConfirmDialogProps {
   destructive?: boolean;
   /** The person must type this first, for example the name of a project. */
   confirmText?: string;
+  /** Texts for errors that fit this question better than the general ones. */
+  messages?: ErrorMessages;
   /** Extra fields, for example where to move the issues of a deleted status. */
   children?: ReactNode;
 }
@@ -47,6 +50,7 @@ function ConfirmContent({
   onConfirm,
   destructive = true,
   confirmText,
+  messages,
   children,
   onDone,
 }: Omit<ConfirmDialogProps, "open" | "onOpenChange"> & { onDone: () => void }) {
@@ -89,7 +93,7 @@ function ConfirmContent({
           />
         </div>
       )}
-      <FormError error={error} />
+      <FormError error={error} messages={messages} />
       <AlertDialogFooter>
         <AlertDialogCancel type="button" disabled={pending}>
           {t("common.cancel")}

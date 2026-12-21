@@ -37,7 +37,7 @@ export default function InviteRoute() {
     <AuthShell
       title={t("auth.invite.title")}
       description={t("auth.invite.description", {
-        name: invitation.invited_by_name,
+        name: invitation.invited_by_name || t("common.unknownUser"),
         workspace: invitation.workspace_name,
         role: t(`common.role.${invitation.role}`),
       })}

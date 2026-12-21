@@ -1,13 +1,15 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { useDeleteProject, useUpdateProject } from "@/api/projects";
+import { toast } from "sonner";
+import { useWritableWorkspaces } from "@/api/members";
+import { useDeleteProject, useMoveProject, useUpdateProject } from "@/api/projects";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { projectIcons } from "@/components/project-icon";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { Form, SwitchRow, TextAreaField } from "../components/form";
+import { Form, SelectField, SwitchRow, TextAreaField } from "../components/form";
 import { IconField } from "../components/icon-field";
 import { Section } from "../components/layout";
 import { useManage } from "../project/use-manage";
@@ -86,6 +88,7 @@ export default function ProjectGeneralRoute() {
       </Section>
       {manage && (
         <>
+          <MoveProject />
           <Section
             title={t("settings.project.archive")}
             description={t("settings.project.archiveHint")}
@@ -135,5 +138,81 @@ export default function ProjectGeneralRoute() {
         }}
       />
     </SettingsPage>
+  );
+}
+
+/** Shown to people who have another workspace the project can go to. */
+function MoveProject() {
+  const workspace = useWorkspace();
+  const project = useProject();
+  const navigate = useNavigate();
+  const targets = useWritableWorkspaces().filter((item) => item.id !== workspace.id);
+  const [chosen, setChosen] = useState("");
+  const [key, setKey] = useState("");
+  const [asking, setAsking] = useState(false);
+  const target = targets.find((item) => item.id === chosen);
+  const move = useMoveProject(project.id, async (moved, unassigned) => {
+    await navigate({
+      to: "/settings/w/$slug/p/$projectKey/general",
+      params: { slug: target?.slug ?? "", projectKey: moved.key },
+    });
+    const place = target?.name ?? "";
+    toast(
+      unassigned > 0
+        ? t("settings.project.movedUnassigned", { name: moved.name, place, count: unassigned })
+        : t("settings.project.moved", { name: moved.name, place }),
+    );
+  });
+  if (targets.length === 0) return null;
+
+  return (
+    <Section title={t("settings.project.move")} description={t("settings.project.moveHint")}>
+      <div className="max-w-md">
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setAsking(true);
+          }}
+        >
+          <SelectField
+            label={t("settings.project.moveTo")}
+            value={chosen}
+            onChange={setChosen}
+            options={[
+              { value: "", label: t("settings.project.chooseWorkspace") },
+              ...targets.map((item) => ({ value: item.id, label: item.name })),
+            ]}
+          />
+          <TextField
+            label={t("settings.project.newKey")}
+            description={t("settings.project.newKeyHint", { key: project.key })}
+            maxLength={10}
+            pattern="[A-Z][A-Z0-9]{1,9}"
+            title={t("common.project.keyInvalid")}
+            value={key}
+            onChange={(event) => setKey(event.target.value.toUpperCase())}
+          />
+          <div>
+            <Button type="submit" variant="outline" disabled={!target}>
+              {t("settings.project.move")}
+            </Button>
+          </div>
+        </form>
+      </div>
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title={t("settings.project.moveTitle", {
+          name: project.name,
+          place: target?.name ?? "",
+        })}
+        description={t("settings.project.moveHint")}
+        confirmLabel={t("settings.project.move")}
+        destructive={false}
+        messages={{ exists: t("common.project.keyTaken") }}
+        onConfirm={() => move.mutateAsync({ workspace_id: chosen, key: key || undefined })}
+      />
+    </Section>
   );
 }

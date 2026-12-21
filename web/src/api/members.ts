@@ -1,4 +1,10 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useAccount } from "./account";
 import { api } from "./client";
@@ -13,7 +19,7 @@ import type {
   Workspace,
   WorkspaceRole,
 } from "./types";
-import { canManageWorkspace, canWriteWorkspace } from "./workspaces";
+import { canManageWorkspace, canWriteWorkspace, useWorkspaces } from "./workspaces";
 
 export function membersQuery(workspaceId: string) {
   return queryOptions({
@@ -51,8 +57,10 @@ export function useFindUser(
 }
 
 export interface WorkspaceAccess {
-  /** Issues, pages, labels, templates and agents. */
+  /** Issues and pages in projects that allow it. */
   write: boolean;
+  /** What belongs to no project: labels, agents, shared templates, the shared wiki, new projects. */
+  writeShared: boolean;
   /** Settings, members and invitations. */
   manage: boolean;
   /**
@@ -60,7 +68,6 @@ export interface WorkspaceAccess {
    * Undefined until it is known.
    */
   limited: boolean | undefined;
-  createProjects: boolean;
 }
 
 /** What the signed-in person may do in a workspace. A project has its own access. */
@@ -72,7 +79,24 @@ export function useWorkspaceAccess(workspace: Workspace): WorkspaceAccess {
   const own = members.data?.find((member) => member.user.id === account.id);
   const limited = manage || members.isError ? false : members.data && (own?.limited ?? false);
   const write = canWriteWorkspace(workspace);
-  return { write, manage, limited, createProjects: write && limited === false };
+  return { write, manage, limited, writeShared: write && limited === false };
+}
+
+/** The workspaces the signed-in person can add a project to. */
+export function useWritableWorkspaces(): Workspace[] {
+  const account = useAccount();
+  const { data = [] } = useWorkspaces();
+  const members = useQueries({
+    queries: data.map((workspace) => ({
+      ...membersQuery(workspace.id),
+      enabled: canWriteWorkspace(workspace) && !canManageWorkspace(workspace),
+    })),
+  });
+  return data.filter((workspace, index) => {
+    if (canManageWorkspace(workspace)) return true;
+    const own = members[index]?.data?.find((member) => member.user.id === account.id);
+    return canWriteWorkspace(workspace) && own?.limited === false;
+  });
 }
 
 function useMembersChange<Input, Result>(

@@ -202,4 +202,13 @@ export const common = {
   "role.admin": "Admin",
   "role.member": "Member",
   "role.viewer": "Viewer",
+
+  "drag.handle": "Drag to reorder {name}",
+  "drag.help":
+    "Press space to pick the item up, arrow keys to move it, space to drop it and escape to cancel.",
+  "drag.started": "Picked up {name}",
+  "drag.over": "{name} is over {target}",
+  "drag.dropped": "Dropped {name}",
+  "drag.cancelled": "Moving {name} was cancelled",
+  "nav.activity": "Activity",
 } as const;

@@ -141,4 +141,9 @@ export const wiki = {
   "comments.removeTitle": "Delete this comment?",
   "comments.removeDescription": "This cannot be undone.",
   "outline.title": "On this page",
+  "space.noneShared":
+    "You have access to some projects only. Their wikis are in the sidebar below each project.",
+  "history.versions": "Versions",
+  "history.events": "Activity",
+  "save.note": "What changed? (optional)",
 } as const;

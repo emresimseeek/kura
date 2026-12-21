@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useForm } from "react-hook-form";
 import { startSession } from "@/api/account";
-import { api } from "@/api/client";
+import { api, isApiError } from "@/api/client";
 import type { Account } from "@/api/types";
 import { useAction } from "@/api/use-action";
 import { FormError } from "@/components/error-state";
@@ -48,6 +48,14 @@ export function RegisterForm({ invite, email = "", submitLabel, redirect }: Regi
     }
   });
 
+  // The account exists now, but opens only with the link in the mail.
+  if (isApiError(register.error, "email_unverified")) {
+    return (
+      <p role="status" className="text-center">
+        {t("auth.register.checkMail", { email: register.variables?.email ?? "" })}
+      </p>
+    );
+  }
   return (
     <form onSubmit={submit} noValidate className="grid gap-4">
       <TextField

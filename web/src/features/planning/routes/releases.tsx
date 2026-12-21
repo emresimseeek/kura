@@ -1,6 +1,12 @@
 import { ChevronDown, ChevronRight, Package, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { useDeleteRelease, useReleases, useSaveRelease, useScheduleIssues } from "@/api/planning";
+import {
+  useDeleteRelease,
+  useReleases,
+  useReorder,
+  useSaveRelease,
+  useScheduleIssues,
+} from "@/api/planning";
 import type { Release, ReleaseState } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DatePicker } from "@/components/date-picker";
@@ -10,6 +16,7 @@ import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
 import { ListSkeleton } from "@/components/skeletons";
+import { SortableList } from "@/components/sortable-list";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +43,7 @@ export default function ReleasesRoute() {
   const project = useProject();
   const releases = useReleases(project.id);
   const remove = useDeleteRelease(workspace.id, project.id);
+  const reorder = useReorder(workspace.id, project.id, "releases");
   const [open, setOpen] = useState<Open>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const writable = canWrite(project);
@@ -63,12 +71,19 @@ export default function ReleasesRoute() {
           action={create}
         />
       )}
-      <ul className="divide-y">
-        {releases.data?.map((release) => {
+      <SortableList
+        items={releases.data ?? []}
+        disabled={!writable || (releases.data?.length ?? 0) < 2}
+        onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
+        className="divide-y"
+        rowClassName="px-4 py-2"
+      >
+        {(release, handle) => {
           const shown = expanded === release.id;
           return (
-            <li key={release.id} className="px-4 py-2">
+            <>
               <div className="flex flex-wrap items-center gap-3">
+                {handle}
                 <button
                   type="button"
                   aria-expanded={shown}
@@ -109,10 +124,10 @@ export default function ReleasesRoute() {
                 )}
               </div>
               {shown && <ReleaseDetail release={release} />}
-            </li>
+            </>
           );
-        })}
-      </ul>
+        }}
+      </SortableList>
       {open?.kind === "edit" && <ReleaseDialog release={open.release} onClose={close} />}
       {open?.kind === "delete" && (
         <ConfirmDialog

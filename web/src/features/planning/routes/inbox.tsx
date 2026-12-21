@@ -1,10 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
-import { addDays } from "date-fns";
-import { CheckCheck, Inbox, Mail, MailOpen, Trash2 } from "lucide-react";
+import { CheckCheck, ChevronDown, Inbox, Mail, MailOpen, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
 import { useDeleteNotifications, useInbox, useMarkRead } from "@/api/planning";
 import type { Notification } from "@/api/types";
+import { useWorkspaces } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -12,40 +12,54 @@ import { IconButton } from "@/components/icon-button";
 import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { openIssue } from "@/features/issues";
-import { TopBar } from "@/features/shell";
+import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatDay, toDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { groupBy } from "../group";
+import { Choice } from "../choice";
+import { DayGroups } from "../day-groups";
 import { notificationText } from "../notification-text";
-
-function dayName(day: string): string {
-  if (day === toDay(new Date())) return t("planning.today");
-  if (day === toDay(addDays(new Date(), -1))) return t("planning.inbox.yesterday");
-  return formatDay(day);
-}
 
 export default function InboxRoute() {
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const inbox = useInbox(unreadOnly);
+  const [filter, setFilter] = useState<string>();
+  const [clearing, setClearing] = useState<"read" | "all" | null>(null);
+  const here = useWorkspace();
+  const workspaces = useWorkspaces().data ?? [];
+  const inbox = useInbox({ unread: unreadOnly, workspaceId: filter });
   const unread = useUnreadCount();
   const mark = useMarkRead();
   const remove = useDeleteNotifications();
   const navigate = useNavigate();
 
   const items = inbox.data?.pages.flatMap((page) => page.items) ?? [];
-  const days = groupBy(items, (item) => toDay(new Date(item.created_at)));
+  const ids = (group: Notification[]) => group.map((item) => item.id);
+  const unreadItems = items.filter((item) => item.read_at === null);
+  const filtered = unreadOnly || filter !== undefined;
+
+  // The server changes the whole inbox or the notifications it is given. So with a filter only
+  // what is on screen changes, and the buttons say so.
+  const markAll = () => mark.mutate(filter ? { ids: ids(unreadItems) } : { all: true });
+  const clear = (what: "read" | "all") => {
+    if (!filtered) return remove.mutateAsync(what === "read" ? { read: true } : { all: true });
+    const chosen = what === "read" ? items.filter((item) => item.read_at !== null) : items;
+    return remove.mutateAsync({ ids: ids(chosen) });
+  };
 
   const open = (item: Notification) => {
     if (item.read_at === null) mark.mutate({ ids: [item.id] });
-    if (item.event.issue_id) openIssue(item.event.issue_id);
-    else if (item.event.page_id) {
-      void navigate({ to: "/p/$id", params: { id: item.event.page_id } });
-    }
+    const { issue_id: issue, page_id: page, workspace_id: workspaceId } = item.event;
+    if (issue && workspaceId === here.id) openIssue(issue);
+    else if (issue) void navigate({ to: "/i/$ref", params: { ref: issue } });
+    else if (page) void navigate({ to: "/p/$id", params: { id: page } });
   };
 
   return (
@@ -53,15 +67,15 @@ export default function InboxRoute() {
       <TopBar
         title={t("common.nav.inbox")}
         actions={
-          unread > 0 && (
-            <Button variant="outline" onClick={() => mark.mutate({ all: true })}>
+          (filter ? unreadItems.length > 0 : unread > 0) && (
+            <Button variant="outline" onClick={markAll}>
               <CheckCheck aria-hidden="true" />
-              {t("planning.inbox.markAll")}
+              {t(filter ? "planning.inbox.markShown" : "planning.inbox.markAll")}
             </Button>
           )
         }
       />
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
         <ToggleGroup
           type="single"
           variant="outline"
@@ -74,10 +88,37 @@ export default function InboxRoute() {
           <ToggleGroupItem value="all">{t("planning.inbox.all")}</ToggleGroupItem>
           <ToggleGroupItem value="unread">{t("planning.inbox.unread")}</ToggleGroupItem>
         </ToggleGroup>
-        {items.some((item) => item.read_at !== null) && (
-          <Button variant="ghost" size="sm" onClick={() => setClearing(true)}>
-            {t("planning.inbox.deleteRead")}
-          </Button>
+        {workspaces.length > 1 && (
+          <Choice
+            label={t("planning.inbox.workspace")}
+            value={filter ?? "all"}
+            onChange={(value) => setFilter(value === "all" ? undefined : value)}
+            options={[
+              { value: "all", label: t("planning.inbox.allWorkspaces") },
+              ...workspaces.map((item) => ({ value: item.id, label: item.name })),
+            ]}
+          />
+        )}
+        {items.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm" className="ml-auto">
+                {t("common.delete")}
+                <ChevronDown aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={unreadItems.length === items.length}
+                onSelect={() => setClearing("read")}
+              >
+                {t("planning.inbox.deleteRead")}
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onSelect={() => setClearing("all")}>
+                {t("planning.inbox.deleteAll")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
       </div>
       {inbox.isPending && <ListSkeleton />}
@@ -88,70 +129,71 @@ export default function InboxRoute() {
           title={t(unreadOnly ? "planning.inbox.noUnread" : "planning.inbox.emptyTitle")}
           description={t("planning.inbox.emptyDescription")}
           action={
-            unreadOnly && (
-              <Button variant="outline" onClick={() => setUnreadOnly(false)}>
+            filtered && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setUnreadOnly(false);
+                  setFilter(undefined);
+                }}
+              >
                 {t("planning.clearFilters")}
               </Button>
             )
           }
         />
       )}
-      {[...days].map(([day, group]) => (
-        <section key={day}>
-          <h2 className="border-b bg-muted/40 px-4 py-1 font-medium text-xs">{dayName(day)}</h2>
-          <ul className="divide-y border-b">
-            {group.map((item) => {
-              const isUnread = item.read_at === null;
-              return (
-                <li key={item.id} className="group flex items-center gap-1 pr-2 hover:bg-muted/60">
-                  <button
-                    type="button"
-                    onClick={() => open(item)}
-                    className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={cn("size-2 shrink-0 rounded-full", isUnread && "bg-primary")}
-                    />
-                    <UserAvatar user={item.actor} size="sm" decorative />
-                    <span className="min-w-0 flex-1">
-                      <span className={cn("block truncate", isUnread && "font-semibold")}>
-                        {item.key && (
-                          <span className="mr-1.5 text-muted-foreground tabular-nums">
-                            {item.key}
-                          </span>
-                        )}
-                        {item.title}
-                      </span>
-                      <span className="block truncate text-muted-foreground text-xs">
-                        {item.actor?.name ?? t("planning.inbox.system")} ·{" "}
-                        {notificationText(item.event)}
-                      </span>
-                    </span>
-                    {isUnread && <span className="sr-only">{t("planning.inbox.unread")}</span>}
-                    <RelativeTime
-                      value={item.created_at}
-                      className="shrink-0 text-muted-foreground text-xs"
-                    />
-                  </button>
-                  <IconButton
-                    label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
-                    onClick={() => mark.mutate({ ids: [item.id], read: isUnread })}
-                  >
-                    {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
-                  </IconButton>
-                  <IconButton
-                    label={t("planning.inbox.delete")}
-                    onClick={() => remove.mutate({ ids: [item.id] })}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </IconButton>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ))}
+      <DayGroups items={items} time={(item) => item.created_at}>
+        {(item) => {
+          const isUnread = item.read_at === null;
+          const from = workspaces.find((other) => other.id === item.event.workspace_id);
+          return (
+            <li key={item.id} className="group flex items-center gap-1 pr-2 hover:bg-muted/60">
+              <button
+                type="button"
+                onClick={() => open(item)}
+                className="flex min-w-0 flex-1 items-center gap-3 px-4 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn("size-2 shrink-0 rounded-full", isUnread && "bg-primary")}
+                />
+                <UserAvatar user={item.actor} size="sm" decorative />
+                <span className="min-w-0 flex-1">
+                  <span className={cn("block truncate", isUnread && "font-semibold")}>
+                    {item.key && (
+                      <span className="mr-1.5 text-muted-foreground tabular-nums">{item.key}</span>
+                    )}
+                    {item.title}
+                  </span>
+                  <span className="block truncate text-muted-foreground text-xs">
+                    {item.actor?.name ?? t("planning.inbox.system")} ·{" "}
+                    {notificationText(item.event)}
+                    {!filter && workspaces.length > 1 && from && ` · ${from.name}`}
+                  </span>
+                </span>
+                {isUnread && <span className="sr-only">{t("planning.inbox.unread")}</span>}
+                <RelativeTime
+                  value={item.created_at}
+                  className="shrink-0 text-muted-foreground text-xs"
+                />
+              </button>
+              <IconButton
+                label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
+                onClick={() => mark.mutate({ ids: [item.id], read: isUnread })}
+              >
+                {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
+              </IconButton>
+              <IconButton
+                label={t("planning.inbox.delete")}
+                onClick={() => remove.mutate({ ids: [item.id] })}
+              >
+                <Trash2 aria-hidden="true" />
+              </IconButton>
+            </li>
+          );
+        }}
+      </DayGroups>
       {inbox.hasNextPage && (
         <div className="flex justify-center p-3">
           <Button
@@ -164,12 +206,18 @@ export default function InboxRoute() {
         </div>
       )}
       <ConfirmDialog
-        open={clearing}
-        onOpenChange={setClearing}
-        title={t("planning.inbox.deleteRead")}
-        description={t("planning.inbox.deleteReadDescription")}
+        open={clearing !== null}
+        onOpenChange={() => setClearing(null)}
+        title={t(clearing === "all" ? "planning.inbox.deleteAll" : "planning.inbox.deleteRead")}
+        description={t(
+          filtered
+            ? "planning.inbox.deleteShownDescription"
+            : clearing === "all"
+              ? "planning.inbox.deleteAllDescription"
+              : "planning.inbox.deleteReadDescription",
+        )}
         confirmLabel={t("common.delete")}
-        onConfirm={() => remove.mutateAsync({ read: true })}
+        onConfirm={() => clearing && clear(clearing)}
       />
     </>
   );

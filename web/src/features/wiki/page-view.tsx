@@ -1,9 +1,10 @@
-import { Navigate } from "@tanstack/react-router";
+import { Navigate, useNavigate } from "@tanstack/react-router";
 import { Bell, BellOff, History } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { fileUrl } from "@/api/client";
 import { limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
+import { usePurge } from "@/api/planning";
 import type { Page } from "@/api/types";
 import { usePage, usePageFiles, useRestorePage, useUpdatePage, useWatchPage } from "@/api/wiki";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -13,6 +14,7 @@ import { RelativeTime } from "@/components/relative-time";
 import { TextSkeleton } from "@/components/skeletons";
 import { TextConflict } from "@/components/text-conflict";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 import { openNewIssue } from "@/features/issues";
@@ -82,6 +84,9 @@ function LoadedPage({ page }: { page: Page }) {
   const watch = useWatchPage(page.id);
   const { upload } = usePageFiles(page.id);
   const [history, setHistory] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const purge = usePurge(wiki.workspaceId);
+  const navigate = useNavigate();
   const content = useRef<HTMLDivElement>(null);
   const trashed = page.deleted_at !== null;
   const editable = wiki.canWrite && !trashed;
@@ -112,16 +117,23 @@ function LoadedPage({ page }: { page: Page }) {
           {trashed && (
             <Notice>
               <p>{t("wiki.page.inTrash")}</p>
-              {wiki.canWrite && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  pending={restore.isPending}
-                  onClick={() => restore.mutate(undefined)}
-                >
-                  {t("wiki.page.restore")}
-                </Button>
-              )}
+              <span className="flex gap-1">
+                {wiki.canWrite && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    pending={restore.isPending}
+                    onClick={() => restore.mutate(undefined)}
+                  >
+                    {t("wiki.page.restore")}
+                  </Button>
+                )}
+                {wiki.canManage && (
+                  <Button variant="ghost" size="sm" onClick={() => setPurging(true)}>
+                    {t("planning.trash.purge")}
+                  </Button>
+                )}
+              </span>
             </Notice>
           )}
           {page.archived_at !== null && !trashed && (
@@ -259,6 +271,17 @@ function LoadedPage({ page }: { page: Page }) {
         </aside>
       )}
       <HistoryDialog page={page} open={history} onOpenChange={setHistory} />
+      <ConfirmDialog
+        open={purging}
+        onOpenChange={setPurging}
+        title={t("planning.trash.purgeNamed", { name: page.title })}
+        description={t("planning.trash.purgeDescription")}
+        confirmLabel={t("planning.trash.purge")}
+        onConfirm={async () => {
+          await purge.mutateAsync({ kind: "page", id: page.id });
+          await navigate({ to: "/w/$slug/trash", params: { slug: wiki.slug } });
+        }}
+      />
     </div>
   );
 }
@@ -302,6 +325,15 @@ function SaveBar({ draft }: { draft: PageDraft }) {
         </p>
         {draft.dirty && !draft.conflict && (
           <>
+            <Input
+              aria-label={t("wiki.save.note")}
+              placeholder={t("wiki.save.note")}
+              maxLength={300}
+              className="h-7 w-56 max-sm:order-last max-sm:w-full"
+              value={draft.note}
+              onChange={(event) => draft.setNote(event.target.value)}
+              onKeyDown={(event) => event.key === "Enter" && draft.save()}
+            />
             <Button variant="ghost" size="sm" onClick={() => setDiscarding(true)}>
               {t("wiki.save.discard")}
             </Button>

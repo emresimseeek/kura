@@ -10,10 +10,13 @@ import { useTextDraft } from "@/hooks/use-draft";
 export function usePageDraft(page: Page) {
   const queryClient = useQueryClient();
   const update = useUpdatePage(page.id, { silent: true });
+  /** Says in the history what this version changed. */
+  const [note, setNote] = useState("");
   const draft = useTextDraft({
     name: `page.${page.id}`,
     current: { title: page.title, text: page.body, revision: page.revision },
-    save: ({ title, text, revision }) => update.mutateAsync({ title, body: text, revision }),
+    save: ({ title, text, revision }) =>
+      update.mutateAsync({ title, body: text, revision, note: note.trim() || undefined }),
     reload: () => queryClient.invalidateQueries({ queryKey: keys.page(page.id) }),
   });
   /** Changes when the text is thrown away, so that the editor starts again. */
@@ -28,9 +31,14 @@ export function usePageDraft(page: Page) {
     saved: saved && !draft.dirty,
     tooLarge,
     titleMissing,
+    note,
+    setNote,
     save: () => {
       if (!draft.dirty || tooLarge || titleMissing) return;
-      void draft.save().then(setSaved);
+      void draft.save().then((done) => {
+        setSaved(done);
+        if (done) setNote("");
+      });
     },
     discard: () => {
       draft.discard();

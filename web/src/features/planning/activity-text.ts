@@ -1,0 +1,136 @@
+import { useFindUser } from "@/api/members";
+import type { HistoryEvent, Priority } from "@/api/types";
+import { t } from "@/i18n";
+import { formatDay } from "@/lib/format";
+
+const priorities: Priority[] = ["none", "low", "medium", "high", "urgent"];
+
+/** Turns an event of an issue or page into a sentence that starts with who did it. */
+export function useActivityText(workspaceId: string): (event: HistoryEvent) => string {
+  const findUser = useFindUser(workspaceId);
+  const person = (id: string | null) => findUser(id)?.name ?? t("common.unknownUser");
+
+  const change = (event: HistoryEvent, actor: string): string => {
+    const { field, old_value: before, new_value: after } = event;
+    const page = event.page_id !== null;
+    switch (field) {
+      case "title":
+        return t("planning.activity.title", { actor });
+      case "description":
+        return t("planning.activity.description", { actor });
+      case "body":
+        return t("planning.activity.body", { actor });
+      case "status_id":
+        return t("planning.activity.status", { actor });
+      case "type_id":
+        return t("planning.activity.type", { actor });
+      case "priority": {
+        const priority = priorities.find((item) => item === after) ?? "none";
+        return t("planning.activity.priority", { actor, value: t(`common.priority.${priority}`) });
+      }
+      case "assignee_id":
+        return after
+          ? t("planning.activity.assigned", { actor, name: person(after) })
+          : t("planning.activity.unassigned", { actor });
+      case "start_date":
+        return after
+          ? t("planning.activity.start", { actor, date: formatDay(after) })
+          : t("planning.activity.noStart", { actor });
+      case "due_date":
+        return after
+          ? t("planning.activity.due", { actor, date: formatDay(after) })
+          : t("planning.activity.noDue", { actor });
+      case "label_ids":
+        return t("planning.activity.labels", { actor });
+      case "sprint_id":
+        return after
+          ? t("planning.activity.sprint", { actor })
+          : t("planning.activity.noSprint", { actor });
+      case "release_ids":
+        return t("planning.activity.releases", { actor });
+      case "estimate":
+        return t("planning.activity.estimate", { actor });
+      case "recurrence":
+        return t("planning.activity.recurrence", { actor });
+      case "parent_id":
+        return t(page ? "planning.activity.pageMoved" : "planning.activity.parent", { actor });
+      case "project_id":
+        return t("planning.activity.project", { actor });
+      case "space_id":
+        return t("planning.activity.space", { actor });
+      case "links":
+        return t(after ? "planning.activity.linked" : "planning.activity.unlinked", { actor });
+      case "urls":
+        return t("planning.activity.urls", { actor });
+      case "files":
+        return after
+          ? t("planning.activity.fileAdded", { actor, name: after })
+          : t("planning.activity.fileDeleted", { actor, name: before ?? "" });
+      case "archived_at":
+        return t(after ? "planning.activity.archived" : "planning.activity.unarchived", { actor });
+      case "icon":
+        return t("planning.activity.icon", { actor });
+      case "state":
+        return t(after === "draft" ? "planning.activity.draft" : "planning.activity.published", {
+          actor,
+        });
+      case "revision":
+        return t("planning.activity.revision", { actor, number: after ?? "" });
+      default:
+        return field.startsWith("field:")
+          ? t("planning.activity.field", { actor })
+          : t("planning.activity.changed", { actor });
+    }
+  };
+
+  return (event) => {
+    const actor = event.via === "system" ? "Kura" : person(event.actor_id);
+    const page = event.page_id !== null;
+    switch (event.kind) {
+      case "issue.created":
+      case "page.created":
+        return t(page ? "planning.activity.pageCreated" : "planning.activity.issueCreated", {
+          actor,
+        });
+      case "issue.deleted":
+      case "page.deleted":
+        return t("planning.activity.trashed", { actor });
+      case "issue.restored":
+      case "page.restored":
+        return t("planning.activity.restored", { actor });
+      case "issue.updated":
+      case "page.updated":
+        return change(event, actor);
+      case "issue.resolved":
+        return t("planning.activity.resolved", { actor });
+      case "issue.reopened":
+        return t("planning.activity.reopened", { actor });
+      case "issue.due":
+        return t("planning.activity.isDue");
+      case "issue.overdue":
+        return t("planning.activity.isOverdue");
+      case "comment.created":
+        return t("planning.activity.commented", { actor });
+      case "comment.updated":
+        if (event.field !== "resolved") return t("planning.activity.commentEdited", { actor });
+        return t(
+          event.new_value === "true"
+            ? "planning.activity.threadResolved"
+            : "planning.activity.threadReopened",
+          { actor },
+        );
+      case "comment.deleted":
+        return t("planning.activity.commentDeleted", { actor });
+      case "mentioned":
+        return t("planning.activity.mentioned", { actor });
+      case "agent.assigned":
+        return event.new_value
+          ? t("planning.activity.assigned", { actor, name: person(event.new_value) })
+          : t("planning.activity.agentStarted", { actor });
+      case "agent.approval_needed":
+        return t("planning.activity.approval", { name: person(event.new_value) });
+      default:
+        return t("planning.activity.changed", { actor });
+    }
+  };
+}

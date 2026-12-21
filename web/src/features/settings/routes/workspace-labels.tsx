@@ -1,8 +1,8 @@
 import { Tag } from "lucide-react";
 import { useState } from "react";
 import { useCreateLabel, useDeleteLabel, useLabels, useUpdateLabel } from "@/api/labels";
+import { useWorkspaceAccess } from "@/api/members";
 import type { Color, Label } from "@/api/types";
-import { canManageWorkspace, canWriteWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { LabelBadge } from "@/components/label-badge";
 import { TextField } from "@/components/text-field";
@@ -20,7 +20,7 @@ export default function WorkspaceLabelsRoute() {
   const remove = useDeleteLabel(workspace.id);
   const [editing, setEditing] = useState<Label | "new" | null>(null);
   const [removing, setRemoving] = useState<Label | null>(null);
-  const canEdit = canWriteWorkspace(workspace);
+  const { manage, writeShared: canEdit } = useWorkspaceAccess(workspace);
   const create = canEdit && (
     <Button onClick={() => setEditing("new")}>{t("settings.labels.create")}</Button>
   );
@@ -48,7 +48,7 @@ export default function WorkspaceLabelsRoute() {
                     {t("common.edit")}
                   </Button>
                 )}
-                {canManageWorkspace(workspace) && (
+                {manage && (
                   <Button variant="ghost" size="sm" onClick={() => setRemoving(label)}>
                     {t("common.delete")}
                   </Button>

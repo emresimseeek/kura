@@ -113,17 +113,36 @@ export function useUpdateProject(projectId: string) {
   );
 }
 
+/** Changes the order everyone sees in the workspace. */
+export function useReorderProjects(workspaceId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, afterId }: { id: string; afterId: string }) =>
+      api.patch(`/projects/${id}`, { after_id: afterId }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.projects(workspaceId) }),
+  });
+}
+
 /**
  * Moves the project to another workspace, with its wiki, files and history. The answer says how
  * many issues lost their assignee.
  */
-export function useMoveProject(projectId: string) {
+export function useMoveProject(
+  projectId: string,
+  /** Opens the new address, before the old workspace loads again without the project. */
+  onMoved: (project: ProjectDetail, unassigned: number) => Promise<unknown>,
+) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: { workspace_id: string; key?: string }) =>
       api.post<ProjectMoveResult>(`/projects/${projectId}/move`, input),
-    // Two workspaces changed, and so did the addresses of the issues and pages.
-    onSuccess: () => queryClient.invalidateQueries(),
+    onSuccess: async ({ project, unassigned }, input) => {
+      // A list without the project would show that it does not exist.
+      queryClient.removeQueries({ queryKey: keys.projects(input.workspace_id) });
+      await onMoved(project, unassigned);
+      // Two workspaces changed, and so did the addresses of the issues and pages.
+      await queryClient.invalidateQueries();
+    },
     meta: { silent: true },
   });
 }

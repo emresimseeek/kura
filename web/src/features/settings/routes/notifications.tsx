@@ -33,7 +33,7 @@ export default function NotificationsRoute() {
         {(data) => (
           <>
             <Personal settings={data} />
-            <PerWorkspace rules={data.workspaces} />
+            <PerWorkspace settings={data} />
           </>
         )}
       </Loaded>
@@ -86,10 +86,10 @@ function Personal({ settings }: { settings: NotificationSettings }) {
   );
 }
 
-function PerWorkspace({ rules }: { rules: NotificationRule[] }) {
+function PerWorkspace({ settings }: { settings: NotificationSettings }) {
   const workspaces = useWorkspaces().data ?? [];
   const [editing, setEditing] = useState<Workspace | null>(null);
-  const ruleOf = (id: string) => rules.find((rule) => rule.workspace_id === id);
+  const ruleOf = (id: string) => settings.workspaces.find((rule) => rule.workspace_id === id);
   if (workspaces.length === 0) return null;
 
   return (
@@ -117,6 +117,7 @@ function PerWorkspace({ rules }: { rules: NotificationRule[] }) {
           <RuleForm
             workspaceId={editing.id}
             rule={ruleOf(editing.id)}
+            personalEmail={settings.email}
             onDone={() => setEditing(null)}
           />
         )}
@@ -128,16 +129,20 @@ function PerWorkspace({ rules }: { rules: NotificationRule[] }) {
 function RuleForm({
   workspaceId,
   rule,
+  personalEmail,
   onDone,
 }: {
   workspaceId: string;
   rule: NotificationRule | undefined;
+  /** A new rule starts with what applied until now. */
+  personalEmail: boolean;
   onDone: () => void;
 }) {
   const save = useSaveNotificationRule(workspaceId);
+  const canMail = useInstance().data?.email ?? false;
   const projects = useProjects(workspaceId).data ?? [];
   const [enabled, setEnabled] = useState(rule?.enabled ?? true);
-  const [email, setEmail] = useState(rule?.email ?? false);
+  const [email, setEmail] = useState(rule?.email ?? personalEmail);
   const [chosen, setChosen] = useState<string[] | null>(rule?.project_ids ?? null);
 
   return (
@@ -149,6 +154,7 @@ function RuleForm({
       submitLabel={t("common.save")}
       pending={save.isPending}
       error={save.error}
+      disabled={enabled && chosen?.length === 0}
     >
       <SwitchRow
         label={t("settings.notifications.enabled")}
@@ -159,7 +165,9 @@ function RuleForm({
         <>
           <SwitchRow
             label={t("settings.notifications.ruleEmail")}
+            description={canMail ? undefined : t("settings.notifications.noEmail")}
             checked={email}
+            disabled={!canMail}
             onChange={setEmail}
           />
           <CheckRow
@@ -167,6 +175,9 @@ function RuleForm({
             checked={chosen === null}
             onChange={(all) => setChosen(all ? null : [])}
           />
+          {chosen?.length === 0 && (
+            <p className="text-muted-foreground">{t("settings.notifications.chooseProject")}</p>
+          )}
           {chosen &&
             projects.map((project) => (
               <CheckRow

@@ -144,4 +144,9 @@ export const wiki: Translation<typeof english> = {
   "comments.removeTitle": "Bu yorum silinsin mi?",
   "comments.removeDescription": "Bu işlem geri alınamaz.",
   "outline.title": "Bu sayfada",
+  "space.noneShared":
+    "Yalnızca bazı projelere erişimin var. Bu projelerin wiki’leri kenar çubuğunda, projenin altında.",
+  "history.versions": "Sürümler",
+  "history.events": "Hareketler",
+  "save.note": "Ne değişti? (isteğe bağlı)",
 };

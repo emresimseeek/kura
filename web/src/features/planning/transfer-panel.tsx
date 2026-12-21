@@ -1,11 +1,13 @@
+import { Link } from "@tanstack/react-router";
 import { Download } from "lucide-react";
 import { useId, useState } from "react";
 import { apiUrl } from "@/api/client";
 import { useInstance } from "@/api/instance";
+import { useWorkspaceAccess } from "@/api/members";
 import { useImport } from "@/api/planning";
 import { useProjects } from "@/api/projects";
-import type { ImportResult, Project } from "@/api/types";
-import { useWorkspaces } from "@/api/workspaces";
+import type { ImportResult, Project, Workspace } from "@/api/types";
+import { useSpaces } from "@/api/wiki";
 import { ErrorState, FormError } from "@/components/error-state";
 import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
@@ -16,7 +18,7 @@ import { Choice } from "./choice";
 import { canWrite } from "./writable";
 
 interface TransferPanelProps {
-  workspaceId: string;
+  workspace: Workspace;
   /** The project chosen at first. */
   projectId?: string;
 }
@@ -24,8 +26,8 @@ interface TransferPanelProps {
 const formats = ["json", "csv", "markdown"] as const;
 
 /** Imports and exports projects. */
-export function TransferPanel({ workspaceId, projectId }: TransferPanelProps) {
-  const projects = useProjects(workspaceId, { archived: true });
+export function TransferPanel({ workspace, projectId }: TransferPanelProps) {
+  const projects = useProjects(workspace.id, { archived: true });
   if (projects.isPending) return <FormSkeleton />;
   if (projects.isError) {
     return <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />;
@@ -33,7 +35,8 @@ export function TransferPanel({ workspaceId, projectId }: TransferPanelProps) {
   return (
     <div className="grid max-w-lg gap-8">
       <Export projects={projects.data} initial={projectId} />
-      <Import workspaceId={workspaceId} projects={projects.data} initial={projectId} />
+      <WikiExport workspaceId={workspace.id} />
+      <Import workspace={workspace} projects={projects.data} initial={projectId} />
     </div>
   );
 }
@@ -70,19 +73,36 @@ function Export({ projects, initial }: { projects: Project[]; initial?: string }
   );
 }
 
+/** The wiki that belongs to no project. The server does not list it for those who cannot read it. */
+function WikiExport({ workspaceId }: { workspaceId: string }) {
+  const shared = useSpaces(workspaceId).data?.find((space) => space.project_id === null);
+  if (!shared) return null;
+  return (
+    <section className="grid gap-3">
+      <h2 className="font-medium">{t("common.nav.workspaceWiki")}</h2>
+      <Button variant="outline" className="w-fit" asChild>
+        <a href={apiUrl(`/spaces/${shared.id}/export`)} download>
+          <Download aria-hidden="true" />
+          {t("planning.transfer.markdown")}
+        </a>
+      </Button>
+    </section>
+  );
+}
+
 function Import({
-  workspaceId,
+  workspace,
   projects,
   initial,
 }: {
-  workspaceId: string;
+  workspace: Workspace;
   projects: Project[];
   initial?: string;
 }) {
   const fileId = useId();
   const maxBytes = useInstance().data?.max_upload_bytes ?? Number.POSITIVE_INFINITY;
-  const workspaces = useWorkspaces();
-  const upload = useImport(workspaceId);
+  const { writeShared } = useWorkspaceAccess(workspace);
+  const upload = useImport(workspace.id);
   const [file, setFile] = useState<File | null>(null);
   const [chosen, setChosen] = useState(initial);
   const [key, setKey] = useState("");
@@ -90,10 +110,10 @@ function Import({
   const writable = projects.filter(canWrite);
   const target = writable.find((item) => item.id === chosen) ?? writable[0];
   const csv = file?.name.toLowerCase().endsWith(".csv") ?? false;
-  const viewer = workspaces.data?.find((item) => item.id === workspaceId)?.role === "viewer";
   const tooLarge = file !== null && file.size > maxBytes;
-  const allowed = csv ? target !== undefined : !viewer;
+  const allowed = csv ? target !== undefined : writeShared;
 
+  if (!writeShared && writable.length === 0) return null;
   return (
     <form
       className="grid gap-3"
@@ -110,9 +130,9 @@ function Import({
       <TextField
         id={fileId}
         type="file"
-        accept=".json,.csv"
+        accept={writeShared ? ".json,.csv" : ".csv"}
         label={t("planning.transfer.file")}
-        description={t("planning.transfer.fileHint", {
+        description={t(writeShared ? "planning.transfer.fileHint" : "planning.transfer.csvHint", {
           size: Number.isFinite(maxBytes) ? formatBytes(maxBytes) : "–",
         })}
         error={tooLarge ? t("planning.transfer.tooLarge") : undefined}
@@ -144,7 +164,7 @@ function Import({
           {t("common.error.forbidden")}
         </p>
       )}
-      <FormError error={upload.error} />
+      <FormError error={upload.error} messages={{ exists: t("common.project.keyTaken") }} />
       <Button
         type="submit"
         className="justify-self-start"
@@ -153,15 +173,37 @@ function Import({
       >
         {t("planning.transfer.submit")}
       </Button>
-      <div aria-live="polite">{upload.data && <Result result={upload.data} />}</div>
+      <div aria-live="polite">
+        {upload.data && <Result result={upload.data} workspace={workspace} projects={projects} />}
+      </div>
     </form>
   );
 }
 
-function Result({ result }: { result: ImportResult }) {
+function Result({
+  result,
+  workspace,
+  projects,
+}: {
+  result: ImportResult;
+  workspace: Workspace;
+  projects: Project[];
+}) {
+  const project = projects.find((item) => item.id === result.project_id);
   return (
     <div className="grid gap-2">
-      <p>{t("planning.transfer.created", { count: result.created })}</p>
+      <p>
+        {t("planning.transfer.created", { count: result.created })}{" "}
+        {project && (
+          <Link
+            to="/w/$slug/p/$projectKey/list"
+            params={{ slug: workspace.slug, projectKey: project.key }}
+            className="underline underline-offset-4"
+          >
+            {t("planning.transfer.open", { name: project.name })}
+          </Link>
+        )}
+      </p>
       {result.failed.length > 0 && (
         <>
           <p className="font-medium">
@@ -173,6 +215,7 @@ function Result({ result }: { result: ImportResult }) {
               <li key={index}>
                 {failure.row !== undefined &&
                   `${t("planning.transfer.row", { row: failure.row })}: `}
+                {failure.id && `${failure.id}: `}
                 {failure.detail}
               </li>
             ))}

@@ -40,7 +40,12 @@ export default function WikiRoute() {
         {spaces.isError && (
           <ErrorState error={spaces.error} onRetry={() => void spaces.refetch()} />
         )}
-        {spaces.data && <EmptyState title={t("wiki.space.none")} />}
+        {spaces.data && (
+          <EmptyState
+            title={t("wiki.space.none")}
+            description={project ? undefined : t("wiki.space.noneShared")}
+          />
+        )}
       </>
     );
   }

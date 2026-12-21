@@ -7,7 +7,7 @@ import {
   useAdminWorkspace,
   useAdminWorkspaces,
 } from "@/api/admin";
-import type { AdminWorkspace, AdminWorkspaceDetail, WorkspaceRole } from "@/api/types";
+import type { AdminWorkspace, AdminWorkspaceDetail, UserKind, WorkspaceRole } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
@@ -15,8 +15,12 @@ import { Form, Modal, Picker, SelectField } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
-const roleOptions = () =>
-  (["owner", "admin", "member", "viewer"] as const).map((value) => ({
+/** An agent never manages a workspace. */
+const roleOptions = (kind: UserKind = "human") =>
+  (kind === "agent"
+    ? (["member", "viewer"] as const)
+    : (["owner", "admin", "member", "viewer"] as const)
+  ).map((value) => ({
     value,
     label: t(`common.role.${value}`),
   }));
@@ -109,7 +113,7 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
             <Picker
               aria-label={t("settings.members.roleFor", { name: member.user.name })}
               value={member.role}
-              options={roleOptions()}
+              options={roleOptions(member.user.kind)}
               onChange={(next) =>
                 set.mutate({ userId: member.user.id, role: next as WorkspaceRole })
               }
@@ -146,6 +150,19 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
           onChange={(next) => setRole(next as WorkspaceRole)}
         />
       </Form>
+      {workspace.projects.length > 0 && (
+        <section>
+          <h3 className="mb-1 font-medium">{t("common.nav.projects")}</h3>
+          <ul className="divide-y border-y">
+            {workspace.projects.map((project) => (
+              <li key={project.id} className="flex min-h-8 items-center gap-2">
+                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                <span className="text-muted-foreground text-xs tabular-nums">{project.key}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={() => setRemoving(null)}

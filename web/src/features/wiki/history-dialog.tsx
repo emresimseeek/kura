@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { usePageHistory } from "@/api/activity";
 import { useFindUser } from "@/api/members";
 import type { Page, Revision } from "@/api/types";
 import { useRestorePage, useRevision, useRevisions } from "@/api/wiki";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState } from "@/components/error-state";
+import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton, TextSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,7 +15,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { UserAvatar } from "@/components/user-avatar";
+import { useActivityText } from "@/features/planning";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -34,7 +39,20 @@ export function HistoryDialog({ page, open, onOpenChange }: HistoryDialogProps) 
           <DialogTitle>{t("wiki.history.title")}</DialogTitle>
           <DialogDescription>{t("wiki.history.description")}</DialogDescription>
         </DialogHeader>
-        {open && <History page={page} onDone={() => onOpenChange(false)} />}
+        {open && (
+          <Tabs defaultValue="versions" className="flex min-h-0 flex-1 flex-col gap-4">
+            <TabsList>
+              <TabsTrigger value="versions">{t("wiki.history.versions")}</TabsTrigger>
+              <TabsTrigger value="events">{t("wiki.history.events")}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="versions" className="flex min-h-0 flex-col">
+              <History page={page} onDone={() => onOpenChange(false)} />
+            </TabsContent>
+            <TabsContent value="events" className="min-h-0 overflow-y-auto">
+              <Events page={page} />
+            </TabsContent>
+          </Tabs>
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -88,6 +106,45 @@ function History({ page, onDone }: { page: Page; onDone: () => void }) {
         />
       )}
     </div>
+  );
+}
+
+/** Everything that happened to the page, such as moves, labels and files. */
+function Events({ page }: { page: Page }) {
+  const wiki = useWiki();
+  const history = usePageHistory(page.id);
+  const findUser = useFindUser(wiki.workspaceId);
+  const describe = useActivityText(wiki.workspaceId);
+
+  if (history.isPending) return <ListSkeleton rows={4} />;
+  if (history.isError) {
+    return <ErrorState error={history.error} onRetry={() => void history.refetch()} />;
+  }
+  return (
+    <>
+      <ol className="divide-y border-y">
+        {history.data.pages.flat().map((event) => (
+          <li key={event.id} className="flex min-h-9 items-center gap-2 py-1">
+            <UserAvatar user={findUser(event.actor_id)} size="sm" decorative />
+            <span className="min-w-0 flex-1 break-words">{describe(event)}</span>
+            <RelativeTime
+              value={event.created_at}
+              className="shrink-0 text-muted-foreground text-xs"
+            />
+          </li>
+        ))}
+      </ol>
+      {history.hasNextPage && (
+        <Button
+          variant="outline"
+          className="mt-3"
+          pending={history.isFetchingNextPage}
+          onClick={() => void history.fetchNextPage()}
+        >
+          {t("planning.inbox.more")}
+        </Button>
+      )}
+    </>
   );
 }
 

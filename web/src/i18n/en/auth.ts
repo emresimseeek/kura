@@ -44,4 +44,5 @@ export const auth = {
   passwordShort: "Use at least 10 characters",
   emailInvalid: "Enter a valid email address",
   workspaceName: "Workspace name",
+  "register.checkMail": "We sent a link to {email}. Open it to confirm your address, then sign in.",
 } as const;

@@ -25,6 +25,9 @@ export default function AdminUsersRoute() {
   const [search, setSearch] = useState("");
   const users = useAdminUsers(useDebounced(search.trim(), 300));
   const [editing, setEditing] = useState<AdminUser | "new" | null>(null);
+  // What was changed in the dialog shows there too, unless the search no longer finds the user.
+  const current =
+    editing === "new" ? null : (users.data?.find((user) => user.id === editing?.id) ?? editing);
 
   return (
     <SettingsPage
@@ -73,13 +76,13 @@ export default function AdminUsersRoute() {
       <Modal
         open={editing !== null}
         onOpenChange={() => setEditing(null)}
-        title={editing === "new" ? t("settings.users.create") : (editing?.name ?? "")}
+        title={editing === "new" ? t("settings.users.create") : (current?.name ?? "")}
         className="sm:max-w-lg"
       >
         {editing === "new" ? (
           <NewUser onDone={() => setEditing(null)} />
         ) : (
-          editing && <EditUser user={editing} onDone={() => setEditing(null)} />
+          current && <EditUser user={current} onDone={() => setEditing(null)} />
         )}
       </Modal>
     </SettingsPage>

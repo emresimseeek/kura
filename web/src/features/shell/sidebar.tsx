@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChevronRight,
   CircleUserRound,
+  History,
   Inbox,
   Lock,
   Plus,
@@ -99,6 +100,12 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
               </Link>
             </li>
           )}
+          <li>
+            <Link to="/w/$slug/activity" params={params} className={navItem}>
+              <History aria-hidden="true" />
+              {t("common.nav.activity")}
+            </Link>
+          </li>
         </ul>
         <ProjectList />
       </nav>
@@ -123,7 +130,7 @@ function ProjectList() {
     <section className="mt-4">
       <div className="mb-0.5 flex h-7 items-center pl-2">
         <h2 className="font-medium text-muted-foreground text-xs">{t("common.nav.projects")}</h2>
-        {access.createProjects && (
+        {access.writeShared && (
           <IconButton
             size="icon-xs"
             className="ml-auto"

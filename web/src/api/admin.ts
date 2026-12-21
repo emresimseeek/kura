@@ -118,13 +118,21 @@ export function useAdminSetMember(workspaceId: string) {
 
 const auditPage = 50;
 
-export function useAudit(action: string) {
+export interface AuditFilter {
+  /** One action such as "user.created", or "user" for all of its kind. */
+  action?: string;
+  actor_id?: string;
+  target_type?: string;
+  target_id?: string;
+}
+
+export function useAudit(filter: AuditFilter) {
   return useInfiniteQuery({
-    queryKey: keys.adminAuditList({ action }),
+    queryKey: keys.adminAuditList(filter),
     queryFn: ({ pageParam, signal }) =>
       api.get<AuditEntry[]>(
         "/admin/audit",
-        { action, before: pageParam, limit: auditPage },
+        { ...filter, before: pageParam, limit: auditPage },
         signal,
       ),
     initialPageParam: "",

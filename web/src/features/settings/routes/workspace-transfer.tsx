@@ -7,7 +7,7 @@ export default function WorkspaceTransferRoute() {
   const workspace = useWorkspace();
   return (
     <SettingsPage title={t("settings.page.transfer")}>
-      <TransferPanel workspaceId={workspace.id} />
+      <TransferPanel workspace={workspace} />
     </SettingsPage>
   );
 }

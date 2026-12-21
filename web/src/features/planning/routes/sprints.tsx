@@ -1,13 +1,14 @@
 import { Link } from "@tanstack/react-router";
 import { IterationCw, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { useDeleteSprint, useSprints } from "@/api/planning";
+import { useDeleteSprint, useReorder, useSprints } from "@/api/planning";
 import type { Sprint, SprintState } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { ListSkeleton } from "@/components/skeletons";
+import { SortableList } from "@/components/sortable-list";
 import { Button } from "@/components/ui/button";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -28,6 +29,7 @@ export default function SprintsRoute() {
   const project = useProject();
   const sprints = useSprints(project.id);
   const remove = useDeleteSprint(workspace.id, project.id);
+  const reorder = useReorder(workspace.id, project.id, "sprints");
   const [open, setOpen] = useState<Open>(null);
   const writable = canWrite(project);
   const close = () => setOpen(null);
@@ -79,9 +81,16 @@ export default function SprintsRoute() {
         return (
           <section key={state} className="mb-6">
             <h2 className="border-b px-4 py-2 font-medium">{t(`planning.sprint.${state}`)}</h2>
-            <ul className="divide-y border-b">
-              {group.map((sprint) => (
-                <li key={sprint.id} className="flex flex-wrap items-center gap-3 px-4 py-2">
+            <SortableList
+              items={group}
+              disabled={!writable || state !== "planned" || group.length < 2}
+              onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
+              className="divide-y border-b"
+              rowClassName="flex flex-wrap items-center gap-3 px-4 py-2"
+            >
+              {(sprint, handle) => (
+                <>
+                  {handle}
                   <div className="min-w-0 flex-1 basis-56">
                     <p className="truncate font-medium">{sprint.name}</p>
                     {sprint.goal && (
@@ -135,9 +144,9 @@ export default function SprintsRoute() {
                       </IconButton>
                     </div>
                   )}
-                </li>
-              ))}
-            </ul>
+                </>
+              )}
+            </SortableList>
           </section>
         );
       })}

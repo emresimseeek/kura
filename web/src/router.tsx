@@ -125,7 +125,10 @@ const forgotPasswordRoute = createRoute({
 const publicProjectRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/public/$projectId",
-  validateSearch: (search): { issue?: string } => ({ issue: text(search.issue) }),
+  validateSearch: (search): { view?: "list"; issue?: string } => ({
+    view: search.view === "list" ? "list" : undefined,
+    issue: text(search.issue),
+  }),
   component: screen(() => import("@/features/planning/routes/public-project")),
 });
 
@@ -206,6 +209,13 @@ const searchRoute = createRoute({
   path: "/search",
   validateSearch: parsePlanningSearch,
   component: screen(() => import("@/features/planning/routes/search")),
+});
+
+const activityRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/activity",
+  validateSearch: (search): { project?: string } => ({ project: text(search.project) }),
+  component: screen(() => import("@/features/planning/routes/activity")),
 });
 
 const trashRoute = createRoute({
@@ -512,6 +522,7 @@ const routeTree = rootRoute.addChildren([
       inboxRoute,
       myIssuesRoute,
       searchRoute,
+      activityRoute,
       trashRoute,
       issueRoute,
       workspaceWikiRoute,

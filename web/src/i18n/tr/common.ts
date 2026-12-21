@@ -204,4 +204,13 @@ export const common: Translation<typeof english> = {
   "role.admin": "Yönetici",
   "role.member": "Üye",
   "role.viewer": "İzleyici",
+
+  "drag.handle": "Sıralamak için sürükle: {name}",
+  "drag.help":
+    "Öğeyi almak için boşluk tuşuna bas, ok tuşlarıyla taşı, bırakmak için boşluk, vazgeçmek için Escape tuşuna bas.",
+  "drag.started": "{name} alındı",
+  "drag.over": "{name}, {target} üzerinde",
+  "drag.dropped": "{name} bırakıldı",
+  "drag.cancelled": "{name} taşıma iptal edildi",
+  "nav.activity": "Hareketler",
 };
