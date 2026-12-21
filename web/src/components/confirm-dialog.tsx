@@ -25,6 +25,8 @@ interface ConfirmDialogProps {
   onConfirm: () => unknown;
   /** Off for harmless questions. */
   destructive?: boolean;
+  /** While there is nothing to confirm yet, for example before a count is known. */
+  disabled?: boolean;
   /** The person must type this first, for example the name of a project. */
   confirmText?: string;
   /** Texts for errors that fit this question better than the general ones. */
@@ -49,6 +51,7 @@ function ConfirmContent({
   confirmLabel,
   onConfirm,
   destructive = true,
+  disabled = false,
   confirmText,
   messages,
   children,
@@ -102,7 +105,7 @@ function ConfirmContent({
           type="submit"
           variant={destructive ? "destructive" : "default"}
           pending={pending}
-          disabled={confirmText !== undefined && typed.trim() !== confirmText}
+          disabled={disabled || (confirmText !== undefined && typed.trim() !== confirmText)}
         >
           {confirmLabel}
         </Button>

@@ -152,6 +152,47 @@ export const issues = {
     other: "Move {count} issues to the trash?",
   },
 
+  "bulk.dueTitle": { one: "Due date of {count} issue", other: "Due date of {count} issues" },
+  "bulk.dueSet": {
+    one: "{count} issue gets the due date {date}.",
+    other: "{count} issues get the due date {date}.",
+  },
+  "bulk.dueClear": {
+    one: "The due date of {count} issue is removed, unless you choose a new one.",
+    other: "The due dates of {count} issues are removed, unless you choose a new one.",
+  },
+  "bulk.dueChoose": "Choose a date. None of them has one yet.",
+  "bulk.dueSubmit": "Set due date",
+  "bulk.dueRemove": "Remove due date",
+  "archiveAll.action": "Archive all issues here",
+  "archiveAll.title": "Archive everything in {status}?",
+  "archiveAll.description": {
+    one: "{count} issue goes to the archive, even if it is hidden on this board. You can take it out again.",
+    other:
+      "{count} issues go to the archive, also those hidden on this board. You can take them out again.",
+  },
+  "archiveAll.empty": "There is nothing to archive.",
+  "archiveAll.submit": "Archive all",
+  "moveAll.action": "Move everything to the board",
+  "moveAll.title": "Move everything to the board?",
+  "moveAll.description": {
+    one: "{count} issue leaves the backlog, even if a filter hides it.",
+    other: "{count} issues leave the backlog in their order, also those hidden by a filter.",
+  },
+  "moveAll.incomplete": {
+    one: "{count} of them is incomplete and stays until it has what the standard asks for.",
+    other: "{count} of them are incomplete and stay until they have what the standard asks for.",
+  },
+  "moveAll.empty": "There is nothing to move.",
+  "moveAll.from": "From",
+  "moveAll.to": "To",
+  "moveAll.submit": "Move all",
+  "moveAll.toSprint": "Move everything to {name}",
+  "moveAll.sprintDescription": {
+    one: "{count} issue shown under {name} goes to the active sprint and onto the board.",
+    other: "{count} issues shown under {name} go to the active sprint and onto the board.",
+  },
+
   // Actions
   "action.archive": "Archive",
   "action.unarchive": "Unarchive",
@@ -320,6 +361,7 @@ export const issues = {
 
   // Board, sprint and backlog
   "board.add": "New issue in {status}",
+  "board.menu": "Actions for {status}",
   "board.sorted": "The board is sorted: {sort}",
   "board.sortedDescription": "Issues can only be arranged by hand in manual order.",
   "board.useRank": "Use manual order",
@@ -337,6 +379,7 @@ export const issues = {
   "sprint.plan": "Plan in the backlog",
   "backlog.count": { one: "{count} issue", other: "{count} issues" },
   "backlog.points": "{points} points",
+  "backlog.menu": "Actions for {name}",
   "backlog.add": "New issue in {name}",
   "backlog.emptySection": "No issues here yet.",
   "backlog.dropHere": "Drop the issue here.",

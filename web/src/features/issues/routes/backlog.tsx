@@ -1,16 +1,24 @@
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
-import { aboveFirst, compareRank, useIssues, useMoveIssue } from "@/api/issues";
+import { ChevronDown, ChevronRight, Ellipsis, Plus, SquareKanban } from "lucide-react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { aboveFirst, compareRank, useBulkIssues, useIssues, useMoveIssue } from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, IssueQuery, ProjectDetail, Sprint } from "@/api/types";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { ListSkeleton } from "@/components/skeletons";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { BulkBar } from "../bulk-bar";
+import { reportFailed } from "../bulk-result";
 import { DisplayMenu } from "../display-menu";
 import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag";
 import { IssueFilterBar, useEpics } from "../filter-bar";
@@ -23,6 +31,7 @@ import { openSprints } from "../property-pickers";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
 import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
+import { MoveAllDialog } from "../whole-status";
 
 /** The cell of issues without a sprint. */
 const backlogId = "backlog";
@@ -159,6 +168,10 @@ function Backlog({
 }) {
   const area = useRef<DragAreaHandle>(null);
   const move = useMoveIssue();
+  const bulk = useBulkIssues();
+  const [emptying, setEmptying] = useState<BacklogSection | null>(null);
+  const [movingAll, setMovingAll] = useState(false);
+  const active = sections.find((section) => section.sprint?.state === "active")?.sprint;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const order = useMemo(
     () => sections.flatMap((section) => (collapsed.has(section.id) ? [] : section.items)),
@@ -194,6 +207,20 @@ function Backlog({
       previous = issue;
     }
   };
+
+  /** The board shows the active sprint, or without sprints everything outside the backlog. */
+  const moveToSprint = async (issues: Issue[], sprint: Sprint) => {
+    const target = (issue: Issue) => statusFor(issue, sprint.id);
+    for (const status_id of new Set(issues.map(target))) {
+      const ids = issues.filter((issue) => target(issue) === status_id).map((issue) => issue.id);
+      const change = { sprint_id: sprint.id, ...(status_id && { status_id }) };
+      reportFailed(await bulk.mutateAsync({ ids, change }));
+    }
+  };
+  const canEmpty = (section: BacklogSection) =>
+    create !== null &&
+    section.items.length > 0 &&
+    (project.sprints_enabled ? active !== undefined && section.sprint !== active : true);
 
   const nameOf = (id: string) =>
     sections.find((section) => section.id === id)?.sprint?.name ?? t("common.nav.backlog");
@@ -232,6 +259,19 @@ function Backlog({
                   statusId: section.sprint ? undefined : backlogStatus(project)?.id,
                 }
               }
+              menu={
+                canEmpty(section) && (
+                  <SectionMenu
+                    name={nameOf(section.id)}
+                    label={
+                      active
+                        ? t("issues.moveAll.toSprint", { name: active.name })
+                        : t("issues.moveAll.action")
+                    }
+                    onMoveAll={() => (active ? setEmptying(section) : setMovingAll(true))}
+                  />
+                )
+              }
             />
             {!collapsed.has(section.id) && (
               <div className="relative">
@@ -252,7 +292,46 @@ function Backlog({
         ))}
       </DragArea>
       <BulkBar selection={selection} lookup={lookup} />
+      <MoveAllDialog project={project} open={movingAll} onOpenChange={setMovingAll} />
+      <ConfirmDialog
+        open={emptying !== null}
+        onOpenChange={(open) => !open && setEmptying(null)}
+        destructive={false}
+        title={t("issues.moveAll.toSprint", { name: active?.name ?? "" })}
+        description={t("issues.moveAll.sprintDescription", {
+          count: emptying?.items.length ?? 0,
+          name: nameOf(emptying?.id ?? backlogId),
+        })}
+        confirmLabel={t("issues.moveAll.submit")}
+        onConfirm={() => emptying && active && moveToSprint(emptying.items, active)}
+      />
     </>
+  );
+}
+
+function SectionMenu({
+  name,
+  label,
+  onMoveAll,
+}: {
+  name: string;
+  label: string;
+  onMoveAll: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton label={t("issues.backlog.menu", { name })}>
+          <Ellipsis aria-hidden="true" />
+        </IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuItem onSelect={onMoveAll}>
+          <SquareKanban aria-hidden="true" />
+          <span className="truncate">{label}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -271,12 +350,14 @@ function SectionHeading({
   open,
   onToggle,
   create,
+  menu,
 }: {
   section: BacklogSection;
   name: string;
   open: boolean;
   onToggle: () => void;
   create: NewIssueOptions | null;
+  menu: ReactNode;
 }) {
   const Chevron = open ? ChevronDown : ChevronRight;
   const { sprint, items } = section;
@@ -310,15 +391,17 @@ function SectionHeading({
           </span>
         )}
       </p>
-      {create && (
-        <IconButton
-          label={t("issues.backlog.add", { name })}
-          className="ml-auto text-muted-foreground"
-          onClick={() => void openNewIssue(create)}
-        >
-          <Plus aria-hidden="true" />
-        </IconButton>
-      )}
+      <span className="ml-auto flex shrink-0 text-muted-foreground">
+        {menu}
+        {create && (
+          <IconButton
+            label={t("issues.backlog.add", { name })}
+            onClick={() => void openNewIssue(create)}
+          >
+            <Plus aria-hidden="true" />
+          </IconButton>
+        )}
+      </span>
     </div>
   );
 }

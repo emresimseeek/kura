@@ -1,15 +1,16 @@
 import { Archive, Trash2, X } from "lucide-react";
 import { useState } from "react";
-import { toast } from "sonner";
 import { useBulkIssues } from "@/api/issues";
-import type { BulkIssues, Priority } from "@/api/types";
+import type { BulkIssues, Issue, Priority } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { UserPicker } from "@/components/user-picker";
 import { commonLabelIds, labelChange } from "@/features/issue-extras";
 import { t } from "@/i18n";
-import { codeMessage } from "@/lib/errors";
+import { formatDay } from "@/lib/format";
+import { reportFailed } from "./bulk-result";
 import { canChangeStatus, type Lookup } from "./lookup";
 import { OptionPicker } from "./picker";
 import { LabelPicker, priorityOptions, SprintPicker, statusOptions } from "./property-pickers";
@@ -19,6 +20,7 @@ import type { Selection } from "./selection";
 export function BulkBar({ selection, lookup }: { selection: Selection; lookup: Lookup }) {
   const bulk = useBulkIssues();
   const [deleting, setDeleting] = useState(false);
+  const [dating, setDating] = useState(false);
   const issues = selection.issues.filter(lookup.canWrite);
   const [first] = issues;
   if (selection.issues.length === 0) return null;
@@ -32,12 +34,7 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
     : undefined;
 
   const run = async (input: BulkIssues) => {
-    const { failed } = await bulk.mutateAsync(input);
-    const [example] = failed;
-    if (example) {
-      const detail = codeMessage(example.code, example.detail);
-      toast.error(t("issues.bulk.failed", { count: failed.length, detail }));
-    }
+    reportFailed(await bulk.mutateAsync(input));
   };
   const change = (input: Extract<BulkIssues, { change: unknown }>["change"]) => {
     // A failure is shown as a toast by the query client.
@@ -88,6 +85,9 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
             onChange={changeLabels}
             trigger={<Button variant="ghost">{t("issues.field.labels")}</Button>}
           />
+          <Button variant="ghost" onClick={() => setDating(true)}>
+            {t("issues.field.due")}
+          </Button>
           {shared?.sprints_enabled && (
             <SprintPicker
               projectId={shared.id}
@@ -129,6 +129,55 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
         confirmLabel={t("issues.action.trash")}
         onConfirm={() => run({ ids, action: "delete" })}
       />
+      <DueDateDialog
+        issues={issues}
+        open={dating}
+        onOpenChange={setDating}
+        onConfirm={(due_date) => run({ ids, change: { due_date } })}
+      />
     </section>
+  );
+}
+
+/** One due date for all, or none. Starts with the one they share. */
+function DueDateDialog({
+  issues,
+  open,
+  onOpenChange,
+  onConfirm,
+}: {
+  issues: Issue[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** "" takes the dates away. */
+  onConfirm: (day: string) => Promise<void>;
+}) {
+  const [chosen, setChosen] = useState<string | null>();
+  const days = new Set(issues.map((issue) => issue.due_date));
+  const [first = null] = days;
+  const day = chosen === undefined ? (days.size === 1 ? first : null) : chosen;
+  const dated = issues.filter((issue) => issue.due_date !== null).length;
+  const count = day ? issues.length : dated;
+
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next);
+        setChosen(undefined);
+      }}
+      destructive={false}
+      title={t("issues.bulk.dueTitle", { count: issues.length })}
+      description={
+        day
+          ? t("issues.bulk.dueSet", { count, date: formatDay(day) })
+          : t(dated > 0 ? "issues.bulk.dueClear" : "issues.bulk.dueChoose", { count })
+      }
+      confirmLabel={t(day || dated === 0 ? "issues.bulk.dueSubmit" : "issues.bulk.dueRemove")}
+      disabled={count === 0}
+      onConfirm={() => onConfirm(day ?? "")}
+    >
+      <DatePicker label={t("issues.field.due")} value={day} onChange={setChosen} />
+    </ConfirmDialog>
   );
 }

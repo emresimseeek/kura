@@ -149,6 +149,32 @@ export const issues: Translation<typeof english> = {
   "bulk.failed": "{count} issue değiştirilemedi. {detail}",
   "bulk.trashTitle": "{count} issue çöp kutusuna taşınsın mı?",
 
+  "bulk.dueTitle": "{count} issue için bitiş tarihi",
+  "bulk.dueSet": "{count} issue'nun bitiş tarihi {date} olur.",
+  "bulk.dueClear": "Yeni bir tarih seçmezsen {count} issue'nun bitiş tarihi kaldırılır.",
+  "bulk.dueChoose": "Bir tarih seç. Henüz hiçbirinin bitiş tarihi yok.",
+  "bulk.dueSubmit": "Bitiş tarihini ayarla",
+  "bulk.dueRemove": "Bitiş tarihini kaldır",
+  "archiveAll.action": "Buradaki her şeyi arşivle",
+  "archiveAll.title": "{status} sütunundaki her şey arşivlensin mi?",
+  "archiveAll.description":
+    "Bu board'da görünmeyenler dahil {count} issue arşive taşınır. İstediğinde arşivden çıkarabilirsin.",
+  "archiveAll.empty": "Arşivlenecek bir şey yok.",
+  "archiveAll.submit": "Hepsini arşivle",
+  "moveAll.action": "Hepsini board'a taşı",
+  "moveAll.title": "Hepsi board'a taşınsın mı?",
+  "moveAll.description":
+    "Filtrelerin gizledikleri dahil {count} issue, sırası korunarak backlog'dan çıkar.",
+  "moveAll.incomplete":
+    "{count} tanesi eksik. Standartta istenenler doldurulana kadar backlog'da kalır.",
+  "moveAll.empty": "Taşınacak bir şey yok.",
+  "moveAll.from": "Şu durumdan",
+  "moveAll.to": "Şu duruma",
+  "moveAll.submit": "Hepsini taşı",
+  "moveAll.toSprint": "Hepsini taşı: {name}",
+  "moveAll.sprintDescription":
+    "{name} altında görünen {count} issue aktif sprint'e ve board'a taşınır.",
+
   // Actions
   "action.archive": "Arşivle",
   "action.unarchive": "Arşivden çıkar",
@@ -319,6 +345,7 @@ export const issues: Translation<typeof english> = {
 
   // Board, sprint and backlog
   "board.add": "{status} sütununda yeni issue",
+  "board.menu": "{status} için işlemler",
   "board.sorted": "Board sıralı: {sort}",
   "board.sortedDescription": "Issue'ları elle dizmek için elle sıralamaya geç.",
   "board.useRank": "Elle sırala",
@@ -333,6 +360,7 @@ export const issues: Translation<typeof english> = {
   "sprint.plan": "Backlog'da planla",
   "backlog.count": "{count} issue",
   "backlog.points": "{points} puan",
+  "backlog.menu": "{name} için işlemler",
   "backlog.add": "Yeni issue: {name}",
   "backlog.emptySection": "Burada henüz issue yok.",
   "backlog.dropHere": "Issue'yu buraya bırak.",

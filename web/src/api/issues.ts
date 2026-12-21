@@ -18,6 +18,7 @@ import {
 import { keys } from "./keys";
 import { limits } from "./limits";
 import type {
+  ArchiveDone,
   BulkIssues,
   BulkResult,
   HistoryEvent,
@@ -31,6 +32,7 @@ import type {
   IssueMove,
   IssueQuery,
   IssueTransfer,
+  MoveAll,
   SavedFilter,
   StoredFile,
   TimeEntry,
@@ -341,6 +343,16 @@ export function useIssues(
   });
 }
 
+/** How many issues match, whatever the screen shows of them. Asks again each time it is needed. */
+export function useIssueCount(workspaceId: string, query: IssueQuery, enabled: boolean) {
+  return useQuery({
+    ...issueListQuery(workspaceId, { ...query, limit: 1 }),
+    select: (list) => list.total,
+    staleTime: 0,
+    enabled,
+  });
+}
+
 const keyPattern = /^[a-z][a-z0-9]{1,9}-\d+$/i;
 
 /** Takes an ID or a key. The same key can exist in another workspace. */
@@ -562,6 +574,23 @@ export function useAgentAction() {
     completed<IssueInput, Issue>({ kind: "issue", id }, (filled) =>
       afterFilling(id, filled, () => api.post<Issue>(`/issues/${id}/agent/${action}`)),
     ),
+  );
+}
+
+/** Archives the done issues of a project. The dialog that asks shows the error. */
+export function useArchiveDone(projectId: string) {
+  return useIssueAction(
+    (input: ArchiveDone) =>
+      api.post<BulkResult>(`/projects/${projectId}/issues/archive-done`, input),
+    { silent: true },
+  );
+}
+
+/** Moves a whole status to another one. The dialog that asks shows the error. */
+export function useMoveAll(projectId: string) {
+  return useIssueAction(
+    (input: MoveAll) => api.post<BulkResult>(`/projects/${projectId}/issues/move-all`, input),
+    { silent: true },
   );
 }
 

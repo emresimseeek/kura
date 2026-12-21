@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Ban, IterationCw, Plus } from "lucide-react";
+import { Archive, Ban, Ellipsis, IterationCw, Plus } from "lucide-react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -18,6 +18,12 @@ import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
 import { BoardSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber, parseDay } from "@/lib/format";
@@ -37,6 +43,7 @@ import { type NewIssueOptions, openNewIssue } from "../new-issue";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
 import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
+import { ArchiveDoneDialog } from "../whole-status";
 
 const lanes = ["none", "epic", "assignee", "priority"] as const;
 type LaneBy = (typeof lanes)[number];
@@ -344,6 +351,7 @@ function Board({
             {columns.map((status) => (
               <ColumnHeader
                 key={status.id}
+                project={project}
                 status={status}
                 count={shown.filter((issue) => issue.status_id === status.id).length}
                 cell={cellId(firstLane?.id ?? "", status.id)}
@@ -411,11 +419,13 @@ function laneChange(laneBy: LaneBy, laneId: string): Omit<IssueUpdate, "id"> | n
 }
 
 function ColumnHeader({
+  project,
   status,
   count,
   cell,
   create,
 }: {
+  project: ProjectDetail;
   status: Status;
   count: number;
   /** Any cell of the column, because the rules are the same in every lane. */
@@ -435,16 +445,45 @@ function ColumnHeader({
         </span>
       ) : (
         create && (
-          <IconButton
-            label={t("issues.board.add", { status: status.name })}
-            className="ml-auto text-muted-foreground"
-            onClick={() => void openNewIssue(create)}
-          >
-            <Plus aria-hidden="true" />
-          </IconButton>
+          <span className="ml-auto flex text-muted-foreground">
+            {status.category === "done" && <ColumnMenu project={project} status={status} />}
+            <IconButton
+              label={t("issues.board.add", { status: status.name })}
+              onClick={() => void openNewIssue(create)}
+            >
+              <Plus aria-hidden="true" />
+            </IconButton>
+          </span>
         )
       )}
     </div>
+  );
+}
+
+function ColumnMenu({ project, status }: { project: ProjectDetail; status: Status }) {
+  const [archiving, setArchiving] = useState(false);
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton label={t("issues.board.menu", { status: status.name })}>
+            <Ellipsis aria-hidden="true" />
+          </IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-60">
+          <DropdownMenuItem onSelect={() => setArchiving(true)}>
+            <Archive aria-hidden="true" />
+            {t("issues.archiveAll.action")}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ArchiveDoneDialog
+        project={project}
+        status={status}
+        open={archiving}
+        onOpenChange={setArchiving}
+      />
+    </>
   );
 }
 
