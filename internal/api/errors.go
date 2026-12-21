@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -57,10 +59,17 @@ func init() {
 	}
 }
 
+// statusCanceled is not part of HTTP, but the usual number for this in logs.
+const statusCanceled = 499
+
 // failure turns a service error into an answer and logs unexpected ones.
 func (srv *Server) failure(err error) error {
 	if err == nil {
 		return nil
+	}
+	// The browser closed the page or dropped the request. That is no failure, and nobody reads the answer.
+	if errors.Is(err, context.Canceled) {
+		return &Problem{Status: statusCanceled, Code: "canceled", Detail: "The request was canceled"}
 	}
 	status, code, message := service.StatusOf(err)
 	if status >= 500 && code == "internal" {
