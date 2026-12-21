@@ -252,8 +252,9 @@ const projectRoute = createRoute({
 const projectHomeRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/",
-  beforeLoad: ({ params }) => {
-    throw redirect({ to: "/w/$slug/p/$projectKey/board", params });
+  beforeLoad: ({ context, params, search }) => {
+    const to = `/w/$slug/p/$projectKey/${context.account.project_view}` as const;
+    throw redirect({ to, params, search, replace: true });
   },
 });
 

@@ -162,7 +162,12 @@ export const common = {
   "theme.dark": "Dark",
 
   "date.pick": "Pick a date",
-  "date.clear": "Clear date",
+  "date.today": "Today",
+  "date.tomorrow": "Tomorrow",
+  "date.weekend": "This weekend",
+  "date.nextWeek": "Next week",
+  "date.twoWeeks": "In two weeks",
+  "date.none": "No date",
 
   "userPicker.search": "Search people…",
   "userPicker.empty": "No one found",

@@ -78,7 +78,7 @@ function ProjectCrumb() {
   if (!project) return null;
   return (
     <Link
-      to="/w/$slug/p/$projectKey/board"
+      to="/w/$slug/p/$projectKey"
       params={{ slug: workspace.slug, projectKey: project.key }}
       className="flex items-center gap-1.5"
     >

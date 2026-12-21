@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
 import { Property, Value } from "./parts";
 
@@ -92,6 +93,9 @@ function RepeatForm({ value, onSave }: { value: string | null; onSave: (rule: st
   const [count, setCount] = useState(String(current.count));
   const [unit, setUnit] = useState<Unit>(current.unit);
   const [days, setDays] = useState<string[]>(current.days);
+  // Shown from the first day of the person's week. Monday is 1 and the first name here.
+  const first = (useWeekStart() + 6) % 7;
+  const ordered = [...weekdays.slice(first), ...weekdays.slice(0, first)];
   const valid = /^[1-9]\d{0,2}$/.test(count);
 
   const submit = (event: FormEvent) => {
@@ -139,7 +143,7 @@ function RepeatForm({ value, onSave }: { value: string | null; onSave: (rule: st
           aria-label={t("issues.repeat.days")}
           className="w-full"
         >
-          {weekdays.map((day) => (
+          {ordered.map((day) => (
             <ToggleGroupItem
               key={day}
               value={day}

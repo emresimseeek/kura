@@ -74,7 +74,7 @@ describe("DatePicker", () => {
     await user.click(screen.getByRole("button", { name: /March 20th/ }));
     expect(onChange).toHaveBeenLastCalledWith("2026-03-20");
     await user.click(screen.getByRole("button", { name: /Due date/ }));
-    await user.click(screen.getByRole("button", { name: "Clear date" }));
+    await user.click(screen.getByRole("button", { name: "No date" }));
     expect(onChange).toHaveBeenLastCalledWith(null);
   });
 });

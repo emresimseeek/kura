@@ -19,8 +19,10 @@ import type {
   NotificationRule,
   NotificationSettings,
   OwnInvitation,
+  ProjectView,
   Session,
   TwoFactorSetup,
+  WeekStart,
   Workspace,
 } from "./types";
 import { useAction } from "./use-action";
@@ -51,6 +53,8 @@ export interface AccountInput {
   email?: string;
   locale?: string;
   time_zone?: string;
+  week_start?: WeekStart;
+  project_view?: ProjectView;
   avatar_file_id?: string;
   /** The current password, needed to change the email address. */
   password?: string;

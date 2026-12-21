@@ -104,7 +104,7 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
       });
       onDone();
       await navigate({
-        to: "/w/$slug/p/$projectKey/board",
+        to: "/w/$slug/p/$projectKey",
         params: { slug: workspace.slug, projectKey: project.key },
       });
     } catch {

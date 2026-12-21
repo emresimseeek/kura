@@ -164,7 +164,12 @@ export const common: Translation<typeof english> = {
   "theme.dark": "Koyu",
 
   "date.pick": "Tarih seç",
-  "date.clear": "Tarihi temizle",
+  "date.today": "Bugün",
+  "date.tomorrow": "Yarın",
+  "date.weekend": "Hafta sonu",
+  "date.nextWeek": "Gelecek hafta",
+  "date.twoWeeks": "İki hafta sonra",
+  "date.none": "Tarih yok",
 
   "userPicker.search": "Kişi ara…",
   "userPicker.empty": "Kimse bulunamadı",

@@ -23,6 +23,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { CutOffNotice, IssueFilterBar, openIssue, useIssueFilters } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
 import { formatDay, parseDay, toDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
@@ -72,6 +73,7 @@ export default function TimelineRoute() {
   const [announcement, setAnnouncement] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
   const writable = canWriteProject(project);
+  const weekStartsOn = useWeekStart();
 
   const items = issues.data?.items ?? [];
   const rows = timelineRows(items, undated);
@@ -112,7 +114,7 @@ export default function TimelineRoute() {
 
   const months = eachMonthOfInterval({ start: from, end: to });
   const weeks =
-    zoom === "quarter" ? [] : eachWeekOfInterval({ start: from, end: to }, { weekStartsOn: 1 });
+    zoom === "quarter" ? [] : eachWeekOfInterval({ start: from, end: to }, { weekStartsOn });
 
   return (
     <div className="flex h-full min-h-0 flex-col">

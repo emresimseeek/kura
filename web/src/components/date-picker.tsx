@@ -1,11 +1,15 @@
+import { useQuery } from "@tanstack/react-query";
+import { addDays, startOfWeek } from "date-fns";
 import { CalendarDays } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { enUS, tr } from "react-day-picker/locale";
+import { accountQuery } from "@/api/account";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
-import { formatDay, parseDay, toDay } from "@/lib/format";
+import { formatDay, parseDay, toDay, today } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface DatePickerProps {
@@ -36,6 +40,8 @@ export function DatePicker({
 }: DatePickerProps) {
   const [open, setOpen] = useState(false);
   const selected = value ? parseDay(value) : undefined;
+  const weekStartsOn = useWeekStart();
+  const timeZone = useQuery(accountQuery).data?.time_zone;
 
   const choose = (next: string | null) => {
     onChange(next);
@@ -63,11 +69,15 @@ export function DatePicker({
           </Button>
         )}
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-auto gap-0 p-0" aria-label={label}>
+      <PopoverContent
+        align="start"
+        className="w-auto flex-col-reverse gap-0 p-0 sm:flex-row"
+        aria-label={label}
+      >
         <Calendar
           mode="single"
           autoFocus
-          weekStartsOn={1}
+          weekStartsOn={weekStartsOn}
           locale={getLocale() === "tr" ? tr : enUS}
           selected={selected}
           defaultMonth={selected}
@@ -77,14 +87,74 @@ export function DatePicker({
             else setOpen(false);
           }}
         />
-        {clearable && value && (
-          <div className="border-t p-1">
-            <Button variant="ghost" size="sm" className="w-full" onClick={() => choose(null)}>
-              {t("common.date.clear")}
-            </Button>
-          </div>
-        )}
+        <QuickDates
+          day={timeZone ? today(timeZone) : toDay(new Date())}
+          weekStartsOn={weekStartsOn}
+          value={value}
+          clearable={clearable}
+          onChoose={choose}
+        />
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The dates people pick most, each with the day it stands for. */
+function QuickDates({
+  day,
+  weekStartsOn,
+  value,
+  clearable,
+  onChoose,
+}: {
+  /** Today as YYYY-MM-DD. */
+  day: string;
+  weekStartsOn: 0 | 1 | 6;
+  value: string | null;
+  clearable: boolean;
+  onChoose: (value: string | null) => void;
+}) {
+  const now = parseDay(day);
+  const options = [
+    { label: t("common.date.today"), date: now },
+    { label: t("common.date.tomorrow"), date: addDays(now, 1) },
+    // The coming Saturday, or today when it is one.
+    { label: t("common.date.weekend"), date: addDays(now, 6 - now.getDay()) },
+    { label: t("common.date.nextWeek"), date: addDays(startOfWeek(now, { weekStartsOn }), 7) },
+    { label: t("common.date.twoWeeks"), date: addDays(now, 14) },
+  ];
+  return (
+    <div className="flex min-w-44 flex-col gap-0.5 border-b p-1 sm:border-r sm:border-b-0">
+      {options.map((option) => {
+        const next = toDay(option.date);
+        return (
+          <Button
+            key={option.label}
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-pressed={next === value}
+            className="justify-between gap-4 font-normal aria-pressed:bg-muted aria-pressed:font-medium"
+            onClick={() => onChoose(next)}
+          >
+            {option.label}
+            <span className="text-muted-foreground text-xs tabular-nums">
+              {option.date.toLocaleDateString(getLocale(), { weekday: "short" })}
+            </span>
+          </Button>
+        );
+      })}
+      {clearable && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="justify-start font-normal"
+          onClick={() => onChoose(null)}
+        >
+          {t("common.date.none")}
+        </Button>
+      )}
+    </div>
   );
 }

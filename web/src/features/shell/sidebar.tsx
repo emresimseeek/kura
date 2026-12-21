@@ -176,9 +176,9 @@ function ProjectItem({ project }: { project: Project }) {
     <li>
       <div className="flex items-center">
         <Link
-          to="/w/$slug/p/$projectKey/board"
+          to="/w/$slug/p/$projectKey"
           params={params}
-          // The board below is the open page. The project itself is only marked while closed.
+          // The view below is the open page. The project itself is only marked while closed.
           className={cn(
             navItem,
             open && "data-[status=active]:bg-transparent",

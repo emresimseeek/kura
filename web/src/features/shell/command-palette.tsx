@@ -197,7 +197,7 @@ function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIss
               onSelect={() => {
                 onClose();
                 void navigate({
-                  to: "/w/$slug/p/$projectKey/board",
+                  to: "/w/$slug/p/$projectKey",
                   params: { ...params, projectKey: project.key },
                 });
               }}
