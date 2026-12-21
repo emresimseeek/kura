@@ -1,0 +1,246 @@
+package service
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	bugStart = "Crash\n\n## What happens\n\nIt stops.\n\n## What should happen\n\nIt goes on.\n\n"
+	bugText  = bugStart + "## Steps to reproduce\n\n1. Open the page\n"
+	taskText = "## What to do\n\nWrite it.\n\n## Done when\n\n- [ ] It is written\n"
+)
+
+// lacks checks for standard_unmet with exactly these names.
+func (e *env) lacks(err error, names ...string) {
+	e.t.Helper()
+	e.refused(err, "standard_unmet")
+	e.gaps(MissingOf(err), names...)
+	var typed *Error
+	if !errors.As(err, &typed) || typed.Status != 422 {
+		e.t.Fatalf("status of %v", err)
+	}
+}
+
+func (e *env) gaps(got []StandardMissing, names ...string) {
+	e.t.Helper()
+	var have []string
+	for _, g := range got {
+		have = append(have, g.Name)
+	}
+	if !slices.Equal(have, names) {
+		e.t.Fatalf("missing %q, want %q", have, names)
+	}
+}
+
+// With standards off nothing is asked for, whatever the texts look like.
+func TestStandardsOff(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		is := e.issue("Bug", IssueInput{TypeID: ptr(e.p.kind("Bug")), StatusID: ptr(e.p.status("In Progress"))})
+		e.gaps(is.StandardMissing)
+		must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		bot := e.agent(e.owner, "Bot")
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &bot.UserID, StatusID: ptr(e.p.status("Todo"))}))(t)
+		for _, tmpl := range must(e.Templates(ctx, e.owner, e.ws.ID))(t) {
+			p := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: tmpl.Name, TemplateID: &tmpl.ID}))(t)
+			if p.State != "published" || p.Body != tmpl.Body || len(p.StandardMissing) != 0 {
+				t.Errorf("%s: state %s, missing %v", tmpl.Name, p.State, p.StandardMissing)
+			}
+		}
+		// The counts tell what the switch would mark.
+		if n := must(e.WorkspaceIncomplete(ctx, e.owner, e.ws.ID))(t); n.Issues != 1 || n.Pages != 4 || len(n.Projects) != 1 {
+			t.Errorf("counted %+v", n)
+		}
+	})
+}
+
+// Every way to an incomplete issue outside of the backlog, or to one of an
+// agent, is closed.
+func TestStandardsOn(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		old := e.issue("Old bug", IssueInput{TypeID: ptr(e.p.kind("Bug")), StatusID: ptr(e.p.status("In Progress"))})
+		before := e.load(old.ID)
+		e.standards(true)
+		bug, backlog, todo, progress, done := ptr(e.p.kind("Bug")), ptr(e.p.status("Backlog")), ptr(e.p.status("Todo")), ptr(e.p.status("In Progress")), ptr(e.p.status("Done"))
+		all := []string{"What happens", "What should happen", "Steps to reproduce", "priority"}
+		bot := e.agent(e.owner, "Bot")
+
+		// Turning it on marks and changes nothing else.
+		marked := e.load(old.ID)
+		e.gaps(marked.StandardMissing, all...)
+		if marked.StatusID != before.StatusID || marked.UpdatedAt != before.UpdatedAt || marked.Revision != before.Revision {
+			t.Error("the switch changed an issue")
+		}
+
+		// Creating.
+		e.lacks(skip(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("x"), TypeID: bug, StatusID: todo})), all...)
+		e.lacks(skip(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("x"), TypeID: bug, StatusID: backlog, AssigneeID: &bot.UserID})), all...)
+		is := e.issue("New bug", IssueInput{TypeID: bug})
+		if is.StatusID != *backlog {
+			t.Error("an incomplete issue without a status did not start in the backlog")
+		}
+		if ready := e.issue("Complete", IssueInput{TypeID: bug, Description: ptr(bugText), Priority: ptr("high")}); ready.StatusID != *todo || len(ready.StandardMissing) != 0 {
+			t.Error("a complete issue did not start as usual")
+		}
+
+		// Moving, on the board, by a change, in bulk, all at once and by a key.
+		place := e.load(is.ID).Rank
+		e.lacks(skip(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: progress, AfterID: ptr("")})), all...)
+		if now := e.load(is.ID); now.Rank != place || now.StatusID != *backlog {
+			t.Error("a refused move left a trace")
+		}
+		must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{AfterID: ptr("")}))(t)
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: done})), all...)
+		e.lacks(skip(e.UpdateIssue(ctx, e.key(e.owner, "", nil), is.ID, IssueInput{StatusID: done})), all...)
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &bot.UserID})), all...)
+		bulk := must(e.BulkIssues(ctx, e.owner, BulkInput{IDs: []string{is.ID}, Change: &IssueInput{StatusID: todo}}))(t)
+		if bulk.Changed != 0 || len(bulk.Failed) != 1 || bulk.Failed[0].Code != "standard_unmet" {
+			t.Fatalf("bulk answered %+v", bulk)
+		}
+		e.gaps(bulk.Failed[0].Missing, all...)
+		if moved := must(e.MoveAll(ctx, e.owner, e.p.ID, MoveAll{*backlog, *todo}))(t); moved.Changed != 0 || len(moved.Failed) != 1 {
+			t.Errorf("move-all answered %+v", moved)
+		}
+
+		// One request may bring what is missing and the change at once.
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: progress, Description: ptr(bugText)})), "priority")
+		moved := must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: progress, Description: ptr(bugText), Priority: ptr("low"), AssigneeID: &bot.UserID}))(t)
+		e.gaps(moved.StandardMissing)
+
+		// Outside of the backlog it cannot become incomplete again.
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Priority: ptr("none")})), "priority")
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr(bugStart)})), "Steps to reproduce")
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{TypeID: ptr(e.p.kind("Task"))})), "What to do", "Done when")
+		// Back in the backlog it still belongs to an agent.
+		must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: backlog}))(t)
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr("")})), "What happens", "What should happen", "Steps to reproduce")
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: ptr(""), Description: ptr("")}))(t)
+
+		// An old issue can be repaired step by step, and needs all of it to move.
+		e.lacks(skip(e.MoveIssue(ctx, e.owner, old.ID, MoveInput{StatusID: done})), all...)
+		must(e.UpdateIssue(ctx, e.owner, old.ID, IssueInput{Description: ptr(bugStart)}))(t)
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, old.ID, IssueInput{Description: ptr("")})), all...)
+		must(e.UpdateIssue(ctx, e.owner, old.ID, IssueInput{Title: ptr("Old bug, renamed")}))(t)
+		must(e.UpdateIssue(ctx, e.owner, old.ID, IssueInput{Description: ptr(bugText), Priority: ptr("low")}))(t)
+		must(e.MoveIssue(ctx, e.owner, old.ID, MoveInput{StatusID: done}))(t)
+
+		// Filters and counts.
+		incomplete := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{Standard: "incomplete"}))(t)
+		if len(incomplete.Items) != 1 || incomplete.Items[0].ID != is.ID {
+			t.Errorf("the filter found %d issues", len(incomplete.Items))
+		}
+		if n := must(e.ProjectIncomplete(ctx, e.owner, e.p.ID))(t); n.Issues != 1 {
+			t.Errorf("counted %+v", n)
+		}
+		e.standards(false)
+		if e.count(`SELECT COUNT(*) FROM issues WHERE standard_missing IS NOT NULL`) != 0 {
+			t.Error("marks stayed after the switch was turned off")
+		}
+	})
+}
+
+// Ways that take an issue somewhere without a plain change.
+func TestStandardsForCopiesAndTransfers(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		lax, strict := e.p, e.project("Strict", "STR")
+		must(e.UpdateProject(ctx, e.owner, strict.ID, ProjectInput{Standards: ptr("on")}))(t)
+		parent := e.issue("Do it", IssueInput{StatusID: ptr(lax.status("In Progress")), Description: ptr(taskText)})
+		must(e.CreateIssue(ctx, e.owner, lax.ID, IssueInput{Title: ptr("Part"), TypeID: ptr(lax.kind("Subtask")), ParentID: &parent.ID}))(t)
+		bare := e.issue("Bare", IssueInput{StatusID: ptr(lax.status("In Progress"))})
+
+		err := skip(e.TransferIssue(ctx, e.owner, bare.ID, TransferInput{ProjectID: strict.ID}))
+		e.lacks(err, "What to do", "Done when")
+		if !strings.Contains(err.Error(), bare.Key) {
+			t.Errorf("%q does not name the issue", err)
+		}
+		moved := must(e.TransferIssue(ctx, e.owner, bare.ID, TransferInput{ProjectID: strict.ID, StatusID: ptr(strict.status("Backlog"))}))(t)
+		e.gaps(moved.StandardMissing, "What to do", "Done when")
+		must(e.TransferIssue(ctx, e.owner, parent.ID, TransferInput{ProjectID: strict.ID}))(t)
+		if d := e.load(parent.ID); len(d.Children) != 1 || d.StatusID != strict.status("In Progress") {
+			t.Errorf("the transfer lost a subtask or the status")
+		}
+
+		// Copies are never refused, but do not carry an agent into incomplete work.
+		must(e.UpdateProject(ctx, e.owner, strict.ID, ProjectInput{Standards: ptr("off")}))(t)
+		bot := e.agent(e.owner, "Bot")
+		must(e.UpdateIssue(ctx, e.owner, bare.ID, IssueInput{StatusID: ptr(strict.status("In Progress")), AssigneeID: &bot.UserID, Recurrence: ptr("1d")}))(t)
+		must(e.UpdateProject(ctx, e.owner, strict.ID, ProjectInput{Standards: ptr("on")}))(t)
+		c := must(e.DuplicateIssue(ctx, e.owner, bare.ID, nil))(t)
+		if c.StatusID != strict.status("Backlog") || c.AssigneeID != nil || c.AgentState != nil {
+			t.Errorf("the copy is in %s with assignee %v", c.StatusID, c.AssigneeID)
+		}
+		e.gaps(c.StandardMissing, "What to do", "Done when")
+	})
+}
+
+func TestStandardsOfPages(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		sp := e.space(e.p.ID)
+		templates := must(e.Templates(ctx, e.owner, e.ws.ID))(t)
+		notes := templates[slices.IndexFunc(templates, func(x Template) bool { return x.Name == "Meeting notes" })]
+		e.lacks(skip(e.CreatePage(ctx, e.owner, sp, NewPageInput{Title: "Monday", TemplateID: &notes.ID, State: ptr("published")})), "Notes")
+		p := must(e.CreatePage(ctx, e.owner, sp, NewPageInput{Title: "Monday", TemplateID: &notes.ID}))(t)
+		if p.State != "draft" {
+			t.Error("an incomplete page did not start as a draft")
+		}
+		e.lacks(skip(e.UpdatePage(ctx, e.owner, p.ID, PageInput{State: ptr("published")})), "Notes")
+		full := "## Notes\n\nWe agreed.\n"
+		must(e.UpdatePage(ctx, e.owner, p.ID, PageInput{State: ptr("published"), Body: &full, Note: ptr("Ready")}))(t)
+		e.lacks(skip(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Body: ptr("Nothing")})), "Notes")
+		e.lacks(skip(e.RestorePage(ctx, e.owner, p.ID, ptr(int64(1)))), "Notes")
+		must(e.UpdatePage(ctx, e.owner, p.ID, PageInput{State: ptr("draft")}))(t)
+		must(e.RestorePage(ctx, e.owner, p.ID, ptr(int64(1))))(t)
+		// Without its template nothing is asked for.
+		e.ok(e.DeleteTemplate(ctx, e.owner, notes.ID))
+		if got := must(e.UpdatePage(ctx, e.owner, p.ID, PageInput{State: ptr("published")}))(t); len(got.StandardMissing) != 0 {
+			t.Error("a deleted template still asks for something")
+		}
+	})
+}
+
+// A project replaces the standard of the workspace, custom fields count, and
+// changes of the standard reach the marks.
+func TestOwnStandard(t *testing.T) {
+	each(t, func(e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		size := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Size"), Type: ptr("select"), Options: &[]string{"S", "L"}}))(t)
+		task := e.p.kind("Task")
+		own := StandardInput{Body: ptr("## Why\n\nSay why.\n"), Sections: &[]SectionInput{{"Why", true}}, Fields: &[]string{"field:" + size.ID, "label_ids"}}
+		is := e.issue("Task", IssueInput{})
+		e.gaps(is.StandardMissing, "What to do", "Done when")
+		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, own))(t)
+		e.gaps(e.load(is.ID).StandardMissing, "Why", "field:"+size.ID, "label_ids")
+		// Repeating the guidance, or only its formatting, is not an answer.
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr("## why?\n\n- **Say why.**\n")}))(t)
+		e.gaps(e.load(is.ID).StandardMissing, "Why", "field:"+size.ID, "label_ids")
+		label := must(e.Labels(ctx, e.owner, e.ws.ID))(t)[0].ID
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr("### WHY\n\nBecause.\n"), Fields: map[string]any{size.ID: "S"},
+			LabelIDs: &[]string{label}, StatusID: ptr(e.p.status("Todo"))}))(t)
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Fields: map[string]any{size.ID: ""}})), "field:"+size.ID)
+		e.lacks(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{DropLabels: &[]string{label}})), "label_ids")
+		// What follows from other changes is only marked.
+		e.ok(e.DeleteLabel(ctx, e.owner, label))
+		e.gaps(e.load(is.ID).StandardMissing, "label_ids")
+		e.ok(e.DeleteField(ctx, e.owner, size.ID))
+		e.gaps(e.load(is.ID).StandardMissing, "label_ids")
+		e.ok(e.DeleteProjectStandard(ctx, e.owner, e.p.ID, task))
+		e.gaps(e.load(is.ID).StandardMissing, "What to do", "Done when")
+		must(e.UpdateType(ctx, e.owner, task, TypeInput{Name: ptr("Work")}))(t)
+		e.gaps(e.load(is.ID).StandardMissing)
+
+		// Someone who only writes cannot loosen a standard through a template.
+		member := e.join("Mia Member", "member")
+		strict := must(e.CreateTemplate(ctx, e.owner, e.ws.ID, TemplateInput{Name: ptr("Report"), Body: ptr("## Result\n"), Sections: &[]SectionInput{{"Result", true}}}))(t)
+		e.refused(skip(e.UpdateTemplate(ctx, member, strict.ID, TemplateInput{Sections: &[]SectionInput{}}, nil)), "forbidden")
+		e.refused(e.DeleteTemplate(ctx, member, strict.ID), "forbidden")
+		e.refused(skip(e.CreateTemplate(ctx, member, e.ws.ID, TemplateInput{Name: ptr("Mine"), Body: ptr("## A\n"), Sections: &[]SectionInput{{"A", true}}})), "forbidden")
+	})
+}
