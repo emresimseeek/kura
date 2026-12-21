@@ -1,0 +1,44 @@
+import { CircleAlert } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
+import { errorMessage } from "@/lib/errors";
+import { cn } from "@/lib/utils";
+
+interface ErrorStateProps {
+  error: unknown;
+  onRetry?: () => void;
+  title?: string;
+  className?: string;
+}
+
+export function ErrorState({ error, onRetry, title, className }: ErrorStateProps) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex flex-col items-center justify-center gap-1 px-4 py-12 text-center",
+        className,
+      )}
+    >
+      <CircleAlert aria-hidden="true" className="mb-2 size-6 text-destructive" strokeWidth={1.5} />
+      <p className="font-medium">{title ?? t("common.error.title")}</p>
+      <p className="max-w-sm text-balance text-muted-foreground">{errorMessage(error)}</p>
+      {onRetry && (
+        <Button variant="outline" size="sm" className="mt-3" onClick={onRetry}>
+          {t("common.retry")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** A server error above or below the fields of a form. Renders nothing without one. */
+export function FormError({ error }: { error: unknown }) {
+  if (!error) return null;
+  return (
+    <p role="alert" className="flex items-start gap-1.5 text-destructive text-sm">
+      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+      {errorMessage(error)}
+    </p>
+  );
+}

@@ -1,0 +1,90 @@
+import { useLocation } from "@tanstack/react-router";
+import { PanelLeft } from "lucide-react";
+import { type ReactNode, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { useShortcut } from "@/hooks/use-shortcut";
+import { t } from "@/i18n";
+import { persisted } from "@/lib/persisted";
+import { TopBarContext } from "./top-bar";
+
+const sidebarOpen = persisted("sidebar", true);
+
+/** Sidebar, top bar and content. The workspace and the settings both use it. */
+export function Frame({ sidebar, children }: { sidebar: ReactNode; children: ReactNode }) {
+  const open = sidebarOpen.use();
+  const path = useLocation({ select: (location) => location.pathname });
+  // The drawer belongs to the path it was opened on, so following a link closes it.
+  const [drawerPath, setDrawerPath] = useState<string | null>(null);
+  const [breadcrumb, setBreadcrumb] = useState<HTMLElement | null>(null);
+  const [actions, setActions] = useState<HTMLElement | null>(null);
+  const slots = useMemo(() => ({ breadcrumb, actions }), [breadcrumb, actions]);
+  const toggle = () => sidebarOpen.set(!open);
+
+  useShortcut("[", toggle);
+
+  return (
+    <TopBarContext value={slots}>
+      <div className="flex h-full">
+        <a
+          href="#content"
+          className="sr-only z-50 bg-background px-3 py-2 focus:not-sr-only focus:absolute"
+        >
+          {t("common.nav.skip")}
+        </a>
+        {open && (
+          <div className="flex w-60 shrink-0 flex-col border-r bg-sidebar max-md:hidden">
+            {sidebar}
+          </div>
+        )}
+        <Sheet
+          open={drawerPath === path}
+          onOpenChange={(next) => setDrawerPath(next ? path : null)}
+        >
+          <SheetContent side="left" showCloseButton={false} className="w-72 gap-0 bg-sidebar p-0">
+            <SheetHeader className="sr-only">
+              <SheetTitle>{t("common.nav.main")}</SheetTitle>
+              <SheetDescription>{t("common.nav.main")}</SheetDescription>
+            </SheetHeader>
+            {sidebar}
+          </SheetContent>
+        </Sheet>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-11 shrink-0 items-center gap-2 border-b px-2">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="md:hidden"
+              aria-label={t("common.nav.openSidebar")}
+              onClick={() => setDrawerPath(path)}
+            >
+              <PanelLeft aria-hidden="true" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="max-md:hidden"
+              aria-expanded={open}
+              aria-keyshortcuts="["
+              aria-label={t(open ? "common.nav.closeSidebar" : "common.nav.openSidebar")}
+              onClick={toggle}
+            >
+              <PanelLeft aria-hidden="true" />
+            </Button>
+            <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />
+            <div ref={setActions} className="flex shrink-0 items-center gap-1.5" />
+          </header>
+          <main id="content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
+            {children}
+          </main>
+        </div>
+      </div>
+    </TopBarContext>
+  );
+}

@@ -1,0 +1,27 @@
+import {
+  BookOpen,
+  CalendarDays,
+  ChartNoAxesGantt,
+  ChartSpline,
+  CircleDashed,
+  Columns3,
+  IterationCw,
+  Rows3,
+} from "lucide-react";
+import type { Project } from "@/api/types";
+
+const views = [
+  { to: "/w/$slug/p/$projectKey/board", label: "common.nav.board", icon: Columns3 },
+  { to: "/w/$slug/p/$projectKey/list", label: "common.nav.list", icon: Rows3 },
+  { to: "/w/$slug/p/$projectKey/backlog", label: "common.nav.backlog", icon: CircleDashed },
+  { to: "/w/$slug/p/$projectKey/calendar", label: "common.nav.calendar", icon: CalendarDays },
+  { to: "/w/$slug/p/$projectKey/timeline", label: "common.nav.timeline", icon: ChartNoAxesGantt },
+  { to: "/w/$slug/p/$projectKey/sprints", label: "common.nav.sprints", icon: IterationCw },
+  { to: "/w/$slug/p/$projectKey/reports", label: "common.nav.reports", icon: ChartSpline },
+  { to: "/w/$slug/p/$projectKey/wiki/{-$pageId}", label: "common.nav.wiki", icon: BookOpen },
+] as const;
+
+/** The pages of a project in sidebar order. Sprints appear only when the project uses them. */
+export function projectViews(project: Pick<Project, "sprints_enabled">) {
+  return views.filter((view) => view.label !== "common.nav.sprints" || project.sprints_enabled);
+}

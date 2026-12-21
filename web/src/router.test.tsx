@@ -1,0 +1,130 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { safePath } from "@/router";
+import {
+  instance,
+  makeAccount,
+  makeProject,
+  makeProjectDetail,
+  makeWorkspace,
+} from "@/test/fixtures";
+import { mockApi, problem } from "@/test/mock-api";
+import { renderApp } from "@/test/render";
+
+const signedIn = {
+  "GET /instance": instance,
+  "GET /me": makeAccount(),
+  "GET /me/notifications": { unread: 2, items: [] },
+  "GET /workspaces": [makeWorkspace()],
+  "GET /workspaces/workspace-1/projects": [
+    makeProject(),
+    makeProject({ id: "project-2", key: "OLD", name: "Old site", archived_at: 1 }),
+  ],
+  "GET /projects/project-1": makeProjectDetail(),
+};
+
+describe("guards", () => {
+  it("lead to setup on a new server, and only there", async () => {
+    mockApi({ "GET /instance": { ...instance, needs_setup: true } });
+    const { router } = renderApp("/w/acme/inbox");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/setup"));
+  });
+
+  it("lead to sign-in and remember the page", async () => {
+    mockApi({ "GET /instance": instance, "GET /me": problem(401, "unauthenticated") });
+    const { router } = renderApp("/w/acme/p/WEB/board?issue=WEB-1");
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(router.state.location.search).toEqual({
+      redirect: "/w/acme/p/WEB/board?issue=WEB-1",
+    });
+  });
+
+  it("skip sign-in with a session", async () => {
+    mockApi(signedIn);
+    const { router } = renderApp("/sign-in?redirect=%2Fw%2Facme%2Finbox");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme/inbox"));
+  });
+
+  it("hide administration from other people", async () => {
+    mockApi(signedIn);
+    renderApp("/settings/admin/users");
+    expect(await screen.findByText("Page not found")).toBeInTheDocument();
+  });
+
+  it("show an error with a retry when the server is away", async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("Failed to fetch")));
+    renderApp("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not be reached");
+    mockApi(signedIn);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("navigation", { name: "Main navigation" })).toBeInTheDocument();
+  });
+});
+
+describe("shell", () => {
+  it("opens the last workspace and lists projects without archived ones", async () => {
+    mockApi(signedIn);
+    const { router } = renderApp("/");
+    const sidebar = await screen.findByRole("navigation", { name: "Main navigation" });
+    expect(router.state.location.pathname).toBe("/w/acme");
+    expect(await within(sidebar).findByRole("link", { name: "Website" })).toBeInTheDocument();
+    expect(within(sidebar).queryByText("Old site")).not.toBeInTheDocument();
+    expect(await within(sidebar).findByText("2 unread notifications")).toBeInTheDocument();
+  });
+
+  it("expands the open project and shows sprints only when they are on", async () => {
+    mockApi(signedIn);
+    renderApp("/w/acme/p/web/list");
+    const sidebar = await screen.findByRole("navigation", { name: "Main navigation" });
+    const list = await within(sidebar).findByRole("link", { name: "List" });
+    expect(list).toHaveAttribute("aria-current", "page");
+    expect(within(sidebar).queryByRole("link", { name: "Sprints" })).not.toBeInTheDocument();
+    const breadcrumb = await screen.findByRole("navigation", { name: "Breadcrumb" });
+    expect(breadcrumb).toHaveTextContent("WebsiteList");
+  });
+
+  it("opens the command menu with the keyboard and searches", async () => {
+    const calls = mockApi({
+      ...signedIn,
+      "GET /workspaces/workspace-1/search": [
+        { kind: "page", id: "page-1", title: "Welcome guide" },
+      ],
+    });
+    const { router } = renderApp("/w/acme");
+    await screen.findByRole("navigation", { name: "Main navigation" });
+    const user = userEvent.setup();
+    await user.keyboard("{Control>}k{/Control}");
+    await user.type(await screen.findByPlaceholderText("Search or jump to…"), "welcome");
+    await user.click(await screen.findByRole("option", { name: /Welcome guide/ }));
+    expect(router.state.location.pathname).toBe("/p/page-1");
+    expect(calls.filter((call) => call.path.endsWith("/search"))).toHaveLength(1);
+  });
+
+  it("creates a project and opens its board", async () => {
+    const created = makeProject({ id: "project-3", key: "APP", name: "App" });
+    const calls = mockApi({
+      ...signedIn,
+      "POST /workspaces/workspace-1/projects": created,
+    });
+    const { router } = renderApp("/w/acme");
+    const sidebar = await screen.findByRole("navigation", { name: "Main navigation" });
+    const user = userEvent.setup();
+    await user.click(within(sidebar).getByRole("button", { name: "New project" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    expect(await screen.findByText("This field is required")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Name"), "App");
+    await user.type(screen.getByLabelText("Key"), "app");
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme/p/APP/board"));
+    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ name: "App", key: "APP" });
+  });
+});
+
+describe("safePath", () => {
+  it("only lets paths on this site through", () => {
+    expect(safePath("/w/acme?issue=WEB-1")).toBe("/w/acme?issue=WEB-1");
+    for (const bad of ["//evil.example", "/\\evil.example", "https://evil.example", "", 3]) {
+      expect(safePath(bad)).toBeUndefined();
+    }
+  });
+});

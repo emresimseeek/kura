@@ -1,0 +1,84 @@
+import {
+  Activity,
+  ArrowLeftRight,
+  Bell,
+  Bot,
+  Building2,
+  FileText,
+  FolderTree,
+  Gauge,
+  IterationCw,
+  KeyRound,
+  ListTree,
+  type LucideIcon,
+  ScrollText,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  Tag,
+  TextCursorInput,
+  UserRound,
+  Users,
+  Webhook,
+  Workflow,
+} from "lucide-react";
+
+/** The settings menu. Every entry has a route in src/router.tsx. */
+export const accountPages = [
+  { to: "/settings/profile", label: "settings.page.profile", icon: UserRound },
+  { to: "/settings/preferences", label: "settings.page.preferences", icon: SlidersHorizontal },
+  { to: "/settings/notifications", label: "settings.page.notifications", icon: Bell },
+  { to: "/settings/security", label: "settings.page.security", icon: ShieldCheck },
+  { to: "/settings/api-keys", label: "settings.page.apiKeys", icon: KeyRound },
+] as const;
+
+export const workspacePages = [
+  { to: "/settings/w/$slug/general", label: "settings.page.general", icon: Building2 },
+  { to: "/settings/w/$slug/members", label: "settings.page.members", icon: Users },
+  { to: "/settings/w/$slug/agents", label: "settings.page.agents", icon: Bot },
+  { to: "/settings/w/$slug/labels", label: "settings.page.labels", icon: Tag },
+  { to: "/settings/w/$slug/templates", label: "settings.page.templates", icon: FileText },
+  { to: "/settings/w/$slug/transfer", label: "settings.page.transfer", icon: ArrowLeftRight },
+] as const;
+
+export const projectPages = [
+  { to: "/settings/w/$slug/p/$projectKey/general", label: "settings.page.general", icon: Settings },
+  { to: "/settings/w/$slug/p/$projectKey/access", label: "settings.page.access", icon: Users },
+  {
+    to: "/settings/w/$slug/p/$projectKey/workflow",
+    label: "settings.page.workflow",
+    icon: ListTree,
+  },
+  {
+    to: "/settings/w/$slug/p/$projectKey/transitions",
+    label: "settings.page.transitions",
+    icon: Workflow,
+  },
+  {
+    to: "/settings/w/$slug/p/$projectKey/fields",
+    label: "settings.page.fields",
+    icon: TextCursorInput,
+  },
+  {
+    to: "/settings/w/$slug/p/$projectKey/sprints",
+    label: "settings.page.sprints",
+    icon: IterationCw,
+  },
+] as const;
+
+export const adminPages = [
+  { to: "/settings/admin/overview", label: "settings.page.overview", icon: Gauge },
+  { to: "/settings/admin/users", label: "settings.page.users", icon: Users },
+  { to: "/settings/admin/workspaces", label: "settings.page.workspaces", icon: FolderTree },
+  { to: "/settings/admin/audit", label: "settings.page.audit", icon: ScrollText },
+  { to: "/settings/admin/system", label: "settings.page.system", icon: Activity },
+  { to: "/settings/admin/settings", label: "settings.page.settings", icon: Settings },
+  { to: "/settings/admin/webhooks", label: "settings.page.webhooks", icon: Webhook },
+] as const;
+
+export type SettingsPage = { icon: LucideIcon } & (
+  | (typeof accountPages)[number]
+  | (typeof workspacePages)[number]
+  | (typeof projectPages)[number]
+  | (typeof adminPages)[number]
+);

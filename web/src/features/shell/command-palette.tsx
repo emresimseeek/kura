@@ -1,0 +1,218 @@
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useNavigate, useParams } from "@tanstack/react-router";
+import {
+  BookOpen,
+  CircleDot,
+  CircleUserRound,
+  FileText,
+  Inbox,
+  LogOut,
+  MessageSquare,
+  Search,
+  Settings,
+  SquarePen,
+  Trash2,
+} from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { useSignOut } from "@/api/account";
+import { api } from "@/api/client";
+import { keys } from "@/api/keys";
+import { useProjects } from "@/api/projects";
+import type { SearchResult } from "@/api/types";
+import { ProjectIcon } from "@/components/project-icon";
+import {
+  Command,
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandShortcut,
+} from "@/components/ui/command";
+import { openIssue } from "@/features/issues";
+import { useDebounced } from "@/hooks/use-debounced";
+import { t } from "@/i18n";
+import { errorMessage } from "@/lib/errors";
+import { commandFilter } from "@/lib/text";
+import { setTheme, themes } from "@/lib/theme";
+import { projectViews } from "./project-views";
+import { useWorkspace } from "./scope";
+import { themeIcons } from "./user-menu";
+
+interface CommandPaletteProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onNewIssue: () => void;
+}
+
+export function CommandPalette({ open, onOpenChange, onNewIssue }: CommandPaletteProps) {
+  return (
+    <CommandDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("common.palette.title")}
+      description={t("common.palette.description")}
+      className="sm:max-w-xl"
+    >
+      <PaletteContent onClose={() => onOpenChange(false)} onNewIssue={onNewIssue} />
+    </CommandDialog>
+  );
+}
+
+const resultIcons = { issue: CircleDot, page: FileText, comment: MessageSquare };
+
+function PaletteContent({ onClose, onNewIssue }: { onClose: () => void; onNewIssue: () => void }) {
+  const [text, setText] = useState("");
+  const query = useDebounced(text.trim());
+  const workspace = useWorkspace();
+  const { projectKey } = useParams({ strict: false });
+  const projects = useProjects(workspace.id);
+  const current = projects.data?.find((project) => project.key === projectKey);
+  const navigate = useNavigate();
+  const signOut = useSignOut();
+  const params = { slug: workspace.slug };
+
+  const results = useQuery({
+    queryKey: keys.search(workspace.id, { q: query }),
+    queryFn: ({ signal }) =>
+      api.get<SearchResult[]>(`/workspaces/${workspace.id}/search`, { q: query }, signal),
+    enabled: query.length >= 2,
+    placeholderData: keepPreviousData,
+  });
+
+  const openResult = (result: SearchResult) => {
+    const pageId = result.kind === "page" ? result.id : result.page_id;
+    if (pageId) void navigate({ to: "/p/$id", params: { id: pageId } });
+    else openIssue(result.key ?? result.issue_id ?? result.id);
+  };
+
+  const item = (label: string, icon: ReactNode, run: () => void, shortcut?: string) => (
+    <CommandItem
+      key={label}
+      value={label}
+      onSelect={() => {
+        onClose();
+        run();
+      }}
+    >
+      {icon}
+      <span className="truncate">{label}</span>
+      {shortcut && <CommandShortcut>{shortcut}</CommandShortcut>}
+    </CommandItem>
+  );
+
+  return (
+    <Command filter={commandFilter} loop>
+      <CommandInput
+        value={text}
+        onValueChange={setText}
+        placeholder={t("common.palette.placeholder")}
+        aria-label={t("common.palette.placeholder")}
+      />
+      <CommandList className="max-h-96">
+        <CommandEmpty>
+          {results.isFetching ? t("common.loading") : t("common.noResults")}
+        </CommandEmpty>
+        {query.length >= 2 && (
+          <CommandGroup heading={t("common.palette.results")} forceMount>
+            {results.isError && (
+              <p role="alert" className="px-2 py-1.5 text-destructive">
+                {errorMessage(results.error)}
+              </p>
+            )}
+            {results.data?.slice(0, 8).map((result) => {
+              const Icon = resultIcons[result.kind];
+              return (
+                <CommandItem
+                  key={`${result.kind}-${result.id}`}
+                  value={`${result.kind}-${result.id}`}
+                  forceMount
+                  onSelect={() => {
+                    onClose();
+                    openResult(result);
+                  }}
+                >
+                  <Icon aria-label={t(`common.palette.${result.kind}`)} />
+                  {result.key && (
+                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                      {result.key}
+                    </span>
+                  )}
+                  <span className="truncate">{result.title}</span>
+                </CommandItem>
+              );
+            })}
+            <CommandItem
+              value="all-results"
+              forceMount
+              onSelect={() => {
+                onClose();
+                void navigate({ to: "/w/$slug/search", params, search: { q: query } });
+              }}
+            >
+              <Search aria-hidden="true" />
+              <span className="truncate">{t("common.palette.all", { query })}</span>
+            </CommandItem>
+          </CommandGroup>
+        )}
+        {workspace.role !== "viewer" && (
+          <CommandGroup heading={t("common.palette.actions")}>
+            {item(t("common.palette.newIssue"), <SquarePen aria-hidden="true" />, onNewIssue, "C")}
+          </CommandGroup>
+        )}
+        <CommandGroup heading={t("common.palette.go")}>
+          {current &&
+            projectViews(current).map((view) =>
+              item(`${current.name} › ${t(view.label)}`, <view.icon aria-hidden="true" />, () => {
+                void navigate({ to: view.to, params: { ...params, projectKey: current.key } });
+              }),
+            )}
+          {item(t("common.nav.inbox"), <Inbox aria-hidden="true" />, () => {
+            void navigate({ to: "/w/$slug/inbox", params });
+          })}
+          {item(t("common.nav.myIssues"), <CircleUserRound aria-hidden="true" />, () => {
+            void navigate({ to: "/w/$slug/my-issues", params });
+          })}
+          {item(t("common.nav.workspaceWiki"), <BookOpen aria-hidden="true" />, () => {
+            void navigate({ to: "/w/$slug/wiki/{-$pageId}", params });
+          })}
+          {item(t("common.nav.trash"), <Trash2 aria-hidden="true" />, () => {
+            void navigate({ to: "/w/$slug/trash", params });
+          })}
+          {item(t("common.nav.settings"), <Settings aria-hidden="true" />, () => {
+            void navigate({ to: "/settings/profile" });
+          })}
+        </CommandGroup>
+        <CommandGroup heading={t("common.nav.projects")}>
+          {projects.data?.map((project) => (
+            <CommandItem
+              key={project.id}
+              value={project.id}
+              keywords={[project.name, project.key]}
+              onSelect={() => {
+                onClose();
+                void navigate({
+                  to: "/w/$slug/p/$projectKey/board",
+                  params: { ...params, projectKey: project.key },
+                });
+              }}
+            >
+              <ProjectIcon project={project} />
+              <span className="truncate">{project.name}</span>
+              <CommandShortcut>{project.key}</CommandShortcut>
+            </CommandItem>
+          ))}
+        </CommandGroup>
+        <CommandGroup heading={t("common.theme.label")}>
+          {themes.map((theme) => {
+            const Icon = themeIcons[theme];
+            const label = `${t("common.theme.label")}: ${t(`common.theme.${theme}`)}`;
+            return item(label, <Icon aria-hidden="true" />, () => setTheme(theme));
+          })}
+          {item(t("common.user.signOut"), <LogOut aria-hidden="true" />, () => signOut.mutate())}
+        </CommandGroup>
+      </CommandList>
+    </Command>
+  );
+}

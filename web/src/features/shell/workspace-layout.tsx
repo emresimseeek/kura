@@ -1,0 +1,44 @@
+import { Outlet, useParams } from "@tanstack/react-router";
+import { useState } from "react";
+import { useProjects } from "@/api/projects";
+import { IssuePanelHost, openNewIssue } from "@/features/issues";
+import { useShortcut } from "@/hooks/use-shortcut";
+import { CommandPalette } from "./command-palette";
+import { Frame } from "./frame";
+import { useWorkspace, WorkspaceScope } from "./scope";
+import { Sidebar } from "./sidebar";
+
+export default function WorkspaceLayout() {
+  return (
+    <WorkspaceScope>
+      <WorkspaceShell />
+    </WorkspaceScope>
+  );
+}
+
+function WorkspaceShell() {
+  const workspace = useWorkspace();
+  const { projectKey } = useParams({ strict: false });
+  const projects = useProjects(workspace.id);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const canWrite = workspace.role !== "viewer";
+
+  const newIssue = () => {
+    const project = projects.data?.find((item) => item.key === projectKey);
+    void openNewIssue({ projectId: project?.id });
+  };
+
+  useShortcut("mod+k", () => setPaletteOpen((open) => !open));
+  useShortcut("c", newIssue, { enabled: canWrite });
+
+  return (
+    <>
+      <Frame sidebar={<Sidebar onSearch={() => setPaletteOpen(true)} onNewIssue={newIssue} />}>
+        {/* Another workspace starts with fresh screens. */}
+        <Outlet key={workspace.id} />
+      </Frame>
+      <IssuePanelHost />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNewIssue={newIssue} />
+    </>
+  );
+}

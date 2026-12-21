@@ -1,0 +1,552 @@
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  createRootRouteWithContext,
+  createRoute,
+  createRouter,
+  type ErrorComponentProps,
+  lazyRouteComponent,
+  notFound,
+  Outlet,
+  type RouteComponent,
+  type RouterHistory,
+  redirect,
+  useRouter,
+} from "@tanstack/react-router";
+import type { ReactNode } from "react";
+import { accountQuery } from "@/api/account";
+import { isApiError } from "@/api/client";
+import { instanceQuery } from "@/api/instance";
+import { queryClient } from "@/api/query-client";
+import type { Account } from "@/api/types";
+import { workspacesQuery } from "@/api/workspaces";
+import { ErrorState } from "@/components/error-state";
+import { Spinner } from "@/components/ui/spinner";
+import { parseIssueSearch } from "@/features/issues/search";
+import { parsePlanningSearch } from "@/features/planning/search";
+import { LiveUpdates } from "@/features/shell/live-updates";
+import { NotFound } from "@/features/shell/not-found";
+import { lastWorkspace } from "@/features/shell/scope";
+
+/** Loads a screen when it is first opened. The fixed type keeps screens out of the router's type. */
+function screen(load: () => Promise<{ default: () => ReactNode }>): RouteComponent {
+  return lazyRouteComponent(load);
+}
+
+const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+
+/** Only paths on this site, so a crafted sign-in link cannot lead somewhere else. */
+export function safePath(value: unknown): string | undefined {
+  const path = text(value);
+  return path && /^\/(?![/\\])/.test(path) ? path : undefined;
+}
+
+/** The account, or null without a session. */
+async function loadAccount(client: QueryClient): Promise<Account | null> {
+  try {
+    return await client.ensureQueryData(accountQuery);
+  } catch (error) {
+    if (isApiError(error, "unauthenticated")) return null;
+    throw error;
+  }
+}
+
+const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  component: Outlet,
+  beforeLoad: async ({ context, location }) => {
+    const instance = await context.queryClient.ensureQueryData(instanceQuery);
+    const atSetup = location.pathname === "/setup";
+    if (instance.needs_setup && !atSetup) throw redirect({ to: "/setup" });
+    if (!instance.needs_setup && atSetup) throw redirect({ to: "/" });
+  },
+});
+
+// Without a session
+
+const setupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/setup",
+  component: screen(() => import("@/features/auth/routes/setup")),
+});
+
+const inviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/invite/$token",
+  component: screen(() => import("@/features/auth/routes/invite")),
+});
+
+const resetPasswordRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/reset-password",
+  validateSearch: (search): { token?: string } => ({ token: text(search.token) }),
+  component: screen(() => import("@/features/auth/routes/reset-password")),
+});
+
+/** Screens that make no sense with a session. */
+const guestRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "guest",
+  validateSearch: (search): { redirect?: string; invite?: string; error?: string } => ({
+    redirect: safePath(search.redirect),
+    invite: text(search.invite),
+    error: text(search.error),
+  }),
+  beforeLoad: async ({ context, search }) => {
+    const account = await loadAccount(context.queryClient);
+    if (account) throw redirect({ href: search.redirect ?? "/" });
+  },
+});
+
+const signInRoute = createRoute({
+  getParentRoute: () => guestRoute,
+  path: "/sign-in",
+  component: screen(() => import("@/features/auth/routes/sign-in")),
+});
+
+const registerRoute = createRoute({
+  getParentRoute: () => guestRoute,
+  path: "/register",
+  component: screen(() => import("@/features/auth/routes/register")),
+});
+
+const forgotPasswordRoute = createRoute({
+  getParentRoute: () => guestRoute,
+  path: "/forgot-password",
+  component: screen(() => import("@/features/auth/routes/forgot-password")),
+});
+
+// With a session
+
+const accountRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "account",
+  component: LiveUpdates,
+  beforeLoad: async ({ context, location }) => {
+    const account = await loadAccount(context.queryClient);
+    if (!account) {
+      const target = location.href === "/" ? undefined : location.href;
+      throw redirect({ to: "/sign-in", search: { redirect: target } });
+    }
+    return { account };
+  },
+});
+
+const startRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/",
+  beforeLoad: async ({ context }) => {
+    const workspaces = await context.queryClient.ensureQueryData(workspacesQuery);
+    const last = workspaces.find((workspace) => workspace.slug === lastWorkspace.get());
+    const workspace = last ?? workspaces[0];
+    if (workspace) throw redirect({ to: "/w/$slug", params: { slug: workspace.slug } });
+  },
+  component: screen(() => import("@/features/shell/routes/start")),
+});
+
+const userRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/u/$id",
+  component: screen(() => import("@/features/shell/routes/user")),
+});
+
+const pageLinkRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/p/$id",
+  component: screen(() => import("@/features/wiki/routes/page-link")),
+});
+
+const workspaceRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/w/$slug",
+  validateSearch: parseIssueSearch,
+  component: screen(() => import("@/features/shell/workspace-layout")),
+});
+
+const workspaceHomeRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/",
+  component: screen(() => import("@/features/shell/routes/workspace-home")),
+});
+
+const inboxRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/inbox",
+  component: screen(() => import("@/features/planning/routes/inbox")),
+});
+
+const myIssuesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/my-issues",
+  component: screen(() => import("@/features/issues/routes/my-issues")),
+});
+
+const searchRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/search",
+  validateSearch: parsePlanningSearch,
+  component: screen(() => import("@/features/planning/routes/search")),
+});
+
+const trashRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/trash",
+  component: screen(() => import("@/features/planning/routes/trash")),
+});
+
+const issueRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/issue/$key",
+  component: screen(() => import("@/features/issues/routes/issue")),
+});
+
+const workspaceWikiRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/wiki/{-$pageId}",
+  component: screen(() => import("@/features/wiki/routes/wiki")),
+});
+
+const projectRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/p/$projectKey",
+  beforeLoad: ({ params, location }) => {
+    // Keys are upper case. A link typed by hand may not be.
+    const key = params.projectKey.toUpperCase();
+    if (key === params.projectKey) return;
+    throw redirect({ href: location.href.replace(`/p/${params.projectKey}`, `/p/${key}`) });
+  },
+  component: screen(() => import("@/features/shell/project-layout")),
+});
+
+const projectHomeRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/",
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: "/w/$slug/p/$projectKey/board", params });
+  },
+});
+
+const boardRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/board",
+  component: screen(() => import("@/features/issues/routes/board")),
+});
+
+const listRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/list",
+  component: screen(() => import("@/features/issues/routes/list")),
+});
+
+const backlogRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/backlog",
+  component: screen(() => import("@/features/issues/routes/backlog")),
+});
+
+const calendarRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/calendar",
+  component: screen(() => import("@/features/planning/routes/calendar")),
+});
+
+const timelineRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/timeline",
+  component: screen(() => import("@/features/planning/routes/timeline")),
+});
+
+const sprintsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/sprints",
+  component: screen(() => import("@/features/planning/routes/sprints")),
+});
+
+const reportsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/reports",
+  component: screen(() => import("@/features/planning/routes/reports")),
+});
+
+const projectWikiRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/wiki/{-$pageId}",
+  component: screen(() => import("@/features/wiki/routes/wiki")),
+});
+
+// Settings
+
+const settingsRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/settings",
+  component: screen(() => import("@/features/settings/layout")),
+});
+
+const settingsHomeRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/settings/profile" });
+  },
+});
+
+const profileRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/profile",
+  component: screen(() => import("@/features/settings/routes/profile")),
+});
+
+const preferencesRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/preferences",
+  component: screen(() => import("@/features/settings/routes/preferences")),
+});
+
+const notificationsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/notifications",
+  component: screen(() => import("@/features/settings/routes/notifications")),
+});
+
+const securityRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/security",
+  component: screen(() => import("@/features/settings/routes/security")),
+});
+
+const apiKeysRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/api-keys",
+  component: screen(() => import("@/features/settings/routes/api-keys")),
+});
+
+const workspaceSettingsRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/w/$slug",
+  component: screen(() => import("@/features/settings/workspace-scope")),
+});
+
+const workspaceGeneralRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/general",
+  component: screen(() => import("@/features/settings/routes/workspace-general")),
+});
+
+const workspaceMembersRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/members",
+  component: screen(() => import("@/features/settings/routes/workspace-members")),
+});
+
+const workspaceAgentsRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/agents",
+  component: screen(() => import("@/features/settings/routes/workspace-agents")),
+});
+
+const workspaceLabelsRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/labels",
+  component: screen(() => import("@/features/settings/routes/workspace-labels")),
+});
+
+const workspaceTemplatesRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/templates",
+  component: screen(() => import("@/features/settings/routes/workspace-templates")),
+});
+
+const workspaceTransferRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/transfer",
+  component: screen(() => import("@/features/settings/routes/workspace-transfer")),
+});
+
+const projectSettingsRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/p/$projectKey",
+  component: screen(() => import("@/features/shell/project-layout")),
+});
+
+const projectGeneralRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/general",
+  component: screen(() => import("@/features/settings/routes/project-general")),
+});
+
+const projectAccessRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/access",
+  component: screen(() => import("@/features/settings/routes/project-access")),
+});
+
+const projectWorkflowRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/workflow",
+  component: screen(() => import("@/features/settings/routes/project-workflow")),
+});
+
+const projectTransitionsRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/transitions",
+  component: screen(() => import("@/features/settings/routes/project-transitions")),
+});
+
+const projectFieldsRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/fields",
+  component: screen(() => import("@/features/settings/routes/project-fields")),
+});
+
+const projectSprintsRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/sprints",
+  component: screen(() => import("@/features/settings/routes/project-sprints")),
+});
+
+const adminRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/admin",
+  beforeLoad: ({ context }) => {
+    if (!context.account.is_admin) throw notFound();
+  },
+});
+
+const adminOverviewRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: "/overview",
+  component: screen(() => import("@/features/settings/routes/admin-overview")),
+});
+
+const adminUsersRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: "/users",
+  component: screen(() => import("@/features/settings/routes/admin-users")),
+});
+
+const adminWorkspacesRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: "/workspaces",
+  component: screen(() => import("@/features/settings/routes/admin-workspaces")),
+});
+
+const adminAuditRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: "/audit",
+  component: screen(() => import("@/features/settings/routes/admin-audit")),
+});
+
+const adminSystemRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: "/system",
+  component: screen(() => import("@/features/settings/routes/admin-system")),
+});
+
+const adminSettingsRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: "/settings",
+  component: screen(() => import("@/features/settings/routes/admin-settings")),
+});
+
+const adminWebhooksRoute = createRoute({
+  getParentRoute: () => adminRoute,
+  path: "/webhooks",
+  component: screen(() => import("@/features/settings/routes/admin-webhooks")),
+});
+
+const routeTree = rootRoute.addChildren([
+  setupRoute,
+  inviteRoute,
+  resetPasswordRoute,
+  guestRoute.addChildren([signInRoute, registerRoute, forgotPasswordRoute]),
+  accountRoute.addChildren([
+    startRoute,
+    userRoute,
+    pageLinkRoute,
+    workspaceRoute.addChildren([
+      workspaceHomeRoute,
+      inboxRoute,
+      myIssuesRoute,
+      searchRoute,
+      trashRoute,
+      issueRoute,
+      workspaceWikiRoute,
+      projectRoute.addChildren([
+        projectHomeRoute,
+        boardRoute,
+        listRoute,
+        backlogRoute,
+        calendarRoute,
+        timelineRoute,
+        sprintsRoute,
+        reportsRoute,
+        projectWikiRoute,
+      ]),
+    ]),
+    settingsRoute.addChildren([
+      settingsHomeRoute,
+      profileRoute,
+      preferencesRoute,
+      notificationsRoute,
+      securityRoute,
+      apiKeysRoute,
+      workspaceSettingsRoute.addChildren([
+        workspaceGeneralRoute,
+        workspaceMembersRoute,
+        workspaceAgentsRoute,
+        workspaceLabelsRoute,
+        workspaceTemplatesRoute,
+        workspaceTransferRoute,
+        projectSettingsRoute.addChildren([
+          projectGeneralRoute,
+          projectAccessRoute,
+          projectWorkflowRoute,
+          projectTransitionsRoute,
+          projectFieldsRoute,
+          projectSprintsRoute,
+        ]),
+      ]),
+      adminRoute.addChildren([
+        adminOverviewRoute,
+        adminUsersRoute,
+        adminWorkspacesRoute,
+        adminAuditRoute,
+        adminSystemRoute,
+        adminSettingsRoute,
+        adminWebhooksRoute,
+      ]),
+    ]),
+  ]),
+]);
+
+function RouteError({ error, reset }: ErrorComponentProps) {
+  const current = useRouter();
+  const retry = () => {
+    reset();
+    void current.invalidate();
+  };
+  return <ErrorState error={error} onRetry={retry} />;
+}
+
+/** Tests pass their own cache and a history in memory. */
+export function createAppRouter(client: QueryClient, history?: RouterHistory) {
+  return createRouter({
+    routeTree,
+    history,
+    context: { queryClient: client },
+    defaultPreload: "intent",
+    defaultPendingComponent: () => (
+      <div className="flex min-h-40 items-center justify-center">
+        <Spinner className="text-muted-foreground" />
+      </div>
+    ),
+    defaultErrorComponent: RouteError,
+    defaultNotFoundComponent: NotFound,
+  });
+}
+
+export const router = createAppRouter(queryClient);
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}

@@ -1,0 +1,3 @@
+/** The look of one row in a sidebar. The router marks the open page with data-status. */
+export const navItem =
+  "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[status=active]:bg-sidebar-accent data-[status=active]:font-medium data-[status=active]:text-foreground [&>svg]:size-4 [&>svg]:shrink-0";

@@ -1,0 +1,67 @@
+import type { ReactNode } from "react";
+import { Skeleton } from "@/components/ui/skeleton";
+import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
+
+const range = (count: number) => Array.from({ length: count }, (_, index) => index);
+
+function Loading({ className, children }: { className?: string; children: ReactNode }) {
+  return (
+    <div role="status" aria-label={t("common.loading")} className={className}>
+      {children}
+    </div>
+  );
+}
+
+export function ListSkeleton({ rows = 8, className }: { rows?: number; className?: string }) {
+  return (
+    <Loading className={cn("divide-y", className)}>
+      {range(rows).map((row) => (
+        <div key={row} className="flex h-10 items-center gap-3 px-4">
+          <Skeleton className="size-4 rounded-full" />
+          <Skeleton className="h-3" style={{ width: `${30 + ((row * 17) % 35)}%` }} />
+          <Skeleton className="ml-auto h-3 w-16" />
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+export function BoardSkeleton({ columns = 4 }: { columns?: number }) {
+  return (
+    <Loading className="flex h-full gap-3 overflow-hidden p-4">
+      {range(columns).map((column) => (
+        <div key={column} className="flex w-72 shrink-0 flex-col gap-2">
+          <Skeleton className="mb-1 h-4 w-24" />
+          {range(4 - (column % 3)).map((card) => (
+            <Skeleton key={card} className="h-20 w-full rounded-lg" />
+          ))}
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+export function FormSkeleton({ fields = 4 }: { fields?: number }) {
+  return (
+    <Loading className="flex max-w-lg flex-col gap-5">
+      {range(fields).map((field) => (
+        <div key={field} className="flex flex-col gap-2">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-8 w-full" />
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+export function TextSkeleton({ lines = 6, className }: { lines?: number; className?: string }) {
+  return (
+    <Loading className={cn("flex flex-col gap-3 p-4", className)}>
+      <Skeleton className="mb-2 h-6 w-1/2" />
+      {range(lines).map((line) => (
+        <Skeleton key={line} className="h-3" style={{ width: `${70 + ((line * 13) % 30)}%` }} />
+      ))}
+    </Loading>
+  );
+}

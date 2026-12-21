@@ -1,0 +1,210 @@
+import { Link, useParams } from "@tanstack/react-router";
+import {
+  BookOpen,
+  ChevronRight,
+  CircleUserRound,
+  Inbox,
+  Lock,
+  Plus,
+  Search,
+  SquarePen,
+  Trash2,
+} from "lucide-react";
+import { useState } from "react";
+import { useUnreadCount } from "@/api/notifications";
+import { useProjects } from "@/api/projects";
+import type { Project } from "@/api/types";
+import { ErrorState } from "@/components/error-state";
+import { ProjectIcon } from "@/components/project-icon";
+import { ListSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { t } from "@/i18n";
+import { persisted } from "@/lib/persisted";
+import { cn } from "@/lib/utils";
+import { CreateProjectDialog } from "./create-dialogs";
+import { navItem } from "./nav-item";
+import { projectViews } from "./project-views";
+import { useWorkspace } from "./scope";
+import { UserMenu } from "./user-menu";
+import { WorkspaceSwitcher } from "./workspace-switcher";
+
+/** Which projects were opened or closed by hand. The open project is expanded by itself. */
+const expanded = persisted<Record<string, boolean>>("projects", {});
+
+export const modKey = /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘" : "Ctrl";
+
+interface SidebarProps {
+  onSearch: () => void;
+  onNewIssue: () => void;
+}
+
+export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
+  const workspace = useWorkspace();
+  const params = { slug: workspace.slug };
+  const unread = useUnreadCount();
+
+  return (
+    <>
+      <div className="flex h-11 shrink-0 items-center gap-1 px-2">
+        <div className="min-w-0 flex-1">
+          <WorkspaceSwitcher />
+        </div>
+        {workspace.role !== "viewer" && (
+          <Button
+            variant="outline"
+            size="icon-sm"
+            aria-label={t("common.palette.newIssue")}
+            aria-keyshortcuts="C"
+            onClick={onNewIssue}
+          >
+            <SquarePen aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+      <nav aria-label={t("common.nav.main")} className="min-h-0 flex-1 overflow-y-auto p-2">
+        <ul className="grid gap-0.5">
+          <li>
+            <button type="button" className={navItem} onClick={onSearch}>
+              <Search aria-hidden="true" />
+              {t("common.nav.search")}
+              <Kbd className="ml-auto">{modKey} K</Kbd>
+            </button>
+          </li>
+          <li>
+            <Link to="/w/$slug/inbox" params={params} className={navItem}>
+              <Inbox aria-hidden="true" />
+              {t("common.nav.inbox")}
+              {unread > 0 && (
+                <span className="ml-auto text-xs tabular-nums">
+                  <span aria-hidden="true">{unread > 99 ? "99+" : unread}</span>
+                  <span className="sr-only">{t("common.nav.unread", { count: unread })}</span>
+                </span>
+              )}
+            </Link>
+          </li>
+          <li>
+            <Link to="/w/$slug/my-issues" params={params} className={navItem}>
+              <CircleUserRound aria-hidden="true" />
+              {t("common.nav.myIssues")}
+            </Link>
+          </li>
+          <li>
+            <Link to="/w/$slug/wiki/{-$pageId}" params={params} className={navItem}>
+              <BookOpen aria-hidden="true" />
+              {t("common.nav.workspaceWiki")}
+            </Link>
+          </li>
+        </ul>
+        <ProjectList />
+      </nav>
+      <div className="grid shrink-0 gap-0.5 border-t p-2">
+        <Link to="/w/$slug/trash" params={params} className={navItem}>
+          <Trash2 aria-hidden="true" />
+          {t("common.nav.trash")}
+        </Link>
+        <UserMenu />
+      </div>
+    </>
+  );
+}
+
+function ProjectList() {
+  const workspace = useWorkspace();
+  const projects = useProjects(workspace.id);
+  const [creating, setCreating] = useState(false);
+
+  return (
+    <section className="mt-4">
+      <div className="mb-0.5 flex h-7 items-center pl-2">
+        <h2 className="font-medium text-muted-foreground text-xs">{t("common.nav.projects")}</h2>
+        {workspace.role !== "viewer" && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="ml-auto"
+            aria-label={t("common.project.new")}
+            onClick={() => setCreating(true)}
+          >
+            <Plus aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+      {projects.isPending && <ListSkeleton rows={3} className="divide-y-0" />}
+      {projects.isError && (
+        <ErrorState
+          error={projects.error}
+          onRetry={() => void projects.refetch()}
+          className="py-4"
+        />
+      )}
+      {projects.data?.length === 0 && (
+        <p className="px-2 py-1 text-muted-foreground text-xs">{t("common.project.emptyTitle")}</p>
+      )}
+      <ul className="grid gap-0.5">
+        {projects.data?.map((project) => (
+          <ProjectItem key={project.id} project={project} />
+        ))}
+      </ul>
+      <CreateProjectDialog open={creating} onOpenChange={setCreating} />
+    </section>
+  );
+}
+
+function ProjectItem({ project }: { project: Project }) {
+  const workspace = useWorkspace();
+  const { projectKey } = useParams({ strict: false });
+  const states = expanded.use();
+  const current = projectKey === project.key;
+  const open = states[project.id] ?? current;
+  const params = { slug: workspace.slug, projectKey: project.key };
+  const listId = `project-${project.id}`;
+
+  return (
+    <li>
+      <div className="flex items-center">
+        <Link
+          to="/w/$slug/p/$projectKey/board"
+          params={params}
+          // The board below is the open page. The project itself is only marked while closed.
+          className={cn(
+            navItem,
+            open && "data-[status=active]:bg-transparent",
+            current && "font-medium text-foreground",
+          )}
+        >
+          <ProjectIcon project={project} />
+          <span className="truncate">{project.name}</span>
+          {project.visibility === "private" && (
+            <Lock aria-label={t("common.project.private")} className="size-3!" />
+          )}
+        </Link>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          aria-label={t("common.nav.expand", { name: project.name })}
+          onClick={() => expanded.set({ ...states, [project.id]: !open })}
+        >
+          <ChevronRight
+            aria-hidden="true"
+            className={cn("transition-transform", open && "rotate-90")}
+          />
+        </Button>
+      </div>
+      {open && (
+        <ul id={listId} className="mt-0.5 mb-1 ml-4 grid gap-0.5 border-l pl-2">
+          {projectViews(project).map((view) => (
+            <li key={view.to}>
+              <Link to={view.to} params={params} className={navItem}>
+                <view.icon aria-hidden="true" />
+                {t(view.label)}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}

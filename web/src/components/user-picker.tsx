@@ -1,0 +1,136 @@
+import { type ReactElement, useState } from "react";
+import { useMembers } from "@/api/members";
+import type { User } from "@/api/types";
+import { ErrorState } from "@/components/error-state";
+import { ListSkeleton } from "@/components/skeletons";
+import { Button } from "@/components/ui/button";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { UserAvatar } from "@/components/user-avatar";
+import { t } from "@/i18n";
+import { commandFilter } from "@/lib/text";
+import { cn } from "@/lib/utils";
+
+interface UserPickerProps {
+  workspaceId: string;
+  /** A user ID, or null for nobody. */
+  value: string | null;
+  onChange: (userId: string | null) => void;
+  /** What the person is chosen for, for example "Assignee". Read out by screen readers. */
+  label: string;
+  /** The text for nobody. */
+  noneLabel?: string;
+  allowNone?: boolean;
+  /** Limits the list, for example to agents. */
+  filter?: (user: User) => boolean;
+  disabled?: boolean;
+  id?: string;
+  /** Replaces the default button. It must accept a ref and click props. */
+  trigger?: ReactElement;
+  className?: string;
+}
+
+export function UserPicker({
+  workspaceId,
+  value,
+  onChange,
+  label,
+  noneLabel = t("common.userPicker.unassigned"),
+  allowNone = true,
+  filter = () => true,
+  disabled,
+  id,
+  trigger,
+  className,
+}: UserPickerProps) {
+  const [open, setOpen] = useState(false);
+  const members = useMembers(workspaceId);
+  const users = (members.data ?? []).map((member) => member.user);
+  const selected = users.find((user) => user.id === value);
+  const name = value && members.data ? (selected?.name ?? t("common.unknownUser")) : noneLabel;
+
+  const choose = (userId: string | null) => {
+    onChange(userId);
+    setOpen(false);
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        {trigger ?? (
+          <Button
+            id={id}
+            type="button"
+            variant="outline"
+            disabled={disabled}
+            aria-label={`${label}: ${name}`}
+            className={cn(
+              "justify-start font-normal",
+              !value && "text-muted-foreground",
+              className,
+            )}
+          >
+            <UserAvatar user={selected} size="sm" decorative />
+            <span className="truncate">{name}</span>
+          </Button>
+        )}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 p-0" aria-label={label}>
+        <Command filter={commandFilter}>
+          <CommandInput
+            placeholder={t("common.userPicker.search")}
+            aria-label={t("common.userPicker.search")}
+          />
+          <CommandList>
+            {members.isPending && <ListSkeleton rows={4} />}
+            {members.isError && (
+              <ErrorState
+                error={members.error}
+                onRetry={() => void members.refetch()}
+                className="py-4"
+              />
+            )}
+            {members.data && <CommandEmpty>{t("common.userPicker.empty")}</CommandEmpty>}
+            <CommandGroup>
+              {allowNone && (
+                <CommandItem
+                  value="none"
+                  keywords={[noneLabel]}
+                  data-checked={value === null}
+                  onSelect={() => choose(null)}
+                >
+                  <UserAvatar user={null} size="sm" decorative />
+                  {noneLabel}
+                </CommandItem>
+              )}
+              {users
+                .filter((user) => user.id === value || (user.disabled_at === null && filter(user)))
+                .map((user) => (
+                  <CommandItem
+                    key={user.id}
+                    value={user.id}
+                    keywords={[user.name, user.email ?? ""]}
+                    data-checked={user.id === value}
+                    onSelect={() => choose(user.id)}
+                  >
+                    <UserAvatar user={user} size="sm" decorative />
+                    <span className="truncate">{user.name}</span>
+                    {user.kind === "agent" && (
+                      <span className="text-muted-foreground text-xs">{t("common.agent")}</span>
+                    )}
+                  </CommandItem>
+                ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
