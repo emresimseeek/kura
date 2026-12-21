@@ -17,6 +17,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { t } from "@/i18n";
 import { highlighter, languages } from "../code-highlight";
 import { isOwnPath, isSafeHref } from "../references";
+import { pictureView } from "./picture";
 
 /** Kept with the node to write it back the way it was, but not part of the HTML. */
 const kept = <Value>(value: Value) => ({ default: value, rendered: false });
@@ -166,6 +167,14 @@ const Picture = Image.extend({
       parseHTML: (element) => element.getAttribute("alt") ?? element.textContent,
     },
     title: { default: null },
+    width: {
+      default: null,
+      parseHTML: (element) => {
+        const width = Number(element.getAttribute("width"));
+        const isWidth = Number.isInteger(width) && width >= 10 && width < 10_000;
+        return isWidth && isOwnPath(element.getAttribute("src") ?? "") ? width : null;
+      },
+    },
   }),
   parseHTML: () => [{ tag: 'img[src]:not([src^="data:"])' }, { tag: "span[data-src]" }],
   renderHTML({ HTMLAttributes }) {
@@ -173,6 +182,7 @@ const Picture = Image.extend({
     if (isOwnPath(src ?? "")) return ["img", mergeAttributes(HTMLAttributes, { alt: alt ?? "" })];
     return ["span", { "data-src": src, title: title ?? src, class: "external-image" }, alt || src];
   },
+  addNodeView: () => pictureView,
 });
 
 const Bullets = BulletList.extend({

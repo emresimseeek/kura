@@ -55,6 +55,12 @@ export const editor: Translation<typeof english> = {
   alignCenter: "Ortala",
   alignRight: "Sağa hizala",
 
+  imageSize: "Görsel boyutu",
+  imageSmaller: "Küçült",
+  imageLarger: "Büyüt",
+  imageOriginal: "Özgün boyut",
+  imageWidth: "{width} px",
+
   attach: "Dosya ekle",
   uploading: "{name} yükleniyor",
   uploadFailed: "{name} yüklenemedi",

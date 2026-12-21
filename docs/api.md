@@ -581,7 +581,7 @@ Event = {id, workspace_id, project_id, issue_id, page_id, actor_id, via: "web"|"
 
 Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 `[Title](/p/PAGE_ID)`, and issues by writing the key, `NOVA-12`. Images point to
-`/api/v1/files/ID`.
+`/api/v1/files/ID`, and `/api/v1/files/ID#width=320` shows one 320 pixels wide.
 
 - Raw HTML in Markdown is shown as text, never rendered. The one exception is `<u>underlined</u>`,
   written exactly so, without attributes. Links work with `http`, `https`, `mailto` and paths

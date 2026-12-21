@@ -52,6 +52,12 @@ export const editor = {
   alignCenter: "Align center",
   alignRight: "Align right",
 
+  imageSize: "Image size",
+  imageSmaller: "Smaller",
+  imageLarger: "Larger",
+  imageOriginal: "Original size",
+  imageWidth: "{width} px",
+
   attach: "Attach files",
   uploading: "Uploading {name}",
   uploadFailed: "{name} could not be uploaded",

@@ -1,6 +1,7 @@
 import type { Mark, Node } from "@tiptap/pm/model";
 import { TableMap } from "@tiptap/pm/tables";
 import { closeTag, entity, escapable, openTag, urlAt } from "../markdown/syntax";
+import { joinWidth } from "../references";
 
 const space = /^\s?$/;
 const word = /^[^\p{P}\p{S}\s]$/u;
@@ -349,7 +350,8 @@ function leafMarkdown(node: Node, lineStart: boolean): string {
   const { attrs } = node;
   if (node.type.name === "mention") return `[@${escapeLabel(attrs.label)}](/u/${attrs.id})`;
   if (node.type.name === "image") {
-    return `![${escapeLabel(attrs.alt ?? "")}]${linkTarget(attrs.src ?? "", attrs.title)}`;
+    const src = joinWidth(attrs.src ?? "", attrs.width);
+    return `![${escapeLabel(attrs.alt ?? "")}]${linkTarget(src, attrs.title)}`;
   }
   return "";
 }

@@ -721,7 +721,12 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 				if to == "" {
 					return "](" + s.Cfg.BaseURL + m[1]
 				}
-				return "](" + relativeLink(from, to)
+				// The part behind # holds the width of an image or a place in a page.
+				_, fragment, found := strings.Cut(m[1], "#")
+				if found {
+					fragment = "#" + fragment
+				}
+				return "](" + relativeLink(from, to) + fragment
 			})
 			out, err := z.Create(from)
 			if err != nil {

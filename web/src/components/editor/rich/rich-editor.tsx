@@ -15,6 +15,7 @@ import { chipsKey, IssueChips } from "./chips";
 import { markdownSlice, plainSlice, sliceText } from "./clipboard";
 import { chooseFiles, type EditorContext } from "./context";
 import { focusBar } from "./floating-bar";
+import { PictureToolbar } from "./picture-toolbar";
 import { contentExtensions } from "./schema";
 import { Suggestions } from "./suggestions";
 import { TableToolbar } from "./table-toolbar";
@@ -161,6 +162,7 @@ export default function RichEditor(props: EditorProps) {
         setEditingLink={setEditingLink}
       />
       <TableToolbar editor={editor} />
+      <PictureToolbar editor={editor} />
     </div>
   );
 }

@@ -303,6 +303,59 @@
       vertical-align: bottom;
     }
 
+    /* While editing, pictures have handles that change the width. */
+    & .picture-handle {
+      position: absolute;
+      opacity: 0;
+      touch-action: none;
+      transition: opacity 100ms;
+
+      /* The mark is small, the area around it that takes the pointer is not. */
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 6px;
+        border: 1px solid var(--background);
+        border-radius: 4px;
+        background: var(--foreground);
+      }
+
+      &:active {
+        opacity: 1;
+      }
+    }
+
+    & .picture {
+      position: relative;
+      display: inline-block;
+      max-width: 100%;
+      vertical-align: bottom;
+
+      & > img {
+        display: block;
+      }
+
+      &:is(:hover, .ProseMirror-selectednode) > .picture-handle {
+        opacity: 1;
+      }
+    }
+
+    & .picture-side {
+      top: calc(50% - 22px);
+      right: 0;
+      width: 18px;
+      height: 44px;
+      cursor: ew-resize;
+    }
+
+    & .picture-corner {
+      right: -9px;
+      bottom: -9px;
+      width: 22px;
+      height: 22px;
+      cursor: nwse-resize;
+    }
+
     & .external-image {
       color: var(--muted-foreground);
       text-decoration: underline dotted;

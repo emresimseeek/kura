@@ -22,7 +22,14 @@ import type { HighlightNode } from "./code-highlight";
 import { chipAttributes, chipColor, type IssueRefs, useIssueRefs } from "./issue-refs";
 import { parseMarkdown } from "./markdown/blocks";
 import type { Block, Inline, Item } from "./markdown/syntax";
-import { findIssueKeys, isOwnPath, isSafeHref, isScreenPath, userLink } from "./references";
+import {
+  findIssueKeys,
+  isOwnPath,
+  isSafeHref,
+  isScreenPath,
+  splitWidth,
+  userLink,
+} from "./references";
 import { isPlainClick, useFollow } from "./use-follow";
 import "./content.css";
 
@@ -195,7 +202,8 @@ function renderNode(node: Inline, inLink: boolean): ReactNode {
       );
     }
     case "image": {
-      const { src, alt, title } = node;
+      const { alt, title } = node;
+      const { src, width } = splitWidth(node.src);
       if (!isOwnPath(src)) {
         // Pictures from other sites are not loaded, so reading a text tells nobody about it.
         const text = (
@@ -211,7 +219,15 @@ function renderNode(node: Inline, inLink: boolean): ReactNode {
           </SafeLink>
         );
       }
-      const image = <img src={src} alt={alt} title={title ?? undefined} loading="lazy" />;
+      const image = (
+        <img
+          src={src}
+          alt={alt}
+          title={title ?? undefined}
+          width={width ?? undefined}
+          loading="lazy"
+        />
+      );
       return inLink ? image : <SafeLink href={src}>{image}</SafeLink>;
     }
   }

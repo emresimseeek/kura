@@ -61,3 +61,18 @@ export function isSafeHref(href: string): boolean {
 export function isScreenPath(href: string): boolean {
   return isOwnPath(href) && !href.startsWith("/api/");
 }
+
+const widthMark = /^([^#]+)#width=([1-9]\d{1,3})$/;
+
+/**
+ * The width chosen for a picture stands behind its address, as in /api/v1/files/ID#width=320. There
+ * it changes nothing for other programs, which show the picture in its own size.
+ */
+export function splitWidth(address: string): { src: string; width: number | null } {
+  const [, src, width] = (isOwnPath(address) && widthMark.exec(address)) || [];
+  return src ? { src, width: Number(width) } : { src: address, width: null };
+}
+
+export function joinWidth(src: string, width: number | null): string {
+  return width ? `${src.replace(/#.*$/, "")}#width=${width}` : src;
+}

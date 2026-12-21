@@ -1,6 +1,6 @@
 import type { Attrs, Mark, Node, Schema } from "@tiptap/pm/model";
 import type { Block, Inline } from "../markdown/syntax";
-import { userLink } from "../references";
+import { splitWidth, userLink } from "../references";
 
 /** Builds editor nodes from parsed Markdown. Every block becomes exactly one node. */
 export function blockNode(block: Block, schema: Schema): Node {
@@ -77,8 +77,8 @@ function inlineNode(node: Inline, schema: Schema, marks: readonly Mark[]): Node[
     case "break":
       return [schema.node("hardBreak", { markup: node.markup }, undefined, marks)];
     case "image": {
-      const { src, alt, title } = node;
-      return [schema.node("image", { src, alt, title }, undefined, marks)];
+      const { alt, title } = node;
+      return [schema.node("image", { ...splitWidth(node.src), alt, title }, undefined, marks)];
     }
     case "strong":
       return inlineNodes(node.children, schema, marked("bold"));
