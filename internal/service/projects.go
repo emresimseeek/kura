@@ -1266,10 +1266,29 @@ func (in FieldInput) apply(f *CustomField) (err error) {
 		f.Required = *in.Required
 	}
 	f.decode()
-	if f.DefaultRaw != nil {
-		return f.check(f.DefaultValue)
+	if f.DefaultRaw == nil {
+		return nil
 	}
-	return nil
+	if o := f.newlyHidden(nil, f.DefaultValue); o != "" {
+		return invalid("The default value uses the hidden option " + o)
+	}
+	return f.check(f.DefaultValue)
+}
+
+// newlyHidden returns a hidden option that after uses and before does not.
+func (f *CustomField) newlyHidden(before, after any) string {
+	options := func(v any) []any {
+		if list, ok := v.([]any); ok {
+			return list
+		}
+		return []any{v}
+	}
+	for _, v := range options(after) {
+		if o, ok := v.(string); ok && slices.Contains(f.Hidden, o) && !slices.Contains(options(before), v) {
+			return o
+		}
+	}
+	return ""
 }
 
 func isEmptyValue(v any) bool {

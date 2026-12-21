@@ -1202,10 +1202,11 @@ func (m *importer) issues(ctx context.Context) error {
 		if assignee != nil && !people[*assignee] {
 			assignee = nil
 		}
+		checks, checked := refs.Checklist(desc)
 		if err := m.q.Insert(ctx, "issues", `id, project_id, number, type_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id,
-			estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at`,
+			estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done`,
 			id, m.p.ID, is.Number, typeID, statusID, sprintID, title, desc, is.Priority, assignee, m.ref(is.ReporterID),
-			is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, max(is.Revision, 1), resolved, is.ArchivedAt, is.CreatedAt, is.UpdatedAt); err != nil {
+			is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, max(is.Revision, 1), resolved, is.ArchivedAt, is.CreatedAt, is.UpdatedAt, checks, checked); err != nil {
 			return err
 		}
 		for _, l := range is.LabelIDs {

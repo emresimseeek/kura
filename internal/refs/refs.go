@@ -44,6 +44,21 @@ func Parse(md string) Refs {
 	return r
 }
 
+var checkRe = regexp.MustCompile(`^[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)+\[([ xX])\](?:\s|$)`)
+
+// Checklist counts the checkboxes in a text, outside of code.
+func Checklist(md string) (total, done int) {
+	for line := range strings.Lines(stripCode(md)) {
+		if m := checkRe.FindStringSubmatch(unquote(line)); m != nil {
+			total++
+			if m[1] != " " {
+				done++
+			}
+		}
+	}
+	return total, done
+}
+
 func appendUnique(list []string, s string) []string {
 	if slices.Contains(list, s) {
 		return list

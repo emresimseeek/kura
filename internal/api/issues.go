@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -13,11 +16,28 @@ type IssuePath struct {
 	WorkspaceID string `query:"workspace_id" doc:"The workspace of the key, when several have one like it"`
 }
 
+// IssueListInput is the query of the issue list. The names of custom fields are
+// not known in advance, so they are read from the query itself.
+type IssueListInput struct {
+	IDPath
+	service.IssueFilter
+}
+
+func (in *IssueListInput) Resolve(ctx huma.Context) []error {
+	at := ctx.URL()
+	for name, values := range at.Query() {
+		if id, ok := strings.CutPrefix(name, "field."); ok && id != "" && len(values) > 0 && values[0] != "" {
+			if in.Fields == nil {
+				in.Fields = map[string]string{}
+			}
+			in.Fields[id] = values[0]
+		}
+	}
+	return nil
+}
+
 func registerIssues(r *router) {
-	route(r, "GET", "/workspaces/{id}/issues", "List issues", func(ctx context.Context, a service.Actor, in *struct {
-		IDPath
-		service.IssueFilter
-	}) (service.IssueList, error) {
+	route(r, "GET", "/workspaces/{id}/issues", "List issues", func(ctx context.Context, a service.Actor, in *IssueListInput) (service.IssueList, error) {
 		return r.s.Issues(ctx, a, in.ID, in.IssueFilter)
 	})
 	route(r, "POST", "/projects/{id}/issues", "Create an issue", func(ctx context.Context, a service.Actor, in *struct {
@@ -49,5 +69,32 @@ func registerIssues(r *router) {
 	})
 	route(r, "POST", "/issues/{issue}/restore", "Restore an issue", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
 		return r.s.RestoreIssue(ctx, a, in.Issue)
+	})
+	route(r, "POST", "/issues/{issue}/duplicate", "Duplicate an issue", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		Body struct {
+			Title *string `json:"title,omitempty" doc:"The title of the original when not given"`
+		}
+	}) (service.IssueDetail, error) {
+		return r.s.DuplicateIssue(ctx, a, in.Issue, in.Body.Title)
+	})
+
+	route(r, "GET", "/issues/{issue}/urls", "List addresses of an issue", func(ctx context.Context, a service.Actor, in *IssuePath) ([]service.IssueURL, error) {
+		return r.s.IssueURLs(ctx, a, in.Issue)
+	})
+	route(r, "POST", "/issues/{issue}/urls", "Add an address to an issue", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		Body service.IssueURLInput
+	}) (service.IssueURL, error) {
+		return r.s.AddIssueURL(ctx, a, in.Issue, in.Body)
+	})
+	route(r, "PATCH", "/issue-urls/{id}", "Update an address of an issue", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.IssueURLChange
+	}) (service.IssueURL, error) {
+		return r.s.UpdateIssueURL(ctx, a, in.ID, in.Body)
+	})
+	action(r, "DELETE", "/issue-urls/{id}", "Remove an address from an issue", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeleteIssueURL(ctx, a, in.ID)
 	})
 }

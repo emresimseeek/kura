@@ -14,8 +14,8 @@ import (
 //
 // Kinds: {workspace,member,project,status,type,field,sprint,release,issue,page,
 // comment}.{created,updated,deleted}, issue.restored, page.restored,
-// issue.resolved, issue.reopened, issue.due, mentioned, agent.assigned and
-// agent.approval_needed. Reports should count issue.resolved and
+// issue.resolved, issue.reopened, issue.due, issue.overdue, mentioned,
+// agent.assigned and agent.approval_needed. Reports should count issue.resolved and
 // issue.reopened, which stay right when statuses are changed or deleted later.
 type Event struct {
 	ID          string  `db:"id" json:"id"`
@@ -174,7 +174,7 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		kind = "commented"
 	case e.Field == "status_id":
 		kind = "status"
-	case e.Kind == "issue.due":
+	case e.Kind == "issue.due", e.Kind == "issue.overdue":
 		kind = "due"
 	default:
 		return nil
@@ -195,20 +195,29 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 		return nil
 	}
 	var people []struct {
-		ID      string  `db:"id"`
-		Address *string `db:"email"`
-		Locale  string  `db:"locale"`
-		ByEmail bool    `db:"by_email"`
-		Kinds   *string `db:"kinds"`
+		ID       string  `db:"id"`
+		Address  *string `db:"email"`
+		Locale   string  `db:"locale"`
+		ByEmail  bool    `db:"by_email"`
+		Kinds    *string `db:"kinds"`
+		Projects *string `db:"project_ids"`
 	}
-	err := q.SelectIn(ctx, &people, `SELECT u.id, u.email, u.locale, COALESCE(n.email, FALSE) AS by_email, n.kinds FROM users u
-		LEFT JOIN notification_settings n ON n.user_id = u.id WHERE u.disabled_at IS NULL AND u.id IN (?)`, users)
+	// A rule for the workspace goes before the personal settings. Mail goes only
+	// to addresses that are known to belong to the person.
+	err := q.SelectIn(ctx, &people, `SELECT u.id, u.email, u.locale, n.kinds, r.project_ids,
+			COALESCE(r.email, n.email, FALSE) AND u.email_verified_at IS NOT NULL AS by_email
+		FROM users u LEFT JOIN notification_settings n ON n.user_id = u.id
+		LEFT JOIN notification_rules r ON r.user_id = u.id AND r.workspace_id = ?
+		WHERE u.disabled_at IS NULL AND COALESCE(r.enabled, TRUE) AND u.id IN (?)`, e.WorkspaceID, users)
 	if err != nil {
 		return err
 	}
 	notified := map[string]bool{}
 	for _, p := range people {
 		if p.Kinds != nil && !slices.Contains(fromJSON[[]string](*p.Kinds), kind) {
+			continue
+		}
+		if p.Projects != nil && e.ProjectID != nil && !slices.Contains(fromJSON[[]string](*p.Projects), *e.ProjectID) {
 			continue
 		}
 		if err := q.Insert(ctx, "notifications", "id, user_id, event_id, created_at", store.NewID(), p.ID, e.ID, e.CreatedAt); err != nil {
@@ -229,9 +238,9 @@ func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kin
 
 var mailReasons = map[string]map[string]string{
 	"en": {"assigned": "This was assigned to you.", "mentioned": "You were mentioned.", "commented": "There is a new comment.",
-		"status": "The status changed.", "due": "This is due soon."},
+		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
-		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor."},
+		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti."},
 }
 
 func (s *Service) mailNotification(ctx context.Context, q *store.Q, e Event, kind, to, locale string) error {
@@ -241,12 +250,15 @@ func (s *Service) mailNotification(ctx context.Context, q *store.Q, e Event, kin
 		if err != nil {
 			return err
 		}
-		title, path = is.Key+" "+is.Title, "/i/"+is.Key
+		title, path = is.Key+" "+is.Title, "/i/"+is.ID
 	} else {
 		if err := q.Get(ctx, &title, `SELECT title FROM pages WHERE id = ?`, e.PageID); err != nil {
 			return err
 		}
 		path = "/p/" + *e.PageID
+	}
+	if e.Kind == "issue.overdue" {
+		kind = "overdue"
 	}
 	reasons := mailReasons[locale]
 	if reasons == nil {
@@ -290,10 +302,10 @@ func webhooksFor(ctx context.Context, q *store.Q, p Project, kind string, assign
 	}), err
 }
 
-// queueWebhooks creates deliveries. The payload names the issue but never
-// holds its text.
+// queueWebhooks creates deliveries for the one kind of event that webhooks can
+// ask for. The payload names the issue but never holds its text.
 func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, e Event) error {
-	if e.IssueID == nil || e.ProjectID == nil {
+	if e.Kind != "agent.assigned" || e.IssueID == nil || e.ProjectID == nil {
 		return nil
 	}
 	var row struct {
