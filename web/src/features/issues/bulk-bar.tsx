@@ -7,6 +7,7 @@ import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { ChangePicker, type IssueChange } from "./actions/change-picker";
 import { type ChangeAction, sharedProject } from "./actions/list";
 import { reportFailed } from "./bulk-result";
@@ -16,7 +17,15 @@ import { type When, whenOf } from "./when";
 import { WhenField } from "./when-field";
 
 /** Changes every selected issue at once. Shown while anything is selected. */
-export function BulkBar({ selection, lookup }: { selection: Selection; lookup: Lookup }) {
+export function BulkBar({
+  selection,
+  lookup,
+  className,
+}: {
+  selection: Selection;
+  lookup: Lookup;
+  className?: string;
+}) {
   const bulk = useBulkIssues();
   const [deleting, setDeleting] = useState(false);
   const [dating, setDating] = useState(false);
@@ -50,7 +59,10 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
     <section
       aria-label={t("issues.bulk.label")}
       // With little room the changes stand in a line of their own that scrolls.
-      className="absolute inset-x-(--gutter) bottom-4 z-30 mx-auto flex w-fit max-w-[calc(100%-2*var(--gutter))] flex-wrap items-center gap-1 rounded-lg border bg-popover p-1.5 shadow-lg"
+      className={cn(
+        "absolute inset-x-(--gutter) bottom-4 z-30 mx-auto flex w-fit max-w-[calc(100%-2*var(--gutter))] flex-wrap items-center gap-1 rounded-lg border bg-popover p-1.5 shadow-lg",
+        className,
+      )}
     >
       <p role="status" className="px-2.75 font-medium tabular-nums">
         {t("issues.bulk.selected", { count })}

@@ -40,7 +40,7 @@ export default function IssuePanel({
     const before = document.activeElement;
     panel.current?.focus({ preventScroll: true });
     return () => {
-      if (opened.current && focusIssue(opened.current)) return;
+      if (opened.current && focusIssue(opened.current, { preventScroll: true })) return;
       if (before instanceof HTMLElement && before.isConnected) before.focus();
     };
   }, []);

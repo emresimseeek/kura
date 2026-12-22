@@ -31,14 +31,20 @@ export function ListSkeleton({ rows = 8, className }: { rows?: number; className
   );
 }
 
+/** Columns with cards, where those of the board will be. */
 export function BoardSkeleton({ columns = 4 }: { columns?: number }) {
   return (
     <Loading className="flex min-h-0 flex-1 gap-2 overflow-hidden p-(--gutter)">
       {range(columns).map((column) => (
-        <div key={column} className="flex min-w-68 max-w-100 flex-1 flex-col gap-2">
-          <Skeleton className="mb-1 h-4 w-24" />
+        <div
+          key={column}
+          className="flex min-w-68 flex-1 flex-col gap-2 overflow-hidden rounded-lg bg-muted/50 px-2"
+        >
+          <div className="-mb-1 flex h-9 shrink-0 items-center">
+            <Skeleton className="h-4 w-24" />
+          </div>
           {range(4 - (column % 3)).map((card) => (
-            <Skeleton key={card} className="h-20 w-full rounded-lg" />
+            <Skeleton key={card} className="h-24 w-full shrink-0 rounded-lg" />
           ))}
         </div>
       ))}

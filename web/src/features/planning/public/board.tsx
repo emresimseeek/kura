@@ -1,9 +1,17 @@
 import { CalendarDays } from "lucide-react";
 import type { PublicIssue, PublicProject } from "@/api/types";
-import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
+import {
+  boardClass,
+  boardColumns,
+  ColumnHeading,
+  cardsClass,
+  columnClass,
+} from "@/components/board";
+import { IssueTypeIcon, PriorityIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
 import { t } from "@/i18n";
-import { formatDay, formatNumber } from "@/lib/format";
+import { formatDay } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { groupBy } from "../group";
 import { VirtualList } from "../virtual-list";
 import { PublicIssueLink } from "./issue-link";
@@ -19,37 +27,30 @@ interface PublicViewProps {
 export function PublicBoard({ project, issues, lookup }: PublicViewProps) {
   const columns = groupBy(issues, (issue) => issue.status_id);
   return (
-    <div className="min-h-0 flex-1 overflow-x-auto">
-      <div
-        className="grid h-full min-w-min grid-rows-[minmax(0,1fr)] gap-2 p-(--gutter)"
-        style={{
-          gridTemplateColumns: `repeat(${project.statuses.length}, minmax(16rem, 25rem))`,
-        }}
-      >
-        {project.statuses.map((status) => {
-          const items = columns.get(status.id) ?? [];
-          return (
-            <section key={status.id} className="flex min-w-0 flex-col rounded-lg bg-muted/50">
-              <h2 className="flex h-9 shrink-0 items-center gap-2 px-2 font-medium">
-                <StatusIcon status={status} decorative />
-                <span className="truncate">{status.name}</span>
-                <span className="font-normal text-muted-foreground text-xs tabular-nums">
-                  {formatNumber(items.length)}
-                </span>
-              </h2>
-              <VirtualList
-                items={items}
-                itemKey={(issue) => issue.id}
-                height={() => 98}
-                gap={8}
-                label={status.name}
-                className="px-2"
-              >
-                {(issue) => <Card projectId={project.id} issue={issue} lookup={lookup} />}
-              </VirtualList>
-            </section>
-          );
-        })}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]">
+      <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-contain">
+        <div className={boardClass} style={boardColumns(project.statuses.length)}>
+          {project.statuses.map((status) => {
+            const items = columns.get(status.id) ?? [];
+            return (
+              <section key={status.id} className={cn(columnClass, "flex flex-col")}>
+                <ColumnHeading status={status} count={items.length} />
+                <div className="-mt-1 flex min-h-0 flex-1 flex-col">
+                  <VirtualList
+                    items={items}
+                    itemKey={(issue) => issue.id}
+                    height={() => 98}
+                    gap={8}
+                    label={status.name}
+                    className={cardsClass}
+                  >
+                    {(issue) => <Card projectId={project.id} issue={issue} lookup={lookup} />}
+                  </VirtualList>
+                </div>
+              </section>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

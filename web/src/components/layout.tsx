@@ -48,7 +48,7 @@ export function ScrollArea({ ref, className, tabIndex = 0, belowBar, children }:
         data-slot="scroll-area"
         tabIndex={tabIndex}
         className={cn(
-          "relative flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-none focus-visible:ring-inset",
+          "relative flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain rounded-none focus-visible:ring-inset",
           belowBar && "scroll-pb-16",
         )}
       >

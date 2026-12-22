@@ -227,6 +227,7 @@ function Backlog({
     <>
       <DragArea
         ref={area}
+        name={`backlog/${project.id}`}
         selection={selection}
         canDrop={(_section, moving) => moving.every(lookup.canWrite)}
         onDrop={onDrop}

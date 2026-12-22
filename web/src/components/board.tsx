@@ -1,0 +1,45 @@
+import type { ReactNode } from "react";
+import type { Status } from "@/api/types";
+import { formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { StatusIcon } from "./issue-icons";
+
+/** Equal columns that fill the area together, and scroll sideways where a card would be too narrow. */
+export const boardColumns = (count: number) => ({
+  gridTemplateColumns: `repeat(${count}, minmax(17rem, 1fr))`,
+});
+
+/**
+ * Around columns that end together, one gutter from every edge. The box around it is a container
+ * as high as the area, so that a scroll bar lies in the free room below the columns.
+ */
+export const boardClass = "grid h-[100cqh] min-w-min grid-rows-[minmax(0,1fr)] gap-2 p-(--gutter)";
+
+/** The surface of a column or, with lanes, of a cell. */
+export const columnClass = "min-h-0 min-w-0 rounded-lg bg-muted/50";
+
+/** The room around the cards of a column. The upper 4 px lie below the end of its heading. */
+export const cardsClass = "px-2 pt-1";
+
+/** The heading of a column, which stays while its cards scroll. */
+export function ColumnHeading({
+  status,
+  count,
+  className,
+  children,
+}: {
+  status: Pick<Status, "name" | "category" | "color">;
+  count: number;
+  className?: string;
+  /** At the end of the line. */
+  children?: ReactNode;
+}) {
+  return (
+    <div className={cn("flex h-9 min-w-0 shrink-0 items-center gap-2 px-2", className)}>
+      <StatusIcon status={status} decorative />
+      <h2 className="truncate font-medium">{status.name}</h2>
+      <span className="text-muted-foreground text-xs tabular-nums">{formatNumber(count)}</span>
+      {children}
+    </div>
+  );
+}

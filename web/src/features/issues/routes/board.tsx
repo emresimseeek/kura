@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Archive, Ban, Ellipsis, IterationCw, Plus } from "lucide-react";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
   aboveFirst,
@@ -12,10 +12,16 @@ import {
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, ProjectDetail, Sprint, Status } from "@/api/types";
+import {
+  boardClass,
+  boardColumns,
+  ColumnHeading,
+  cardsClass,
+  columnClass,
+} from "@/components/board";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
-import { StatusIcon } from "@/components/issue-icons";
 import { Actions, ViewLine } from "@/components/layout";
 import { BoardSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -27,12 +33,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatDay, formatNumber, parseDay } from "@/lib/format";
+import { formatDay, parseDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
 import { BulkBar } from "../bulk-bar";
 import { DisplayChoice, DisplayMenu } from "../display-menu";
-import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag";
+import { DragArea, type DragAreaHandle, IssueCell, useDropState, useNear } from "../drag";
 import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, priorities, useIssueFilters } from "../filters";
 import { type IssueGroup, useGroups } from "../groups";
@@ -52,6 +58,16 @@ type LaneBy = (typeof lanes)[number];
 
 const storedLanes = persisted<string>("board-lanes", "none");
 const noItems: Issue[] = [];
+
+/** The folded lanes of each board, for who comes back to it. */
+const foldedLanes = new Map<string, ReadonlySet<string>>();
+
+/** Too little height for lanes that scroll inside an area that scrolls, such as a phone on its side. */
+const lowWindow = window.matchMedia("(height < 30rem)");
+const followHeight = (onChange: () => void) => {
+  lowWindow.addEventListener("change", onChange);
+  return () => lowWindow.removeEventListener("change", onChange);
+};
 
 export default function BoardRoute() {
   const workspace = useWorkspace();
@@ -97,6 +113,7 @@ export default function BoardRoute() {
       <>
         <CutOffNotice list={issues.data} />
         <Board
+          name={`board/${project.id}/${laneBy}/${JSON.stringify(filters)}`}
           project={project}
           issues={issues.data.items}
           epics={epics}
@@ -210,6 +227,8 @@ function SprintBar({ sprint, today }: { sprint: Sprint; today: string }) {
 const cellId = (laneId: string, statusId: string) => `${laneId}/${statusId}`;
 
 interface BoardProps {
+  /** Under which its scroll positions and folded lanes are kept. */
+  name: string;
   project: ProjectDetail;
   issues: Issue[];
   epics: Issue[] | undefined;
@@ -221,6 +240,7 @@ interface BoardProps {
 }
 
 function Board({
+  name,
   project,
   issues,
   epics,
@@ -234,7 +254,10 @@ function Board({
   const area = useRef<DragAreaHandle>(null);
   const move = useMoveIssue();
   const update = useUpdateIssue();
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
+    () => foldedLanes.get(name) ?? new Set(),
+  );
+  const low = useSyncExternalStore(followHeight, () => lowWindow.matches);
 
   const columns = project.statuses.filter((status) => status.category !== "backlog");
   const columnIds = new Set(columns.map((status) => status.id));
@@ -315,13 +338,43 @@ function Board({
     const next = new Set(collapsed);
     if (!next.delete(id)) next.add(id);
     setCollapsed(next);
+    foldedLanes.set(name, next);
   };
 
-  // Equal widths that fill the area, within the limits of a readable card.
-  const gridTemplateColumns = `repeat(${columns.length}, minmax(17rem, 25rem))`;
   const hidden = issues.length - shown.length;
-  const [firstLane] = groups;
   const single = laneBy === "none";
+  const counts = new Map<string, number>();
+  for (const issue of shown) counts.set(issue.status_id, (counts.get(issue.status_id) ?? 0) + 1);
+
+  /** cell is any cell of the column, because the rules are the same in every lane. */
+  const heading = (status: Status, cell: string, className?: string) => (
+    <ColumnHeader
+      key={status.id}
+      project={project}
+      status={status}
+      count={counts.get(status.id) ?? 0}
+      cell={cell}
+      create={create && { ...create, statusId: status.id }}
+      className={className}
+    />
+  );
+  const cellsOf = (lane: IssueGroup, row: number, props?: Partial<BoardCellProps>) =>
+    columns.map((status, column) => {
+      const id = cellId(lane.id, status.id);
+      return (
+        <BoardCell
+          key={status.id}
+          id={id}
+          row={row}
+          column={column}
+          label={cellName(id)}
+          items={cellItems(lane, status)}
+          itemProps={itemProps}
+          {...(single && { head: heading(status, id) })}
+          {...props}
+        />
+      );
+    });
 
   return (
     <>
@@ -342,76 +395,105 @@ function Board({
       )}
       <DragArea
         ref={area}
+        name={name}
         selection={selection}
         canDrop={canDrop}
         ordered={sort === "rank"}
         onDrop={onDrop}
         cellName={cellName}
         renderOverlay={(issue) => <CardFace {...itemProps(issue)} />}
-        // Below the headings of the columns and above the bar for selected issues.
-        className="scroll-pt-[calc(var(--gutter)+2.75rem)] scroll-pb-16"
+        className={cn(
+          "scroll-px-(--gutter)",
+          // What the bar for selected issues covers of the columns: one line, or two if narrow.
+          selection.issues.length > 0 ? "[--bar:3.5rem] @max-3xl:[--bar:5.75rem]" : "[--bar:0px]",
+          single
+            ? "overflow-y-hidden"
+            : // Below the headings of the columns and above that bar.
+              "scroll-pt-[calc(var(--gutter)+3.25rem)] scroll-pb-[calc(var(--gutter)+var(--bar))]",
+        )}
       >
-        {/* As wide as the area, or as the narrowest columns when they need more. */}
-        <div className="flex min-h-full min-w-min flex-col">
-          <div
-            className={cn(
-              "sticky top-0 z-20 grid gap-2 bg-background px-(--gutter) pt-(--gutter)",
-              !single && "pb-4",
-            )}
-            style={{ gridTemplateColumns }}
-          >
-            {columns.map((status) => (
-              <ColumnHeader
-                key={status.id}
-                project={project}
-                status={status}
-                count={shown.filter((issue) => issue.status_id === status.id).length}
-                cell={cellId(firstLane?.id ?? "", status.id)}
-                single={single}
-                create={create && { ...create, statusId: status.id }}
-              />
-            ))}
+        {single ? (
+          <div className={boardClass} style={boardColumns(columns.length)}>
+            {groups.map((lane, row) => cellsOf(lane, row))}
           </div>
-          {groups.map((lane, row) => (
-            <div key={lane.id} className={cn("flex flex-col", single && "flex-1")}>
-              {!single && (
-                <GroupHeading
-                  group={lane}
-                  open={!collapsed.has(lane.id)}
-                  onToggle={() => toggle(lane.id)}
-                  className={"sticky left-0 w-[min(100%,100cqw)] border-t"}
-                />
-              )}
-              {!collapsed.has(lane.id) && (
-                <div
-                  className={cn(
-                    "grid flex-1 gap-2 px-(--gutter)",
-                    !single && "py-4",
-                    row === groups.length - 1 && "pb-(--gutter)",
-                  )}
-                  style={{ gridTemplateColumns }}
-                >
-                  {columns.map((status, column) => (
-                    <BoardCell
-                      key={status.id}
-                      id={cellId(lane.id, status.id)}
-                      row={row}
-                      column={column}
-                      label={cellName(cellId(lane.id, status.id))}
-                      // Without lanes a column and its heading are one box.
-                      className={single ? "rounded-t-none" : "pt-2"}
-                      items={cellItems(lane, status)}
-                      itemProps={itemProps}
-                    />
-                  ))}
-                </div>
+        ) : (
+          // As wide as the area, or as the narrowest columns when they need more.
+          <div className="flex min-w-min flex-col pb-[calc(var(--gutter)-1rem+var(--bar))]">
+            <div
+              className={cn("sticky top-0 z-20 bg-background pt-(--gutter) pb-4", laneClass)}
+              style={boardColumns(columns.length)}
+            >
+              {columns.map((status) =>
+                heading(status, cellId(groups[0]?.id ?? "", status.id), columnClass),
               )}
             </div>
-          ))}
-        </div>
+            {groups.map((lane, row) => (
+              <Lane
+                key={lane.id}
+                lane={lane}
+                open={!collapsed.has(lane.id)}
+                onToggle={() => toggle(lane.id)}
+                columns={columns.length}
+                low={low}
+              >
+                {(near) => cellsOf(lane, row, { scrolls: !low, idle: !low && !near })}
+              </Lane>
+            ))}
+          </div>
+        )}
       </DragArea>
-      <BulkBar selection={selection} lookup={lookup} />
+      <BulkBar selection={selection} lookup={lookup} className="bottom-(--gutter)" />
     </>
+  );
+}
+
+/** The columns of a lane. A scroll bar of the area takes its room from the free room beside them. */
+const laneClass = "grid gap-2 pr-[calc(var(--gutter)-max(0px,100cqw-100%))] pl-(--gutter)";
+
+/**
+ * One group of issues across all columns. It is as high as its longest cell, up to a part of the
+ * area, so that the next lane can be seen. Longer cells scroll by themselves.
+ */
+function Lane({
+  lane,
+  open,
+  onToggle,
+  columns,
+  low,
+  children,
+}: {
+  lane: IssueGroup;
+  open: boolean;
+  onToggle: () => void;
+  columns: number;
+  /** Then only the area scrolls. */
+  low: boolean;
+  children: (near: boolean) => ReactNode;
+}) {
+  const [ref, near] = useNear();
+  return (
+    <section aria-label={lane.title} className="flex flex-col">
+      <GroupHeading
+        group={lane}
+        open={open}
+        onToggle={onToggle}
+        className="sticky left-0 w-[min(100%,100cqw)] border-t"
+      />
+      {open && (
+        <div ref={ref} className="py-4">
+          <div
+            className={cn(
+              laneClass,
+              "grid-rows-[minmax(0,1fr)]",
+              !low && "max-h-[max(16rem,60cqh)]",
+            )}
+            style={boardColumns(columns)}
+          >
+            {children(near)}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -445,31 +527,21 @@ function ColumnHeader({
   status,
   count,
   cell,
-  single,
   create,
+  className,
 }: {
   project: ProjectDetail;
   status: Status;
   count: number;
-  /** The issues follow at once, not under the heading of a lane. */
-  single: boolean;
-  /** Any cell of the column, because the rules are the same in every lane. */
   cell: string;
   create: NewIssueOptions | null;
+  className?: string;
 }) {
   const { dragging, allowed } = useDropState(cell);
   return (
-    <div
-      className={cn(
-        "flex h-9 min-w-0 items-center gap-2 rounded-lg bg-muted/50 px-2",
-        single && "rounded-b-none",
-      )}
-    >
-      <StatusIcon status={status} decorative />
-      <h2 className="truncate font-medium">{status.name}</h2>
-      <span className="text-muted-foreground text-xs tabular-nums">{formatNumber(count)}</span>
+    <ColumnHeading status={status} count={count} className={className}>
       {dragging && !allowed ? (
-        <span className="ml-auto flex items-center gap-1 text-muted-foreground text-xs">
+        <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground text-xs">
           <Ban aria-hidden="true" className="size-3.5" />
           {t("issues.board.refused")}
         </span>
@@ -486,7 +558,7 @@ function ColumnHeader({
           </Actions>
         )
       )}
-    </div>
+    </ColumnHeading>
   );
 }
 
@@ -517,33 +589,45 @@ function ColumnMenu({ project, status }: { project: ProjectDetail; status: Statu
   );
 }
 
-function BoardCell({
-  id,
-  itemProps,
-  className,
-  ...cell
-}: {
+interface BoardCellProps {
   id: string;
   row: number;
   column: number;
   label: string;
   items: Issue[];
   itemProps: ReturnType<typeof useIssueItems>["itemProps"];
-  className?: string;
-}) {
+  /** Without lanes a column and its heading are one box. */
+  head?: ReactNode;
+  scrolls?: boolean;
+  idle?: boolean;
+}
+
+function BoardCell({ id, itemProps, head, scrolls = true, ...cell }: BoardCellProps) {
   const { allowed } = useDropState(id);
   return (
     <IssueCell
       {...cell}
       id={id}
+      head={head}
+      scrolls={scrolls}
       estimate={cardHeight}
       gap={8}
       render={(issue) => <IssueCard {...itemProps(issue)} />}
       className={cn(
-        "min-h-20 min-w-0 rounded-lg bg-muted/50 px-2 pb-10 data-over:ring-2 data-over:ring-ring",
-        !allowed && "opacity-40",
-        className,
+        columnClass,
+        "data-over:ring-2 data-over:ring-ring",
+        !head && "min-h-20",
+        !head && !allowed && "opacity-40",
+        !scrolls && "p-2",
       )}
+      scrollerClassName={cn(
+        head
+          ? "-mt-1 scroll-pt-1 scroll-pb-[max(0.5rem,var(--bar))]"
+          : // At the end of a cell the lanes go on.
+            "scroll-py-2 overscroll-auto",
+        head && !allowed && "opacity-40",
+      )}
+      contentClassName={head ? cn(cardsClass, "pb-[max(0.5rem,var(--bar))]") : "p-2"}
     />
   );
 }

@@ -60,9 +60,9 @@ export function focusedIssue(): string | undefined {
   return holder?.querySelector<HTMLElement>("[data-issue]")?.dataset.issue;
 }
 
-export function focusIssue(id: string): boolean {
+export function focusIssue(id: string, options?: FocusOptions): boolean {
   const link = document.querySelector<HTMLElement>(`[data-issue="${CSS.escape(id)}"]`);
-  link?.focus();
+  link?.focus(options);
   return link !== null;
 }
 

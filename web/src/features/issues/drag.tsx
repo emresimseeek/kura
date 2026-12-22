@@ -3,13 +3,13 @@ import {
   type Announcements,
   DndContext,
   type DragEndEvent,
-  type DragMoveEvent,
   DragOverlay,
   type DragStartEvent,
   KeyboardCode,
   type KeyboardCoordinateGetter,
   KeyboardSensor,
   type KeyboardSensorOptions,
+  type KeyboardSensorProps,
   MouseSensor,
   TouchSensor,
   useDndContext,
@@ -17,7 +17,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import {
   createContext,
   type ReactNode,
@@ -46,12 +46,16 @@ interface Cell {
   row: number;
   column: number;
   items: Issue[];
+  /** The box of the cell that scrolls its issues. Without one they scroll with the area. */
+  own: HTMLElement | null;
   box: () => DOMRect | undefined;
   /** The place between issues at a height in the window: 0 is before the first one. */
   slotAt: (y: number) => number;
   /** A height in the window that leads to a place. */
   heightOf: (slot: number) => number;
   scrollTo: (index: number) => void;
+  /** Scrolls as little as needed until a place between the issues is in sight. */
+  show: (slot: number) => void;
 }
 
 interface Target {
@@ -60,6 +64,7 @@ interface Target {
 }
 
 interface Area {
+  name: string;
   scroller: HTMLElement | null;
   /** Changes whenever a cell changes its size, because that moves the cells below it. */
   layout: number;
@@ -74,6 +79,12 @@ interface Area {
 const AreaContext = createContext<Area | null>(null);
 const MovingContext = createContext<ReadonlySet<string>>(new Set());
 
+/**
+ * Where areas and cells were scrolled to, and how high their issues were. Who comes back to a
+ * screen finds it as it was.
+ */
+const kept = new Map<string, { left: number; top: number; items: VirtualItem[] }>();
+
 export interface DragAreaHandle {
   /** Scrolls until the issue is rendered. */
   reveal: (id: string) => void;
@@ -81,6 +92,8 @@ export interface DragAreaHandle {
 
 interface DragAreaProps {
   ref: Ref<DragAreaHandle>;
+  /** Under which its scroll positions are kept while other screens are open. */
+  name: string;
   /** Dragging a selected issue takes the whole selection along. */
   selection: Selection;
   /** Cells that refuse these issues are no drop targets. */
@@ -120,6 +133,24 @@ const keyboardOptions: KeyboardSensorOptions = {
     end: [KeyboardCode.Space, KeyboardCode.Enter],
   },
 };
+
+/**
+ * Moves an issue with the arrow keys. The one it is made from scrolls too, but only what is around
+ * the place the issue came from. Here the coordinates come with everything scrolled already.
+ */
+class PlaceKeyboardSensor extends KeyboardSensor {
+  constructor(props: KeyboardSensorProps) {
+    const { context } = props;
+    super({
+      ...props,
+      context: {
+        get current() {
+          return { ...context.current, scrollableAncestors: [] };
+        },
+      },
+    });
+  }
+}
 
 /**
  * Lets the keys of a drag through one after the other. Picking an issue up and each move take a
@@ -188,6 +219,63 @@ function WhenMeasured({ run }: { run: () => void }) {
   return null;
 }
 
+/** Near an edge, in pixels, dragging scrolls: this many in a second at most. */
+const edge = { room: 64, speed: 1100 };
+
+interface Pointer {
+  x: number;
+  y: number;
+  /** How far it has been to each side since the drag began. */
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+function pointerAt(event: Event): { x: number; y: number } | null {
+  const from = "touches" in event ? (event as TouchEvent).touches[0] : (event as MouseEvent);
+  return from ? { x: from.clientX, y: from.clientY } : null;
+}
+
+/**
+ * How much a pointer between two edges pulls: from -1 at the first one to 1 at the last one. It
+ * has to move towards an edge first, so that nothing runs off when an issue is picked up there.
+ */
+function pull(at: number, from: number, to: number, [least, most]: [number, number]): number {
+  const room = Math.min(edge.room, (to - from) / 5);
+  const moved = 8;
+  if (at < from + room && most - at >= moved) return -Math.min(1, (from + room - at) / room);
+  if (at > to - room && at - least >= moved) return Math.min(1, (at - to + room) / room);
+  return 0;
+}
+
+/** Scrolls to one side if there is more, and says whether there was. */
+function scrollOn(element: HTMLElement, side: "scrollLeft" | "scrollTop", by: number): boolean {
+  const before = element[side];
+  element[side] += by;
+  return element[side] !== before;
+}
+
+/** The part of a scroll box that nothing covers, as its scroll padding says. */
+function freeView(element: HTMLElement) {
+  const { left, right, top, bottom } = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  // "auto" without any.
+  const padding = (value: string) => Number.parseFloat(value) || 0;
+  return {
+    left: left + padding(style.scrollPaddingLeft),
+    right: right - padding(style.scrollPaddingRight),
+    top: top + padding(style.scrollPaddingTop),
+    bottom: bottom - padding(style.scrollPaddingBottom),
+  };
+}
+
+/** How far to scroll for a stretch to be between two edges. The start wins if it is too long. */
+function distance(start: number, end: number, from: number, to: number): number {
+  if (start < from || end - start > to - from) return start - from;
+  return Math.max(0, end - to);
+}
+
 const issueOf = (active: Active) => active.data.current?.issue as Issue | undefined;
 
 function contains(box: DOMRect | undefined, x: number, y: number): boolean {
@@ -195,11 +283,13 @@ function contains(box: DOMRect | undefined, x: number, y: number): boolean {
 }
 
 /**
- * The scrolling part of the board and the backlog. The place to drop is worked out from the
+ * The scrolling part of the board and the backlog. Its cells scroll with it or by themselves, and
+ * dragging near an edge scrolls whatever goes on there. The place to drop is worked out from the
  * measured positions of all issues, so it is exact even next to issues that are not rendered.
  */
 export function DragArea({
   ref,
+  name,
   selection,
   canDrop,
   ordered = true,
@@ -228,6 +318,30 @@ export function DragArea({
   // The keyboard asks the functions of the render in which the drag began.
   const taken = useRef<Issue[]>([]);
   const keys = useRef<ReturnType<typeof queueKeys> | null>(null);
+  const pointer = useRef<Pointer | null>(null);
+  const dragged = useRef<Active["rect"] | null>(null);
+  /** Where the mouse or a finger took an issue. Null while nothing or a key drags. */
+  const [grip, setGrip] = useState<{ x: number; y: number } | null>(null);
+
+  const latestName = useRef(name);
+  useLayoutEffect(() => {
+    latestName.current = name;
+  }, [name]);
+  const [attach] = useState(() => (element: HTMLDivElement) => {
+    const before = kept.get(name);
+    // The cells are as high as they were, so there is enough to scroll.
+    if (before) element.scrollTo(before.left, before.top);
+    setScroller(element);
+    return () => {
+      kept.set(latestName.current, {
+        left: element.scrollLeft,
+        top: element.scrollTop,
+        items: [],
+      });
+      setScroller(null);
+    };
+  });
+  useOpenIssueInSight(scroller);
 
   useEffect(() => () => observer.disconnect(), [observer]);
   useEffect(() => () => keys.current?.stop(), []);
@@ -241,6 +355,7 @@ export function DragArea({
     },
   }));
 
+  const [announcement, setAnnouncement] = useState("");
   const aim = (next: Target | null) => {
     if (latest.current?.cell === next?.cell && latest.current?.slot === next?.slot) return;
     latest.current = next;
@@ -253,26 +368,119 @@ export function DragArea({
     taken.current = selection.has(issue.id) ? selection.issues : [issue];
     setActive(issue);
     setMoving(taken.current);
+    dragged.current = event.active.rect;
     if (event.activatorEvent instanceof KeyboardEvent) keys.current = queueKeys();
+    else setGrip(pointerAt(event.activatorEvent));
     for (const [id, cell] of cells) {
       const slot = cell.items.findIndex((item) => item.id === issue.id);
       if (slot >= 0) aim({ cell: id, slot });
     }
   };
 
-  const follow = (event: DragMoveEvent) => {
-    const rect = event.active.rect.current.translated;
-    if (!rect) return;
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
-    const found = [...cells].find(([, cell]) => contains(cell.box(), x, y));
-    const slot = ordered ? found?.[1].slotAt(y) : 0;
-    aim(found && canDrop(found[0], moving) ? { cell: found[0], slot: slot ?? 0 } : null);
+  /** The cell at a point of the window. One row of cells that scroll takes the whole height. */
+  const cellAt = (x: number, y: number) => {
+    const row = [...cells.values()].every((cell) => cell.row === 0 && cell.own !== null);
+    return [...cells].find(([, cell]) => {
+      const box = cell.box();
+      return contains(box, x, row && box ? box.top : y);
+    });
   };
+
+  /** Aims at the place below the middle of the dragged issue, or below the pointer. */
+  const aimAtPointer = () => {
+    const rect = dragged.current?.current.translated;
+    const at = pointer.current;
+    if (!rect || !at || !scroller) return;
+    const view = scroller.getBoundingClientRect();
+    if (!contains(view, at.x, at.y)) return aim(null);
+    const y = Math.min(view.bottom, Math.max(view.top, rect.top + rect.height / 2));
+    const found = cellAt(rect.left + rect.width / 2, y) ?? cellAt(at.x, y) ?? cellAt(at.x, at.y);
+    if (!found || !canDrop(found[0], moving)) return aim(null);
+    aim({ cell: found[0], slot: ordered ? found[1].slotAt(y) : 0 });
+  };
+
+  /** Scrolls the area and the cell below the pointer while it is near their edges. */
+  const scrollAlong = (rest: { x: number; y: number }, seconds: number) => {
+    const at = pointer.current;
+    if (!at || !scroller) return;
+    /** Whole pixels only. What is left of them counts in the next frame. */
+    const step = (side: "x" | "y", force: number) => {
+      rest[side] = force === 0 ? 0 : rest[side] + force * edge.speed * seconds;
+      const whole = Math.trunc(rest[side]);
+      rest[side] -= whole;
+      return whole;
+    };
+    const view = freeView(scroller);
+    const down: [number, number] = [at.top, at.bottom];
+    scrollOn(
+      scroller,
+      "scrollLeft",
+      step("x", pull(at.x, view.left, view.right, [at.left, at.right])),
+    );
+    const outer = pull(at.y, view.top, view.bottom, down);
+    const goesOn =
+      outer < 0
+        ? scroller.scrollTop > 0
+        : scroller.scrollTop < scroller.scrollHeight - scroller.clientHeight - 1;
+    if (outer !== 0 && goesOn && getComputedStyle(scroller).overflowY !== "hidden") {
+      scrollOn(scroller, "scrollTop", step("y", outer));
+      return;
+    }
+    const found = cellAt(at.x, at.y);
+    const own = found?.[1].own;
+    if (!found || !own || !canDrop(found[0], moving)) return;
+    const box = own.getBoundingClientRect();
+    const inner = pull(at.y, Math.max(box.top, view.top), Math.min(box.bottom, view.bottom), down);
+    scrollOn(own, "scrollTop", step("y", inner));
+  };
+
+  const onFrame = useEffectEvent(scrollAlong);
+  const onScroll = useEffectEvent(aimAtPointer);
+  useEffect(() => {
+    if (!grip || !scroller) return;
+    const { x, y } = grip;
+    pointer.current = { x, y, left: x, right: x, top: y, bottom: y };
+    const onMove = (event: Event) => {
+      const next = pointerAt(event);
+      const before = pointer.current;
+      if (!next || !before) return;
+      pointer.current = {
+        ...next,
+        left: Math.min(before.left, next.x),
+        right: Math.max(before.right, next.x),
+        top: Math.min(before.top, next.y),
+        bottom: Math.max(before.bottom, next.y),
+      };
+    };
+    const rest = { x: 0, y: 0 };
+    let last = performance.now();
+    let frame = requestAnimationFrame(function run(now) {
+      // After a pause it goes on slowly instead of jumping.
+      onFrame(rest, Math.min(0.05, Math.max(0, now - last) / 1000));
+      last = now;
+      frame = requestAnimationFrame(run);
+    });
+    // Also when the wheel scrolls, the place below the pointer is another one.
+    const scrolled = () => onScroll();
+    const listen = { capture: true, passive: true };
+    window.addEventListener("mousemove", onMove, listen);
+    window.addEventListener("touchmove", onMove, listen);
+    scroller.addEventListener("scroll", scrolled, listen);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("mousemove", onMove, listen);
+      window.removeEventListener("touchmove", onMove, listen);
+      scroller.removeEventListener("scroll", scrolled, listen);
+      pointer.current = null;
+    };
+  }, [grip, scroller]);
 
   const stop = () => {
     keys.current?.stop();
     keys.current = null;
+    dragged.current = null;
+    setGrip(null);
+    setAnnouncement("");
     setActive(null);
     setMoving([]);
     aim(null);
@@ -332,15 +540,18 @@ export function DragArea({
       else if (vertical) slot = step > 0 ? 0 : found.items.length;
       else slot = Math.min(slot, found.items.length);
     }
+    next.show(slot);
     const box = next.box();
     if (!box) return;
+    const name = [...cells].find(([, item]) => item === next)?.[0];
+    if (name !== undefined) aim({ cell: name, slot: ordered ? slot : 0 });
+    setAnnouncement(describePlace(taken.current.find((issue) => issue.id === id)?.key ?? ""));
     return {
       x: box.left + (box.width - rect.width) / 2,
       y: next.heightOf(slot) - rect.height / 2,
     };
   };
 
-  const [announcement, setAnnouncement] = useState("");
   /** Moves the issue with the focus, or the whole selection, by one place or to the next cell. */
   const moveBy = (horizontal: boolean, step: number) => {
     const id = focusedIssue();
@@ -401,7 +612,7 @@ export function DragArea({
   const sensors = useSensors(
     useSensor(MouseSensor, mouseOptions),
     useSensor(TouchSensor, touchOptions),
-    useSensor(KeyboardSensor, keyboard),
+    useSensor(PlaceKeyboardSensor, keyboard),
   );
 
   const describePlace = (key: string) => {
@@ -413,7 +624,9 @@ export function DragArea({
   };
   const announcements: Announcements = {
     onDragStart: (event) => t("issues.drag.started", { key: issueOf(event.active)?.key ?? "" }),
-    onDragMove: (event) => describePlace(issueOf(event.active)?.key ?? ""),
+    // The keys say it themselves, because scrolling alone can bring the next place.
+    onDragMove: (event) =>
+      keys.current ? undefined : describePlace(issueOf(event.active)?.key ?? ""),
     onDragOver: () => undefined,
     onDragEnd: (event) => t("issues.drag.dropped", { key: issueOf(event.active)?.key ?? "" }),
     onDragCancel: (event) => t("issues.drag.cancelled", { key: issueOf(event.active)?.key ?? "" }),
@@ -421,6 +634,7 @@ export function DragArea({
 
   const activeId = active?.id ?? null;
   const area: Area = {
+    name,
     scroller,
     layout,
     observer,
@@ -440,18 +654,23 @@ export function DragArea({
         screenReaderInstructions: { draggable: t("issues.drag.instructions") },
       }}
       onDragStart={start}
-      onDragMove={follow}
+      onDragMove={() => aimAtPointer()}
+      // It would scroll only what is around the place the issue came from.
+      autoScroll={false}
       onDragEnd={drop}
       onDragCancel={stop}
     >
       <WhenMeasured run={() => keys.current?.ready()} />
       <AreaContext value={area}>
         <MovingContext value={movingIds}>
-          <div
-            ref={setScroller}
-            className={cn("relative min-h-0 flex-1 overflow-auto overscroll-contain", className)}
-          >
-            {children}
+          {/* Inside, 100cqw and 100cqh are the size of the area, also beside scroll bars. */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]">
+            <div
+              ref={attach}
+              className={cn("relative min-h-0 flex-1 overflow-auto overscroll-contain", className)}
+            >
+              {children}
+            </div>
           </div>
         </MovingContext>
       </AreaContext>
@@ -478,6 +697,68 @@ export function DragArea({
   );
 }
 
+/**
+ * An issue that opens beside the area takes room from it. The column of that issue stays in sight,
+ * and once there is room again the area goes back to where it was.
+ */
+function useOpenIssueInSight(scroller: HTMLElement | null) {
+  useEffect(() => {
+    if (!scroller) return;
+    let width = scroller.clientWidth;
+    let moved: { from: number; to: number } | null = null;
+    const observer = new ResizeObserver(() => {
+      const before = width;
+      width = scroller.clientWidth;
+      if (width < before) {
+        const box = scroller
+          .querySelector("[data-issue][aria-current]")
+          ?.closest("[data-cell]")
+          ?.getBoundingClientRect();
+        if (!box) return;
+        const from = moved?.from ?? scroller.scrollLeft;
+        const view = freeView(scroller);
+        const by = distance(box.left, box.right, view.left, view.right);
+        if (by !== 0 && scrollOn(scroller, "scrollLeft", by)) {
+          moved = { from, to: scroller.scrollLeft };
+        }
+      } else if (width > before && moved) {
+        // Not when someone went somewhere else meanwhile.
+        const end = scroller.scrollWidth - scroller.clientWidth;
+        if (Math.abs(scroller.scrollLeft - Math.min(moved.to, end)) <= 1) {
+          scroller.scrollLeft = moved.from;
+        }
+        moved = null;
+      }
+    });
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [scroller]);
+}
+
+/**
+ * Whether something in the area is in sight or less than one height of the area away. Cells further
+ * off can be idle.
+ */
+export function useNear(): [ref: (element: HTMLElement | null) => void, near: boolean] {
+  const { scroller } = useArea();
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  const [near, setNear] = useState(false);
+  useLayoutEffect(() => {
+    if (!element || !scroller) return;
+    // At once, or the first picture would have empty cells.
+    const box = element.getBoundingClientRect();
+    const view = scroller.getBoundingClientRect();
+    setNear(box.top < view.bottom + view.height && box.bottom > view.top - view.height);
+    const observer = new IntersectionObserver(
+      (entries) => setNear(entries.at(-1)?.isIntersecting ?? false),
+      { root: scroller, rootMargin: "100% 0px" },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element, scroller]);
+  return [setElement, near];
+}
+
 function useArea(): Area {
   const area = use(AreaContext);
   if (!area) throw new Error("IssueCell needs a DragArea around it");
@@ -502,6 +783,16 @@ interface IssueCellProps {
   render: (issue: Issue) => ReactNode;
   label: string;
   className?: string;
+  /** The issues scroll inside the cell, which takes its height from what is around it. */
+  scrolls?: boolean;
+  /** Stays above the issues of a cell that scrolls. */
+  head?: ReactNode;
+  /** Of the box that scrolls. */
+  scrollerClassName?: string;
+  /** Of what scrolls, for example the room around the issues. */
+  contentClassName?: string;
+  /** Out of sight: the cell keeps its height but renders no issues. */
+  idle?: boolean;
 }
 
 /** A list of issues that takes dropped ones and renders only what is visible. */
@@ -515,59 +806,114 @@ export function IssueCell({
   render,
   label,
   className,
+  scrolls = false,
+  head,
+  scrollerClassName,
+  contentClassName,
+  idle = false,
 }: IssueCellProps) {
   const area = useArea();
   const { cells, observer, scroller } = area;
   const boxRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const [own, setOwn] = useState<HTMLElement | null>(null);
   const [margin, setMargin] = useState(0);
-  const activeIndex = area.active ? items.findIndex((issue) => issue.id === area.active) : -1;
+  /** The issue that somebody looks for. It is rendered wherever it is, so that it takes the focus. */
+  const [wanted, setWanted] = useState<string>();
+  const indexOf = (issueId: string | null | undefined) =>
+    issueId ? items.findIndex((issue) => issue.id === issueId) : -1;
+  const activeIndex = indexOf(area.active);
+  const wantedIndex = indexOf(wanted);
+
+  const keptName = `${area.name}:${id}`;
+  const [before] = useState(() => ({
+    top: kept.get(scrolls ? keptName : area.name)?.top ?? 0,
+    items: kept.get(keptName)?.items ?? [],
+  }));
 
   const virtualizer = useVirtualizer({
     count: items.length,
-    getScrollElement: () => scroller,
+    getScrollElement: () => (scrolls ? own : scroller),
     estimateSize: () => estimate,
     getItemKey: (index) => items[index]?.id ?? index,
     gap,
     overscan: 6,
-    scrollMargin: margin,
+    scrollMargin: scrolls ? 0 : margin,
+    initialOffset: before.top,
+    initialMeasurementsCache: before.items,
     useFlushSync: false,
     rangeExtractor: (range) => {
-      const visible = defaultRangeExtractor(range);
+      const visible = idle ? [] : defaultRangeExtractor(range);
       // The dragged issue must stay in the page, or the drag would end.
-      if (activeIndex < 0 || visible.includes(activeIndex)) return visible;
-      return [...visible, activeIndex].sort((a, b) => a - b);
+      const held = [activeIndex, wantedIndex].filter(
+        (index) => index >= 0 && !visible.includes(index),
+      );
+      if (held.length === 0) return visible;
+      return [...new Set([...visible, ...held])].sort((a, b) => a - b);
     },
   });
+
+  const keep = useEffectEvent(() => {
+    kept.set(keptName, { left: 0, top: own?.scrollTop ?? 0, items: virtualizer.takeSnapshot() });
+  });
+  useLayoutEffect(() => () => keep(), []);
 
   // Not after scrolling, which moves nothing in the area and renders this many times a second.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another area or list moves the cell
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (!list || !scroller) return;
+    if (scrolls || !list || !scroller) return;
     const top = list.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     setMargin(Math.round(top + scroller.scrollTop));
-  }, [scroller, area, items]);
+  }, [scrolls, scroller, area, items]);
 
   useLayoutEffect(() => {
     const places = virtualizer.measurementsCache;
+    const first = scrolls ? 0 : margin;
     const top = () => listRef.current?.getBoundingClientRect().top ?? 0;
+    const heightOf = (slot: number) => {
+      const place = places[slot];
+      const last = places.at(-1);
+      return top() + 1 + (place ? place.start - first : last ? last.end - first : 0);
+    };
     cells.set(id, {
       row,
       column,
       items,
+      own,
       box: () => boxRef.current?.getBoundingClientRect(),
       slotAt: (y) => {
-        const offset = y - top() + margin;
+        // Above and below the box are the first and the last place that can be seen.
+        const view = own?.getBoundingClientRect();
+        const seen = view ? Math.min(view.bottom, Math.max(view.top, y)) : y;
+        const offset = seen - top() + first;
         const slot = places.findIndex((place) => offset < (place.start + place.end) / 2);
         return slot < 0 ? items.length : slot;
       },
-      heightOf: (slot) => {
-        const place = places[slot];
-        const last = places.at(-1);
-        return top() + 1 + (place ? place.start - margin : last ? last.end - margin : 0);
+      heightOf,
+      scrollTo: (index) => {
+        setWanted(items[index]?.id);
+        virtualizer.scrollToIndex(index, { align: "center" });
+        if (own) boxRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
       },
-      scrollTo: (index) => virtualizer.scrollToIndex(index, { align: "center" }),
+      show: (slot) => {
+        const box = boxRef.current;
+        if (!box || !scroller) return;
+        // The issues beside the place can be seen as well.
+        const room = (view: { top: number; bottom: number }) =>
+          Math.min(estimate + gap, (view.bottom - view.top) / 3);
+        if (own) {
+          const view = own.getBoundingClientRect();
+          const y = heightOf(slot);
+          own.scrollTop += distance(y - room(view), y + room(view), view.top, view.bottom);
+        }
+        const view = freeView(scroller);
+        const cell = box.getBoundingClientRect();
+        const y = heightOf(slot);
+        const [from, to] = own ? [cell.top, cell.bottom] : [y - room(view), y + room(view)];
+        scroller.scrollTop += distance(from, to, view.top, view.bottom);
+        scroller.scrollLeft += distance(cell.left, cell.right, view.left, view.right);
+      },
     });
   });
 
@@ -575,53 +921,72 @@ export function IssueCell({
 
   useEffect(() => {
     const box = boxRef.current;
-    if (!box) return;
+    // The size of a cell that scrolls has nothing to do with where its issues are.
+    if (!box || scrolls) return;
     observer.observe(box);
     return () => observer.unobserve(box);
-  }, [observer]);
+  }, [observer, scrolls]);
 
   const over = area.target?.cell === id;
   const slot = over && area.ordered ? (area.target?.slot ?? null) : null;
   const end = virtualizer.getTotalSize();
-  const before = slot === null ? undefined : virtualizer.measurementsCache[slot];
+  const beforeSlot = slot === null ? undefined : virtualizer.measurementsCache[slot];
+  const first = scrolls ? 0 : margin;
+
+  const list = (
+    <ul ref={listRef} aria-label={label} className="relative" style={{ height: Math.max(end, 1) }}>
+      {virtualizer.getVirtualItems().map((item) => {
+        const issue = items[item.index];
+        return (
+          issue && (
+            <li
+              key={item.key}
+              ref={virtualizer.measureElement}
+              data-index={item.index}
+              className="absolute inset-x-0 top-0"
+              style={{ transform: `translateY(${item.start - first}px)` }}
+            >
+              {render(issue)}
+            </li>
+          )
+        );
+      })}
+      {slot !== null && (
+        <li
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 z-20 h-0.5 rounded-full bg-primary"
+          style={{ top: beforeSlot ? beforeSlot.start - first - gap / 2 - 1 : end + gap / 2 - 1 }}
+        />
+      )}
+    </ul>
+  );
 
   return (
     <div
       ref={boxRef}
+      data-cell=""
       // Without an order the whole cell is the target, unless the issue is in it already.
       data-over={(over && !area.ordered && activeIndex < 0) || undefined}
-      className={className}
+      className={cn(scrolls && "flex flex-col", className)}
     >
-      <ul
-        ref={listRef}
-        aria-label={label}
-        className="relative"
-        style={{ height: Math.max(end, 1) }}
-      >
-        {virtualizer.getVirtualItems().map((item) => {
-          const issue = items[item.index];
-          return (
-            issue && (
-              <li
-                key={item.key}
-                ref={virtualizer.measureElement}
-                data-index={item.index}
-                className="absolute inset-x-0 top-0"
-                style={{ transform: `translateY(${item.start - margin}px)` }}
-              >
-                {render(issue)}
-              </li>
-            )
-          );
-        })}
-        {slot !== null && (
-          <li
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 z-20 h-0.5 rounded-full bg-primary"
-            style={{ top: before ? before.start - margin - gap / 2 - 1 : end + gap / 2 - 1 }}
-          />
-        )}
-      </ul>
+      {head}
+      {scrolls ? (
+        <div className="flex min-h-0 flex-1 flex-col [container-type:inline-size]">
+          <div
+            ref={setOwn}
+            tabIndex={-1}
+            // Only down: a swipe to the side moves the area around it.
+            className={cn(
+              "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain rounded-none",
+              scrollerClassName,
+            )}
+          >
+            <div className={cn("beside-scrollbar", contentClassName)}>{list}</div>
+          </div>
+        </div>
+      ) : (
+        list
+      )}
     </div>
   );
 }
