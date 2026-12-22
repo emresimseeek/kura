@@ -108,6 +108,7 @@ func openSQLite(ctx context.Context, path string) (*DB, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 	x.SetMaxOpenConns(4)
+	x.SetMaxIdleConns(4) // A new connection reads the whole schema first.
 	if err := x.PingContext(ctx); err != nil {
 		x.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)

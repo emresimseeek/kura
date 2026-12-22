@@ -79,6 +79,7 @@ All notable changes are listed here. The format follows
   next version while you are at it. The keyboard goes on where it was after issues are added or taken out.
 - Agents create a release together with its tasks in one step with `save_release`. When it fails, no empty
   release is left behind.
+- On SQLite, several requests at the same time need less work, because connections to the database stay open.
 
 ### Fixed
 
