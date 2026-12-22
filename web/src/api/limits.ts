@@ -11,6 +11,8 @@ export const limits = {
   textBytes: 500_000,
   /** A whole JSON request, in bytes. */
   requestBytes: 2 * 1024 * 1024,
+  /** An import file, whatever max_upload_bytes is. */
+  importBytes: 64 * 1024 * 1024,
   passwordMinBytes: 10,
   passwordMaxBytes: 512,
   workspaceSlug: 40,

@@ -60,7 +60,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/kura.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/kura.example.com/privkey.pem;
 
-    client_max_body_size 30m;   # a little above KURA_MAX_UPLOAD_MB
+    client_max_body_size 70m;   # above KURA_MAX_UPLOAD_MB and the 64 MB of an import
 
     location / {
         proxy_pass http://127.0.0.1:8080;

@@ -191,6 +191,9 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 		limit := int64(maxJSON)
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
 			limit = srv.s.Cfg.MaxUploadBytes + 1<<20
+			if strings.HasPrefix(r.URL.Path, prefix+"/workspaces/") && strings.HasSuffix(r.URL.Path, "/import") {
+				limit = maxImportRequest
+			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)

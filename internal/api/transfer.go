@@ -21,25 +21,36 @@ func (r *router) send(w http.ResponseWriter, d service.Download, disposition str
 	}
 }
 
+var errImportTooLarge = &service.Error{Status: http.StatusRequestEntityTooLarge, Code: "too_large", Message: "The file is too large"}
+
+// maxImportRequest leaves room for the other fields and the form itself.
+const maxImportRequest = service.MaxImportBytes + 1<<20
+
 // importInput reads the multipart form of an import.
 func importInput(req *http.Request) (service.ImportInput, error) {
 	in := service.ImportInput{}
 	fail := func(err error) (service.ImportInput, error) {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			return in, &service.Error{Status: http.StatusRequestEntityTooLarge, Code: "too_large", Message: "The file is too large"}
+			return in, errImportTooLarge
 		}
 		return in, &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: "Send a multipart form with a file field"}
+	}
+	if req.ContentLength > maxImportRequest {
+		return in, errImportTooLarge
 	}
 	if err := req.ParseMultipartForm(1 << 20); err != nil {
 		return fail(err)
 	}
 	defer func() { _ = req.MultipartForm.RemoveAll() }()
-	file, _, err := req.FormFile("file")
+	file, header, err := req.FormFile("file")
 	if err != nil {
 		return fail(err)
 	}
 	defer file.Close()
+	if header.Size > service.MaxImportBytes {
+		return in, errImportTooLarge
+	}
 	if in.Data, err = io.ReadAll(file); err != nil {
 		return fail(err)
 	}
@@ -72,8 +83,8 @@ func registerTransfer(r *router) {
 	})
 	raw(r, "POST", "/workspaces/{id}/import", "Import a project or issues", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
 		// Refused before the body is read.
-		if a.UserID == "" {
-			return &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in to continue"}
+		if err := r.s.MayImport(req.Context(), a, req.PathValue("id")); err != nil {
+			return err
 		}
 		in, err := importInput(req)
 		if err != nil {

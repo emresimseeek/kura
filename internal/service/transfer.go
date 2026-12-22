@@ -824,6 +824,10 @@ type ImportFailure struct {
 	Detail string `json:"detail"`
 }
 
+// MaxImportBytes is the size of an import file. It is read into memory whole,
+// so it does not grow with the limit for uploads.
+const MaxImportBytes = 64 << 20
+
 const (
 	maxImportRows   = 5000
 	maxImportRecord = 100_000
@@ -850,6 +854,12 @@ func (d *dump) tooLarge() bool {
 		entries += len(p.LabelIDs) + len(p.Issues)
 	}
 	return records > maxImportRecord || entries > 3*maxImportRecord
+}
+
+// MayImport checks what can be known before the file is read: whether the caller
+// can write in the workspace or in one of its projects.
+func (s *Service) MayImport(ctx context.Context, a Actor, workspaceID string) error {
+	return s.writesSomewhere(ctx, s.DB.Q(), a, workspaceID)
 }
 
 // Import makes a new project from a JSON export, or adds the issues of a CSV

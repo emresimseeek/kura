@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Download } from "lucide-react";
 import { useId, useState } from "react";
 import { apiUrl } from "@/api/client";
-import { useInstance } from "@/api/instance";
+import { limits } from "@/api/limits";
 import { useWorkspaceAccess } from "@/api/members";
 import { useImport } from "@/api/planning";
 import { canWriteProject, useProjects } from "@/api/projects";
@@ -99,7 +99,6 @@ function Import({
   initial?: string;
 }) {
   const fileId = useId();
-  const maxBytes = useInstance().data?.max_upload_bytes ?? Number.POSITIVE_INFINITY;
   const { writeShared } = useWorkspaceAccess(workspace);
   const upload = useImport(workspace.id);
   const [file, setFile] = useState<File | null>(null);
@@ -109,7 +108,7 @@ function Import({
   const writable = projects.filter(canWriteProject);
   const target = writable.find((item) => item.id === chosen) ?? writable[0];
   const csv = file?.name.toLowerCase().endsWith(".csv") ?? false;
-  const tooLarge = file !== null && file.size > maxBytes;
+  const tooLarge = file !== null && file.size > limits.importBytes;
   const allowed = csv ? target !== undefined : writeShared;
 
   if (!writeShared && writable.length === 0) return null;
@@ -132,7 +131,7 @@ function Import({
         accept={writeShared ? ".json,.csv" : ".csv"}
         label={t("planning.transfer.file")}
         description={t(writeShared ? "planning.transfer.fileHint" : "planning.transfer.csvHint", {
-          size: Number.isFinite(maxBytes) ? formatBytes(maxBytes) : "–",
+          size: formatBytes(limits.importBytes),
         })}
         error={tooLarge ? t("planning.transfer.tooLarge") : undefined}
         onChange={(event) => {
