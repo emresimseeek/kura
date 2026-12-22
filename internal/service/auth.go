@@ -32,13 +32,16 @@ type User struct {
 	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
 	Locale       string  `db:"locale" json:"locale"`
 	TimeZone     string  `db:"time_zone" json:"time_zone"`
-	// Only the account itself shows these two.
-	WeekStart   string `db:"week_start" json:"-"`
-	ProjectView string `db:"project_view" json:"-"`
-	IsAdmin     bool   `db:"is_admin" json:"is_admin"`
-	DisabledAt  *int64 `db:"disabled_at" json:"disabled_at"`
-	CreatedAt   int64  `db:"created_at" json:"created_at"`
-	UpdatedAt   int64  `db:"updated_at" json:"updated_at"`
+	// Only the account itself shows these.
+	WeekStart   string  `db:"week_start" json:"-"`
+	ProjectView string  `db:"project_view" json:"-"`
+	ThemeMode   *string `db:"theme_mode" json:"-"`
+	ThemeGround string  `db:"theme_ground" json:"-"`
+	ThemeAccent string  `db:"theme_accent" json:"-"`
+	IsAdmin     bool    `db:"is_admin" json:"is_admin"`
+	DisabledAt  *int64  `db:"disabled_at" json:"disabled_at"`
+	CreatedAt   int64   `db:"created_at" json:"created_at"`
+	UpdatedAt   int64   `db:"updated_at" json:"updated_at"`
 }
 
 type Session struct {
@@ -474,7 +477,17 @@ type Account struct {
 	PendingEmail  *string  `json:"pending_email"`
 	FirstDay      string   `json:"week_start" enum:"monday,sunday,saturday"`
 	OpensWith     string   `json:"project_view" enum:"board,list,backlog,calendar,timeline"`
+	Mode          *string  `json:"theme_mode" enum:"system,light,dark" doc:"Null until one was chosen, which means system"`
+	Ground        string   `json:"theme_ground" enum:"kura,neutral,stone,zinc,mauve,olive,mist,taupe"`
+	Accent        string   `json:"theme_accent" enum:"none,red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,pink,rose"`
 }
+
+// What a theme is made of. The web app has the colors, in themes.css.
+var (
+	themeModes   = []string{"system", "light", "dark"}
+	themeGrounds = []string{"kura", "neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe"}
+	themeAccents = []string{"none", "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky", "blue", "pink", "rose"}
+)
 
 func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 	out := Account{Providers: []string{}}
@@ -496,6 +509,7 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 	}
 	out.EmailVerified = out.VerifiedAt != nil
 	out.FirstDay, out.OpensWith = out.WeekStart, out.ProjectView
+	out.Mode, out.Ground, out.Accent = out.ThemeMode, out.ThemeGround, out.ThemeAccent
 	if out.PendingEmail, err = pendingEmail(ctx, q, out.User); err != nil {
 		return out, err
 	}
@@ -511,6 +525,9 @@ type ProfileInput struct {
 	AvatarFileID *string `json:"avatar_file_id,omitempty"`
 	WeekStart    *string `json:"week_start,omitempty" enum:"monday,sunday,saturday"`
 	ProjectView  *string `json:"project_view,omitempty" enum:"board,list,backlog,calendar,timeline"`
+	ThemeMode    *string `json:"theme_mode,omitempty" enum:"system,light,dark"`
+	ThemeGround  *string `json:"theme_ground,omitempty" enum:"kura,neutral,stone,zinc,mauve,olive,mist,taupe"`
+	ThemeAccent  *string `json:"theme_accent,omitempty" enum:"none,red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,pink,rose"`
 	Password     *string `json:"password,omitempty" doc:"The current password, to change the email address"`
 }
 
@@ -578,6 +595,24 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			}
 			u.ProjectView = *in.ProjectView
 		}
+		if in.ThemeMode != nil {
+			if !oneOf(*in.ThemeMode, themeModes...) {
+				return invalid("Unknown theme mode")
+			}
+			u.ThemeMode = in.ThemeMode
+		}
+		if in.ThemeGround != nil {
+			if !oneOf(*in.ThemeGround, themeGrounds...) {
+				return invalid("Unknown theme ground")
+			}
+			u.ThemeGround = *in.ThemeGround
+		}
+		if in.ThemeAccent != nil {
+			if !oneOf(*in.ThemeAccent, themeAccents...) {
+				return invalid("Unknown theme accent")
+			}
+			u.ThemeAccent = *in.ThemeAccent
+		}
 		if in.AvatarFileID != nil {
 			if *in.AvatarFileID != "" {
 				var n int
@@ -590,8 +625,10 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			}
 			u.AvatarFileID = optional(*in.AvatarFileID)
 		}
-		if err := q.Exec(ctx, `UPDATE users SET name = ?, locale = ?, time_zone = ?, avatar_file_id = ?, week_start = ?, project_view = ?, updated_at = ? WHERE id = ?`,
-			u.Name, u.Locale, u.TimeZone, u.AvatarFileID, u.WeekStart, u.ProjectView, store.Now(), u.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE users SET name = ?, locale = ?, time_zone = ?, avatar_file_id = ?, week_start = ?, project_view = ?,
+			theme_mode = ?, theme_ground = ?, theme_accent = ?, updated_at = ? WHERE id = ?`,
+			u.Name, u.Locale, u.TimeZone, u.AvatarFileID, u.WeekStart, u.ProjectView,
+			u.ThemeMode, u.ThemeGround, u.ThemeAccent, store.Now(), u.ID); err != nil {
 			return err
 		}
 		if in.Email == nil {

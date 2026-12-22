@@ -246,6 +246,30 @@ func TestEmailVerification(t *testing.T) {
 	})
 }
 
+func TestTheme(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		acc := must(e.Me(ctx, e.owner))(t)
+		if acc.Mode != nil || acc.Ground != "kura" || acc.Accent != "none" {
+			t.Errorf("a new account has %v, %s, %s", acc.Mode, acc.Ground, acc.Accent)
+		}
+		for _, name := range themeGrounds {
+			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeGround: &name}))(t)
+		}
+		for _, name := range themeAccents {
+			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeAccent: &name}))(t)
+		}
+		must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeMode: ptr("dark")}))(t)
+		acc = must(e.UpdateMe(ctx, e.owner, ProfileInput{Name: ptr("Ada")}))(t)
+		if deref(acc.Mode) != "dark" || acc.Ground != "taupe" || acc.Accent != "rose" {
+			t.Errorf("another change left %v, %s, %s", acc.Mode, acc.Ground, acc.Accent)
+		}
+		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeMode: ptr("")})), "invalid")
+		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeGround: ptr("sand")})), "invalid")
+		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeAccent: ptr("purple")})), "invalid")
+	})
+}
+
 func TestInvitations(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

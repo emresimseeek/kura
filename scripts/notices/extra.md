@@ -1,7 +1,7 @@
 ## Copied source code
 
-The components in `web/src/components/ui` come from shadcn/ui and are changed
-for Kura.
+The components in `web/src/components/ui` and the colors of the themes in
+`web/src/themes.css` come from shadcn/ui and are changed for Kura.
 
 ### shadcn/ui
 
