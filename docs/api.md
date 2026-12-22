@@ -135,7 +135,7 @@ session is over.
 | GET `/auth/oauth/{provider}/callback` | | Redirect |
 | GET `/invitations/{token}` | | `{workspace_name, email, role, has_account, invited_by_name, expires_at}` |
 | POST `/invitations/{token}/accept` | | Workspace |
-| GET, PATCH `/me` | `{name, email, locale, time_zone, week_start, project_view, theme_mode, theme_ground, theme_accent, avatar_file_id, password}` | Account |
+| GET, PATCH `/me` | `{name, email, locale, time_zone, week_start, project_view, theme_mode, theme_ground, theme_accent, theme_font, theme_code_font, avatar_file_id, password}` | Account |
 | POST `/me/delete` | `{password}` | 204, clears cookie |
 | POST `/me/verify-email` | | 204, sends the link again |
 | GET `/me/invitations` | | `[{id, workspace_name, role, invited_by_name, expires_at}]` |
@@ -165,7 +165,10 @@ MemberUser = {id, kind: "human"|"agent", owner_id, email: string|null, name, ava
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline",
   theme_mode: "system"|"light"|"dark"|null, theme_ground: "kura"|"neutral"|"stone"|"zinc"|"mauve"|"olive"|"mist"|"taupe",
-  theme_accent: "none"|"red"|"orange"|"amber"|"yellow"|"lime"|"green"|"emerald"|"teal"|"cyan"|"sky"|"blue"|"pink"|"rose"}
+  theme_accent: "none"|"red"|"orange"|"amber"|"yellow"|"lime"|"green"|"emerald"|"teal"|"cyan"|"sky"|"blue"|"pink"|"rose",
+  theme_font: "geist"|"inter"|"ibm-plex-sans"|"source-sans-3"|"figtree"|
+    "nunito-sans"|"atkinson-hyperlegible-next"|"source-serif-4"|"system",
+  theme_code_font: "geist-mono"|"jetbrains-mono"|"ibm-plex-mono"|"system"}
 Person = {id, kind: "human"|"agent", name, avatar_file_id}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, last_used_at, last_used_ip,
@@ -239,7 +242,8 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 - `theme_*` is how the web app looks for this person on every device, also only in the own Account.
   `theme_mode` is light, dark or as the system has it; `null` means that none was chosen yet, and
   works like `system`. `theme_ground` is the shade of surfaces and texts, `theme_accent` the color
-  of buttons, links and marks; with `none` they have that of the ground.
+  of buttons, links and marks; with `none` they have that of the ground. `theme_font` is the font of
+  all texts, `theme_code_font` that of code; `system` is the font of the device.
 - `kinds` is any of `assigned`, `mentioned`, `commented`, `status`, `due`. A kind that is off
   does not reach the inbox either. `due` comes `due_reminder_minutes` (5 to 43200) before
   the due date ends, and once more when the issue is overdue.

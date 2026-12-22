@@ -29,7 +29,7 @@ real foreign keys instead of an untyped `target_id`.
 
 | Table | Columns |
 |---|---|
-| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, is_admin, disabled_at, created_at, updated_at |
+| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, theme_font, theme_code_font, is_admin, disabled_at, created_at, updated_at |
 | `passwords` | user_id (PK), hash (argon2id), updated_at |
 | `password_resets` | token_hash (PK), user_id, expires_at |
 | `email_verifications` | token_hash (PK), user_id, email, expires_at. `email` differs from the user's while a change is pending |

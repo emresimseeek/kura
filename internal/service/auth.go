@@ -33,15 +33,17 @@ type User struct {
 	Locale       string  `db:"locale" json:"locale"`
 	TimeZone     string  `db:"time_zone" json:"time_zone"`
 	// Only the account itself shows these.
-	WeekStart   string  `db:"week_start" json:"-"`
-	ProjectView string  `db:"project_view" json:"-"`
-	ThemeMode   *string `db:"theme_mode" json:"-"`
-	ThemeGround string  `db:"theme_ground" json:"-"`
-	ThemeAccent string  `db:"theme_accent" json:"-"`
-	IsAdmin     bool    `db:"is_admin" json:"is_admin"`
-	DisabledAt  *int64  `db:"disabled_at" json:"disabled_at"`
-	CreatedAt   int64   `db:"created_at" json:"created_at"`
-	UpdatedAt   int64   `db:"updated_at" json:"updated_at"`
+	WeekStart     string  `db:"week_start" json:"-"`
+	ProjectView   string  `db:"project_view" json:"-"`
+	ThemeMode     *string `db:"theme_mode" json:"-"`
+	ThemeGround   string  `db:"theme_ground" json:"-"`
+	ThemeAccent   string  `db:"theme_accent" json:"-"`
+	ThemeFont     string  `db:"theme_font" json:"-"`
+	ThemeCodeFont string  `db:"theme_code_font" json:"-"`
+	IsAdmin       bool    `db:"is_admin" json:"is_admin"`
+	DisabledAt    *int64  `db:"disabled_at" json:"disabled_at"`
+	CreatedAt     int64   `db:"created_at" json:"created_at"`
+	UpdatedAt     int64   `db:"updated_at" json:"updated_at"`
 }
 
 type Session struct {
@@ -480,13 +482,17 @@ type Account struct {
 	Mode          *string  `json:"theme_mode" enum:"system,light,dark" doc:"Null until one was chosen, which means system"`
 	Ground        string   `json:"theme_ground" enum:"kura,neutral,stone,zinc,mauve,olive,mist,taupe"`
 	Accent        string   `json:"theme_accent" enum:"none,red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,pink,rose"`
+	Font          string   `json:"theme_font" enum:"geist,inter,ibm-plex-sans,source-sans-3,figtree,nunito-sans,atkinson-hyperlegible-next,source-serif-4,system"`
+	CodeFont      string   `json:"theme_code_font" enum:"geist-mono,jetbrains-mono,ibm-plex-mono,system"`
 }
 
-// What a theme is made of. The web app has the colors, in themes.css.
+// What a theme is made of. The web app has the colors, in themes.css, and the fonts, in fonts.css.
 var (
-	themeModes   = []string{"system", "light", "dark"}
-	themeGrounds = []string{"kura", "neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe"}
-	themeAccents = []string{"none", "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky", "blue", "pink", "rose"}
+	themeModes     = []string{"system", "light", "dark"}
+	themeGrounds   = []string{"kura", "neutral", "stone", "zinc", "mauve", "olive", "mist", "taupe"}
+	themeAccents   = []string{"none", "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky", "blue", "pink", "rose"}
+	themeFonts     = []string{"geist", "inter", "ibm-plex-sans", "source-sans-3", "figtree", "nunito-sans", "atkinson-hyperlegible-next", "source-serif-4", "system"}
+	themeCodeFonts = []string{"geist-mono", "jetbrains-mono", "ibm-plex-mono", "system"}
 )
 
 func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
@@ -510,6 +516,7 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 	out.EmailVerified = out.VerifiedAt != nil
 	out.FirstDay, out.OpensWith = out.WeekStart, out.ProjectView
 	out.Mode, out.Ground, out.Accent = out.ThemeMode, out.ThemeGround, out.ThemeAccent
+	out.Font, out.CodeFont = out.ThemeFont, out.ThemeCodeFont
 	if out.PendingEmail, err = pendingEmail(ctx, q, out.User); err != nil {
 		return out, err
 	}
@@ -518,17 +525,19 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 }
 
 type ProfileInput struct {
-	Name         *string `json:"name,omitempty"`
-	Email        *string `json:"email,omitempty"`
-	Locale       *string `json:"locale,omitempty"`
-	TimeZone     *string `json:"time_zone,omitempty"`
-	AvatarFileID *string `json:"avatar_file_id,omitempty"`
-	WeekStart    *string `json:"week_start,omitempty" enum:"monday,sunday,saturday"`
-	ProjectView  *string `json:"project_view,omitempty" enum:"board,list,backlog,calendar,timeline"`
-	ThemeMode    *string `json:"theme_mode,omitempty" enum:"system,light,dark"`
-	ThemeGround  *string `json:"theme_ground,omitempty" enum:"kura,neutral,stone,zinc,mauve,olive,mist,taupe"`
-	ThemeAccent  *string `json:"theme_accent,omitempty" enum:"none,red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,pink,rose"`
-	Password     *string `json:"password,omitempty" doc:"The current password, to change the email address"`
+	Name          *string `json:"name,omitempty"`
+	Email         *string `json:"email,omitempty"`
+	Locale        *string `json:"locale,omitempty"`
+	TimeZone      *string `json:"time_zone,omitempty"`
+	AvatarFileID  *string `json:"avatar_file_id,omitempty"`
+	WeekStart     *string `json:"week_start,omitempty" enum:"monday,sunday,saturday"`
+	ProjectView   *string `json:"project_view,omitempty" enum:"board,list,backlog,calendar,timeline"`
+	ThemeMode     *string `json:"theme_mode,omitempty" enum:"system,light,dark"`
+	ThemeGround   *string `json:"theme_ground,omitempty" enum:"kura,neutral,stone,zinc,mauve,olive,mist,taupe"`
+	ThemeAccent   *string `json:"theme_accent,omitempty" enum:"none,red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,pink,rose"`
+	ThemeFont     *string `json:"theme_font,omitempty" enum:"geist,inter,ibm-plex-sans,source-sans-3,figtree,nunito-sans,atkinson-hyperlegible-next,source-serif-4,system"`
+	ThemeCodeFont *string `json:"theme_code_font,omitempty" enum:"geist-mono,jetbrains-mono,ibm-plex-mono,system"`
+	Password      *string `json:"password,omitempty" doc:"The current password, to change the email address"`
 }
 
 // lockUser loads an account that is about to change.
@@ -613,6 +622,18 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			}
 			u.ThemeAccent = *in.ThemeAccent
 		}
+		if in.ThemeFont != nil {
+			if !oneOf(*in.ThemeFont, themeFonts...) {
+				return invalid("Unknown font")
+			}
+			u.ThemeFont = *in.ThemeFont
+		}
+		if in.ThemeCodeFont != nil {
+			if !oneOf(*in.ThemeCodeFont, themeCodeFonts...) {
+				return invalid("Unknown code font")
+			}
+			u.ThemeCodeFont = *in.ThemeCodeFont
+		}
 		if in.AvatarFileID != nil {
 			if *in.AvatarFileID != "" {
 				var n int
@@ -626,9 +647,9 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			u.AvatarFileID = optional(*in.AvatarFileID)
 		}
 		if err := q.Exec(ctx, `UPDATE users SET name = ?, locale = ?, time_zone = ?, avatar_file_id = ?, week_start = ?, project_view = ?,
-			theme_mode = ?, theme_ground = ?, theme_accent = ?, updated_at = ? WHERE id = ?`,
+			theme_mode = ?, theme_ground = ?, theme_accent = ?, theme_font = ?, theme_code_font = ?, updated_at = ? WHERE id = ?`,
 			u.Name, u.Locale, u.TimeZone, u.AvatarFileID, u.WeekStart, u.ProjectView,
-			u.ThemeMode, u.ThemeGround, u.ThemeAccent, store.Now(), u.ID); err != nil {
+			u.ThemeMode, u.ThemeGround, u.ThemeAccent, u.ThemeFont, u.ThemeCodeFont, store.Now(), u.ID); err != nil {
 			return err
 		}
 		if in.Email == nil {

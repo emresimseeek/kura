@@ -250,8 +250,8 @@ func TestTheme(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		acc := must(e.Me(ctx, e.owner))(t)
-		if acc.Mode != nil || acc.Ground != "kura" || acc.Accent != "none" {
-			t.Errorf("a new account has %v, %s, %s", acc.Mode, acc.Ground, acc.Accent)
+		if acc.Mode != nil || acc.Ground != "kura" || acc.Accent != "none" || acc.Font != "geist" || acc.CodeFont != "geist-mono" {
+			t.Errorf("a new account has %v, %s, %s, %s, %s", acc.Mode, acc.Ground, acc.Accent, acc.Font, acc.CodeFont)
 		}
 		for _, name := range themeGrounds {
 			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeGround: &name}))(t)
@@ -259,14 +259,22 @@ func TestTheme(t *testing.T) {
 		for _, name := range themeAccents {
 			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeAccent: &name}))(t)
 		}
+		for _, name := range themeFonts {
+			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeFont: &name}))(t)
+		}
+		for _, name := range themeCodeFonts {
+			must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeCodeFont: &name}))(t)
+		}
 		must(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeMode: ptr("dark")}))(t)
 		acc = must(e.UpdateMe(ctx, e.owner, ProfileInput{Name: ptr("Ada")}))(t)
-		if deref(acc.Mode) != "dark" || acc.Ground != "taupe" || acc.Accent != "rose" {
-			t.Errorf("another change left %v, %s, %s", acc.Mode, acc.Ground, acc.Accent)
+		if deref(acc.Mode) != "dark" || acc.Ground != "taupe" || acc.Accent != "rose" || acc.Font != "system" || acc.CodeFont != "system" {
+			t.Errorf("another change left %v, %s, %s, %s, %s", acc.Mode, acc.Ground, acc.Accent, acc.Font, acc.CodeFont)
 		}
 		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeMode: ptr("")})), "invalid")
 		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeGround: ptr("sand")})), "invalid")
 		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeAccent: ptr("purple")})), "invalid")
+		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeFont: ptr("geist-mono")})), "invalid")
+		e.refused(skip(e.UpdateMe(ctx, e.owner, ProfileInput{ThemeCodeFont: ptr("geist")})), "invalid")
 	})
 }
 
