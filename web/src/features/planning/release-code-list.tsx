@@ -118,14 +118,18 @@ function ChangeRefs({ changes }: { changes: CodeChange[] }) {
 }
 
 /** What the code says about an issue of the release: where it is, or that something does not fit. */
-export function codeFact(known: KnownCode, issue: Issue) {
+export function codeFact(known: KnownCode, issue: Issue, releases: Release[]) {
   const early = known.code.comes_with.find((item) => item.issue_id === issue.id);
   const changes = known.byIssue.get(issue.id);
+  const out =
+    early && releases.some(({ id, state }) => id === early.release.id && state !== "planned");
   return (
     <>
       {early && (
         <span className="shrink-0 text-xs">
-          {t("planning.release.comesWith", { name: early.release.name })}
+          {t(out ? "planning.release.cameWith" : "planning.release.comesWith", {
+            name: early.release.name,
+          })}
         </span>
       )}
       {changes && <ChangeRefs changes={changes} />}

@@ -217,6 +217,7 @@ export const planning: Translation<typeof english> = {
   "release.noCode": "Kod yok",
   "release.plannedFor": "{name} için planlı",
   "release.comesWith": "{name} ile çıkıyor",
+  "release.cameWith": "{name} ile çıktı",
 
   "release.notes": "Release notları",
   "release.otherNotes": "GitHub'daki notlar farklı",

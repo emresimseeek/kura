@@ -157,3 +157,24 @@ describe("releases without an answer about the code", () => {
     expect(row).toBeInTheDocument();
   });
 });
+
+it("says of code that is out that it came out, and of code to come that it comes", async () => {
+  const comes_with = [{ issue_id: open.id, release: { id: "release-2", name: "v1.2.0" } }];
+  mockApi(routes({ "GET /releases/release-3/code": { ...code, comes_with } }));
+  const { unmount } = renderApp(path);
+  expect(await screen.findByText("Came out with v1.2.0")).toBeInTheDocument();
+  unmount();
+
+  mockApi(
+    routes({
+      "GET /projects/project-1/releases": releases.map((release) => ({
+        ...release,
+        state: "planned",
+        release_date: release.id === "release-3" ? "2026-01-01" : "2026-01-02",
+      })),
+      "GET /releases/release-3/code": { ...code, comes_with },
+    }),
+  );
+  renderApp(path);
+  expect(await screen.findByText("Comes with v1.2.0")).toBeInTheDocument();
+});

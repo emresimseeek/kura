@@ -241,6 +241,7 @@ export const planning = {
   "release.noCode": "No code",
   "release.plannedFor": "Planned for {name}",
   "release.comesWith": "Comes with {name}",
+  "release.cameWith": "Came out with {name}",
 
   "release.notes": "Release notes",
   "release.otherNotes": "GitHub has other notes",

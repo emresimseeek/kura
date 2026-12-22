@@ -45,7 +45,7 @@ export function ReleaseIssues({
   const planned = release.state === "planned";
   const code = useCode(release, planned && writable);
   const { known } = code;
-  const fact = known && ((issue: Issue) => codeFact(known, issue));
+  const fact = known && ((issue: Issue) => codeFact(known, issue, releases));
   const loading = list.isPending || code.waiting;
   // On the list only the first of each group show, and the page of the release is one step away.
   const removal = first ? "pointer" : "touch";
