@@ -20,6 +20,7 @@ export const shortcuts = {
   newIssue: "New issue",
   sidebar: "Open or close the sidebar",
   close: "Close the issue or clear the selection",
+  undo: "Undo last change",
 
   goHome: "Home",
   goProjects: "Projects",

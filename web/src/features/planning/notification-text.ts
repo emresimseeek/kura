@@ -13,6 +13,8 @@ const byKind: Record<string, MessageKey> = {
   "agent.approval_needed": "planning.inbox.approval",
   "agent.quiet": "planning.inbox.quiet",
   "agent.asked": "planning.inbox.asked",
+  "issue.children_done": "planning.inbox.childrenDone",
+  "issue.planned": "planning.inbox.createdMany",
 };
 
 const gitTitles: Record<string, MessageKey> = {
@@ -58,6 +60,8 @@ function backupText({ place, name, problem, error }: BackupNotice): string {
 
 /** What happened, in a few words. */
 export function notificationText(event: HistoryEvent): string {
+  if (event.kind === "agent.asked" && event.old_value === "plan")
+    return t("planning.inbox.planned");
   const key =
     byKind[event.kind] ??
     (event.field === "assignee_id"

@@ -234,6 +234,12 @@ export const settings = {
   "agents.open": "Open agents",
   "agents.whereIn": "Agents and their API keys, by workspace:",
   "agents.removeHint": "Its keys stop working, and issues it had not finished are free again.",
+  "agents.stopAll": "Stop all work",
+  "agents.resume": "Let it work again",
+  "agents.startIssues": {
+    one: "Also start its {count} stopped issue again",
+    other: "Also start its {count} stopped issues again",
+  },
   "labels.create": "Create label",
   "labels.save": "Save label",
   "labels.empty": "No labels",
@@ -264,6 +270,8 @@ export const settings = {
   "quiet.takeBackHint":
     "After {time} without a sign of life the issue has no assignee any more and is ready to start.",
   "quiet.takeBackOff": "Only possible when agents can count as quiet.",
+  "planFirst.title": "Plan first",
+  "planFirst.hint": "Kura holds back the status, not the program.",
   "project.archive": "Archive project",
   "project.unarchive": "Restore from archive",
   "project.archiveHint": "An archived project is read-only.",
@@ -297,6 +305,13 @@ export const settings = {
   "workflow.doneUnmet":
     "Issues with this status lack what the standard asks for before done. Move them to a done status one by one first.",
   "workflow.deleteHint": "Issues that use it move to the replacement.",
+  "parentDone.title": "When the last child is finished",
+  "parentDone.off": "Nothing",
+  "parentDone.tell": "Tell me",
+  "parentDone.finish": "Finish the parent",
+  "archiveAfter.title": "Archive finished issues",
+  "archiveAfter.off": "Never",
+  "archiveAfter.days": { one: "After {count} day", other: "After {count} days" },
   "transitions.hint":
     "Choose who may move an issue from one status to another. As soon as one move is set, all others are closed until you set them too.",
   "transitions.from": "From, to",
@@ -328,6 +343,7 @@ export const settings = {
   "fields.type.url": "URL",
   "sprints.enable": "Use sprints in this project",
   "sprints.hint": "The board shows the active sprint, and the backlog is grouped by sprint.",
+  "sprints.auto": "Start the next sprint by itself",
 
   "releases.auto": "Finished issues join the next release by themselves",
   "releases.autoHint":
@@ -456,6 +472,7 @@ export const settings = {
   "webhooks.event.webhook.test": "Test",
   "webhooks.event.agent.assigned": "Agent assigned",
   "webhooks.event.agent.approval_needed": "Agent needs approval",
+  "webhooks.event.agent.stopped": "Agent stopped",
   "webhooks.event.issue.created": "Issue created",
   "webhooks.event.issue.assigned": "Assignee changed",
   "webhooks.event.issue.status": "Status changed",

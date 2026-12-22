@@ -273,6 +273,11 @@ export const details: Record<string, string> = {
   "A question needs two to four ready answers":
     "Bir soruda iki ile dört arasında hazır cevap olmalı",
   "Two ready answers are the same": "Hazır cevaplardan ikisi aynı",
+  "A plan has no explanation and no ready answers": "Planın açıklaması ve hazır cevapları olmaz",
+  "The plan of a subtask is that of its parent": "Alt görevin planı, üst issue'nun planıdır",
+  "Unknown choice for finished children": "Biten alt issue'lar için böyle bir seçenek yok",
+  "Finished issues can be archived after 7, 14, 30 or 90 days, or 0 for never":
+    "Biten issue'lar 7, 14, 30 ya da 90 gün sonra arşivlenebilir. 0, hiçbir zaman demek",
   "An agent can be quiet for 30, 60, 120 or 240 minutes, or 0 for ever":
     "Agent 30, 60, 120 ya da 240 dakika sonra sessiz sayılabilir. 0, hiçbir zaman demek",
 

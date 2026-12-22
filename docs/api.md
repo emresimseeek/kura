@@ -906,7 +906,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
   `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered`, `agent.withdrew`, `agent.stopped` and
-  `agent.removed`; `issue.children_done`, when the last open child is finished, with the reason in `new_value` when the issue itself could
+  `agent.removed`; `issue.children_done`, when the last open child is finished, with an error code in `new_value` when the issue itself could
   not be; and with a number in `new_value` `issue.planned`, `release.taken_over`, `issue.taken_over` and `repository.moved`, see GitHub. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In

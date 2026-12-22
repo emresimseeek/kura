@@ -162,6 +162,7 @@ export const issues = {
   "agent.not_started": "Not started",
   "agent.quiet": "Quiet",
   "agent.waiting": "Waiting for an answer",
+  "agent.stopped": "Stopped",
   "agent.about.needs_approval":
     "{name} waits for your approval before it starts. To decline, change the assignee.",
   "agent.about.queued": "This waits for {name} to start.",
@@ -169,6 +170,7 @@ export const issues = {
   "agent.about.not_started": "{name} did not start within ten minutes.",
   "agent.about.quiet": "{name} works on this, but was last heard of {when}.",
   "agent.about.waiting": "{name} waits for an answer.",
+  "agent.about.stopped": "The work of {name} on this was stopped.",
   "agent.waitsFor": "{name} waits for approval by {owner}.",
   "agent.approve": "Approve",
   "agent.resend": "Resend",
@@ -176,6 +178,9 @@ export const issues = {
   "agent.takeBack": "Take back",
   "agent.takeBackHint": "Nobody has it then, and it is ready to start.",
   "agent.lastSeen": "Last heard of {when}",
+  "agent.stop": "Stop",
+  "agent.stoppedBy": "Stopped by {name}, {time}. The agent hears of it at its next call to Kura.",
+  "agent.stoppedLeft": "Stopped by {name}, {time}. It left a handover.",
   "needs.group.question": "Questions",
   "needs.group.approval": "Approvals",
   "needs.group.stopped": "Idle agents",
@@ -192,6 +197,18 @@ export const issues = {
   "question.asks": "{name} asks and waits for an answer",
   "question.own": "Or in your own words",
   "question.send": "Answer",
+  "plan.waits": "Plan waits for your approval",
+  "plan.approve": "Approve",
+  "plan.sendBack": "Send back",
+  "plan.approvedBy": "Plan, approved by {name}",
+  "runs.title": "Runs",
+  "runs.result.done": "Finished",
+  "runs.result.review": "In review",
+  "runs.result.given_back": "Given back",
+  "runs.result.taken_back": "Taken back",
+  "runs.result.stopped": "Stopped",
+  "runs.result.replaced": "Replaced",
+  "undo.changedBy": "Changed by {name} since",
 
   // Drag and drop
   "drag.instructions":
@@ -469,6 +486,13 @@ export const issues = {
   "history.unarchived": "{actor} took this issue out of the archive",
   "history.trashed": "{actor} moved this issue to the trash",
   "history.restored": "{actor} restored this issue",
+  "history.childrenDone": "The last open issue below this was finished",
+  "history.childrenDoneNot":
+    "The last open issue below this was finished, but this one stays open. {reason}",
+  "history.createdMany": {
+    one: "{actor} created {count} issue in one go",
+    other: "{actor} created {count} issues in one go",
+  },
   "history.commentEdited": "{actor} edited a comment",
   "history.commentDeleted": "{actor} deleted a comment",
   "history.threadResolved": "{actor} resolved a thread",
@@ -479,6 +503,11 @@ export const issues = {
   "history.agentAsked": "{actor} asked a question",
   "history.agentAnswered": "{actor} answered the question of the agent",
   "history.agentWithdrew": "{actor} took the question back",
+  "history.planned": "{actor} handed in a plan",
+  "history.planApproved": "{actor} approved the plan",
+  "history.planSentBack": "{actor} sent the plan back",
+  "history.planWithdrew": "{actor} took the plan back",
+  "history.agentStopped": "{actor} stopped {name}",
   "history.agentRemoved": "{name} was removed from the workspace, so this issue was taken back",
 
   // Board, sprint and backlog

@@ -239,6 +239,9 @@ export const settings: Translation<typeof english> = {
   "agents.open": "Agent'ları aç",
   "agents.whereIn": "Workspace'lere göre agent'lar ve API key'leri:",
   "agents.removeHint": "Key'leri çalışmayı bırakır ve bitirmediği issue'lar yeniden boşa çıkar.",
+  "agents.stopAll": "Tüm işleri durdur",
+  "agents.resume": "Yeniden çalışmasına izin ver",
+  "agents.startIssues": "Durdurulan {count} issue'sunu da yeniden başlat",
   "labels.create": "Label oluştur",
   "labels.save": "Label'ı kaydet",
   "labels.empty": "Label yok",
@@ -267,6 +270,8 @@ export const settings: Translation<typeof english> = {
   "quiet.takeBack": "Sessiz agent'lardan issue'ları geri al",
   "quiet.takeBackHint": "{time} ses çıkmazsa issue kimsede kalmaz ve yeniden başlamaya hazır olur.",
   "quiet.takeBackOff": "Yalnızca agent'lar sessiz sayılabiliyorsa kullanılabilir.",
+  "planFirst.title": "Önce plan",
+  "planFirst.hint": "Kura status'u bekletir, programı değil.",
   "project.archive": "Projeyi arşivle",
   "project.unarchive": "Arşivden çıkar",
   "project.archiveHint": "Arşivlenmiş proje salt okunurdur.",
@@ -301,6 +306,13 @@ export const settings: Translation<typeof english> = {
   "workflow.doneUnmet":
     "Bu durumdaki issue'larda standardın bitmeden önce istedikleri eksik. Önce onları tek tek biten bir duruma taşı.",
   "workflow.deleteHint": "Bunu kullanan issue'lar seçtiğine taşınır.",
+  "parentDone.title": "Son alt issue bitince",
+  "parentDone.off": "Hiçbir şey",
+  "parentDone.tell": "Haber ver",
+  "parentDone.finish": "Üst issue'yu bitir",
+  "archiveAfter.title": "Biten issue'ları arşivle",
+  "archiveAfter.off": "Hiçbir zaman",
+  "archiveAfter.days": "{count} gün sonra",
   "transitions.hint":
     "Bir issue'yu durumlar arasında kimin taşıyabileceğini seç. Bir geçiş ayarlanınca, ayarlanmayan diğer geçişler kapanır.",
   "transitions.from": "Nereden, nereye",
@@ -332,6 +344,7 @@ export const settings: Translation<typeof english> = {
   "fields.type.url": "URL",
   "sprints.enable": "Bu projede sprint kullan",
   "sprints.hint": "Board aktif sprint'i gösterir, backlog sprint'lere göre gruplanır.",
+  "sprints.auto": "Sıradaki sprint'i kendiliğinden başlat",
 
   "releases.auto": "Biten issue'lar sıradaki release'e kendiliğinden girsin",
   "releases.autoHint":
@@ -461,6 +474,7 @@ export const settings: Translation<typeof english> = {
   "webhooks.event.webhook.test": "Deneme",
   "webhooks.event.agent.assigned": "Agent atandı",
   "webhooks.event.agent.approval_needed": "Agent onay bekliyor",
+  "webhooks.event.agent.stopped": "Agent durduruldu",
   "webhooks.event.issue.created": "Issue oluşturuldu",
   "webhooks.event.issue.assigned": "Atanan kişi değişti",
   "webhooks.event.issue.status": "Durum değişti",

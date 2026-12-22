@@ -72,6 +72,8 @@ export const common: Translation<typeof english> = {
   "error.held": "Bu issue başkasında.",
   "error.none_ready": "Başlamaya hazır issue yok.",
   "error.approval_needed": "Burada agent başlamadan önce bir kişinin onayı gerekir.",
+  "error.stopped": "Bir kişi buradaki çalışmayı durdurdu.",
+  "error.plan_needed": "Önce bir kişinin bir planı onaylaması gerekir.",
   "error.last_owner": "Bir workspace'in en az bir sahibi olmalı. Önce başka birini sahip yap.",
   "error.last_admin": "Kura'nın en az bir yöneticisi olmalı.",
   "error.last_sign_in": "Giriş yapabildiğin tek yol bu. Önce bir parola belirle.",

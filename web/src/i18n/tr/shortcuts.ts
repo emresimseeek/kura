@@ -23,6 +23,7 @@ export const shortcuts: Translation<typeof english> = {
   newIssue: "Yeni issue",
   sidebar: "Kenar çubuğunu aç ya da kapat",
   close: "Issue'yu kapat ya da seçimi kaldır",
+  undo: "Son değişikliği geri al",
 
   goHome: "Ana sayfa",
   goProjects: "Projeler",

@@ -36,6 +36,8 @@ export type ErrorCode =
   | "held"
   | "none_ready"
   | "approval_needed"
+  | "stopped"
+  | "plan_needed"
   | "last_owner"
   | "last_admin"
   | "last_sign_in"
@@ -108,7 +110,10 @@ export interface User {
 }
 
 /** What members of a workspace see of each other's accounts. */
-export type MemberUser = Omit<User, "locale" | "time_zone" | "is_admin">;
+export type MemberUser = Omit<User, "locale" | "time_zone" | "is_admin"> & {
+  /** Since when the owner of an agent has stopped all its work. */
+  paused_at: number | null;
+};
 
 export type Provider = "google" | "github";
 
@@ -356,6 +361,53 @@ export interface ActivityEntry {
   event: HistoryEvent;
   title: string;
   key?: string;
+  /** What the values of a status, type or sprint are called. Left out when it is gone. */
+  old_name?: string;
+  new_name?: string;
+}
+
+export interface ReportQuery {
+  /** Since the last visit when it is left out. */
+  since?: number;
+  project_id?: string;
+  /** Who has an issue, or who finished it. */
+  person_id?: string;
+}
+
+/** In the order in which they are shown. An issue is in the first one that fits. */
+export type ReportGroup = "review" | "stuck" | "finished" | "new";
+
+/** What happened in a workspace while somebody was away. */
+export interface Report {
+  since: number;
+  until: number;
+  /** Without those in which nothing happened. */
+  projects: ReportProject[];
+}
+
+export interface ReportProject {
+  project_id: string;
+  released: { id: string; name: string; released_at: number }[];
+  groups: Record<ReportGroup, ReportItem[]>;
+  /** Whole, also when the groups hold only the first of theirs. */
+  counts: Record<ReportGroup, number>;
+}
+
+export interface ReportItem {
+  id: string;
+  key: string;
+  title: string;
+  status_id: string;
+  assignee_id: string | null;
+  /** Why it is stuck. Empty in the other groups. */
+  reason: "" | "question" | "plan" | "not_started" | "quiet" | "stopped" | "approval";
+  /** Who brought it into its group. Null when Kura or nobody did. */
+  by: string | null;
+  at: number;
+  /** The beginning of the last one. */
+  comment: { author_id: string | null; text: string; created_at: number; github: boolean } | null;
+  /** The title is from GitHub, so it can be by a stranger. */
+  github: boolean;
 }
 
 export type Color =
@@ -382,6 +434,7 @@ export interface Label {
 export type Visibility = "workspace" | "private" | "public";
 export type ProjectRole = "lead" | "member" | "viewer";
 export type ProjectAccess = "read" | "write" | "manage";
+export type ParentDone = "off" | "tell" | "finish";
 
 export interface Project {
   id: string;
@@ -399,6 +452,14 @@ export interface Project {
   agent_quiet_minutes: number;
   /** Takes an issue back by itself after twice that time. */
   agent_take_back: boolean;
+  /** What happens when the last open child of an issue is finished. */
+  parent_done: ParentDone;
+  /** Finished issues are archived after so many days. 0 is off. */
+  archive_after_days: number;
+  /** The next sprint begins by itself on its first day. */
+  sprints_auto: boolean;
+  /** Who turned that on. The days are those of their time zone. */
+  sprints_auto_by: string | null;
   /** The project's own choice. */
   standards: ProjectStandardsSetting;
   /** What holds in the end. When false, nothing is checked or marked, apart from dates_from. */
@@ -468,6 +529,8 @@ export interface IssueType {
   name: string;
   icon: string;
   level: IssueTypeLevel;
+  /** Since when agents need an approved plan for issues of this type. null when they need none. */
+  plan_first_at: number | null;
   rank: string;
 }
 
@@ -615,7 +678,8 @@ export type AgentState =
   | "working"
   | "not_started"
   | "quiet"
-  | "waiting";
+  | "waiting"
+  | "stopped";
 
 export interface Issue {
   id: string;
@@ -715,16 +779,26 @@ export interface IssueDetail extends Issue {
   /** The newest note. */
   handover: Handover | null;
   handover_count: number;
-  /** The newest one, whatever became of it. */
+  /** The newest question or plan, whatever became of it. */
   question: Question | null;
+  /** The newest plan, also when a question came after it. */
+  plan: Question | null;
+  /** The run that goes on. */
+  run: AgentRun | null;
+  /** Who stopped the agent. null unless its state is "stopped". */
+  stop: AgentStop | null;
   /** The issue at GitHub that this one came from. null for one that was made here. */
   github: IssueGitHub | null;
 }
 
-/** What the agent of an issue needs to know from a person. While it is open the agent waits. */
+/**
+ * What the agent of an issue needs to know from a person. While it is open the agent waits. A plan
+ * is one too: body is its text, and answer what the person wrote, which can be empty.
+ */
 export interface Question {
   id: string;
   issue_id: string;
+  kind: "question" | "plan";
   asked_by: string | null;
   /** The agent in an imported file, when asked_by is null. */
   imported_name: string | null;
@@ -735,12 +809,68 @@ export interface Question {
   /** Closed ones had no answer when the issue was finished or taken back. */
   state: "open" | "answered" | "withdrawn" | "closed";
   answer: string | null;
+  /** Whether an answered plan was approved or sent back. Otherwise null. */
+  approved: boolean | null;
   answered_by: string | null;
   answered_name: string | null;
   /** The answer in the thread. */
   comment_id: string | null;
   created_at: number;
   closed_at: number | null;
+}
+
+export type RunResult = "done" | "review" | "given_back" | "taken_back" | "stopped" | "replaced";
+
+/** One time that an agent worked on an issue. */
+export interface AgentRun {
+  id: string;
+  issue_id: string;
+  agent_id: string | null;
+  /** What the program calls itself. Empty when it does not say. */
+  program: string;
+  started_at: number;
+  last_seen_at: number | null;
+  ended_at: number | null;
+  /** null while it goes on. */
+  result: RunResult | null;
+  /** What the agent said last about what it does, in its own words. */
+  line: string;
+  line_at: number | null;
+  /** The session, when the program gave its address. */
+  url: string;
+}
+
+export interface AgentStop {
+  by: string | null;
+  at: number;
+  /** Whether the agent has left a handover note since then. */
+  handover: boolean;
+}
+
+/** What became of an agent when all its work was stopped or allowed again. */
+export interface AgentPause {
+  id: string;
+  /** null when it may work. */
+  paused_at: number | null;
+  /** How many issues were stopped or started again. */
+  issues: number;
+}
+
+/** What became of an attempt to take changes back. */
+export interface Undone {
+  changed: { id: string; key: string; fields: string[] }[];
+  skipped: UndoSkipped[];
+}
+
+/** A field that stays as it is. */
+export interface UndoSkipped {
+  /** Empty for an issue that the person can no longer see, and so is the key. */
+  id: string;
+  key: string;
+  field: string;
+  reason: "changed" | "gone" | "begun" | "repeated" | "no_access";
+  /** Who changed it since. */
+  by: string | null;
 }
 
 /** What somebody leaves for whoever goes on. At least one part has a text. */
@@ -1866,8 +1996,8 @@ export type WebhookKind =
   | "sprint.closed"
   | "release.released";
 
-/** What can wake an agent: the only kinds of a webhook with an agent_id. */
-export type AgentWebhookKind = "agent.assigned" | "comment.created" | "mentioned";
+/** The only kinds of a webhook with an agent_id. A stop is the one that does not wake the agent. */
+export type AgentWebhookKind = "agent.assigned" | "agent.stopped" | "comment.created" | "mentioned";
 
 export interface Webhook {
   id: string;

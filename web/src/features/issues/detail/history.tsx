@@ -3,13 +3,14 @@ import { useHistory } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useReleases, useSprints } from "@/api/planning";
 import { useProjects } from "@/api/projects";
-import type { HistoryEvent, IssueDetail, ProjectDetail } from "@/api/types";
+import type { ErrorCode, HistoryEvent, IssueDetail, ProjectDetail } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
+import { codeMessage } from "@/lib/errors";
 import { formatDay, formatNumber } from "@/lib/format";
 import { priorities } from "../filters";
 import type { Lookup } from "../lookup";
@@ -191,6 +192,7 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
 
   return (event: HistoryEvent): string | null => {
     const actor = actorName(event, person);
+    const isPlan = event.old_value === "plan";
     switch (event.kind) {
       case "issue.created":
         return t("issues.history.created", { actor });
@@ -214,11 +216,25 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
       case "agent.quiet":
         return t("issues.history.agentQuiet", { name: person(event.new_value ?? "") });
       case "agent.asked":
-        return t("issues.history.agentAsked", { actor });
+        return t(isPlan ? "issues.history.planned" : "issues.history.agentAsked", { actor });
       case "agent.answered":
+        if (event.old_value === "approved") return t("issues.history.planApproved", { actor });
+        if (event.old_value === "sent_back") return t("issues.history.planSentBack", { actor });
         return t("issues.history.agentAnswered", { actor });
       case "agent.withdrew":
-        return t("issues.history.agentWithdrew", { actor });
+        return t(isPlan ? "issues.history.planWithdrew" : "issues.history.agentWithdrew", {
+          actor,
+        });
+      case "agent.stopped":
+        return t("issues.history.agentStopped", { actor, name: person(event.new_value ?? "") });
+      case "issue.children_done":
+        return event.new_value
+          ? t("issues.history.childrenDoneNot", {
+              reason: codeMessage(event.new_value as ErrorCode),
+            })
+          : t("issues.history.childrenDone");
+      case "issue.planned":
+        return t("issues.history.createdMany", { actor, count: Number(event.new_value) });
       case "agent.removed":
         return t("issues.history.agentRemoved", { name: person(event.old_value ?? "") });
       default:

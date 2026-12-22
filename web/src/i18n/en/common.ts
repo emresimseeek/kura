@@ -71,6 +71,8 @@ export const common = {
   "error.held": "Somebody else has this issue.",
   "error.none_ready": "No issue is ready to start.",
   "error.approval_needed": "A person has to approve before an agent starts here.",
+  "error.stopped": "A person stopped the work on this.",
+  "error.plan_needed": "A person has to approve a plan first.",
   "error.last_owner": "A workspace needs at least one owner. Make someone else an owner first.",
   "error.last_admin": "Kura needs at least one administrator.",
   "error.last_sign_in": "This is the only way you can sign in. Set a password first.",

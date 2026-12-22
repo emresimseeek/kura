@@ -88,6 +88,8 @@ const texts: Record<
   held: () => t("common.error.held"),
   none_ready: () => t("common.error.none_ready"),
   approval_needed: () => t("common.error.approval_needed"),
+  stopped: () => t("common.error.stopped"),
+  plan_needed: () => t("common.error.plan_needed"),
   last_owner: () => t("common.error.last_owner"),
   last_admin: () => t("common.error.last_admin"),
   last_sign_in: () => t("common.error.last_sign_in"),

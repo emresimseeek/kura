@@ -19,9 +19,10 @@ import (
 // issue.resolved, issue.reopened, issue.due, issue.overdue, mentioned,
 // agent.assigned, agent.approval_needed, agent.quiet, agent.asked, agent.answered,
 // agent.withdrew, agent.stopped and agent.removed. For a plan the three about questions have
-// "plan", "approved" or "sent_back" in OldValue. issue.children_done says that the last child
-// of an issue is finished, with the reason in NewValue when the issue itself could not be, and
-// issue.planned how many issues were made with this one in one call. release.taken_over, issue.taken_over and
+// "plan", "approved" or "sent_back" in OldValue. agent.stopped has the agent in NewValue.
+// issue.children_done says that the last child of an issue is finished, with an error code in
+// NewValue when the issue itself could not be, and issue.planned how many issues one call made,
+// this one among them. release.taken_over, issue.taken_over and
 // repository.moved have a number in NewValue. Reports should count issue.resolved and issue.reopened,
 // which stay right when statuses are changed or deleted later.
 type Event struct {

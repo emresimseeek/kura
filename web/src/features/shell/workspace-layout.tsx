@@ -10,6 +10,7 @@ import { Frame } from "./frame";
 import { GoToShortcuts } from "./go-to";
 import { useWorkspace, WorkspaceScope } from "./scope";
 import { Sidebar } from "./sidebar";
+import { useVisits } from "./visit";
 
 export default function WorkspaceLayout() {
   return (
@@ -25,6 +26,7 @@ function WorkspaceShell() {
   const projects = useProjects(workspace.id);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const canWrite = canWriteWorkspace(workspace);
+  useVisits(workspace.id);
 
   const newIssue = (title?: string) => {
     const project = projects.data?.find((item) => item.key === projectKey);

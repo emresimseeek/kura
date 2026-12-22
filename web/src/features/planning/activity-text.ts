@@ -94,6 +94,7 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
   return (event) => {
     const actor = event.via === "system" ? "Kura" : person(event.actor_id);
     const page = event.page_id !== null;
+    const isPlan = event.old_value === "plan";
     switch (event.kind) {
       case "issue.created":
       case "page.created":
@@ -140,11 +141,21 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
       case "agent.quiet":
         return t("planning.activity.quiet", { name: person(event.new_value) });
       case "agent.asked":
-        return t("planning.activity.asked", { actor });
+        return t(isPlan ? "planning.activity.planned" : "planning.activity.asked", { actor });
       case "agent.answered":
+        if (event.old_value === "approved") return t("planning.activity.planApproved", { actor });
+        if (event.old_value === "sent_back") return t("planning.activity.planSentBack", { actor });
         return t("planning.activity.answered", { actor });
       case "agent.withdrew":
-        return t("planning.activity.withdrew", { actor });
+        return t(isPlan ? "planning.activity.planWithdrew" : "planning.activity.withdrew", {
+          actor,
+        });
+      case "agent.stopped":
+        return t("planning.activity.agentStopped", { actor, name: person(event.new_value) });
+      case "issue.children_done":
+        return t("planning.activity.childrenDone");
+      case "issue.planned":
+        return t("planning.activity.createdMany", { actor, count: Number(event.new_value) });
       case "agent.removed":
         return t("planning.activity.agentRemoved", { name: person(event.old_value) });
       default:

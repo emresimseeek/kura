@@ -9,6 +9,7 @@ import type {
   FieldValue,
   IssueType,
   IssueTypeLevel,
+  ParentDone,
   Project,
   ProjectDetail,
   ProjectMember,
@@ -84,6 +85,9 @@ export interface ProjectInput extends Partial<ProjectCreate> {
   release_auto?: boolean;
   agent_quiet_minutes?: number;
   agent_take_back?: boolean;
+  parent_done?: ParentDone;
+  archive_after_days?: number;
+  sprints_auto?: boolean;
   archived?: boolean;
   after_id?: string;
 }
@@ -193,6 +197,8 @@ export interface IssueTypeInput {
   name?: string;
   icon?: string;
   level?: IssueTypeLevel;
+  /** Agents need an approved plan first. Not for subtasks. */
+  plan_first?: boolean;
   after_id?: string;
 }
 

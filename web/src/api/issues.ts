@@ -301,6 +301,9 @@ function fromLists(
     handover: null,
     handover_count: 0,
     question: null,
+    plan: null,
+    run: null,
+    stop: null,
     github: null,
     ...found,
     parent: parent || null,
@@ -486,7 +489,7 @@ export function useBulkIssues() {
   });
 }
 
-function useIssueAction<Input, Answer>(
+export function useIssueAction<Input, Answer>(
   mutationFn: (input: Input) => Promise<Answer>,
   meta?: { silent: boolean },
 ) {

@@ -1,4 +1,10 @@
-import type { ApiKeyCallFilter, IssueQuery, NotificationQuery, SearchKind } from "./types";
+import type {
+  ApiKeyCallFilter,
+  IssueQuery,
+  NotificationQuery,
+  ReportQuery,
+  SearchKind,
+} from "./types";
 
 type SearchQuery = { q: string; project_id?: string; kind?: SearchKind };
 type AuditQuery = { action?: string; actor_id?: string; target_type?: string; target_id?: string };
@@ -35,6 +41,14 @@ export const keys = {
     workspaceId,
     "activity",
     { project_id: projectId },
+  ],
+  /** Below the activity, so that every change makes it stale too. */
+  report: (workspaceId: string, query: ReportQuery) => [
+    "workspace",
+    workspaceId,
+    "activity",
+    "report",
+    query,
   ],
   invitations: (workspaceId: string) => ["workspace", workspaceId, "invitations"],
   labels: (workspaceId: string) => ["workspace", workspaceId, "labels"],
@@ -108,6 +122,7 @@ export const keys = {
   issueUrls: (id: string) => ["issue", id, "urls"],
   issueTime: (id: string) => ["issue", id, "time"],
   issueHandovers: (id: string) => ["issue", id, "handovers"],
+  issueRuns: (id: string) => ["issue", id, "runs"],
 
   pages: (spaceId: string) => ["pages", spaceId],
   archivedPages: (spaceId: string) => ["pages", spaceId, "archived"],
