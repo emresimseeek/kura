@@ -3,6 +3,7 @@ import { useIssues } from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, ProjectDetail } from "@/api/types";
+import { GitHubWaiting } from "@/features/github-issues/box-line";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
@@ -94,6 +95,7 @@ export default function ListRoute() {
         />
       }
     >
+      <GitHubWaiting />
       <ListView
         issues={issues}
         groups={groups}

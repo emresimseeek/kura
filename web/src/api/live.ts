@@ -56,6 +56,8 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
             keys.projectRepos(project),
             keys.releases(project),
             ["project", project, "code"],
+            keys.githubBox(project),
+            ["github-text"],
             // Builds and pull requests stand on issues.
             keys.issues(workspace),
             keys.pinnedFilters(workspace),

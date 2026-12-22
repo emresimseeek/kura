@@ -14,6 +14,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { GitHubWaiting } from "@/features/github-issues/box-line";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
@@ -89,6 +90,7 @@ export default function BacklogRoute() {
         />
       }
     >
+      <GitHubWaiting />
       <CutOffNotice list={waiting.data} />
       {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
       {!failed && loading && (

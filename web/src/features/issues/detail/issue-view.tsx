@@ -6,6 +6,7 @@ import { Comments } from "@/components/comments";
 import { ErrorState } from "@/components/error-state";
 import { SplitPage } from "@/components/layout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { GitHubLine } from "@/features/github-issues/issue-line";
 import { AddLine, useUrlsPart } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
@@ -159,7 +160,15 @@ function Rest({
 }) {
   return (
     <>
-      <DescriptionField issue={issue} texts={texts} editable={editable} workspaceId={workspaceId} />
+      <div className="grid grid-cols-1 gap-3">
+        <GitHubLine issue={issue} editable={editable} />
+        <DescriptionField
+          issue={issue}
+          texts={texts}
+          editable={editable}
+          workspaceId={workspaceId}
+        />
+      </div>
       <Parts issue={issue} project={project} lookup={lookup} editable={editable} />
       <Tabs defaultValue="comments" className="gap-3">
         {/* Stays in view above a long discussion. */}

@@ -74,11 +74,13 @@ export function useRemoveGitAccount(workspaceId: string) {
 const busyEvery = 3_000;
 const quietEvery = 60_000;
 
+const isUnderWay = (past: ProjectRepo["past"]) => past === "waiting" || past === "running";
+
 const isWorking = (repo: ProjectRepo) =>
   repo.state === "ok" &&
   repo.account_state === "ok" &&
   repo.failing_since === null &&
-  (repo.read_at === null || repo.past === "waiting" || repo.past === "running");
+  (repo.read_at === null || isUnderWay(repo.past) || isUnderWay(repo.issues_past));
 
 export function projectReposQuery(projectId: string) {
   return queryOptions({

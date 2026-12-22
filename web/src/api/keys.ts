@@ -70,6 +70,18 @@ export const keys = {
     "code",
     releaseId ?? "next",
   ],
+  /**
+   * What strangers wrote and nobody let in yet. These have roots of their own, so that the browser
+   * keeps none of it, see stored.ts.
+   */
+  githubBox: (projectId: string) => ["github-box", projectId],
+  /** What GitHub has for an issue that is here. */
+  githubText: (issueId: string) => ["github-text", issueId],
+  issuesPreview: (projectRepoId: string, choice: object) => [
+    "github-preview",
+    projectRepoId,
+    choice,
+  ],
   releaseForm: (releaseId: string) => ["release-form", releaseId],
   projectStandards: (projectId: string) => ["project", projectId, "standards"],
   projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],

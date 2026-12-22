@@ -204,7 +204,13 @@ function SaveState({ issue, texts, workspaceId }: Omit<DescriptionFieldProps, "e
       <FormError error={texts.error} />
       <div className="flex flex-wrap items-center justify-end gap-2">
         <p role="status" className="mr-auto text-muted-foreground text-xs">
-          {t(texts.saving ? "issues.draft.saving" : "issues.draft.unsaved")}
+          {t(
+            texts.saving
+              ? "issues.draft.saving"
+              : issue.github?.follows && issue.github.text_from === "github"
+                ? "git.issue.stopsFollowing"
+                : "issues.draft.unsaved",
+          )}
         </p>
         <Button variant="ghost" size="sm" onClick={() => setDiscarding(true)}>
           {t("issues.draft.discard")}
