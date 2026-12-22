@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
 ### Added
 
 - A page for each release with its issues by status, its notes and one button that releases it. Add
@@ -190,5 +192,6 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.2.0]: https://github.com/emresimseeek/kura/releases/tag/v1.2.0
 [1.1.0]: https://github.com/emresimseeek/kura/releases/tag/v1.1.0
 [1.0.0]: https://github.com/emresimseeek/kura/releases/tag/v1.0.0
