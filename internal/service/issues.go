@@ -493,7 +493,7 @@ type IssueFilter struct {
 	StartTo      string   `query:"start_to"`
 	StartDate    string   `query:"start_date" enum:"none,any" doc:"Without or with a start date"`
 	Standard     string   `query:"standard" enum:"incomplete,complete"`
-	Ready        bool     `query:"ready" doc:"Only issues that somebody can take now: planned, not blocked, without an assignee, complete, and no epic"`
+	Ready        bool     `query:"ready" doc:"Only issues that somebody can take now: planned, not blocked, without an assignee, complete, no epic, and not in a status that waits for a person"`
 	Blocked      string   `query:"blocked" enum:"true,false" doc:"Whether an open issue that the caller can read blocks it"`
 	AgentState   []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting or none"`
 	UpdatedSince int64    `query:"updated_since"`
@@ -711,12 +711,13 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 }
 
 // ready leaves the issues that somebody can take now. An epic is a goal with
-// tasks below it, so nobody takes it as work.
+// tasks below it, so nobody takes it as work, and one that waits for a person is
+// not for the next agent.
 func (f *filter) ready(visible []string) {
 	f.add(`i.assignee_id IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`)
 	// Where the standard asks for an assignee, only whoever takes it can add that.
 	f.add(`i.standard_missing IS NULL OR i.standard_missing = ?`, StandardGaps{{Kind: "field", Name: "assignee_id"}})
-	f.add(`(SELECT st.category FROM statuses st WHERE st.id = i.status_id) = 'todo'`)
+	f.add(`EXISTS (SELECT 1 FROM statuses st WHERE st.id = i.status_id AND st.category = 'todo' AND NOT st.waits_for_person)`)
 	f.add(`(SELECT ty.level FROM issue_types ty WHERE ty.id = i.type_id) <> 'epic'`)
 	f.blocked(false, visible)
 }

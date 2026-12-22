@@ -166,7 +166,7 @@ have to repeat it in your own instructions. Add only what is special to your tea
    it allows, what a new task must have, open sprints and planned releases.
 2. Take the task with `claim_task` before you start, so that nobody else does. It makes you
    the assignee and sets the first status in progress. Without `task_id` it takes the next task of
-   the project that is ready: planned, complete, not blocked and with nobody on it. A task without an
+   the project that is ready: planned, complete, not blocked, with nobody on it and not waiting for a person. A task without an
    assignee also becomes yours when you set a status in progress, unless the same call names an assignee or
    `none`. Leave a task that somebody else has.
 3. Put the pull request on the task as soon as it is open. When you are done, comment what you did,

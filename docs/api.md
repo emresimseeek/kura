@@ -361,7 +361,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
   date among open issues, or `null`.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
-  no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
+  no limit. With `agent_take_back` its issue is taken back after twice that time, but not before it was `quiet` for that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
   it: with an API key it is 403 `session_required`, on creating a project too.
 - `waits_for_person` marks a status whose issues need a person, such as a review. They are in `needs-you`, and their
@@ -598,7 +598,7 @@ Multi-value filters are comma separated.
   without a value, `false` those with one. A field finds only issues of its project.
 - `due_date=none` and `start_date=none` find issues without the date, `any` those with one.
   `standard=incomplete` finds issues with something in `standard_missing`, `complete` all others.
-- `ready=true` finds what somebody can take now: category `todo`, no assignee, not blocked, nothing
+- `ready=true` finds what somebody can take now: category `todo` without `waits_for_person`, no assignee, not blocked, nothing
   in `standard_missing` (a missing assignee does not count), not archived, and no epic. `blocked=true` finds issues that an open issue
   blocks. As in `blocked` of an issue, one that the caller cannot read does not count.
 - `q` matches words of the title and description, or a key. `key` takes up to 100 current or
@@ -711,7 +711,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   becomes `quiet`, `agent.quiet` is written, and the reporter is told, or the people who manage the
   project when no person reported it. The next sign makes it `working` again without a word.
   `waiting` stays until the question is answered or taken back, and the time without a sign starts anew then. So it does when
-  the issue leaves a status that waits for a person.
+  the issue leaves a status that waits for a person, or a status of the project loses that mark.
 - An agent that needs a decision asks one question on the issue it has, with two to four ready answers
   (`options`, 200 characters each), up to 1,000 characters for the question and 4,000 for the `explanation`, both in Markdown.
   Its state becomes `waiting`, `agent.asked` is written, and those hear of it who are told about a quiet

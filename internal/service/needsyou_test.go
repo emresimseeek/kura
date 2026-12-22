@@ -124,5 +124,52 @@ func TestStatusThatWaits(t *testing.T) {
 		if st := must(e.UpdateStatus(ctx, e.owner, review, StatusInput{Category: ptr("done")}))(t); st.WaitsForPerson {
 			t.Error("a done status waits for a person")
 		}
+
+		// What waits for a person is not for the next agent.
+		todo := e.p.status("Todo")
+		next := e.issue("Next", IssueInput{StatusID: &todo})
+		must(e.UpdateStatus(ctx, e.owner, todo, StatusInput{WaitsForPerson: ptr(true)}))(t)
+		e.refused(skip(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{})), "none_ready")
+		must(e.UpdateStatus(ctx, e.owner, todo, StatusInput{WaitsForPerson: ptr(false)}))(t)
+		if got := must(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{}))(t); got.Issue.ID != next.ID {
+			t.Errorf("the next one is %s", got.Issue.Title)
+		}
+	})
+}
+
+// However an issue stops waiting for a person, its agent has the whole time
+// again, and nothing is taken away in the moment it is seen as quiet.
+func TestQuietAfterWaiting(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{TakeBack: ptr(true)}))(t)
+		bot := e.agent(e.owner, "Bot")
+		// The mark comes last, because it counts for all issues of the project.
+		for _, gone := range []struct {
+			name string
+			end  func(id string) error
+		}{
+			{"status", func(id string) error { return e.DeleteStatus(ctx, e.owner, id, e.p.status("In Progress")) }},
+			{"mark", func(id string) error {
+				return skip(e.UpdateStatus(ctx, e.owner, id, StatusInput{WaitsForPerson: ptr(false)}))
+			}},
+		} {
+			st := must(e.CreateStatus(ctx, e.owner, e.p.ID, StatusInput{Name: &gone.name, Category: ptr(inProgress), WaitsForPerson: ptr(true)}))(t)
+			is := e.issue("Without the "+gone.name, IssueInput{})
+			must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+			must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: &st.ID}))(t)
+			e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, is.ID)
+			e.ok(gone.end(st.ID))
+			at := time.Now()
+			for _, step := range []struct {
+				after time.Duration
+				want  string
+			}{{30 * time.Minute, agentWorking}, {5 * time.Hour, agentQuiet}, {5*time.Hour + 59*time.Minute, agentQuiet}, {6 * time.Hour, ""}} {
+				e.ok(e.MarkQuietAgents(ctx, at.Add(step.after)))
+				if got := e.state(is.ID); got != step.want {
+					t.Errorf("%s after the %s was gone the agent is %q, want %q", step.after, gone.name, got, step.want)
+				}
+			}
+		}
 	})
 }
