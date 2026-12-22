@@ -52,7 +52,7 @@ export function ProjectIcon({
       aria-hidden="true"
       className={cn(
         "flex size-4 shrink-0 items-center justify-center rounded-sm text-xs leading-none",
-        !Icon && "bg-foreground/7 font-semibold text-muted-foreground",
+        !Icon && "bg-foreground/5 font-semibold text-muted-foreground",
         className,
       )}
     >
