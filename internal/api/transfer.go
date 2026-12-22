@@ -26,8 +26,9 @@ var errImportTooLarge = &service.Error{Status: http.StatusRequestEntityTooLarge,
 // maxImportRequest leaves room for the other fields and the form itself.
 const maxImportRequest = service.MaxImportBytes + 1<<20
 
-// importInput reads the multipart form of an import.
-func importInput(req *http.Request) (service.ImportInput, error) {
+// importInput reads the multipart form of an import. It calls turn before the
+// file goes into memory.
+func importInput(req *http.Request, turn func() error) (service.ImportInput, error) {
 	in := service.ImportInput{}
 	fail := func(err error) (service.ImportInput, error) {
 		var tooLarge *http.MaxBytesError
@@ -50,6 +51,9 @@ func importInput(req *http.Request) (service.ImportInput, error) {
 	defer file.Close()
 	if header.Size > service.MaxImportBytes {
 		return in, errImportTooLarge
+	}
+	if err := turn(); err != nil {
+		return in, err
 	}
 	if in.Data, err = io.ReadAll(file); err != nil {
 		return fail(err)
@@ -86,7 +90,12 @@ func registerTransfer(r *router) {
 		if err := r.s.MayImport(req.Context(), a, req.PathValue("id")); err != nil {
 			return err
 		}
-		in, err := importInput(req)
+		done := func() {}
+		defer func() { done() }()
+		in, err := importInput(req, func() (err error) {
+			done, err = r.s.ImportTurn(req.Context())
+			return err
+		})
 		if err != nil {
 			return err
 		}

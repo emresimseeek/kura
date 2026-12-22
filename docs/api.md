@@ -75,7 +75,7 @@ session is over.
 | Description, body, comment | 500,000 bytes |
 | JSON request | 2 MiB as sent, otherwise 413 |
 | Options of a select field | 500 |
-| Import | A file of 64 MiB, 100,000 records, and 1,000 each of statuses, types, fields and standards |
+| Import | A file of 64 MiB, 100,000 records, and 1,000 each of statuses, types, fields and standards; CSV 5,000 rows of 1,000 columns |
 | MCP batch | 50 messages |
 | Password | 10 to 512 bytes |
 | Project key | `[A-Z][A-Z0-9]{1,9}`; upper-cased by the server, made from the name when empty |
@@ -800,8 +800,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   files of the pages under `_files/`, and relative links between them. Archived pages are in the
   folder `_archived/`, in a tree of their own: one whose parent is not archived is at its top.
 - An import is one multipart request with a file of at most 64 MiB, whatever `max_upload_bytes` is.
-  Who can write nowhere in the workspace is refused before the file is read. CSV takes at most
-  5,000 rows.
+  Who can write nowhere in the workspace is refused before the file is read. Imports run one after
+  another.
 - CSV header: `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
   labels separated by commas. Only `title` is required, `key` is ignored except to match
   `parent_key`, and unknown names fall back to the default. Importing needs write access.

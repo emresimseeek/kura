@@ -28,6 +28,7 @@ export const details: Record<string, string> = {
   "This URL cannot be used: {x}": "Bu URL kullanılamaz: {x}",
   "The file cannot be read as CSV: {x}": "Dosya CSV olarak okunamıyor: {x}",
   "A field can have {x} options": "Bir alanda en fazla {x} seçenek olabilir",
+  "A row can have {x} columns": "Bir satırda en fazla {x} sütun olabilir",
   "The file has more than {x} rows": "Dosyada {x} satırdan fazlası var",
 
   // After the name of a field, for a value of the wrong kind.

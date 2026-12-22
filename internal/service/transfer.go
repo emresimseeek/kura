@@ -856,6 +856,59 @@ func (d *dump) tooLarge() bool {
 	return records > maxImportRecord || entries > 3*maxImportRecord
 }
 
+// tooDense protects the memory. A few bytes of a file can stand for a whole
+// record, so what it holds is counted before it is read into records. The lists
+// directly in the file hold the large ones.
+func tooDense(data []byte) bool {
+	const maxDepth = 100
+	var lists [maxDepth]bool
+	depth, records, entries, members := 0, 0, 0, 0
+	add := func() {
+		switch {
+		case !lists[depth]:
+			members++
+		case depth == 2:
+			records++
+		default:
+			entries++
+		}
+	}
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '"':
+			for i++; i < len(data) && data[i] != '"'; i++ {
+				if data[i] == '\\' {
+					i++
+				}
+			}
+		case '[', '{':
+			if depth++; depth == maxDepth {
+				return true
+			}
+			lists[depth] = data[i] == '['
+			if rest := bytes.TrimLeft(data[i+1:], " \t\r\n"); len(rest) > 0 && rest[0] != ']' && rest[0] != '}' {
+				add()
+			}
+		case ']', '}':
+			depth = max(depth-1, 0)
+		case ',':
+			add()
+		}
+	}
+	return records > maxImportRecord+4*maxImportSetup || entries > 5*maxImportRecord || members > 50*maxImportRecord
+}
+
+// ImportTurn waits until no other import runs, because each holds its whole file
+// in memory. Call it before the file is read, and done at the end.
+func (s *Service) ImportTurn(ctx context.Context) (done func(), err error) {
+	select {
+	case s.importing <- struct{}{}:
+		return func() { <-s.importing }, nil
+	case <-ctx.Done():
+		return func() {}, ctx.Err()
+	}
+}
+
 // MayImport checks what can be known before the file is read: whether the caller
 // can write in the workspace or in one of its projects.
 func (s *Service) MayImport(ctx context.Context, a Actor, workspaceID string) error {
@@ -873,7 +926,10 @@ func (s *Service) Import(ctx context.Context, a Actor, workspaceID string, in Im
 	return s.importJSON(ctx, a, workspaceID, in)
 }
 
-var errBadExport = invalid("The file is not a complete Kura export")
+var (
+	errBadExport      = invalid("The file is not a complete Kura export")
+	errTooManyRecords = invalid("The file has too many records")
+)
 
 type importer struct {
 	s   *Service
@@ -903,6 +959,9 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 	if _, err := s.workspaceRole(ctx, s.DB.Q(), a, workspaceID, canWrite); err != nil {
 		return res, err
 	}
+	if tooDense(in.Data) {
+		return res, errTooManyRecords
+	}
 	if err := json.Unmarshal(in.Data, &d); err != nil || d.Format != "kura" {
 		return res, errBadExport
 	}
@@ -910,7 +969,7 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 		return res, invalid("This export was made by another version of Kura")
 	}
 	if d.tooLarge() {
-		return res, invalid("The file has too many records")
+		return res, errTooManyRecords
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		role, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite)
@@ -1810,9 +1869,34 @@ type csvRow struct {
 	cells map[string]string
 }
 
+const maxImportColumns = 1000
+
+// tooWide reports whether a row has too many columns. Commas and line breaks in
+// quotation marks are text.
+func tooWide(data []byte) bool {
+	columns, quoted := 1, false
+	for _, c := range data {
+		switch {
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '\n':
+			columns = 1
+		case c == ',':
+			if columns++; columns > maxImportColumns {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func readCSV(data []byte) ([]csvRow, error) {
 	if !utf8.Valid(data) {
 		return nil, invalid("The file must be UTF-8 text")
+	}
+	if tooWide(data) {
+		return nil, invalid("A row can have " + strconv.Itoa(maxImportColumns) + " columns")
 	}
 	in := csv.NewReader(bytes.NewReader(data))
 	in.FieldsPerRecord = -1
@@ -1841,7 +1925,7 @@ func readCSV(data []byte) ([]csvRow, error) {
 		row := csvRow{cells: map[string]string{}}
 		row.line, _ = in.FieldPos(0)
 		for i, v := range record {
-			if i < len(header) {
+			if i < len(header) && slices.Contains(csvHeader, header[i]) {
 				row.cells[header[i]] = csvValue(v)
 			}
 		}

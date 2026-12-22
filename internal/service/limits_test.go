@@ -238,6 +238,50 @@ func TestLargeSetups(t *testing.T) {
 	})
 }
 
+// TestDenseImports covers small files that stand for very many records.
+func TestDenseImports(t *testing.T) {
+	list := func(name, item string, n int) string {
+		return `{"format":"kura","version":1,"` + name + `":[` + strings.Repeat(item+",", n-1) + item + `]}`
+	}
+	many := maxImportRecord + 4*maxImportSetup
+	for name, x := range map[string]struct {
+		file  string
+		dense bool
+	}{
+		"as many issues as fit": {list("issues", "{}", many), false},
+		"numbers":               {list("issues", "0", many+1), true},
+		"empty objects":         {list("comments", " { } ", many+1), true},
+		"two lists":             {`{"issues":[` + strings.Repeat("0,", many/2) + `0],"issues":[` + strings.Repeat("0,", many/2) + `0]}`, true},
+		"addresses":             {`{"issues":[{"urls":[` + strings.Repeat("0,", 5*maxImportRecord) + `0]}]}`, true},
+		"values":                {`{"issues":[{"fields":{` + strings.Repeat(`"a":0,`, 50*maxImportRecord) + `"a":0}}]}`, true},
+		"text":                  {list("issues", `{"title":"`+strings.Repeat(`,[{\"`, many)+`"}`, 2), false},
+		"depth":                 {strings.Repeat("[", 100), true},
+		"no JSON":               {`]]]}}},,"\`, false},
+	} {
+		if got := tooDense([]byte(x.file)); got != x.dense {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	for file, wide := range map[string]bool{
+		"title" + strings.Repeat(",", maxImportColumns-1) + "\nA":                                  false,
+		"title" + strings.Repeat(",", maxImportColumns):                                            true,
+		"title\n\"" + strings.Repeat(",\n", maxImportColumns) + "\"\"\"" + strings.Repeat(",", 10): false,
+		"title\n\"\n\"" + strings.Repeat(",\"\n\"", maxImportColumns):                              true,
+	} {
+		if got := tooWide([]byte(file)); got != wide {
+			t.Errorf("%.20q: %v", file, got)
+		}
+	}
+	each(t, func(t *testing.T, e *env) {
+		_, err := e.Import(t.Context(), e.owner, e.ws.ID, ImportInput{Data: []byte(list("issues", "0", many+1))})
+		if err == nil || !strings.Contains(err.Error(), "too many records") {
+			t.Errorf("a dense file: %v", err)
+		}
+		_, err = e.Import(t.Context(), e.owner, e.ws.ID, ImportInput{ProjectID: e.p.ID, Data: []byte("title" + strings.Repeat(",", maxImportColumns))})
+		e.refused(err, "invalid")
+	})
+}
+
 func TestNamesStayOnOneLine(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		acc := must(e.UpdateMe(t.Context(), e.owner, ProfileInput{Name: ptr("Olga\r\n\nYour password has expired")}))(t)

@@ -85,6 +85,53 @@ func TestImportBody(t *testing.T) {
 	})
 }
 
+// TestImportTurn covers that files wait for each other before they are in memory.
+func TestImportTurn(t *testing.T) {
+	each(t, func(w *world) {
+		done, err := w.s.ImportTurn(w.t.Context())
+		must(0, err)(w.t)
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		must(0, form.WriteField("project_id", w.p))(w.t)
+		part := must(form.CreateFormFile("file", "a.csv"))(w.t)
+		_, _ = part.Write([]byte("title\nImported\n"))
+		_ = form.Close()
+		answer := make(chan int)
+		go func() {
+			r := httptest.NewRequestWithContext(w.t.Context(), "POST", "http://kura.test"+prefix+"/workspaces/"+w.ws+"/import", &body)
+			r.Header.Set("Content-Type", form.FormDataContentType())
+			r.Header.Set("Cookie", w.session("Mia")["Cookie"])
+			out := httptest.NewRecorder()
+			w.ServeHTTP(out, r)
+			answer <- out.Code
+		}()
+		select {
+		case status := <-answer:
+			w.t.Fatalf("answered %d while another import runs", status)
+		case <-time.After(200 * time.Millisecond):
+		}
+		done()
+		if status := <-answer; status != 200 {
+			w.t.Errorf("answered %d", status)
+		}
+	})
+}
+
+// TestAgentBody covers that a content type does not raise the limit for /mcp.
+func TestAgentBody(t *testing.T) {
+	each(t, func(w *world) {
+		w.s.Cfg.MaxUploadBytes = 50 << 20
+		var read int64
+		w.Mux.HandleFunc("POST /mcp", func(_ http.ResponseWriter, r *http.Request) { read, _ = io.Copy(io.Discard, r.Body) })
+		r := httptest.NewRequestWithContext(w.t.Context(), "POST", "http://kura.test/mcp", io.LimitReader(spaces{}, 20<<20))
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+		w.ServeHTTP(httptest.NewRecorder(), r)
+		if read != maxJSON {
+			w.t.Errorf("%d bytes were read", read)
+		}
+	})
+}
+
 func TestMembersShowLittle(t *testing.T) {
 	each(t, func(w *world) {
 		w.sql(`UPDATE users SET locale = 'tr', time_zone = 'Europe/Istanbul' WHERE is_admin`)
