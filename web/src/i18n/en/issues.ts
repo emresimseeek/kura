@@ -24,13 +24,17 @@ export const issues = {
   "fields.invalid.number": "Enter a number.",
   "fields.invalid.url": "Enter an address that starts with http:// or https://.",
   "fields.open": "Open {name}",
+  "fields.showEmpty": {
+    one: "Show {count} empty field",
+    other: "Show {count} empty fields",
+  },
+  "fields.hideEmpty": "Hide empty fields",
   "none.sprint": "No sprint",
   "none.epic": "No epic",
   "none.parent": "No parent",
   select: "Select {key}",
   cutOff: "Showing the first {shown} of {total} issues. Filter to see the rest.",
   notFound: "This issue does not exist, or you do not have access to it.",
-  dates: "Created {created}, updated {updated}",
   "epic.open": "Open epic",
 
   // Pickers

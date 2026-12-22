@@ -27,13 +27,14 @@ export const issues: Translation<typeof english> = {
   "fields.invalid.number": "Bir sayı gir.",
   "fields.invalid.url": "http:// veya https:// ile başlayan bir adres gir.",
   "fields.open": "{name} adresini aç",
+  "fields.showEmpty": "{count} boş alanı göster",
+  "fields.hideEmpty": "Boş alanları gizle",
   "none.sprint": "Sprint yok",
   "none.epic": "Epic yok",
   "none.parent": "Üst issue yok",
   select: "{key} seç",
   cutOff: "{total} issue'dan ilk {shown} tanesi görünüyor. Kalanını görmek için filtrele.",
   notFound: "Bu issue yok ya da ona erişimin yok.",
-  dates: "Oluşturulma: {created}, güncellenme: {updated}",
   "epic.open": "Epic'i aç",
 
   // Pickers

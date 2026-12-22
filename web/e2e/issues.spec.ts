@@ -185,6 +185,7 @@ test("adds a custom field and fills it in", async ({ page, api }) => {
   await dialog.getByRole("button", { name: /Save field/ }).click();
   await expect(dialog).toHaveCount(0);
   await page.goto(`/w/${slug}/issue/${key}`);
+  await page.getByRole("button", { name: /empty fields/ }).click();
   const field = page.getByRole("textbox", { name: "Machine" });
   await field.fill("Lever");
   await field.press("Enter");
@@ -197,6 +198,7 @@ test("says what is wrong with a number", async ({ page, api }) => {
   const project = await api.createProject();
   const { key } = await api.createIssue(project, "Count the cups");
   await page.goto(`/w/${slug}/issue/${key}`);
+  await page.getByRole("button", { name: /empty fields/ }).click();
   const estimate = page.getByRole("textbox", { name: "Estimate" });
   await estimate.fill("many");
   await estimate.press("Enter");

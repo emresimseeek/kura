@@ -55,7 +55,11 @@ interface PropertyProps {
 export function Property({ label, field, children }: PropertyProps) {
   return (
     <div className="flex min-h-8 items-start gap-2" {...(field && fieldPlace(field))}>
-      <span aria-hidden="true" className="w-28 shrink-0 truncate pt-1.5 text-muted-foreground">
+      <span
+        aria-hidden="true"
+        title={label}
+        className="w-28 shrink-0 truncate pt-1.5 text-muted-foreground"
+      >
         {label}
       </span>
       <div className="min-w-0 flex-1">{children}</div>

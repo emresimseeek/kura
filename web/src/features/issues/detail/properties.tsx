@@ -1,13 +1,18 @@
+import { Fragment, type ReactNode, useState } from "react";
 import type { IssueUpdate } from "@/api/issues";
 import { useReleases, useSprints } from "@/api/planning";
+import { useProjectStandards } from "@/api/standards";
 import type { Issue, IssueDetail, IssueInput, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
+import { RelativeTime } from "@/components/relative-time";
+import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { UserPicker } from "@/components/user-picker";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
+import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
 import {
@@ -31,8 +36,31 @@ interface PropertiesProps {
   onUpdate: (input: IssueUpdate) => void;
 }
 
+/** Whether the facts without a value are listed too. */
+const emptyFields = persisted("issue-empty-fields", false);
+
+interface Fact {
+  /** What a change of the issue calls it. */
+  name: string;
+  /** Has no value. Such facts are folded away. */
+  empty?: boolean;
+  /** Has to be filled in, so it stays in sight without a value. */
+  required?: boolean;
+  content: ReactNode;
+}
+
+/** The facts of an issue in groups: what changes daily, the planning, own fields, its past. */
 export function Properties({ issue, project, lookup, editable, onUpdate }: PropertiesProps) {
-  const change = (input: IssueInput) => onUpdate({ id: issue.id, ...input });
+  const showEmpty = emptyFields.use();
+  /** What was changed here stays in its place, also when it was emptied. */
+  const [touched, setTouched] = useState<string[]>([]);
+  const change = (input: IssueInput) => {
+    const names = input.fields ? Object.keys(input.fields).map(fieldName) : Object.keys(input);
+    setTouched((before) => [...before, ...names]);
+    onUpdate({ id: issue.id, ...input });
+  };
+  const standards = useProjectStandards(project.standards_enabled ? project.id : undefined).data;
+  const asked = standards?.find((item) => item.type_id === issue.type_id)?.fields ?? [];
   const status = lookup.status(issue);
   const type = lookup.type(issue);
   const labels = lookup.labels(issue);
@@ -84,69 +112,100 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
     </Value>
   );
 
-  return (
-    // Two columns where the facts stand above the text and there is room, one beside it.
-    <div className="grid grid-cols-1 content-start gap-x-8 gap-y-0.5 @lg:grid-cols-2 @4xl:grid-cols-1">
-      <Property label={t("issues.field.status")} field="status_id">
-        {editable ? (
-          <StatusPicker
-            project={project}
-            value={issue.status_id}
-            onChange={(status_id) => change({ status_id })}
-            trigger={statusValue}
-          />
-        ) : (
-          statusValue
-        )}
-      </Property>
-      <Property label={t("issues.field.priority")} field="priority">
-        {editable ? (
-          <PriorityPicker
-            value={issue.priority}
-            onChange={(priority) => change({ priority })}
-            trigger={priorityValue}
-          />
-        ) : (
-          priorityValue
-        )}
-      </Property>
-      <Property label={t("issues.field.assignee")} field="assignee_id">
-        {editable ? (
-          <UserPicker
-            workspaceId={lookup.workspaceId}
-            value={issue.assignee_id}
-            onChange={(id) => change({ assignee_id: id ?? "" })}
-            label={t("issues.field.assignee")}
-            trigger={assigneeValue}
-          />
-        ) : (
-          assigneeValue
-        )}
-      </Property>
-      <Property label={t("issues.field.labels")} field="label_ids">
-        {editable ? (
-          <LabelPicker
-            value={issue.label_ids}
-            onChange={(label_ids) => change({ label_ids })}
-            trigger={labelsValue}
-          />
-        ) : (
-          labelsValue
-        )}
-      </Property>
-      <Property label={t("issues.field.type")}>
-        {editable ? (
-          <TypePicker
-            project={project}
-            value={issue.type_id}
-            onChange={(type_id) => change({ type_id })}
-            trigger={typeValue}
-          />
-        ) : (
-          typeValue
-        )}
-      </Property>
-      {type?.level !== "epic" && (
+  const always: Fact[] = [
+    {
+      name: "status_id",
+      content: (
+        <Property label={t("issues.field.status")} field="status_id">
+          {editable ? (
+            <StatusPicker
+              project={project}
+              value={issue.status_id}
+              onChange={(status_id) => change({ status_id })}
+              trigger={statusValue}
+            />
+          ) : (
+            statusValue
+          )}
+        </Property>
+      ),
+    },
+    {
+      name: "assignee_id",
+      content: (
+        <Property label={t("issues.field.assignee")} field="assignee_id">
+          {editable ? (
+            <UserPicker
+              workspaceId={lookup.workspaceId}
+              value={issue.assignee_id}
+              onChange={(id) => change({ assignee_id: id ?? "" })}
+              label={t("issues.field.assignee")}
+              trigger={assigneeValue}
+            />
+          ) : (
+            assigneeValue
+          )}
+        </Property>
+      ),
+    },
+    {
+      name: "priority",
+      content: (
+        <Property label={t("issues.field.priority")} field="priority">
+          {editable ? (
+            <PriorityPicker
+              value={issue.priority}
+              onChange={(priority) => change({ priority })}
+              trigger={priorityValue}
+            />
+          ) : (
+            priorityValue
+          )}
+        </Property>
+      ),
+    },
+    {
+      name: "label_ids",
+      content: (
+        <Property label={t("issues.field.labels")} field="label_ids">
+          {editable ? (
+            <LabelPicker
+              value={issue.label_ids}
+              onChange={(label_ids) => change({ label_ids })}
+              trigger={labelsValue}
+            />
+          ) : (
+            labelsValue
+          )}
+        </Property>
+      ),
+    },
+  ];
+  const planning: Fact[] = [
+    {
+      name: "type_id",
+      content: (
+        <Property label={t("issues.field.type")}>
+          {editable ? (
+            <TypePicker
+              project={project}
+              value={issue.type_id}
+              onChange={(type_id) => change({ type_id })}
+              trigger={typeValue}
+            />
+          ) : (
+            typeValue
+          )}
+        </Property>
+      ),
+    },
+  ];
+  if (type?.level !== "epic") {
+    planning.push({
+      name: "parent_id",
+      empty: !issue.parent,
+      required: type?.level === "subtask",
+      content: (
         <ParentProperty
           issue={issue}
           project={project}
@@ -154,71 +213,183 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
           editable={editable}
           onChange={(parent) => change({ parent_id: parent?.id ?? "" })}
         />
-      )}
-      {(project.sprints_enabled || issue.sprint_id) && (
-        <SprintProperty issue={issue} editable={editable} onChange={change} />
-      )}
-      <DateProperty
-        label={t("issues.field.start")}
-        field="start_date"
-        value={issue.start_date}
-        editable={editable}
-        onChange={(start_date) => change({ start_date })}
-      />
-      <DateProperty
-        label={t("issues.field.due")}
-        field="due_date"
-        value={issue.due_date}
-        note={lookup.isOverdue(issue) ? t("issues.mark.overdue") : undefined}
-        editable={editable}
-        onChange={(due_date) => change({ due_date })}
-      />
+      ),
+    });
+  }
+  if (project.sprints_enabled || issue.sprint_id) {
+    planning.push({
+      name: "sprint_id",
+      empty: !issue.sprint_id,
+      content: <SprintProperty issue={issue} editable={editable} onChange={change} />,
+    });
+  }
+  planning.push(
+    {
+      name: "start_date",
+      empty: !issue.start_date,
+      content: (
+        <DateProperty
+          label={t("issues.field.start")}
+          field="start_date"
+          value={issue.start_date}
+          editable={editable}
+          onChange={(start_date) => change({ start_date })}
+        />
+      ),
+    },
+    {
+      name: "due_date",
+      empty: !issue.due_date,
+      content: (
+        <DateProperty
+          label={t("issues.field.due")}
+          field="due_date"
+          value={issue.due_date}
+          note={lookup.isOverdue(issue) ? t("issues.mark.overdue") : undefined}
+          editable={editable}
+          onChange={(due_date) => change({ due_date })}
+        />
+      ),
+    },
+    {
+      name: "estimate",
+      empty: issue.estimate === null,
+      content: (
+        <Property label={t("issues.field.estimate")} field="estimate">
+          {editable ? (
+            <InlineInput
+              numeric
+              label={t("issues.field.estimate")}
+              value={issue.estimate === null ? "" : String(issue.estimate)}
+              onSave={(text) => change({ estimate: text ? Math.max(0, readNumber(text)) : 0 })}
+            />
+          ) : (
+            <Value
+              label={t("issues.field.estimate")}
+              text={issue.estimate === null ? null : formatNumber(issue.estimate)}
+              editable={false}
+            />
+          )}
+        </Property>
+      ),
+    },
+  );
+  if (releases.length > 0) {
+    planning.push({
+      name: "release_ids",
+      empty: issue.release_ids.length === 0,
+      content: (
+        <Property label={t("issues.field.releases")}>
+          <ReleaseValue issue={issue} editable={editable} onChange={change} />
+        </Property>
+      ),
+    });
+  }
+  planning.push({
+    name: "recurrence",
+    empty: !issue.recurrence,
+    content: (
       <RepeatProperty
         value={issue.recurrence}
         editable={editable}
         onChange={(recurrence) => change({ recurrence })}
       />
-      <Property label={t("issues.field.estimate")} field="estimate">
-        {editable ? (
-          <InlineInput
-            numeric
-            label={t("issues.field.estimate")}
-            value={issue.estimate === null ? "" : String(issue.estimate)}
-            onSave={(text) => change({ estimate: text ? Math.max(0, readNumber(text)) : 0 })}
-          />
-        ) : (
-          <Value
-            label={t("issues.field.estimate")}
-            text={issue.estimate === null ? null : formatNumber(issue.estimate)}
-            editable={false}
-          />
-        )}
-      </Property>
-      {releases.length > 0 && (
-        <Property label={t("issues.field.releases")}>
-          <ReleaseValue issue={issue} editable={editable} onChange={change} />
-        </Property>
-      )}
-      {project.fields.map((field) => (
-        <Property key={field.id} label={field.name} field={`field:${field.id}`}>
+    ),
+  });
+  const own = project.fields.map((field): Fact => {
+    const value = issue.fields[field.id];
+    return {
+      name: fieldName(field.id),
+      empty: value === undefined || value === null || value === "" || value === false,
+      required: field.required,
+      content: (
+        <Property label={field.name} field={fieldName(field.id)}>
           <FieldInput
             field={field}
-            value={issue.fields[field.id]}
+            value={value}
             lookup={lookup}
             editable={editable}
-            onChange={(value) => change({ fields: { [field.id]: value } })}
+            onChange={(next) => change({ fields: { [field.id]: next } })}
           />
         </Property>
-      ))}
-      <Property label={t("issues.field.reporter")}>
-        <Value
-          label={t("issues.field.reporter")}
-          text={person(issue.reporter_id) || t("common.unknownUser")}
-          icon={<UserAvatar user={lookup.user(issue.reporter_id)} size="xs" decorative />}
-          editable={false}
-        />
-      </Property>
+      ),
+    };
+  });
+  const past: Fact[] = [
+    {
+      name: "reporter_id",
+      content: (
+        <Property label={t("issues.field.reporter")}>
+          <Value
+            label={t("issues.field.reporter")}
+            text={person(issue.reporter_id) || t("common.unknownUser")}
+            icon={<UserAvatar user={lookup.user(issue.reporter_id)} size="xs" decorative />}
+            editable={false}
+          />
+        </Property>
+      ),
+    },
+    {
+      name: "created_at",
+      content: <TimeProperty label={t("issues.field.created")} value={issue.created_at} />,
+    },
+    {
+      name: "updated_at",
+      content: <TimeProperty label={t("issues.field.updated")} value={issue.updated_at} />,
+    },
+  ];
+
+  const folds = (fact: Fact) =>
+    fact.empty &&
+    !fact.required &&
+    !touched.includes(fact.name) &&
+    !asked.some((name) => name === fact.name);
+  const groups = [always, planning, own, past];
+  const count = groups.flat().filter(folds).length;
+  return (
+    <div className="grid grid-cols-1 content-start gap-4">
+      {groups.map((group, index) => {
+        const shown = showEmpty ? group : group.filter((fact) => !folds(fact));
+        if (shown.length === 0) return null;
+        return (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: the groups never change places
+            key={index}
+            // Two columns where the facts stand above the text and there is room, one beside it.
+            className="grid grid-cols-1 gap-x-8 gap-y-0.5 @lg:grid-cols-2 @4xl:grid-cols-1"
+          >
+            {shown.map((fact) => (
+              <Fragment key={fact.name}>{fact.content}</Fragment>
+            ))}
+          </div>
+        );
+      })}
+      {count > 0 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          edge="start"
+          aria-expanded={showEmpty}
+          className="-mt-2 justify-self-start text-muted-foreground"
+          onClick={() => emptyFields.set(!showEmpty)}
+        >
+          {showEmpty ? t("issues.fields.hideEmpty") : t("issues.fields.showEmpty", { count })}
+        </Button>
+      )}
     </div>
+  );
+}
+
+/** What standards, the history and the screen call a field of the project. */
+const fieldName = (id: string) => `field:${id}`;
+
+function TimeProperty({ label, value }: { label: string; value: number }) {
+  return (
+    <Property label={label}>
+      <Value label={label} text={null} editable={false}>
+        <RelativeTime value={value} />
+      </Value>
+    </Property>
   );
 }
 

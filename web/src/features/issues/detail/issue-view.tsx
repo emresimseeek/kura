@@ -9,7 +9,7 @@ import { TextSkeleton } from "@/components/skeletons";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { IssueUrls } from "@/features/issue-extras";
 import { t } from "@/i18n";
-import { formatDateTime, formatNumber } from "@/lib/format";
+import { formatNumber } from "@/lib/format";
 import { surfaceOf } from "../actions/current";
 import { useLookup, useProjectDetails } from "../lookup";
 import { History } from "./history";
@@ -143,12 +143,6 @@ function Loaded({
           <History issue={issue} project={project} lookup={lookup} />
         </TabsContent>
       </Tabs>
-      <p className="text-muted-foreground text-xs tabular-nums">
-        {t("issues.dates", {
-          created: formatDateTime(issue.created_at),
-          updated: formatDateTime(issue.updated_at),
-        })}
-      </p>
     </SplitPage>
   );
 }
