@@ -641,6 +641,9 @@ func (s *Service) changeReleaseIssues(ctx context.Context, q *store.Q, a Actor, 
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := heldBackOn(ctx, q, a, ids); err != nil {
+		return nil, nil, err
+	}
 	join := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(remove, id) })
 	leave := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !slices.Contains(remove, id) })
 	events, err = changeReleases(ctx, q, p, ids, func() error {

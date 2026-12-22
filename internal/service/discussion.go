@@ -816,6 +816,12 @@ func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) erro
 		if err != nil {
 			return err
 		}
+		// The right to change one of the two is enough, but a stop on either holds.
+		for _, is := range []Issue{source, target} {
+			if err := is.heldBack(ctx, q, a); err != nil {
+				return err
+			}
+		}
 		mine := &source
 		if _, _, err := s.issue(ctx, q, a, source.ID, canWrite); err != nil {
 			mine = &target
@@ -1489,6 +1495,16 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		}
 	}
 	is.StatusID = status.ID
+	// A status that means the same as before is no move.
+	was := before
+	if category, err := statusCategory(ctx, q, before.StatusID); err != nil {
+		return err
+	} else if category == status.Category {
+		was.StatusID = is.StatusID
+	}
+	if err := planHolds(ctx, q, a, &was, is); err != nil {
+		return err
+	}
 	if is.AssigneeID == nil || (before.ResolvedAt == nil && is.ResolvedAt != nil) {
 		if err := before.goesOn(a); err != nil {
 			return err
@@ -1596,14 +1612,14 @@ func (s *Service) ApproveAgent(ctx context.Context, a Actor, ref string) (Issue,
 	})
 }
 
-// ResendAgent asks the assigned agent again, when it did not start or fell
-// silent.
+// ResendAgent asks the assigned agent again, when it did not start, fell silent or was
+// stopped.
 func (s *Service) ResendAgent(ctx context.Context, a Actor, ref string) (Issue, error) {
 	return s.startAgent(ctx, a, ref, func(q *store.Q, is Issue) error {
-		if is.AssigneeID == nil || !oneOf(deref(is.AgentState), agentQueued, agentNotStarted, agentQuiet) {
-			return fail(409, "wrong_state", "No agent is waiting to start or quiet on this issue")
+		if is.AssigneeID == nil || !oneOf(deref(is.AgentState), agentQueued, agentNotStarted, agentQuiet, agentStopped) {
+			return fail(409, "wrong_state", "No agent is waiting to start, quiet or stopped on this issue")
 		}
-		return nil
+		return is.goesOn(a)
 	})
 }
 
@@ -1618,6 +1634,11 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 		if err := check(q, is); err != nil {
 			return err
 		}
+		if paused, err := isPaused(ctx, q, *is.AssigneeID); err != nil {
+			return err
+		} else if paused {
+			return errStillPaused
+		}
 		if gaps, err := issueGaps(ctx, q, &is); err != nil {
 			return err
 		} else if len(gaps) > 0 {
@@ -1627,7 +1648,7 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 		if err := dropWakes(ctx, q, is.ID); err != nil {
 			return err
 		}
-		if err := s.queueAgent(ctx, q, a, acc.Project, &is, deref(is.AgentState) == agentQuiet); err != nil {
+		if err := s.queueAgent(ctx, q, a, acc.Project, &is, oneOf(deref(is.AgentState), agentQuiet, agentStopped)); err != nil {
 			return err
 		}
 		if err := s.agentWorked(ctx, q, a, &is); err != nil {

@@ -61,6 +61,9 @@ export const details: Record<string, string> = {
   Option: "Seçenek",
   Question: "Soru",
   Explanation: "Açıklama",
+  Plan: "Plan",
+  "What to change": "Nelerin değişeceği",
+  "What the agent does": "Agent'ın yaptığı iş",
   "Ready answer": "Hazır cevap",
   Description: "Açıklama",
   "Start date": "Başlangıç tarihi",
@@ -180,8 +183,8 @@ export const details: Record<string, string> = {
 
   "The URL is too long": "URL çok uzun",
   "Choose at least one event": "En az bir olay seç",
-  "A webhook for an agent can only be about agent.assigned, comment.created and mentioned":
-    "Agent webhook'u yalnızca agent.assigned, comment.created ve mentioned olaylarını bildirebilir",
+  "A webhook for an agent can only be about agent.assigned, agent.stopped, comment.created and mentioned":
+    "Agent webhook'u yalnızca agent.assigned, agent.stopped, comment.created ve mentioned olaylarını bildirebilir",
   "A webhook needs a name and a URL": "Webhook'un adı ve URL'si olmalı",
   "There is no such workspace": "Böyle bir workspace yok",
   "The project is not in this workspace": "Proje bu workspace'te yok",
@@ -274,6 +277,8 @@ export const details: Record<string, string> = {
     "Bir soruda iki ile dört arasında hazır cevap olmalı",
   "Two ready answers are the same": "Hazır cevaplardan ikisi aynı",
   "A plan has no explanation and no ready answers": "Planın açıklaması ve hazır cevapları olmaz",
+  "Give a question or a plan, not both": "Ya bir soru ya da bir plan ver, ikisini birden değil",
+  "The address of the session must start with https://": "Oturumun adresi https:// ile başlamalı",
   "The plan of a subtask is that of its parent": "Alt görevin planı, üst issue'nun planıdır",
   "Unknown choice for finished children": "Biten alt issue'lar için böyle bir seçenek yok",
   "Finished issues can be archived after 7, 14, 30 or 90 days, or 0 for never":

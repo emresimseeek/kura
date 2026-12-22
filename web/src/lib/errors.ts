@@ -90,6 +90,7 @@ const texts: Record<
   approval_needed: () => t("common.error.approval_needed"),
   stopped: () => t("common.error.stopped"),
   plan_needed: () => t("common.error.plan_needed"),
+  agent_paused: () => t("common.error.agent_paused"),
   last_owner: () => t("common.error.last_owner"),
   last_admin: () => t("common.error.last_admin"),
   last_sign_in: () => t("common.error.last_sign_in"),

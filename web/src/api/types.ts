@@ -38,6 +38,7 @@ export type ErrorCode =
   | "approval_needed"
   | "stopped"
   | "plan_needed"
+  | "agent_paused"
   | "last_owner"
   | "last_admin"
   | "last_sign_in"
@@ -1757,7 +1758,7 @@ export interface Home {
 }
 
 /** Why an issue waits for the signed-in person. */
-export type NeedReason = "question" | "approval" | "not_started" | "quiet" | "status";
+export type NeedReason = "question" | "plan" | "approval" | "not_started" | "quiet" | "status";
 
 /** An issue that cannot go on without the signed-in person. */
 export interface Need {

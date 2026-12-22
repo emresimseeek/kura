@@ -479,6 +479,9 @@ func (s *Service) writeSign(ctx context.Context, x sign, at int64) error {
 		AND (agent_seen_at IS NULL OR agent_seen_at < ?)`, at, x.issueID, x.agentID, at); err != nil {
 		return err
 	}
+	if err := seeRun(ctx, s.DB.Q(), x.issueID, x.agentID, at); err != nil {
+		return err
+	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		n, err := q.ExecN(ctx, `UPDATE issues SET agent_state = 'working', agent_state_at = ?, agent_seen_at = ? WHERE id = ? AND assignee_id = ? AND agent_state = 'quiet'`,
 			at, at, x.issueID, x.agentID)
@@ -548,12 +551,19 @@ func (s *Service) MarkQuietAgents(ctx context.Context, now time.Time) error {
 // eachSilent runs fn for every issue that matches f, each in its own transaction
 // and only if it still matches there.
 func (s *Service) eachSilent(ctx context.Context, f filter, fn func(q *store.Q, p Project, is *Issue) error) error {
+	_, err := s.eachMatching(ctx, f, fn)
+	return err
+}
+
+// eachMatching does that for any conditions on issues i and projects p, and counts them.
+func (s *Service) eachMatching(ctx context.Context, f filter, fn func(q *store.Q, p Project, is *Issue) error) (n int, err error) {
 	const from = `FROM issues i JOIN projects p ON p.id = i.project_id WHERE `
 	var ids []string
 	if err := s.DB.Q().Select(ctx, &ids, `SELECT i.id `+from+f.String()+` ORDER BY i.id`, f.args...); err != nil {
-		return err
+		return 0, err
 	}
 	for _, id := range ids {
+		done := false
 		err := s.DB.Tx(ctx, func(q *store.Q) error {
 			p, err := projectWith(ctx, q, id)
 			if err != nil {
@@ -574,13 +584,17 @@ func (s *Service) eachSilent(ctx context.Context, f filter, fn func(q *store.Q, 
 			if err != nil {
 				return err
 			}
+			done = true
 			return fn(q, p, &is)
 		})
 		if err != nil {
-			return fmt.Errorf("issue %s: %w", id, err)
+			return n, fmt.Errorf("issue %s: %w", id, err)
+		}
+		if done {
+			n++
 		}
 	}
-	return nil
+	return n, nil
 }
 
 // ignoreGone is for work on something that may have been deleted meanwhile.

@@ -12,7 +12,7 @@ func (e *env) needs(a Actor) []string {
 	got := must(e.NeedsYou(e.t.Context(), a, e.ws.ID))(e.t)
 	out := []string{}
 	for _, n := range got.Items {
-		if (n.Question != nil) != (n.Reason == "question") || n.Since == 0 {
+		if (n.Question != nil) != oneOf(n.Reason, "question", "plan") || n.Since == 0 {
 			e.t.Errorf("%s has the question %v since %d", n.Issue.Title, n.Question, n.Since)
 		}
 		out = append(out, n.Reason+" "+n.Issue.Title)

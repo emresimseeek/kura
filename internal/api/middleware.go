@@ -182,6 +182,7 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 				return
 			}
 			x.actor = a
+			x.actor.Program = service.ProgramOf(x.agent)
 		} else {
 			// Browsers attach the cookie to any request, so writes must come from our own pages.
 			if err := srv.origins.Check(r); err != nil {

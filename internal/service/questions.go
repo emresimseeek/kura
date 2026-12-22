@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"strings"
 
@@ -28,9 +29,6 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err != nil {
 			return err
 		}
-		if in.Plan != "" {
-			return errUnfinished
-		}
 		switch {
 		case a.Kind != "agent":
 			return fail(http.StatusForbidden, "forbidden", "Only agents ask questions this way. People write a comment")
@@ -47,12 +45,22 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		}
 		x = Question{ID: store.NewID(), IssueID: is.ID, Kind: kindQuestion, AskedBy: &a.UserID, Body: in.Body, Explanation: in.Explanation, Options: in.Options,
 			State: "open", CreatedAt: store.Now()}
+		var kind *string
+		if in.Plan != "" {
+			if in.Body != "" {
+				return invalid("Give a question or a plan, not both")
+			}
+			x.Kind, x.Body, kind = kindPlan, in.Plan, optional(kindPlan)
+		}
 		if err := x.check(); err != nil {
 			return err
 		}
 		if open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open'`, is.ID); err != nil {
 			return err
 		} else if len(open) > 0 {
+			if open[0].Kind == kindPlan {
+				return fail(http.StatusConflict, "question_open", "The plan of the issue waits for a person already. Take that back before you ask something or plan it in another way")
+			}
 			return fail(http.StatusConflict, "question_open", "The issue has an open question already. Take that back before you ask another one")
 		}
 		if err := insertQuestion(ctx, q, x); err != nil {
@@ -64,7 +72,7 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err := turnAgent(ctx, q, is.ID, agentWaiting); err != nil {
 			return err
 		}
-		e := issueEvent(acc.Project, is.ID, "agent.asked").changed("", nil, &x.ID)
+		e := issueEvent(acc.Project, is.ID, "agent.asked").changed("", kind, &x.ID)
 		e.Mentions = newMentions("", x.Body+"\n"+x.Explanation)
 		return s.record(ctx, q, a, e)
 	})
@@ -98,19 +106,24 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
 			return err
 		}
-		var agent *string
-		if err := q.Get(ctx, &agent, `SELECT assignee_id FROM issues WHERE id = ?`, x.IssueID); err != nil {
-			return err
-		}
 		// Before the comment, which would count as one more reason to wake the agent.
-		e := issueEvent(p, x.IssueID, "agent.answered").changed("", nil, agent)
-		e.Ref = cm.ID
-		if err := s.record(ctx, q, a, e); err != nil {
+		if err := s.recordAnswer(ctx, q, a, p, *x, nil); err != nil {
 			return err
 		}
 		// Whoever the agent named in its question has heard of it already.
 		return s.insertComment(ctx, q, a, c, cm, answer)
 	})
+}
+
+// recordAnswer writes that the agent can go on. what says how it went with a plan.
+func (s *Service) recordAnswer(ctx context.Context, q *store.Q, a Actor, p Project, x Question, what *string) error {
+	var agent *string
+	if err := q.Get(ctx, &agent, `SELECT assignee_id FROM issues WHERE id = ?`, x.IssueID); err != nil {
+		return err
+	}
+	e := issueEvent(p, x.IssueID, "agent.answered").changed("", what, agent)
+	e.Ref = deref(x.CommentID)
+	return s.record(ctx, q, a, e)
 }
 
 // ApprovePlan lets the agent go on as it planned. What the person writes besides becomes
@@ -126,18 +139,153 @@ func (s *Service) SendBackPlan(ctx context.Context, a Actor, id, text string) (Q
 
 // decidePlan is for signed-in people only, so that no agent approves itself with the key
 // of a person.
-func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved bool, text string) (Question, error) {
+func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved bool, words string) (Question, error) {
 	if err := a.Person(); err != nil {
 		return Question{}, err
 	}
-	return s.endQuestion(ctx, a, id, func(*store.Q, Project, *Question) error { return errUnfinished })
+	return s.endQuestion(ctx, a, id, func(q *store.Q, p Project, x *Question) error {
+		if x.Kind != kindPlan {
+			return fail(http.StatusConflict, "wrong_state", "This is a question. Answer it")
+		}
+		if err := x.stillOpen(); err != nil {
+			return err
+		}
+		least, what := 0, "approved"
+		if !approved {
+			least, what = 1, "sent_back"
+		}
+		words, err := text("What to change", words, least, maxAnswer)
+		if err != nil {
+			return err
+		}
+		if words, err = s.ownCopies(ctx, q, a, p.WorkspaceID, "issue_id", x.IssueID, words); err != nil {
+			return err
+		}
+		x.State, x.Answer, x.Approved, x.AnsweredBy = "answered", &words, &approved, &a.UserID
+		cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &a.UserID, CreatedAt: store.Now(), Body: words}
+		if words != "" {
+			x.CommentID = &cm.ID
+		}
+		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
+			return err
+		}
+		// As with an answer, the comment is no reason of its own to wake the agent.
+		if err := s.recordAnswer(ctx, q, a, p, *x, &what); err != nil || words == "" {
+			return err
+		}
+		return s.insertComment(ctx, q, a, container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: &x.IssueID}, cm, words)
+	})
+}
+
+// What became of the plan that an issue needs, or has anyway.
+const (
+	planNeeded   = "needed"
+	planWaiting  = "waiting"
+	planApproved = "approved"
+	planSentBack = "sent_back"
+)
+
+// planState is what holds for the plan of an issue, or empty when there is none and none
+// is needed. A plan that was taken back or closed counts as none. Once one is approved
+// that stays so, whatever follows.
+func planState(ctx context.Context, q *store.Q, is Issue) (string, error) {
+	var plans []Question
+	if err := q.Select(ctx, &plans, `SELECT state, approved FROM questions WHERE issue_id = ? AND kind = 'plan' AND state IN ('open', 'answered') ORDER BY id DESC`, is.ID); err != nil {
+		return "", err
+	}
+	for _, x := range plans {
+		if x.Approved != nil && *x.Approved {
+			return planApproved, nil
+		}
+	}
+	if len(plans) > 0 {
+		if plans[0].State == "open" {
+			return planWaiting, nil
+		}
+		return planSentBack, nil
+	}
+	var needed bool
+	err := q.Get(ctx, &needed, `SELECT plan_first_at IS NOT NULL AND plan_first_at <= ? FROM issue_types WHERE id = ?`, is.takenAt(), is.TypeID)
+	if err == nil && needed {
+		return planNeeded, nil
+	}
+	return "", err
+}
+
+// takenAt is when the agent of an issue took it. For one that no agent has it lies after
+// everything else, so all rules hold for it.
+func (is Issue) takenAt() int64 {
+	if is.ClaimedAt == nil {
+		return math.MaxInt64
+	}
+	return *is.ClaimedAt
+}
+
+// PlanState tells an agent how it stands with the plan of an issue: needed, waiting,
+// approved, sent_back, or empty.
+func (s *Service) PlanState(ctx context.Context, is Issue) (string, error) {
+	state, err := planState(ctx, s.DB.Q(), is)
+	if state == planNeeded && is.ResolvedAt != nil {
+		state = ""
+	}
+	return state, err
 }
 
 // planHolds keeps an agent from handing in or finishing an issue whose type asks for a
 // plan first, while no person has approved one, and from giving it another type because of
 // that. before is nil for a new issue. It is called when the status or the type changes.
 func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue) error {
-	return nil
+	if a.Kind != "agent" {
+		return nil
+	}
+	was := is
+	if before != nil {
+		was = *before
+	}
+	retyped := is.TypeID != was.TypeID
+	var first bool
+	if err := q.Get(ctx, &first, `SELECT EXISTS (SELECT 1 FROM issue_types WHERE plan_first_at <= ? AND (id = ? OR id = ?))`, was.takenAt(), was.TypeID, is.TypeID); err != nil || !first {
+		return err
+	}
+	var to struct {
+		Name     string `db:"name"`
+		Category string `db:"category"`
+		Waits    bool   `db:"waits_for_person"`
+	}
+	if err := q.Get(ctx, &to, `SELECT name, category, waits_for_person FROM statuses WHERE id = ?`, is.StatusID); err != nil {
+		return err
+	}
+	moves := before == nil || is.StatusID != was.StatusID
+	held := moves && (to.Category == "done" || to.Waits)
+	if moves && !held && before != nil && to.Category == inProgress {
+		category, err := statusCategory(ctx, q, was.StatusID)
+		if err != nil {
+			return err
+		}
+		held = category == inProgress
+	}
+	if !held && retyped {
+		// Giving an issue a type that needs a plan is no way around one.
+		if err := q.Get(ctx, &held, `SELECT EXISTS (SELECT 1 FROM issue_types WHERE plan_first_at <= ? AND id = ?)`, was.takenAt(), was.TypeID); err != nil {
+			return err
+		}
+	}
+	if !held {
+		return nil
+	}
+	state, err := planState(ctx, q, was)
+	if err != nil || state == planApproved {
+		return err
+	}
+	what := "go to " + to.Name
+	if !moves || retyped && to.Category != "done" && !to.Waits {
+		what = "get another type"
+	}
+	next := map[string]string{
+		planWaiting:  "Its plan waits for a person. Do not go on before that",
+		planSentBack: "Its plan was sent back. Hand in another one",
+	}[state]
+	return fail(http.StatusConflict, "plan_needed", "The issue cannot "+what+" before a person has approved a plan for it. "+firstNonEmpty(next, "Hand one in"))
 }
 
 // WithdrawQuestion takes a question back that the caller asked and nobody has
@@ -161,7 +309,11 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 		if err := agentAlive(ctx, q, a, &is); err != nil {
 			return err
 		}
-		return s.record(ctx, q, a, issueEvent(p, x.IssueID, "agent.withdrew").changed("", nil, &x.ID))
+		var kind *string
+		if x.Kind == kindPlan {
+			kind = optional(kindPlan)
+		}
+		return s.record(ctx, q, a, issueEvent(p, x.IssueID, "agent.withdrew").changed("", kind, &x.ID))
 	})
 }
 
@@ -183,13 +335,16 @@ func (s *Service) endQuestion(ctx context.Context, a Actor, id string, end func(
 		if err := load(); err != nil {
 			return err
 		}
-		_, acc, err := s.issue(ctx, q, a, x.IssueID, canWrite)
+		is, acc, err := s.issue(ctx, q, a, x.IssueID, canWrite)
 		if err != nil {
 			return err
 		}
 		// Again, because the first read was made before the issue was locked.
 		if err := load(); err != nil {
 			return err
+		}
+		if x.State == "closed" && deref(is.AgentState) == agentStopped {
+			return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped")
 		}
 		if err := end(q, acc.Project, &x); err != nil {
 			return err
@@ -203,10 +358,14 @@ func (s *Service) endQuestion(ctx context.Context, a Actor, id string, end func(
 }
 
 func (x Question) stillOpen() error {
-	switch x.State {
-	case "open":
+	switch {
+	case x.State == "open":
 		return nil
-	case "answered":
+	case x.Kind == kindPlan && x.State == "answered":
+		return fail(http.StatusConflict, "wrong_state", "Somebody has decided about the plan already")
+	case x.Kind == kindPlan:
+		return fail(http.StatusConflict, "wrong_state", "The plan no longer waits for anybody")
+	case x.State == "answered":
 		return fail(http.StatusConflict, "wrong_state", "The question has an answer already")
 	}
 	return fail(http.StatusConflict, "wrong_state", "The question is no longer open")

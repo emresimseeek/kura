@@ -106,8 +106,8 @@ func (s *Service) applyWebhook(ctx context.Context, q *store.Q, w *Webhook, in W
 	}
 	if w.AgentID != nil && (in.EventKinds != nil || agent != nil) {
 		for _, kind := range fromJSON[[]string](w.KindsRaw) {
-			if !slices.Contains(wakeKinds, kind) {
-				return invalid("A webhook for an agent can only be about agent.assigned, comment.created and mentioned")
+			if !slices.Contains(wakeKinds, kind) && kind != "agent.stopped" {
+				return invalid("A webhook for an agent can only be about agent.assigned, agent.stopped, comment.created and mentioned")
 			}
 		}
 	}

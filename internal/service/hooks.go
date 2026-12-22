@@ -114,7 +114,14 @@ func (s *Service) collect(ctx context.Context, q *store.Q, a Actor, e Event) err
 // changes the names of the fields. Most entries have none.
 func (e Event) hookKind() (kind string, fields []string) {
 	switch e.Kind {
-	case "agent.assigned", "agent.approval_needed", "agent.stopped", "comment.created", "mentioned":
+	case "agent.assigned", "agent.approval_needed", "comment.created", "mentioned":
+		return e.Kind, nil
+	case "agent.stopped":
+		if e.Via == systemActor.Via {
+			// The agent had all its work stopped before it got the issue, so there is
+			// nothing to end.
+			return "", nil
+		}
 		return e.Kind, nil
 	case "agent.answered":
 		// The agent is to go on, as if it was assigned again.
@@ -298,8 +305,26 @@ func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*noti
 			}
 		}
 	}
-	// The hooks of agents come afterwards: each hears of a thing only once, for
-	// the strongest reason.
+	// The hooks of agents come afterwards. A stop is no reason to start.
+	for _, n := range notices {
+		p, ok := places[n]
+		if !ok || n.kind != "agent.stopped" {
+			continue
+		}
+		hooks, err := hooksAt(p)
+		if err != nil {
+			return err
+		}
+		for _, h := range hooks {
+			if h.AgentID == nil || *h.AgentID != deref(n.NewValue) || !h.wants(n.kind) {
+				continue
+			}
+			if err := send(h, n); err != nil {
+				return err
+			}
+		}
+	}
+	// Of the reasons to start each hears only once about a thing, for the strongest.
 	woken := map[[2]string]bool{}
 	for _, kind := range wakeKinds {
 		for _, n := range notices {
@@ -353,7 +378,7 @@ func (s *Service) wakes(ctx context.Context, q *store.Q, agentID string, n *noti
 	default:
 		return false, nil
 	}
-	if mine && deref(p.AgentState) == "needs_approval" {
+	if mine && oneOf(deref(p.AgentState), agentNeedsApproval, agentStopped) {
 		return false, nil
 	}
 	answer, err := s.mayWake(ctx, q, n.by, agentID, n.Event)
@@ -377,7 +402,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	}
 	var owner string
 	err := q.Get(ctx, &owner, `SELECT o.id FROM users u JOIN users o ON o.id = u.owner_id
-		WHERE u.id = ? AND u.kind = 'agent' AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, agentID)
+		WHERE u.id = ? AND u.kind = 'agent' AND u.agent_paused_at IS NULL AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, agentID)
 	if store.NotFound(err) {
 		return noWake, nil
 	}

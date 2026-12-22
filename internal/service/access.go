@@ -23,6 +23,8 @@ type Actor struct {
 	// Via is web, api, mcp, import or system.
 	Via string
 	IP  string
+	// Program is what the program that calls says about itself.
+	Program string
 	// Set for API keys only.
 	KeyID  string
 	Scopes []string

@@ -1,19 +1,179 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/emresimseeek/kura/internal/store"
 )
 
-// stop does to an issue what stopping its agent does.
+// stop stops the agent of an issue.
 func (e *env) stop(is Issue, by Actor) {
 	e.t.Helper()
-	now := store.Now()
-	e.sql(`UPDATE issues SET agent_state = 'stopped', agent_state_at = ? WHERE id = ?`, now, is.ID)
-	e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, actor_id, via, kind, created_at) VALUES (?, ?, ?, ?, ?, 'web', 'agent.stopped', ?)`,
-		"stop-"+is.ID, e.ws.ID, e.p.ID, is.ID, by.UserID, now)
+	if got := must(e.StopAgent(e.t.Context(), by, is.ID))(e.t); deref(got.AgentState) != agentStopped || deref(got.AssigneeID) != deref(is.AssigneeID) && is.AssigneeID != nil {
+		e.t.Fatalf("stopped it is %+v", got)
+	}
+}
+
+// Who may stop an agent on an issue, and when.
+func TestStop(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		mia, viewer := e.join("Mia Member", "member"), e.join("Vera Viewer", "viewer")
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("Work", IssueInput{})
+		e.refused(skip(e.StopAgent(ctx, mia, is.ID)), "wrong_state")
+		must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		x := e.ask(bot, is.ID)
+		e.refused(skip(e.StopAgent(ctx, viewer, is.ID)), "forbidden")
+		for _, a := range []Actor{bot, e.key(e.owner, "", nil)} {
+			e.refused(skip(e.StopAgent(ctx, a, is.ID)), "session_required")
+		}
+		e.stop(is.Issue, mia)
+		e.refused(skip(e.StopAgent(ctx, mia, is.ID)), "wrong_state")
+		// Whoever answers at the same moment and comes second.
+		e.refused(skip(e.AnswerQuestion(ctx, e.owner, x.ID, "SQLite")), "stopped")
+		if q := e.load(is.ID).Question; q.State != "closed" {
+			t.Errorf("the question is %s", q.State)
+		}
+
+		// Start again asks for a new session, also without a webhook.
+		got := must(e.ResendAgent(ctx, mia, is.ID))(t)
+		if deref(got.AgentState) != agentQueued || deref(got.AssigneeID) != bot.UserID || e.load(is.ID).Stop != nil {
+			t.Errorf("started again it is %+v", got)
+		}
+		if c := must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t); c.AlreadyHeld != nil || deref(c.Issue.AgentState) != agentWorking {
+			t.Errorf("claimed again it is %s, held %+v", deref(c.Issue.AgentState), c.AlreadyHeld)
+		}
+
+		// Neither a merge nor a person who finishes it is held back.
+		e.stop(is.Issue, mia)
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		if got := e.state(is.ID); got != "" {
+			t.Errorf("finished, the agent is %s", got)
+		}
+		e.refused(skip(e.StopAgent(ctx, mia, is.ID)), "wrong_state")
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
+		w := must(e.CreateIssue(ctx, mia, e.p.ID, IssueInput{Title: ptr("Ask first"), AssigneeID: &bot.UserID}))(t)
+		e.refused(skip(e.StopAgent(ctx, mia, w.ID)), "wrong_state")
+	})
+}
+
+// Every write to a project goes through the two places that hold back a stopped agent.
+func TestWritesOfStoppedAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		elsewhere := e.project("Atlas", "ATL")
+		f := e.fixture()
+		bot := e.agent(e.owner, "Bot")
+		all := e.key(e.owner, bot.UserID, []string{"read", "write", "delete"})
+		must(e.ClaimIssue(ctx, all, f.issue.ID, ClaimInput{}))(t)
+		e.stop(f.issue.Issue, e.owner)
+
+		// Some operations hide a conflict, so the history has to tell.
+		tries := func(who string, a Actor, ops []operation) {
+			t.Helper()
+			for _, op := range ops {
+				before := e.count(`SELECT COUNT(*) FROM events`)
+				err := op.run(ctx, a)
+				if op.need == canRead {
+					e.ok(err)
+				} else if codeOf(err) != "stopped" && err != nil || e.count(`SELECT COUNT(*) FROM events`) != before {
+					t.Errorf("%s: %s answered %v", who, op.name, err)
+				}
+			}
+		}
+		ops := slices.DeleteFunc(e.operations(f, elsewhere), func(op operation) bool { return op.need == canManage })
+		paused := all
+		paused.paused = true
+		tries("all its work stopped", paused, ops)
+		onIssue := []string{"UpdateIssue", "MoveIssue", "ClaimIssue", "AskQuestion", "TakeBackAgent", "LinkIssue", "AddIssueURL", "UpdateIssueURL", "AddTime",
+			"StartTimer", "AddComment", "AddFile", "LinkPageIssue", "DeleteIssueURL", "UnlinkIssues", "DeleteFile", "DeleteIssue", "SetReleaseIssues", "MoveAll"}
+		tries("stopped on the issue", all, slices.DeleteFunc(ops, func(op operation) bool { return !slices.Contains(onIssue, op.name) }))
+	})
+}
+
+func TestPauseAndResume(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		admin := e.join("Ada Admin", "admin")
+		bot := e.agent(e.owner, "Bot")
+		general, _ := e.hook(nowhere, "", "", "agent.assigned", "agent.stopped")
+		own, _ := e.hook(nowhere, "", bot.UserID, "agent.assigned", "agent.stopped", "comment.created", "mentioned")
+		one, two := e.issue("One", IssueInput{AssigneeID: &bot.UserID}), e.issue("Two", IssueInput{})
+		must(e.ClaimIssue(ctx, bot, two.ID, ClaimInput{}))(t)
+		must(e.AddComment(ctx, e.owner, two.ID, "", "Go on", ""))(t)
+		page := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Page"}))(t)
+		must(e.AddComment(ctx, e.owner, "", page.ID, "[@Bot](/u/"+bot.UserID+")", ""))(t)
+
+		// Not somebody who only manages the workspace, not with a key, and nobody themselves.
+		e.refused(skip(e.PauseAgent(ctx, admin, bot.UserID)), "not_found")
+		e.refused(skip(e.PauseAgent(ctx, e.key(e.owner, "", nil), bot.UserID)), "session_required")
+		e.refused(skip(e.PauseAgent(ctx, e.owner, e.owner.UserID)), "not_found")
+		e.refused(skip(e.ResumeAgent(ctx, admin, bot.UserID, true)), "not_found")
+
+		got := must(e.PauseAgent(ctx, e.owner, bot.UserID))(t)
+		if got.Issues != 2 || got.PausedAt == nil || e.state(one.ID) != agentStopped || e.state(two.ID) != agentStopped {
+			t.Errorf("paused: %+v, %s and %s", got, e.state(one.ID), e.state(two.ID))
+		}
+		// Nothing is left that would start it.
+		for _, hook := range []string{own, general} {
+			if got := kinds(e.queued(hook)); got != "agent.stopped agent.stopped" {
+				t.Errorf("the stop left %q", got)
+			}
+		}
+		must(e.AddComment(ctx, e.owner, two.ID, "", "Hello [@Bot](/u/"+bot.UserID+")", ""))(t)
+		must(e.AddComment(ctx, e.owner, "", page.ID, "[@Bot](/u/"+bot.UserID+") again", ""))(t)
+		three := e.issue("Three", IssueInput{AssigneeID: &bot.UserID})
+		if d := e.load(three.ID); deref(d.AgentState) != agentStopped || d.Stop == nil || deref(d.Stop.By) != e.owner.UserID {
+			t.Errorf("what it is given is %s, stopped %+v", deref(d.AgentState), d.Stop)
+		}
+		// A call that was let in just before.
+		four := e.issue("Four", IssueInput{})
+		must(e.ClaimIssue(ctx, bot, four.ID, ClaimInput{}))(t)
+		if got := e.state(four.ID); got != agentStopped {
+			t.Errorf("what it takes meanwhile is %s", got)
+		}
+		if got := kinds(e.queued(own)) + kinds(e.queued(general)); got != "" {
+			t.Errorf("while its work is stopped it hears %q", got)
+		}
+		e.refused(skip(e.ResendAgent(ctx, e.owner, one.ID)), "agent_paused")
+		if again := must(e.PauseAgent(ctx, e.owner, bot.UserID))(t); again.Issues != 0 || again.PausedAt == nil || *again.PausedAt != *got.PausedAt {
+			t.Errorf("stopped once more: %+v, before %+v", again, got)
+		}
+
+		if got := must(e.ResumeAgent(ctx, e.owner, bot.UserID, false))(t); got.Issues != 0 || got.PausedAt != nil || e.state(one.ID) != agentStopped {
+			t.Errorf("may work again: %+v, %s", got, e.state(one.ID))
+		}
+		must(e.ResendAgent(ctx, e.owner, one.ID))(t)
+		if got := must(e.ResumeAgent(ctx, e.owner, bot.UserID, true))(t); got.Issues != 3 {
+			t.Errorf("%d issues were started again", got.Issues)
+		}
+		if got := kinds(e.queued(own)); got != strings.TrimSpace(strings.Repeat("agent.assigned ", 4)) {
+			t.Errorf("started again it hears %q", got)
+		}
+	})
+}
+
+// A stop that could not be sent yet must not reach a session that began after it.
+func TestLateStop(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		one, two := e.agent(e.owner, "One"), e.agent(e.owner, "Two")
+		hook, _ := e.hook(nowhere, "", one.UserID, "agent.assigned", "agent.stopped")
+		is := e.issue("Work", IssueInput{AssigneeID: &one.UserID})
+		e.stop(is.Issue, e.owner)
+		must(e.ResendAgent(ctx, e.owner, is.ID))(t)
+		if got := kinds(e.queued(hook)); got != "agent.assigned" {
+			t.Errorf("after stop and start it hears %q", got)
+		}
+		// Another agent does not take that message away.
+		e.stop(is.Issue, e.owner)
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &two.UserID}))(t)
+		if got := kinds(e.queued(hook)); got != "agent.stopped" {
+			t.Errorf("after stop and another assignee it hears %q", got)
+		}
+	})
 }
 
 func TestStoppedAgent(t *testing.T) {

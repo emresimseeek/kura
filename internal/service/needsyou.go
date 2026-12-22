@@ -27,11 +27,11 @@ type GitNeed struct {
 // Need is an issue that waits for the caller. It leaves the list when that is
 // settled, not when somebody has seen it.
 type Need struct {
-	Reason string `db:"reason" json:"reason" enum:"question,approval,not_started,quiet,status"`
+	Reason string `db:"reason" json:"reason" enum:"question,plan,approval,not_started,quiet,status"`
 	// Since is when it began to wait.
 	Since int64 `db:"since" json:"since"`
 	Issue Issue `db:"-" json:"issue"`
-	// Question is what to answer, with that reason only.
+	// Question is what to answer or to approve, with the reasons question and plan only.
 	Question *Question `db:"-" json:"question"`
 
 	IssueID string `db:"id" json:"-"`
@@ -39,7 +39,7 @@ type Need struct {
 
 // needReason is why an issue waits, null when it does not. An issue in a status
 // that waits for a person is not one whose agent has stopped: it did its part.
-const needReason = `CASE WHEN x.id IS NOT NULL THEN 'question'
+const needReason = `CASE WHEN x.id IS NOT NULL THEN x.kind
 	WHEN i.agent_state = 'needs_approval' AND ag.owner_id = ? THEN 'approval'
 	WHEN st.waits_for_person THEN 'status'
 	WHEN i.agent_state IN ('not_started', 'quiet') THEN i.agent_state END`
@@ -78,8 +78,8 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	f.add("i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND "+needReason+" <> 'status') OR "+needsNobody,
 		a.UserID, a.UserID, a.UserID, a.UserID)
 	var all []Need
-	if err := q.Select(ctx, &all, `SELECT id, reason, CASE reason WHEN 'question' THEN asked_at
-			WHEN 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
+	if err := q.Select(ctx, &all, `SELECT id, reason, CASE WHEN asked_at IS NOT NULL THEN asked_at
+			WHEN reason = 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
 			ELSE COALESCE(agent_state_at, created_at) END AS since
 		FROM (SELECT i.id, i.rank, i.created_at, i.agent_state_at, x.created_at AS asked_at, `+urgency+` AS urgency, `+needReason+` AS reason
 			FROM issues i JOIN projects p ON p.id = i.project_id JOIN statuses st ON st.id = i.status_id
@@ -88,7 +88,7 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 			LEFT JOIN users ag ON ag.id = i.assignee_id AND ag.kind = 'agent'
 			WHERE `+f.String()+`) needs
 		WHERE reason IS NOT NULL
-		ORDER BY CASE reason WHEN 'question' THEN 0 WHEN 'approval' THEN 1 WHEN 'status' THEN 3 ELSE 2 END, urgency DESC, since, rank, id`,
+		ORDER BY CASE reason WHEN 'question' THEN 0 WHEN 'plan' THEN 1 WHEN 'approval' THEN 1 WHEN 'status' THEN 3 ELSE 2 END, urgency DESC, since, rank, id`,
 		f.args...); err != nil {
 		return out, err
 	}
@@ -122,9 +122,9 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	}
 	for _, n := range all {
 		is, ok := issueOf[n.IssueID]
-		if n.Reason == "question" {
+		if oneOf(n.Reason, kindQuestion, kindPlan) {
 			n.Question = questionOf[n.IssueID]
-			ok = ok && n.Question != nil
+			ok = ok && n.Question != nil && n.Question.Kind == n.Reason
 		}
 		// Settled between the two reads.
 		if !ok {

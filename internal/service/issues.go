@@ -2421,6 +2421,11 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 		}
 		return s.record(ctx, q, a, issueEvent(p, is.ID, "agent.approval_needed").changed("", nil, &u.ID))
 	}
+	if paused, err := isPaused(ctx, q, u.ID); err != nil {
+		return err
+	} else if paused {
+		return s.stopWork(ctx, q, a, p, is, true)
+	}
 	if err := s.queueAgent(ctx, q, a, p, is, false); err != nil {
 		return err
 	}
@@ -2435,6 +2440,11 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 	const kind = "agent.assigned"
 	hooks, err := webhooksOf(ctx, q, p.WorkspaceID, &p.ID)
 	if err != nil {
+		return err
+	}
+	// A stop that has not arrived yet would end what begins now.
+	if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND event_id IN
+		(SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.stopped' AND new_value = ?)`, is.ID, is.AssigneeID); err != nil {
 		return err
 	}
 	is.AgentState = nil

@@ -61,7 +61,7 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent `stopped`, `plan_needed` (see Issues) |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent `stopped`, `agent_paused`, `plan_needed` (see Issues) |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
@@ -328,13 +328,13 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   others, at most 10: status category `in_progress` first, then `todo`, then `backlog`; within them by
   due date, priority and rank. `activity` is the first 20 entries of `/activity`.
 - `needs-you` has the open issues that cannot go on without the caller, each once with the first `reason` that holds:
-  the agent has an open `question`; it waits for `approval` by the caller, its owner; the issue has a `status` with
+  the agent has an open `question`, or a `plan` that waits; it waits for `approval` by the caller, its owner; the issue has a `status` with
   `waits_for_person`; the agent has `not_started` or is `quiet`. Only a change that settles it takes an issue out of the list.
   - It is for the assignee and the reporter of the issue, and for the owner of the agent except with the reason `status`. When neither
     assignee nor reporter is a person who can change the issue, it is for everybody who can. Whoever can only read a project gets nothing from
     it, and an agent gets an empty list.
-  - Questions come first, then approvals, stopped agents and statuses; within them the most urgent and then the one that has waited longest,
-    `since` a timestamp. `items` holds the first 100, `total` counts all. `question` is there with that reason only.
+  - Questions come first, then plans and approvals, then idle agents and statuses; within them the most urgent and then the one that has waited longest,
+    `since` a timestamp. `items` holds the first 100, `total` counts all. `question` is there with the reasons `question` and `plan` only.
   - `github` names the projects in which something that strangers wrote at GitHub waits for a look: new issues, and issues that are
     here with a comment or a text that came `later`. It is not in `total`, and empty for API keys and for whoever cannot write there.
 - An agent belongs to the person who created it. Its owner or a workspace manager can
@@ -342,7 +342,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   its keys.
 - `pause` stops all work of an agent, in every workspace, and each open issue it has as if somebody had stopped it there. From then on
   it can only read, and leave a handover note on what was stopped: anything else is 409 `stopped`. `resume` lets it work again, and with
-  `start_issues` also on the issues on which it is stopped. `issues` counts them, and `paused_at` says since when, also in `members`. Only the owner
+  `start_issues` also on the issues on which it is stopped, except archived ones and those that lack something. `issues` counts them, and `paused_at` says since when, also in `members`. Only the owner
   of the agent can do both, and not with a key.
 - The mail of an invitation has the names of the inviter and the workspace in quotation marks, and
   only in its text. A space behind each `.`, `:` and `@` in them keeps them from becoming links.
@@ -823,14 +823,16 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     `approved` says how it went.
   - For a type with `plan_first` an agent needs an approved plan before it can give the issue a status of the category `done`, one that waits
     for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue. It does
-    not hold for an issue that the agent took before the switch was turned on. One approved plan is enough for good, and Kura
+    not hold for an issue that the agent took before the switch was turned on. An issue without a plan cannot go to another project either.
+    One approved plan is enough for good, and Kura
     itself, such as with a merge, is not held back.
 - `stop` makes the agent of an open issue `stopped`, in any state but `needs_approval`. It keeps the issue, its open question is closed, `agent.stopped`
   is written, and nothing wakes it. Every change of that account on the issue is then 409 `stopped`, except an update with nothing but
   `handover`. `stop` of the issue says who did it, when, and whether a note has come since.
   - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key that is
     409 `stopped` too. What Kura does by itself, such as with a merge, is not held back.
-  - An issue assigned to an agent whose work is paused is `stopped` at once.
+  - An issue assigned to an agent whose work is paused is `stopped` at once, unless its owner has to approve first. That sends no
+    `agent.stopped` to webhooks, because nothing had begun. Until its owner lets it work again, approve and `resend` are 409 `agent_paused`.
   - Kura refuses what an agent writes. It cannot end the program.
 - `runs` are the newest 50 times that an agent worked on the issue, and `run` the one that goes on. Kura makes them from what it sees: a run begins with
   the first change of the agent and ends when the issue is finished (`done`), waits for a person (`review`), is given back, taken
@@ -1487,7 +1489,8 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 - `agent_id` makes the webhook a wake-up call for that agent. It can only have the kinds
   `agent.assigned`, `agent.stopped`, `comment.created` and `mentioned` (422 `invalid`), and they then mean exactly this:
   - `agent.assigned`: the agent was assigned to an issue, or its owner approved, or someone resent, or a person answered its question or decided about its plan.
-  - `agent.stopped`: a person stopped it on an issue. That is no wake-up and does not count as one.
+  - `agent.stopped`: a person stopped it on an issue. That is no wake-up and does not count as one. When it is asked to start again
+    before this could be sent, it is not sent any more.
   - `comment.created`: a person commented on an issue assigned to the agent, done ones included. A
     comment by another agent does not count, so that two agents do not keep each other busy.
   - `mentioned`: a saved description, comment or published page newly names the agent, by a person or

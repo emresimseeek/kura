@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"slices"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -29,35 +30,148 @@ type AgentPause struct {
 
 // StopAgent stops the agent on one issue. It keeps the issue.
 func (s *Service) StopAgent(ctx context.Context, a Actor, ref string) (Issue, error) {
+	var is Issue
 	if err := a.Person(); err != nil {
-		return Issue{}, err
+		return is, err
 	}
-	if _, _, err := s.issue(ctx, s.DB.Q(), a, ref, canWrite); err != nil {
-		return Issue{}, err
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		var acc projectAccess
+		var err error
+		if is, acc, err = s.issue(ctx, q, a, ref, canWrite); err != nil {
+			return err
+		}
+		agent, err := isAgent(ctx, q, is.AssigneeID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case !agent || is.ResolvedAt != nil:
+			return fail(http.StatusConflict, "wrong_state", "No agent works on this issue")
+		case deref(is.AgentState) == agentNeedsApproval:
+			return fail(http.StatusConflict, "wrong_state", "The agent has not begun, because its owner has yet to approve")
+		case deref(is.AgentState) == agentStopped:
+			return fail(http.StatusConflict, "wrong_state", "The agent is stopped on this issue already")
+		}
+		if err := s.stopWork(ctx, q, a, acc.Project, &is, false); err != nil {
+			return err
+		}
+		is, err = s.shownIssue(ctx, q, a, is.ID)
+		return err
+	})
+	return is, err
+}
+
+// stopWork stops the agent that is assigned to an issue. With paused that follows from
+// the stop of all its work, before it could begin, so no person did it just now.
+func (s *Service) stopWork(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, paused bool) error {
+	if err := dropWakes(ctx, q, is.ID); err != nil {
+		return err
 	}
-	return Issue{}, errUnfinished
+	// Comments and mentions are reasons to start as well.
+	if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id = ?)
+		AND event_id IN (SELECT id FROM events WHERE issue_id = ?)`, is.AssigneeID, is.ID); err != nil {
+		return err
+	}
+	is.AgentState = optional(agentStopped)
+	if err := releaseAgent(ctx, q, a, is); err != nil {
+		return err
+	}
+	e := issueEvent(p, is.ID, "agent.stopped").changed("", nil, is.AssigneeID)
+	e.BySystem = paused
+	return s.record(ctx, q, a, e)
+}
+
+// isPaused reports whether all work of an agent is stopped. Until the transaction ends
+// that stays so, and PauseAgent, which waits, finds what was assigned in it.
+func isPaused(ctx context.Context, q *store.Q, agentID string) (paused bool, err error) {
+	if err := q.Share(ctx, "users", agentID); err != nil {
+		return false, err
+	}
+	err = q.Get(ctx, &paused, `SELECT agent_paused_at IS NOT NULL FROM users WHERE id = ?`, agentID)
+	return paused, err
 }
 
 // PauseAgent stops all work of an agent, in every workspace. Only its owner may do that.
+// Once more it stops what it had missed.
 func (s *Service) PauseAgent(ctx context.Context, a Actor, id string) (AgentPause, error) {
-	return AgentPause{ID: id}, s.ownAgent(ctx, s.DB.Q(), a, id, errUnfinished)
+	out, err := s.setPaused(ctx, a, id, true)
+	if err != nil {
+		return out, err
+	}
+	// From here on nothing new comes along, so each issue can have a transaction of its own.
+	working := filter{}
+	working.add("i.assignee_id = ? AND i.resolved_at IS NULL AND COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped')", id)
+	out.Issues, err = s.eachMatching(ctx, working, func(q *store.Q, p Project, is *Issue) error { return s.stopWork(ctx, q, a, p, is, false) })
+	return out, err
 }
 
 // ResumeAgent lets an agent work again, and with startIssues also starts it on the
-// issues on which it is stopped.
+// issues on which it is stopped. One that cannot be started, such as for the standard of
+// its project, stays as it is.
 func (s *Service) ResumeAgent(ctx context.Context, a Actor, id string, startIssues bool) (AgentPause, error) {
-	return AgentPause{ID: id}, s.ownAgent(ctx, s.DB.Q(), a, id, errUnfinished)
+	out, err := s.setPaused(ctx, a, id, false)
+	if err != nil || !startIssues {
+		return out, err
+	}
+	var ids []string
+	if err := s.DB.Q().Select(ctx, &ids, `SELECT id FROM issues WHERE assignee_id = ? AND agent_state = 'stopped' AND archived_at IS NULL AND deleted_at IS NULL ORDER BY id`, id); err != nil {
+		return out, err
+	}
+	for _, issueID := range ids {
+		_, err := s.startAgent(ctx, a, issueID, func(_ *store.Q, is Issue) error {
+			if deref(is.AssigneeID) != id || deref(is.AgentState) != agentStopped {
+				return errNotFound
+			}
+			return nil
+		})
+		if status, _, _ := StatusOf(err); err != nil && status >= http.StatusInternalServerError {
+			return out, err
+		} else if err == nil {
+			out.Issues++
+		}
+	}
+	return out, nil
 }
 
-// ownAgent fails unless the caller owns the agent, and otherwise returns then.
-func (s *Service) ownAgent(ctx context.Context, q *store.Q, a Actor, id string, then error) error {
-	if _, err := s.managedUser(ctx, q, a, id); err != nil {
-		return err
-	}
-	if id == "" || id == a.UserID {
-		return errNotFound
-	}
-	return then
+func (s *Service) setPaused(ctx context.Context, a Actor, id string, paused bool) (AgentPause, error) {
+	out := AgentPause{ID: id}
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if _, err := s.managedUser(ctx, q, a, id); err != nil {
+			return err
+		}
+		if id == "" || id == a.UserID {
+			return errNotFound
+		}
+		now := store.Now()
+		set, args := `agent_paused_at = NULL`, []any{now, id}
+		if paused {
+			set, args = `agent_paused_at = COALESCE(agent_paused_at, ?)`, []any{now, now, id}
+		}
+		if err := q.Exec(ctx, `UPDATE users SET `+set+`, updated_at = ? WHERE id = ?`, args...); err != nil {
+			return err
+		}
+		if err := q.Get(ctx, &out.PausedAt, `SELECT agent_paused_at FROM users WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if paused {
+			// Also what named it on a page or on an issue that somebody else has.
+			if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id = ?)
+				AND event_id IN (SELECT id FROM events WHERE kind <> 'agent.stopped')`, id); err != nil {
+				return err
+			}
+		}
+		var workspaces []string
+		if err := q.Select(ctx, &workspaces, `SELECT workspace_id FROM workspace_members WHERE user_id = ? ORDER BY workspace_id`, id); err != nil {
+			return err
+		}
+		for _, w := range workspaces {
+			if err := s.announce(ctx, q, a, Event{WorkspaceID: w, Kind: "member.updated"}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
 }
 
 // stopOf is who stopped the agent of an issue, or nil when nobody did.
@@ -69,7 +183,9 @@ func stopOf(ctx context.Context, q *store.Q, is Issue) (*AgentStop, error) {
 	if is.AgentStateAt != nil {
 		out.At = *is.AgentStateAt
 	}
-	if err := q.Get(ctx, &out.By, `SELECT MAX(actor_id) FROM events WHERE id = (SELECT MAX(id) FROM events WHERE issue_id = ? AND kind = 'agent.stopped')`, is.ID); err != nil {
+	// Kura stops what is given to an agent whose owner had stopped it before.
+	if err := q.Get(ctx, &out.By, `SELECT MAX(CASE WHEN via = 'system' THEN (SELECT owner_id FROM users WHERE id = ?) ELSE actor_id END)
+		FROM events WHERE id = (SELECT MAX(id) FROM events WHERE issue_id = ? AND kind = 'agent.stopped')`, is.AssigneeID, is.ID); err != nil {
 		return nil, err
 	}
 	err := q.Get(ctx, &out.Handover, `SELECT EXISTS (SELECT 1 FROM handovers WHERE issue_id = ? AND author_id = ? AND created_at >= ?)`, is.ID, is.AssigneeID, out.At)
@@ -77,6 +193,9 @@ func stopOf(ctx context.Context, q *store.Q, is Issue) (*AgentStop, error) {
 }
 
 const codeStopped = "stopped"
+
+// errStillPaused refuses to start an agent on one issue while all its work is stopped.
+var errStillPaused = fail(http.StatusConflict, "agent_paused", "The owner of this agent has stopped all its work, and has to let it work again first")
 
 // errPaused refuses an agent whose owner has stopped all its work.
 var errPaused = fail(http.StatusConflict, codeStopped, "The owner of this agent has stopped all its work. Do not go on")
@@ -102,6 +221,28 @@ func (is Issue) heldBack(ctx context.Context, q *store.Q, a Actor) error {
 	case a.paused && !mine:
 		// Only a note comes this far, and it belongs to work that was stopped.
 		return errPaused
+	}
+	return nil
+}
+
+// heldBackOn does the same for many issues that somebody changes at once.
+func heldBackOn(ctx context.Context, q *store.Q, a Actor, ids []string) error {
+	if a.Kind != "agent" {
+		return nil
+	}
+	var stopped []string
+	if err := q.Select(ctx, &stopped, `SELECT id FROM issues WHERE assignee_id = ? AND agent_state = 'stopped' ORDER BY id`, a.UserID); err != nil {
+		return err
+	}
+	for _, id := range stopped {
+		if !slices.Contains(ids, id) {
+			continue
+		}
+		is, err := loadIssue(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		return is.heldBack(ctx, q, a)
 	}
 	return nil
 }
