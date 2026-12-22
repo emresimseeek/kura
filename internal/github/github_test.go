@@ -83,6 +83,28 @@ func TestParseAddress(t *testing.T) {
 	}
 }
 
+func TestAddressNames(t *testing.T) {
+	sha, number := "0123456789abcdef0123456789abcdef01234567", int64(12)
+	pull, commit := github.Address{Repo: "Nova-Works/rocket", Pull: 12}, github.Address{Repo: "nova-works/rocket", SHA: sha[:7]}
+	for _, tt := range []struct {
+		at   github.Address
+		repo string
+		pull *int64
+		sha  *string
+		want bool
+	}{
+		{pull, "nova-works/rocket", &number, nil, true},
+		{pull, "nova-works/other", &number, nil, false},
+		{pull, "nova-works/rocket", nil, &sha, false},
+		{commit, "nova-works/rocket", nil, &sha, true},
+		{commit, "nova-works/rocket", &number, nil, false},
+	} {
+		if got := tt.at.Names(tt.repo, tt.pull, tt.sha); got != tt.want {
+			t.Errorf("%+v names %s %v %v: %v", tt.at, tt.repo, tt.pull, tt.sha, got)
+		}
+	}
+}
+
 func TestReleaseForm(t *testing.T) {
 	f := github.ReleaseForm{Tag: "v1.4.0", Title: "Spring & more", Target: "main", Notes: "## New\n\n- One"}
 	got, whole := f.URL("nova-works/rocket")

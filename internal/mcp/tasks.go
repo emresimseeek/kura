@@ -870,7 +870,7 @@ func (t *toolset) tasks() {
 			if err != nil {
 				return nil, err
 			}
-			return linkView(u), nil
+			return c.added(ctx, u)
 		})
 	type editLink struct {
 		LinkID string  `json:"link_id" jsonschema:"id from urls of get_task"`

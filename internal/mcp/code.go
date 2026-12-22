@@ -1,6 +1,10 @@
 package mcp
 
 import (
+	"context"
+	"strings"
+
+	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/service"
 )
 
@@ -18,6 +22,15 @@ type change struct {
 	State    string `json:"state"`
 	Build    string `json:"build,omitempty"`
 	BuildURL string `json:"build_url,omitempty"`
+	// Refused says why a merge or a new pull request could not move the task.
+	Refused string `json:"refused,omitempty"`
+	// Release is the one that came out with it, on the page of a task.
+	Release string `json:"release,omitempty"`
+	// Tasks are only there in a release, with those that the caller cannot read as a number.
+	Tasks  []string `json:"tasks,omitempty"`
+	Hidden int      `json:"hidden_tasks,omitempty"`
+	// Later names those that are planned for a later release, although their code is in this one.
+	Later map[string]string `json:"planned_for,omitempty"`
 }
 
 func changeView(c service.Change) change {
@@ -38,4 +51,124 @@ func shortTitle(title string) string {
 		return string(letters[:most-1]) + "…"
 	}
 	return title
+}
+
+// taskCode is the code of one task, the newest first.
+func (c *call) taskCode(ctx context.Context, d service.IssueDetail) (out []change, err error) {
+	for _, one := range d.Code {
+		v := changeView(one.Change)
+		v.Refused = deref(one.Refused)
+		if one.ReleaseID != nil {
+			names, err := c.releaseNames(ctx, d.ProjectID, []string{*one.ReleaseID})
+			if err != nil {
+				return nil, err
+			}
+			v.Release = strings.Join(names, "")
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// addedLink is the answer to a new address, with what Kura knows about it.
+type addedLink struct {
+	taskLink
+	Code *change `json:"code,omitempty"`
+	Note string  `json:"note,omitempty"`
+}
+
+func (c *call) added(ctx context.Context, u service.IssueURL) (any, error) {
+	out := addedLink{taskLink: linkView(u)}
+	at, ok := github.ParseAddress(u.URL)
+	if !ok {
+		return out, nil
+	}
+	d, err := c.s.Issue(ctx, c.a, u.IssueID)
+	if err != nil {
+		return nil, err
+	}
+	code, err := c.taskCode(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	for i, one := range d.Code {
+		if deref(one.URLID) == u.ID || at.Names(one.Repo, one.Number, one.SHA) {
+			out.Code = &code[i]
+			return out, nil
+		}
+	}
+	repos, err := c.repos(ctx, d.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range repos {
+		if strings.EqualFold(r.Name, at.Repo) {
+			out.Note = "Kura has not seen this at GitHub yet and looks for it now. get_task with include code shows what it found."
+		}
+	}
+	return out, nil
+}
+
+// maxReleaseCode is how many changes of a release an answer has.
+const maxReleaseCode = 100
+
+// releaseCode is what was merged for a release.
+type releaseCode struct {
+	Since       string   `json:"since,omitempty"`
+	CompareURL  string   `json:"compare_url,omitempty"`
+	Build       string   `json:"build,omitempty"`
+	BuildURL    string   `json:"build_url,omitempty"`
+	Changes     []change `json:"changes"`
+	Total       int      `json:"total"`
+	WithoutTask int      `json:"without_task"`
+	// Related is other code of its tasks, such as pull requests that are open.
+	Related []change `json:"related,omitempty"`
+	Note    string   `json:"note,omitempty"`
+}
+
+// codeNotes say why there is no list, or no whole one.
+var codeNotes = map[string]string{
+	"waiting":   "Kura has not read this code yet. Look again in a few minutes.",
+	"cut":       "There are more changes than Kura lists. compare_url shows all.",
+	"unrelated": "There is no common history to compare with, so there is no list.",
+	"later":     "What is merged now goes to a planned release that comes before this one.",
+}
+
+// releaseCodeView is nil when nothing is known about the code.
+func releaseCodeView(code service.Code) *releaseCode {
+	if code.State == "none" {
+		return nil
+	}
+	out := &releaseCode{Since: deref(code.Since), CompareURL: deref(code.CompareURL), Build: deref(code.BuildState), Changes: []change{},
+		Total: len(code.Changes), Note: codeNotes[code.State]}
+	if out.Build == "failed" {
+		out.BuildURL = deref(code.BuildURL)
+	}
+	view := func(list []service.CodeChange) (views []change) {
+		for _, one := range list[:min(len(list), maxReleaseCode)] {
+			v := changeView(one.Change)
+			v.Hidden = one.Hidden
+			for _, is := range one.Issues {
+				v.Tasks = append(v.Tasks, is.Key)
+				if is.Later != nil {
+					if v.Later == nil {
+						v.Later = map[string]string{}
+					}
+					v.Later[is.Key] = is.Later.Name
+				}
+			}
+			views = append(views, v)
+		}
+		return views
+	}
+	for _, one := range code.Changes {
+		if len(one.Issues)+one.Hidden == 0 {
+			out.WithoutTask++
+		}
+	}
+	out.Changes, out.Related = append(out.Changes, view(code.Changes)...), view(code.Related)
+	if code.State == "listed" && out.Total > maxReleaseCode {
+		out.Note = "Only the newest changes are here. compare_url shows all."
+	}
+	return out
 }

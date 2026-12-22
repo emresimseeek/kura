@@ -1399,6 +1399,14 @@ follow the rules of this document and call the same services. `task_id` takes an
 - Releases in answers have `github: {from: "github", tag?, title?, url, draft?, prerelease?, gone?, build?}` when they are
   there. `get_release` has `notes_from: "github"` when the notes are from there.
 - An address in `urls` whose title and state are those of GitHub has `from: "github"`.
+- `get_task` with `include` `code`, and `claim_task`, have `code: ToolChange[]`, the newest first. `get_release` has `code: {since?,
+  compare_url?, build?, build_url?, changes: ToolChange[], total, without_task, related?, note?}` when anything is known about it, with at
+  most 100 changes. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
+  `no_code` and `comes_with` (a release) where that is so.
+  `ToolChange = {from: "github", number? | commit?, title, url, state, build?, build_url?, refused?, release?, tasks?: string[], hidden_tasks?,
+  planned_for?: {[key]: release}}`. Titles are cut at 200 characters, and `build_url` is there when the build failed.
+- `add_task_link` answers `code: ToolChange` for a pull request or commit of a connected repository that Kura
+  knows, and otherwise a `note` that it looks for it now.
 - `publish_release` answers `on_github: false` and a `note` when the project follows releases of GitHub and
   this one was not seen there.
 - `publish_release` answers `published: false` when the version was released before; then nothing

@@ -29,6 +29,18 @@ type Address struct {
 	SHA  string
 }
 
+// Names tells whether the address is that of a pull request, or of a commit whose ID
+// it can have in a short form.
+func (a Address) Names(repo string, pull *int64, sha *string) bool {
+	switch {
+	case !strings.EqualFold(a.Repo, repo):
+		return false
+	case pull != nil:
+		return a.Pull == *pull
+	}
+	return a.SHA != "" && sha != nil && strings.HasPrefix(*sha, a.SHA)
+}
+
 // ParseAddress reads the address of a pull request, any page of it, or of a commit.
 // A commit on the page of a pull request means that pull request.
 func ParseAddress(raw string) (Address, bool) {

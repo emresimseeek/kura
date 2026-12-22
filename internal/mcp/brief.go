@@ -72,6 +72,11 @@ func (c *call) include(ctx context.Context, d service.IssueDetail, workspaceID s
 			}
 		}
 	}
+	if slices.Contains(wanted, "code") {
+		if out.Code, err = c.taskCode(ctx, d); err != nil {
+			return err
+		}
+	}
 	if blockers := slices.Contains(wanted, "blockers"); blockers || slices.Contains(wanted, "pages") {
 		// Longer than this no text can stay, so fit says that it is cut.
 		around, pages, err := c.s.Around(ctx, c.a, d.ID, maxBrief)

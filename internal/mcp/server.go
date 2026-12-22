@@ -31,7 +31,7 @@ Where things belong
 - Wiki page: knowledge that outlives a task, such as a decision or how something works. Update the page that covers it before you write another. Comment: what happened on one task.
 
 Work on a task
-1. Read get_task with include handover, comments, blockers and pages, and once per project get_project: for_agents, statuses, rules, open sprints, planned releases.
+1. Read get_task with include handover, comments, blockers, pages and code, and once per project get_project: for_agents, statuses, rules, open sprints, planned releases.
 2. Take it with claim_task before you start, or let that find the next one; it answers with all of get_task. Leave a task that somebody else has.
 3. Put the pull request on it with add_task_link. Comment what you did, how you checked it and what is open. When you stop earlier, leave a handover with update_task.
 4. Then set the review status if there is one. Set done only when nothing is left to do, merging included.

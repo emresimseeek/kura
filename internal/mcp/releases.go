@@ -82,6 +82,10 @@ type releaseTask struct {
 	Type     string `json:"type"`
 	Status   string `json:"status"`
 	Category string `json:"category"`
+	// NoCode is a finished one that no code names, while others of the release have some.
+	NoCode bool `json:"no_code,omitempty"`
+	// ComesWith is an earlier release that its code already goes out with.
+	ComesWith string `json:"comes_with,omitempty"`
 }
 
 // releaseTasks change what is in a release.
@@ -153,12 +157,24 @@ func (t *toolset) releases() {
 				Draft     string        `json:"draft_notes,omitempty"`
 				Tasks     []releaseTask `json:"tasks"`
 				Total     int           `json:"total"`
+				Code      *releaseCode  `json:"code,omitempty"`
 			}{release: releaseView(r), Notes: r.Notes, Tasks: []releaseTask{}, Total: total}
 			if r.NotesFrom == fromGitHub {
 				out.NotesFrom = fromGitHub
 			}
+			code, err := c.s.ReleaseCode(ctx, c.a, r.ID)
+			if err != nil {
+				return nil, err
+			}
+			out.Code = releaseCodeView(code)
 			for _, t := range tasks {
-				out.Tasks = append(out.Tasks, releaseTask{t.Key, t.Title, t.Type, t.Status, t.Category})
+				v := releaseTask{Key: t.Key, Title: t.Title, Type: t.Type, Status: t.Status, Category: t.Category, NoCode: slices.Contains(code.NoCode, t.ID)}
+				for _, sooner := range code.ComesWith {
+					if sooner.IssueID == t.ID {
+						v.ComesWith = sooner.Release.Name
+					}
+				}
+				out.Tasks = append(out.Tasks, v)
 			}
 			if in.Draft {
 				if out.Draft, err = c.s.ReleaseNotes(ctx, c.a, r.ID); err != nil {
