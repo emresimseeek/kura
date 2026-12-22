@@ -1908,6 +1908,9 @@ type IssueURL struct {
 	State     *string `db:"state" json:"state" enum:"open,draft,merged,closed"`
 	CreatedBy *string `db:"created_by" json:"created_by"`
 	CreatedAt int64   `db:"created_at" json:"created_at"`
+	// ChangeID is the pull request in git_changes behind the address. Then title and
+	// state are those of GitHub.
+	ChangeID *string `db:"change_id" json:"-"`
 }
 
 type IssueURLInput struct {

@@ -80,6 +80,7 @@ func (e *env) fill() {
 	must(e.UpdateProject(ctx, e.owner, other.ID, ProjectInput{Key: ptr("STAR")}))(t)
 
 	now := store.Now()
+	account, repo, link, change := store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	for _, x := range []struct {
 		table, columns string
 		values         []any
@@ -96,11 +97,20 @@ func (e *env) fill() {
 		{"questions", "id, issue_id, asked_by, body, options, created_at", []any{store.NewID(), first.ID, bot.UserID, "Which one?", `["Red","Blue"]`, now}},
 		{"pinned_filters", "user_id, filter_id, rank, created_at", []any{e.owner.UserID, saved.ID, "a", now}},
 		{"system_notices", "id, user_id, kind, details, created_at", []any{store.NewID(), e.owner.UserID, noticeBackupGood, `{"place":"disk"}`, now}},
+		{"git_accounts", "id, workspace_id, kind, external_id, name, secret, state_at, created_at", []any{account, e.ws.ID, "token", 1, "nova-works", "sealed", now, now}},
+		{"git_repos", "id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at", []any{repo, e.ws.ID, account, 2, "nova-works/rocket", "main", now, now}},
+		{"project_repos", "id, project_id, repo_id, enabled_at, merged_status_id, created_at", []any{link, e.p.ID, repo, now, "deleted", now}},
+		{"git_releases", "id, project_repo_id, release_id, external_id, tag, notes, url, changed_at, created_at", []any{store.NewID(), link, release.ID, 3, "v1.0.0", odd, "https://github.com/nova-works/rocket", now, now}},
+		{"git_changes", "id, repo_id, number, title, url, state, changed_at, created_at", []any{change, repo, 4, odd, "https://github.com/nova-works/rocket/pull/4", "merged", now, now}},
+		{"git_change_issues", "change_id, issue_id, found_in, created_at", []any{change, first.ID, "title", now}},
+		{"release_changes", "release_id, change_id", []any{release.ID, change}},
 	} {
 		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
 		}
 	}
+	// This table is older than the one it points at.
+	e.sql(`UPDATE issue_urls SET change_id = ? WHERE issue_id = ?`, change, first.ID)
 }
 
 // tables returns the rows of each table, sorted.

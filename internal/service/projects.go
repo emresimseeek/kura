@@ -740,6 +740,8 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 				WHERE template_id IS NOT NULL AND space_id IN (SELECT id FROM spaces WHERE project_id = ?)
 				AND template_id NOT IN (SELECT id FROM page_templates WHERE project_id = ?)`, []any{p.WorkspaceID, id, id}},
 			{`UPDATE events SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
+			// The account that reads the repository belongs to the old workspace.
+			{`UPDATE project_repos SET enabled = FALSE WHERE project_id = ?`, []any{id}},
 			{`UPDATE search_documents SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
 			{`UPDATE page_templates SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
 			{`UPDATE saved_filters SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},

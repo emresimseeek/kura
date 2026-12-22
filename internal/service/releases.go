@@ -11,10 +11,13 @@ import (
 )
 
 type Release struct {
-	ID          string  `db:"id" json:"id"`
-	ProjectID   string  `db:"project_id" json:"project_id"`
-	Name        string  `db:"name" json:"name"`
-	Notes       string  `db:"notes" json:"notes"`
+	ID        string `db:"id" json:"id"`
+	ProjectID string `db:"project_id" json:"project_id"`
+	Name      string `db:"name" json:"name"`
+	Notes     string `db:"notes" json:"notes"`
+	// NotesFrom is own when somebody wrote the notes here, draft when Kura made them
+	// from the finished issues, and github.
+	NotesFrom   string  `db:"notes_from" json:"-"`
 	State       string  `db:"state" json:"state" enum:"planned,released,archived"`
 	ReleaseDate *string `db:"release_date" json:"release_date"`
 	ReleasedAt  *int64  `db:"released_at" json:"released_at"`

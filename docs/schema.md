@@ -90,11 +90,11 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 | `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, recurrence_day (31 while a monthly rule for the 31st is in a shorter month, otherwise null), agent_state (`needs_approval`, `queued`, `working`, `not_started`, `quiet`, `waiting`), agent_state_at, agent_seen_at, claimed_at, claimed_key_id (no foreign key, as in `events`), checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
 | `issue_keys` | (project_id, number) PK, issue_id. Keeps old keys working after an issue moves to another project |
 | `issue_links` | id, source_id, target_id, kind (`blocks`, `relates`, `duplicates`), created_by, created_at; unique (source_id, target_id, kind) |
-| `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), created_by, created_at |
+| `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), change_id (null), created_by, created_at; unique (issue_id, change_id) |
 | `handovers` | id, issue_id, author_id, imported_name, done, not_done, location (branch, pull request, files), watch_out, created_at. Every note stays; the newest counts |
 | `questions` | id, issue_id, asked_by, imported_name, body, explanation, options (JSON list of ready answers), state (`open`, `answered`, `withdrawn`, `closed`), answer (only when answered), answered_by, answered_name (as imported_name, for who answered), comment_id (the answer in the thread), created_at, closed_at (null while open). At most one open question for each issue |
 | `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank, created_at |
-| `releases` | id, project_id, name, notes, state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
+| `releases` | id, project_id, name, notes, notes_from (`own`, `draft`, `github`; default `own`), state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
 | `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`; only `fixes` is used), automatic (default false). True when a finished issue joined by itself; reopening then takes it out again |
 | `time_entries` | id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at |
 | `custom_fields` | id, project_id, name, type (`text`, `number`, `date`, `checkbox`, `select`, `multi_select`, `user`, `url`), options, hidden_options (JSON, default `[]`), default_value, required, rank |
@@ -167,6 +167,33 @@ Otherwise it waits for the text it was uploaded for, and is removed after 24 hou
 
 `events` is append-only and ordered. It feeds the activity list, notifications,
 burndown and velocity, so reports need no separate counters.
+
+## Repositories
+
+What Kura reads from GitHub. `external_id` is the number that GitHub gives a thing. It stays when the
+thing is renamed.
+
+| Table | Columns |
+|---|---|
+| `git_accounts` | id, workspace_id, kind (`app`, `token`), external_id, name, app_id, app_client_id, app_slug, installation_id (null until the app is installed), secret (encrypted: the key of the app, or the token), message_secret (encrypted, null when no messages are accepted), messages (whether GitHub was told to send them), state (`pending`, `ok`, `expired`, `no_access`, `paused`), state_at, expires_at, warned_at, last_message_at, created_by, created_at |
+| `git_repos` | id, workspace_id, account_id (null once the account is disconnected), external_id, name, private, default_branch, branch (null follows the default one), head, build_state (`running`, `passed`, `failed`), build_url, state (`ok`, `no_access`), etags (JSON), pulls_until, read_at, listed_at, next_read_at, asked_at, locked_until, failures, failing_since, last_error, last_message_at, created_at; unique (workspace_id, external_id) |
+| `project_repos` | id, project_id, repo_id, enabled, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, created_by, created_at; unique (project_id, repo_id) |
+| `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
+| `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, unreleased, created_at; unique (repo_id, number) and (repo_id, sha) |
+| `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), refused, removed, created_by, created_at |
+| `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
+
+- Nothing that was read is deleted when a repository is disconnected: `enabled` becomes false. A project
+  has at most one repository that is on and follows releases, enforced by a partial unique index.
+- `opened_status_id` and `merged_status_id` have no foreign keys. One that points at nothing says that the
+  status was deleted, and then a pull request moves nothing.
+- A row of `git_releases` without a release, and one of `git_change_issues` with `removed`, keep what
+  somebody deleted from coming back.
+- `notes_from` says who wrote the notes of a release: a person, Kura from the finished issues, or GitHub.
+  Only the last two follow GitHub.
+- `issue_urls.change_id` is the pull request behind an address. Its row then has the title and state of GitHub.
+- Texts of pull requests and commits are searched for keys of issues and never stored.
+- Access tokens of an app live for an hour, only in memory.
 
 ## System
 
