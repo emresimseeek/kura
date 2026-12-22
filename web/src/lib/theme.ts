@@ -1,29 +1,104 @@
 import { useSyncExternalStore } from "react";
+import type { ThemeAccent, ThemeGround, ThemeMode } from "@/api/types";
 import { persisted } from "./persisted";
 
-export const themes = ["system", "light", "dark"] as const;
-export type Theme = (typeof themes)[number];
+export const modes: readonly ThemeMode[] = ["system", "light", "dark"];
 
-const stored = persisted<Theme>("theme", "system");
+/** The shades of surfaces and texts. The colors of all of them are in themes.css. */
+export const grounds: readonly ThemeGround[] = [
+  "kura",
+  "neutral",
+  "stone",
+  "zinc",
+  "mauve",
+  "olive",
+  "mist",
+  "taupe",
+];
+
+/** The colors of buttons, links and marks. Without one they have that of the ground. */
+export const accents: readonly ThemeAccent[] = [
+  "none",
+  "red",
+  "orange",
+  "amber",
+  "yellow",
+  "lime",
+  "green",
+  "emerald",
+  "teal",
+  "cyan",
+  "sky",
+  "blue",
+  "pink",
+  "rose",
+];
+
+export interface Look {
+  mode: ThemeMode;
+  ground: ThemeGround;
+  accent: ThemeAccent;
+}
+
+export const defaultLook: Look = { mode: "system", ground: "kura", accent: "none" };
+
+// The account holds the choice. The browser keeps a copy for the first paint and for sign-in.
+const storedName = "look";
+const stored = persisted<string>(storedName, "");
+/** Where the mode was kept when it belonged to the browser. */
+const older = persisted<string>("theme", "");
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 
+function known<T extends string>(names: readonly T[], name: string | undefined, usual: T): T {
+  return names.find((item) => item === name) ?? usual;
+}
+
+function parse(text: string): Look {
+  const [mode, ground, accent] = text.split(" ");
+  return {
+    mode: known(modes, mode, defaultLook.mode),
+    ground: known(grounds, ground, defaultLook.ground),
+    accent: known(accents, accent, defaultLook.accent),
+  };
+}
+
+export function getLook(): Look {
+  return parse(stored.get() || older.get());
+}
+
 function isDark(): boolean {
-  const theme = stored.get();
-  return theme === "dark" || (theme !== "light" && systemDark.matches);
+  const { mode } = getLook();
+  return mode === "dark" || (mode === "system" && systemDark.matches);
 }
 
-/** Keeps the class on <html> in step. public/theme.js does the same before the first paint. */
+/** Keeps <html> in step. public/theme.js does the same before the first paint. */
 function apply() {
-  document.documentElement.classList.toggle("dark", isDark());
+  const { ground, accent } = getLook();
+  const root = document.documentElement;
+  root.classList.toggle("dark", isDark());
+  root.dataset.ground = ground;
+  root.dataset.accent = accent;
 }
 
-export function setTheme(theme: Theme) {
-  stored.set(theme);
+/** Only for what is shown. To keep a choice with the account, use useChangeLook. */
+export function setLook({ mode, ground, accent }: Look) {
+  stored.set(`${mode} ${ground} ${accent}`);
   apply();
 }
 
-export function useTheme(): Theme {
-  return stored.use();
+export function useLook(): Look {
+  stored.use();
+  return getLook();
+}
+
+/** The mode that somebody chose in this browser before it belonged to the account. */
+export function olderMode(): ThemeMode | null {
+  const mode = older.get();
+  return modes.find((item) => item === mode) ?? null;
+}
+
+export function forgetOlderMode() {
+  older.remove();
 }
 
 const onSystemChange = (listener: () => void) => {
@@ -38,3 +113,7 @@ export function useDark(): boolean {
 }
 
 systemDark.addEventListener("change", apply);
+// The other tabs change at the same time.
+window.addEventListener("storage", (event) => {
+  if (event.key === `kura.${storedName}` && event.newValue) setLook(parse(event.newValue));
+});

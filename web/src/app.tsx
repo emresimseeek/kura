@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { t, useLocale } from "@/i18n";
-import { useTheme } from "@/lib/theme";
+import { useLook } from "@/lib/theme";
 import type { router as appRouter } from "@/router";
 
 interface AppProps {
@@ -14,7 +14,7 @@ interface AppProps {
 
 export function App({ router, queryClient }: AppProps) {
   const locale = useLocale();
-  const theme = useTheme();
+  const { mode } = useLook();
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -26,10 +26,14 @@ export function App({ router, queryClient }: AppProps) {
         {/* The key renders every text again after a change of language. */}
         <RouterProvider key={locale} router={router} />
         <Toaster
-          theme={theme}
+          theme={mode}
           position="bottom-right"
           containerAriaLabel={t("common.toasts")}
-          toastOptions={{ classNames: { toast: "font-sans!" } }}
+          toastOptions={{
+            classNames: {
+              toast: "border-border! bg-popover! font-sans! text-popover-foreground!",
+            },
+          }}
         />
       </TooltipProvider>
     </QueryClientProvider>

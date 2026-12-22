@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 export interface Persisted<T> {
   get: () => T;
   set: (next: T) => void;
+  remove: () => void;
   use: () => T;
 }
 
@@ -43,9 +44,18 @@ export function persisted<T>(name: string, fallback: T): Persisted<T> {
     }
     for (const listener of listeners) listener();
   };
+  const remove = () => {
+    cached = undefined;
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Storage is blocked, so there is nothing to remove.
+    }
+    for (const listener of listeners) listener();
+  };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  return { get, set, use: () => useSyncExternalStore(subscribe, get) };
+  return { get, set, remove, use: () => useSyncExternalStore(subscribe, get) };
 }

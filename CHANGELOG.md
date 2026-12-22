@@ -41,6 +41,8 @@ All notable changes are listed here. The format follows
 - A project can ask for a start and a due date on new issues, with one switch in its settings.
   Issues from before stay as they are.
 - Standards can hold for new issues only.
+- Themes: choose the mode, one of eight grounds and one of 13 accent colors under Preferences. The
+  theme is saved with the account and follows to every device. A mode chosen before is kept.
 
 ### Changed
 

@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { Keyboard, LogOut, Monitor, Moon, Settings, ShieldCheck, Sun } from "lucide-react";
-import { useAccount, useSignOut } from "@/api/account";
+import { useAccount, useChangeLook, useSignOut } from "@/api/account";
+import type { ThemeMode } from "@/api/types";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
   DropdownMenu,
@@ -15,7 +16,7 @@ import {
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { ariaKeys } from "@/lib/shortcuts";
-import { setTheme, type Theme, themes, useTheme } from "@/lib/theme";
+import { modes, useLook } from "@/lib/theme";
 import { navItem } from "./nav-item";
 import { openShortcuts } from "./shortcut-list";
 
@@ -23,7 +24,8 @@ export const themeIcons = { system: Monitor, light: Sun, dark: Moon };
 
 export function UserMenu() {
   const account = useAccount();
-  const theme = useTheme();
+  const { mode } = useLook();
+  const changeLook = useChangeLook();
   const signOut = useSignOut();
 
   return (
@@ -58,8 +60,11 @@ export function UserMenu() {
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t("common.theme.label")}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={theme} onValueChange={(next) => setTheme(next as Theme)}>
-          {themes.map((name) => {
+        <DropdownMenuRadioGroup
+          value={mode}
+          onValueChange={(next) => changeLook({ mode: next as ThemeMode })}
+        >
+          {modes.map((name) => {
             const Icon = themeIcons[name];
             return (
               <DropdownMenuRadioItem key={name} value={name}>

@@ -42,6 +42,8 @@ export default defineConfig({
     globals: true,
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test/setup.ts"],
+    // The only styles that a test reads.
+    css: { include: [/themes\.css\?raw/] },
     testTimeout: 30_000,
   },
 });

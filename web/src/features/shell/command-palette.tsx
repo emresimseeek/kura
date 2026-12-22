@@ -17,7 +17,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
-import { useSignOut } from "@/api/account";
+import { useChangeLook, useSignOut } from "@/api/account";
 import { useWorkspaceAccess } from "@/api/members";
 import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
@@ -41,7 +41,7 @@ import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import type { ShortcutId } from "@/lib/shortcuts";
 import { commandFilter } from "@/lib/text";
-import { setTheme, themes } from "@/lib/theme";
+import { modes } from "@/lib/theme";
 import { projectViews } from "./project-views";
 import { useWorkspace } from "./scope";
 import { openShortcuts } from "./shortcut-list";
@@ -102,6 +102,7 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const current = projects.data?.find((project) => project.key === projectKey);
   const navigate = useNavigate();
   const signOut = useSignOut();
+  const changeLook = useChangeLook();
   const params = { slug: workspace.slug };
 
   // Starts in the open project. The last entry looks in the whole workspace.
@@ -319,10 +320,10 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
           ))}
         </CommandGroup>
         <CommandGroup heading={t("common.theme.label")}>
-          {themes.map((theme) => {
-            const Icon = themeIcons[theme];
-            const label = `${t("common.theme.label")}: ${t(`common.theme.${theme}`)}`;
-            return item(label, <Icon aria-hidden="true" />, () => setTheme(theme));
+          {modes.map((mode) => {
+            const Icon = themeIcons[mode];
+            const label = `${t("common.theme.label")}: ${t(`common.theme.${mode}`)}`;
+            return item(label, <Icon aria-hidden="true" />, () => changeLook({ mode }));
           })}
           {item(t("shortcuts.title"), <Keyboard aria-hidden="true" />, openShortcuts, "shortcuts")}
           {item(t("common.user.signOut"), <LogOut aria-hidden="true" />, () => signOut.mutate())}

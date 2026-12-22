@@ -99,10 +99,39 @@ export interface Account extends User {
   week_start: WeekStart;
   /** What a project opens with. */
   project_view: ProjectView;
+  /** null until the person chose one. It then works like "system". */
+  theme_mode: ThemeMode | null;
+  theme_ground: ThemeGround;
+  theme_accent: ThemeAccent;
 }
 
 export type WeekStart = "monday" | "sunday" | "saturday";
 export type ProjectView = "board" | "list" | "backlog" | "calendar" | "timeline";
+export type ThemeMode = "system" | "light" | "dark";
+export type ThemeGround =
+  | "kura"
+  | "neutral"
+  | "stone"
+  | "zinc"
+  | "mauve"
+  | "olive"
+  | "mist"
+  | "taupe";
+export type ThemeAccent =
+  | "none"
+  | "red"
+  | "orange"
+  | "amber"
+  | "yellow"
+  | "lime"
+  | "green"
+  | "emerald"
+  | "teal"
+  | "cyan"
+  | "sky"
+  | "blue"
+  | "pink"
+  | "rose";
 
 export interface Instance {
   needs_setup: boolean;

@@ -51,6 +51,9 @@ export function makeAccount(values: Partial<Account> = {}): Account {
     pending_email: null,
     week_start: "monday",
     project_view: "board",
+    theme_mode: null,
+    theme_ground: "kura",
+    theme_accent: "none",
     ...values,
   };
 }

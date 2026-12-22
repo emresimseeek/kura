@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { setLocale } from "@/i18n";
 import { clearDrafts } from "@/lib/drafts";
+import { defaultLook, forgetOlderMode, getLook, type Look, olderMode, setLook } from "@/lib/theme";
 import { api } from "./client";
 import { keys } from "./keys";
 import { sessionLeft, sessionStarted } from "./session";
@@ -32,6 +33,40 @@ import type {
 } from "./types";
 import { useAction } from "./use-action";
 
+const lookKey = ["look"];
+
+function lookOf(account: Account): Look {
+  return {
+    mode: account.theme_mode ?? defaultLook.mode,
+    ground: account.theme_ground,
+    accent: account.theme_accent,
+  };
+}
+
+/** Language and theme follow the person to every device. */
+function adopt(client: QueryClient, account: Account) {
+  setLocale(account.locale);
+  // A choice that is on its way to the server is newer than this answer.
+  if (client.isMutating({ mutationKey: lookKey }) > 0) return;
+  const mode = olderMode();
+  if (mode === null || account.theme_mode !== null) {
+    forgetOlderMode();
+    setLook(lookOf(account));
+    return;
+  }
+  // Chosen when the theme still belonged to the browser. The account takes it over, once.
+  setLook({ ...lookOf(account), mode });
+  api.patch<Account>("/me", { theme_mode: mode }).then(
+    (next) => {
+      forgetOlderMode();
+      client.setQueryData(keys.account, next);
+    },
+    () => {
+      // It stays in the browser until the next time.
+    },
+  );
+}
+
 export const accountQuery = queryOptions({
   queryKey: keys.account,
   queryFn: async ({ client, signal }) => {
@@ -44,7 +79,7 @@ export const accountQuery = queryOptions({
       window.location.reload();
       return new Promise<never>(() => {});
     }
-    setLocale(account.locale);
+    adopt(client, account);
     return account;
   },
 });
@@ -59,7 +94,7 @@ export function startSession(queryClient: QueryClient, account: Account) {
   queryClient.clear();
   sessionStarted(account.id);
   queryClient.setQueryData(keys.account, account);
-  setLocale(account.locale);
+  adopt(queryClient, account);
 }
 
 export interface AccountInput {
@@ -84,6 +119,35 @@ export function useUpdateAccount() {
       return queryClient.invalidateQueries({ queryKey: ["workspace"] });
     },
   });
+}
+
+/** Changes the theme at once, here and in the account. */
+export function useChangeLook() {
+  const queryClient = useQueryClient();
+  const { mutate } = useMutation({
+    mutationKey: lookKey,
+    // One after the other, so that the last choice is the one that stays.
+    scope: { id: "look" },
+    mutationFn: (change: Partial<Look>) =>
+      api.patch<Account>("/me", {
+        theme_mode: change.mode,
+        theme_ground: change.ground,
+        theme_accent: change.accent,
+      }),
+    // An answer from before the change would bring the old theme back.
+    onMutate: () => queryClient.cancelQueries({ queryKey: keys.account, exact: true }),
+    onSuccess: (account) => queryClient.setQueryData(keys.account, account),
+    onError: () => {
+      const account = queryClient.getQueryData<Account>(keys.account);
+      if (account && queryClient.isMutating({ mutationKey: lookKey }) === 1) {
+        setLook(lookOf(account));
+      }
+    },
+  });
+  return (change: Partial<Look>) => {
+    setLook({ ...getLook(), ...change });
+    mutate(change);
+  };
 }
 
 /** Nothing of the person stays in the browser. The other tabs do the same. */
