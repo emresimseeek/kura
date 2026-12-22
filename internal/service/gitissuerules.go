@@ -142,7 +142,7 @@ func textHere(text, repo string, keys map[int64]string) string {
 		}
 		return fmt.Sprintf("[%s#%d](%s)", name, number, github.IssueURL(at, number))
 	})
-	text = strings.ReplaceAll(text, "](/", "]("+github.Web+"/")
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "](/", "]("+github.Web+"/"), "](</", "](<"+github.Web+"/")
 	text = strings.ReplaceAll(text, filesPath, "/files/")
 	if found := refs.Parse(text); len(found.UserIDs)+len(found.PageIDs) > 0 {
 		// Somebody wrote it so that it still means one. No link is worth that.

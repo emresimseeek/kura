@@ -454,14 +454,18 @@ func paged(f *Fake, r *http.Request, list []map[string]any) ([]map[string]any, m
 	return out, map[string]string{"Link": strings.Join(links, ", ")}
 }
 
-func ownerJSON(login string) map[string]any {
-	// The same name always has the same number.
+// UserID is the number of an account. The same name always has the same.
+func UserID(login string) int64 {
 	sum := sha256.Sum256([]byte(strings.ToLower(login)))
+	return int64(sum[0])<<16 | int64(sum[1])<<8 | int64(sum[2]) + 1
+}
+
+func ownerJSON(login string) map[string]any {
 	kind := "User"
 	if strings.Contains(login, "-") {
 		kind = "Organization"
 	}
-	return map[string]any{"login": login, "id": int64(sum[0])<<16 | int64(sum[1])<<8 | int64(sum[2]) + 1, "type": kind}
+	return map[string]any{"login": login, "id": UserID(login), "type": kind}
 }
 
 func (r *Repo) json() map[string]any {

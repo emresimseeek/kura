@@ -58,6 +58,14 @@ func (r *Repo) Right(login, permission string) {
 	r.rights[login] = permission
 }
 
+// HideRights decides whether GitHub refuses to say what somebody may do, as it does for
+// an app that may not ask.
+func (f *Fake) HideRights(hide bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hidesRights = hide
+}
+
 func (r *Repo) right(login string) string {
 	switch {
 	case r.rights[login] != "":
@@ -365,6 +373,9 @@ func (f *Fake) aboutIssues(r *http.Request, repo *Repo, rest []string) (out answ
 		}
 		return list(all)
 	case len(rest) == 3 && rest[0] == "collaborators" && rest[2] == "permission":
+		if f.hidesRights {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration"), true
+		}
 		if rest[1] == "ghost" {
 			return notFound, true
 		}

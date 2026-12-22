@@ -35,6 +35,7 @@ type Fake struct {
 	tokens map[string]*grant
 
 	readersSeeDrafts bool
+	hidesRights      bool
 	pageSize         int
 	faults           []int
 	limitedUntil     time.Time
