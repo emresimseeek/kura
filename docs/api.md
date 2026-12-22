@@ -892,7 +892,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   Files, history, archived members and trashed items are not included. `issues` carry `number`,
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, imported_name, note,
-  created_at}]`. `project` carries `standards`, and `standards: [{type_id, body, sections, fields, asks_from}]` are the
+  created_at}]`. Issues are in their releases as if somebody had chosen them.
+  `project` carries `release_auto` and `standards`, and `standards: [{type_id, body, sections, fields, asks_from}]` are the
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
   the switch, own standards and required sections in their file are left out, and `failed` says so.
