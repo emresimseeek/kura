@@ -9,6 +9,7 @@ import { StatusIcon } from "@/components/issue-icons";
 import { BuildMark, ChangeIcon, changeName } from "@/features/issue-extras";
 import { IssuePicker, PanelLink } from "@/features/issues";
 import { useProject } from "@/features/shell";
+import { changeLink, issueGroup, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -16,7 +17,6 @@ import { useKeptState } from "./kept";
 import { type CodeParts, codeParts } from "./release-code";
 import { Fold, ShowAll } from "./release-issue-group";
 import { factLinkClass, issueRowClass } from "./release-parts";
-import { changeLink, issueGroup, useFocusNext } from "./use-focus-next";
 
 /** The code of a release as its screens need it. */
 export interface KnownCode extends CodeParts {

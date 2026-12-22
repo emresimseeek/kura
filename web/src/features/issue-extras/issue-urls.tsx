@@ -17,6 +17,7 @@ import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { addFirstUrl, addUrl, issueChange, useFocusNext } from "@/hooks/use-focus-next";
 import { t, translateDetail } from "@/i18n";
 import { BuildMark, ChangeIcon, changeName } from "./change";
 import { AddButton, type IssuePart, PartRow } from "./part-row";
@@ -40,9 +41,15 @@ export function useUrlsPart(issueId: string, code: IssueCode[], editable: boolea
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<IssueUrl | null>(null);
 
+  const focusNext = useFocusNext();
+
   const start = () => setAdding(true);
   if (!adding && !urls.isError && !others?.length && code.length === 0) {
-    const add = editable && <AddButton onClick={start}>{t("extras.urls.add")}</AddButton>;
+    const add = editable && (
+      <AddButton data-add-first-url="" onClick={start}>
+        {t("extras.urls.add")}
+      </AddButton>
+    );
     return { add, section: null };
   }
   const section = (
@@ -50,7 +57,7 @@ export function useUrlsPart(issueId: string, code: IssueCode[], editable: boolea
       title={t(code.length > 0 ? "extras.code.title" : "extras.urls.title")}
       actions={
         editable && (
-          <IconButton label={t("extras.urls.add")} onClick={start}>
+          <IconButton data-add-url="" label={t("extras.urls.add")} onClick={start}>
             <Plus aria-hidden="true" />
           </IconButton>
         )
@@ -62,8 +69,19 @@ export function useUrlsPart(issueId: string, code: IssueCode[], editable: boolea
       )}
       {(code.length > 0 || (others && others.length > 0)) && (
         <ul>
-          {code.map((change) => (
-            <CodeRow key={change.id} change={change} issueId={issueId} editable={editable} />
+          {code.map((change, at) => (
+            <CodeRow
+              key={change.id}
+              change={change}
+              issueId={issueId}
+              editable={editable}
+              onUnlink={() => {
+                const next = code[at + 1] ?? code[at - 1];
+                // With the last of all the section goes away too, and its button with it.
+                const stays = adding || urls.isError || others?.length;
+                focusNext(next ? issueChange(next.id) : stays ? addUrl : addFirstUrl);
+              }}
+            />
           ))}
           {others?.map((item) =>
             editable && editing === item.id ? (
@@ -100,10 +118,13 @@ function CodeRow({
   change,
   issueId,
   editable,
+  onUnlink,
 }: {
   change: IssueCode;
   issueId: string;
   editable: boolean;
+  /** The row goes away with the button that had the focus. */
+  onUnlink: () => void;
 }) {
   const link = useLinkChange();
   const removal = useUnlinkChange();
@@ -112,13 +133,15 @@ function CodeRow({
   const { state, build_state: build } = change;
   // How it was built counts until it is merged. After that the branch and the release say it.
   const shown = state === "open" || state === "draft" ? build : null;
-  const unlink = () =>
+  const unlink = () => {
+    onUnlink();
     removal.mutate(at, {
       onSuccess: () =>
         toast.success(t("extras.code.unlinked", { name }), {
           action: { label: t("issues.action.undo"), onClick: () => link.mutate(at) },
         }),
     });
+  };
   return (
     <PartRow
       icon={<ChangeIcon change={change} />}
@@ -147,6 +170,7 @@ function CodeRow({
         target="_blank"
         rel="noreferrer"
         title={change.title}
+        data-issue-change={change.id}
         className="flex min-w-0 gap-2 rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="shrink-0 text-muted-foreground tabular-nums">{name}</span>

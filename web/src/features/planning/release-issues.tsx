@@ -7,6 +7,7 @@ import type { Issue, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
+import { issueGroup, issueLink, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { AddIssuesDialog } from "./release-add-issues";
 import { CodeError, CodeFacts, CodeGroups, codeFact, useCode } from "./release-code-list";
@@ -15,7 +16,6 @@ import { shortName } from "./release-head";
 import { IssueGroup } from "./release-issue-group";
 import { LeftOut } from "./release-left-out";
 import { ReleaseIssuesSkeleton } from "./skeletons";
-import { issueGroup, issueLink, useFocusNext } from "./use-focus-next";
 
 /** What is in a release: open issues first, because they decide whether it can go out. */
 export function ReleaseIssues({
