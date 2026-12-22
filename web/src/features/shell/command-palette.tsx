@@ -97,10 +97,11 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const issueActions = useIssueActions(issues).flat();
   const [text, setText] = useState("");
   const query = useDebounced(text.trim());
-  // What is typed can be the title of a new issue, unless it only looks for the command.
+  // What is typed can be the title of a new issue, unless it only looks for the command. It is
+  // offered below the results: alone in the list it would be chosen before they come.
   const typed = text.trim();
   const isCommand = commandFilter(t("common.palette.newIssue"), typed) > 0;
-  const title = isCommand || typed.length < 2 ? "" : typed;
+  const title = isCommand || typed.length < 2 || query.length < 2 ? "" : typed;
   const workspace = useWorkspace();
   const access = useWorkspaceAccess(workspace);
   const { projectKey } = useParams({ strict: false });
@@ -116,10 +117,11 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const hits = (query.length >= 2 && results.data?.slice(0, 8)) || [];
   const hitValue = (hit: SearchResult) => `result-${hit.kind}-${hit.id}`;
   const hitValues = hits.map(hitValue);
+  // The best match is selected, also when it comes late, until something else is chosen.
   const [chosen, setChosen] = useState("");
-  // Results come after the typing, when the list has already made its choice.
+  const best = query.length >= 2 ? (hitValues[0] ?? "all-results") : "";
   const isGone = chosen === "" || (chosen.startsWith("result-") && !hitValues.includes(chosen));
-  const selected = isGone && query.length >= 2 ? (hitValues[0] ?? "all-results") : chosen;
+  const selected = isGone ? best : chosen;
 
   const openResult = (result: SearchResult) => {
     const pageId = result.kind === "page" ? result.id : result.page_id;
@@ -147,7 +149,13 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   );
 
   return (
-    <Command filter={commandFilter} loop value={selected} onValueChange={setChosen}>
+    <Command
+      filter={commandFilter}
+      loop
+      value={selected}
+      // The list itself goes to its first entry when the text changes. That is no choice.
+      onValueChange={(value) => setChosen(value === best ? "" : value)}
+    >
       <CommandInput
         value={text}
         onValueChange={setText}
