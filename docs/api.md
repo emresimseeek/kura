@@ -1371,7 +1371,8 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
 - `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
   one of the task. `ask_question` answers `{question, next?}`; `next` says how to read the answer later.
-- `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents.
+- `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents, and
+  `linking_code`, one sentence on how code finds its task, when the project has a connected repository.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,
@@ -1387,6 +1388,11 @@ follow the rules of this document and call the same services. `task_id` takes an
   their project asks for. `get_task` has `seconds_taken` once a task is finished and that is known.
 - `save_release`, `save_filter` and `save_page_template` change what `release`, `filter` or
   `template` names, and make a new one without it.
+- Releases in answers have `github: {from: "github", tag?, title?, url, draft?, prerelease?, gone?, build?}` when they are
+  there. `get_release` has `notes_from: "github"` when the notes are from there.
+- An address in `urls` whose title and state are those of GitHub has `from: "github"`.
+- `publish_release` answers `on_github: false` and a `note` when the project follows releases of GitHub and
+  this one was not seen there.
 - `publish_release` answers `published: false` when the version was released before; then nothing
   changed. `move_open_to` is a planned release or `none`. With it the release is
   published in several steps, the last of which releases it, so a call that failed can be repeated.
@@ -1435,7 +1441,7 @@ What has no tool, and why:
 | `/admin/*`, `/auth/*`, `/setup`, `/invitations/*`, `/live`, everything of `/me/*` but the account and the inbox, making workspaces and agents | Need a browser session |
 | Settings, members, invitations and standards of a workspace; settings, members, statuses, types, transitions, fields and standards of a project; moving and deleting a project; permanent deletion | Need manage, which keys never have. `get_project` and `get_project_standards` read them |
 | Approving an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
-| Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in releases and issues |
+| Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in `get_release` and `get_task` |
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
 | Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |

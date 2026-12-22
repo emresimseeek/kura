@@ -6,6 +6,19 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A workspace can connect GitHub, by an app of its own that can only read or by a token. Its projects then choose
+  a repository under Settings, Code, and see before what will happen. Kura says when access ends or is taken away.
+- A project can follow the releases of a GitHub repository. What is published there appears by itself, with notes,
+  date and link, and releases the version that was planned here. Your own notes stay, and nothing is ever deleted
+  or taken back because of GitHub.
+- Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
+  build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
+- A JSON export says under which tag and address a release is public at GitHub.
+- Search shows the sentence that was found, with the words marked, on its page and in the command menu.
+  Agents get it too, so they can tell which result to open.
+
 ## [1.3.0] - 2026-12-23
 
 ### Added
@@ -40,11 +53,6 @@ All notable changes are listed here. The format follows
   key. The setting "Agent approval" has moved to the same page.
 - Agents get the handover note, comments, blockers and linked pages of an issue in one answer
   of limited size.
-- A workspace can connect GitHub, by an app of its own that can only read or by a token. Its projects then choose
-  a repository under Settings, Code, and see before what will happen. Kura says when access ends or is taken away.
-- A project can follow the releases of a GitHub repository. What is published there appears by itself, with notes,
-  date and link, and releases the version that was planned here. Your own notes stay, and nothing is ever deleted
-  or taken back because of GitHub.
 - An issue without a start date gets one by itself on the day its work begins, however that happens. The
   history says so, and a date that is there stays.
 - In projects that ask for dates, agents and other API keys have to give a due date when they begin an
@@ -67,8 +75,6 @@ All notable changes are listed here. The format follows
   and `remove` for finished ones to leave out.
 - Moving several issues to the trash can be undone, like a single one. `POST /issues/bulk` takes
   `action: "restore"`.
-- Search shows the sentence that was found, with the words marked, on its page and in the command menu.
-  Agents get it too, so they can tell which result to open.
 
 ### Changed
 
