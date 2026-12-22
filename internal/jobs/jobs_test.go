@@ -500,8 +500,9 @@ func (w *world) backups() {
 	}
 	w.watch("06-10 01:30", "06-10 02:45")
 	w.equal("before the time", there(), []string{name("06-07"), name("06-08"), name("06-09"), "notes.txt"})
-	w.watch("06-10 02:50", "06-10 08:00")
-	w.watch("06-10 09:00", "06-10 23:30")
+	w.watch("06-10 02:50", "06-10 05:00")
+	w.watch("06-10 09:00", "06-10 10:05")
+	w.watch("06-10 22:20", "06-10 23:30")
 	w.equal("after the night", there(), []string{name("06-08"), name("06-09"), name("06-10"), "notes.txt"})
 	if n := strings.Count(w.log.String(), "wrote the nightly backup"); n != 1 {
 		w.t.Errorf("wrote %d backups in one night", n)
