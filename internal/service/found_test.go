@@ -38,6 +38,7 @@ func TestPassage(t *testing.T) {
 		{"only in an address", "See [this](https://example.com/lamp).", "lamp", "See [this](https://example.com/[lamp])."},
 		{"code keeps its signs", "Do:\n\n```go\n**lamp := on()\n// off\n```\n\nEnd", "lamp", "**[lamp] := on()"},
 		{"HTML stays text", "<img src=x onerror=alert(1)> lamp", "lamp", "<img src=x onerror=alert(1)> [lamp]"},
+		{"the label of a folded part", "<details open>\n<summary>Red lamp</summary>\n\nTea\n\n</details>", "lamp", "Red [lamp]"},
 		{"nothing there", "Tea.", "lamp", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
