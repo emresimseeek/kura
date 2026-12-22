@@ -15,10 +15,8 @@ export const keys = {
   sessions: ["account", "sessions"],
   ownInvitations: ["account", "invitations"],
   timer: ["account", "timer"],
-  /** Leave userId out for the signed-in person, or give the ID of an agent. */
-  apiKeys: (userId = "me") => ["account", "api-keys", userId],
-  /** Also those of all agents of the signed-in person. */
-  allApiKeys: ["account", "api-keys", "all"],
+  /** Of the signed-in person and all their agents. */
+  apiKeys: ["account", "api-keys"],
   apiKeyCalls: (id: string, only?: ApiKeyCallFilter) => ["account", "api-key-calls", id, { only }],
   notificationSettings: ["account", "notification-settings"],
   calendarFeed: ["account", "calendar-feed"],

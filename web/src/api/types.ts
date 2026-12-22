@@ -149,7 +149,10 @@ export interface ApiKey {
   /** Like the action of a call. Empty when the key only connected. */
   last_action: string;
   expires_at: number | null;
+  revoked_at: number | null;
   created_at: number;
+  /** The newest call that is still in the record. Only in the list of the own keys. */
+  last_call: ApiKeyCall | null;
 }
 
 export interface NewApiKey extends ApiKey {

@@ -156,7 +156,8 @@ session is over.
 | GET `/me/timer` | | TimeEntry & `{issue_key, issue_title}`, or `null` |
 
 `GET /me/api-keys?user_id=` lists the keys of an agent the caller owns, and `?agents=true` the
-caller's own keys together with those of all their agents.
+caller's own keys together with those of all their agents. With `revoked=true` it also has the keys that
+were revoked, until they are removed.
 
 ```ts
 User = {id, kind: "human"|"agent", owner_id, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
@@ -166,7 +167,7 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
 Person = {id, kind: "human"|"agent", name, avatar_file_id}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, last_used_at, last_used_ip,
-  last_used_via: "api"|"mcp"|null, last_used_client, last_action, expires_at, created_at}
+  last_used_via: "api"|"mcp"|null, last_used_client, last_action, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
 ApiKeyCall = {id, via: "api"|"mcp", action, writes, status, ip, client, workspace_id, project_id, issue_id, page_id, key, title, created_at}
 NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids: string[]|null}
 ```
@@ -226,7 +227,8 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   calls of a revoked key can be listed until it is removed after 30 days. A key keeps
   its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
 - `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
-  counts as a use, but not as an action.
+  counts as a use, but not as an action. `last_call` is the newest call in the record. Only
+  GET `/me/api-keys` fills it, everywhere else it is `null`.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
   of the person who sees it or is reminded.
 - `week_start` (`monday` by default) is the first day in calendars and date pickers and decides what "this

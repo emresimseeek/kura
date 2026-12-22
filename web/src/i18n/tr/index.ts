@@ -3,6 +3,7 @@ import { common } from "./common";
 import { editor } from "./editor";
 import { extras } from "./issue-extras";
 import { issues } from "./issues";
+import { keys } from "./keys";
 import { planning } from "./planning";
 import { settings } from "./settings";
 import { shortcuts } from "./shortcuts";
@@ -17,6 +18,7 @@ export const tr = {
   issues,
   wiki,
   planning,
+  keys,
   extras,
   shortcuts,
   standards,

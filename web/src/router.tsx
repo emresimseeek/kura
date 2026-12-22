@@ -468,7 +468,14 @@ const calendarFeedRoute = createRoute({
 const apiKeysRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/api-keys",
+  validateSearch: (search): { of?: string } => ({ of: text(search.of) }),
   component: screen(() => import("@/features/settings/routes/api-keys")),
+});
+
+const apiKeyRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/api-keys/$keyId",
+  component: screen(() => import("@/features/settings/routes/api-key")),
 });
 
 const workspaceSettingsRoute = createRoute({
@@ -661,6 +668,7 @@ const routeTree = rootRoute.addChildren([
       notificationsRoute,
       securityRoute,
       apiKeysRoute,
+      apiKeyRoute,
       calendarFeedRoute,
       accountSecurityRoute,
       workspaceSettingsRoute.addChildren([

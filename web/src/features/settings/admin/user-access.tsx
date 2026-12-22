@@ -5,10 +5,12 @@ import type { AdminUser } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { IconButton } from "@/components/icon-button";
 import { Section } from "@/components/layout";
+import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { deviceName } from "@/lib/device";
 import { formatDateTime } from "@/lib/format";
+import { KeyExpiry, origin } from "../components/key-parts";
 import { Loaded, Rows, RowText } from "../components/layout";
 
 /** Sessions and API keys of one account, for an administrator. */
@@ -87,10 +89,31 @@ export function UserAccess({ user }: { user: AdminUser }) {
                 <>
                   <RowText
                     title={key.name}
-                    meta={`${key.prefix}… · ${t(
-                      key.limited ? "settings.members.limit" : "settings.keys.allProjects",
-                    )}`}
+                    meta={
+                      <>
+                        <code>{key.prefix}…</code>
+                        {" · "}
+                        {key.scopes.map((scope) => t(`settings.keys.scope.${scope}`)).join(", ")}
+                        {" · "}
+                        {t(key.limited ? "settings.members.limit" : "settings.keys.allProjects")}
+                        <br />
+                        {key.last_used_at === null ? (
+                          t("keys.notUsed")
+                        ) : (
+                          <>
+                            {t("keys.lastUse")}: <RelativeTime value={key.last_used_at} />
+                            {key.last_used_ip &&
+                              ` · ${origin(key.last_used_client, key.last_used_ip)}`}
+                          </>
+                        )}
+                      </>
+                    }
                   />
+                  {key.expires_at !== null && (
+                    <span className="shrink-0 text-xs">
+                      <KeyExpiry apiKey={key} />
+                    </span>
+                  )}
                   <IconButton
                     edge="end"
                     className="text-muted-foreground"

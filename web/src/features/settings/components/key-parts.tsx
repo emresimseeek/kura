@@ -1,0 +1,110 @@
+import { useQueries } from "@tanstack/react-query";
+import { useAccount } from "@/api/account";
+import { membersQuery } from "@/api/members";
+import { projectsQuery } from "@/api/projects";
+import type { ApiKey, ApiKeyScope, Person, Project } from "@/api/types";
+import { useWorkspaces } from "@/api/workspaces";
+import { RelativeTime } from "@/components/relative-time";
+import { Badge } from "@/components/ui/badge";
+import { UserAvatar } from "@/components/user-avatar";
+import { t } from "@/i18n";
+import { formatDateTime, formatDay, toDay } from "@/lib/format";
+import { keyState } from "./key-words";
+
+/** Every project the signed-in person can see, across workspaces. */
+export function useAllProjects(): Project[] {
+  const workspaces = useWorkspaces().data ?? [];
+  const lists = useQueries({ queries: workspaces.map((item) => projectsQuery(item.id)) });
+  return lists.flatMap((list) => list.data ?? []);
+}
+
+export interface KeyOwner extends Pick<Person, "id" | "name" | "kind" | "avatar_file_id"> {
+  /** Where an agent works. Empty for the signed-in person. */
+  workspaces: string[];
+}
+
+/** Whose keys the signed-in person manages: their own and those of their agents. */
+export function useKeyOwners(): KeyOwner[] {
+  const account = useAccount();
+  const workspaces = useWorkspaces().data ?? [];
+  const members = useQueries({ queries: workspaces.map((item) => membersQuery(item.id)) });
+  const agents = new Map<string, KeyOwner>();
+  workspaces.forEach((workspace, index) => {
+    for (const { user } of members[index]?.data ?? []) {
+      if (user.kind !== "agent" || user.owner_id !== account.id) continue;
+      const known = agents.get(user.id);
+      if (known) known.workspaces.push(workspace.id);
+      else agents.set(user.id, { ...user, workspaces: [workspace.id] });
+    }
+  });
+  const byName = [...agents.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return [{ ...account, workspaces: [] }, ...byName];
+}
+
+/** A picture and a name. The signed-in person is "You". */
+export function OwnerName({ owner }: { owner?: KeyOwner }) {
+  if (!owner) return t("common.agent");
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <UserAvatar user={owner} size="xs" decorative />
+      <span className="truncate" title={owner.name}>
+        {owner.kind === "agent" ? owner.name : t("keys.you")}
+      </span>
+    </span>
+  );
+}
+
+export function ScopeBadges({ scopes }: { scopes: ApiKeyScope[] }) {
+  return (
+    <span className="flex flex-wrap gap-1">
+      {scopes.map((scope) => (
+        <Badge key={scope} variant={scope === "delete" ? "destructive" : "secondary"}>
+          {t(`settings.keys.scope.${scope}`)}
+        </Badge>
+      ))}
+    </span>
+  );
+}
+
+export function keyProjects(key: ApiKey, projects: Project[]): string {
+  if (!key.limited) return t("settings.keys.allProjects");
+  if (key.project_ids.length === 0) return t("settings.keys.noProjects");
+  const names = key.project_ids.flatMap(
+    (id) => projects.find((project) => project.id === id)?.name ?? [],
+  );
+  const rest = key.project_ids.length - names.length;
+  return [...names, ...(rest > 0 ? [t("keys.moreProjects", { count: rest })] : [])].join(", ");
+}
+
+/** The end of a key, louder the nearer it is. */
+export function KeyExpiry({ apiKey }: { apiKey: ApiKey }) {
+  const state = keyState(apiKey);
+  if (apiKey.revoked_at !== null) {
+    return (
+      <span title={formatDateTime(apiKey.revoked_at)}>
+        <Badge variant="outline">{t("keys.revoked")}</Badge>
+      </span>
+    );
+  }
+  if (apiKey.expires_at === null) {
+    return <span className="text-muted-foreground">{t("keys.neverExpires")}</span>;
+  }
+  if (state === "expired") {
+    return (
+      <span title={formatDateTime(apiKey.expires_at)}>
+        <Badge variant="destructive">{t("keys.expired")}</Badge>
+      </span>
+    );
+  }
+  if (state === "soon") {
+    return <RelativeTime value={apiKey.expires_at} className="font-medium text-destructive" />;
+  }
+  return (
+    <span title={formatDateTime(apiKey.expires_at)}>
+      {formatDay(toDay(new Date(apiKey.expires_at)))}
+    </span>
+  );
+}
+
+/** The program and the address of a use. */
+export const origin = (client: string, ip: string) => [client, ip].filter(Boolean).join(" · ");

@@ -526,7 +526,7 @@ var fieldTypes = map[string]string{
 	"project_ids": "id[]", "release_ids": "id[]", "label_ids": "id[]",
 
 	"created_at": "time", "updated_at": "time", "joined_at": "time", "expires_at": "time", "started_at": "time",
-	"last_seen_at": "time", "checked_at": "time", "disabled_at": "time|null", "last_used_at": "time|null",
+	"last_seen_at": "time", "checked_at": "time", "disabled_at": "time|null", "last_used_at": "time|null", "revoked_at": "time|null",
 	"archived_at": "time|null", "deleted_at": "time|null", "resolved_at": "time|null", "edited_at": "time|null",
 	"ended_at": "time|null", "closed_at": "time|null", "released_at": "time|null", "read_at": "time|null",
 	"delivered_at": "time|null", "last_backup_at": "time|null",

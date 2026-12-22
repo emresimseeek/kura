@@ -473,6 +473,7 @@ func TestCallsOfKeys(t *testing.T) {
 	same(t, "page", pluck(w.admin.list(t, path+"/calls?limit=1&before="+str(calls[0], "id"), "ApiKeyCall[]"), "id"), []string{str(calls[1], "id")})
 	k := find(w.admin.list(t, "/me/api-keys?agents=true", "ApiKey[]"), "id", str(made, "id"))
 	same(t, "last use", []any{k["last_used_via"], k["last_used_client"], k["last_action"]}, []any{"mcp", "contract 1", "get_task"})
+	same(t, "last call", k["last_call"], calls[0])
 
 	key.send(t, "GET", path+"/calls", nil).refused(t, 403, "session_required")
 	key.send(t, "PATCH", path, obj{"name": "Stronger"}).refused(t, 403, "session_required")
@@ -485,6 +486,14 @@ func TestCallsOfKeys(t *testing.T) {
 	out = w.admin.object(t, "PATCH", path, obj{"limited": false, "expires_at": 0}, "ApiKey")
 	same(t, "key for everything", []any{out["limited"], out["expires_at"]}, []any{false, nil})
 	w.admin.send(t, "DELETE", path, nil).want(t, 204)
+	if find(w.admin.list(t, "/me/api-keys?agents=true", "ApiKey[]"), "id", str(made, "id")) != nil {
+		t.Error("a revoked key is still listed")
+	}
+	revoked := find(w.admin.list(t, "/me/api-keys?agents=true&revoked=true", "ApiKey[]"), "id", str(made, "id"))
+	if revoked == nil || num(revoked["revoked_at"]) == 0 {
+		t.Errorf("the revoked key: %v", revoked)
+	}
+	w.admin.send(t, "PATCH", path, obj{"name": "Back"}).refused(t, 404, "not_found")
 }
 
 func TestNotificationSettings(t *testing.T) {

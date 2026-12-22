@@ -65,30 +65,45 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
     `/workspaces/${workspace}/agents`,
     { name },
   );
-  // People look for the keys of an agent beside their own.
-  await page.goto("/settings/api-keys");
-  await page.getByRole("button", { name: `API keys of ${name}` }).click();
-  const keys = page.getByRole("dialog", { name: `API keys of ${name}` });
-  const form = page.getByRole("dialog", { name: "Create API key" });
+  // The keys of an agent stand beside the own ones.
+  await page.goto(`/settings/api-keys?of=${agent.id}`);
+  const dialog = page.getByRole("dialog");
   const create = async (key: string, chosen?: string) => {
-    await keys.getByRole("button", { name: "Create API key" }).click();
-    await expect(form.getByRole("radio", { name: "All projects" })).toBeChecked();
-    await form.getByLabel("Name").fill(key);
+    await page.getByRole("banner").getByRole("button", { name: "Create API key" }).click();
+    await expect(dialog.getByRole("combobox", { name: "For" })).toContainText(name);
+    await expect(dialog.getByRole("radio", { name: "All projects" })).toBeChecked();
+    await dialog.getByLabel("Name").fill(key);
     if (chosen) {
-      await form.getByRole("radio", { name: "Only chosen projects" }).click();
-      await expect(form.getByRole("button", { name: "Create API key" })).toBeDisabled();
-      await form.getByRole("checkbox", { name: chosen }).click();
+      await dialog.getByRole("radio", { name: "Only chosen projects" }).click();
+      await expect(dialog.getByRole("button", { name: "Create API key" })).toBeDisabled();
+      await dialog.getByRole("checkbox", { name: chosen }).click();
     }
-    await form.getByRole("button", { name: "Create API key" }).click();
-    await expect(form.getByRole("textbox", { name: "Your new key" })).toHaveValue(/^kura_/);
-    await form.getByRole("button", { name: "Done" }).click();
+    await dialog.getByRole("button", { name: "Create API key" }).click();
+    const secret = dialog.getByRole("textbox", { name: "Your new key" });
+    await expect(secret).toHaveValue(/^kura_/);
+    return secret.inputValue();
   };
-  await create("Everything");
+  const token = await create("Everything");
+  await expect(dialog.getByText(`Bearer ${token}`).first()).toBeVisible();
+  await expect(dialog.getByText("Waiting for the first call").last()).toBeVisible();
+  // The secret is shown once, so a click beside the dialog does not close it.
+  await page.mouse.click(5, 5);
+  await expect(dialog).toBeVisible();
+  const answer = await fetch(new URL("/api/v1/me", page.url()), {
+    headers: { authorization: `Bearer ${token}`, "user-agent": "shed/1.0" },
+  });
+  expect(answer.status).toBe(200);
+  await expect(dialog.getByText(/^Connected, /)).toBeVisible({ timeout: 10_000 });
+  await expect(dialog.getByText(/shed 1\.0/)).toBeVisible();
+  await dialog.getByRole("button", { name: "Done" }).click();
   await create("One project", `${project.name} (${project.key})`);
+  await dialog.getByRole("button", { name: "Done" }).click();
 
-  const row = (key: string) => keys.getByRole("listitem").filter({ hasText: key });
+  const row = (key: string) => page.getByRole("row").filter({ hasText: key });
   await expect(row("Everything")).toContainText("All projects");
+  await expect(row("Everything")).toContainText("Checked the connection");
   await expect(row("One project")).toContainText(project.name);
+  await expect(row("One project")).toContainText("Not used yet");
   const saved = await api.get<{ name: string; limited: boolean; project_ids: string[] }[]>(
     `/me/api-keys?user_id=${agent.id}`,
   );
@@ -97,4 +112,10 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
     limited: true,
     project_ids: [project.id],
   });
+
+  await page.getByRole("link", { name: "Everything" }).click();
+  const record = page.getByRole("table", { name: "Record" });
+  await expect(record.getByRole("row").nth(1)).toContainText("Checked the connection");
+  await page.getByRole("radio", { name: "Errors" }).click();
+  await expect(page.getByText("No errors in the last 30 days")).toBeVisible();
 });

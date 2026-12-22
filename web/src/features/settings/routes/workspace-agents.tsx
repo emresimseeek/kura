@@ -1,6 +1,6 @@
-import { Bot, Pencil, Trash2 } from "lucide-react";
+import { Bot, KeyRound, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { useAccount } from "@/api/account";
+import { useAccount, useApiKeys } from "@/api/account";
 import {
   useCreateAgent,
   useMembers,
@@ -11,7 +11,7 @@ import {
 } from "@/api/members";
 import type { Member, WorkspaceRole } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Actions } from "@/components/layout";
+import { Actions, Section } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -19,8 +19,10 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdow
 import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { AgentKeysButton, AgentKeysDialog } from "../components/agents";
+import { KeyTable } from "../components/api-keys";
 import { Form, Modal } from "../components/form";
+import { NewKeyDialog } from "../components/key-form";
+import { useKeyOwners } from "../components/key-parts";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
@@ -32,15 +34,21 @@ export default function WorkspaceAgentsRoute() {
   const update = useUpdateMember(workspace.id);
   const remove = useRemoveMember(workspace.id);
   const [naming, setNaming] = useState<Member | "new" | null>(null);
-  const [keysOf, setKeysOf] = useState<Member["user"] | null>(null);
+  const [keyFor, setKeyFor] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
   const access = useWorkspaceAccess(workspace);
+  const owners = useKeyOwners();
+  const allKeys = useApiKeys().data;
+  const inUse = allKeys?.filter((key) => key.revoked_at === null);
+  // The own agents that work here. Nobody sees the keys of others.
+  const here = owners.filter((owner) => owner.workspaces.includes(workspace.id));
+  const keys = inUse?.filter((key) => here.some((owner) => owner.id === key.user_id));
   const create = access.writeShared && (
     <Button onClick={() => setNaming("new")}>{t("settings.agents.create")}</Button>
   );
 
   return (
-    <SettingsPage title={t("settings.page.agents")} actions={create}>
+    <SettingsPage wide="very" title={t("settings.page.agents")} actions={create}>
       <Loaded query={members}>
         {(data) => (
           <Rows
@@ -60,21 +68,32 @@ export default function WorkspaceAgentsRoute() {
             {(member) => {
               const own = member.user.owner_id === account.id;
               const manage = own || access.manage;
+              const owner = data.find((item) => item.user.id === member.user.owner_id)?.user.name;
+              const count = inUse?.filter((key) => key.user_id === member.user.id).length;
+              const held =
+                own &&
+                count !== undefined &&
+                (count > 0 ? t("keys.count", { count }) : t("keys.noKey"));
               return (
                 <>
                   <UserAvatar user={member.user} size="sm" decorative />
                   <RowText
                     title={member.user.name}
-                    meta={data.find((item) => item.user.id === member.user.owner_id)?.user.name}
+                    meta={[owner, held].filter(Boolean).join(" · ")}
                   />
                   {manage ? (
                     <Actions className="text-muted-foreground">
                       {own && (
-                        <AgentKeysButton
-                          named
-                          agent={member.user}
-                          onOpen={() => setKeysOf(member.user)}
-                        />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t("keys.createFor", { name: member.user.name })}
+                          className="@max-xl:w-7 @max-xl:px-0"
+                          onClick={() => setKeyFor(member.user.id)}
+                        >
+                          <KeyRound aria-hidden="true" className="size-4" />
+                          <span className="@max-xl:hidden">{t("settings.keys.create")}</span>
+                        </Button>
                       )}
                       <RoleChoice
                         label={t("settings.members.roleFor", { name: member.user.name })}
@@ -115,6 +134,15 @@ export default function WorkspaceAgentsRoute() {
           </Rows>
         )}
       </Loaded>
+      {keys && here.length > 0 && (
+        <Section title={t("keys.ofAgents")} detail={keys.length || undefined}>
+          {keys.length > 0 ? (
+            <KeyTable keys={keys} owners={owners} label={t("keys.ofAgents")} />
+          ) : (
+            <p className="text-muted-foreground">{t("keys.noneOfAgents")}</p>
+          )}
+        </Section>
+      )}
       <Modal
         open={naming !== null}
         onOpenChange={() => setNaming(null)}
@@ -124,7 +152,12 @@ export default function WorkspaceAgentsRoute() {
           <NameForm agent={naming === "new" ? null : naming} onDone={() => setNaming(null)} />
         )}
       </Modal>
-      <AgentKeysDialog agent={keysOf} onClose={() => setKeysOf(null)} />
+      <NewKeyDialog
+        open={keyFor !== null}
+        owners={owners}
+        ownerId={keyFor ?? undefined}
+        onClose={() => setKeyFor(null)}
+      />
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={() => setRemoving(null)}

@@ -399,7 +399,7 @@ func (s *Service) APIKeyCalls(ctx context.Context, a Actor, id string, in APIKey
 	if _, err := s.managedUser(ctx, q, a, userID); err != nil {
 		return nil, err
 	}
-	f := filter{args: []any{a.UserID}}
+	var f filter
 	f.add("c.api_key_id = ?", id)
 	switch in.Only {
 	case "writes":
@@ -413,6 +413,43 @@ func (s *Service) APIKeyCalls(ctx context.Context, a Actor, id string, in APIKey
 	if in.Limit <= 0 {
 		in.Limit = 50
 	}
+	rows, err := selectCalls(ctx, q, a, f, min(in.Limit, 200))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]APIKeyCall, len(rows))
+	for i, r := range rows {
+		out[i] = r.APIKeyCall
+	}
+	return out, nil
+}
+
+// lastCalls puts the newest call of each key into the keys that selectKeys found.
+func lastCalls(ctx context.Context, q *store.Q, a Actor, keys []APIKey, where string, args []any) error {
+	var f filter
+	f.add(`c.id IN (SELECT (SELECT MAX(l.id) FROM api_key_calls l WHERE l.api_key_id = k.id) FROM api_keys k WHERE `+where+`)`, args...)
+	rows, err := selectCalls(ctx, q, a, f, len(keys))
+	if err != nil {
+		return err
+	}
+	last := map[string]*APIKeyCall{}
+	for i := range rows {
+		last[rows[i].keyID] = &rows[i].APIKeyCall
+	}
+	for i := range keys {
+		keys[i].LastCall = last[keys[i].ID]
+	}
+	return nil
+}
+
+type callOfKey struct {
+	keyID string
+	APIKeyCall
+}
+
+// selectCalls loads calls, newest first, with what they were about as the reader
+// may see it now.
+func selectCalls(ctx context.Context, q *store.Q, a Actor, f filter, limit int) ([]callOfKey, error) {
 	var rows []struct {
 		keyCall
 		// Where the issue or page is now, which may have moved.
@@ -435,10 +472,10 @@ func (s *Service) APIKeyCalls(ctx context.Context, a Actor, id string, in APIKey
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
 		LEFT JOIN projects p ON p.id = CASE WHEN pg.id IS NULL THEN COALESCE(i.project_id, c.project_id) ELSE sp.project_id END
 		LEFT JOIN workspace_members wm ON wm.user_id = ? AND wm.workspace_id = COALESCE(p.workspace_id, sp.workspace_id, c.workspace_id)
-		WHERE `+f.String()+` ORDER BY c.id DESC LIMIT ?`, append(f.args, min(in.Limit, 200))...); err != nil {
+		WHERE `+f.String()+` ORDER BY c.id DESC LIMIT ?`, append(append([]any{a.UserID}, f.args...), limit)...); err != nil {
 		return nil, err
 	}
-	out := make([]APIKeyCall, len(rows))
+	out := make([]callOfKey, len(rows))
 	for i, r := range rows {
 		o := APIKeyCall{ID: r.ID, Via: r.Via, Action: r.Action, Writes: r.Writes, Status: r.Status, IP: r.IP, Client: r.Client,
 			WorkspaceID: optional(r.Workspace), CreatedAt: r.CreatedAt}
@@ -448,7 +485,7 @@ func (s *Service) APIKeyCalls(ctx context.Context, a Actor, id string, in APIKey
 				o.IssueID, o.PageID, o.Key, o.Title = optional(r.Issue), optional(r.Page), r.Key, r.Title
 			}
 		}
-		out[i] = o
+		out[i] = callOfKey{r.KeyID, o}
 	}
 	return out, nil
 }

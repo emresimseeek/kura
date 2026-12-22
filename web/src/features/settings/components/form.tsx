@@ -160,12 +160,53 @@ export function CopyField({
   );
 }
 
+/** Several lines to copy, such as a configuration. They break where they do not fit. */
+export function CopyBlock({
+  label,
+  value,
+  description,
+}: {
+  label: string;
+  value: string;
+  description?: ReactNode;
+}) {
+  const id = useId();
+  const [copied, setCopied] = useState(false);
+  return (
+    <section aria-labelledby={id} className="grid min-w-0 gap-2">
+      <div>
+        <h3 id={id} className="font-medium">
+          {label}
+        </h3>
+        {description && <p className="text-muted-foreground">{description}</p>}
+      </div>
+      <div className="flex items-start gap-2 rounded-lg border bg-muted/50 py-1.5 pr-1.5 pl-3">
+        <pre className="min-w-0 flex-1 whitespace-pre-wrap break-all py-1 font-mono text-xs">
+          {value}
+        </pre>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-describedby={id}
+          onClick={() => void copyText(value).then(setCopied)}
+        >
+          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          <span aria-live="polite">{copied ? t("settings.copied") : t("settings.copy")}</span>
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 interface FormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
   description?: ReactNode;
   className?: string;
+  /** Only its buttons close it, because it shows something that cannot be seen again. */
+  stays?: boolean;
   children: ReactNode;
 }
 
@@ -179,12 +220,16 @@ export function Modal({
   title,
   description,
   className,
+  stays,
   children,
 }: FormDialogProps) {
+  const stay = stays ? (event: Event) => event.preventDefault() : undefined;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={className}
+        onInteractOutside={stay}
+        onEscapeKeyDown={stay}
         {...(description ? {} : { "aria-describedby": undefined })}
       >
         <DialogHeader>

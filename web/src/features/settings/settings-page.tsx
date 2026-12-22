@@ -11,13 +11,16 @@ interface SettingsPageProps {
   description?: ReactNode;
   /** The main button of the page. It stands in the top bar, as on every screen. */
   actions?: ReactNode;
-  /** For tables with more columns than fit beside each other in the usual width. */
-  wide?: boolean;
+  /** For tables with more columns than fit beside each other in the usual width, or with many. */
+  wide?: boolean | "very";
   /**
    * For a page that is mostly one long table, which scrolls by itself below its head. Give what holds
-   * it min-h-0. Where the area is too low for that, the whole page scrolls instead.
+   * it min-h-0. Where the area is too low for that, the whole page scrolls instead. "beside" is for a
+   * table with more above it, and also lets the whole page scroll where it is narrow.
    */
-  fill?: boolean;
+  fill?: boolean | "beside";
+  /** What lies between the settings and this page, usually links. */
+  crumbs?: { id: string; node: ReactNode }[];
   children: ReactNode;
 }
 
@@ -28,6 +31,7 @@ export function SettingsPage({
   actions,
   wide,
   fill,
+  crumbs = [],
   children,
 }: SettingsPageProps) {
   const { slug } = useParams({ strict: false });
@@ -46,6 +50,7 @@ export function SettingsPage({
         crumbs={[
           { id: "settings", node: t("common.nav.settings") },
           ...(place ? [{ id: "place", node: place }] : []),
+          ...crumbs,
         ]}
         actions={actions}
       />
@@ -53,7 +58,10 @@ export function SettingsPage({
         <Column
           className={cn(
             wide && "max-w-[calc(54rem+2*var(--gutter))]",
-            fill && "flex flex-col [@container(min-height:24rem)]:h-[100cqh]",
+            wide === "very" && "max-w-[calc(72rem+2*var(--gutter))]",
+            fill === true && "flex flex-col [@container(min-height:24rem)]:h-[100cqh]",
+            fill === "beside" &&
+              "flex flex-col [@container(min-height:32rem)_and_(min-width:36rem)]:h-[100cqh]",
           )}
         >
           {description && (

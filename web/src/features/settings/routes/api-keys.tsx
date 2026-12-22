@@ -1,13 +1,105 @@
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { KeyRound } from "lucide-react";
+import { useState } from "react";
+import { useApiKeys } from "@/api/account";
+import { Choice } from "@/components/choice";
+import { EmptyState } from "@/components/empty-state";
+import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { OwnAgents } from "../components/agents";
-import { ApiKeys } from "../components/api-keys";
+import { AgentsHint } from "../components/agents";
+import { KeyTable } from "../components/api-keys";
+import { CheckRow } from "../components/form";
+import { NewKeyDialog } from "../components/key-form";
+import { OwnerName, useKeyOwners } from "../components/key-parts";
+import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
+const often = 30_000;
+
+/** All keys of the signed-in person and of their agents. */
 export default function ApiKeysRoute() {
+  const { of = "" } = useSearch({ strict: false }) as { of?: string };
+  const navigate = useNavigate();
+  const keys = useApiKeys(often);
+  const owners = useKeyOwners();
+  const [creating, setCreating] = useState(false);
+  const [withRevoked, setWithRevoked] = useState(false);
+  const owner = owners.find((item) => item.id === of);
+
   return (
-    <SettingsPage title={t("settings.page.apiKeys")}>
-      <ApiKeys />
-      <OwnAgents />
+    <SettingsPage
+      wide="very"
+      fill
+      title={t("settings.page.apiKeys")}
+      description={<AgentsHint />}
+      actions={<Button onClick={() => setCreating(true)}>{t("settings.keys.create")}</Button>}
+    >
+      <Loaded query={keys}>
+        {(data) => {
+          const ofOwner = data.filter((key) => !owner || key.user_id === owner.id);
+          const revoked = ofOwner.filter((key) => key.revoked_at !== null);
+          const shown = ofOwner.filter((key) => key.revoked_at === null);
+          if (withRevoked) shown.push(...revoked);
+          return (
+            <div className="flex min-h-0 grow flex-col gap-4">
+              {(owners.length > 1 || revoked.length > 0) && (
+                <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+                  {owners.length > 1 && (
+                    <Choice
+                      label={t("keys.show")}
+                      className="w-60 @max-xl:w-full"
+                      value={owner?.id ?? ""}
+                      options={[
+                        { value: "", label: t("keys.everyone") },
+                        ...owners.map((item) => ({
+                          value: item.id,
+                          label: <OwnerName owner={item} />,
+                        })),
+                      ]}
+                      onChange={(next) =>
+                        void navigate({
+                          to: "/settings/api-keys",
+                          search: { of: next || undefined },
+                          replace: true,
+                        })
+                      }
+                    />
+                  )}
+                  {revoked.length > 0 && (
+                    <CheckRow
+                      label={t("keys.revokedToo", { count: revoked.length })}
+                      checked={withRevoked}
+                      onChange={setWithRevoked}
+                    />
+                  )}
+                </div>
+              )}
+              {shown.length > 0 ? (
+                <KeyTable keys={shown} owners={owners} label={t("settings.page.apiKeys")} />
+              ) : (
+                <EmptyState
+                  icon={KeyRound}
+                  title={t("settings.keys.empty")}
+                  description={t("settings.keys.emptyHint")}
+                  action={
+                    <Button variant="outline" onClick={() => setCreating(true)}>
+                      {owner?.kind === "agent"
+                        ? t("keys.createFor", { name: owner.name })
+                        : t("settings.keys.create")}
+                    </Button>
+                  }
+                />
+              )}
+            </div>
+          );
+        }}
+      </Loaded>
+      <NewKeyDialog
+        open={creating}
+        owners={owners}
+        ownerId={owner?.id}
+        onClose={() => setCreating(false)}
+      />
     </SettingsPage>
   );
 }

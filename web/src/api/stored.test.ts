@@ -27,7 +27,8 @@ describe("isStored", () => {
 
   it.each([
     keys.sessions,
-    keys.apiKeys(),
+    keys.apiKeys,
+    keys.apiKeyCalls("k"),
     keys.calendarFeed,
     keys.ownInvitations,
     keys.invitation("token"),

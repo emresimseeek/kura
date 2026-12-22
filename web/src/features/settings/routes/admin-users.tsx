@@ -22,7 +22,7 @@ import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
 import { UserAccess } from "../admin/user-access";
-import { AgentKeysButton, AgentKeysDialog, AgentsHint } from "../components/agents";
+import { AgentKeysLink, AgentsHint } from "../components/agents";
 import { CheckRow, CopyField, DoneFooter, Form, Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
@@ -32,7 +32,6 @@ export default function AdminUsersRoute() {
   const users = useAdminUsers(useDebounced(search.trim(), 300));
   const [editing, setEditing] = useState<AdminUser | "new" | null>(null);
   const account = useAccount();
-  const [keysOf, setKeysOf] = useState<AdminUser | null>(null);
   // What was changed in the dialog shows there too, unless the search no longer finds the user.
   const current =
     editing === "new" ? null : (users.data?.find((user) => user.id === editing?.id) ?? editing);
@@ -67,9 +66,7 @@ export default function AdminUsersRoute() {
                       .join(" · ")}
                   />
                   <Actions className="text-muted-foreground">
-                    {user.owner_id === account.id && (
-                      <AgentKeysButton agent={user} onOpen={() => setKeysOf(user)} />
-                    )}
+                    {user.owner_id === account.id && <AgentKeysLink agent={user} />}
                     <IconButton
                       label={t("settings.users.manage", { name: user.name })}
                       onClick={() => setEditing(user)}
@@ -83,7 +80,6 @@ export default function AdminUsersRoute() {
           )}
         </Loaded>
       </div>
-      <AgentKeysDialog agent={keysOf} onClose={() => setKeysOf(null)} />
       <Modal
         open={editing !== null}
         onOpenChange={() => setEditing(null)}

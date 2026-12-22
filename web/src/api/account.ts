@@ -1,4 +1,5 @@
 import {
+  keepPreviousData,
   type QueryClient,
   queryOptions,
   useInfiniteQuery,
@@ -190,19 +191,16 @@ export function useUnlinkProvider() {
   return useAction((provider: string) => api.delete(`/me/providers/${provider}`), [keys.account]);
 }
 
-/** The keys of the signed-in person, or of an agent they own. */
-export function useApiKeys(userId?: string) {
+/**
+ * The keys of the signed-in person and of all their agents, newest first, with those revoked in the
+ * last 30 days. Give every to look again after so many milliseconds while the page is seen.
+ */
+export function useApiKeys(every?: number) {
   return useQuery({
-    queryKey: keys.apiKeys(userId),
-    queryFn: ({ signal }) => api.get<ApiKey[]>("/me/api-keys", { user_id: userId }, signal),
-  });
-}
-
-/** The keys of the signed-in person and of all their agents. */
-export function useAllApiKeys() {
-  return useQuery({
-    queryKey: keys.allApiKeys,
-    queryFn: ({ signal }) => api.get<ApiKey[]>("/me/api-keys", { agents: true }, signal),
+    queryKey: keys.apiKeys,
+    queryFn: ({ signal }) =>
+      api.get<ApiKey[]>("/me/api-keys", { agents: true, revoked: true }, signal),
+    refetchInterval: every,
   });
 }
 
@@ -218,7 +216,7 @@ export interface ApiKeyInput {
 export function useCreateApiKey() {
   return useAction(
     (input: ApiKeyInput) => api.post<NewApiKey>("/me/api-keys", input),
-    [["account", "api-keys"]],
+    [keys.apiKeys],
   );
 }
 
@@ -237,13 +235,15 @@ export function useUpdateApiKey() {
   return useAction(
     ({ id, ...change }: ApiKeyChange & { id: string }) =>
       api.patch<ApiKey>(`/me/api-keys/${id}`, change),
-    [["account", "api-keys"]],
+    [keys.apiKeys],
   );
 }
 
-const callPage = 50;
+const callPage = 100;
+/** A call is listed about two seconds after it. */
+const callsAgain = 10_000;
 
-/** What a key did, newest first, one page at a time. A call is listed about two seconds later. */
+/** What a key did, newest first, one page at a time. The first page follows what happens. */
 export function useApiKeyCalls(id: string, only?: ApiKeyCallFilter) {
   return useInfiniteQuery({
     queryKey: keys.apiKeyCalls(id, only),
@@ -255,11 +255,14 @@ export function useApiKeyCalls(id: string, only?: ApiKeyCallFilter) {
       ),
     initialPageParam: "",
     getNextPageParam: (page) => (page.length < callPage ? undefined : page.at(-1)?.id),
+    refetchInterval: ({ state }) => (state.data?.pages.length === 1 ? callsAgain : false),
+    // Another filter must not empty the table while it loads.
+    placeholderData: keepPreviousData,
   });
 }
 
 export function useRevokeApiKey() {
-  return useAction((id: string) => api.delete(`/me/api-keys/${id}`), [["account", "api-keys"]]);
+  return useAction((id: string) => api.delete(`/me/api-keys/${id}`), [keys.apiKeys]);
 }
 
 export function useNotificationSettings() {

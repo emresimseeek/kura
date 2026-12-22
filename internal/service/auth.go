@@ -993,8 +993,10 @@ type APIKey struct {
 	LastUsedClient string  `db:"last_used_client" json:"last_used_client"`
 	LastAction     string  `db:"last_action" json:"last_action"`
 	ExpiresAt      *int64  `db:"expires_at" json:"expires_at"`
-	RevokedAt      *int64  `db:"revoked_at" json:"-"`
+	RevokedAt      *int64  `db:"revoked_at" json:"revoked_at"`
 	CreatedAt      int64   `db:"created_at" json:"created_at"`
+	// Only in the list for the person who manages the key.
+	LastCall *APIKeyCall `db:"-" json:"last_call"`
 }
 
 // managedUser checks that the caller may manage keys of userID: their own, or
@@ -1018,8 +1020,9 @@ func (s *Service) managedUser(ctx context.Context, q *store.Q, a Actor, userID s
 }
 
 type APIKeyQuery struct {
-	UserID string `query:"user_id" doc:"An agent of the caller"`
-	Agents bool   `query:"agents" doc:"Also the keys of all agents of the caller"`
+	UserID  string `query:"user_id" doc:"An agent of the caller"`
+	Agents  bool   `query:"agents" doc:"Also the keys of all agents of the caller"`
+	Revoked bool   `query:"revoked" doc:"Also revoked keys, until they are removed after 30 days"`
 }
 
 func (s *Service) APIKeys(ctx context.Context, a Actor, in APIKeyQuery) ([]APIKey, error) {
@@ -1028,19 +1031,28 @@ func (s *Service) APIKeys(ctx context.Context, a Actor, in APIKeyQuery) ([]APIKe
 	if err != nil {
 		return nil, err
 	}
+	where, args := `user_id = ?`, []any{userID}
 	if in.Agents && userID == a.UserID {
-		return selectKeys(ctx, q, `user_id IN (SELECT id FROM users WHERE id = ? OR (kind = 'agent' AND owner_id = ?))`, userID, userID)
+		where, args = `user_id IN (SELECT id FROM users WHERE id = ? OR (kind = 'agent' AND owner_id = ?))`, []any{userID, userID}
 	}
-	return keysOf(ctx, q, userID)
+	if !in.Revoked {
+		where += notRevoked
+	}
+	keys, err := selectKeys(ctx, q, where, args...)
+	if err != nil {
+		return nil, err
+	}
+	return keys, lastCalls(ctx, q, a, keys, where, args)
 }
+
+const notRevoked = ` AND revoked_at IS NULL`
 
 func keysOf(ctx context.Context, q *store.Q, userID string) ([]APIKey, error) {
-	return selectKeys(ctx, q, `user_id = ?`, userID)
+	return selectKeys(ctx, q, `user_id = ?`+notRevoked, userID)
 }
 
-// selectKeys loads keys that were not revoked, newest first.
+// selectKeys loads keys, newest first.
 func selectKeys(ctx context.Context, q *store.Q, where string, args ...any) ([]APIKey, error) {
-	where += ` AND revoked_at IS NULL`
 	var keys []APIKey
 	if err := q.Select(ctx, &keys, `SELECT * FROM api_keys WHERE `+where+` ORDER BY id DESC`, args...); err != nil {
 		return nil, err
@@ -1160,7 +1172,7 @@ func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKe
 		if err := q.Lock(ctx, "api_keys", id); err != nil {
 			return err
 		}
-		found, err := selectKeys(ctx, q, `id = ?`, id)
+		found, err := selectKeys(ctx, q, `id = ?`+notRevoked, id)
 		if err != nil {
 			return err
 		}
