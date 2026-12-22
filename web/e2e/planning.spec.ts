@@ -154,3 +154,45 @@ test.describe("in Turkish", () => {
     await page.context().close();
   });
 });
+
+test("changes how long an issue takes by the ends of its bar", async ({ page, api }) => {
+  const project = await api.createProject();
+  // Wednesday and Thursday of a week in the middle of this month.
+  const middle = new Date();
+  middle.setUTCDate(15);
+  const day = (weekday: number) => {
+    const date = new Date(middle);
+    date.setUTCDate(middle.getUTCDate() - ((middle.getUTCDay() + 6) % 7) + weekday);
+    return date.toISOString().slice(0, 10);
+  };
+  const { id } = await api.createIssue(project, "Repair the roaster", {
+    start_date: day(2),
+    due_date: day(3),
+  });
+  await page.goto(view(project, "calendar"));
+  const bar = page.getByRole("button", { name: /Repair the roaster/ });
+  const dates = () => api.get(`/issues/${id}`);
+  /** Takes the bar a few pixels from its left or right edge and drops it on a day. */
+  const pull = async (end: "left" | "right", target: string) => {
+    const from = await bar.boundingBox();
+    const to = await page.locator(`[data-day="${target}"]`).boundingBox();
+    if (!from || !to) throw new Error("The calendar is not visible");
+    const x = end === "left" ? from.x + 3 : from.x + from.width - 3;
+    const y = from.y + from.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y, { steps: 3 });
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+    await page.mouse.up();
+  };
+  await pull("right", day(5));
+  await expect.poll(dates).toMatchObject({ start_date: day(2), due_date: day(5) });
+  await pull("left", day(1));
+  await expect.poll(dates).toMatchObject({ start_date: day(1), due_date: day(5) });
+  await pull("left", day(4));
+  await expect.poll(dates).toMatchObject({ start_date: day(4), due_date: day(5) });
+  // An end does not pass the other one.
+  await pull("right", day(3));
+  await expect.poll(dates).toMatchObject({ start_date: day(4), due_date: day(4) });
+  await expect(page).toHaveURL(view(project, "calendar"));
+});
