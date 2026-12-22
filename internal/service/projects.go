@@ -342,6 +342,12 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 		}
+		if p.Visibility == "public" {
+			// So does showing a project to everybody.
+			if err := a.Person(); err != nil {
+				return err
+			}
+		}
 		if in.Key == nil {
 			var taken []string
 			if err := q.Select(ctx, &taken, `SELECT key FROM projects WHERE workspace_id = ? UNION SELECT key FROM project_keys WHERE workspace_id = ?`, workspaceID, workspaceID); err != nil {
@@ -381,6 +387,11 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 			if err := q.Insert(ctx, "issue_types", typeColumns, store.NewID(), p.ID, t.Name, t.Icon, t.Level, rank); err != nil {
+				return err
+			}
+		}
+		if p.Visibility == "public" {
+			if err := s.audit(ctx, q, a, "project.visibility", "project", p.ID, map[string]any{"from": "", "to": p.Visibility}); err != nil {
 				return err
 			}
 		}
@@ -1298,6 +1309,9 @@ func checkTransition(ctx context.Context, q *store.Q, acc projectAccess, from, t
 
 // Custom fields
 
+// maxOptions keeps the comparisons between options short.
+const maxOptions = 500
+
 type FieldInput struct {
 	Name         *string   `json:"name,omitempty"`
 	Type         *string   `json:"type,omitempty" enum:"text,number,date,checkbox,select,multi_select,user,url"`
@@ -1333,6 +1347,9 @@ func (in FieldInput) apply(f *CustomField) (err error) {
 		}
 	}
 	if in.Options != nil {
+		if len(*in.Options) > maxOptions {
+			return invalid("A field can have " + strconv.Itoa(maxOptions) + " options")
+		}
 		f.Options = []string{}
 		for _, o := range *in.Options {
 			if o, err = text("Option", o, 1, 100); err != nil {
@@ -1353,7 +1370,7 @@ func (in FieldInput) apply(f *CustomField) (err error) {
 	f.OptionsRaw = toJSON(orEmpty(f.Options))
 	offered := func(o string) bool { return slices.Contains(f.Options, o) }
 	if in.Hidden != nil {
-		if !slices.ContainsFunc(*in.Hidden, func(o string) bool { return !offered(o) }) {
+		if len(*in.Hidden) <= maxOptions && !slices.ContainsFunc(*in.Hidden, func(o string) bool { return !offered(o) }) {
 			f.Hidden = slices.Compact(slices.Sorted(slices.Values(*in.Hidden)))
 		} else {
 			return invalid("Only options of the field can be hidden")

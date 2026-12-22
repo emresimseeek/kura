@@ -823,7 +823,30 @@ type ImportFailure struct {
 const (
 	maxImportRows   = 5000
 	maxImportRecord = 100_000
+	// maxImportSetup holds for each of statuses, types, fields and standards,
+	// which are compared with each other.
+	maxImportSetup = 1000
 )
+
+// tooLarge protects the database, which nobody else can change during an import.
+func (d *dump) tooLarge() bool {
+	if max(len(d.Statuses), len(d.Types), len(d.Fields), len(d.Standards)) > maxImportSetup {
+		return true
+	}
+	records := len(d.Issues) + len(d.Pages) + len(d.Comments) + len(d.TimeEntries) + len(d.Links) + len(d.Labels) + len(d.Sprints) +
+		len(d.Releases) + len(d.People) + len(d.Transitions) + len(d.Templates)
+	// What only connects or fills records is small and quick to add.
+	entries := 0
+	for _, is := range d.Issues {
+		records += len(is.URLs)
+		entries += len(is.LabelIDs) + len(is.ReleaseIDs) + len(is.Fields)
+	}
+	for _, p := range d.Pages {
+		records += len(p.Revisions)
+		entries += len(p.LabelIDs) + len(p.Issues)
+	}
+	return records > maxImportRecord || entries > 3*maxImportRecord
+}
 
 // Import makes a new project from a JSON export, or adds the issues of a CSV
 // file to a project. It notifies nobody and starts no agent.
@@ -865,14 +888,7 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 	if d.Version != 1 {
 		return res, invalid("This export was made by another version of Kura")
 	}
-	records := len(d.Issues) + len(d.Pages) + len(d.Comments) + len(d.TimeEntries) + len(d.Links)
-	for _, is := range d.Issues {
-		records += len(is.URLs)
-	}
-	for _, p := range d.Pages {
-		records += len(p.Revisions)
-	}
-	if records > maxImportRecord {
+	if d.tooLarge() {
 		return res, invalid("The file has too many records")
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -973,6 +989,10 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 	m.p.Standards = "inherit"
 	if m.a.KeyID != "" {
 		m.leaveStandards()
+		if m.p.Visibility == "public" {
+			m.p.Visibility = "workspace"
+			m.res.Failed = append(m.res.Failed, ImportFailure{ID: src.ID, Detail: "An API key cannot make a project public, so only the workspace sees it"})
+		}
 	}
 	if m.d.Project.Standards != "" {
 		if err := (ProjectInput{Standards: &m.d.Project.Standards}).apply(&m.p); err != nil {
@@ -1017,6 +1037,11 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 	if err := m.q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at",
 		store.NewID(), workspaceID, m.p.ID, m.p.Name, now, now); err != nil {
 		return err
+	}
+	if m.p.Visibility == "public" {
+		if err := m.s.audit(ctx, m.q, m.a, "project.visibility", "project", m.p.ID, map[string]any{"from": "", "to": m.p.Visibility}); err != nil {
+			return err
+		}
 	}
 	return addLeads(ctx, m.q, m.p.ID, m.a)
 }
@@ -1234,6 +1259,9 @@ func (m *importer) workflow(ctx context.Context) error {
 		if err := in.apply(&f); err != nil {
 			return err
 		}
+		if len(src.Hidden) > maxOptions {
+			return errBadExport
+		}
 		// Hidden options are no longer offered, but issues may still have them.
 		f.Hidden = orEmpty(src.Hidden)
 		f.HiddenRaw = toJSON(f.Hidden)
@@ -1253,6 +1281,10 @@ func (m *importer) labels(ctx context.Context) error {
 	if err := m.q.Select(ctx, &have, `SELECT id, workspace_id, name, color FROM labels WHERE workspace_id = ?`, m.p.WorkspaceID); err != nil {
 		return err
 	}
+	known := make(map[string]string, len(have))
+	for _, l := range have {
+		known[strings.ToLower(l.Name)] = l.ID
+	}
 	for _, src := range m.d.Labels {
 		name, err := line("Label name", src.Name, 1, 80)
 		if err != nil {
@@ -1263,15 +1295,15 @@ func (m *importer) labels(ctx context.Context) error {
 			// Other names are shown as gray anyway.
 			color = "gray"
 		}
-		if i := slices.IndexFunc(have, func(l dumpLabel) bool { return strings.EqualFold(l.Name, name) }); i >= 0 {
-			m.ids[src.ID] = have[i].ID
+		if id := known[strings.ToLower(name)]; id != "" {
+			m.ids[src.ID] = id
 			continue
 		}
 		id, err := m.newID(src.ID)
 		if err != nil {
 			return err
 		}
-		have = append(have, dumpLabel{ID: id, Name: name})
+		known[strings.ToLower(name)] = id
 		if err := m.q.Insert(ctx, "labels", "id, workspace_id, name, color", id, m.p.WorkspaceID, name, color); err != nil {
 			return err
 		}
@@ -1360,6 +1392,10 @@ func (m *importer) issues(ctx context.Context) error {
 	for _, st := range m.d.Statuses {
 		done[st.ID] = st.Category == "done"
 	}
+	releases := map[string]bool{}
+	for _, r := range m.d.Releases {
+		releases[r.ID] = true
+	}
 	people, err := m.s.audience(ctx, m.q, m.p.WorkspaceID, m.p.ID)
 	if err != nil {
 		return err
@@ -1410,7 +1446,7 @@ func (m *importer) issues(ctx context.Context) error {
 			}
 		}
 		for _, r := range is.ReleaseIDs {
-			if !slices.ContainsFunc(m.d.Releases, func(x dumpRelease) bool { return x.ID == r }) {
+			if !releases[r] {
 				return errBadExport
 			}
 			if err := m.q.Insert(ctx, "issue_releases", "issue_id, release_id, kind", id, m.ids[r], "fixes"); err != nil {

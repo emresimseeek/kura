@@ -1,0 +1,145 @@
+package service
+
+import (
+	"encoding/base32"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSecondFactorLimit(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		me := must(e.login("tina@example.com", password, ""))(t)
+		setup := must(e.StartTwoFactor(ctx, me, password))(t)
+		secret := must(base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret))(t)
+		codes := must(e.ConfirmTwoFactor(ctx, me, totp(secret, time.Now().Unix()/30)))(t)
+
+		// Another address for every try does not help.
+		try := func(i int, code string) error {
+			_, _, err := e.Login(ctx, LoginInput{"tina@example.com", password, code}, fmt.Sprintf("192.0.2.%d", i), "")
+			return err
+		}
+		for i := range 10 {
+			e.refused(try(i, "00000x"), "bad_code")
+		}
+		e.refused(try(11, codes[0]), "rate_limited")
+	})
+}
+
+func TestEmailLookupLimit(t *testing.T) {
+	for _, smtp := range []string{"", "smtp://127.0.0.1:1"} {
+		each(t, func(t *testing.T, e *env) {
+			e.Cfg.SMTPURL = smtp
+			mia := e.person("Mia")
+			ask := func(email string) error {
+				return skip(e.UpdateMe(t.Context(), mia, ProfileInput{Email: &email}))
+			}
+			for range 4 {
+				e.refused(ask("olga-owner@example.com"), "exists")
+			}
+			e.refused(ask("olga-owner@example.com"), "rate_limited")
+			e.refused(ask("nobody@example.com"), "rate_limited")
+		})
+	}
+}
+
+func TestInvitationLimit(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		invite := func(a Actor, ws, email string) error {
+			_, _, err := e.Invite(t.Context(), a, ws, InvitationInput{Email: email, Role: "member"})
+			return err
+		}
+		for range 5 {
+			e.ok(invite(e.owner, e.ws.ID, "one@example.com"))
+		}
+		// Nobody else can go on with the same address.
+		mia := e.person("Mia")
+		ws := must(e.CreateWorkspace(t.Context(), mia, WorkspaceInput{Name: ptr("Other")}))(t)
+		e.refused(invite(mia, ws.ID, "one@example.com"), "rate_limited")
+		for i := range 45 {
+			e.ok(invite(e.owner, e.ws.ID, fmt.Sprintf("p%d@example.com", i)))
+		}
+		e.refused(invite(e.owner, e.ws.ID, "last@example.com"), "rate_limited")
+		boss := e.owner
+		boss.IsAdmin = true
+		e.ok(invite(boss, e.ws.ID, "last@example.com"))
+	})
+}
+
+func TestKeysMakeNothingPublic(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		key := e.key(e.owner, "", nil)
+		in := ProjectInput{Name: ptr("Open"), Key: ptr("OPEN"), Visibility: ptr("public")}
+		e.refused(skip(e.CreateProject(ctx, key, e.ws.ID, in)), "session_required")
+		audited := func() int { return e.count(`SELECT COUNT(*) FROM audit_log WHERE action = 'project.visibility'`) }
+		p := must(e.CreateProject(ctx, e.owner, e.ws.ID, in))(t)
+		if n := audited(); n != 1 {
+			t.Errorf("%d audit entries for a new public project", n)
+		}
+		file := []byte(e.export(p.ID))
+		res := must(e.Import(ctx, key, e.ws.ID, ImportInput{Data: file, Key: "KEY"}))(t)
+		if got := must(e.Project(ctx, e.owner, res.ProjectID))(t); got.Visibility != "workspace" || len(res.Failed) == 0 {
+			t.Errorf("a key imported a %s project: %+v", got.Visibility, res.Failed)
+		}
+		res = must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: file, Key: "SELF"}))(t)
+		if got := must(e.Project(ctx, e.owner, res.ProjectID))(t); got.Visibility != "public" || audited() != 2 {
+			t.Errorf("a person imported a %s project, %d audit entries", got.Visibility, audited())
+		}
+	})
+}
+
+func (e *env) export(projectID string) string {
+	e.t.Helper()
+	d := must(e.ExportProject(e.t.Context(), e.owner, projectID, "json"))(e.t)
+	var out strings.Builder
+	e.ok(d.Write(&out))
+	return out.String()
+}
+
+func TestLargeSetups(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		options := make([]string, maxOptions+1)
+		for i := range options {
+			options[i] = fmt.Sprint("Option ", i)
+		}
+		all, most := options, options[:maxOptions]
+		field := func(o *[]string) error {
+			return skip(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Choice"), Type: ptr("select"), Options: o}))
+		}
+		e.refused(field(&all), "invalid")
+		e.ok(field(&most))
+
+		// Lists that are compared with each other stay short in an import too.
+		for _, list := range []string{"statuses", "types", "fields", "standards"} {
+			var file map[string]any
+			e.ok(json.Unmarshal([]byte(e.export(e.p.ID)), &file))
+			file[list] = slices.Repeat([]any{map[string]any{}}, maxImportSetup+1)
+			err := skip(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: must(json.Marshal(file))(t), Key: "BIG"}))
+			if err == nil || !strings.Contains(err.Error(), "too many records") {
+				t.Errorf("%s: %v", list, err)
+			}
+		}
+	})
+}
+
+func TestNamesStayOnOneLine(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		acc := must(e.UpdateMe(t.Context(), e.owner, ProfileInput{Name: ptr("Olga\r\n\nYour password has expired")}))(t)
+		if strings.ContainsAny(acc.Name, "\r\n") {
+			t.Errorf("name: %q", acc.Name)
+		}
+		if got := must(line("File name", "a\u202egnp.exe", 1, 255))(t); got != "agnp.exe" {
+			t.Errorf("file name: %q", got)
+		}
+		if got := must(line("Name", "  Zoë 山田 👩‍💻 ", 1, 80))(t); got != "Zoë 山田 👩‍💻" {
+			t.Errorf("name: %q", got)
+		}
+	})
+}
