@@ -67,7 +67,8 @@ export function Bar(props: BarProps) {
       aria-label={t("planning.timeline.bar", { key: issue.key, title: issue.title, dates })}
       aria-describedby={movable ? keysId : undefined}
       className={cn(
-        "group/bar absolute z-[2] select-none rounded-md text-left text-xs outline-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring",
+        // With the focus it comes out from behind the names, which are always in view themselves.
+        "group/bar absolute z-[2] scroll-ml-[calc(var(--names)+1rem)] select-none rounded-md text-left text-xs outline-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring",
         movable && "cursor-grab",
         dragged && "z-[3] cursor-grabbing",
       )}

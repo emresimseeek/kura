@@ -2,7 +2,7 @@ import { useDraggable } from "@dnd-kit/core";
 import { CircleAlert } from "lucide-react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import type { Issue, Person, Status } from "@/api/types";
-import { StatusIcon } from "@/components/issue-icons";
+import { PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { UserAvatar } from "@/components/user-avatar";
 import { openIssue } from "@/features/issues";
 import { t } from "@/i18n";
@@ -60,14 +60,17 @@ const surface = "text-left text-xs outline-none focus-visible:ring-2 focus-visib
 const detailClass = (issue: Issue) =>
   cn("shrink-0 tabular-nums", issue.resolved_at === null && "opacity-80");
 
-function OverdueMark() {
+function OverdueMark({ short }: { short?: boolean }) {
   return (
     <span
       aria-hidden="true"
-      className="flex h-4 shrink-0 items-center gap-1 rounded-sm bg-background px-1 text-destructive"
+      className={cn(
+        "flex h-4 shrink-0 items-center gap-1 rounded-sm bg-background px-0.5 text-destructive",
+        !short && "@min-[16rem]:px-1",
+      )}
     >
       <CircleAlert className="size-3" />
-      <span className="@max-[16rem]:hidden">{t("issues.mark.overdue")}</span>
+      {!short && <span className="@max-[16rem]:hidden">{t("issues.mark.overdue")}</span>}
     </span>
   );
 }
@@ -158,6 +161,19 @@ export function EntryBar({ bar, week, first, above, size, person = true, context
           )}
           <span className="min-w-0 flex-1 truncate">{issue.title}</span>
           {!after && isOverdue(issue, context.today) && <OverdueMark />}
+          {/* A week has room for what is urgent. The others say it on the issue itself. */}
+          {size === "large" && (issue.priority === "urgent" || issue.priority === "high") && (
+            <PriorityIcon
+              priority={issue.priority}
+              decorative
+              className={cn(
+                "size-3.5",
+                issue.priority === "high" && "text-inherit!",
+                // The title needs what is left beside the mark of an overdue one.
+                isOverdue(issue, context.today) ? "@max-[10rem]:hidden" : "@max-[6rem]:hidden",
+              )}
+            />
+          )}
           <span className={cn(detailClass(issue), "@max-[14rem]:hidden")}>{issue.key}</span>
           {assignee && (
             <UserAvatar
@@ -202,7 +218,7 @@ export function EntryRow({
     >
       {status && <StatusIcon status={status} decorative className={iconOnStatus} />}
       <span className="min-w-0 flex-1 truncate">{issue.title}</span>
-      {isOverdue(issue, context.today) && <OverdueMark />}
+      {isOverdue(issue, context.today) && <OverdueMark short />}
       <span className={cn(detailClass(issue), "text-xs")}>{detail ?? issue.key}</span>
       {assignee && <UserAvatar user={assignee} size="sm" decorative className={avatarOnStatus} />}
     </button>

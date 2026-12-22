@@ -337,8 +337,17 @@ test("gives everybody a row in a week that several have work in", async ({ page,
   await expect(page.getByRole("button", { name: /Repair the roaster/ })).toBeVisible();
   const row = (name: string) => page.getByRole("heading", { level: 3, name });
   await expect(row(admin.name)).toHaveCount(0);
+  // What nobody has yet is no second person.
   await api.createIssue(project, "Order new cups", { due_date: today });
+  await expect(page.getByRole("button", { name: /Order new cups/ })).toBeVisible();
+  await expect(row(admin.name)).toHaveCount(0);
+  const { user: helper } = await api.post<{ user: { id: string } }>(
+    `/workspaces/${await api.workspaceId()}/agents`,
+    { name: `Helper ${project.key}` },
+  );
+  await api.createIssue(project, "Clean the grinder", { due_date: today, assignee_id: helper.id });
   await expect(row(admin.name)).toBeVisible();
+  await expect(row(`Helper ${project.key}`)).toBeVisible();
   await expect(row("Unassigned")).toBeVisible();
   // The icon of the filter says that one is in use.
   await page.goto(`${view(project, "calendar")}?filters=priority%3Dhigh`);
@@ -401,4 +410,9 @@ test("sets dates on the timeline by a click and changes them by the end of the b
   await expect.poll(length).toBe(10);
   // The click that ends the drag opens nothing.
   await expect(page).toHaveURL(view(project, "timeline"));
+  // A title is always in view, so the days stay in place when it gets the focus.
+  const place = await bar.boundingBox();
+  await page.getByRole("link", { name: "Repair the roaster" }).focus();
+  await expect(bar).toBeInViewport();
+  expect(await bar.boundingBox()).toEqual(place);
 });

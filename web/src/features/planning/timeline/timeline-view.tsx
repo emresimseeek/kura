@@ -384,7 +384,7 @@ export function TimelineView({
         <div
           ref={scroller}
           onScroll={time.onScroll}
-          className="min-h-0 flex-1 scroll-pt-20 scroll-pr-4 scroll-pl-[calc(var(--names)+1rem)] overflow-auto overscroll-contain"
+          className="min-h-0 flex-1 scroll-pt-20 scroll-pr-4 overflow-auto overscroll-contain"
         >
           {/* The style for less motion gives all changes a short transition, but the width has to be
               there at once, because the place of the days is set right after it. */}

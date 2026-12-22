@@ -42,7 +42,22 @@ export function WeekView({
   const several = new Set(all.map(({ issue }) => issue.assignee_id)).size > 1;
   const pieces = weekSprints(sprints, days);
   const due = releases.filter(({ release_date: day }) => day && days.includes(day));
-  const marked = pieces.length > 0 || due.length > 0;
+  const marks = days
+    .map((day, column) => ({
+      column,
+      starting: pieces.filter((piece) => piece.from === column),
+      released: due.filter((release) => release.release_date === day),
+    }))
+    .filter(({ starting, released }) => starting.length + released.length > 0)
+    // The name of a sprint has the days of the sprint for itself, up to the next mark.
+    .map((mark, index, all) => ({
+      ...mark,
+      end: Math.min(
+        all[index + 1]?.column ?? 7,
+        Math.max(mark.column, ...mark.starting.map(({ to }) => to)) + 1,
+      ),
+    }));
+  const marked = marks.length > 0;
   // One track for the names or, without them, for the room at the edge.
   const columns = cn(
     "grid pr-(--end)",
@@ -127,24 +142,24 @@ export function WeekView({
                 <SprintLine key={piece.sprint.id} piece={piece} row={1} />
               ))}
               {days.map((day, column) => (
-                <div
+                <span
                   key={day}
-                  className={cn(
-                    "@container flex min-w-0 items-center gap-2 px-2 pb-1",
-                    column < 6 && "border-r",
-                  )}
+                  className={cn(column < 6 && "border-r")}
                   style={{ gridColumn: column + 1, gridRow: 1 }}
+                />
+              ))}
+              {marks.map(({ column, end, starting, released }) => (
+                <div
+                  key={column}
+                  className="@container z-10 flex min-w-0 items-center gap-2 px-2 pb-1"
+                  style={{ gridColumn: `${column + 1} / ${end + 1}`, gridRow: 1 }}
                 >
-                  {pieces
-                    .filter((piece) => piece.from === column)
-                    .map(({ sprint }) => (
-                      <SprintMark key={sprint.id} sprint={sprint} />
-                    ))}
-                  {due
-                    .filter((release) => release.release_date === day)
-                    .map((release) => (
-                      <ReleaseMark key={release.id} release={release} />
-                    ))}
+                  {starting.map(({ sprint }) => (
+                    <SprintMark key={sprint.id} sprint={sprint} />
+                  ))}
+                  {released.map((release) => (
+                    <ReleaseMark key={release.id} release={release} />
+                  ))}
                 </div>
               ))}
             </div>

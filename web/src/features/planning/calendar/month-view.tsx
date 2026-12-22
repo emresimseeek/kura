@@ -24,8 +24,8 @@ const line = 24;
 const lowLine = 20;
 /** Free room below the last bar of a week, with its line. */
 const spare = 6;
-/** The least height of a week, however full the others are. */
-const least = 80;
+/** The least height of a week, however full the others are: room for one bar and "+3 more". */
+const least = 82;
 const coarse = window.matchMedia("(pointer: coarse)").matches;
 
 interface MonthViewProps {
@@ -57,6 +57,8 @@ export function MonthView({ weeks, ...rest }: MonthViewProps) {
   }, []);
   const low = !coarse && height / weeks.length < head + line * 3;
   const pitch = low ? lowLine : line;
+  // One person alone does not need to be named on every bar.
+  const several = new Set(rest.issues.map((issue) => issue.assignee_id)).size > 1;
   const lanes = weeks.map((days) =>
     weekBars(rest.issues, days).reduce((most, bar) => Math.max(most, bar.lane + 1), 0),
   );
@@ -84,6 +86,7 @@ export function MonthView({ weeks, ...rest }: MonthViewProps) {
             first={index === 0}
             rows={Math.max(1, Math.floor(((heights[index] ?? 0) - head - 1.5) / pitch))}
             low={low}
+            several={several}
             {...rest}
           />
         ))}
@@ -98,6 +101,7 @@ function Week({
   first,
   rows,
   low,
+  several,
   month,
   issues,
   sprints,
@@ -111,6 +115,8 @@ function Week({
   first: boolean;
   rows: number;
   low: boolean;
+  /** The bars say who does it. */
+  several: boolean;
 }) {
   let fitted = fitBars(weekBars(issues, days), days.length, rows);
   if (pinned && !fitted.shown.some(({ issue }) => issue.id === pinned)) {
@@ -172,6 +178,7 @@ function Week({
             first={first}
             above={1}
             size={low ? "low" : "usual"}
+            person={several}
             context={context.entries}
           />
         ))}

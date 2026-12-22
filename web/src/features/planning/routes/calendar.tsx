@@ -557,7 +557,7 @@ export default function CalendarRoute() {
             <SheetHeader className="sr-only">
               <SheetTitle>{t("planning.calendar.undated")}</SheetTitle>
             </SheetHeader>
-            <div className="flex min-h-0 flex-1 flex-col px-(--gutter) pt-2.5 pb-(--gutter)">
+            <div className="flex min-h-0 flex-1 flex-col px-(--gutter) pt-2 pb-(--gutter)">
               {sideList(false)}
             </div>
           </SheetContent>
