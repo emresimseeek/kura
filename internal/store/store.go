@@ -56,7 +56,7 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 	x := sqlx.NewDb(stdlib.OpenDB(*c, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, "SET jit = off")
 		return err
-	})), "pgx")
+	}), stdlib.OptionShouldPing(maybeClosed)), "pgx")
 	x.SetMaxOpenConns(10)
 	x.SetMaxIdleConns(10) // Those not needed any more close after a while.
 	x.SetConnMaxIdleTime(5 * time.Minute)
@@ -65,6 +65,13 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
 	return &DB{x: x, Dialect: Postgres}, nil
+}
+
+// maybeClosed reports whether a connection from the pool should be asked before
+// it is used. After a restart of PostgreSQL all of them are closed, and a request
+// must not find out. Asking always would double the time of short queries.
+func maybeClosed(_ context.Context, p stdlib.ShouldPingParams) bool {
+	return p.IdleDuration > time.Second || waiting(p.Conn.PgConn().Conn())
 }
 
 func openSQLite(ctx context.Context, path string) (*DB, error) {

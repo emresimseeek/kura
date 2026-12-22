@@ -3,7 +3,9 @@ package store_test
 import (
 	"math/rand/v2"
 	"sort"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
@@ -112,4 +114,40 @@ func TestConflict(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
+}
+
+// PostgreSQL closes all connections when it restarts. The next statements must
+// not fail for that.
+func TestClosedConnections(t *testing.T) {
+	db := storetest.Empty(t, store.Postgres)
+	ctx := t.Context()
+	closeOthers := func(q *store.Q) error {
+		return q.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`)
+	}
+	for range 3 {
+		// Several connections, of which one closes the others and then itself.
+		var busy sync.WaitGroup
+		for range 8 {
+			busy.Go(func() {
+				if err := db.Q().Exec(ctx, `SELECT pg_sleep(0.05)`); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		busy.Wait()
+		if err := db.Tx(ctx, closeOthers); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Q().Exec(ctx, `SELECT pg_terminate_backend(pg_backend_pid())`)
+		time.Sleep(50 * time.Millisecond)
+		for range 4 {
+			var n int
+			if err := db.Q().Get(ctx, &n, `SELECT 1`); err != nil {
+				t.Errorf("a query failed: %v", err)
+			}
+			if err := db.Tx(ctx, func(q *store.Q) error { return q.Get(ctx, &n, `SELECT 1`) }); err != nil {
+				t.Errorf("a transaction failed: %v", err)
+			}
+		}
+	}
 }
