@@ -1,4 +1,4 @@
-import { Bot, CircleUserRound } from "lucide-react";
+import { Bot, UserRound } from "lucide-react";
 import { fileUrl } from "@/api/client";
 import type { Person } from "@/api/types";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -29,14 +29,18 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
   const box = cn(style.box, "shrink-0", className);
   if (!user) {
     return (
-      <CircleUserRound
+      <span
         data-slot="user-avatar"
-        role={decorative ? undefined : "img"}
-        aria-hidden={decorative}
-        aria-label={decorative ? undefined : t("common.userPicker.unassigned")}
-        className={cn(box, "text-muted-foreground")}
-        strokeWidth={1.5}
-      />
+        {...(decorative
+          ? { "aria-hidden": true }
+          : { role: "img", "aria-label": t("common.userPicker.unassigned") })}
+        className={cn(
+          "inline-flex items-center justify-center rounded-full border text-muted-foreground",
+          box,
+        )}
+      >
+        <UserRound aria-hidden="true" className="size-[65%]" />
+      </span>
     );
   }
 
