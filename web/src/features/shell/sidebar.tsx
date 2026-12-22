@@ -13,7 +13,7 @@ import {
   SquarePen,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
 import { useUnreadCount } from "@/api/notifications";
 import { canManageProject, useProjects } from "@/api/projects";
@@ -198,7 +198,7 @@ function ProjectItem({ project }: { project: Project }) {
   const current = projectKey === project.key;
   const open = states[project.id] ?? current;
   const params = { slug: workspace.slug, projectKey: project.key };
-  const listId = `project-${project.id}`;
+  const listId = useId();
 
   return (
     <li>

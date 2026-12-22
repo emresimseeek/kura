@@ -28,11 +28,11 @@ export default function SettingsLayout() {
   );
 }
 
-const menuId = "settings-menu";
-
-/** The menu can be longer than the window. */
+/** The menu can be longer than the window. On a phone it is there twice, one of them hidden. */
 function showOpenPage() {
-  document.querySelector(`#${menuId} [data-status=active]`)?.scrollIntoView({ block: "nearest" });
+  for (const link of document.querySelectorAll("[data-settings-menu] [data-status=active]")) {
+    link.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function SettingsMenu() {
@@ -60,7 +60,7 @@ function SettingsMenu() {
         label={t("settings.menu")}
         className="grid grid-cols-1 content-start gap-3 [&_a]:scroll-my-2"
       >
-        <div id={menuId} className="contents">
+        <div data-settings-menu="" className="contents">
           <Group id="account" pages={accountPages} />
           {workspace && <WorkspaceGroups workspace={workspace} workspaces={workspaces} />}
           {account.is_admin && <Group id="admin" pages={adminPages} />}
