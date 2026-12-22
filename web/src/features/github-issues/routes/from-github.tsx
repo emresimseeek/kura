@@ -183,7 +183,9 @@ function BoxIssue({
   const decidedBy = findUser(issue.decided_by)?.name;
   const opened = formatRelative(issue.created_at);
 
+  // At the bottom it would cover the buttons for the next one.
   const open = (key: string) => ({
+    position: "top-center" as const,
     action: { label: t("issues.create.open"), onClick: () => openIssue(key) },
   });
   const onAccept = () => {
