@@ -1,16 +1,17 @@
 import { Navigate, useNavigate } from "@tanstack/react-router";
-import { Bell, BellOff, History } from "lucide-react";
+import { Archive, Trash2 } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { useAttach } from "@/api/discussion";
 import { limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
 import { usePurge } from "@/api/planning";
 import type { Page } from "@/api/types";
-import { usePage, useRestorePage, useUpdatePage, useWatchPage } from "@/api/wiki";
+import { usePage, useRestorePage, useUpdatePage } from "@/api/wiki";
 import { Comments } from "@/components/comments";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, type EditorSelection, Markdown } from "@/components/editor";
 import { ErrorState, FormError } from "@/components/error-state";
+import { Section, SplitPage } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import { TextSkeleton } from "@/components/skeletons";
@@ -19,20 +20,29 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { openNewIssue } from "@/features/issues";
+import { TopBar } from "@/features/shell";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
+import { cn } from "@/lib/utils";
 import { HistoryDialog } from "./history-dialog";
-import { outline } from "./outline";
-import { PageActions } from "./page-actions";
+import { useRememberPage } from "./last-page";
+import { type Heading, outline } from "./outline";
+import { PageBar, wikiName } from "./page-bar";
 import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
-import { LinkedFrom, LinkedIssues, PageFiles, PageLabels, Section } from "./page-meta";
+import { AddLine, LinkedFrom, LinkedIssues, PageFiles, PageLabels } from "./page-meta";
 import { useCanEdit, useWiki } from "./space";
 import { type PageDraft, usePageDraft } from "./use-page-draft";
 
-export function PageView({ pageId }: { pageId: string }) {
+interface PageViewProps {
+  pageId: string;
+  /** Opens the list of pages where it has no place beside the page. */
+  treeButton: ReactNode;
+}
+
+export function PageView({ pageId, treeButton }: PageViewProps) {
   const wiki = useWiki();
   const page = usePage(pageId);
   // Text that was never saved stays reachable, even when the page is gone.
@@ -43,31 +53,37 @@ export function PageView({ pageId }: { pageId: string }) {
     if (page.data.space_id !== wiki.spaceId) {
       return <Navigate to="/p/$id" params={{ id: pageId }} replace />;
     }
-    return <LoadedPage key={pageId} page={page.data} />;
+    return <LoadedPage key={pageId} page={page.data} treeButton={treeButton} />;
   }
-  if (page.isError) {
-    return (
-      <div className="mx-auto max-w-[calc(72ch+2*var(--gutter))] px-(--gutter) py-6 *:[--gutter:0px]">
-        <ErrorState
-          error={page.error}
-          onRetry={() => void page.refetch()}
-          missing={t("common.notFound.title")}
-        />
-        {lost && (
-          <LostText
-            value={[lost.title, lost.text].filter((part) => part !== undefined).join("\n\n")}
-          />
+  return (
+    <>
+      <TopBar title={wikiName(wiki.projectId)} actions={treeButton} />
+      <SplitPage>
+        {page.isError ? (
+          <>
+            <ErrorState
+              error={page.error}
+              onRetry={() => void page.refetch()}
+              missing={t("common.notFound.title")}
+            />
+            {lost && (
+              <LostText
+                value={[lost.title, lost.text].filter((part) => part !== undefined).join("\n\n")}
+              />
+            )}
+          </>
+        ) : (
+          <TextSkeleton lines={10} className="p-0" />
         )}
-      </div>
-    );
-  }
-  return <TextSkeleton lines={10} className="mx-auto max-w-[calc(72ch+2*var(--gutter))]" />;
+      </SplitPage>
+    </>
+  );
 }
 
 /** Text that was typed here and cannot be saved, for copying it. */
 function LostText({ value }: { value: string }) {
   return (
-    <div className="grid gap-1.5">
+    <div className="mb-4 grid gap-2">
       <p>{t("wiki.save.lost")}</p>
       <Textarea readOnly rows={10} aria-label={t("wiki.save.lost")} value={value} />
     </div>
@@ -85,12 +101,11 @@ function issueTitle(text: string): string {
     .slice(0, limits.title);
 }
 
-function LoadedPage({ page }: { page: Page }) {
+function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode }) {
   const wiki = useWiki();
   const draft = usePageDraft(page);
   const update = useUpdatePage(page.id);
   const restore = useRestorePage(page.id);
-  const watch = useWatchPage(page.id);
   const attach = useAttach({ kind: "page", id: page.id });
   const [history, setHistory] = useState(false);
   const [purging, setPurging] = useState(false);
@@ -100,6 +115,8 @@ function LoadedPage({ page }: { page: Page }) {
   const trashed = page.deleted_at !== null;
   const editable = useCanEdit(page);
   const headings = outline(draft.text);
+
+  useRememberPage(page);
 
   const save = () => void draft.save();
   useShortcut("save", save, { enabled: editable });
@@ -126,38 +143,46 @@ function LoadedPage({ page }: { page: Page }) {
   };
 
   return (
-    <div className="flex flex-col gap-6 px-(--gutter) py-6 xl:flex-row xl:items-start">
-      <article className="grid min-w-0 flex-1 grid-cols-1 gap-4">
-        <div className="mx-auto grid w-full max-w-[72ch] grid-cols-1 gap-4">
+    <>
+      <PageBar
+        page={page}
+        treeButton={treeButton}
+        onHistory={() => setHistory(true)}
+        onPublish={editable && page.state === "draft" ? () => void publish() : undefined}
+        publishing={update.isPending || draft.saving}
+      />
+      <SplitPage
+        sideWhenWide
+        side={headings.length > 0 && <Outline headings={headings} onJump={jumpTo} />}
+      >
+        {/* One block, so that the line with the save button can stay in view down to its end. */}
+        <div className="min-w-0">
           {trashed && (
-            <Notice>
-              <p>{t("wiki.page.inTrash")}</p>
-              <span className="flex gap-1">
-                {wiki.canWrite && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    pending={restore.isPending}
-                    onClick={() => restore.mutate(undefined)}
-                  >
-                    {t("wiki.page.restore")}
-                  </Button>
-                )}
-                {wiki.canManage && (
-                  <Button variant="ghost" size="sm" onClick={() => setPurging(true)}>
-                    {t("planning.trash.purge")}
-                  </Button>
-                )}
-              </span>
-            </Notice>
-          )}
-          {page.archived_at !== null && !trashed && (
-            <Notice>
-              <p>{t("wiki.page.isArchived")}</p>
+            <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
+              {wiki.canManage && (
+                <Button variant="ghost" size="sm" onClick={() => setPurging(true)}>
+                  {t("planning.trash.purge")}
+                </Button>
+              )}
               {wiki.canWrite && (
                 <Button
                   variant="outline"
                   size="sm"
+                  pending={restore.isPending}
+                  onClick={() => restore.mutate(undefined)}
+                >
+                  {t("wiki.page.restore")}
+                </Button>
+              )}
+            </Notice>
+          )}
+          {page.archived_at !== null && !trashed && (
+            <Notice icon={<Archive aria-hidden="true" />} text={t("wiki.page.isArchived")}>
+              {wiki.canWrite && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  pending={update.isPending}
                   onClick={() => update.mutate({ archived: false })}
                 >
                   {t("wiki.page.unarchive")}
@@ -166,80 +191,45 @@ function LoadedPage({ page }: { page: Page }) {
             </Notice>
           )}
 
-          <header className="grid gap-2">
-            <div className="flex items-start gap-2">
+          <div className="flex items-start">
+            {editable ? (
+              <IconPicker
+                edge="start"
+                value={page.icon}
+                onChange={(icon) => update.mutate({ icon })}
+              />
+            ) : (
+              <PageIcon icon={page.icon} className="mt-2 mr-2" />
+            )}
+            <h1 className="min-w-0 flex-1 py-0.5 font-semibold text-lg">
               {editable ? (
-                <IconPicker value={page.icon} onChange={(icon) => update.mutate({ icon })} />
+                <textarea
+                  aria-label={t("wiki.page.title")}
+                  aria-invalid={draft.titleMissing}
+                  rows={1}
+                  maxLength={limits.title}
+                  value={draft.title}
+                  onChange={(event) => draft.setTitle(event.target.value.replace(/\n/g, " "))}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    save();
+                  }}
+                  className="field-sizing-content block w-full resize-none rounded-sm bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
               ) : (
-                <PageIcon icon={page.icon} className="mt-1 size-5" />
+                <span className="break-words">{page.title}</span>
               )}
-              <h1 className="min-w-0 flex-1 font-semibold text-lg">
-                {editable ? (
-                  <textarea
-                    aria-label={t("wiki.page.title")}
-                    aria-invalid={draft.titleMissing}
-                    rows={1}
-                    maxLength={limits.title}
-                    value={draft.title}
-                    onChange={(event) => draft.setTitle(event.target.value.replace(/\n/g, " "))}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter") return;
-                      event.preventDefault();
-                      save();
-                    }}
-                    className="field-sizing-content block w-full resize-none rounded-sm bg-transparent py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  />
-                ) : (
-                  <span className="break-words">{page.title}</span>
-                )}
-              </h1>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
-              <PageByline page={page} />
-              {page.state === "draft" && (
-                <span className="rounded-md border px-1.5 text-foreground">
-                  {t("wiki.state.draft")}
-                </span>
-              )}
-              {editable && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  pending={update.isPending}
-                  onClick={() =>
-                    page.state === "draft" ? void publish() : update.mutate({ state: "draft" })
-                  }
-                >
-                  {t(page.state === "draft" ? "wiki.page.publish" : "wiki.page.makeDraft")}
-                </Button>
-              )}
-              <span className="ml-auto flex items-center gap-1 *:last:pull-end">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-pressed={page.watching}
-                  pending={watch.isPending}
-                  onClick={() => watch.mutate(!page.watching)}
-                >
-                  {page.watching ? <BellOff aria-hidden="true" /> : <Bell aria-hidden="true" />}
-                  {t(page.watching ? "wiki.page.unwatch" : "wiki.page.watch")}
-                </Button>
-                <Button variant="ghost" size="xs" onClick={() => setHistory(true)}>
-                  <History aria-hidden="true" />
-                  {t("wiki.history.open")}
-                </Button>
-                {editable && <PageActions page={page} current />}
-              </span>
-            </div>
+            </h1>
+          </div>
+          <StatusLine page={page} draft={draft} editable={editable} />
+          <div className="mb-4 grid gap-2 empty:hidden">
             <PageLabels page={page} />
             <PageCheck page={page} draft={draft} editable={editable} content={content} />
-          </header>
-
-          {editable && <SaveBar draft={draft} />}
-
+          </div>
           {!editable && draft.dirty && <LostText value={draft.mine} />}
 
-          <div ref={content} className="min-w-0">
+          <div ref={content}>
             {editable ? (
               <Editor
                 key={draft.editorKey}
@@ -258,7 +248,8 @@ function LoadedPage({ page }: { page: Page }) {
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-6 border-t pt-4">
+          <div className="mt-6 grid grid-cols-1 gap-8">
+            {editable && <AddLine page={page} />}
             <LinkedIssues page={page} />
             <LinkedFrom page={page} />
             <PageFiles page={page} />
@@ -272,27 +263,7 @@ function LoadedPage({ page }: { page: Page }) {
             </Section>
           </div>
         </div>
-      </article>
-
-      {headings.length > 0 && (
-        <aside className="sticky top-6 w-48 shrink-0 max-xl:hidden">
-          <Section title={t("wiki.outline.title")}>
-            <ul>
-              {headings.map((heading) => (
-                <li key={heading.index} style={{ paddingLeft: (heading.level - 1) * 8 }}>
-                  <button
-                    type="button"
-                    onClick={() => jumpTo(heading.index)}
-                    className="w-full truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {heading.text}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </Section>
-        </aside>
-      )}
+      </SplitPage>
       <HistoryDialog page={page} open={history} onOpenChange={setHistory} />
       <ConfirmDialog
         open={purging}
@@ -305,16 +276,43 @@ function LoadedPage({ page }: { page: Page }) {
           await navigate({ to: "/w/$slug/trash", params: { slug: wiki.slug } });
         }}
       />
+    </>
+  );
+}
+
+function Outline({ headings, onJump }: { headings: Heading[]; onJump: (index: number) => void }) {
+  // The top level stands on the edge, whichever level a text starts with.
+  const top = Math.min(...headings.map((heading) => heading.level));
+  return (
+    <div className="sticky top-6 max-h-[80dvh] overflow-y-auto">
+      <Section title={t("wiki.outline.title")}>
+        <ul>
+          {headings.map((heading) => (
+            <li key={heading.index} style={{ paddingLeft: (heading.level - top) * 24 }}>
+              <button
+                type="button"
+                title={heading.text}
+                onClick={() => onJump(heading.index)}
+                className="w-full truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                {heading.text}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </Section>
     </div>
   );
 }
 
-function Notice({ children }: { children: ReactNode }) {
+function Notice({ icon, text, children }: { icon: ReactNode; text: string; children: ReactNode }) {
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2"
+      className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 [&>svg]:size-4 [&>svg]:shrink-0"
     >
+      {icon}
+      <p className="min-w-0 flex-1">{text}</p>
       {children}
     </div>
   );
@@ -322,52 +320,81 @@ function Notice({ children }: { children: ReactNode }) {
 
 function PageByline({ page }: { page: Page }) {
   const wiki = useWiki();
-  const user = useFindUser(wiki.workspaceId)(page.updated_by);
+  const editor = useFindUser(wiki.workspaceId)(page.updated_by);
   return (
-    <span>
-      {t("wiki.page.updatedBy", { name: creditName(user, page.imported_name) })}{" "}
+    <span className="min-w-0 truncate">
+      {t("wiki.page.updatedBy", { name: creditName(editor, page.imported_name) })}{" "}
       <RelativeTime value={page.updated_at} />
     </span>
   );
 }
 
-/** The saved state, the save button and the choice after someone else changed the page. */
-function SaveBar({ draft }: { draft: PageDraft }) {
+interface StatusLineProps {
+  page: Page;
+  draft: PageDraft;
+  editable: boolean;
+}
+
+/**
+ * Who changed the page last. While something is not saved, the same line says so, holds the buttons
+ * for it and stays in view.
+ */
+function StatusLine({ page, draft, editable }: StatusLineProps) {
   const [discarding, setDiscarding] = useState(false);
+  const changed = editable && draft.dirty;
+  const pinned = changed || draft.titleMissing || Boolean(draft.error);
+  const state = draft.saving
+    ? t("wiki.save.saving")
+    : changed
+      ? t("wiki.save.unsaved")
+      : draft.saved && t("wiki.save.saved");
   return (
-    <div className="sticky top-0 z-10 grid gap-2 border-b bg-background py-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <p role="status" className="mr-auto text-muted-foreground text-xs">
-          {draft.saving
-            ? t("wiki.save.saving")
-            : draft.dirty
-              ? t("wiki.save.unsaved")
-              : draft.saved
-                ? t("wiki.save.saved")
-                : t("wiki.save.current")}
+    <div
+      className={cn(
+        "mb-2 grid grid-cols-1 gap-2 border-transparent border-b py-2",
+        pinned && "sticky top-0 z-10 border-border bg-background",
+      )}
+    >
+      <div className="flex h-8 min-w-0 items-center gap-2 text-muted-foreground text-xs">
+        {!changed && (
+          <>
+            <PageByline page={page} />
+            {page.state === "draft" && (
+              <span className="flex h-5 shrink-0 items-center rounded-md border px-1.5 text-foreground">
+                {t("wiki.state.draft")}
+              </span>
+            )}
+          </>
+        )}
+        <p role="status" className={cn("shrink-0 empty:hidden", changed && "@max-xl:sr-only")}>
+          {state}
         </p>
-        {draft.dirty && !draft.conflict && (
+        {changed && !draft.conflict && (
           <>
             <Input
               aria-label={t("wiki.save.note")}
               placeholder={t("wiki.save.note")}
               maxLength={300}
-              className="h-7 max-w-56 grow basis-32 max-sm:order-last max-sm:max-w-none max-sm:basis-full"
+              className="ml-auto min-w-0 flex-1 @xl:max-w-56"
               value={draft.note}
               onChange={(event) => draft.setNote(event.target.value)}
               onKeyDown={(event) => event.key === "Enter" && void draft.save()}
             />
-            <Button variant="ghost" size="sm" onClick={() => setDiscarding(true)}>
-              {t("wiki.save.discard")}
+            <Button
+              variant="ghost"
+              className="text-foreground"
+              aria-label={t("wiki.save.discard")}
+              onClick={() => setDiscarding(true)}
+            >
+              {t("wiki.save.discardShort")}
             </Button>
             <Button
-              size="sm"
               pending={draft.saving}
               disabled={draft.titleMissing || draft.tooLarge}
               onClick={() => void draft.save()}
             >
               {t("wiki.save.save")}
-              <ShortcutKeys id="save" decorative />
+              <ShortcutKeys id="save" decorative className="@max-xl:hidden" />
             </Button>
           </>
         )}

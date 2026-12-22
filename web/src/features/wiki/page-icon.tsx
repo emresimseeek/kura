@@ -60,13 +60,15 @@ export function PageIcon({ icon, className }: { icon: string; className?: string
   );
 }
 
-export function IconPicker({
-  value,
-  onChange,
-}: {
+interface IconPickerProps {
   value: string;
   onChange: (icon: string) => void;
-}) {
+  /** Outlined next to a field of a form. */
+  variant?: "ghost" | "outline";
+  edge?: "start";
+}
+
+export function IconPicker({ value, onChange, variant = "ghost", edge }: IconPickerProps) {
   const [open, setOpen] = useState(false);
 
   const choose = (icon: string) => {
@@ -77,11 +79,17 @@ export function IconPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="-ml-1.5" aria-label={t("wiki.icon.change")}>
-          <PageIcon icon={value} className="size-5" />
+        <Button
+          type="button"
+          variant={variant}
+          size="icon"
+          edge={edge}
+          aria-label={t("wiki.icon.change")}
+        >
+          <PageIcon icon={value} />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-64">
+      <PopoverContent align="start" className="w-auto">
         <div className="grid grid-cols-5 gap-1">
           {Object.entries(choices).map(([name, { Icon, label }]) => (
             <Button
@@ -99,7 +107,7 @@ export function IconPicker({
           ))}
         </div>
         {value !== "" && (
-          <Button variant="ghost" onClick={() => choose("")}>
+          <Button type="button" variant="ghost" onClick={() => choose("")}>
             {t("wiki.icon.remove")}
           </Button>
         )}

@@ -5,6 +5,7 @@ import {
   FilePlus,
   FolderInput,
   MoreHorizontal,
+  PencilLine,
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
@@ -29,11 +30,12 @@ interface PageActionsProps {
   page: PageNode;
   /** The page on screen. Trashing it goes back to the start of the wiki. */
   current: boolean;
+  size?: "icon-xs" | "icon-sm";
   className?: string;
 }
 
 /** The menu of a page, in the tree and on the page itself. Only for writers. */
-export function PageActions({ page, current, className }: PageActionsProps) {
+export function PageActions({ page, current, size = "icon-xs", className }: PageActionsProps) {
   const [dialog, setDialog] = useState<"new" | "move" | "archive" | "trash" | null>(null);
   const duplicate = useDuplicatePage();
   const update = useUpdatePage(page.id);
@@ -48,14 +50,14 @@ export function PageActions({ page, current, className }: PageActionsProps) {
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
-            size="icon-xs"
+            size={size}
             className={className}
             aria-label={t("wiki.page.actions", { title: page.title })}
           >
             <MoreHorizontal aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-48">
+        <DropdownMenuContent align="end" className="w-48">
           <DropdownMenuItem onSelect={() => setDialog("new")}>
             <FilePlus aria-hidden="true" />
             {t("wiki.page.addBelow")}
@@ -79,12 +81,19 @@ export function PageActions({ page, current, className }: PageActionsProps) {
             {t("wiki.page.duplicate")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
+          {page.state === "published" && (
+            <DropdownMenuItem onSelect={() => update.mutate({ state: "draft" })}>
+              <PencilLine aria-hidden="true" />
+              {t("wiki.page.makeDraft")}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             onSelect={() => (archived ? update.mutate({ archived: false }) : setDialog("archive"))}
           >
             {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
             {t(archived ? "wiki.page.unarchive" : "wiki.page.archive")}
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setDialog("trash")}>
             <Trash2 aria-hidden="true" />
             {t("wiki.page.trash")}

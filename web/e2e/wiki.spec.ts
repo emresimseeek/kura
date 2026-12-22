@@ -175,6 +175,74 @@ test("nests, moves, trashes and restores pages", async ({ page, api }) => {
   await expect(row("Guide")).toBeVisible();
 });
 
+test("goes on with the page read last, as long as it is there", async ({ page, api, browser }) => {
+  const project = await api.createProject();
+  await createPage(api, project, "First");
+  const second = await createPage(api, project, "Second");
+  const welcome = page.getByText("No page is open");
+  const title = page.getByRole("textbox", { name: "Title" });
+
+  await page.goto(addressOf(project));
+  await expect(welcome).toBeVisible();
+  await tree(page).getByRole("link", { name: "Second" }).click();
+  await expect(title).toHaveValue("Second");
+  await page.goto(`/w/${slug}/p/${project.key}/board`);
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Wiki", exact: true })
+    .click();
+  await expect(title).toHaveValue("Second");
+  await expect(page).toHaveURL(new RegExp(`${second.id}$`));
+
+  // Somebody else in another browser starts at the beginning.
+  const other = await signedIn(browser, member.email);
+  await other.goto(addressOf(project));
+  await expect(other.getByText("No page is open")).toBeVisible();
+  await other.context().close();
+
+  // On a phone the list of pages is the start.
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto(addressOf(project));
+  await expect(tree(page).getByRole("link", { name: "First" })).toBeVisible();
+  await expect(title).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await api.send("DELETE", `/pages/${second.id}`);
+  await page.goto(addressOf(project));
+  await expect(welcome).toBeVisible();
+});
+
+test("lists what can be added in one line, and a section only once it has something", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const issue = await api.createIssue(project, "Order cups");
+  const wikiPage = await createPage(api, project, "Supplies");
+  await page.goto(addressOf(project, wikiPage));
+  await expect(page.getByRole("heading", { name: "Comments" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Linked issues" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Files" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Link issue" }).click();
+  await page.getByPlaceholder("Search issues").fill("Order cups");
+  await page.getByRole("option", { name: "Order cups" }).click();
+  await expect(page.getByRole("region", { name: "Linked issues" })).toContainText(issue.key);
+  await page.getByRole("button", { name: `Unlink ${issue.key}` }).click();
+  await expect(page.getByRole("heading", { name: "Linked issues" })).toHaveCount(0);
+
+  await page.locator("input[type=file][aria-label='Add file']").setInputFiles({
+    name: "cups.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Twenty"),
+  });
+  await expect(page.getByRole("region", { name: "Files" })).toContainText("cups.txt");
+
+  await page.getByRole("button", { name: "Actions for Supplies" }).last().click();
+  await page.getByRole("menuitem", { name: "Make draft" }).click();
+  await expect(page.getByRole("button", { name: "Publish", exact: true })).toBeVisible();
+});
+
 test("lists what was deleted together once in the trash", async ({ page, api }) => {
   const project = await api.createProject();
   const manual = await createPage(api, project, `Manual ${project.key}`);
@@ -249,7 +317,7 @@ test("publishes a draft once its required sections are filled in", async ({ page
     await missing.getByRole("textbox", { name }).fill(`Our ${name.toLowerCase()}.`);
   }
   await missing.getByRole("button", { name: "Save and continue" }).click();
-  await expect(page.getByRole("button", { name: "Make draft" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
   const published = await api.get<WikiPage>(`/pages/${id}`);
   expect(published.state).toBe("published");
   expect(published.body).toContain("## Decision\n\nOur decision.");
@@ -264,7 +332,7 @@ test("publishes the text that is on the screen", async ({ page, api }) => {
   await page.keyboard.press("End");
   await page.keyboard.type(" and new");
   await page.getByRole("button", { name: "Publish", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Make draft" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
   expect(await api.get(`/pages/${wikiPage.id}`)).toMatchObject({
     state: "published",
     body: "Old and new",

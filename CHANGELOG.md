@@ -11,6 +11,14 @@ All notable changes are listed here. The format follows
 - More room at the edges of every screen, of dialogs and of the sidebar. It grows
   with the width of the window.
 - Calendar and timeline stand in a frame, and reports use the full width.
+- A wiki opens with the page you read last.
+- Wiki pages start with their text: watching, history and all other actions stand in
+  the top bar, and labels, issues and files are added in one line below the text. The
+  bar for unsaved changes stays in view.
+- A wiki is exported under Import and export in the settings of the workspace.
+- Sprints and releases line up: state, date, progress and buttons stand at the same
+  place in every row, and closed sprints begin with the newest.
+- Burndown and velocity stand side by side where there is room.
 
 ## [1.0.0] - 2026-12-22
 

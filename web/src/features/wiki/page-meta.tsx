@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Check, Paperclip, Plus, Trash2, X } from "lucide-react";
+import { Check, CircleDot, Paperclip, Tag, Trash2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { fileUrl } from "@/api/client";
 import { useLabels } from "@/api/labels";
@@ -11,6 +11,7 @@ import { FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
 import { ColorDot, LabelBadge } from "@/components/label-badge";
+import { innerRowClass, Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -26,47 +27,20 @@ import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { formatBytes } from "@/lib/format";
 import { commandFilter } from "@/lib/text";
+import { cn } from "@/lib/utils";
 import { PageIcon } from "./page-icon";
 import { useCanEdit, useWiki } from "./space";
 
-export function Section({
-  title,
-  action,
-  children,
-}: {
-  title: string;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="grid grid-cols-1 gap-1.5">
-      <div className="flex min-h-7 items-center justify-between gap-2">
-        <h2 className="font-medium">{title}</h2>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-const nothing = (text: string) => <p className="text-muted-foreground">{text}</p>;
-
+/** The labels of the page. More of them come from the line below the text. */
 export function PageLabels({ page }: { page: Page }) {
   const wiki = useWiki();
   const editable = useCanEdit(page);
   const labels = useLabels(wiki.workspaceId);
-  const update = useUpdatePage(page.id);
+  const toggle = useLabelToggle(page);
   const chosen = labels.data?.filter((label) => page.label_ids.includes(label.id)) ?? [];
-  const toggle = (id: string) =>
-    update.mutate({
-      label_ids: page.label_ids.includes(id)
-        ? page.label_ids.filter((item) => item !== id)
-        : [...page.label_ids, id],
-    });
-
-  if (!editable && chosen.length === 0) return null;
+  if (chosen.length === 0) return null;
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1">
       {chosen.map((label) => (
         <LabelBadge
           key={label.id}
@@ -74,35 +48,63 @@ export function PageLabels({ page }: { page: Page }) {
           onRemove={editable ? () => toggle(label.id) : undefined}
         />
       ))}
-      {editable && (
-        <Popover>
-          <PopoverTrigger asChild>
-            <Button variant="ghost" size="xs" edge={chosen.length === 0 ? "start" : undefined}>
-              <Plus aria-hidden="true" />
-              {t("wiki.labels.add")}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-60 p-0">
-            <Command filter={commandFilter}>
-              <CommandInput placeholder={t("wiki.labels.search")} />
-              <CommandList>
-                <CommandEmpty>{t("common.noResults")}</CommandEmpty>
-                {labels.data?.map((label) => (
-                  <CommandItem key={label.id} value={label.name} onSelect={() => toggle(label.id)}>
-                    <ColorDot color={label.color} />
-                    <span className="min-w-0 flex-1 truncate">{label.name}</span>
-                    {page.label_ids.includes(label.id) && (
-                      <Check aria-label={t("wiki.labels.chosen")} />
-                    )}
-                  </CommandItem>
-                ))}
-              </CommandList>
-            </Command>
-            <FormError error={labels.error} />
-          </PopoverContent>
-        </Popover>
-      )}
     </div>
+  );
+}
+
+function useLabelToggle(page: Page) {
+  const update = useUpdatePage(page.id);
+  return (id: string) =>
+    update.mutate({
+      label_ids: page.label_ids.includes(id)
+        ? page.label_ids.filter((item) => item !== id)
+        : [...page.label_ids, id],
+    });
+}
+
+/** What can be added to a page. Each thing then shows in its own place. */
+export function AddLine({ page }: { page: Page }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+      <span>{t("wiki.page.add")}</span>
+      <AddLabel page={page} />
+      <LinkIssue page={page} />
+      <AddFile page={page} />
+    </div>
+  );
+}
+
+function AddLabel({ page }: { page: Page }) {
+  const wiki = useWiki();
+  const labels = useLabels(wiki.workspaceId);
+  const toggle = useLabelToggle(page);
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="sm" aria-label={t("wiki.labels.add")}>
+          <Tag aria-hidden="true" />
+          {t("wiki.page.addLabel")}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-60 p-0">
+        <Command filter={commandFilter}>
+          <CommandInput placeholder={t("wiki.labels.search")} />
+          <CommandList>
+            <CommandEmpty>{t("common.noResults")}</CommandEmpty>
+            {labels.data?.map((label) => (
+              <CommandItem key={label.id} value={label.name} onSelect={() => toggle(label.id)}>
+                <ColorDot color={label.color} />
+                <span className="min-w-0 flex-1 truncate">{label.name}</span>
+                {page.label_ids.includes(label.id) && (
+                  <Check aria-label={t("wiki.labels.chosen")} />
+                )}
+              </CommandItem>
+            ))}
+          </CommandList>
+        </Command>
+        <FormError error={labels.error} />
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -110,12 +112,19 @@ type LinkedIssue = Page["issues"][number];
 
 export function LinkedIssues({ page }: { page: Page }) {
   const editable = useCanEdit(page);
+  if (page.issues.length === 0) return null;
+  const removable = editable && page.issues.some((issue) => canUnlink(issue.origin));
   return (
-    <Section title={t("wiki.issues.title")} action={editable && <LinkIssue page={page} />}>
-      {page.issues.length === 0 && nothing(t("wiki.issues.empty"))}
+    <Section title={t("wiki.issues.title")}>
       <ul>
         {page.issues.map((issue) => (
-          <IssueRow key={issue.id} pageId={page.id} issue={issue} editable={editable} />
+          <IssueRow
+            key={issue.id}
+            pageId={page.id}
+            issue={issue}
+            editable={editable}
+            removable={removable}
+          />
         ))}
       </ul>
     </Section>
@@ -123,40 +132,46 @@ export function LinkedIssues({ page }: { page: Page }) {
 }
 
 /** A link that comes from the text stays until the mention is removed. */
-const removable = (origin: PageIssueOrigin) => origin !== "mention";
+const canUnlink = (origin: PageIssueOrigin) => origin !== "mention";
 
 interface IssueRowProps {
   pageId: string;
   issue: LinkedIssue;
   editable: boolean;
+  /** Another row has a button at the end, so this one keeps the place for it. */
+  removable: boolean;
 }
 
-function IssueRow({ pageId, issue, editable }: IssueRowProps) {
+function IssueRow({ pageId, issue, editable, removable }: IssueRowProps) {
   const project = useProjectDetail(issue.project_id);
   const link = usePageIssueLink(pageId);
   const status = project.data?.statuses.find((item) => item.id === issue.status_id);
   return (
-    <li className="group flex min-h-8 items-center gap-2">
+    <li className="flex items-center gap-2">
       <button
         type="button"
         onClick={() => openIssue(issue.key)}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(innerRowClass, "w-auto flex-1")}
       >
-        {status && <StatusIcon status={status} decorative />}
-        <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{issue.key}</span>
+        {status ? <StatusIcon status={status} decorative /> : <span className="size-4 shrink-0" />}
+        <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+          {issue.key}
+        </span>
         <span className="min-w-0 flex-1 truncate">{issue.title}</span>
         {status && <span className="shrink-0 text-muted-foreground text-xs">{status.name}</span>}
       </button>
-      {editable && removable(issue.origin) && (
-        <IconButton
-          size="icon-xs"
-          edge="end"
-          label={t("wiki.issues.unlink", { key: issue.key })}
-          onClick={() => link.mutate({ issueId: issue.id, linked: false })}
-        >
-          <X aria-hidden="true" />
-        </IconButton>
-      )}
+      {removable &&
+        (editable && canUnlink(issue.origin) ? (
+          <IconButton
+            edge="end"
+            label={t("wiki.issues.unlink", { key: issue.key })}
+            onClick={() => link.mutate({ issueId: issue.id, linked: false })}
+          >
+            <X aria-hidden="true" />
+          </IconButton>
+        ) : (
+          <span className="-mr-1.5 size-7 shrink-0" />
+        ))}
     </li>
   );
 }
@@ -172,12 +187,12 @@ function LinkIssue({ page }: { page: Page }) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="xs" edge="end">
-          <Plus aria-hidden="true" />
-          {t("wiki.issues.link")}
+        <Button variant="ghost" size="sm" aria-label={t("wiki.issues.link")}>
+          <CircleDot aria-hidden="true" />
+          {t("wiki.page.addIssue")}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 p-0">
+      <PopoverContent align="start" collisionPadding={16} className="w-80 p-0">
         <Command {...active} shouldFilter={false} loop>
           <CommandInput
             value={search}
@@ -196,7 +211,7 @@ function LinkIssue({ page }: { page: Page }) {
                   setSearch("");
                 }}
               >
-                <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
                   {issue.key}
                 </span>
                 <span className="truncate">{issue.title}</span>
@@ -210,18 +225,15 @@ function LinkIssue({ page }: { page: Page }) {
   );
 }
 
+/** The pages whose text leads here. */
 export function LinkedFrom({ page }: { page: Page }) {
+  if (page.linked_from.length === 0) return null;
   return (
     <Section title={t("wiki.linkedFrom.title")}>
-      {page.linked_from.length === 0 && nothing(t("wiki.linkedFrom.empty"))}
       <ul>
         {page.linked_from.map((from) => (
           <li key={from.id}>
-            <Link
-              to="/p/$id"
-              params={{ id: from.id }}
-              className="flex min-h-8 items-center gap-2 rounded-md outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-            >
+            <Link to="/p/$id" params={{ id: from.id }} className={innerRowClass}>
               <PageIcon icon={from.icon} />
               <span className="truncate">{from.title}</span>
             </Link>
@@ -232,60 +244,63 @@ export function LinkedFrom({ page }: { page: Page }) {
   );
 }
 
-export function PageFiles({ page }: { page: Page }) {
-  const editable = useCanEdit(page);
-  const { upload, remove } = usePageFiles(page.id);
-  const [removing, setRemoving] = useState<StoredFile | null>(null);
+function AddFile({ page }: { page: Page }) {
+  const { upload } = usePageFiles(page.id);
   const input = useRef<HTMLInputElement>(null);
   return (
-    <Section
-      title={t("wiki.files.title")}
-      action={
-        editable && (
-          <>
-            <input
-              ref={input}
-              type="file"
-              className="hidden"
-              aria-label={t("wiki.files.add")}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) upload.mutate(file);
-                event.target.value = "";
-              }}
-            />
-            <Button
-              variant="ghost"
-              size="xs"
-              edge="end"
-              pending={upload.isPending}
-              onClick={() => input.current?.click()}
-            >
-              <Paperclip aria-hidden="true" />
-              {t("wiki.files.add")}
-            </Button>
-          </>
-        )
-      }
-    >
-      <FormError error={upload.error} />
-      {page.files.length === 0 && nothing(t("wiki.files.empty"))}
+    <>
+      <input
+        ref={input}
+        type="file"
+        className="hidden"
+        aria-label={t("wiki.files.add")}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) upload.mutate(file);
+          event.target.value = "";
+        }}
+      />
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={t("wiki.files.add")}
+        pending={upload.isPending}
+        onClick={() => input.current?.click()}
+      >
+        <Paperclip aria-hidden="true" />
+        {t("wiki.page.addFile")}
+      </Button>
+      {upload.error && (
+        <div className="basis-full">
+          <FormError error={upload.error} />
+        </div>
+      )}
+    </>
+  );
+}
+
+export function PageFiles({ page }: { page: Page }) {
+  const editable = useCanEdit(page);
+  const { remove } = usePageFiles(page.id);
+  const [removing, setRemoving] = useState<StoredFile | null>(null);
+  if (page.files.length === 0) return null;
+  return (
+    <Section title={t("wiki.files.title")}>
       <ul>
         {page.files.map((file) => (
-          <li key={file.id} className="flex min-h-8 items-center gap-2">
+          <li key={file.id} className="flex min-h-9 items-center gap-2">
             <a
               href={fileUrl(file.id, { download: true })}
               download
-              className="min-w-0 flex-1 truncate rounded-sm underline decoration-foreground/30 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className="min-w-0 truncate rounded-sm underline decoration-foreground/30 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
               {file.name}
             </a>
-            <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+            <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums">
               {formatBytes(file.size)}
             </span>
             {editable && (
               <IconButton
-                size="icon-xs"
                 edge="end"
                 label={t("wiki.files.remove", { name: file.name })}
                 onClick={() => setRemoving(file)}

@@ -77,7 +77,8 @@ function History({ page, onDone }: { page: Page; onDone: () => void }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 sm:flex-row">
-      <ul className="max-h-40 shrink-0 overflow-y-auto sm:max-h-none sm:w-56">
+      {/* The text stands on the edge of the dialog, the fill of the chosen version 8 px outside. */}
+      <ul className="-mx-2 max-h-40 shrink-0 overflow-y-auto sm:max-h-none sm:w-60">
         {revisions.data.map((item) => (
           <li key={item.revision}>
             <button
@@ -188,7 +189,7 @@ function Comparison({ page, revision, previous, onDone }: ComparisonProps) {
           type="single"
           variant="outline"
           size="sm"
-          className="flex-wrap"
+          spacing={0}
           value={mode}
           onValueChange={(value) => value && setMode(value as "previous" | "current")}
           aria-label={t("wiki.history.compare")}

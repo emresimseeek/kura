@@ -1,4 +1,5 @@
 import { findOffEdges } from "./edges";
+import { slug } from "./env";
 import { screens } from "./screens";
 import { expect, test } from "./test";
 
@@ -25,5 +26,19 @@ for (const width of [1440, 375]) {
         expect(await page.evaluate(findOffEdges)).toEqual([]);
       });
     }
+
+    test("shares its edges: an open wiki page", async ({ page, api }) => {
+      const project = await api.createProject();
+      const issue = await api.createIssue(project, "Order cups");
+      const create = (title: string, fields: object) =>
+        api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, { title, ...fields });
+      const guide = await create("Guide", {});
+      const body = `## Plan\n\nSee ${issue.key} and [the guide](/p/${guide.id}).\n\n### Details\n`;
+      const open = await create("Launch", { parent_id: guide.id, body, state: "draft" });
+      await page.goto(`/w/${slug}/p/${project.key}/wiki/${open.id}`);
+      await expect(page.getByRole("region", { name: "Linked issues" })).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      expect(await page.evaluate(findOffEdges)).toEqual([]);
+    });
   });
 }

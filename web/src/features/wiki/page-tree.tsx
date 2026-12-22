@@ -11,9 +11,8 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { Archive, ChevronRight, Download, ListX, type LucideIcon, Plus } from "lucide-react";
+import { Archive, ChevronRight, ListX, type LucideIcon, PencilLine, Plus } from "lucide-react";
 import { useId, useState } from "react";
-import { apiUrl } from "@/api/client";
 import type { PageNode } from "@/api/types";
 import { useMovePage, usePages } from "@/api/wiki";
 import { EmptyState } from "@/components/empty-state";
@@ -57,7 +56,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
   const [showArchived, setShowArchived] = useState(false);
   const [onlyIncomplete, setOnlyIncomplete] = useState(false);
   const [creating, setCreating] = useState(false);
-  const pages = usePages(wiki.spaceId, showArchived);
+  const pages = usePages(wiki.spaceId, true);
   const move = useMovePage();
   const [target, setTarget] = useState<Target | null>(null);
   // Mouse and touch only. The keyboard uses "Move to" in the menu of a page.
@@ -65,7 +64,9 @@ export function PageTree({ currentId }: { currentId?: string }) {
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } }),
   );
-  const list = pages.data ?? [];
+  const all = pages.data ?? [];
+  const someArchived = all.some((page) => page.archived_at !== null);
+  const list = showArchived ? all : all.filter((page) => page.archived_at === null);
   // Incomplete pages are found faster without the pages around them.
   const filtered = wiki.standardsOn && onlyIncomplete;
   const incomplete = list.filter((page) => page.standard_missing.length > 0);
@@ -99,18 +100,8 @@ export function PageTree({ currentId }: { currentId?: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b px-(--gutter)">
+      <div data-edges="" className="flex h-9 shrink-0 items-center gap-2 border-b px-(--gutter)">
         <h2 className="min-w-0 flex-1 truncate font-medium">{t("wiki.tree.title")}</h2>
-        <Button variant="ghost" size="icon-sm" asChild>
-          <a
-            href={apiUrl(`/spaces/${wiki.spaceId}/export`)}
-            download
-            aria-label={t("wiki.tree.export")}
-            title={t("wiki.tree.export")}
-          >
-            <Download aria-hidden="true" />
-          </a>
-        </Button>
         {wiki.canWrite && (
           <IconButton edge="end" label={t("wiki.page.new")} onClick={() => setCreating(true)}>
             <Plus aria-hidden="true" />
@@ -119,11 +110,12 @@ export function PageTree({ currentId }: { currentId?: string }) {
       </div>
       <nav
         aria-label={t("wiki.tree.title")}
-        className="min-h-0 flex-1 overflow-y-auto px-[calc(var(--gutter)-0.25rem)] pt-2 pb-6 *:[--gutter:0.25rem]"
+        data-edges=""
+        className="min-h-0 flex-1 overflow-y-auto px-(--gutter) pt-2 pb-6 *:[--gutter:0px]"
       >
         {pages.isPending && <ListSkeleton rows={6} className="divide-y-0" />}
         {pages.isError && <ErrorState error={pages.error} onRetry={() => void pages.refetch()} />}
-        {pages.data?.length === 0 && (
+        {pages.data && list.length === 0 && (
           <EmptyState
             title={t("wiki.tree.empty")}
             description={t("wiki.tree.emptyDescription")}
@@ -137,7 +129,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
           />
         )}
         {filtered && list.length > 0 && incomplete.length === 0 && (
-          <p className="px-2 py-1.5 text-muted-foreground">{t("standards.filter.noPages")}</p>
+          <p className="py-1 text-muted-foreground">{t("standards.filter.noPages")}</p>
         )}
         <DndContext
           sensors={sensors}
@@ -146,7 +138,8 @@ export function PageTree({ currentId }: { currentId?: string }) {
           onDragCancel={() => setTarget(null)}
           onDragEnd={drop}
         >
-          <ul className="grid grid-cols-1 gap-px">
+          {/* The arrows stand on the edge, the fill of the open page 8 px outside. */}
+          <ul className="-mx-2 grid grid-cols-1 gap-px">
             {tree.map((node) => (
               <TreeItem
                 key={node.page.id}
@@ -159,20 +152,24 @@ export function PageTree({ currentId }: { currentId?: string }) {
           </ul>
         </DndContext>
       </nav>
-      <div className="grid shrink-0 gap-2 border-t px-(--gutter) py-2">
-        {wiki.standardsOn && (
-          <TreeOption
-            label={t("standards.filter.pages")}
-            checked={onlyIncomplete}
-            onChange={setOnlyIncomplete}
-          />
-        )}
-        <TreeOption
-          label={t("wiki.tree.showArchived")}
-          checked={showArchived}
-          onChange={setShowArchived}
-        />
-      </div>
+      {(wiki.standardsOn || someArchived) && (
+        <div data-edges="" className="grid shrink-0 gap-2 border-t px-(--gutter) py-2">
+          {wiki.standardsOn && (
+            <TreeOption
+              label={t("standards.filter.pages")}
+              checked={onlyIncomplete}
+              onChange={setOnlyIncomplete}
+            />
+          )}
+          {someArchived && (
+            <TreeOption
+              label={t("wiki.tree.showArchived")}
+              checked={showArchived}
+              onChange={setShowArchived}
+            />
+          )}
+        </div>
+      )}
       <NewPageDialog parentId={creating ? "" : null} onClose={() => setCreating(false)} />
     </div>
   );
@@ -224,8 +221,7 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         }}
         {...drag.listeners}
         className={cn(
-          "group relative flex h-8 items-center gap-1 rounded-md hover:bg-muted",
-          !wiki.canWrite && "pr-1",
+          "group relative flex h-8 items-center rounded-md px-1 hover:bg-muted",
           page.id === currentId && "bg-muted font-medium",
           drag.isDragging && "opacity-50",
           zone === "inside" && "outline-2 outline-ring",
@@ -258,11 +254,11 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           draggable={false}
           title={page.title}
           aria-current={page.id === currentId ? "page" : undefined}
-          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="ml-1 flex h-full min-w-0 flex-1 items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <PageIcon icon={page.icon} />
           <span className="truncate">{page.title}</span>
-          {page.state === "draft" && <Mark>{t("wiki.state.draft")}</Mark>}
+          {page.state === "draft" && <IconMark icon={PencilLine} label={t("wiki.state.draft")} />}
           {page.standard_missing.length > 0 && <IncompleteMark page={page} />}
           {page.archived_at !== null && (
             <IconMark icon={Archive} label={t("wiki.state.archived")} />
@@ -277,7 +273,8 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         )}
       </div>
       {open && children.length > 0 && (
-        <ul className="ml-3 grid grid-cols-1 gap-px border-l pl-1">
+        // 24 px for each level, with a line below the middle of the arrow.
+        <ul className="relative grid grid-cols-1 gap-px pl-6 before:absolute before:inset-y-0 before:left-4 before:w-px before:bg-border">
           {children.map((child) => (
             <TreeItem
               key={child.page.id}
@@ -305,14 +302,6 @@ function IconMark({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
     <span title={label} className="shrink-0 text-muted-foreground">
       <Icon aria-hidden="true" className="size-3.5" />
       <span className="sr-only">{label}</span>
-    </span>
-  );
-}
-
-function Mark({ children }: { children: string }) {
-  return (
-    <span className="shrink-0 rounded-md border px-1 font-normal text-muted-foreground text-xs">
-      {children}
     </span>
   );
 }
