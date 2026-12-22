@@ -8,6 +8,8 @@ services:
     # To build from a source checkout instead, uncomment and run "docker compose build".
     # build: .
     restart: unless-stopped
+    # Longer than Kura waits for running requests.
+    stop_grace_period: 20s
     ports:
       # Reachable from this machine only. Put a reverse proxy in front for others.
       - "127.0.0.1:8080:8080"
