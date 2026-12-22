@@ -146,7 +146,7 @@ func gitNeeds(ctx context.Context, q *store.Q, a Actor, visible []string) ([]Git
 	f.add(levelSQL + " > 1")
 	return out, q.Select(ctx, &out, `SELECT project_id, issues, later FROM (SELECT p.id AS project_id, p.rank,
 			(SELECT COUNT(*) FROM git_issues gi JOIN project_repos pr ON pr.id = gi.project_repo_id WHERE pr.project_id = p.id AND pr.enabled AND gi.place = 'waiting') AS issues,
-			(SELECT COUNT(*) FROM git_issues gi JOIN issues i ON i.id = gi.issue_id WHERE i.project_id = p.id AND i.deleted_at IS NULL AND (gi.outside AND gi.revision > gi.accepted_revision
+			(SELECT COUNT(*) FROM git_issues gi JOIN issues i ON i.id = gi.issue_id WHERE i.project_id = p.id AND i.deleted_at IS NULL AND (gi.outside AND gi.revision > COALESCE(gi.accepted_revision, gi.revision)
 				OR EXISTS (SELECT 1 FROM git_comments gc WHERE gc.git_issue_id = gi.id AND gc.waiting_body IS NOT NULL AND gc.place <> 'declined'))) AS later
 		FROM projects p `+projectJoins+` WHERE `+f.String()+`) box WHERE issues + later > 0 ORDER BY rank, project_id`, f.args...)
 }

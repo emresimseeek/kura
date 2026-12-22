@@ -453,9 +453,9 @@ func issueGitHub(ctx context.Context, q *store.Q, issueID string, decides bool) 
 	var out []IssueGitHub
 	if err := q.Select(ctx, &out, `SELECT gr.name AS repo, gi.number, gi.url, gi.author, gi.state, gi.state_reason, gi.closed_at, gi.title_from, gi.text_from, gi.refused, gi.gone, gi.gone_at,
 		gi.follows AND pr.enabled AND pr.follows_issues AND pr.project_id = i.project_id AS follows,
-		gi.revision > gi.accepted_revision AND NOT gi.outside AS differs,
+		gi.revision > COALESCE(gi.accepted_revision, gi.revision) AND NOT gi.outside AS differs,
 		(SELECT COUNT(*) FROM git_comments gc WHERE gc.git_issue_id = gi.id AND gc.waiting_body IS NOT NULL AND gc.place <> 'declined')
-			+ CASE WHEN gi.revision > gi.accepted_revision AND gi.outside THEN 1 ELSE 0 END AS waiting
+			+ CASE WHEN gi.revision > COALESCE(gi.accepted_revision, gi.revision) AND gi.outside THEN 1 ELSE 0 END AS waiting
 		FROM git_issues gi JOIN issues i ON i.id = gi.issue_id JOIN project_repos pr ON pr.id = gi.project_repo_id JOIN git_repos gr ON gr.id = pr.repo_id WHERE gi.issue_id = ?`, issueID); err != nil || len(out) == 0 {
 		return nil, err
 	}

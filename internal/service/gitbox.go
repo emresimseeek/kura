@@ -166,7 +166,7 @@ func (s *Service) GitHubBox(ctx context.Context, a Actor, projectID, state strin
 // laterTexts lists the issues for which something of a stranger waits.
 func laterTexts(ctx context.Context, q *store.Q, where string, args ...any) ([]GitBoxLater, error) {
 	out := []GitBoxLater{}
-	return out, q.Select(ctx, &out, `SELECT issue_id, key, title, text_waits, comments FROM (SELECT i.id AS issue_id, p.key || '-' || i.number AS key, i.title, (gi.outside AND gi.revision > gi.accepted_revision) AS text_waits, gi.changed_at,
+	return out, q.Select(ctx, &out, `SELECT issue_id, key, title, text_waits, comments FROM (SELECT i.id AS issue_id, p.key || '-' || i.number AS key, i.title, (gi.outside AND gi.revision > COALESCE(gi.accepted_revision, gi.revision)) AS text_waits, gi.changed_at,
 			(SELECT COUNT(*) FROM git_comments gc WHERE gc.git_issue_id = gi.id AND gc.waiting_body IS NOT NULL AND gc.place <> 'declined') AS comments
 		FROM git_issues gi JOIN issues i ON i.id = gi.issue_id JOIN projects p ON p.id = i.project_id WHERE i.deleted_at IS NULL AND `+where+`) later
 		WHERE text_waits OR comments > 0 ORDER BY changed_at DESC, issue_id LIMIT 100`, args...)
