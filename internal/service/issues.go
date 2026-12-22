@@ -1731,6 +1731,16 @@ func (is Issue) repeatsFrom() string { return firstNonEmpty(deref(is.DueDate), d
 // repeatIssue creates the next copy of a recurring issue that was just done.
 // day is its RecurrenceDay.
 func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Project, done Issue, rule string, day *int) error {
+	if done.StartDate != nil {
+		// A start that Kura set tells when this one began, not what was planned.
+		var via string
+		if err := q.Get(ctx, &via, `SELECT COALESCE((SELECT via FROM events WHERE issue_id = ? AND field = 'start_date' ORDER BY id DESC LIMIT 1), '')`, done.ID); err != nil {
+			return err
+		}
+		if via == systemActor.Via {
+			done.StartDate = nil
+		}
+	}
 	today := time.Now().Format(time.DateOnly)
 	from := firstNonEmpty(done.repeatsFrom(), today)
 	if day == nil {

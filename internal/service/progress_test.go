@@ -206,6 +206,71 @@ func TestKeysGiveDueDates(t *testing.T) {
 	})
 }
 
+// What is over at once never got a start by itself.
+func TestKeysFinishWithDates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.at("2027-03-01T12:00:00Z")
+		done := ptr(e.p.status("Done"))
+		is, person, over := e.issue("Work", IssueInput{}), e.issue("Person", IssueInput{}), e.issue("Over", IssueInput{StatusID: done})
+		part := must(e.CreateIssue(ctx, e.owner, e.p.ID, IssueInput{Title: ptr("Part"), TypeID: ptr(e.p.kind("Subtask")), ParentID: &is.ID}))(t)
+		other := e.project("Other", "OTH")
+		moves := e.issueIn(other.ID, "Moves")
+		e.aged()
+		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
+		// The caller of the transfer may write in both projects.
+		bot := e.agent(e.owner, "Bot")
+
+		err := skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: done}))
+		if e.lacks(err, "start_date", "due_date"); !strings.Contains(err.Error(), "Give start_date and due_date in the same call") {
+			t.Errorf("%q does not say what to do", err)
+		}
+		err = skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: done, DueDate: ptr("2027-03-01")}))
+		if e.lacks(err, "start_date"); !strings.Contains(err.Error(), "Give start_date in the same call") {
+			t.Errorf("%q does not say what to do", err)
+		}
+		e.lacks(skip(e.TransferIssue(ctx, bot, moves.ID, TransferInput{ProjectID: e.p.ID, StatusID: done})), "start_date", "due_date")
+		must(e.UpdateIssue(ctx, bot, part.ID, IssueInput{StatusID: done}))(t)
+		must(e.UpdateIssue(ctx, bot, over.ID, IssueInput{Title: ptr("Over, and clear")}))(t)
+		must(e.UpdateIssue(ctx, e.owner, person.ID, IssueInput{StatusID: done}))(t)
+		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: done, StartDate: ptr("2027-02-27"), DueDate: ptr("2027-02-28")}))(t)
+
+		// A start that was planned earlier does not let a key promise a day that has passed.
+		late := e.issue("Late", IssueInput{StartDate: ptr("2027-02-01")})
+		begin := IssueInput{StatusID: ptr(e.p.status("In Progress")), DueDate: ptr("2027-02-20")}
+		e.refused(skip(e.UpdateIssue(ctx, bot, late.ID, begin)), "invalid")
+		must(e.UpdateIssue(ctx, e.owner, late.ID, begin))(t)
+	})
+}
+
+// The day on which work happened to begin is no plan for the next time.
+func TestRecurringAfterStartBySystem(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.at("2031-06-05T12:00:00Z")
+		next := func(title string, in IssueInput) IssueDetail {
+			t.Helper()
+			in.Recurrence = ptr("1w")
+			is := e.issue(title, in)
+			for _, status := range []string{"In Progress", "Done"} {
+				must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: ptr(e.p.status(status))}))(t)
+			}
+			if got := e.load(is.ID).StartDate; got == nil {
+				t.Fatalf("%s got no start date", title)
+			}
+			var id string
+			e.ok(e.DB.Q().Get(ctx, &id, `SELECT id FROM issues WHERE title = ? AND id <> ?`, title, is.ID))
+			return e.load(id)
+		}
+		if is := next("Late", IssueInput{DueDate: ptr("2031-06-01")}); is.StartDate != nil || deref(is.DueDate) != "2031-06-08" {
+			t.Errorf("the next one after a late start is from %v to %v", is.StartDate, is.DueDate)
+		}
+		if is := next("Undated", IssueInput{}); is.StartDate != nil || is.DueDate == nil {
+			t.Errorf("the next one of an undated issue is from %v to %v", is.StartDate, is.DueDate)
+		}
+	})
+}
+
 func TestSecondsTaken(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

@@ -684,7 +684,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   `1w:mon,thu`. When the issue reaches `done`, the next one is created in the default
   status with the same title, description, type, priority, assignee, reporter, parent,
   estimate, labels and custom fields. Its due date is the next one in the future, and the
-  start date keeps its distance. A monthly issue for the 31st is due on the last day of a shorter
+  start date keeps its distance, unless it was only set because the work began. A monthly issue for the 31st is due on the last day of a shorter
   month and on the 31st again after it. The rule moves to the new issue, so reopening the old one
   creates nothing. "Today" follows the server's time zone. No agent is started for the copy.
 - Assigning an issue to an agent, in any way, sets `queued` and writes `agent.assigned`. If the
