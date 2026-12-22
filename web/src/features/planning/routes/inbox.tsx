@@ -181,7 +181,7 @@ export default function InboxRoute() {
         </div>
         {workspaces.length > 1 && (
           <Choice
-            className="@max-xl:flex-1"
+            className="@max-xl:flex-[1_1_8rem]"
             label={t("planning.inbox.workspace")}
             value={filter ?? "all"}
             onChange={(value) => setFilter(value === "all" ? undefined : value)}
