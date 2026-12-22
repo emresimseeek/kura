@@ -458,6 +458,9 @@ type IssueFilter struct {
 	StartTo      string   `query:"start_to"`
 	StartDate    string   `query:"start_date" enum:"none,any" doc:"Without or with a start date"`
 	Standard     string   `query:"standard" enum:"incomplete,complete"`
+	Ready        bool     `query:"ready" doc:"Only issues that somebody can take now: planned, not blocked, without an assignee, complete, and no epic"`
+	Blocked      string   `query:"blocked" enum:"true,false" doc:"Whether an open issue that the caller can read blocks it"`
+	AgentState   []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting or none"`
 	UpdatedSince int64    `query:"updated_since"`
 	Archived     bool     `query:"archived" doc:"Only archived issues"`
 	Deleted      bool     `query:"deleted" doc:"Only issues in the trash"`
@@ -610,6 +613,16 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 			}
 			return inTable("issue_releases", "release_id")(alt, values)
 		}},
+		{in.AgentState, func(alt *filter, values []string) error {
+			if slices.Contains(values, "none") {
+				alt.add("i.agent_state IS NULL")
+				values = slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "none" })
+			}
+			if len(values) == 0 {
+				return nil
+			}
+			return known("state of an agent", "i.agent_state", agentStates...)(alt, values)
+		}},
 	} {
 		if err := f.choice(c.values, c.build); err != nil {
 			return err
@@ -644,10 +657,42 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 			return invalid("Unknown " + p.name + " " + p.value)
 		}
 	}
+	if in.Ready {
+		f.ready(visible)
+	}
+	switch in.Blocked {
+	case "":
+	case "true", "false":
+		f.blocked(in.Blocked == "true", visible)
+	default:
+		return invalid("blocked is true or false")
+	}
 	if in.UpdatedSince > 0 {
 		f.add("i.updated_at >= ?", in.UpdatedSince)
 	}
 	return nil
+}
+
+// ready leaves the issues that somebody can take now. An epic is a goal with
+// tasks below it, so nobody takes it as work.
+func (f *filter) ready(visible []string) {
+	f.add(`i.assignee_id IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND i.standard_missing IS NULL`)
+	f.add(`(SELECT st.category FROM statuses st WHERE st.id = i.status_id) = 'todo'`)
+	f.add(`(SELECT ty.level FROM issue_types ty WHERE ty.id = i.type_id) <> 'epic'`)
+	f.blocked(false, visible)
+}
+
+// blocked compares like checkBlocked: issues in projects that the caller cannot
+// see block nothing.
+func (f *filter) blocked(want bool, visible []string) {
+	var by filter
+	by.in("b.project_id", visible)
+	not := ""
+	if !want {
+		not = "NOT "
+	}
+	f.add(not+`EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
+		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND `+by.String()+`)`, by.args...)
 }
 
 // fieldConditions adds the filters on custom fields. A field the caller cannot

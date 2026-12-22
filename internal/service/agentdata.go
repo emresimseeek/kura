@@ -20,6 +20,8 @@ const (
 	agentWaiting = "waiting"
 )
 
+var agentStates = []string{agentNeedsApproval, agentQueued, agentWorking, agentNotStarted, agentQuiet, agentWaiting}
+
 const (
 	maxAgentText = 4000
 

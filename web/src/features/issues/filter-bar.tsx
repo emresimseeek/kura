@@ -20,6 +20,7 @@ import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
+  agentStates,
   categories,
   changeFilters,
   type FilterName,
@@ -68,6 +69,7 @@ type ListName =
   | "sprint_id"
   | "parent_id"
   | "release_id"
+  | "agent_state"
   | `field.${string}`;
 type EmptyName = `field_empty.${string}`;
 /** A filter for whether there is a value at all. */
@@ -86,8 +88,15 @@ type Dimension = { label: string } & (
       type: "date" | "number";
     }
   | { kind: "text"; name: `field.${string}`; presence: EmptyName }
-  | { kind: "standard"; name: "standard" }
+  | { kind: "choice"; name: "standard" | "ready"; choices: Choice[] }
 );
+
+/** One answer of a dimension, with the filters that ask for it. */
+interface Choice {
+  value: string;
+  label: string;
+  filters: Pick<IssueFilters, "standard" | "ready" | "blocked">;
+}
 
 /** Every filter that belongs to a dimension. */
 function namesOf(dimension: Dimension): FilterName[] {
@@ -98,10 +107,15 @@ function namesOf(dimension: Dimension): FilterName[] {
       return [dimension.name, dimension.end, dimension.presence];
     case "text":
       return [dimension.name, dimension.presence];
-    case "standard":
-      return [dimension.name];
+    case "choice":
+      return dimension.choices.flatMap((choice) => Object.keys(choice.filters) as FilterName[]);
   }
 }
+
+const chosenOf = (choices: Choice[], filters: IssueFilters) =>
+  choices.find((choice) =>
+    Object.entries(choice.filters).every(([name, value]) => filters[name as FilterName] === value),
+  );
 
 const isActive = (dimension: Dimension, filters: IssueFilters) =>
   namesOf(dimension).some((name) => filters[name] !== undefined);
@@ -334,12 +348,36 @@ function useDimensions(
       type: "date",
       label: t("issues.field.start"),
     },
+    {
+      kind: "choice",
+      name: "ready",
+      label: t("issues.filter.start"),
+      choices: [
+        { value: "ready", label: t("issues.filter.ready"), filters: { ready: true } },
+        { value: "blocked", label: t("issues.filter.blocked"), filters: { blocked: true } },
+        { value: "free", label: t("issues.filter.notBlocked"), filters: { blocked: false } },
+      ],
+    },
+    {
+      kind: "options",
+      name: "agent_state",
+      label: t("common.agent"),
+      options: [
+        ...agentStates.map((state) => ({ value: state, label: t(`issues.agent.${state}`) })),
+        { ...none(t("issues.filter.noAgent")), value: "none" },
+      ],
+    },
     ...(standards
       ? [
           {
-            kind: "standard" as const,
+            kind: "choice" as const,
             name: "standard" as const,
             label: t("issues.filter.standard"),
+            choices: (["incomplete", "complete"] as const).map((standard) => ({
+              value: standard,
+              label: t(`issues.filter.${standard}`),
+              filters: { standard },
+            })),
           },
         ]
       : []),
@@ -644,19 +682,24 @@ function FilterPanel({
     onChange(changeFilters(filters, next));
 
   switch (dimension.kind) {
-    case "standard":
+    case "choice": {
+      const { choices } = dimension;
+      const chosen = chosenOf(choices, filters);
       return (
         <OptionList
           label={dimension.label}
-          options={(["incomplete", "complete"] as const).map((value) => ({
-            value,
-            label: t(`issues.filter.${value}`),
-          }))}
-          value={filters.standard ? [filters.standard] : []}
-          onChange={([standard]) => change({ standard })}
+          options={choices.map(({ value, label }) => ({ value, label }))}
+          value={chosen ? [chosen.value] : []}
+          onChange={([next]) =>
+            change({
+              ...cleared(dimension),
+              ...choices.find((choice) => choice.value === next)?.filters,
+            })
+          }
           onDone={onDone}
         />
       );
+    }
     case "options": {
       const { name, presence, options, single } = dimension;
       const { values, negated } = splitNegation(filters[name]);
@@ -761,7 +804,9 @@ function PresenceToggle({
 
 /** What a filter asks for, in words. */
 function describe(dimension: Dimension, filters: IssueFilters): string {
-  if (dimension.kind === "standard") return t(`issues.filter.${filters.standard ?? "complete"}`);
+  if (dimension.kind === "choice") {
+    return chosenOf(dimension.choices, filters)?.label ?? t("issues.filter.unknown");
+  }
   const presence = dimension.presence && presenceOf(filters, dimension.presence);
   if (presence) return presenceText(presence);
   if (dimension.kind === "text") return `“${filters[dimension.name]?.join(", ") ?? ""}”`;

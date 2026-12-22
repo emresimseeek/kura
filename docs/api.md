@@ -550,7 +550,7 @@ List query: `project_id`, `key`, `q`, `status_id`, `category`, `type_id`, `prior
 (`none` and `me` work), `label_id`, `sprint_id` (`none`, `active`), `parent_id` (`none`), `release_id` (`none`),
 `field.FIELD_ID`, `field_from.FIELD_ID`, `field_to.FIELD_ID`, `field_empty.FIELD_ID`, `due_from`, `due_to`, `due_date`
 (`none`, `any`), `start_from`, `start_to`, `start_date` (`none`, `any`), `standard` (`incomplete`, `complete`),
-`updated_since`, `archived`, `deleted`, `sort`
+`ready` (`true`), `blocked` (`true`, `false`), `agent_state` (a state or `none`), `updated_since`, `archived`, `deleted`, `sort`
 (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`), `order` (`asc`, `desc`),
 `limit` (default 200, at most 5000), `offset`.
 Multi-value filters are comma separated.
@@ -565,6 +565,9 @@ Multi-value filters are comma separated.
   without a value, `false` those with one. A field finds only issues of its project.
 - `due_date=none` and `start_date=none` find issues without the date, `any` those with one.
   `standard=incomplete` finds issues with something in `standard_missing`, `complete` all others.
+- `ready=true` finds what somebody can take now: category `todo`, no assignee, not blocked, nothing
+  in `standard_missing`, not archived, and no epic. `blocked=true` finds issues that an open issue
+  blocks. As in `blocked` of an issue, one that the caller cannot read does not count.
 - `q` matches words of the title and description, or a key. `key` takes up to 100 current or
   former keys and also finds archived issues; use it to draw mentions. A mention without a
   result stays plain text.

@@ -1,4 +1,4 @@
-import type { IssueQuery, Negatable, Priority, StatusCategory } from "@/api/types";
+import type { AgentState, IssueQuery, Negatable, Priority, StatusCategory } from "@/api/types";
 import { persisted } from "@/lib/persisted";
 
 /** The part of an issue query that people choose. Add project_id and sort to load issues. */
@@ -21,6 +21,9 @@ export type IssueFilters = Pick<
   | "start_to"
   | "start_date"
   | "standard"
+  | "ready"
+  | "blocked"
+  | "agent_state"
   | `field.${string}`
   | `field_from.${string}`
   | `field_to.${string}`
@@ -31,6 +34,15 @@ export type FilterName = keyof IssueFilters;
 
 export const priorities: readonly Priority[] = ["urgent", "high", "medium", "low", "none"];
 export const categories: readonly StatusCategory[] = ["backlog", "todo", "in_progress", "done"];
+
+export const agentStates: readonly AgentState[] = [
+  "needs_approval",
+  "queued",
+  "working",
+  "waiting",
+  "quiet",
+  "not_started",
+];
 
 /** Splits a text at its commas. One that belongs to a value is written "\\,". */
 function list(value: unknown): string[] | undefined {
@@ -106,6 +118,9 @@ export function readFilters(source: Record<string, unknown>): IssueFilters {
     start_to: day(source.start_to),
     start_date: oneOf(source.start_date, ["none", "any"]),
     standard: oneOf(source.standard, ["incomplete", "complete"]),
+    ready: flag(source.ready) || undefined,
+    blocked: flag(source.blocked),
+    agent_state: known(source.agent_state, [...agentStates, "none"]),
   };
   const fields = Object.entries(source).map(([name, value]) => {
     const read = fieldReaders.find(([prefix]) => name.startsWith(prefix))?.[1];

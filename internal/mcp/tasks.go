@@ -417,6 +417,8 @@ type listTasks struct {
 	NoStart   bool   `json:"no_start_date,omitempty"`
 	Updated   string `json:"updated_since,omitempty" jsonschema:"time such as 2026-01-31T14:00:00Z"`
 	Missing   bool   `json:"incomplete,omitempty" jsonschema:"only tasks that lack what their project asks for"`
+	Ready     bool   `json:"ready,omitempty" jsonschema:"only what can be taken now: todo, nobody on it, not blocked, complete"`
+	Blocked   bool   `json:"blocked,omitempty" jsonschema:"only what an open task blocks"`
 	Archived  bool   `json:"archived,omitempty" jsonschema:"only archived tasks"`
 	Sort      string `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title or number"`
 	Order     string `json:"order,omitempty" jsonschema:"asc or desc"`
@@ -512,6 +514,12 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	}
 	if in.Missing {
 		f.Standard = "incomplete"
+	}
+	if in.Ready {
+		f.Ready = true
+	}
+	if in.Blocked {
+		f.Blocked = "true"
 	}
 	if in.Archived {
 		f.Archived = true

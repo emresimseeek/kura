@@ -748,6 +748,11 @@ export interface IssueQuery {
   start_date?: "none" | "any";
   /** Whether standard_missing has something. While standards are off, everything is complete. */
   standard?: "incomplete" | "complete";
+  /** Planned, not blocked, without an assignee, complete, and no epic. */
+  ready?: true;
+  blocked?: boolean;
+  /** States or "none". */
+  agent_state?: Negatable<AgentState | "none">[];
   updated_since?: number;
   archived?: boolean;
   deleted?: boolean;

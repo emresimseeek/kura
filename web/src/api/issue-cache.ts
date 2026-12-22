@@ -230,6 +230,9 @@ const readable = new Set([
   "start_to",
   "start_date",
   "standard",
+  "ready",
+  "blocked",
+  "agent_state",
   "archived",
   "deleted",
   "sort",
@@ -246,11 +249,11 @@ export function belongs(
   const names = Object.entries(query).filter(([, value]) => value !== undefined);
   if (names.some(([name]) => !readable.has(name))) return undefined;
 
+  const project = queryClient
+    .getQueryData<Project[]>(keys.projects(workspaceId))
+    ?.find((item) => item.id === issue.project_id);
   const category = (): StatusCategory | undefined =>
-    queryClient
-      .getQueryData<Project[]>(keys.projects(workspaceId))
-      ?.find((project) => project.id === issue.project_id)
-      ?.statuses.find((status) => status.id === issue.status_id)?.category;
+    project?.statuses.find((status) => status.id === issue.status_id)?.category;
   const sprintState = () =>
     queryClient
       .getQueryData<Sprint[]>(keys.sprints(issue.project_id))
@@ -258,6 +261,16 @@ export function belongs(
   const me = queryClient.getQueryData<Account>(keys.account)?.id;
   const is = (own: string | null) => (value: string) =>
     value === "none" ? own === null : value === own;
+
+  const isReady = (): Answer => {
+    if (issue.assignee_id !== null || issue.blocked) return false;
+    if (issue.archived_at !== null || issue.standard_missing.length > 0) return false;
+    const level = project?.types.find((type) => type.id === issue.type_id)?.level;
+    const own = category();
+    return own === undefined || level === undefined
+      ? undefined
+      : own === "todo" && level !== "epic";
+  };
 
   const answers: Answer[] = [
     query.project_id === undefined || query.project_id === issue.project_id,
@@ -289,6 +302,9 @@ export function belongs(
     inRange(issue.start_date, query.start_from, query.start_to, query.start_date),
     query.standard === undefined ||
       (query.standard === "incomplete") === issue.standard_missing.length > 0,
+    query.ready === undefined || isReady(),
+    query.blocked === undefined || query.blocked === issue.blocked,
+    choice(query.agent_state, is(issue.agent_state)),
   ];
   if (answers.includes(false)) return false;
   return answers.includes(undefined) ? undefined : true;

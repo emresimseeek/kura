@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Issues can be filtered by what is ready to start, what is blocked and what an agent does with them.
+
 ## [1.2.0] - 2026-12-22
 
 ### Added

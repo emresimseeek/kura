@@ -407,7 +407,10 @@ func TestIssueFilters(t *testing.T) {
 			Fields: map[string]any{text: "50% \"off\"", number: 2.5, check: true, many: []any{"a,b", "c"}}})
 		two := e.issue("Zebra", IssueInput{ParentID: nil, Priority: ptr("low"), Fields: map[string]any{number: 10.0}})
 		e.issue("Child", IssueInput{TypeID: ptr(e.p.kind("Subtask")), ParentID: &two.ID})
+		must(e.LinkIssue(ctx, e.owner, two.ID, "blocks", "NOVA-3"))(t)
+		must(e.LinkIssue(ctx, e.owner, one.ID, "blocks", two.ID))(t)
 		e.sql(`UPDATE issues SET created_at = number, updated_at = number + 10`)
+		e.sql(`UPDATE issues SET agent_state = 'quiet' WHERE number = 3`)
 		for i, x := range []struct {
 			in   IssueFilter
 			want string
@@ -444,6 +447,12 @@ func TestIssueFilters(t *testing.T) {
 			{IssueFilter{Fields: map[string]string{many: "!c"}}, "2 3"},
 			{IssueFilter{FieldEmpty: map[string]string{number: "true"}}, "3"},
 			{IssueFilter{Standard: "complete"}, "1 2 3"},
+			{IssueFilter{Ready: true}, "2"},
+			{IssueFilter{Blocked: "true"}, "3"},
+			{IssueFilter{Blocked: "false"}, "1 2"},
+			{IssueFilter{AgentState: []string{"quiet", "waiting"}}, "3"},
+			{IssueFilter{AgentState: []string{"!quiet"}}, "1 2"},
+			{IssueFilter{AgentState: []string{"none"}}, "1 2"},
 			{IssueFilter{Sort: "created"}, "3 2 1"},
 			{IssueFilter{Sort: "updated", Order: "asc"}, "1 2 3"},
 			{IssueFilter{Sort: "due", Order: "desc"}, "1 2 3"},
