@@ -413,10 +413,15 @@ func TestDueReminders(t *testing.T) {
 		}
 		is := e.issue("Soon", IssueInput{DueDate: ptr(time.Now().UTC().Format(time.DateOnly)), AssigneeID: &mia.UserID})
 		e.issue("Later", IssueInput{DueDate: ptr(day(9)), AssigneeID: &mia.UserID})
-		for range 3 {
-			e.ok(e.RemindDue(ctx))
+		// Two servers at once, as in the moment when one takes over from the other.
+		if n := race(4, func() error { return e.RemindDue(ctx) }); n != 4 {
+			t.Errorf("%d of 4 runs succeeded", n)
 		}
+		e.ok(e.RemindDue(ctx))
 		inbox(mia, 1)
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'issue.due'`); n != 1 {
+			t.Errorf("%d entries about one issue that is due", n)
+		}
 		must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
 		e.sql(`UPDATE settings SET value = '0' WHERE key = 'reminded_until'`)
 		late := e.issue("Late", IssueInput{DueDate: ptr(time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)), AssigneeID: &mia.UserID})

@@ -252,13 +252,21 @@ func (s *Service) remind(ctx context.Context, r reminder, kind string) error {
 		if err != nil || !open {
 			return err
 		}
+		var told bool
+		if err := q.Get(ctx, &told, `SELECT EXISTS (SELECT 1 FROM notifications WHERE event_id = ? AND user_id = ?)`, e.ID, r.UserID); err != nil || told {
+			return err
+		}
 		return s.addNotifications(ctx, q, e, "due", []string{r.UserID})
 	})
 }
 
 // event finds or writes the entry of the history about a due date. open is
-// false when the issue was finished or moved in the meantime.
+// false when the issue was finished or moved in the meantime. While one server
+// takes over from another both may be here, so the issue is locked.
 func (r reminder) event(ctx context.Context, q *store.Q, kind string) (e Event, open bool, err error) {
+	if err := q.Lock(ctx, "issues", r.IssueID); err != nil {
+		return e, false, err
+	}
 	if err := q.Get(ctx, &open, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND due_date = ? AND resolved_at IS NULL AND deleted_at IS NULL)`,
 		r.IssueID, r.DueDate); err != nil || !open {
 		return e, false, err
