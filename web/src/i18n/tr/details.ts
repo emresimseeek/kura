@@ -250,6 +250,13 @@ export const details: Record<string, string> = {
     "Açık issue'lar yalnızca bu projenin planlanan başka bir release'ine taşınabilir",
   "This is not the name of an organization at GitHub":
     "GitHub'da böyle bir organizasyon adı olamaz",
+  "Opened, but the rules of the project do not allow {x} from {y}":
+    "Açıldı, ama projenin kuralları {y} durumundan {x} durumuna geçişe izin vermiyor",
+  "Merged, but the rules of the project do not allow {x} from {y}":
+    "Merge edildi, ama projenin kuralları {y} durumundan {x} durumuna geçişe izin vermiyor",
+  "Opened, but the issue could not go to {x}. {y}": "Açıldı, ama issue {x} durumuna geçemedi. {y}",
+  "Merged, but the issue could not go to {x}. {y}":
+    "Merge edildi, ama issue {x} durumuna geçemedi. {y}",
   "GitHub does not show the branch {x}": "GitHub {x} branch'ini göstermiyor",
   "The name of the branch is too long": "Branch adı çok uzun",
   "Only a repository that gives the releases can take over the past":
