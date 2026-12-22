@@ -282,7 +282,8 @@ func TestStopThroughTools(t *testing.T) {
 	}
 	m.refused(t, "stopped", "create_task_comment", obj{"task_id": ref, "body": "But"})
 	m.refused(t, "stopped", "claim_task", obj{"task_id": ref})
-	same(t, "who stopped it", m.use(t, "get_task", obj{"task_id": ref})["stopped"].(obj)["by"], w.admin.getIssue(t, ref)["stop"].(obj)["by"].(string))
+	same(t, "who stopped it", []any{m.use(t, "get_task", obj{"task_id": ref})["stopped"].(obj)["by"], person.getIssue(t, ref)["stop"].(obj)["by"]},
+		[]any{person.object(t, "GET", "/me", nil, answerOf("GET /me"))["name"], person.id})
 	m.use(t, "update_task", obj{"task_id": ref, "handover": obj{"done": "Half"}})
 	same(t, "a note", person.getIssue(t, ref)["stop"].(obj)["handover"], true)
 }
@@ -295,6 +296,6 @@ func TestAgentRun(t *testing.T) {
 	agent.must(t, "POST", path+"/claim", nil)
 	run := agent.object(t, "PATCH", path+"/run", obj{"line": "Writing the tests", "url": "https://sessions.example.com/1"}, "AgentRun")
 	same(t, "the line", []any{run["agent_id"], run["line"], run["url"], run["result"]}, []any{agent.id, "Writing the tests", "https://sessions.example.com/1", nil})
-	person.send(t, "PATCH", path+"/run", obj{"line": "Mine"}).refused(t, 409, "held")
+	person.send(t, "PATCH", path+"/run", obj{"line": "Mine"}).refused(t, 403, "forbidden")
 	same(t, "the run of the issue", person.getIssue(t, path[len("/issues/"):])["run"].(obj)["id"], run["id"])
 }
