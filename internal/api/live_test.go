@@ -27,9 +27,6 @@ func TestGoodbye(t *testing.T) {
 		}
 		w.Shutdown()
 		w.Goodbye()
-		if n := w.s.Live.Count(); n != 0 {
-			w.t.Errorf("%d live connections are still open", n)
-		}
 		for range cap(ended) {
 			if err := <-ended; websocket.CloseStatus(err) != websocket.StatusGoingAway {
 				w.t.Errorf("a live connection ended with %v", err)

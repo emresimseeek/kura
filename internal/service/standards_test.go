@@ -350,7 +350,7 @@ func TestRequireDates(t *testing.T) {
 		ctx := t.Context()
 		task := e.p.kind("Task")
 		old := e.issue("Old", IssueInput{StatusID: ptr(e.p.status("In Progress"))})
-		daily := e.issue("Daily", IssueInput{DueDate: ptr(day(0)), Recurrence: ptr("1d")})
+		daily := e.issue("Daily", IssueInput{DueDate: ptr("2031-05-31"), Recurrence: ptr("1d")})
 		e.aged()
 		e.refused(skip(e.RequireDates(ctx, e.key(e.owner, "", nil), e.p.ID, true)), "session_required")
 		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
@@ -376,7 +376,7 @@ func TestRequireDates(t *testing.T) {
 		must(e.MoveIssue(ctx, e.owner, daily.ID, MoveInput{StatusID: ptr(p.status("Done"))}))(t)
 		next := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{Q: "Daily"}))(t).Items
 		next = slices.DeleteFunc(next, func(is Issue) bool { return is.ID == daily.ID })
-		if len(next) != 1 || deref(next[0].StartDate) != day(1) || deref(next[0].DueDate) != day(1) || next[0].StatusID != p.status("Todo") {
+		if len(next) != 1 || deref(next[0].StartDate) != "2031-06-01" || deref(next[0].DueDate) != "2031-06-01" || next[0].StatusID != p.status("Todo") {
 			t.Errorf("the next one is %+v", next)
 		}
 

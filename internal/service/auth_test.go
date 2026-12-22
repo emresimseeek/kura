@@ -79,25 +79,25 @@ func TestTwoFactor(t *testing.T) {
 		e.refused(skip(e.StartTwoFactor(ctx, me, "wrong password")), "bad_password")
 		setup := must(e.StartTwoFactor(ctx, me, password))(t)
 		secret := must(base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret))(t)
-		code := func(offset int64) string { return totp(secret, time.Now().Unix()/30+offset) }
+		// Both are good for at least half a minute from here.
+		step := time.Now().Unix() / 30
+		first, next := totp(secret, step), totp(secret, step+1)
 		// Until it is confirmed, the password is enough.
 		must(e.login("tina@example.com", password, ""))(t)
 		e.refused(skip(e.ConfirmTwoFactor(ctx, me, "000000x")), "bad_code")
-		first := code(-1)
 		codes := must(e.ConfirmTwoFactor(ctx, me, first))(t)
 		if len(codes) != 10 {
 			t.Fatalf("got %d recovery codes", len(codes))
 		}
-		e.refused(skip(e.ConfirmTwoFactor(ctx, me, code(1))), "already_on")
+		e.refused(skip(e.ConfirmTwoFactor(ctx, me, next)), "already_on")
 		e.refused(skip(e.StartTwoFactor(ctx, me, password)), "already_on")
 
 		_, err = e.login("tina@example.com", password, "")
 		e.refused(err, "two_factor_required")
-		_, err = e.login("tina@example.com", "wrong password", code(1))
+		_, err = e.login("tina@example.com", "wrong password", next)
 		e.refused(err, "bad_credentials")
 		_, err = e.login("tina@example.com", password, first)
 		e.refused(err, "bad_code")
-		next := code(1)
 		must(e.login("tina@example.com", password, next))(t)
 		_, err = e.login("tina@example.com", password, next)
 		e.refused(err, "bad_code")
@@ -406,6 +406,13 @@ func TestAPIKeysEnd(t *testing.T) {
 			t.Errorf("the key sees %d projects", len(got))
 		}
 		e.ok(e.RevokeAPIKey(ctx, e.owner, k.ID))
+		e.refused(skip(e.KeyActor(ctx, token, "api", "")), "bad_key")
+
+		// A key ends at its time.
+		k, token, err = e.CreateAPIKey(ctx, e.owner, APIKeyInput{Name: "Short"})
+		e.ok(err)
+		must(e.KeyActor(ctx, token, "api", ""))(t)
+		e.sql(`UPDATE api_keys SET expires_at = 1 WHERE id = ?`, k.ID)
 		e.refused(skip(e.KeyActor(ctx, token, "api", "")), "bad_key")
 
 		// The key of an agent ends with the account of its owner.

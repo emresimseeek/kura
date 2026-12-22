@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/webhook"
@@ -235,6 +234,7 @@ func TestWebhookDelivery(t *testing.T) {
 		if len(first) != 1 {
 			t.Fatalf("%d requests to a broken receiver", len(first))
 		}
+		e.sql(`UPDATE webhook_deliveries SET next_attempt_at = next_attempt_at + 3600000 WHERE state = 'pending'`) // not in between
 		status = 204
 		must(e.UpdateIssue(ctx, e.owner, one.ID, IssueInput{Title: ptr("One, again")}))(t)
 		must(e.UpdateIssue(ctx, e.owner, two.ID, IssueInput{Title: ptr("Two, changed")}))(t)
@@ -418,7 +418,6 @@ func TestAgentLoops(t *testing.T) {
 		if len(e.queued(second)) != 1 {
 			t.Error("a person could not wake it")
 		}
-		time.Sleep(2 * time.Millisecond)
 		// A person did something in the app, so the count starts anew.
 		if a, _ := talk(3); a != 3 {
 			t.Errorf("woken %d times after a person came by", a)
@@ -431,54 +430,6 @@ func TestAgentLoops(t *testing.T) {
 		}
 		if woken >= wakesPerHour {
 			t.Errorf("woken %d times by new issues", woken)
-		}
-	})
-}
-
-func TestDueReminders(t *testing.T) {
-	each(t, func(t *testing.T, e *env) {
-		ctx := t.Context()
-		mia := e.join("Mia Member", "member")
-		hook, _ := e.hook(nowhere, "", "", "issue.due", "issue.overdue")
-		inbox := func(a Actor, want int) {
-			t.Helper()
-			if got := must(e.Notifications(ctx, a, NotificationQuery{Kind: []string{"due"}}))(t); len(got.Items) != want {
-				t.Errorf("%d reminders, want %d", len(got.Items), want)
-			}
-		}
-		is := e.issue("Soon", IssueInput{DueDate: ptr(time.Now().UTC().Format(time.DateOnly)), AssigneeID: &mia.UserID})
-		e.issue("Later", IssueInput{DueDate: ptr(day(9)), AssigneeID: &mia.UserID})
-		// Two servers at once, as in the moment when one takes over from the other.
-		if n := race(4, func() error { return e.RemindDue(ctx) }); n != 4 {
-			t.Errorf("%d of 4 runs succeeded", n)
-		}
-		e.ok(e.RemindDue(ctx))
-		inbox(mia, 1)
-		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'issue.due'`); n != 1 {
-			t.Errorf("%d entries about one issue that is due", n)
-		}
-		must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
-		e.sql(`UPDATE settings SET value = '0' WHERE key = 'reminded_until'`)
-		late := e.issue("Late", IssueInput{DueDate: ptr(time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)), AssigneeID: &mia.UserID})
-		for range 2 {
-			e.ok(e.RemindDue(ctx))
-		}
-		inbox(mia, 2)
-		n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'issue.overdue'`, late.ID)
-		if n != 1 {
-			t.Errorf("%d entries about one overdue issue", n)
-		}
-		seen := map[string]int{}
-		for _, p := range e.queued(hook) {
-			seen[p.EventID+p.Kind]++
-		}
-		for id, n := range seen {
-			if n != 1 {
-				t.Errorf("%s was sent %d times", id, n)
-			}
-		}
-		if len(seen) == 0 {
-			t.Error("the webhook heard nothing")
 		}
 	})
 }

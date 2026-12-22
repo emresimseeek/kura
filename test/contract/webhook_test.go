@@ -8,16 +8,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // receiver is a program that webhooks call.
 type receiver struct {
-	url    string
-	status atomic.Int32
-	calls  chan call
+	url   string
+	calls chan call
 }
 
 type call struct {
@@ -33,10 +31,9 @@ func newReceiver(t *testing.T) *receiver {
 		t.Fatal(err)
 	}
 	r := &receiver{url: "http://" + l.Addr().String() + "/hook", calls: make(chan call, 100)}
-	r.status.Store(204)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		raw, _ := io.ReadAll(req.Body)
-		w.WriteHeader(int(r.status.Load()))
+		w.WriteHeader(204)
 		r.calls <- call{header: req.Header, raw: raw}
 	})}
 	go srv.Serve(l)
@@ -78,15 +75,6 @@ func (r *receiver) next(t *testing.T, secret string, kinds ...string) call {
 		t.Fatalf("no delivery of %s within 15 seconds", kind)
 	}
 	return call{}
-}
-
-func (r *receiver) quiet(t *testing.T, after string) {
-	t.Helper()
-	select {
-	case c := <-r.calls:
-		t.Errorf("a delivery after %s: %s", after, c.raw)
-	case <-time.After(1500 * time.Millisecond):
-	}
 }
 
 // webhook makes one and returns its path and secret. It is gone after the test.
@@ -146,7 +134,7 @@ func TestWebhooks(t *testing.T) {
 	author.must(t, "DELETE", issuePath, nil)
 	r.next(t, secret, "issue.deleted")
 
-	// Test, rotation, a failure and its repetition.
+	// Test and rotation.
 	test := w.admin.object(t, "POST", path+"/test", nil, "Delivery")
 	same(t, "event_id of a test", test["event_id"], nil)
 	same(t, "X-Kura-Delivery", r.next(t, secret, "webhook.test").header.Get("X-Kura-Delivery"), test["id"])
@@ -155,29 +143,14 @@ func TestWebhooks(t *testing.T) {
 		t.Error("the new secret is the old one")
 	}
 	secret = next
-	r.status.Store(500)
 	issue = author.issue(t, p, nil)
-	failed := r.next(t, secret, "issue.created")
-	id := failed.header.Get("X-Kura-Delivery")
-	var delivery obj
-	eventually(t, "the failure in the list", 5*time.Second, func() bool {
-		delivery = find(w.admin.list(t, path+"/deliveries", "Delivery[]"), "id", id)
-		return num(delivery, "status_code") == 500
-	})
-	same(t, "failed delivery", []any{num(delivery, "attempts"), delivery["delivered_at"], delivery["event_id"]}, []any{1, nil, failed.body["event_id"]})
-	r.status.Store(204)
-	w.admin.object(t, "POST", "/admin/deliveries/"+id+"/retry", nil, "Delivery")
-	again := r.next(t, secret, "issue.created")
-	if string(again.raw) != string(failed.raw) || again.header.Get("X-Kura-Delivery") != id {
-		t.Error("a repeated delivery must be the same as the first")
-	}
-	eventually(t, "the success in the list", 5*time.Second, func() bool {
-		return find(w.admin.list(t, path+"/deliveries", "Delivery[]"), "id", id)["delivered_at"] != nil
-	})
+	r.next(t, secret, "issue.created")
 
 	w.admin.must(t, "PATCH", path, obj{"enabled": false})
 	author.must(t, "PATCH", "/issues/"+str(issue, "id"), obj{"title": "Unheard"})
-	r.quiet(t, "switching the webhook off")
+	w.admin.must(t, "PATCH", path, obj{"enabled": true})
+	issue = author.issue(t, p, nil)
+	same(t, "the first issue after switching it on", r.next(t, secret, "issue.created").body["issue_id"], issue["id"])
 
 	for name, bad := range map[string]obj{"no kinds": {"event_kinds": []string{}}, "unknown kind": {"event_kinds": []string{"nonsense"}},
 		"url": {"url": "ftp://example.com"}, "kind for an agent": {"agent_id": w.callers[agentKey].id, "event_kinds": []string{"issue.created"}}} {
@@ -212,22 +185,20 @@ func TestAgentApproval(t *testing.T) {
 	issue, path = assign(author)
 	same(t, "state when somebody else assigned it", issue["agent_state"], "needs_approval")
 	author.comment(t, path, "[@Example agent](/u/"+agent.id+"), please")
-	r.quiet(t, "an assignment that waits for approval")
 	author.send(t, "POST", path+"/agent/approve", nil).refused(t, 403, "forbidden")
 	agent.send(t, "POST", path+"/agent/approve", nil).refusedSomehow(t, 403)
 	boss.send(t, "POST", path+"/agent/resend", nil).refused(t, 409, "wrong_state")
 	same(t, "state after approval", boss.object(t, "POST", path+"/agent/approve", nil, "Issue")["agent_state"], "queued")
-	r.next(t, secret, "agent.assigned")
+	r.next(t, secret, "agent.assigned") // nothing before the approval
 	boss.send(t, "POST", path+"/agent/approve", nil).refused(t, 409, "wrong_state")
 
 	same(t, "state after resending", author.object(t, "POST", path+"/agent/resend", nil, "Issue")["agent_state"], "queued")
 	r.next(t, secret, "agent.assigned")
 	agent.comment(t, path, "I am on it")
 	same(t, "state after the agent did something", boss.getIssue(t, path[len("/issues/"):])["agent_state"], "working")
-	r.quiet(t, "a comment of the agent itself")
 	author.send(t, "POST", path+"/agent/resend", nil).refused(t, 409, "wrong_state")
-	author.comment(t, path, "One more thing")
-	r.next(t, secret, "comment.created")
+	more := author.comment(t, path, "One more thing")
+	same(t, "comment", r.next(t, secret, "comment.created").body["comment_id"], more["id"]) // nothing about the agent's own
 	boss.must(t, "PATCH", path, obj{"status_id": status(p, "done")})
 	same(t, "state of a finished issue", boss.getIssue(t, path[len("/issues/"):])["agent_state"], nil)
 

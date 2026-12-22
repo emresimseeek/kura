@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/coder/websocket"
 
@@ -87,33 +86,26 @@ func TestImportBody(t *testing.T) {
 
 // TestImportTurn covers that files wait for each other before they are in memory.
 func TestImportTurn(t *testing.T) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	_, _ = must(form.CreateFormFile("file", "a.csv"))(t).Write([]byte("title\nImported\n"))
+	must(0, form.Close())(t)
+	r := httptest.NewRequestWithContext(t.Context(), "POST", "/import", &body)
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	refused := errors.New("no turn")
+	if in, err := importInput(r, func() error { return refused }); !errors.Is(err, refused) || in.Data != nil {
+		t.Errorf("without a turn %d bytes were read: %v", len(in.Data), err)
+	}
+
 	each(t, func(w *world) {
-		done, err := w.s.ImportTurn(w.t.Context())
-		must(0, err)(w.t)
-		var body bytes.Buffer
-		form := multipart.NewWriter(&body)
-		must(0, form.WriteField("project_id", w.p))(w.t)
-		part := must(form.CreateFormFile("file", "a.csv"))(w.t)
-		_, _ = part.Write([]byte("title\nImported\n"))
-		_ = form.Close()
-		answer := make(chan int)
-		go func() {
-			r := httptest.NewRequestWithContext(w.t.Context(), "POST", "http://kura.test"+prefix+"/workspaces/"+w.ws+"/import", &body)
-			r.Header.Set("Content-Type", form.FormDataContentType())
-			r.Header.Set("Cookie", w.session("Mia")["Cookie"])
-			out := httptest.NewRecorder()
-			w.ServeHTTP(out, r)
-			answer <- out.Code
-		}()
-		select {
-		case status := <-answer:
-			w.t.Fatalf("answered %d while another import runs", status)
-		case <-time.After(200 * time.Millisecond):
+		done := must(w.s.ImportTurn(w.t.Context()))(w.t)
+		ended, end := context.WithCancel(w.t.Context())
+		end()
+		if _, err := w.s.ImportTurn(ended); !errors.Is(err, context.Canceled) {
+			w.t.Errorf("two imports have a turn: %v", err)
 		}
 		done()
-		if status := <-answer; status != 200 {
-			w.t.Errorf("answered %d", status)
-		}
+		must(w.s.ImportTurn(w.t.Context()))(w.t)()
 	})
 }
 
@@ -161,35 +153,18 @@ func TestLiveConnectionsOfOnePerson(t *testing.T) {
 			w.t.Cleanup(func() { _ = c.CloseNow() })
 			return c
 		}
-		// open reports whether the connection stays open for a moment.
-		open := func(c *websocket.Conn) (bool, websocket.StatusCode) {
-			ctx, cancel := context.WithTimeout(w.t.Context(), 300*time.Millisecond)
-			defer cancel()
-			_, _, err := c.Read(ctx)
-			return errors.Is(err, context.DeadlineExceeded), websocket.CloseStatus(err)
-		}
-		var first *websocket.Conn
 		for range live.MaxPerUser {
-			if c := dial("Mia"); first == nil {
-				first = c
-			}
+			dial("Mia")
 		}
-		if ok, code := open(dial("Mia")); ok || code != tooManyConnections {
-			w.t.Errorf("one connection too many: open %v, code %d", ok, code)
+		if _, _, err := dial("Mia").Read(w.t.Context()); websocket.CloseStatus(err) != tooManyConnections {
+			w.t.Errorf("one connection too many ended with %v", err)
 		}
 		if n := w.s.Live.Count(); n != live.MaxPerUser {
 			w.t.Errorf("%d connections", n)
 		}
-		if ok, code := open(dial("Vera")); !ok {
-			w.t.Errorf("somebody else was refused with %d", code)
-		}
-		// A closed one makes room.
-		_ = first.Close(websocket.StatusNormalClosure, "")
-		for i := 0; w.s.Live.Count() > live.MaxPerUser-1 && i < 100; i++ {
-			time.Sleep(20 * time.Millisecond)
-		}
-		if ok, code := open(dial("Mia")); !ok {
-			w.t.Errorf("refused with %d though one was closed", code)
+		dial("Vera")
+		if n := w.s.Live.Count(); n != live.MaxPerUser+1 {
+			w.t.Errorf("%d connections with one of somebody else", n)
 		}
 	})
 }

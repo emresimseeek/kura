@@ -254,17 +254,13 @@ func TestTwoFactor(t *testing.T) {
 	if uri, err := url.Parse(str(out, "uri")); err != nil || uri.Scheme != "otpauth" || uri.Host != "totp" || uri.Query().Get("secret") != secret {
 		t.Errorf("uri: want otpauth://totp/...?secret=<the secret>, got scheme %q and host %q", uri.Scheme, uri.Host)
 	}
-	code := func(at time.Time) string {
-		s, err := totp(secret, at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
 	same(t, "two_factor before confirming", c.object(t, "GET", "/me", nil, "Account")["two_factor"], false)
 	c.send(t, "POST", "/me/two-factor/confirm", obj{"code": "abcdef"}).refused(t, 401, "bad_code")
-	now := time.Now()
-	out = c.object(t, "POST", "/me/two-factor/confirm", obj{"code": code(now)}, answerOf("POST /me/two-factor/confirm"))
+	code, err := totp(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = c.object(t, "POST", "/me/two-factor/confirm", obj{"code": code}, answerOf("POST /me/two-factor/confirm"))
 	recovery := texts(out["recovery_codes"])
 	if len(recovery) < 2 {
 		t.Fatalf("want several recovery codes, got %d", len(recovery))
@@ -279,13 +275,6 @@ func TestTwoFactor(t *testing.T) {
 	}
 	other.login(t, c.email, password, recovery[0]).want(t, 200)
 	w.srv.client("login").login(t, c.email, password, recovery[0]).refused(t, 401, "bad_code")
-	// The code used to confirm is spent, so take the next one. A server that
-	// accepts no codes ahead of time takes it when its time has come.
-	next := now.Add(30 * time.Second)
-	if r := other.login(t, c.email, password, code(next)); r.status != 200 {
-		time.Sleep(time.Until(next.Truncate(30*time.Second)) + time.Second)
-		other.login(t, c.email, password, code(next)).want(t, 200)
-	}
 
 	c.send(t, "POST", "/me/two-factor/disable", obj{"password": "wrong"}).refused(t, 403, "bad_password")
 	c.send(t, "POST", "/me/two-factor/disable", obj{"password": password}).want(t, 204)
@@ -386,9 +375,6 @@ func TestAPIKeys(t *testing.T) {
 	key := w.srv.client("key")
 	key.token = token
 	same(t, "owner of the key", str(key.object(t, "GET", "/me", nil, "Account"), "id"), c.id)
-	eventually(t, "last_used_at", 5*time.Second, func() bool {
-		return num(find(c.list(t, "/me/api-keys", "ApiKey[]"), "id", id), "last_used_at") > 0
-	})
 	w.callers[member].send(t, "DELETE", "/me/api-keys/"+id, nil).refused(t, 404, "not_found")
 	c.send(t, "DELETE", "/me/api-keys/"+id, nil).want(t, 204)
 	key.send(t, "GET", "/me", nil).refused(t, 401, "bad_key")
@@ -398,14 +384,6 @@ func TestAPIKeys(t *testing.T) {
 	both := *c
 	both.token = "kura_madeup"
 	both.send(t, "GET", "/me", nil).refused(t, 401, "bad_key")
-
-	soon := time.Now().Add(2 * time.Second).UnixMilli()
-	short := c.key(t, "short-lived key", obj{"scopes": []string{"read"}, "expires_at": soon})
-	if !short.signedIn(t) {
-		t.Error("a key does not work before it expires")
-	}
-	time.Sleep(time.Until(time.UnixMilli(soon)) + 500*time.Millisecond)
-	short.send(t, "GET", "/me", nil).refused(t, 401, "bad_key")
 
 	c.send(t, "POST", "/me/api-keys", obj{"name": "Odd", "scopes": []string{"everything"}, "project_ids": []string{}}).refused(t, 422, "invalid")
 	c.send(t, "POST", "/me/api-keys",

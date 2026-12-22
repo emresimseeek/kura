@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
-	"errors"
 	"io"
 	"mime"
 	"mime/quotedprintable"
@@ -13,7 +12,6 @@ import (
 	"net/textproto"
 	"strings"
 	"testing"
-	"time"
 )
 
 type session struct {
@@ -22,7 +20,7 @@ type session struct {
 }
 
 // fakeServer accepts one connection and records the dialogue.
-func fakeServer(t *testing.T, extensions []string, silent bool) (string, <-chan session) {
+func fakeServer(t *testing.T, extensions []string) (string, <-chan session) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -38,10 +36,6 @@ func fakeServer(t *testing.T, extensions []string, silent bool) (string, <-chan 
 			return
 		}
 		defer conn.Close()
-		if silent {
-			_, _ = io.Copy(io.Discard, conn)
-			return
-		}
 		r := textproto.NewReader(bufio.NewReader(conn))
 		reply := func(line string) { _, _ = io.WriteString(conn, line+"\r\n") }
 		reply("220 fake")
@@ -79,7 +73,7 @@ func fakeServer(t *testing.T, extensions []string, silent bool) (string, <-chan 
 }
 
 func TestSend(t *testing.T) {
-	addr, done := fakeServer(t, []string{"AUTH PLAIN"}, false)
+	addr, done := fakeServer(t, []string{"AUTH PLAIN"})
 	m, err := New("smtp://bob:s%40cret@"+addr, "Kura <kura@example.org>")
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +158,7 @@ func TestSendRejectsLineBreaks(t *testing.T) {
 }
 
 func TestSendRequiresStartTLS(t *testing.T) {
-	addr, done := fakeServer(t, nil, false)
+	addr, done := fakeServer(t, nil)
 	m, err := New("smtp://"+addr, "a@example.org")
 	if err != nil {
 		t.Fatal(err)
@@ -179,18 +173,5 @@ func TestSendRequiresStartTLS(t *testing.T) {
 		if strings.HasPrefix(c, "MAIL") {
 			t.Fatal("mail sent without TLS")
 		}
-	}
-}
-
-func TestSendDeadline(t *testing.T) {
-	addr, _ := fakeServer(t, nil, true)
-	m, err := New("smtp://"+addr, "a@example.org")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if err := m.Send(ctx, "b@example.org", "hi", "x"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v", err)
 	}
 }

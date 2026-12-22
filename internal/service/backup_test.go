@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
@@ -295,30 +294,17 @@ func TestRestoreWithOtherKey(t *testing.T) {
 	})
 }
 
-func TestNightlyBackup(t *testing.T) {
-	if time.Now().Hour() < backupHour {
-		t.Skip("nightly backups start later")
+func TestPruneNightly(t *testing.T) {
+	names := []string{"kura-nightly-2020-01-03.tar.gz", "kura-nightly-2020-01-01.tar.gz", "kura-nightly-2020-01-02.tar.gz",
+		"kura-backup-2020-01-01-101010.tar.gz", "kura-nightly-mine.tar.gz", "notes.txt"}
+	for keep, want := range map[int][]string{2: {"kura-nightly-2020-01-01.tar.gz"}, 3: nil, 4: nil} {
+		var gone []string
+		err := pruneNightly(slices.Clone(names), keep, func(name string) error {
+			gone = append(gone, name)
+			return nil
+		})
+		if err != nil || !slices.Equal(gone, want) {
+			t.Errorf("keeping %d removed %v, want %v: %v", keep, gone, want, err)
+		}
 	}
-	each(t, func(t *testing.T, e *env) {
-		dir := filepath.Join(t.TempDir(), "backups")
-		e.Cfg.BackupDir = dir
-		e.ok(os.MkdirAll(dir, 0o700))
-		names := []string{"kura-nightly-2020-01-01.tar.gz", "kura-nightly-2020-01-02.tar.gz", "kura-nightly-2020-01-03.tar.gz",
-			"kura-backup-2020-01-01-101010.tar.gz", "kura-nightly-mine.tar.gz", "notes.txt"}
-		for _, n := range names {
-			e.ok(os.WriteFile(filepath.Join(dir, n), nil, 0o600))
-		}
-		for range 2 {
-			e.ok(e.NightlyBackup(t.Context()))
-		}
-		var got []string
-		for _, f := range must(os.ReadDir(dir))(t) {
-			got = append(got, f.Name())
-		}
-		want := append(names[1:], "kura-nightly-"+day(0)+".tar.gz")
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("got %v, want %v", got, want)
-		}
-	})
 }

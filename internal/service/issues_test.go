@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -189,7 +188,10 @@ func TestOneActiveSprint(t *testing.T) {
 		open := e.issue("Open", IssueInput{SprintID: &active, Estimate: ptr(3.0)})
 		done := e.issue("Done", IssueInput{SprintID: &active, Estimate: ptr(2.0)})
 		must(e.MoveIssue(ctx, e.owner, done.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
-		time.Sleep(3 * time.Millisecond) // Closing counts what was done before.
+		// The reports go by time: the start was before the issues, and the close comes after them.
+		e.sql(`UPDATE sprints SET started_at = started_at - 2000 WHERE id = ?`, active)
+		e.sql(`UPDATE issues SET created_at = created_at - 1000`)
+		e.sql(`UPDATE events SET created_at = created_at - 1000`)
 		closed := must(e.CloseSprint(ctx, e.owner, active, planned))(t)
 		if closed.State != "closed" || closed.IssueCount != 1 || closed.DonePoints != 2 {
 			t.Errorf("closed: %+v", closed)
@@ -211,18 +213,20 @@ func TestOneActiveSprint(t *testing.T) {
 		other := e.project("Atlas", "ATL")
 		sp := must(e.CreateSprint(ctx, e.owner, other.ID, SprintInput{Name: ptr("x"), StartDate: ptr(day(-4)), EndDate: ptr(day(4))}))(t)
 		must(e.StartSprint(ctx, e.owner, sp.ID, nil, nil))(t)
-		// It is never the same day in these two places.
+		// It is always a later day in the first of these two places.
+		var reached []string
 		for _, name := range []string{"Pacific/Kiritimati", "Pacific/Pago_Pago"} {
 			e.sql(`UPDATE users SET time_zone = ? WHERE id = ?`, name, e.owner.UserID)
-			today, last := time.Now().In(must(time.LoadLocation(name))(t)).Format(time.DateOnly), ""
+			last := ""
 			for _, d := range must(e.Burndown(ctx, e.owner, sp.ID))(t).Days {
 				if d.Remaining != nil {
 					last = d.Date
 				}
 			}
-			if last != today {
-				t.Errorf("the burndown reaches %s in %s, where it is %s", last, name, today)
-			}
+			reached = append(reached, last)
+		}
+		if reached[0] <= reached[1] {
+			t.Errorf("the burndown reaches %v", reached)
 		}
 	})
 }
@@ -279,7 +283,7 @@ func TestTrash(t *testing.T) {
 		earlier := e.issue("Earlier", IssueInput{TypeID: sub, ParentID: &task.ID})
 		must(e.StartTimer(ctx, e.owner, part.ID, ""))(t)
 		e.ok(e.DeleteIssue(ctx, e.owner, earlier.ID, false))
-		time.Sleep(2 * time.Millisecond)
+		e.sql(`UPDATE issues SET deleted_at = deleted_at - 1000 WHERE id = ?`, earlier.ID)
 		e.ok(e.DeleteIssue(ctx, e.owner, task.ID, false))
 		if timer := must(e.Timer(ctx, e.owner))(t); timer != nil {
 			t.Error("a timer runs on in the trash")
@@ -337,7 +341,7 @@ func TestTrash(t *testing.T) {
 		middle := page("Middle", top)
 		below, gone := page("Below", middle), page("Gone", middle)
 		e.ok(e.DeletePage(ctx, e.owner, gone, false))
-		time.Sleep(2 * time.Millisecond)
+		e.sql(`UPDATE pages SET deleted_at = deleted_at - 1000 WHERE id = ?`, gone)
 		e.ok(e.DeletePage(ctx, e.owner, top, false))
 		trash("Top 3", "Gone 1")
 		must(e.RestorePage(ctx, e.owner, top, nil))(t)
@@ -347,7 +351,6 @@ func TestTrash(t *testing.T) {
 		}
 		// Who cannot see a draft gets what is below it.
 		must(e.UpdatePage(ctx, e.owner, top, PageInput{State: ptr("draft")}))(t)
-		time.Sleep(2 * time.Millisecond)
 		e.ok(e.DeletePage(ctx, e.owner, top, false))
 		vera := e.join("Vera Viewer", "viewer")
 		if list := must(e.Trash(ctx, vera, e.ws.ID))(t); len(list.Pages) != 2 || list.Pages[0].ID != middle || list.Pages[0].Count != 2 {

@@ -57,7 +57,9 @@ func TestSubscribeTellsWhatWasPublishedWhileThePageLoaded(t *testing.T) {
 }
 
 func TestSubscribeSaysThatTooMuchHasChanged(t *testing.T) {
+	now := time.UnixMilli(1_000_000)
 	h := NewHub()
+	h.now = func() time.Time { return now }
 	for range keepMost + 1 {
 		h.Publish(Message{Kind: "issue.updated"}, everyone)
 	}
@@ -66,5 +68,23 @@ func TestSubscribeSaysThatTooMuchHasChanged(t *testing.T) {
 	}
 	if len(h.recent) != keepMost {
 		t.Errorf("%d messages are kept", len(h.recent))
+	}
+}
+
+func TestSubscribeLimit(t *testing.T) {
+	h := NewHub()
+	first := h.Subscribe("me", 0)
+	for range MaxPerUser - 1 {
+		h.Subscribe("me", 0)
+	}
+	if h.Subscribe("me", 0) != nil {
+		t.Error("one connection too many was accepted")
+	}
+	if h.Subscribe("other", 0) == nil {
+		t.Error("somebody else was refused")
+	}
+	h.Unsubscribe(first)
+	if h.Subscribe("me", 0) == nil {
+		t.Error("a closed one did not make room")
 	}
 }

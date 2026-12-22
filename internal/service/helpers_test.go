@@ -170,4 +170,7 @@ func (e *env) standards(on bool) {
 	must(e.UpdateWorkspace(e.t.Context(), e.owner, e.ws.ID, WorkspaceInput{StandardsEnabled: &on}))(e.t)
 }
 
-func day(offset int) string { return time.Now().AddDate(0, 0, offset).Format(time.DateOnly) }
+// started keeps the days of a test together when it runs into midnight.
+var started = time.Now()
+
+func day(offset int) string { return started.AddDate(0, 0, offset).Format(time.DateOnly) }
