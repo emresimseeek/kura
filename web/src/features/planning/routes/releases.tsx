@@ -148,7 +148,7 @@ function ReleaseDetail({ release }: { release: Release }) {
     release_id: [release.id],
   });
   return (
-    <div className="grid gap-3 py-3 pl-6">
+    <div className="grid grid-cols-1 gap-3 py-3 pl-6">
       {release.notes ? (
         <div className="max-w-prose">
           <Markdown value={release.notes} workspaceId={workspace.id} />

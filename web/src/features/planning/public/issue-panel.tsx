@@ -41,7 +41,7 @@ export function PublicIssuePanel({
           </SheetDescription>
         </div>
         {issue ? (
-          <div className="grid gap-5 px-4 pb-8">
+          <div className="grid grid-cols-1 gap-5 px-4 pb-8">
             <SheetTitle className="break-words text-lg tracking-tight">{issue.title}</SheetTitle>
             <Properties project={project} issue={issue} issues={issues} lookup={lookup} />
             {detail.data?.description && <Markdown value={detail.data.description} />}
