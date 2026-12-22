@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-23
+
 ### Added
 
 - A workspace can connect GitHub, by an app of its own that can only read or by a token. Its projects then choose
@@ -16,7 +18,8 @@ All notable changes are listed here. The format follows
 - Pull requests and commits find their issues by the key in the title, the branch or behind words such as `fixes`, and
   can be linked and removed by hand. An issue shows its pull requests with their state and build. An opened or merged
   pull request can move its issues on, never back, and always within the rules of the project. When those keep it
-  where it is, the issue says so. When very many move at once, there is one message about the project in place of one for each. A card on the board shows a build that failed.
+  where it is, the issue says so. When very many move at once, there is one message about the project
+  in place of one for each. A card on the board shows a build that failed.
 - A release lists the code that is in it, and the next one what was merged since. Finished issues of that code join the
   release that comes out. Kura also says which finished issue has no code there and which one goes out sooner than planned.
   A change without an issue is linked to one right there. While no version is planned, the list stands on the releases
@@ -344,6 +347,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0
 [1.3.0]: https://github.com/emresimseeek/kura/releases/tag/v1.3.0
 [1.2.0]: https://github.com/emresimseeek/kura/releases/tag/v1.2.0
 [1.1.0]: https://github.com/emresimseeek/kura/releases/tag/v1.1.0
