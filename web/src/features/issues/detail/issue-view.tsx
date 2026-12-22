@@ -60,6 +60,7 @@ export function IssueView({ workspaceId, issueRef }: IssueViewProps) {
       <ErrorState
         error={failed.error}
         onRetry={() => void failed.refetch()}
+        missing={t("issues.notFoundTitle")}
         messages={{ not_found: t("issues.notFound") }}
       />
     );

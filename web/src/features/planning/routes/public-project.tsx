@@ -6,6 +6,7 @@ import type { PublicProject } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { Logo } from "@/components/logo";
+import { NotFound } from "@/components/not-found";
 import { ProjectIcon } from "@/components/project-icon";
 import { BoardSkeleton, ListSkeleton } from "@/components/skeletons";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -29,7 +30,7 @@ export default function PublicProjectRoute() {
       {project.isPending ? (
         <BoardSkeleton />
       ) : isApiError(project.error, "not_found") ? (
-        <EmptyState
+        <NotFound
           title={t("planning.public.missingTitle")}
           description={t("planning.public.missingDescription")}
         />

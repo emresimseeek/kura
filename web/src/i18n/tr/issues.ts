@@ -34,6 +34,7 @@ export const issues: Translation<typeof english> = {
   "none.parent": "Üst issue yok",
   select: "{key} seç",
   cutOff: "{total} issue'dan ilk {shown} tanesi görünüyor. Kalanını görmek için filtrele.",
+  notFoundTitle: "Issue bulunamadı",
   notFound: "Bu issue yok ya da ona erişimin yok.",
   "epic.open": "Epic'i aç",
 

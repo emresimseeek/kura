@@ -1,6 +1,7 @@
 import { CircleAlert } from "lucide-react";
 import { useEffect } from "react";
 import { isApiError } from "@/api/client";
+import { NotFound } from "@/components/not-found";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { type ErrorMessages, errorMessage, markErrorShown } from "@/lib/errors";
@@ -11,12 +12,28 @@ interface ErrorStateProps {
   /** Not offered where asking again gives the same answer, such as for something that is gone. */
   onRetry?: () => void;
   title?: string;
+  /** Title when this stands for a whole page and what it shows is not there. */
+  missing?: string;
   /** Texts that fit this place better than the general ones, by code. */
   messages?: ErrorMessages;
   className?: string;
 }
 
-export function ErrorState({ error, onRetry, title, messages, className }: ErrorStateProps) {
+export function ErrorState({
+  error,
+  onRetry,
+  title,
+  missing,
+  messages,
+  className,
+}: ErrorStateProps) {
+  if (missing && isApiError(error, "not_found")) {
+    return (
+      <div role="alert">
+        <NotFound title={missing} description={messages?.not_found} />
+      </div>
+    );
+  }
   return (
     <div
       role="alert"

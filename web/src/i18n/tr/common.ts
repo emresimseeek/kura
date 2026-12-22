@@ -82,6 +82,7 @@ export const common: Translation<typeof english> = {
   "conflict.takeTheirs": "Diğerini al",
   "conflict.copyMine": "Benimkini kopyala",
 
+  "notFound.bar": "Bulunamadı",
   "notFound.title": "Sayfa bulunamadı",
   "notFound.description": "Adres yanlış ya da buradaki içeriğe erişim yetkin yok.",
   "notFound.home": "Başlangıç sayfasına git",

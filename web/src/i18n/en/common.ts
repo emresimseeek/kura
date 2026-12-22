@@ -81,6 +81,7 @@ export const common = {
   "conflict.takeTheirs": "Take theirs",
   "conflict.copyMine": "Copy mine",
 
+  "notFound.bar": "Not found",
   "notFound.title": "Page not found",
   "notFound.description": "The address is wrong, or you do not have access to what was here.",
   "notFound.home": "Go to the start page",

@@ -60,6 +60,7 @@ export function PublicIssuePanel({
               <ErrorState
                 error={detail.error}
                 onRetry={() => void detail.refetch()}
+                missing={t("issues.notFoundTitle")}
                 messages={{ not_found: t("planning.public.noIssue") }}
               />
             )}

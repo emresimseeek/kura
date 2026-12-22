@@ -34,6 +34,7 @@ export const issues = {
   "none.parent": "No parent",
   select: "Select {key}",
   cutOff: "Showing the first {shown} of {total} issues. Filter to see the rest.",
+  notFoundTitle: "Issue not found",
   notFound: "This issue does not exist, or you do not have access to it.",
   "epic.open": "Open epic",
 

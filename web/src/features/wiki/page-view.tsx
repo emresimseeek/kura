@@ -48,7 +48,11 @@ export function PageView({ pageId }: { pageId: string }) {
   if (page.isError) {
     return (
       <div className="mx-auto max-w-[calc(72ch+2*var(--gutter))] px-(--gutter) py-6 *:[--gutter:0px]">
-        <ErrorState error={page.error} onRetry={() => void page.refetch()} />
+        <ErrorState
+          error={page.error}
+          onRetry={() => void page.refetch()}
+          missing={t("common.notFound.title")}
+        />
         {lost && (
           <LostText
             value={[lost.title, lost.text].filter((part) => part !== undefined).join("\n\n")}

@@ -159,7 +159,7 @@ export function Column({ className, ...props }: ComponentProps<"div">) {
     <div
       data-edges=""
       className={cn(
-        "mx-auto grid w-full max-w-[calc(40rem+2*var(--gutter))] grid-cols-1 content-start gap-8 px-(--gutter) py-6 *:[--gutter:0px] *:data-[slot=button]:justify-self-start",
+        "mx-auto grid w-full max-w-[calc(48rem+2*var(--gutter))] grid-cols-1 content-start gap-8 px-(--gutter) py-6 *:[--gutter:0px] *:data-[slot=button]:justify-self-start",
         className,
       )}
       {...props}

@@ -5,6 +5,7 @@ import type { ProjectDetail, Workspace } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
+import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
 import { NotFound } from "./not-found";
 
@@ -62,7 +63,15 @@ export function ProjectScope({ children }: { children: ReactNode }) {
 
   if (detail.data) return <ProjectContext value={detail.data}>{children}</ProjectContext>;
   const failed = projects.isError ? projects : detail.isError ? detail : null;
-  if (failed) return <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />;
+  if (failed) {
+    return (
+      <ErrorState
+        error={failed.error}
+        onRetry={() => void failed.refetch()}
+        missing={t("planning.public.missingTitle")}
+      />
+    );
+  }
   if (projects.data && !id) return <NotFound />;
   return <ListSkeleton />;
 }

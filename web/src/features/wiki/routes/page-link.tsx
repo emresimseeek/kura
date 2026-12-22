@@ -6,6 +6,7 @@ import { useWorkspaces } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
 import { NotFound } from "@/features/shell/not-found";
+import { t } from "@/i18n";
 
 /** /p/$id: finds the workspace and project of a page and opens it there. */
 export default function PageLinkRoute() {
@@ -47,7 +48,15 @@ export default function PageLinkRoute() {
   }
 
   const failed = [page, workspaces, ...spaces, projects].find((result) => result.isError);
-  if (failed) return <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />;
+  if (failed) {
+    return (
+      <ErrorState
+        error={failed.error}
+        onRetry={() => void failed.refetch()}
+        missing={t("common.notFound.title")}
+      />
+    );
+  }
   const searching =
     page.isPending ||
     workspaces.isPending ||
