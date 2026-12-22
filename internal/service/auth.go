@@ -273,7 +273,12 @@ func (s *Service) Login(ctx context.Context, in LoginInput, ip, agent string) (U
 	if len(email) > 254 {
 		return User{}, "", bad
 	}
-	undo, err := s.limits.take(limit{"login:" + email + " " + address, 10}, limit{"login-ip:" + address, 50}, limit{"login:" + email, 100})
+	here, all := []limit{{"login:" + email + " " + address, 10}, {"login-ip:" + address, 50}}, limit{"login:" + email, 100}
+	undo, err := s.limits.take(append(here, all)...)
+	if err != nil && s.limits.full(all) && s.signedInFrom(ctx, email, address) {
+		// Whoever uses up the tries for the account does not keep its owner out.
+		undo, err = s.limits.take(here...)
+	}
 	if err != nil {
 		return User{}, "", err
 	}
@@ -335,6 +340,14 @@ func (s *Service) Login(ctx context.Context, in LoginInput, ip, agent string) (U
 		return User{}, "", errUnverified
 	}
 	return row.User, token, nil
+}
+
+// signedInFrom reports whether the account has a session that was last used
+// from this address.
+func (s *Service) signedInFrom(ctx context.Context, email, address string) bool {
+	var ips []string
+	err := s.DB.Q().Select(ctx, &ips, `SELECT s.ip FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = ? AND s.expires_at > ?`, email, store.Now())
+	return err == nil && slices.ContainsFunc(ips, func(ip string) bool { return addressKey(ip) == address })
 }
 
 // codesPerDay are the limits for wrong codes after a right password. The first

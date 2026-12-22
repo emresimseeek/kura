@@ -765,12 +765,18 @@ type InvitationInput struct {
 func (s *Service) invitationLink(ctx context.Context, q *store.Q, a Actor, w Workspace, inv *Invitation) (string, error) {
 	// The mail holds names that anybody can choose, and the link says whether
 	// the address has an account. Administrators know all accounts anyway.
-	limits := []limit{{"invite-to:" + inv.Email, 5}}
+	to, by := "invite-to:"+mailbox(inv.Email), "invite:"+a.UserID
+	limits := []limit{{to, 5}}
 	if !a.IsAdmin {
-		limits = append(limits, limit{"invite:" + a.UserID, 50})
+		limits = append(limits, limit{by, 50})
 	}
 	if _, err := s.limits.take(limits...); err != nil {
 		return "", err
+	}
+	if !a.IsAdmin {
+		if _, err := s.daily.take(limit{to, 15}, limit{by, 200}); err != nil {
+			return "", fail(429, "rate_limited", "Too many invitations today. Try again tomorrow")
+		}
 	}
 	token := randomToken("")
 	inv.TokenHash, inv.ExpiresAt = hashToken(token), store.Now()+invitationLifetime.Milliseconds()

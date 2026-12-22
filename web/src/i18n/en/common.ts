@@ -28,7 +28,7 @@ export const common = {
   "error.stale": "Someone else changed this in the meantime. Reload to see the latest version.",
   "error.not_found": "Not found, or you do not have access to it.",
   "error.forbidden": "You do not have permission to do this.",
-  "error.rate_limited": "Too many attempts. Try again in a few minutes.",
+  "error.rate_limited": "Too many attempts. Try again later.",
   "error.too_many_codes":
     "Too many wrong codes today. Choose a new password, or try again tomorrow.",
   "error.bad_credentials": "The email or password is not right.",

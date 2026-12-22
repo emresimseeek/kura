@@ -90,12 +90,13 @@ func (s *Service) mailLink(ctx context.Context, q *store.Q, kind, to, locale, li
 }
 
 // mailVerification sends a link that proves the address belongs to u. It does
-// nothing when the server sends no email, or sent this person several already.
+// nothing when the server sends no email, or sent this person or address several
+// already.
 func (s *Service) mailVerification(ctx context.Context, q *store.Q, u User, email string) error {
 	if s.Cfg.SMTPURL == "" {
 		return nil
 	}
-	if _, err := s.limits.take(limit{"verify:" + u.ID, 5}); err != nil {
+	if _, err := s.limits.take(limit{"verify:" + u.ID, 5}, limit{"verify-to:" + mailbox(email), 5}); err != nil {
 		return nil
 	}
 	token := randomToken("")

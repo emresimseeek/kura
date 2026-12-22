@@ -31,7 +31,7 @@ export const common: Translation<typeof english> = {
   "error.stale": "Bu sırada başka biri burayı değiştirdi. Son hâlini görmek için sayfayı yenile.",
   "error.not_found": "Bulunamadı ya da erişim yetkin yok.",
   "error.forbidden": "Bunu yapmak için yetkin yok.",
-  "error.rate_limited": "Çok fazla deneme yapıldı. Birkaç dakika sonra tekrar dene.",
+  "error.rate_limited": "Çok fazla deneme yapıldı. Daha sonra tekrar dene.",
   "error.too_many_codes":
     "Bugün çok fazla yanlış kod girildi. Yeni bir parola seç ya da yarın tekrar dene.",
   "error.bad_credentials": "E-posta ya da parola yanlış.",

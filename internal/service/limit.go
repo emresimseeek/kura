@@ -2,6 +2,7 @@ package service
 
 import (
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -78,6 +79,14 @@ func (l *limiter) full(limits ...limit) bool {
 		}
 	}
 	return false
+}
+
+// mailbox names who gets the mail for an address. Many servers deliver
+// name+anything to name.
+func mailbox(email string) string {
+	name, host, _ := strings.Cut(email, "@")
+	name, _, _ = strings.Cut(name, "+")
+	return name + "@" + host
 }
 
 // addressKey names a client. One IPv6 customer usually has a whole /64.

@@ -134,6 +134,70 @@ func TestInvitationLimit(t *testing.T) {
 		boss := e.owner
 		boss.IsAdmin = true
 		e.ok(invite(boss, e.ws.ID, "last@example.com"))
+
+		// Most servers deliver these to one person.
+		for i := range 5 {
+			e.ok(invite(mia, ws.ID, fmt.Sprintf("two+%d@example.com", i)))
+		}
+		e.refused(invite(mia, ws.ID, "two+x@example.com"), "rate_limited")
+		e.refused(invite(mia, ws.ID, "two@example.com"), "rate_limited")
+		// Whoever waits gets no further than this in a day.
+		sent := 5
+		for ; sent < 100; sent++ {
+			e.limits = newLimiter(15 * time.Minute)
+			if invite(mia, ws.ID, "two@example.com") != nil {
+				break
+			}
+		}
+		if sent != 15 {
+			t.Errorf("%d mails to one person in a day", sent)
+		}
+		e.ok(invite(boss, e.ws.ID, "two@example.com"))
+		for ; sent < 1000; sent++ {
+			e.limits = newLimiter(15 * time.Minute)
+			if invite(mia, ws.ID, fmt.Sprintf("q%d@example.com", sent)) != nil {
+				break
+			}
+		}
+		if sent != 200 {
+			t.Errorf("%d mails from one person in a day", sent)
+		}
+	})
+}
+
+// TestSignInLock covers somebody who keeps entering wrong passwords for an
+// account to keep its owner out.
+func TestSignInLock(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		try := func(secret, ip string) error {
+			_, _, err := e.Login(ctx, LoginInput{Email: "tina@example.com", Password: secret}, ip, "")
+			return err
+		}
+		e.ok(try(password, "2001:db8::1"))
+		for i := range 100 {
+			e.refused(try("not the password", fmt.Sprintf("192.0.2.%d", i)), "bad_credentials")
+		}
+		e.refused(try(password, "198.51.100.1"), "rate_limited")
+		e.ok(try(password, "2001:db8::2")) // The same network as before.
+		for range 10 {
+			e.refused(try("not the password", "2001:db8::3"), "bad_credentials")
+		}
+		e.refused(try(password, "2001:db8::1"), "rate_limited")
+	})
+}
+
+func TestVerificationMailLimit(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		for i := range 8 {
+			a := e.person(fmt.Sprint("Person ", i))
+			must(e.UpdateMe(t.Context(), a, ProfileInput{Email: ptr(fmt.Sprintf("victim+%d@example.com", i))}))(t)
+		}
+		if m := e.mails(); len(m) != 5 {
+			t.Errorf("%d mails to one person", len(m))
+		}
 	})
 }
 
