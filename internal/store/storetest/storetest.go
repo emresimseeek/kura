@@ -10,14 +10,24 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	_ "time/tzdata" // Windows has no time zones of its own.
 
 	"github.com/emresimseeek/kura/internal/store"
 )
 
 // Main runs the tests of a package and then removes what they shared. Packages
 // that use Each call it from TestMain.
+//
+// The server stands in St. John's: for some hours of a day its date is another
+// one than in UTC, its offset has half an hour, and its clocks change. So a date
+// that is taken from the server and not from a person comes out wrong.
 func Main(m *testing.M) int {
 	inMain = true
+	var err error
+	if time.Local, err = time.LoadLocation(Zone); err != nil {
+		panic(err)
+	}
 	defer func() {
 		if template.name != "" {
 			if err := onServer(context.Background(), dropDatabase(template.name)); err != nil {
@@ -27,6 +37,9 @@ func Main(m *testing.M) int {
 	}()
 	return m.Run()
 }
+
+// Zone is where servers stand in tests.
+const Zone = "America/St_Johns"
 
 var inMain bool
 

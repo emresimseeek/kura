@@ -6,6 +6,10 @@ import { defineConfig } from "vitest/config";
 
 const server = "http://127.0.0.1:8080";
 
+// Tests run where the day is another one than in UTC for some hours, half an hour counts and clocks
+// change. Workers take it over from here.
+if (process.env.VITEST) process.env.TZ = "America/St_Johns";
+
 /** Tells public/theme.js the files of the fonts for texts, because their names have a hash. */
 function fontFiles(): Plugin {
   return {

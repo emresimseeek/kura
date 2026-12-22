@@ -1,5 +1,5 @@
 import { setLocale } from "@/i18n";
-import { formatBytes, formatRelative, parseDay, toDay } from "./format";
+import { formatBytes, formatRelative, parseDay, toDay, today } from "./format";
 import { persisted } from "./persisted";
 import { commandFilter, fold, initials } from "./text";
 
@@ -7,6 +7,18 @@ describe("calendar dates", () => {
   it("survive a round trip without shifting a day", () => {
     for (const day of ["2026-01-01", "2026-03-29", "2026-12-31"]) {
       expect(toDay(parseDay(day))).toBe(day);
+    }
+  });
+
+  it("begin when midnight reaches the zone", () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 2, 8, 2) });
+    try {
+      // The browser of the tests is still at half past ten in the evening.
+      expect(toDay(new Date())).toBe("2026-03-07");
+      expect(today("UTC")).toBe("2026-03-08");
+      expect(today("Pacific/Pago_Pago")).toBe("2026-03-07");
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

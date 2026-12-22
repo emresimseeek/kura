@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/store/storetest"
 )
 
 // server is one running Kura. The suite shares one; tests that need another
@@ -179,6 +180,11 @@ func startServer(env map[string]string) (*server, error) {
 		// Every client of the suite has an address of its own, because sign-in
 		// and registration are limited by address.
 		"KURA_TRUST_PROXY": "true",
+		"TZ":               storetest.Zone,
+		// Nothing leaves this machine: only 127.0.0.1 is reached without a proxy,
+		// and nobody listens where this one should be.
+		"HTTP_PROXY":  "http://127.0.0.1:9",
+		"HTTPS_PROXY": "http://127.0.0.1:9",
 	}
 	for k, v := range env {
 		settings[k] = v
