@@ -168,6 +168,10 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return after
           ? t("issues.history.urlAdded", { actor, url: after })
           : t("issues.history.urlRemoved", { actor, url: before ?? "" });
+      case "pull_opened":
+        return t("issues.history.pullOpened", { actor, url: after ?? "" });
+      case "pull_merged":
+        return t("issues.history.pullMerged", { actor, url: after ?? "" });
       case "files":
         return after
           ? t("issues.history.fileAdded", { actor, name: after })

@@ -452,6 +452,8 @@ export const issues = {
   "history.urlAdded": "{actor} added the link {url}",
   "history.urlChanged": "{actor} changed the link {url}",
   "history.urlRemoved": "{actor} removed the link {url}",
+  "history.pullOpened": "{actor} acted on an opened pull request: {url}",
+  "history.pullMerged": "{actor} acted on a merged pull request: {url}",
   "history.fileAdded": "{actor} added the file {name}",
   "history.fileDeleted": "{actor} deleted the file {name}",
   "history.handover": "{actor} wrote a handover note",

@@ -358,6 +358,8 @@ export const planning: Translation<typeof english> = {
   "activity.linked": "{actor} bir issue bağladı",
   "activity.unlinked": "{actor} bağlı bir issue'yu kaldırdı",
   "activity.urls": "{actor} web bağlantılarını değiştirdi",
+  "activity.pullOpened": "{actor} açılan pull request için işlem yaptı",
+  "activity.pullMerged": "{actor} merge edilen pull request için işlem yaptı",
   "activity.fileAdded": "{actor} dosya ekledi: {name}",
   "activity.fileDeleted": "{actor} dosyayı kaldırdı: {name}",
   "activity.handover": "{actor} devir notu yazdı",

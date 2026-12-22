@@ -449,7 +449,7 @@ type Code struct {
 	Changes []CodeChange `json:"changes" doc:"Merged pull requests, and commits that came without one, the newest first. At most 2,000"`
 	Related []CodeChange `json:"related" doc:"Other code of the issues of the release: open pull requests, and what was merged elsewhere"`
 	// The two below are about issues of the release.
-	NoCode    []string    `json:"no_code" doc:"IDs of finished issues of the release without any code. Empty when none of its issues has code"`
+	NoCode    []string    `json:"no_code" doc:"IDs of finished issues of the release that have no code in it. Empty when none of its issues has"`
 	ComesWith []ComesWith `json:"comes_with" doc:"Issues of the release whose code already goes out with an earlier one"`
 }
 

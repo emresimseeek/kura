@@ -62,6 +62,10 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
         return t(after ? "planning.activity.linked" : "planning.activity.unlinked", { actor });
       case "urls":
         return t("planning.activity.urls", { actor });
+      case "pull_opened":
+        return t("planning.activity.pullOpened", { actor });
+      case "pull_merged":
+        return t("planning.activity.pullMerged", { actor });
       case "files":
         return after
           ? t("planning.activity.fileAdded", { actor, name: after })

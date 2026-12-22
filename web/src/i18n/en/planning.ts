@@ -380,6 +380,8 @@ export const planning = {
   "activity.linked": "{actor} linked an issue",
   "activity.unlinked": "{actor} removed a linked issue",
   "activity.urls": "{actor} changed the web links",
+  "activity.pullOpened": "{actor} acted on an opened pull request",
+  "activity.pullMerged": "{actor} acted on a merged pull request",
   "activity.fileAdded": "{actor} attached {name}",
   "activity.fileDeleted": "{actor} removed {name}",
   "activity.handover": "{actor} wrote a handover note",

@@ -13,6 +13,11 @@ All notable changes are listed here. The format follows
 - A project can follow the releases of a GitHub repository. What is published there appears by itself, with notes,
   date and link, and releases the version that was planned here. Your own notes stay, and nothing is ever deleted
   or taken back because of GitHub.
+- Pull requests and commits find their issues by the key in the title, the branch or behind words such as `fixes`, and
+  can be linked and removed by hand. An issue shows its pull requests with their state and build. An opened or merged
+  pull request can move its issues on, never back, and always within the rules of the project.
+- A release lists the code that is in it, and the next one what was merged since. Finished issues of that code join the
+  release that comes out. Kura also says which finished issue has no code there and which one goes out sooner than planned.
 - Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
   build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
 - A JSON export says under which tag and address a release is public at GitHub.

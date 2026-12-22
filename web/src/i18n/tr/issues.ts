@@ -421,6 +421,8 @@ export const issues: Translation<typeof english> = {
   "history.urlAdded": "{actor} bağlantı ekledi: {url}",
   "history.urlChanged": "{actor} bağlantıyı değiştirdi: {url}",
   "history.urlRemoved": "{actor} bağlantıyı kaldırdı: {url}",
+  "history.pullOpened": "{actor} açılan pull request için işlem yaptı: {url}",
+  "history.pullMerged": "{actor} merge edilen pull request için işlem yaptı: {url}",
   "history.fileAdded": "{actor} dosya ekledi: {name}",
   "history.fileDeleted": "{actor} dosya sildi: {name}",
   "history.handover": "{actor} devir notu yazdı",

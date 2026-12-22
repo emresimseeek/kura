@@ -998,7 +998,8 @@ Pull requests and commits are linked to the issues that they are about.
   issues of projects that are connected to the repository count, and former keys work too. A POST for an issue of
   another project answers 409 `not_connected`.
 - Kura keeps the entry of a pull request in `urls` with its title and state, and one with the same address that
-  was there becomes that entry. Another state can be sent, but the next look corrects it. Removing the entry
+  was there becomes that entry. Another state can be sent, but the next look corrects it. An address of
+  something that Kura has not read yet becomes such an entry with the next look; that of a commit does so once it is on the branch. Removing the entry
   removes the link. A link that was removed by hand comes back only by hand.
 - A pull request from a fork of somebody who may not write to the repository appears once it is merged.
 - An opened pull request moves its issues to `opened_status_id`, and a merged one, into the branch that is read, to
@@ -1006,11 +1007,14 @@ Pull requests and commits are linked to the issues that they are about.
   further on stays. A key behind `refs`, or in a pull request whose title begins with `Revert`, links and moves nothing (`moves`),
   and a link by hand moves nothing that has happened already.
 - The rules for statuses and the standards hold as for a member. When they refuse, `refused` says why, and there is no
-  second try. The history names Kura and the pull request.
+  second try. The history names Kura and the pull request: `issue.updated` with the field `pull_opened` or `pull_merged` and
+  the address. When more than 20 issues of a project move at once, nobody gets a message for each; there is one event
+  `repository.moved` with their number.
 - When a release comes out that is no pre-release, the finished issues in its code join it if they are in no release, or
   joined a planned one by themselves.
 - `later` and `comes_with` are the same fact from two sides: an issue is planned for one release and its code
-  goes out with an earlier one. `no_code` is empty for a list that is `cut`.
+  goes out with an earlier one. `no_code` are finished issues of the release without code in it, and none was merged in
+  another repository. It is empty while no issue of the release has code, and for a list that is `cut`.
 - `build_state` is the last result of all checks of a commit together. For an issue it is that of the pull request in
   `pull_request_state`, while that is open. A repository that is read with a token has none.
 
