@@ -93,7 +93,7 @@ export default function SprintsRoute() {
                 <>
                   <span>{formatNumber(group.length)}</span>
                   {blocked && (
-                    <span id={blockedId} className="truncate">
+                    <span id={blockedId} className="max-w-[calc(100cqw-8rem)] truncate">
                       {t("planning.sprint.oneActive")}
                     </span>
                   )}

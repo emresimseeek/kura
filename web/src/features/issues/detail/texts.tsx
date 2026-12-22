@@ -82,7 +82,9 @@ export function TitleField({
 
   if (!editable) {
     return (
-      <Heading className="break-words font-semibold text-lg tracking-tight">{texts.title}</Heading>
+      <Heading className="break-words py-0.5 font-semibold text-lg tracking-tight">
+        {texts.title}
+      </Heading>
     );
   }
   return (

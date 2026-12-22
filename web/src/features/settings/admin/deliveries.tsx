@@ -43,7 +43,12 @@ export function Deliveries({ webhookId }: { webhookId: string }) {
                     .filter(Boolean)
                     .join(" · ")}
                 />
-                <Button variant="ghost" size="sm" onClick={() => retry.mutate(delivery.id)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  edge="end"
+                  onClick={() => retry.mutate(delivery.id)}
+                >
                   {t("settings.webhooks.retry")}
                 </Button>
               </>

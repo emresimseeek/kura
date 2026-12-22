@@ -52,7 +52,11 @@ export function Choice<Value extends string>({
       <SelectContent position="popper">
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value || empty}>
-            {option.label}
+            {typeof option.label === "string" ? (
+              <span className="truncate">{option.label}</span>
+            ) : (
+              option.label
+            )}
           </SelectItem>
         ))}
       </SelectContent>

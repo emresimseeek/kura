@@ -60,7 +60,7 @@ export function FieldInput({ field, value = null, onChange, lookup, editable }: 
     }
     case "url":
       return (
-        <div className="flex items-center gap-4">
+        <div className="flex min-h-8 items-center gap-4">
           {editable && (
             <div className="min-w-0 flex-1">
               <InlineInput
