@@ -236,3 +236,15 @@ func TestQuestion(t *testing.T) {
 	two := agent.object(t, "POST", path+"/questions", whichOne, "Question")
 	same(t, "taken back", agent.object(t, "POST", "/questions/"+str(two, "id")+"/withdraw", nil, "Question")["state"], "withdrawn")
 }
+
+// TestAgentRun covers what the program of an agent says about its work.
+func TestAgentRun(t *testing.T) {
+	w := getWorld(t)
+	agent, person := w.callers[agentKey], w.callers[member]
+	path := "/issues/" + str(w.admin.issue(t, w.proj, nil), "id")
+	agent.must(t, "POST", path+"/claim", nil)
+	run := agent.object(t, "PATCH", path+"/run", obj{"line": "Writing the tests", "url": "https://sessions.example.com/1"}, "AgentRun")
+	same(t, "the line", []any{run["agent_id"], run["line"], run["url"], run["result"]}, []any{agent.id, "Writing the tests", "https://sessions.example.com/1", nil})
+	person.send(t, "PATCH", path+"/run", obj{"line": "Mine"}).refused(t, 409, "held")
+	same(t, "the run of the issue", person.getIssue(t, path[len("/issues/"):])["run"].(obj)["id"], run["id"])
+}

@@ -26,6 +26,8 @@ that is a bug.
   `body`) changes, and by nothing else. A `PATCH` that changes the title or text may send
   the `revision` it started from; if that is not current, the answer is 409 `stale`. The
   web app always sends it. For all other fields the last write wins.
+- The answer to a change of a signed-in person has the header `Kura-Change` when it changed something on issues
+  that can be taken back. `/undo` takes its value.
 - An `{issue}` in a path is an ID or a key such as `NOVA-12`. A key is looked up among the
   projects the caller can see, former keys included. Keys are unique only within a
   workspace: if several match, the answer is 409 `ambiguous` unless `?workspace_id=` picks
@@ -59,7 +61,7 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent `stopped`, `plan_needed` (see Issues) |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
@@ -165,7 +167,7 @@ were revoked, until they are removed.
 
 ```ts
 User = {id, kind: "human"|"agent", owner_id, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
-MemberUser = {id, kind: "human"|"agent", owner_id, email: string|null, name, avatar_file_id, disabled_at, created_at, updated_at}
+MemberUser = {id, kind: "human"|"agent", owner_id, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null, created_at, updated_at}
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline",
   theme_mode: "system"|"light"|"dark"|null, theme_ground: "kura"|"neutral"|"stone"|"zinc"|"mauve"|"olive"|"mist"|"taupe",
@@ -268,10 +270,13 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | GET `/workspaces/{id}/members` | | Member[] |
 | PATCH, DELETE `/workspaces/{id}/members/{user_id}` | `{role, limited, project_ids}` | Member |
 | GET `/workspaces/{id}/people` | | Person[] |
-| GET `/workspaces/{id}/activity` | `?project_id=&limit=&before=` | `[{event: Event, title, key?}]` |
+| GET `/workspaces/{id}/activity` | `?project_id=&person_id=&since=&limit=&before=` | Activity[] |
+| GET `/workspaces/{id}/report` | `?since=&project_id=&person_id=` | Report |
+| POST `/workspaces/{id}/visit` | | 204 |
 | POST `/workspaces/{id}/files` | multipart field `file` | File |
 | POST `/workspaces/{id}/agents` | `{name}` | Member |
 | PATCH `/agents/{id}` | `{name}` | User |
+| POST `/agents/{id}/pause`, `/agents/{id}/resume` | `{start_issues}` to resume | `{id, paused_at, issues: number}` |
 | GET, POST `/workspaces/{id}/invitations` | `{email, role, project_ids?}` | Invitation[]; POST adds `url` once |
 | POST `/invitations/{id}/renew` | | Invitation with a new `url`; the old link stops working |
 | DELETE `/invitations/{id}` | | 204 |
@@ -282,7 +287,13 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 Workspace = {id, slug, name, description, standards_enabled: boolean, dates_from: number|null, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
 Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at}
 Invitation = {id, email, role, limited: boolean, project_ids: string[], invited_by, expires_at, created_at}
-Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: {event, title, key?}[]}
+Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: Activity[]}
+Activity = {event, title, key?, old_name?: string, new_name?: string}
+Report = {since: time, until: time, projects: {project_id: id, released: {id, name, released_at: time}[],
+  groups: {review: ReportItem[], stuck: ReportItem[], finished: ReportItem[], new: ReportItem[]},
+  counts: {review: number, stuck: number, finished: number, new: number}}[]}
+ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval",
+  by: id|null, at: time, comment: {author_id, text: string, created_at, github: boolean}|null, github: boolean}
 NeedsYou = {total: number, items: {reason: "question"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[],
   github: {project_id, issues: number, later: number}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
@@ -299,7 +310,17 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 - `people` has the current members and everyone else who appears there as an author,
   assignee, reporter or actor, so that names of former members can be shown. An ID that is
   `null` belongs to a deleted account.
-- `activity` has the events of issues and pages the caller can read.
+- `activity` has the events of issues and pages the caller can read. `person_id` leaves those of one person or agent,
+  `since` those from a timestamp on. `old_name` and `new_name` are what the values of a status, type or sprint are called; they are
+  absent when it is gone.
+- `report` says what happened in the projects the caller can read, from `since`, at most 31 days ago, until now. Without
+  `since` it begins with the last visit of the caller, and for an API key 24 hours ago. A project in which nothing happened is
+  left out. Each issue stands once, in the first group that fits: `review`, it came into a status that waits for a person;
+  `stuck`, its agent cannot go on, since whenever, with the `reason`; `finished`; `new`, unless an import made it. `by` is who
+  did it, and `comment` the beginning of the last one. `github` marks words that somebody wrote there. A group has at most 50
+  issues and all of them 300, but `counts` are whole. `person_id` is who has an issue or finished it.
+- `visit` is what the web app sends when a person does something, at most every five minutes. An absence is four hours or more.
+  Nobody else sees when somebody was there, and a key is refused.
 - Home is for the caller: open issues assigned to them in projects of the workspace that are not
   archived, today and the week in their time zone and with their `week_start`. `this_week` has those
   that are overdue or whose start or due date is in the week, by due date, at most 50. `next` has the
@@ -318,6 +339,10 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 - An agent belongs to the person who created it. Its owner or a workspace manager can
   change its role (`member`, `viewer`) or remove it; only the owner can rename it and use
   its keys.
+- `pause` stops all work of an agent, in every workspace, and each open issue it has as if somebody had stopped it there. From then on
+  it can only read, and leave a handover note on what was stopped: anything else is 409 `stopped`. `resume` lets it work again, and with
+  `start_issues` also on the issues on which it is stopped. `issues` counts them, and `paused_at` says since when, also in `members`. Only the owner
+  of the agent can do both, and not with a key.
 - The mail of an invitation has the names of the inviter and the workspace in quotation marks, and
   only in its text. A space behind each `.`, `:` and `@` in them keeps them from becoming links.
 - An open invitation is replaced by a new one for the same address. Inviting a member
@@ -337,23 +362,23 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, release_auto, agent_text, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon, waits_for_person}` | Status |
 | PATCH, DELETE `/statuses/{id}` | `{name, category, color, icon, waits_for_person, after_id}`; DELETE `?move_to=` | Status |
-| POST `/projects/{id}/types`, PATCH, DELETE `/types/{id}` | `{name, icon, level, after_id}`; DELETE `?move_to=` | IssueType |
+| POST `/projects/{id}/types`, PATCH, DELETE `/types/{id}` | `{name, icon, level, plan_first, after_id}`; DELETE `?move_to=` | IssueType |
 | PUT `/projects/{id}/transitions` | `[{from_status_id, to_status_id, min_role}]` | Transition[] |
 | POST `/projects/{id}/fields`, PATCH, DELETE `/fields/{id}` | `{name, type, options, hidden_options, default_value, required, after_id}` | CustomField |
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
 Status = {id, project_id, name, slug, category: "backlog"|"todo"|"in_progress"|"done", color, icon, waits_for_person, rank}
-IssueType = {id, project_id, name, icon, level: "epic"|"standard"|"subtask", rank}
+IssueType = {id, project_id, name, icon, level: "epic"|"standard"|"subtask", plan_first_at: time|null, rank}
 Transition = {id, from_status_id, to_status_id, min_role: "member"|"admin"}
 CustomField = {id, project_id, name, type, options: string[], hidden_options: string[], default_value, required, rank}
 ```
@@ -369,6 +394,14 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
   it: with an API key it is 403 `session_required`, on creating a project too.
+- `plan_first` of a type makes agents hand in a plan first, see Issues. `plan_first_at` says since when. Subtasks have no such switch.
+- `parent_done` is what happens when the last open child of an issue is finished. `tell` lets the assignee of the parent know, or
+  the reporter when an agent has it. `finish` gives the parent the first `done` status, and tells instead, with the reason, when transitions,
+  standards or the rules before done refuse that or an agent works on it. Reopening a child changes nothing above it.
+- `archive_after_days` is 0 for never, or 7, 14, 30 or 90. Finished issues are archived that long after `resolved_at`, except those in the active sprint or
+  a planned release, and those with an open child.
+- `sprints_auto` begins the next planned sprint on its first day, in the time zone of who turned it on (`sprints_auto_by`). A sprint whose
+  last day is over is closed before that, and its open issues move along. While one is not over, the next one waits.
 - `waits_for_person` marks a status whose issues need a person, such as a review. They are in `needs-you`, and their
   agent does not become `quiet`. A status of the category `done` cannot have it.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
@@ -606,9 +639,15 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
 | POST `/issues/{issue}/claim`, `/projects/{id}/claim` | `{due_date?}` or none | Claim |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend`, `/issues/{issue}/agent/take-back` | | Issue |
-| POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` | Question |
+| POST `/issues/{issue}/agent/stop` | | Issue |
+| GET `/issues/{issue}/runs` | | AgentRun[], newest first |
+| PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
+| POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
 | POST `/questions/{id}/answer` | `{answer}` | Question |
 | POST `/questions/{id}/withdraw` | | Question |
+| POST `/questions/{id}/approve`, `/questions/{id}/send-back` | `{text}`, not needed to approve | Question |
+| POST `/projects/{id}/issues/plan` | `{issue: IssueInput, plan: PlannedIssue[]}` | `{already_created: boolean, issues: {ref, id, key, title, status_id, standard_missing}[]}` |
+| POST `/undo` | `{action_ids}` | `{changed: {id, key, fields: string[]}[], skipped: {id, key, field, reason, by}[]}` |
 | GET, POST `/issues/{issue}/time` | `{note, started_at, seconds}` or `{note, start: true}` | TimeEntry[] |
 | POST `/time/{id}/stop`, PATCH, DELETE `/time/{id}` | `{note, started_at, seconds}` | TimeEntry |
 
@@ -648,7 +687,7 @@ IssueInput = {title, description, type_id, status_id, priority, assignee_id, par
   recurrence, label_ids: string[], add_label_ids: string[], remove_label_ids: string[], fields: {[field_id]: value},
   release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}, done_reason}
 Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, title, priority: "none"|"low"|"medium"|"high"|"urgent",
-  assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting",
+  assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting"|"stopped",
   agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
@@ -656,10 +695,14 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
-  question: Question|null, github: IssueGitHub|null}
+  question: Question|null, plan: Question|null, run: AgentRun|null, stop: {by: id|null, at: time, handover: boolean}|null,
+  github: IssueGitHub|null}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
-Question = {id, issue_id, asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
-  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
+Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
+  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
+AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
+  result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string}
+PlannedIssue = IssueInput & {ref: string, parent: string, blocked_by: string[]}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
 IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
 Claim = {issue: IssueDetail, already_held: null|{since, key: string|null, this_key: boolean, seen_at}}
@@ -769,13 +812,45 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   - The agent that asked can take the question back (`withdraw`, writes `agent.withdrew`). When the issue is taken back,
     finished or given to somebody else, its question is `closed` without an answer.
   - `question` of an issue is the newest one, whatever became of it.
-- `resend` asks an agent again, from `queued`, `not_started` and `quiet`, and sets `queued`. `take-back`
+- With `plan`, up to 10,000 characters in Markdown, an agent says what it is going to do. That is a question of the `kind` `plan`: the
+  issue is `waiting`, there is one open question or plan at a time, and the events are the same, with `plan`, `approved` or
+  `sent_back` as `old_value`. An agent can hand in a plan for any issue it has.
+  - People with write access approve it or send it back, with a `text` that says what to change, and not with a key (403 `session_required`).
+    `answer` refuses a plan. What they write becomes a comment, and both wake the agent. `plan` of an issue is the newest one, and
+    `approved` says how it went.
+  - For a type with `plan_first` an agent needs an approved plan before it can give the issue a status of the category `done`, one that waits
+    for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue. It does
+    not hold for an issue that the agent took before the switch was turned on. One approved plan is enough for good, and Kura
+    itself, such as with a merge, is not held back.
+- `stop` makes the agent of an open issue `stopped`, in any state but `needs_approval`. It keeps the issue, its open question is closed, `agent.stopped`
+  is written, and nothing wakes it. Every change of that account on the issue is then 409 `stopped`, except an update with nothing but
+  `handover`. `stop` of the issue says who did it, when, and whether a note has come since.
+  - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key that is
+    409 `stopped` too. What Kura does by itself, such as with a merge, is not held back.
+  - An issue assigned to an agent whose work is paused is `stopped` at once.
+  - Kura refuses what an agent writes. It cannot end the program.
+- `runs` are the newest 50 times that an agent worked on the issue, and `run` the one that goes on. Kura makes them from what it sees: a run begins with
+  the first change of the agent and ends when the issue is finished (`done`), waits for a person (`review`), is given back, taken
+  back or stopped, or when another session or agent takes it (`replaced`). A quiet run goes on. Two sessions with the same key are one run.
+  The agent that has the issue can say in `line`, one line of up to 200 characters, what it is doing, and its program in `url`
+  where the session is (https). That makes no event and tells nobody. `""` clears it. Both are words of a program, so show them as text.
+- `resend` asks an agent again, from `queued`, `not_started`, `quiet` and `stopped`, and sets `queued`. `take-back`
   takes the issue from the agent in any state: no assignee, and back to the first `todo` status when it was in
   progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
   system does it when an agent has been silent for twice the time, and `quiet` for at least once the time. Any other approve, resend or
   take-back answers 409 `wrong_state`.
 - When an agent leaves the workspace, also with its owner or a deleted account, every issue it had not finished is taken
   back in the same way, and `agent.removed` is written before that with the agent as `old_value`.
+- `/projects/{id}/issues/plan` makes an `issue` and up to 50 more of its `plan`, all of them or none, under the same rules as one alone. `parent` is
+  the `ref` of an entry above, an ID or a key; without it the main issue, and `none` for no parent. `blocked_by` takes refs in any order, IDs and
+  keys. All that is wrong comes in one answer, which names each entry. The same call by the same account again makes nothing and answers with the same issues and
+  `already_created: true`, while the main one is neither finished nor in the trash. Whoever got one of the issues is told once (`issue.planned`),
+  agents are asked to start as always, and mentions in the texts tell nobody.
+- `/undo` takes back what the caller changed within the last hour, by up to 20 values of the header `Kura-Change`: status, priority, assignee, sprint, dates,
+  labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. A field is skipped with a `reason`: `changed`
+  again since (`by` says by whom), what it was is `gone`, an agent has `begun`, the next issue of a series is there (`repeated`), or
+  `no_access`. An unknown value is ignored. Transitions, standards and the rules before done are not asked again. An
+  undo is a change like any other in the history and for webhooks, cannot be undone itself, and is refused with a key.
 - Time: an entry has 1 second to 31 days and ends at most a day from now. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and
   `seconds`, which can be changed on finished entries. When an issue is archived or moved to the trash,
@@ -830,8 +905,9 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 - Event kinds are `workspace`, `member`, `project`, `status`, `type`, `field`, `sprint`, `release`,
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
-  `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered`, `agent.withdrew` and
-  `agent.removed`; and with a number in `new_value` `release.taken_over`, `issue.taken_over` and `repository.moved`, see GitHub. In `.updated`, `field` is the name used in the
+  `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered`, `agent.withdrew`, `agent.stopped` and
+  `agent.removed`; `issue.children_done`, when the last open child is finished, with the reason in `new_value` when the issue itself could
+  not be; and with a number in `new_value` `issue.planned`, `release.taken_over`, `issue.taken_over` and `repository.moved`, see GitHub. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In
   `comment.created`, `new_value` is the comment ID.
@@ -1280,15 +1356,15 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   Each of `releases` that is public at GitHub has `github: {tag, url, published_at, prerelease}`. That is only for
   the reader: an import connects nothing and leaves it out. Accounts and connected repositories are never in a file.
   `project` carries `release_auto`, `standards`, `dates` and `dates_since`, the time from which that holds, and `standards: [{type_id, body, sections, fields, done, asks_from}]` are the
-  project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
+  project's own ones. It also carries `parent_done`, `archive_after_days` and `sprints_auto`. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
   the switches, own standards and required sections in their file are left out, and `failed` says so.
 - `handovers: [{id, issue_id, author_id, imported_name, done, not_done, location, watch_out, created_at}]` are the
-  handover notes of the issues, and `questions: [{id, issue_id, asked_by, imported_name, body, explanation,
-  options: string[], state, answer, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
-  asked. `state` is `open`, `answered`, `withdrawn` or `closed`; an open question arrives as `closed`, because an
+  handover notes of the issues, and `questions: [{id, issue_id, kind, asked_by, imported_name, body, explanation,
+  options: string[], state, answer, approved, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
+  asked and planned. `state` is `open`, `answered`, `withdrawn` or `closed`; an open question arrives as `closed`, because an
   import starts no agent. `project` carries `agent_quiet_minutes`, `agent_take_back` and `agent_text`; the text
-  is left out when an API key imports, and `failed` says so. Who works on an issue right now is not included.
+  is left out when an API key imports, and `failed` says so. Who works on an issue right now is not included, and neither are the runs of agents.
 - Anybody can write such a file, so it proves nothing about others. Issues, comments, time entries,
   handover notes, questions, page versions and links in it count as the work of their people only when someone who manages the
   workspace imports it in a browser session. Otherwise only the importer's own do. The rest belongs
@@ -1384,8 +1460,9 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 
 | Kind | Sent when |
 |---|---|
-| `agent.assigned` | An agent is to start or go on: assigned, approved, resent, or its question was answered. Then `comment_id` is the answer |
+| `agent.assigned` | An agent is to start or go on: assigned, approved, resent, its question was answered, or its plan approved or sent back. Then `comment_id` is what the person wrote |
 | `agent.approval_needed` | An agent was assigned and its owner has to approve |
+| `agent.stopped` | A person stopped the agent of an issue, or all work of the agent: then once for each of its open issues |
 | `issue.created` | An issue was created, copies included |
 | `issue.assigned` | The assignee changed, also to nobody, or a new issue has one |
 | `issue.status` | The status changed |
@@ -1404,14 +1481,15 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
   for. Drafts, comments and mentions in them, imports and changes of place send nothing.
 - `project_id` limits a webhook to events of that project; without it the shared wiki is included.
 - `agent_id` makes the webhook a wake-up call for that agent. It can only have the kinds
-  `agent.assigned`, `comment.created` and `mentioned` (422 `invalid`), and they then mean exactly this:
-  - `agent.assigned`: the agent was assigned to an issue, or its owner approved, or someone resent, or a person answered its question.
+  `agent.assigned`, `agent.stopped`, `comment.created` and `mentioned` (422 `invalid`), and they then mean exactly this:
+  - `agent.assigned`: the agent was assigned to an issue, or its owner approved, or someone resent, or a person answered its question or decided about its plan.
+  - `agent.stopped`: a person stopped it on an issue. That is no wake-up and does not count as one.
   - `comment.created`: a person commented on an issue assigned to the agent, done ones included. A
     comment by another agent does not count, so that two agents do not keep each other busy.
   - `mentioned`: a saved description, comment or published page newly names the agent, by a person or
     by another agent.
 - An agent is never woken by its own actions, by the system, by an import or by a copy, nor while
-  it is disabled, cannot read the issue or page, or its state on that issue is `needs_approval`.
+  it is disabled, cannot read the issue or page, or its state on that issue is `needs_approval` or `stopped`.
   Assigning itself sends no `agent.assigned` to any webhook; its state is `working` at once, or
   `needs_approval` where the project asks for that. In a project
   with `agent_approval`, a comment wakes it only on an issue it was approved for, and a mention there

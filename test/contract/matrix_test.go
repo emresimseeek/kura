@@ -171,6 +171,13 @@ var cases = map[string]func(x *env) request{
 		x.question(x.t)
 		return get(x.wsPath() + "/needs-you")
 	},
+	"GET /workspaces/{id}/report": func(x *env) request {
+		x.question(x.t)
+		return get(x.wsPath() + "/report")
+	},
+	"POST /workspaces/{id}/visit":   func(x *env) request { return get(x.wsPath() + "/visit") },
+	"POST /agents/{id}/pause":       func(x *env) request { return x.newAgent("pause", nil) },
+	"POST /agents/{id}/resume":      func(x *env) request { return x.newAgent("resume", obj{"start_issues": true}) },
 	"GET /workspaces/{id}/people":   func(x *env) request { return get(x.wsPath() + "/people") },
 	"GET /workspaces/{id}/activity": func(x *env) request { x.issuePath(); return get(x.wsPath() + "/activity") },
 	"POST /workspaces/{id}/files": func(x *env) request {
@@ -374,6 +381,31 @@ var cases = map[string]func(x *env) request{
 	"POST /questions/{id}/withdraw": func(x *env) request {
 		_, id := x.question(x.t)
 		return get("/questions/" + id + "/withdraw")
+	},
+	"POST /questions/{id}/approve": func(x *env) request {
+		return request{path: "/questions/" + x.plan() + "/approve", body: obj{}}
+	},
+	"POST /questions/{id}/send-back": func(x *env) request {
+		return request{path: "/questions/" + x.plan() + "/send-back", body: obj{"text": "Begin with the tests"}}
+	},
+	"POST /issues/{issue}/agent/stop": func(x *env) request {
+		path, _ := x.question(x.t)
+		return request{path: path + "/agent/stop", watch: path}
+	},
+	"GET /issues/{issue}/runs": func(x *env) request {
+		path, _ := x.question(x.t)
+		return get(path + "/runs")
+	},
+	"PATCH /issues/{issue}/run": func(x *env) request {
+		path, _ := x.question(x.t)
+		return request{path: path + "/run", body: obj{"line": "Writing the tests"}, watch: path + "/runs"}
+	},
+	"POST /projects/{id}/issues/plan": func(x *env) request {
+		return request{path: x.projectPath() + "/issues/plan", body: obj{"issue": obj{"title": "Import " + letters(6)},
+			"plan": []obj{{"ref": "api", "title": "The API"}, {"title": "The page", "blocked_by": []string{"api"}}}}}
+	},
+	"POST /undo": func(x *env) request {
+		return request{path: "/undo", body: obj{"action_ids": []string{unknownID}}}
 	},
 	"POST /issues/{issue}/agent/resend": func(x *env) request { return get(x.issuePath() + "/agent/resend") },
 	"GET /issues/{issue}/time": func(x *env) request {
@@ -705,6 +737,22 @@ func (w *world) question(t *testing.T) (issuePath, id string) {
 	agent := w.callers[agentKey]
 	agent.must(t, "POST", issuePath+"/claim", nil)
 	return issuePath, str(agent.object(t, "POST", issuePath+"/questions", whichOne, "Question"), "id")
+}
+
+// plan is one of the agent that waits for a person.
+func (x *env) plan() string {
+	x.t.Helper()
+	path := "/issues/" + str(x.admin.issue(x.t, x.proj, nil), "id")
+	agent := x.callers[agentKey]
+	agent.must(x.t, "POST", path+"/claim", nil)
+	return str(agent.object(x.t, "POST", path+"/questions", obj{"plan": "1. Look\n2. Repair"}, "Question"), "id")
+}
+
+// newAgent asks for something with a new agent of the administrator.
+func (x *env) newAgent(what string, body any) request {
+	x.t.Helper()
+	member := x.admin.object(x.t, "POST", x.wsPath()+"/agents", obj{"name": "Helper"}, "Member")
+	return request{path: "/agents/" + str(member, "user", "id") + "/" + what, body: body, watch: x.wsPath() + "/members"}
 }
 
 func (x *env) issueURL() (string, string) {

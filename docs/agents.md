@@ -463,8 +463,9 @@ Every body has all fields. What does not apply is `null`, `[]` for `fields` and
 
 | Kind | Sent when |
 |---|---|
-| `agent.assigned` | An agent is to start or go on: assigned, approved, resent, or its question was answered |
+| `agent.assigned` | An agent is to start or go on: assigned, approved, resent, its question was answered, or its plan approved or sent back |
 | `agent.approval_needed` | An agent was assigned and its owner has to approve |
+| `agent.stopped` | A person stopped the agent of an issue, or all work of the agent: then once for each of its open issues |
 | `issue.created` | An issue was created, copies included |
 | `issue.assigned` | The assignee changed, also to nobody, or a new issue has one |
 | `issue.status` | The status changed |
@@ -495,7 +496,8 @@ these kinds, which then have a narrower meaning:
 
 | Kind | Sent when |
 |---|---|
-| `agent.assigned` | The agent was assigned to an issue, its owner approved, someone resent, or a person answered its question |
+| `agent.assigned` | The agent was assigned to an issue, its owner approved, someone resent, or a person answered its question or decided about its plan |
+| `agent.stopped` | A person stopped it on an issue. This is no wake-up: it tells the program to end its session |
 | `mentioned` | A person or another agent newly names it in a description, comment or published page |
 | `comment.created` | A person commented on an issue that is assigned to it |
 

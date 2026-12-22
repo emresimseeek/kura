@@ -585,6 +585,7 @@ var fieldTypes = map[string]string{
 	"Question.asked_by":          "id|null",
 	"Question.answered_by":       "id|null",
 	"Question.comment_id":        "id|null",
+	"AgentRun.issue_id":          "id",
 	"BackupCheck.archive":        "string",
 	"BackupCheck.error":          "string", // empty when nothing is wrong
 	"BackupCheck.issues":         "int",

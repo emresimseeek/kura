@@ -29,7 +29,7 @@ real foreign keys instead of an untyped `target_id`.
 
 | Table | Columns |
 |---|---|
-| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, theme_font, theme_code_font, is_admin, disabled_at, created_at, updated_at |
+| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, theme_font, theme_code_font, is_admin, disabled_at, agent_paused_at (since when the owner of an agent has stopped all its work), created_at, updated_at |
 | `passwords` | user_id (PK), hash (argon2id), updated_at |
 | `password_resets` | token_hash (PK), user_id, expires_at |
 | `email_verifications` | token_hash (PK), user_id, email, expires_at. `email` differs from the user's while a change is pending |
@@ -59,9 +59,9 @@ name of a tool or the pattern of a path, never a path itself, and no arguments o
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), agent_quiet_minutes (default 60, 0 is off), agent_take_back (default false), agent_text, standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), dates (`inherit`, `on` when the project asks for dates by itself, `off` when it is left out of the workspace's `dates_from`), dates_since (since when that is so, null for always), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), agent_quiet_minutes (default 60, 0 is off), agent_take_back (default false), agent_text, parent_done (`off`, `tell`, `finish`; what happens when the last open child of an issue is finished), archive_after_days (default 0, never), sprints_auto (default false), sprints_auto_by (who turned it on; the days are those of their time zone), standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), dates (`inherit`, `on` when the project asks for dates by itself, `off` when it is left out of the workspace's `dates_from`), dates_since (since when that is so, null for always), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
 | `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
-| `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
+| `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), plan_first_at (since when agents need an approved plan for issues of the type; null when they need none), rank |
 | `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), done_rules (a JSON list of `checked`, `boxes`, `code`, `other`), asks_from (null for all issues), created_at, updated_at; unique (workspace_id, type_key) |
 | `statuses` | id, project_id, name, slug, category (`backlog`, `todo`, `in_progress`, `done`), color, icon, waits_for_person (default false), rank; unique (project_id, slug) |
 | `status_transitions` | id, project_id, from_status_id (null = any), to_status_id, min_role |
@@ -87,12 +87,13 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 
 | Table | Columns |
 |---|---|
-| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, recurrence_day (31 while a monthly rule for the 31st is in a shorter month, otherwise null), agent_state (`needs_approval`, `queued`, `working`, `not_started`, `quiet`, `waiting`), agent_state_at, agent_seen_at, claimed_at, claimed_key_id (no foreign key, as in `events`), checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
+| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, recurrence_day (31 while a monthly rule for the 31st is in a shorter month, otherwise null), agent_state (`needs_approval`, `queued`, `working`, `not_started`, `quiet`, `waiting`, `stopped`), agent_state_at, agent_seen_at, claimed_at, claimed_key_id (no foreign key, as in `events`), checklist_total, checklist_done, standard_missing, plan_hash (on the main issue of those made in one call: what the call was, so that it makes them only once), rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
 | `issue_keys` | (project_id, number) PK, issue_id. Keeps old keys working after an issue moves to another project |
 | `issue_links` | id, source_id, target_id, kind (`blocks`, `relates`, `duplicates`), created_by, created_at; unique (source_id, target_id, kind) |
 | `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), change_id (null), created_by, created_at; unique (issue_id, change_id) |
 | `handovers` | id, issue_id, author_id, imported_name, done, not_done, location (branch, pull request, files), watch_out, created_at. Every note stays; the newest counts |
-| `questions` | id, issue_id, asked_by, imported_name, body, explanation, options (JSON list of ready answers), state (`open`, `answered`, `withdrawn`, `closed`), answer (only when answered), answered_by, answered_name (as imported_name, for who answered), comment_id (the answer in the thread), created_at, closed_at (null while open). At most one open question for each issue |
+| `questions` | id, issue_id, kind (`question`, `plan`), asked_by, imported_name, body, explanation, options (JSON list of ready answers), state (`open`, `answered`, `withdrawn`, `closed`), answer (only when answered; empty for a plan approved without a word), approved (of an answered plan: approved or sent back, otherwise null), answered_by, answered_name (as imported_name, for who answered), comment_id (the answer in the thread), created_at, closed_at (null while open). At most one open question or plan for each issue |
+| `agent_runs` | id, issue_id, agent_id, api_key_id (no foreign key, as in `events`), program (what it calls itself), started_at, last_seen_at, ended_at, result (`done`, `review`, `given_back`, `taken_back`, `stopped`, `replaced`; null while it goes on), line (what the agent said last about what it does), line_at, url (its session). Each time that an agent worked on an issue. At most one open run for each issue |
 | `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank, created_at |
 | `releases` | id, project_id, name, notes, notes_from (`own`, `draft`, `github`; default `own`), state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
 | `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`; only `fixes` is used), automatic (default false). True when a finished issue joined by itself; reopening then takes it out again |
@@ -118,7 +119,7 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
   issue cannot point at another project's status.
 - Parent rules (a subtask needs a parent, an epic cannot have one, no cycles)
   are checked in the application inside the same transaction.
-- One active sprint per project and one open question per issue, enforced by partial unique indexes.
+- One active sprint per project, one open question and one open run per issue, enforced by partial unique indexes.
 
 ## Wiki
 
@@ -156,11 +157,12 @@ required sections are always the current ones of `template_id`.
 | `issue_labels` | (issue_id, label_id) PK |
 | `page_labels` | (page_id, label_id) PK |
 | `watchers` | id, user_id, issue_id / page_id, created_at |
-| `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, api_key_id (no foreign key, so it outlives the key), via (`web`, `api`, `mcp`, `import`, `system`), kind, field, old_value, new_value, created_at |
+| `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, api_key_id (no foreign key, so it outlives the key), via (`web`, `api`, `mcp`, `import`, `system`), kind, field, old_value, new_value, action_id (the same for all that one request of a signed-in person changed and can take back, otherwise null), created_at |
 | `notifications` | id, user_id, event_id, topic (news of the same topic replaces an unread entry; null = never), mail_waits (not mailed yet), read_at, created_at |
 | `notification_mails` | (user_id, subject_id) PK, mail_at. When someone was last mailed about an issue or page, or will be next |
 | `notification_settings` | user_id (PK), email, kinds, due_reminder_minutes |
 | `notification_rules` | (user_id, workspace_id) PK, enabled, email, project_ids (JSON, null = all) |
+| `visits` | (user_id, workspace_id) PK, active_at, away_from. When a person last did something in the web app, and when they had done so before they were away. Only their own report uses it |
 
 A file without any of these four is an avatar when `workspace_id` is null too.
 Otherwise it waits for the text it was uploaded for, and is removed after 24 hours.
