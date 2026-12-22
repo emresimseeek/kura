@@ -399,5 +399,68 @@ type Change struct {
 	CreatedAt  int64   `db:"created_at" json:"-"`
 }
 
-// errGitLater is for what a later part of this work brings.
-var errGitLater = fail(501, "not_built", "This version of Kura cannot do this yet")
+// CodeChange is a change as people see it, with the issues that it is linked to.
+type CodeChange struct {
+	Change
+	Repo   string      `db:"repo_name" json:"repo" doc:"The repository with its owner"`
+	Issues []CodeIssue `db:"-" json:"issues"`
+	// Hidden is only a number, so that nobody links it a second time.
+	Hidden int `db:"-" json:"hidden_issues" doc:"Linked issues that you cannot read"`
+}
+
+// CodeIssue is an issue that a change is linked to.
+type CodeIssue struct {
+	ID         string   `db:"id" json:"id"`
+	ProjectID  string   `db:"project_id" json:"project_id"`
+	Key        string   `db:"key" json:"key"`
+	Title      string   `db:"title" json:"title"`
+	StatusID   string   `db:"status_id" json:"status_id"`
+	ResolvedAt *int64   `db:"resolved_at" json:"resolved_at"`
+	ReleaseIDs []string `db:"-" json:"release_ids"`
+	FoundIn    string   `db:"found_in" json:"found_in" enum:"title,branch,text,address,hand"`
+	Moves      bool     `db:"moves" json:"moves" doc:"False when the change only refers to the issue"`
+	Refused    *string  `db:"refused" json:"refused" doc:"Why the change could not move the issue"`
+	// Later says that the code goes out sooner than the issue was planned to.
+	Later *ReleaseName `db:"-" json:"later" doc:"The planned release that the issue waits for, although its code is in this one"`
+}
+
+// ReleaseName is enough of a release to link to it.
+type ReleaseName struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Code is what was merged for a release, or since the last one.
+type Code struct {
+	ReleaseID *string `json:"release_id" doc:"The release that it belongs to. For the code since the last release it is the next planned one, or null when nobody planned any"`
+	State     string  `json:"state" enum:"none,waiting,listed,cut,unrelated,later" doc:"none: nothing is known, because the project follows no releases, or the release is not at GitHub or from long before the connection. waiting: it was not read yet. cut: there is more at GitHub. unrelated: there is no common history to compare with. later: the code goes to a planned release that comes before this one"`
+	Since     *string `json:"since" doc:"The tag that it is counted from. null is the beginning"`
+	Until     *string `json:"until" doc:"The tag of the release, or the branch"`
+	// CompareURL is there also when there is no list.
+	CompareURL *string `json:"compare_url" doc:"The same at GitHub"`
+	BuildState *string `json:"build_state" enum:"running,passed,failed" doc:"Of the tag, or of the branch"`
+	BuildURL   *string `json:"build_url"`
+	// Changes are all there are, linked or not.
+	Changes []CodeChange `json:"changes" doc:"Merged pull requests, and commits that came without one, the newest first. At most 2,000"`
+	Related []CodeChange `json:"related" doc:"Other code of the issues of the release: open pull requests, and what was merged elsewhere"`
+	// The two below are about issues of the release.
+	NoCode    []string    `json:"no_code" doc:"IDs of finished issues of the release without any code. Empty when none of its issues has code"`
+	ComesWith []ComesWith `json:"comes_with" doc:"Issues of the release whose code already goes out with an earlier one"`
+}
+
+// ComesWith is an issue that goes out earlier than planned.
+type ComesWith struct {
+	IssueID string      `json:"issue_id"`
+	Release ReleaseName `json:"release"`
+}
+
+// IssueCode is a pull request or commit as the issue shows it.
+type IssueCode struct {
+	Change
+	Repo      string  `db:"repo_name" json:"repo" doc:"The repository with its owner"`
+	FoundIn   string  `db:"found_in" json:"found_in" enum:"title,branch,text,address,hand"`
+	Moves     bool    `db:"moves" json:"moves" doc:"False when the change only refers to the issue"`
+	Refused   *string `db:"refused" json:"refused" doc:"Why the change could not move the issue"`
+	URLID     *string `db:"url_id" json:"url_id" doc:"The entry in urls that is about the same"`
+	ReleaseID *string `db:"release_id" json:"release_id" doc:"The first release of the project that came out with it, without pre-releases"`
+}

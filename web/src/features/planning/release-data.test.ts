@@ -18,6 +18,9 @@ const release = (name: string, values: Partial<Release> = {}): Release => ({
   released_at: null,
   issue_count: 0,
   done_count: 0,
+  notes_from: "own",
+  change_count: 0,
+  git: null,
   ...values,
 });
 

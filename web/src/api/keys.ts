@@ -63,6 +63,13 @@ export const keys = {
   sprints: (projectId: string) => ["project", projectId, "sprints"],
   releases: (projectId: string) => ["project", projectId, "releases"],
   projectRepos: (projectId: string) => ["project", projectId, "repos"],
+  /** The code since the last release, or that of one release. */
+  code: (projectId: string, releaseId?: string) => [
+    "project",
+    projectId,
+    "code",
+    releaseId ?? "next",
+  ],
   projectStandards: (projectId: string) => ["project", projectId, "standards"],
   projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],
   velocity: (projectId: string) => ["project", projectId, "velocity"],

@@ -1,12 +1,21 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
+  CodeChange,
   ConnectRepo,
   GitAccount,
   GitAppForm,
   GitRepoChoice,
   ProjectRepo,
+  ReleaseCode,
+  ReleaseFormLink,
   RepoChange,
   RepoPreview,
 } from "./types";
@@ -150,5 +159,51 @@ export function useDisconnectRepo(workspaceId: string, projectId: string) {
   return useAction(
     (id: string) => api.delete(`/project-repos/${id}`),
     [keys.projectRepos(projectId), keys.gitAccounts(workspaceId)],
+  );
+}
+
+// Code
+
+/** What was merged since the last release. It goes out with the next one. */
+export function useProjectCode(projectId: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.code(projectId),
+    queryFn: ({ signal }) => api.get<ReleaseCode>(`/projects/${projectId}/code`, undefined, signal),
+    enabled,
+  });
+}
+
+export function useReleaseCode(projectId: string, releaseId: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.code(projectId, releaseId),
+    queryFn: ({ signal }) => api.get<ReleaseCode>(`/releases/${releaseId}/code`, undefined, signal),
+    enabled,
+  });
+}
+
+/** Both change what an issue shows. issue is an ID or a key. */
+const linked = (projectId: string): QueryKey[] => [["project", projectId, "code"], ["issue"]];
+
+export function useLinkChange(projectId: string) {
+  return useAction(
+    ({ change, issue }: { change: string; issue: string }) =>
+      api.post<CodeChange>(`/changes/${change}/issues/${encodeURIComponent(issue)}`),
+    linked(projectId),
+  );
+}
+
+/** The link does not come back by itself, whatever the code names. */
+export function useUnlinkChange(projectId: string) {
+  return useAction(
+    ({ change, issue }: { change: string; issue: string }) =>
+      api.delete(`/changes/${change}/issues/${encodeURIComponent(issue)}`),
+    linked(projectId),
+  );
+}
+
+/** The address of GitHub's form for a planned release, filled in. Kura itself writes nothing there. */
+export function useReleaseForm() {
+  return useAction((releaseId: string) =>
+    api.get<ReleaseFormLink>(`/releases/${releaseId}/github-form`),
   );
 }

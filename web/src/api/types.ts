@@ -637,6 +637,8 @@ export interface Issue {
   checklist_done: number;
   /** The state of the pull request added last. */
   pull_request_state: PullRequestState | null;
+  /** The build of the same pull request while it is open. null when nobody knows. */
+  build_state: BuildState | null;
   /** What the standard of the type asks for and the issue lacks. Empty while standards are off. */
   standard_missing: StandardMissing[];
 }
@@ -678,6 +680,8 @@ export interface IssueDetail extends Issue {
   /** The reporter in an imported file, when reporter_id is null. */
   imported_name: string | null;
   urls: IssueUrl[];
+  /** Pull requests and commits of connected repositories, the newest first. */
+  code: IssueCode[];
   release_ids: string[];
   links: IssueLink[];
   children: Issue[];
@@ -985,6 +989,130 @@ export interface Release {
   released_at: number | null;
   issue_count: number;
   done_count: number;
+  /** Who wrote the notes: somebody here, Kura from the finished issues, or GitHub. */
+  notes_from: "own" | "draft" | "github";
+  /** Merged pull requests and commits in it, once it came out. */
+  change_count: number;
+  /** null when it is not at GitHub. */
+  git: ReleaseGit | null;
+}
+
+/** What GitHub says about a release. */
+export interface ReleaseGit {
+  tag: string;
+  title: string;
+  url: string;
+  draft: boolean;
+  prerelease: boolean;
+  published_at: number | null;
+  /** No longer there. Here it stays. */
+  gone: boolean;
+  /** The notes at GitHub, when somebody wrote others here. */
+  other_notes: string | null;
+  build_state: BuildState | null;
+  build_url: string | null;
+  /** null until the code was read. */
+  compare_url: string | null;
+}
+
+/** GitHub's form for a new release, filled in. */
+export interface ReleaseFormLink {
+  url: string;
+  /** The notes are too long for an address. Offer them for copying. */
+  notes_left_out: boolean;
+}
+
+export interface ReleaseName {
+  id: string;
+  name: string;
+}
+
+/** Where a change named the issue. By an address and by hand somebody here linked it. */
+export type FoundIn = "title" | "branch" | "text" | "address" | "hand";
+
+/** A pull request, or a commit that came without one. */
+export interface Change {
+  id: string;
+  repo_id: string;
+  /** The repository with its owner. */
+  repo: string;
+  /** Of a pull request. null for a commit. */
+  number: number | null;
+  /** Of a commit. null for a pull request. */
+  sha: string | null;
+  title: string;
+  url: string;
+  author: string;
+  bot: boolean;
+  state: PullRequestState;
+  build_state: BuildState | null;
+  build_url: string | null;
+  merged_at: number | null;
+}
+
+/** An issue that a change is linked to. */
+export interface CodeIssue {
+  id: string;
+  project_id: string;
+  key: string;
+  title: string;
+  status_id: string;
+  resolved_at: number | null;
+  release_ids: string[];
+  found_in: FoundIn;
+  /** False when the change only refers to the issue. */
+  moves: boolean;
+  /** Why the change could not move the issue. */
+  refused: string | null;
+  /** The planned release that the issue waits for, although its code is in this one. */
+  later: ReleaseName | null;
+}
+
+export interface CodeChange extends Change {
+  issues: CodeIssue[];
+  /** How many linked issues the person cannot read. */
+  hidden_issues: number;
+}
+
+/** What was merged for a release, or since the last one. */
+export interface ReleaseCode {
+  /** For the code since the last release it is the next planned one, or null when there is none. */
+  release_id: string | null;
+  /**
+   * none: nothing is known, because the project follows no releases, or this one is not at GitHub
+   * or from long before the connection. waiting: not read yet. cut: there is more at GitHub.
+   * unrelated: no common history, so there is no list. later: the code goes to a planned release
+   * that comes before this one.
+   */
+  state: "none" | "waiting" | "listed" | "cut" | "unrelated" | "later";
+  /** The tag that it is counted from. null is the beginning. */
+  since: string | null;
+  /** The tag of the release, or the branch. */
+  until: string | null;
+  compare_url: string | null;
+  build_state: BuildState | null;
+  build_url: string | null;
+  /** The newest first, linked or not. */
+  changes: CodeChange[];
+  /** Other code of the issues of the release: open pull requests, and what was merged elsewhere. */
+  related: CodeChange[];
+  /** IDs of finished issues without any code. Empty when none of the issues has code. */
+  no_code: string[];
+  /** Issues of the release whose code already goes out with an earlier one. */
+  comes_with: { issue_id: string; release: ReleaseName }[];
+}
+
+/** A pull request or commit as the issue shows it. */
+export interface IssueCode extends Change {
+  found_in: FoundIn;
+  /** False when the change only refers to the issue. */
+  moves: boolean;
+  /** Why the change could not move the issue. */
+  refused: string | null;
+  /** The entry in urls that is about the same. */
+  url_id: string | null;
+  /** The first release that came out with it, without pre-releases. */
+  release_id: string | null;
 }
 
 /** The answer to a change of its issues. */

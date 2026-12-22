@@ -92,6 +92,23 @@ func registerGit(r *router) {
 		return r.s.ReadProjectRepo(ctx, a, in.ID)
 	})
 
+	route(r, "GET", "/projects/{id}/code", "Get the code since the last release", func(ctx context.Context, a service.Actor, in *IDPath) (service.Code, error) {
+		return r.s.ProjectCode(ctx, a, in.ID)
+	})
+	route(r, "GET", "/releases/{id}/code", "Get the code of a release", func(ctx context.Context, a service.Actor, in *IDPath) (service.Code, error) {
+		return r.s.ReleaseCode(ctx, a, in.ID)
+	})
+	type link struct {
+		IDPath
+		Issue string `path:"issue" doc:"An ID or a key"`
+	}
+	route(r, "POST", "/changes/{id}/issues/{issue}", "Link code to an issue", func(ctx context.Context, a service.Actor, in *link) (service.CodeChange, error) {
+		return r.s.LinkChange(ctx, a, in.ID, in.Issue)
+	})
+	action(r, "DELETE", "/changes/{id}/issues/{issue}", "Remove code from an issue", func(ctx context.Context, a service.Actor, in *link) error {
+		return r.s.UnlinkChange(ctx, a, in.ID, in.Issue)
+	})
+
 	raw(r, "GET", "/git/github/created", "Return from creating a GitHub app", r.gitCreated)
 	raw(r, "GET", "/git/github/installed", "Return from choosing repositories", r.gitInstalled)
 	r.receiveGit()

@@ -620,8 +620,8 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
-  standard_missing: StandardMissing[]}
-IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
+  build_state: "running"|"passed"|"failed"|null, standard_missing: StandardMissing[]}
+IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
   question: Question|null}
@@ -917,6 +917,8 @@ A workspace connects GitHub accounts, and a project then follows repositories of
 | GET, POST `/projects/{id}/repos` | `{account_id, external_id, branch?, follows_releases?, release_source?, take_past?, opened_status_id?, merged_status_id?}` | ProjectRepo[] |
 | PATCH, DELETE `/project-repos/{id}` | `{branch, follows_releases, release_source, take_past, opened_status_id, merged_status_id}` | ProjectRepo |
 | POST `/project-repos/{id}/read` | | ProjectRepo |
+| GET `/projects/{id}/code`, `/releases/{id}/code` | | Code |
+| POST, DELETE `/changes/{id}/issues/{issue}` | | CodeChange |
 | GET `/git/github/created`, `/git/github/installed` | | redirect to the settings, with `?account=ID` or `?error=CODE` |
 | POST `/git/github/{account}/events` | a message of GitHub | 204 |
 
@@ -932,6 +934,19 @@ ProjectRepo = {id, project_id, repo_id: string, connected_at: number, name, url,
   state: "ok"|"no_access", account_state: "pending"|"ok"|"expired"|"no_access"|"paused"|null, account_kind: "app"|"token"|null,
   messages: boolean, last_message_at: number|null, read_at, failing_since: number|null, last_error: string,
   build_state: "running"|"passed"|"failed"|null, build_url: string|null}
+Code = {release_id: string|null, state: "none"|"waiting"|"listed"|"cut"|"unrelated"|"later", since: string|null, until: string|null, compare_url: string|null,
+  build_state: "running"|"passed"|"failed"|null, build_url: string|null, changes: CodeChange[], related: CodeChange[],
+  no_code: string[], comes_with: ComesWith[]}
+ComesWith = {issue_id: string, release: ReleaseName}
+ReleaseName = {id, name}
+CodeChange = {id, repo_id: string, repo: string, number: number|null, sha: string|null, title, url: string, author: string, bot: boolean,
+  state: "open"|"draft"|"merged"|"closed", build_state: "running"|"passed"|"failed"|null, build_url: string|null, merged_at: number|null,
+  issues: CodeIssue[], hidden_issues: number}
+CodeIssue = {id, project_id, key, title, status_id, resolved_at, release_ids: string[], found_in: "title"|"branch"|"text"|"address"|"hand",
+  moves: boolean, refused: string|null, later: ReleaseName|null}
+IssueCode = {id, repo_id: string, repo: string, number: number|null, sha: string|null, title, url: string, author: string, bot: boolean,
+  state: "open"|"draft"|"merged"|"closed", build_state: "running"|"passed"|"failed"|null, build_url: string|null, merged_at: number|null,
+  found_in: "title"|"branch"|"text"|"address"|"hand", moves: boolean, refused: string|null, url_id: string|null, release_id: string|null}
 ```
 
 - An account is connected by an app of its own or by a token. For an app, a browser sends `manifest` as the
@@ -963,6 +978,38 @@ ProjectRepo = {id, project_id, repo_id: string, connected_at: number, name, url,
   project. `account_state` is `null` when the account was disconnected.
 - Disconnecting an account deletes its key or token at once. What was read stays, there and when a repository
   is disconnected. The app itself can only be deleted at GitHub.
+
+Pull requests and commits are linked to the issues that they are about.
+
+- One entry of `Code` is a merged pull request, or a commit on the branch that came without one. Everything after
+  the last final release belongs to the next planned release, or stands alone in `/projects/{id}/code`. When a
+  release comes out, its list is written once: from the version before it, by number and not by date, to its
+  tag. A pre-release counts from the version before it.
+- `state` says why there is no list: `none` when the project follows no releases, or the release is not at GitHub
+  or from long before the connection; `waiting` while it was not read; `unrelated` when there is no common
+  history; `later` when the code goes to a planned release before this one. With `cut` there are more than 2,000,
+  and `compare_url` shows all.
+- These link a change to an issue: its key in the title, in the first line of a commit, or in the name of the
+  branch, there also in lower case; in other texts only behind `closes`, `fixes`, `resolves` or `refs`; the
+  address of the pull request or commit in `/issues/{issue}/urls`; and a POST to `/changes/{id}/issues/{issue}`. Only
+  issues of projects that are connected to the repository count, and former keys work too. A POST for an issue of
+  another project answers 409 `not_connected`.
+- Kura keeps the entry of a pull request in `urls` with its title and state, and one with the same address that
+  was there becomes that entry. Another state can be sent, but the next look corrects it. Removing the entry
+  removes the link. A link that was removed by hand comes back only by hand.
+- A pull request from a fork of somebody who may not write to the repository appears once it is merged.
+- An opened pull request moves its issues to `opened_status_id`, and a merged one, into the branch that is read, to
+  `merged_status_id` as soon as no other pull request for the issue is open that was there before. Only forward: an issue that is
+  further on stays. A key behind `refs`, or in a pull request whose title begins with `Revert`, links and moves nothing (`moves`),
+  and a link by hand moves nothing that has happened already.
+- The rules for statuses and the standards hold as for a member. When they refuse, `refused` says why, and there is no
+  second try. The history names Kura and the pull request.
+- When a release comes out that is no pre-release, the finished issues in its code join it if they are in no release, or
+  joined a planned one by themselves.
+- `later` and `comes_with` are the same fact from two sides: an issue is planned for one release and its code
+  goes out with an earlier one. `no_code` is empty for a list that is `cut`.
+- `build_state` is the last result of all checks of a commit together. For an issue it is that of the pull request in
+  `pull_request_state`, while that is open. A repository that is read with a token has none.
 
 ## Wiki
 

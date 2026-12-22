@@ -288,6 +288,7 @@ function fromLists(
     description: "",
     imported_name: null,
     urls: [],
+    code: [],
     release_ids: [],
     links: [],
     children: [],

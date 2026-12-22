@@ -35,3 +35,23 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 func (s *Service) codeListed(ctx context.Context, q *store.Q, p Project, r gitRelease, quiet bool) error {
 	return nil
 }
+
+// ProjectCode is what was merged since the last release.
+func (s *Service) ProjectCode(ctx context.Context, a Actor, projectID string) (Code, error) {
+	return Code{}, errNotFound
+}
+
+// ReleaseCode is what was merged for a release.
+func (s *Service) ReleaseCode(ctx context.Context, a Actor, id string) (Code, error) {
+	return Code{}, errNotFound
+}
+
+// LinkChange links code to an issue by hand.
+func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (CodeChange, error) {
+	return CodeChange{}, errNotFound
+}
+
+// UnlinkChange takes code away from an issue, for good.
+func (s *Service) UnlinkChange(ctx context.Context, a Actor, id, issue string) error {
+	return errNotFound
+}

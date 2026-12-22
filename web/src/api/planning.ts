@@ -119,6 +119,8 @@ export interface ReleaseInput {
   /** "" removes the date. */
   release_date?: string;
   state?: ReleaseState;
+  /** Takes the notes from GitHub in place of those that are here. */
+  notes_from?: "github";
 }
 
 export function useSaveRelease(workspaceId: string, projectId: string) {

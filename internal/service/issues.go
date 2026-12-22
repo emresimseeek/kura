@@ -64,6 +64,7 @@ type Issue struct {
 	ChecklistTotal   int            `db:"checklist_total" json:"checklist_total"`
 	ChecklistDone    int            `db:"checklist_done" json:"checklist_done"`
 	PullRequestState *string        `db:"pull_request_state" json:"pull_request_state" enum:"open,draft,merged,closed"`
+	BuildState       *string        `db:"build_state" json:"build_state" enum:"running,passed,failed" doc:"Of the same pull request while it is open. null when nobody knows"`
 	StandardMissing  StandardGaps   `db:"standard_missing" json:"standard_missing" doc:"What the standard of the type asks for and the issue lacks"`
 	// Started says that this change began the work, which set the start date.
 	Started bool `db:"-" json:"-"`
@@ -74,6 +75,7 @@ type IssueDetail struct {
 	Description  string      `json:"description"`
 	ImportedName *string     `json:"imported_name" doc:"The reporter in an imported file, when reporter_id is null"`
 	URLs         []IssueURL  `json:"urls"`
+	Code         []IssueCode `json:"code" doc:"Pull requests and commits of connected repositories, the newest first"`
 	ReleaseIDs   []string    `json:"release_ids"`
 	Links        []IssueLink `json:"links"`
 	Children     []Issue     `json:"children"`
@@ -118,6 +120,8 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,
+	(SELECT gc.build_state FROM issue_urls u LEFT JOIN git_changes gc ON gc.id = u.change_id AND gc.state IN ('open', 'draft')
+		WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS build_state,
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
 	(SELECT COUNT(c.resolved_at) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_done_count,
@@ -340,7 +344,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if err != nil {
 		return IssueDetail{}, err
 	}
-	d := IssueDetail{Description: is.Description, ImportedName: is.Imported, ReleaseIDs: []string{}}
+	d := IssueDetail{Description: is.Description, ImportedName: is.Imported, ReleaseIDs: []string{}, Code: []IssueCode{}}
 	if d.URLs, err = issueURLs(ctx, q, is.ID); err != nil {
 		return d, err
 	}

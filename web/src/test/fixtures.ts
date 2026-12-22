@@ -184,6 +184,7 @@ export function makeIssue(values: Partial<Issue> = {}): Issue {
     checklist_total: 0,
     checklist_done: 0,
     pull_request_state: null,
+    build_state: null,
     standard_missing: [],
     ...values,
   };
@@ -196,6 +197,7 @@ export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
     description: "",
     imported_name: null,
     urls: [],
+    code: [],
     release_ids: [],
     links: [],
     children: [],
