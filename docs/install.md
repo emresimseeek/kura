@@ -349,6 +349,10 @@ and webhooks are then switched off.
 After a restore everybody signs in again, and webhook deliveries and emails that
 were waiting are not sent.
 
+A backup also brings back what was withdrawn after it was made: API keys,
+invitations, calendar addresses, accounts, roles and old passwords. Withdraw
+again what must not work, above all a key that leaked.
+
 ### Copy of the data folder
 
 A copy of the stopped data folder is also a complete SQLite backup, secret key

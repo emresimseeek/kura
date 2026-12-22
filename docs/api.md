@@ -74,6 +74,9 @@ session is over.
 | Issue and page title | 1 to 300 characters |
 | Description, body, comment | 500,000 bytes |
 | JSON request | 2 MiB as sent, otherwise 413 |
+| Options of a select field | 500 |
+| Import | 100,000 records, and 1,000 each of statuses, types, fields and standards |
+| MCP batch | 50 messages |
 | Password | 10 to 512 bytes |
 | Project key | `[A-Z][A-Z0-9]{1,9}`; upper-cased by the server, made from the name when empty |
 | Workspace slug | `[a-z0-9-]`, at most 40 characters |
@@ -93,7 +96,8 @@ session is over.
 - Read: every GET, watching, and own filters that are not shared.
 - Write: issues, comments, pages, files, links, time, sprints, releases, templates, shared
   filters, labels (deleting one needs manage), moving to the trash and restoring. At
-  workspace level also creating projects and agents.
+  workspace level also creating projects and agents. Creating a `public` project needs a browser
+  session, and an import with a key makes it visible to the workspace instead.
 - Manage: project settings, project members, statuses, types, transitions, fields, standards and
   permanent deletion; in a workspace its settings, standards, members and invitations. Only owners
   give or take the role `owner` and delete the workspace. A template with a required section
@@ -163,7 +167,9 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 - Sign-in: failed attempts within 15 minutes are limited to 10 per account and address
   together, 50 per address and 100 per account. In the same time an address can register 20
   times and ask for 10 password resets, 5 for one email, and an account can enter its password 10
-  times, ask for 5 verification mails and change its email 4 times. A disabled account is refused
+  times, ask for 5 verification mails and ask to change its email 4 times, also to one that is
+  taken. A right password with a wrong code counts for the account alone, 10 times. One person can
+  make 50 invitation links (administrators more), and all together 5 for one email. A disabled account is refused
   with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked Google or GitHub account is a sign-in of its own and does not ask for the code.
 - Providers: the callback always redirects, to `/` after sign-in, to

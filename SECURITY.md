@@ -24,6 +24,8 @@ Fixes go into the latest release. Update before reporting if you can.
   not encrypted, so a bucket for them must be private. The data folder
   also holds `secret.key`, which encrypts two-factor and webhook secrets;
   backups do not include it, so keep it separately.
+- After restoring a backup, revoke again the API keys and invitations that were
+  revoked since it was made. The backup brings them back.
 - Check the signature of every webhook, and rotate the secret if it may have
   leaked.
 - Treat calendar feed addresses as secrets: anyone who has one can read it.
