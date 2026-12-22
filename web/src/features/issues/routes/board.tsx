@@ -11,7 +11,7 @@ import {
 } from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
-import type { Issue, IssueQuery, ProjectDetail, Sprint, Status } from "@/api/types";
+import type { Issue, ProjectDetail, Sprint, Status } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -38,42 +38,32 @@ import { hasFilters, priorities, useIssueFilters } from "../filters";
 import { type IssueGroup, useGroups } from "../groups";
 import { CardFace, cardHeight, IssueCard } from "../issue-card";
 import { GroupHeading } from "../issue-list";
-import { known, type Sort, SortChoice } from "../list-view";
+import { SortChoice } from "../list-view";
 import { canChangeStatus, type Lookup, useLookup, useParents } from "../lookup";
 import { type NewIssueOptions, openNewIssue } from "../new-issue";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
 import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
+import { boardQuery, boardSort, boardWithout, known, projectSorts, type Sort } from "../views";
 import { ArchiveDoneDialog } from "../whole-status";
 
 const lanes = ["none", "epic", "assignee", "priority"] as const;
 type LaneBy = (typeof lanes)[number];
 
-const sorts = ["rank", "priority", "due", "updated", "created", "title"] as const;
-
-const storedSort = persisted<string>("board-sort", "rank");
 const storedLanes = persisted<string>("board-lanes", "none");
 const noItems: Issue[] = [];
 
 export default function BoardRoute() {
   const workspace = useWorkspace();
   const project = useProject();
-  // The board has its own answer to these.
-  const without = project.sprints_enabled ? (["sprint_id"] as const) : (["category"] as const);
+  const without = boardWithout(project);
   const { filters, setFilters } = useIssueFilters(without);
   const laneBy = known(storedLanes.use(), lanes);
-  const sort = known(storedSort.use(), sorts);
+  const sort = known(boardSort.use(), projectSorts);
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined);
   const active = sprints.data?.find((sprint) => sprint.state === "active");
 
-  const query: IssueQuery = {
-    ...filters,
-    project_id: project.id,
-    ...(sort !== "rank" && { sort }),
-    ...(project.sprints_enabled
-      ? { sprint_id: ["active"] }
-      : { category: ["todo", "in_progress", "done"] }),
-  };
+  const query = boardQuery(project, filters, sort);
   const hasBoard = !project.sprints_enabled || active !== undefined;
   const issues = useIssues(workspace.id, query, { enabled: hasBoard });
   const projects = useMemo(() => [project], [project]);
@@ -139,7 +129,7 @@ export default function BoardRoute() {
                 options={lanes.map((item) => ({ value: item, label: t(`issues.group.${item}`) }))}
                 onChange={storedLanes.set}
               />
-              <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
+              <SortChoice value={sort} options={projectSorts} onChange={boardSort.set} />
               <FieldsMenu label={t("issues.display.cardFields")} choice={fields} />
             </DisplayMenu>
           }
@@ -430,7 +420,7 @@ function explainSort(sort: Sort) {
   toast(t("issues.board.sorted", { sort: t(`issues.sort.${sort}`) }), {
     id: "board-sorted",
     description: t("issues.board.sortedDescription"),
-    action: { label: t("issues.board.useRank"), onClick: () => storedSort.set("rank") },
+    action: { label: t("issues.board.useRank"), onClick: () => boardSort.set("rank") },
   });
 }
 

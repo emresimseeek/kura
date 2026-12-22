@@ -1,0 +1,128 @@
+import type { IssueQuery, IssueSort, IssueType, Project, Sprint } from "@/api/types";
+import { persisted } from "@/lib/persisted";
+import { type FilterName, type IssueFilters, withNegation } from "./filter-values";
+
+// What each view of issues asks for. The screens and the router share it, so that what is loaded
+// ahead of a click is exactly what the screen shows.
+
+export type Sort = Exclude<IssueSort, "number">;
+
+/** A stored choice, or the first one when nothing valid is stored. */
+export function known<T extends string>(value: string, all: readonly T[]): T {
+  return all.find((item) => item === value) ?? (all[0] as T);
+}
+
+export const projectSorts = ["rank", "priority", "due", "updated", "created", "title"] as const;
+export const ownSorts = ["priority", "due", "updated", "created", "title"] as const;
+
+export const boardSort = persisted<string>("board-sort", "rank");
+export const listSort = persisted<string>("list-sort", "rank");
+export const listDone = persisted("list-done", true);
+export const ownSort = persisted<string>("my-issues-sort", "priority");
+export const ownDone = persisted("my-issues-done", false);
+export const timelineDone = persisted("timeline-done", false);
+
+type ProjectOf = Pick<Project, "id" | "sprints_enabled">;
+
+/** The board has its own answer to these filters. */
+export function boardWithout(project: ProjectOf): readonly FilterName[] {
+  return project.sprints_enabled ? ["sprint_id"] : ["category"];
+}
+
+export function boardQuery(project: ProjectOf, filters: IssueFilters, sort: Sort): IssueQuery {
+  return {
+    ...filters,
+    project_id: project.id,
+    ...(sort !== "rank" && { sort }),
+    ...(project.sprints_enabled
+      ? { sprint_id: ["active"] }
+      : { category: ["todo", "in_progress", "done"] }),
+  };
+}
+
+export function listQuery(
+  project: ProjectOf,
+  filters: IssueFilters,
+  { sort, done, archived = false }: { sort: Sort; done: boolean; archived?: boolean },
+): IssueQuery {
+  return {
+    ...filters,
+    project_id: project.id,
+    sort,
+    ...(done || filters.category || filters.status_id ? {} : { category: ["!done"] }),
+    ...(archived ? { archived } : {}),
+  };
+}
+
+/** The sections of the backlog already say this. */
+export const backlogWithout = ["sprint_id", "category"] as const;
+
+/** What waits for a sprint. */
+export function waitingQuery(project: ProjectOf, filters: IssueFilters): IssueQuery {
+  return {
+    ...filters,
+    project_id: project.id,
+    ...(project.sprints_enabled
+      ? { category: ["!done"], sprint_id: ["none"] }
+      : { category: ["backlog"] }),
+  };
+}
+
+/** The sprints that are not closed, the active one first. */
+export function openSprints(sprints: Sprint[] | undefined): Sprint[] {
+  const open = (sprints ?? []).filter((sprint) => sprint.state !== "closed");
+  return open.sort((a, b) => Number(b.state === "active") - Number(a.state === "active"));
+}
+
+/** What is in the open sprints. */
+export function plannedQuery(
+  project: ProjectOf,
+  filters: IssueFilters,
+  open: Sprint[],
+): IssueQuery {
+  return { ...filters, project_id: project.id, sprint_id: open.map((sprint) => sprint.id) };
+}
+
+export function calendarQuery(project: ProjectOf, filters: IssueFilters): IssueQuery {
+  return { ...filters, project_id: project.id };
+}
+
+export function timelineQuery(
+  project: ProjectOf,
+  filters: IssueFilters,
+  done: boolean,
+): IssueQuery {
+  return {
+    ...filters,
+    project_id: project.id,
+    ...(!done && !filters.category && !filters.status_id && { category: ["!done"] }),
+  };
+}
+
+export const ownWithout = ["assignee_id"] as const;
+
+export function ownQuery(
+  filters: IssueFilters,
+  { sort, done }: { sort: Sort; done: boolean },
+): IssueQuery {
+  return {
+    ...filters,
+    assignee_id: ["me"],
+    sort,
+    ...(done || filters.category ? {} : { category: ["!done"] }),
+  };
+}
+
+const typesOf = (project: { types: IssueType[] } | undefined, level: IssueType["level"]) =>
+  project?.types.filter((type) => type.level === level).map((type) => type.id) ?? [];
+
+/** Every epic of a project. Null for a project without a type for them. */
+export function epicsQuery(project: Pick<Project, "id" | "types"> | undefined): IssueQuery | null {
+  const types = typesOf(project, "epic");
+  return types.length > 0 ? { project_id: project?.id, type_id: types } : null;
+}
+
+/** What can be the parent of a subtask. */
+export function parentsQuery(project: Pick<Project, "id" | "types">): IssueQuery {
+  return { project_id: project.id, type_id: withNegation(typesOf(project, "subtask"), true) };
+}

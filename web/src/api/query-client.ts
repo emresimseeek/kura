@@ -1,7 +1,8 @@
-import { MutationCache, QueryClient } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage, isErrorShown } from "@/lib/errors";
 import { ApiError } from "./client";
+import { keepTime, staleTime } from "./freshness";
 
 declare module "@tanstack/react-query" {
   interface Register {
@@ -18,6 +19,17 @@ function shouldRetry(failures: number, error: unknown): boolean {
   return temporary && failures < 2;
 }
 
+/** What is gone, or closed to this person by now, must not stay on screen. */
+function forgetLost(queryCache: QueryCache) {
+  queryCache.subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "error") return;
+    const { error } = event.action;
+    const lost = error instanceof ApiError && (error.status === 403 || error.status === 404);
+    if (!lost || event.query.state.data === undefined) return;
+    event.query.setState({ ...event.query.state, data: undefined, dataUpdatedAt: 0 });
+  });
+}
+
 /** Long enough for a form or a dialog to show the error in its own place. */
 const toastDelay = 100;
 
@@ -31,8 +43,11 @@ export function createQueryClient(): QueryClient {
       if (!isErrorShown(error)) toast.error(errorMessage(error));
     }, toastDelay);
   });
+  const queryCache = new QueryCache();
+  forgetLost(queryCache);
   return new QueryClient({
-    defaultOptions: { queries: { staleTime: 30_000, retry: shouldRetry } },
+    defaultOptions: { queries: { staleTime, gcTime: keepTime, retry: shouldRetry } },
+    queryCache,
     mutationCache,
   });
 }

@@ -29,8 +29,7 @@ import { EntryRow } from "../entry-row";
 import { notificationText } from "../notification-text";
 import { useOpenNotification } from "../use-open-notification";
 
-/** How many rows the two lists of news show before their full page is needed. */
-const unreadShown = 5;
+/** As many rows as there are unread ones beside it. The full page has the rest. */
 const activityShown = 5;
 
 const linkClass = "rounded-sm text-xs underline underline-offset-4";
@@ -95,7 +94,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
     [data],
   );
   const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
-  const unread = useUnreadHere(workspace.id, unreadShown);
+  const unread = useUnreadHere(workspace.id);
   const open = useOpenNotification();
   const findUser = useFindUser(workspace.id);
   const describe = useActivityText(workspace.id);

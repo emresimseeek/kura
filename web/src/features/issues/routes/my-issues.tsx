@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { useAccount } from "@/api/account";
 import { useIssues } from "@/api/issues";
 import { useProjects } from "@/api/projects";
-import type { IssueQuery } from "@/api/types";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -11,20 +10,17 @@ import { DisplayMenu, DisplaySwitch } from "../display-menu";
 import { IssueToolbar } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
 import { useGroups } from "../groups";
-import { GroupChoice, known, ListView, SortChoice } from "../list-view";
+import { GroupChoice, ListView, SortChoice } from "../list-view";
 import { useLookup, useProjectDetails } from "../lookup";
 import { IssueScreen, NoIssues } from "../screen";
 import { FieldsMenu, useShownFields } from "../shown-fields";
+import { known, ownDone, ownQuery, ownSort, ownSorts, ownWithout } from "../views";
 
 const groupings = ["category", "project", "priority", "due", "none"] as const;
-const sorts = ["priority", "due", "updated", "created", "title"] as const;
 
 const storedGroup = persisted<string>("my-issues-group", "category");
-const storedSort = persisted<string>("my-issues-sort", "priority");
-const showDone = persisted("my-issues-done", false);
 
-const without = ["assignee_id"] as const;
-const withoutStandards = [...without, "standard"] as const;
+const withoutStandards = [...ownWithout, "standard"] as const;
 
 /** What is assigned to the person, in every project of the workspace. */
 export default function MyIssuesRoute() {
@@ -32,18 +28,12 @@ export default function MyIssuesRoute() {
   const account = useAccount();
   const projects = useProjects(workspace.id).data;
   const withStandards = projects?.some((project) => project.standards_enabled) ?? true;
-  const { filters, setFilters } = useIssueFilters(withStandards ? without : withoutStandards);
+  const { filters, setFilters } = useIssueFilters(withStandards ? ownWithout : withoutStandards);
   const groupBy = known(storedGroup.use(), groupings);
-  const sort = known(storedSort.use(), sorts);
-  const done = showDone.use();
+  const sort = known(ownSort.use(), ownSorts);
+  const done = ownDone.use();
 
-  const query: IssueQuery = {
-    ...filters,
-    assignee_id: ["me"],
-    sort,
-    ...(done || filters.category ? {} : { category: ["!done"] }),
-  };
-  const issues = useIssues(workspace.id, query);
+  const issues = useIssues(workspace.id, ownQuery(filters, { sort, done }));
   const items = issues.data?.items;
   const projectIds = useMemo(() => (items ?? []).map((issue) => issue.project_id), [items]);
   const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
@@ -60,15 +50,15 @@ export default function MyIssuesRoute() {
           workspaceId={workspace.id}
           filters={filters}
           onChange={setFilters}
-          without={without}
+          without={ownWithout}
           display={
             <DisplayMenu>
               <GroupChoice value={groupBy} options={groupings} onChange={storedGroup.set} />
-              <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
+              <SortChoice value={sort} options={ownSorts} onChange={ownSort.set} />
               <DisplaySwitch
                 label={t("issues.display.done")}
                 checked={done}
-                onChange={showDone.set}
+                onChange={ownDone.set}
               />
               <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
             </DisplayMenu>

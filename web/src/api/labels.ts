@@ -1,14 +1,18 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type { Color, Label } from "./types";
 
-export function useLabels(workspaceId: string) {
-  return useQuery({
+export function labelsQuery(workspaceId: string) {
+  return queryOptions({
     queryKey: keys.labels(workspaceId),
     queryFn: ({ signal }) =>
       api.get<Label[]>(`/workspaces/${workspaceId}/labels`, undefined, signal),
   });
+}
+
+export function useLabels(workspaceId: string) {
+  return useQuery(labelsQuery(workspaceId));
 }
 
 export function useCreateLabel(workspaceId: string) {

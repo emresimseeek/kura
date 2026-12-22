@@ -1,11 +1,20 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
-import { apiUrl } from "./client";
+import { api, apiUrl, isApiError } from "./client";
+import { setLive } from "./freshness";
+import { dropIssue, placeIssue } from "./issue-cache";
 import { keys } from "./keys";
-import type { LiveMessage } from "./types";
+import type { Account, IssueDetail, LiveMessage } from "./types";
 
 const firstDelay = 1_000;
 const longestDelay = 30_000;
-const batchTime = 150;
+/** One change can send several messages, which come together. */
+const batchTime = 30;
+/** While many come, they are gathered longer. */
+const busyTime = 300;
+/** With more changed issues at once the lists are loaded again as a whole. */
+const issuesAtOnce = 5;
+/** A clock that stood still for so long means that the computer slept, and so did the connection. */
+const sleepTime = 3 * 60_000;
 /** The server closes with this code when the person has too many connections already. */
 const tooManyConnections = 4429;
 
@@ -47,7 +56,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     return [["pages"], ...openItems, keys.trash(workspace), ...history];
   }
   if (message.issue_id) {
-    // Projects count their issues, and sprints and releases do too. A page shows its issues.
+    // For many issues at once. Projects, sprints and releases count theirs, and a page shows them.
     const stale: QueryKey[] = [keys.issues(workspace), keys.projects(workspace), ["sprint"]];
     if (project) stale.push(keys.project(project));
     // A started or stopped timer is a change of its issue. It is shown on every screen.
@@ -60,6 +69,142 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
   return [...stale, keys.workspaces, ["project"], ...openItems];
 }
 
+/**
+ * Marks queries as stale. One that is loading may have asked before the change, so it is loaded once
+ * more when its answer is there. Starting it anew each time would never end while many work.
+ */
+function createRefresher(queryClient: QueryClient) {
+  const again = new Set<string>();
+  const stop = queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    if (event.action.manual || !again.delete(event.query.queryHash)) return;
+    const { queryKey } = event.query;
+    void queryClient.invalidateQueries({ queryKey, exact: true });
+  });
+  const refresh = (queryKey: QueryKey, exact = false) => {
+    for (const query of queryClient.getQueryCache().findAll({ queryKey, exact })) {
+      if (query.state.fetchStatus !== "idle") again.add(query.queryHash);
+    }
+    void queryClient.invalidateQueries({ queryKey, exact }, { cancelRefetch: false });
+  };
+  return { refresh, stop };
+}
+
+type Refresh = ReturnType<typeof createRefresher>["refresh"];
+
+/** What a change of an issue makes stale besides the issue itself and the lists it is in. */
+function refreshAround(refresh: Refresh, message: LiveMessage, counts: boolean, releases: boolean) {
+  const { workspace_id: workspace = "", project_id: project } = message;
+  refresh([...keys.workspace(workspace), "activity"]);
+  refresh(keys.home(workspace));
+  refresh([...keys.workspace(workspace), "search"]);
+  // A page shows its issues.
+  refresh(["page"]);
+  if (counts) {
+    refresh(keys.projects(workspace));
+    refresh(["sprint"]);
+    if (project) refresh(keys.project(project));
+  } else if (releases && project) {
+    refresh(keys.releases(project));
+  }
+}
+
+/** Loads one issue and puts it into every list and issue that shows it. */
+async function updateIssue(
+  queryClient: QueryClient,
+  refresh: Refresh,
+  workspace: string,
+  id: string,
+  isLatest: () => boolean,
+): Promise<{ counts: boolean; hidden: boolean }> {
+  // Its comments, history, addresses and time. The issue itself is replaced by the answer.
+  for (const { queryKey } of queryClient.getQueryCache().findAll({ queryKey: keys.issue(id) })) {
+    if (queryKey.length > 2) refresh(queryKey, true);
+  }
+  // Lists and issues that are on their way do not know the change yet.
+  for (const queryKey of [keys.issues(workspace), ["issue"]]) {
+    for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+      if (query.state.fetchStatus !== "idle") refresh(query.queryKey, true);
+    }
+  }
+  const { unsure, others, ...changed } = placeIssue(
+    queryClient,
+    workspace,
+    await api.get<IssueDetail>(`/issues/${id}`),
+    isLatest,
+  );
+  for (const key of unsure) refresh(key, true);
+  for (const other of others) {
+    const parent = await api.get<IssueDetail>(`/issues/${other}`);
+    for (const key of placeIssue(queryClient, workspace, parent, isLatest).unsure)
+      refresh(key, true);
+  }
+  return changed;
+}
+
+/** Applies messages to the cache, with as little loading as possible. */
+function createUpdater(queryClient: QueryClient) {
+  const { refresh, stop } = createRefresher(queryClient);
+  /** The number of the last change of an issue, so that an older answer does not undo it. */
+  const versions = new Map<string, number>();
+
+  const change = async (message: LiveMessage, kinds: Set<string>) => {
+    const { workspace_id: workspace = "", issue_id: id = "", actor_id: actor } = message;
+    const version = (versions.get(id) ?? 0) + 1;
+    versions.set(id, version);
+    const gone = kinds.has("issue.deleted");
+    // Starting a timer stops the one that runs elsewhere, and a deleted issue has none.
+    const own = queryClient.getQueryData<Account>(keys.account)?.id === actor;
+    if (own || gone) refresh(keys.timer);
+    if (gone || kinds.has("issue.restored")) {
+      if (gone) dropIssue(queryClient, id);
+      // What it blocked and the parent it had show it too.
+      for (const key of staleKeys(message)) refresh(key);
+      return;
+    }
+    try {
+      const isLatest = () => versions.get(id) === version;
+      const { counts, hidden } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
+      const created = kinds.has("issue.created");
+      // What was changed here is in the cache already, so the difference does not show any more.
+      refreshAround(refresh, message, counts || created || (own && hidden), hidden);
+    } catch (error) {
+      // It is gone, or closed to this person.
+      if (isApiError(error) && error.status >= 400 && error.status < 500)
+        dropIssue(queryClient, id);
+      for (const key of staleKeys(message)) refresh(key);
+    }
+  };
+
+  const apply = (messages: LiveMessage[]) => {
+    const issues = new Map<string, { message: LiveMessage; kinds: Set<string> }>();
+    const stale = new Map<string, QueryKey>();
+    const mark = (message: LiveMessage) => {
+      for (const key of staleKeys(message)) stale.set(JSON.stringify(key), key);
+    };
+    for (const message of messages) {
+      if (!message.issue_id || !message.workspace_id) mark(message);
+      else {
+        const known = issues.get(message.issue_id);
+        if (known) known.kinds.add(message.kind);
+        else issues.set(message.issue_id, { message, kinds: new Set([message.kind]) });
+      }
+    }
+    // Everything of the workspace is loaded again anyway, or loading the lists is less work.
+    const whole = issues.size > issuesAtOnce;
+    for (const [id, { message, kinds }] of issues) {
+      if (whole || stale.has(JSON.stringify(keys.issues(message.workspace_id ?? "")))) {
+        if (kinds.has("issue.deleted")) dropIssue(queryClient, id);
+        mark(message);
+      } else {
+        void change(message, kinds);
+      }
+    }
+    for (const key of stale.values()) refresh(key);
+  };
+  return { apply, stop };
+}
+
 /** Keeps the cache current while signed in. Returns a function that closes the connection. */
 export function connectLive(queryClient: QueryClient): () => void {
   let socket: WebSocket | undefined;
@@ -68,13 +213,16 @@ export function connectLive(queryClient: QueryClient): () => void {
   let closed = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
-  const pending = new Map<string, QueryKey>();
+  let lastBatch = 0;
+  let waiting: LiveMessage[] = [];
+  const updater = createUpdater(queryClient);
 
   const flush = () => {
     batchTimer = undefined;
-    const batch = [...pending.values()];
-    pending.clear();
-    for (const queryKey of batch) void queryClient.invalidateQueries({ queryKey });
+    lastBatch = Date.now();
+    const messages = waiting;
+    waiting = [];
+    updater.apply(messages);
   };
 
   const connect = () => {
@@ -82,42 +230,67 @@ export function connectLive(queryClient: QueryClient): () => void {
     reconnectTimer = undefined;
     const url = new URL(apiUrl("/live"), window.location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    socket = new WebSocket(url);
-    socket.onopen = () => {
+    const current = new WebSocket(url);
+    socket = current;
+    current.onopen = () => {
       attempt = 0;
+      setLive(true);
       if (missedMessages) void queryClient.invalidateQueries();
       missedMessages = false;
     };
-    socket.onmessage = (event: MessageEvent<string>) => {
-      for (const key of staleKeys(JSON.parse(event.data) as LiveMessage)) {
-        pending.set(JSON.stringify(key), key);
-      }
-      batchTimer ??= setTimeout(flush, batchTime);
+    current.onmessage = (event: MessageEvent<string>) => {
+      waiting.push(JSON.parse(event.data) as LiveMessage);
+      const busy = Date.now() - lastBatch < 1_000;
+      batchTimer ??= setTimeout(flush, busy ? busyTime : batchTime);
     };
-    socket.onclose = (event) => {
-      if (closed) return;
+    current.onclose = (event) => {
+      if (closed || socket !== current) return;
+      lost();
       // It was open for a moment, which counts as a success, so the next try would come at once.
       if (event.code === tooManyConnections) attempt = Number.POSITIVE_INFINITY;
-      // The server also closes the connection when the session ends. Loading the account finds out.
-      if (!missedMessages) {
-        void queryClient.invalidateQueries({ queryKey: keys.account, exact: true });
-      }
-      missedMessages = true;
       reconnectTimer = setTimeout(connect, reconnectDelay(attempt));
       attempt += 1;
     };
   };
 
+  const lost = () => {
+    setLive(false);
+    // The server also closes the connection when the session ends. Loading the account finds out.
+    if (!missedMessages) {
+      void queryClient.invalidateQueries({ queryKey: keys.account, exact: true });
+    }
+    missedMessages = true;
+  };
+
+  /** For a connection that may be dead without the browser knowing. */
+  const renew = () => {
+    const old = socket;
+    socket = undefined;
+    old?.close();
+    lost();
+    attempt = 0;
+    connect();
+  };
   const onOnline = () => {
     if (reconnectTimer !== undefined) connect();
+    else renew();
   };
+  let lastTick = Date.now();
+  const clock = setInterval(() => {
+    const slept = Date.now() - lastTick > sleepTime;
+    lastTick = Date.now();
+    if (slept && reconnectTimer === undefined) renew();
+  }, 30_000);
 
   connect();
   window.addEventListener("online", onOnline);
   return () => {
     closed = true;
+    setLive(false);
+    updater.stop();
     clearTimeout(reconnectTimer);
     clearTimeout(batchTimer);
+    clearInterval(clock);
     window.removeEventListener("online", onOnline);
     socket?.close();
   };

@@ -3,7 +3,7 @@ import { type ReactNode, useMemo, useRef, useState } from "react";
 import { aboveFirst, compareRank, useBulkIssues, useIssues, useMoveIssue } from "@/api/issues";
 import { useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
-import type { Issue, IssueQuery, ProjectDetail, Sprint } from "@/api/types";
+import type { Issue, ProjectDetail, Sprint } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -29,36 +29,27 @@ import { CardFace } from "../issue-card";
 import { DraggableRow, rowHeight } from "../issue-row";
 import { canChangeStatus, type Lookup, useLookup, useParents } from "../lookup";
 import { type NewIssueOptions, openNewIssue } from "../new-issue";
-import { openSprints } from "../property-pickers";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
 import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
+import { backlogWithout, openSprints, plannedQuery, waitingQuery } from "../views";
 import { MoveAllDialog } from "../whole-status";
 
 /** The cell of issues without a sprint. */
 const backlogId = "backlog";
 
-/** The sections of the backlog already say this. */
-const without = ["sprint_id", "category"] as const;
-
 export default function BacklogRoute() {
   const workspace = useWorkspace();
   const project = useProject();
-  const { filters, setFilters } = useIssueFilters(without);
+  const { filters, setFilters } = useIssueFilters(backlogWithout);
   const withSprints = project.sprints_enabled;
   const sprints = useSprints(withSprints ? project.id : undefined);
   const open = useMemo(() => openSprints(sprints.data), [sprints.data]);
 
-  const base: IssueQuery = { ...filters, project_id: project.id };
-  const waiting = useIssues(workspace.id, {
-    ...base,
-    ...(withSprints ? { category: ["!done"], sprint_id: ["none"] } : { category: ["backlog"] }),
+  const waiting = useIssues(workspace.id, waitingQuery(project, filters));
+  const planned = useIssues(workspace.id, plannedQuery(project, filters, open), {
+    enabled: open.length > 0,
   });
-  const planned = useIssues(
-    workspace.id,
-    { ...base, sprint_id: open.map((sprint) => sprint.id) },
-    { enabled: open.length > 0 },
-  );
   const projects = useMemo(() => [project], [project]);
   const fields = useShownFields("backlog", project.id, project);
   const epics = useEpics(workspace.id, project).data?.items;
@@ -88,7 +79,7 @@ export default function BacklogRoute() {
           projectId={project.id}
           filters={filters}
           onChange={setFilters}
-          without={without}
+          without={backlogWithout}
           display={
             <DisplayMenu>
               <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />

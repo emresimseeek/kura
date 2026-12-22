@@ -15,6 +15,21 @@ import {
   mergeIssueInput,
   type Refused,
 } from "./completion";
+import { isLive } from "./freshness";
+import {
+  applyPatch,
+  cachedIssue,
+  compareRank,
+  type DetailPart,
+  inverse,
+  listedIssue,
+  type Patch,
+  patchDetail,
+  patchFromAnswer,
+  patchList,
+  pending,
+  placeIssue,
+} from "./issue-cache";
 import { keys } from "./keys";
 import { limits } from "./limits";
 import type {
@@ -33,34 +48,14 @@ import type {
   IssueQuery,
   IssueTransfer,
   MoveAll,
+  ProjectDetail,
   SavedFilter,
   StoredFile,
   TimeEntry,
   TimeEntryInput,
 } from "./types";
 
-// Changes on their way to the server
-
-type DetailPart = Partial<Omit<IssueDetail, keyof Issue>>;
-
-/** New values for one issue, split into what lists hold and what only the open issue holds. */
-interface Patch {
-  id: string;
-  issue: Partial<Issue>;
-  detail: DetailPart;
-}
-
-/**
- * Patches the server has not answered yet. They are laid over every answer that arrives in the
- * meantime, so a refetch never shows the old state for a moment.
- */
-const pending = new Set<Patch>();
-
-/** The order of the issues of one project. */
-export function compareRank(a: Issue, b: Issue): number {
-  if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1;
-  return a.id < b.id ? -1 : 1;
-}
+export { compareRank };
 
 /**
  * The issue to follow for a place directly above the first of these, given the whole project. A
@@ -87,105 +82,6 @@ let placed = 0;
 function rankAfter(rank: string): string {
   placed = (placed + 1) % 31;
   return rank + String.fromCharCode(31 - placed);
-}
-
-/** Custom fields are changed one by one, everything else is replaced. */
-function merge<T extends Issue>(issue: T, patch: Partial<Issue>): T {
-  return { ...issue, ...patch, fields: { ...issue.fields, ...patch.fields } };
-}
-
-function patchList(list: IssueList, query: IssueQuery, { id, issue }: Patch): IssueList {
-  const current = list.items.find((item) => item.id === id);
-  if (!current) return list;
-  const next = merge(current, issue);
-  const gone =
-    Boolean(next.archived_at) !== Boolean(query.archived) ||
-    Boolean(next.deleted_at) !== Boolean(query.deleted);
-  if (gone) {
-    return { items: list.items.filter((item) => item !== current), total: list.total - 1 };
-  }
-  if (next.rank === current.rank || (query.sort ?? "rank") !== "rank") {
-    return { ...list, items: list.items.map((item) => (item === current ? next : item)) };
-  }
-  const items = list.items.filter((item) => item !== current);
-  const same = (item: Issue) => item.project_id === next.project_id;
-  const before = items.findIndex((item) => same(item) && compareRank(item, next) > 0);
-  items.splice(before < 0 ? items.findLastIndex(same) + 1 : before, 0, next);
-  return { ...list, items };
-}
-
-function patchDetail(detail: IssueDetail, patch: Patch): IssueDetail {
-  const apply = <T extends Issue>(issue: T): T =>
-    issue.id === patch.id ? merge(issue, patch.issue) : issue;
-  const next = {
-    ...apply(detail),
-    children: detail.children.map(apply),
-    parent: detail.parent && apply(detail.parent),
-    links: detail.links.map((link) => ({ ...link, issue: apply(link.issue) })),
-  };
-  return detail.id === patch.id ? { ...next, ...patch.detail } : next;
-}
-
-const isList = (data: unknown): data is IssueList =>
-  typeof data === "object" && data !== null && "items" in data;
-
-function eachList(
-  queryClient: QueryClient,
-  visit: (key: readonly unknown[], list: IssueList) => void,
-) {
-  for (const [key, data] of queryClient.getQueriesData({ queryKey: ["issues"] })) {
-    // Issues found by the keys in a text have a longer key.
-    if (key.length === 3 && isList(data)) visit(key, data);
-  }
-}
-
-function eachDetail(
-  queryClient: QueryClient,
-  visit: (key: readonly unknown[], detail: IssueDetail) => void,
-) {
-  for (const [key, data] of queryClient.getQueriesData<IssueDetail>({ queryKey: ["issue"] })) {
-    // Longer keys hold comments, history and time.
-    if (data && key.length === 2) visit(key, data);
-  }
-}
-
-function applyPatch(queryClient: QueryClient, patch: Patch) {
-  eachList(queryClient, (key, list) => {
-    queryClient.setQueryData(key, patchList(list, key[2] as IssueQuery, patch));
-  });
-  eachDetail(queryClient, (key, detail) => {
-    queryClient.setQueryData(key, patchDetail(detail, patch));
-  });
-}
-
-/** The issue as the screens know it now. */
-function cachedIssue(queryClient: QueryClient, id: string): Issue | IssueDetail | undefined {
-  let found: Issue | IssueDetail | undefined;
-  eachList(queryClient, (_key, list) => {
-    found ??= list.items.find((item) => item.id === id);
-  });
-  eachDetail(queryClient, (_key, detail) => {
-    if (detail.id === id) found = detail;
-    else found ??= detail.children.find((child) => child.id === id);
-  });
-  return found;
-}
-
-/** The patch that puts back what the given one replaces. */
-function inverse(queryClient: QueryClient, patch: Patch): Patch {
-  const current = cachedIssue(queryClient, patch.id);
-  const pick = (names: string[]) =>
-    Object.fromEntries(
-      Object.entries(current ?? {}).filter(([name]) => names.includes(name)),
-    ) as Partial<IssueDetail>;
-  const issue = pick(Object.keys(patch.issue));
-  if (patch.issue.fields) {
-    const before = issue.fields ?? {};
-    issue.fields = Object.fromEntries(
-      Object.keys(patch.issue.fields).map((id) => [id, before[id] ?? null]),
-    );
-  }
-  return { id: patch.id, issue, detail: pick(Object.keys(patch.detail)) };
 }
 
 function defined<T extends object>(values: T): Partial<T> {
@@ -224,36 +120,6 @@ function patchFrom(id: string, input: IssueInput, current?: Issue): Patch {
       release_ids: input.release_ids,
     }) as DetailPart,
   };
-}
-
-function patchFromAnswer(answer: Issue | IssueDetail): Patch {
-  if (!("description" in answer)) return { id: answer.id, issue: answer, detail: {} };
-  const {
-    description,
-    urls,
-    release_ids,
-    links,
-    children,
-    parent,
-    pages,
-    files,
-    watching,
-    seconds_spent,
-    ...issue
-  } = answer;
-  const detail = {
-    description,
-    urls,
-    release_ids,
-    links,
-    children,
-    parent,
-    pages,
-    files,
-    watching,
-    seconds_spent,
-  };
-  return { id: answer.id, issue, detail };
 }
 
 interface Written {
@@ -300,24 +166,30 @@ function useIssueWrite<Input, Answer>(options: {
       if (written) settle(written, written.undo);
       if (options.refused) askToComplete(error, options.refused(input));
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      void queryClient.invalidateQueries({ queryKey: ["issue"] });
     },
     onSuccess: (answer, _input, written) => {
       const known = options.answer?.(answer);
       settle(written, known ?? []);
-      // The answer is already in place, and the live message that follows loads the lists again.
+      // The answer is already in place, and a live message brings what else has changed.
+      if (known && isLive()) return;
       void queryClient.invalidateQueries({
         queryKey: ["issues"],
         refetchType: known && !options.reload?.(answer) ? "none" : "active",
       });
+      void queryClient.invalidateQueries({ queryKey: ["issue"] });
     },
-    onSettled: () => void queryClient.invalidateQueries({ queryKey: ["issue"] }),
   });
 }
 
 // Reading
 
+/** Lists for a text that is being typed are many and seldom needed again. */
+const searchedTime = 5 * 60_000;
+
 export function issueListQuery(workspaceId: string, query: IssueQuery) {
   return queryOptions({
+    ...(query.q && { gcTime: searchedTime }),
     queryKey: keys.issueList(workspaceId, query),
     queryFn: async ({ signal }) => {
       const list = await api.get<IssueList>(
@@ -360,19 +232,57 @@ export function issueQuery(workspaceId: string, ref: string) {
   const isKey = keyPattern.test(ref);
   return queryOptions({
     queryKey: isKey ? keys.issueByKey(workspaceId, ref.toUpperCase()) : keys.issue(ref),
-    queryFn: async ({ signal }) => {
-      const detail = await api.get<IssueDetail>(
+    queryFn: async ({ client, signal }) => {
+      const answer = await api.get<IssueDetail>(
         `/issues/${encodeURIComponent(ref)}`,
         { workspace_id: isKey ? workspaceId : undefined },
         signal,
       );
-      return [...pending].reduce(patchDetail, detail);
+      const detail = [...pending].reduce(patchDetail, answer);
+      // The same issue is asked for by its ID, and it brings its web addresses along.
+      if (isKey) client.setQueryData(keys.issue(detail.id), detail);
+      client.setQueryData(keys.issueUrls(detail.id), detail.urls);
+      return detail;
     },
   });
 }
 
+/** What the lists know of an issue, for the moment until the rest of it is there. */
+function fromLists(
+  queryClient: QueryClient,
+  workspaceId: string,
+  ref: string,
+): IssueDetail | undefined {
+  const found = listedIssue(queryClient, workspaceId, ref);
+  if (!found) return undefined;
+  const parent = found.parent_id && cachedIssue(queryClient, found.parent_id);
+  return {
+    description: "",
+    imported_name: null,
+    urls: [],
+    release_ids: [],
+    links: [],
+    children: [],
+    pages: [],
+    files: [],
+    watching: false,
+    seconds_spent: 0,
+    ...found,
+    parent: parent || null,
+  };
+}
+
+/**
+ * One issue. Until its answer is there, isPlaceholderData says that only what lists hold is known:
+ * then the texts and everything around the issue are missing, not empty.
+ */
 export function useIssue(workspaceId: string, ref: string | undefined) {
-  return useQuery({ ...issueQuery(workspaceId, ref ?? ""), enabled: Boolean(ref) });
+  const queryClient = useQueryClient();
+  return useQuery({
+    ...issueQuery(workspaceId, ref ?? ""),
+    enabled: Boolean(ref),
+    placeholderData: () => (ref ? fromLists(queryClient, workspaceId, ref) : undefined),
+  });
 }
 
 // Writing
@@ -394,8 +304,13 @@ export function useCreateIssue() {
     mutationFn: ({ projectId, ...input }: IssueCreate & { projectId: string }) =>
       api.post<IssueDetail>(`/projects/${projectId}/issues`, input),
     onSuccess: (issue) => {
-      refresh();
       queryClient.setQueryData(keys.issue(issue.id), issue);
+      const project = queryClient.getQueryData<ProjectDetail>(keys.project(issue.project_id));
+      if (!project || !isLive()) return refresh();
+      // Shown at once. The live message brings what else has changed.
+      for (const queryKey of placeIssue(queryClient, project.workspace_id, issue).unsure) {
+        void queryClient.invalidateQueries({ queryKey, exact: true });
+      }
     },
     meta: { silent: true },
   });
@@ -605,11 +520,15 @@ export function useMoveAll(projectId: string) {
 // Time
 
 /** Oldest first. */
-export function useTimeEntries(issueId: string) {
-  return useQuery({
+export function timeQuery(issueId: string) {
+  return queryOptions({
     queryKey: keys.issueTime(issueId),
     queryFn: ({ signal }) => api.get<TimeEntry[]>(`/issues/${issueId}/time`, undefined, signal),
   });
+}
+
+export function useTimeEntries(issueId: string) {
+  return useQuery(timeQuery(issueId));
 }
 
 function useTimeChange<Input, Answer>(
@@ -700,12 +619,16 @@ export function useHistory(issueId: string) {
 
 // Saved filters
 
-export function useSavedFilters(workspaceId: string) {
-  return useQuery({
+export function filtersQuery(workspaceId: string) {
+  return queryOptions({
     queryKey: keys.filters(workspaceId),
     queryFn: ({ signal }) =>
       api.get<SavedFilter[]>(`/workspaces/${workspaceId}/filters`, undefined, signal),
   });
+}
+
+export function useSavedFilters(workspaceId: string) {
+  return useQuery(filtersQuery(workspaceId));
 }
 
 export interface SavedFilterInput {

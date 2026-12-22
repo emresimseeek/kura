@@ -1,6 +1,6 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
-import type { Issue, IssueList as IssueListData, IssueSort } from "@/api/types";
+import type { Issue, IssueList as IssueListData } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
 import { t } from "@/i18n";
@@ -14,6 +14,7 @@ import { listRows, toggled } from "./nesting";
 import { CutOffNotice } from "./screen";
 import { useIssueItems } from "./selection";
 import type { ShownFields } from "./shown-fields";
+import type { Sort } from "./views";
 
 /** The rows of the list and of "My issues", with selection, keys and the bulk bar. */
 export function ListView({
@@ -72,13 +73,6 @@ export function ListView({
       <BulkBar selection={selection} lookup={lookup} />
     </>
   );
-}
-
-export type Sort = Exclude<IssueSort, "number">;
-
-/** Takes a stored value only if the screen still offers it. */
-export function known<T extends string>(value: string, all: readonly T[]): T {
-  return all.find((item) => item === value) ?? (all[0] as T);
 }
 
 export function GroupChoice({

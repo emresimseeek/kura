@@ -29,6 +29,7 @@ import {
 import { type Option, OptionList } from "./picker";
 import { none, priorityOptions, statusOptions, typeOptions } from "./property-pickers";
 import { SavedFilters } from "./saved-filters";
+import { epicsQuery } from "./views";
 
 interface IssueToolbarProps {
   workspaceId: string;
@@ -176,12 +177,8 @@ export function IssueToolbar({
 
 /** The epics of a project, in board order. */
 export function useEpics(workspaceId: string, project: ProjectDetail | undefined) {
-  const types = project?.types.filter((type) => type.level === "epic").map((type) => type.id) ?? [];
-  return useIssues(
-    workspaceId,
-    { project_id: project?.id, type_id: types },
-    { enabled: types.length > 0 },
-  );
+  const query = epicsQuery(project);
+  return useIssues(workspaceId, query ?? {}, { enabled: query !== null });
 }
 
 /** What can be filtered. Statuses, types, sprints and custom fields belong to one project. */

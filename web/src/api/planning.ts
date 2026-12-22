@@ -1,4 +1,5 @@
 import {
+  infiniteQueryOptions,
   keepPreviousData,
   type QueryClient,
   queryOptions,
@@ -26,21 +27,29 @@ import type {
 
 // Sprints and releases
 
-export function useSprints(projectId: string | undefined) {
-  return useQuery({
+export function sprintsQuery(projectId: string | undefined) {
+  return queryOptions({
     queryKey: keys.sprints(projectId ?? ""),
     queryFn: ({ signal }) => api.get<Sprint[]>(`/projects/${projectId}/sprints`, undefined, signal),
     enabled: projectId !== undefined,
   });
 }
 
-export function useReleases(projectId: string | undefined) {
-  return useQuery({
+export function useSprints(projectId: string | undefined) {
+  return useQuery(sprintsQuery(projectId));
+}
+
+export function releasesQuery(projectId: string | undefined) {
+  return queryOptions({
     queryKey: keys.releases(projectId ?? ""),
     queryFn: ({ signal }) =>
       api.get<Release[]>(`/projects/${projectId}/releases`, undefined, signal),
     enabled: projectId !== undefined,
   });
+}
+
+export function useReleases(projectId: string | undefined) {
+  return useQuery(releasesQuery(projectId));
 }
 
 /** Sprints and releases change issues too, so those load again as well. */
@@ -180,31 +189,33 @@ export function useBurndown(sprintId: string | undefined) {
   });
 }
 
-export function useVelocity(projectId: string) {
-  return useQuery({
+export function velocityQuery(projectId: string) {
+  return queryOptions({
     queryKey: keys.velocity(projectId),
     queryFn: ({ signal }) =>
       api.get<VelocityEntry[]>(`/projects/${projectId}/velocity`, undefined, signal),
   });
 }
 
+export function useVelocity(projectId: string) {
+  return useQuery(velocityQuery(projectId));
+}
+
 // Inbox
 
 const inboxPage = 50;
 
-/** Leave workspaceId out for every workspace. */
-export function useInbox({
-  unread,
-  mentions,
-  workspaceId,
-}: {
+interface InboxQuery {
   unread: boolean;
   /** Only where the person was mentioned. */
   mentions?: boolean;
   workspaceId?: string;
-}) {
+}
+
+/** Leave workspaceId out for every workspace. */
+export function inboxQuery({ unread, mentions, workspaceId }: InboxQuery) {
   const kind: NotificationKind[] | undefined = mentions ? ["mentioned"] : undefined;
-  return useInfiniteQuery({
+  return infiniteQueryOptions({
     queryKey: keys.notificationList({ unread, workspace_id: workspaceId, kind }),
     queryFn: ({ pageParam, signal }) =>
       api.get<NotificationList>(
@@ -221,6 +232,10 @@ export function useInbox({
     initialPageParam: "",
     getNextPageParam: (last) => (last.items.length < inboxPage ? undefined : last.items.at(-1)?.id),
   });
+}
+
+export function useInbox(query: InboxQuery) {
+  return useInfiniteQuery(inboxQuery(query));
 }
 
 function useInboxChange<Input>(mutationFn: (input: Input) => Promise<unknown>, silent = false) {
@@ -279,11 +294,15 @@ export function useSearchResults(workspaceId: string, input: SearchInput, minLen
 
 // Trash
 
-export function useTrash(workspaceId: string) {
-  return useQuery({
+export function trashQuery(workspaceId: string) {
+  return queryOptions({
     queryKey: keys.trash(workspaceId),
     queryFn: ({ signal }) => api.get<Trash>(`/workspaces/${workspaceId}/trash`, undefined, signal),
   });
+}
+
+export function useTrash(workspaceId: string) {
+  return useQuery(trashQuery(workspaceId));
 }
 
 export interface TrashItem {

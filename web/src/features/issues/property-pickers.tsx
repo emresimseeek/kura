@@ -4,7 +4,7 @@ import { useIssues } from "@/api/issues";
 import { useCreateLabel, useLabels } from "@/api/labels";
 import { useWorkspaceAccess } from "@/api/members";
 import { useReleases, useSprints } from "@/api/planning";
-import type { Issue, IssueQuery, Priority, ProjectDetail, Sprint } from "@/api/types";
+import type { Issue, IssueQuery, Priority, ProjectDetail } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { ColorDot } from "@/components/label-badge";
@@ -27,6 +27,7 @@ import { colors } from "@/lib/colors";
 import { priorities } from "./filters";
 import { canChangeStatus } from "./lookup";
 import { type Option, OptionPicker } from "./picker";
+import { openSprints } from "./views";
 
 export const none = (label: string): Option => ({
   value: "",
@@ -147,12 +148,6 @@ export function LabelPicker({ value, onChange, ...popup }: LabelPickerProps) {
       {...popup}
     />
   );
-}
-
-/** Closed sprints take no more issues. */
-export function openSprints(sprints: Sprint[] | undefined): Sprint[] {
-  const open = (sprints ?? []).filter((sprint) => sprint.state !== "closed");
-  return open.sort((a, b) => Number(b.state === "active") - Number(a.state === "active"));
 }
 
 interface SprintPickerProps extends PopupProps {

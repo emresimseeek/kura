@@ -38,6 +38,7 @@ import {
   openIssue,
   useIssueFilters,
 } from "@/features/issues";
+import { calendarQuery } from "@/features/issues/views";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { useToday } from "@/hooks/use-today";
 import { useWeekStart } from "@/hooks/use-week-start";
@@ -110,7 +111,7 @@ export default function CalendarRoute() {
   const scroller = useRef<HTMLDivElement>(null);
   const keysId = useId();
   const { filters, setFilters } = useIssueFilters();
-  const issues = useIssues(workspace.id, { ...filters, project_id: project.id });
+  const issues = useIssues(workspace.id, calendarQuery(project, filters));
   const reschedule = useUpdateIssue();
   // A finger scrolls the page, and drags only after it rests on a bar.
   const sensors = useSensors(

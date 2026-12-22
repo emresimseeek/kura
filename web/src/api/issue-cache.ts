@@ -1,0 +1,452 @@
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { keys } from "./keys";
+import type {
+  Account,
+  Issue,
+  IssueDetail,
+  IssueList,
+  IssueQuery,
+  Project,
+  Sprint,
+  StatusCategory,
+} from "./types";
+
+// Changes on their way to the server
+
+export type DetailPart = Partial<Omit<IssueDetail, keyof Issue>>;
+
+/** New values for one issue, split into what lists hold and what only the open issue holds. */
+export interface Patch {
+  id: string;
+  issue: Partial<Issue>;
+  detail: DetailPart;
+}
+
+/**
+ * Patches the server has not answered yet. They are laid over every answer that arrives in the
+ * meantime, so a refetch never shows the old state for a moment.
+ */
+export const pending = new Set<Patch>();
+
+/** The order of the issues of one project. */
+export function compareRank(a: Issue, b: Issue): number {
+  if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1;
+  return a.id < b.id ? -1 : 1;
+}
+
+/** Custom fields are changed one by one, everything else is replaced. */
+function merge<T extends Issue>(issue: T, patch: Partial<Issue>): T {
+  return { ...issue, ...patch, fields: { ...issue.fields, ...patch.fields } };
+}
+
+export function patchList(list: IssueList, query: IssueQuery, { id, issue }: Patch): IssueList {
+  const current = list.items.find((item) => item.id === id);
+  if (!current) return list;
+  const next = merge(current, issue);
+  const gone =
+    Boolean(next.archived_at) !== Boolean(query.archived) ||
+    Boolean(next.deleted_at) !== Boolean(query.deleted);
+  if (gone) {
+    return { items: list.items.filter((item) => item !== current), total: list.total - 1 };
+  }
+  if (next.rank === current.rank || (query.sort ?? "rank") !== "rank") {
+    return { ...list, items: list.items.map((item) => (item === current ? next : item)) };
+  }
+  const items = list.items.filter((item) => item !== current);
+  const same = (item: Issue) => item.project_id === next.project_id;
+  const before = items.findIndex((item) => same(item) && compareRank(item, next) > 0);
+  items.splice(before < 0 ? items.findLastIndex(same) + 1 : before, 0, next);
+  return { ...list, items };
+}
+
+export function patchDetail(detail: IssueDetail, patch: Patch): IssueDetail {
+  const apply = <T extends Issue>(issue: T): T =>
+    issue.id === patch.id ? merge(issue, patch.issue) : issue;
+  const next = {
+    ...apply(detail),
+    children: detail.children.map(apply),
+    parent: detail.parent && apply(detail.parent),
+    links: detail.links.map((link) => ({ ...link, issue: apply(link.issue) })),
+  };
+  return detail.id === patch.id ? { ...next, ...patch.detail } : next;
+}
+
+const isList = (data: unknown): data is IssueList =>
+  typeof data === "object" && data !== null && "items" in data;
+
+function eachList(
+  queryClient: QueryClient,
+  visit: (key: readonly unknown[], list: IssueList) => void,
+) {
+  for (const [key, data] of queryClient.getQueriesData({ queryKey: ["issues"] })) {
+    // Issues found by the keys in a text have a longer key.
+    if (key.length === 3 && isList(data)) visit(key, data);
+  }
+}
+
+function eachDetail(
+  queryClient: QueryClient,
+  visit: (key: readonly unknown[], detail: IssueDetail) => void,
+) {
+  for (const [key, data] of queryClient.getQueriesData<IssueDetail>({ queryKey: ["issue"] })) {
+    // Longer keys hold comments, history and time.
+    if (data && key.length === 2) visit(key, data);
+  }
+}
+
+export function applyPatch(queryClient: QueryClient, patch: Patch) {
+  eachList(queryClient, (key, list) => {
+    queryClient.setQueryData(key, patchList(list, key[2] as IssueQuery, patch));
+  });
+  eachDetail(queryClient, (key, detail) => {
+    queryClient.setQueryData(key, patchDetail(detail, patch));
+  });
+}
+
+/** The issue as the screens know it now. */
+export function cachedIssue(queryClient: QueryClient, id: string): Issue | IssueDetail | undefined {
+  let found: Issue | IssueDetail | undefined;
+  eachList(queryClient, (_key, list) => {
+    found ??= list.items.find((item) => item.id === id);
+  });
+  eachDetail(queryClient, (_key, detail) => {
+    if (detail.id === id) found = detail;
+    else found ??= detail.children.find((child) => child.id === id);
+  });
+  return found;
+}
+
+/** An issue by its ID or key, as far as a list or an issue around it holds it. */
+export function listedIssue(
+  queryClient: QueryClient,
+  workspaceId: string,
+  ref: string,
+): Issue | undefined {
+  const key = ref.toUpperCase();
+  const matches = (item: Issue | null) => item?.id === ref || item?.key === key;
+  let found: Issue | undefined;
+  eachList(queryClient, (listKey, list) => {
+    if (listKey[1] === workspaceId) found ??= list.items.find(matches);
+  });
+  eachDetail(queryClient, (_key, detail) => {
+    const around = [detail.parent, ...detail.children, ...detail.links.map((link) => link.issue)];
+    found ??= around.find(matches) ?? undefined;
+  });
+  return found;
+}
+
+/** The patch that puts back what the given one replaces. */
+export function inverse(queryClient: QueryClient, patch: Patch): Patch {
+  const current = cachedIssue(queryClient, patch.id);
+  const pick = (names: string[]) =>
+    Object.fromEntries(
+      Object.entries(current ?? {}).filter(([name]) => names.includes(name)),
+    ) as Partial<IssueDetail>;
+  const issue = pick(Object.keys(patch.issue));
+  if (patch.issue.fields) {
+    const before = issue.fields ?? {};
+    issue.fields = Object.fromEntries(
+      Object.keys(patch.issue.fields).map((id) => [id, before[id] ?? null]),
+    );
+  }
+  return { id: patch.id, issue, detail: pick(Object.keys(patch.detail)) };
+}
+
+export function patchFromAnswer(answer: Issue | IssueDetail): Patch {
+  if (!("description" in answer)) return { id: answer.id, issue: answer, detail: {} };
+  const {
+    description,
+    urls,
+    release_ids,
+    links,
+    children,
+    parent,
+    pages,
+    files,
+    watching,
+    seconds_spent,
+    ...issue
+  } = answer;
+  const detail = {
+    description,
+    urls,
+    release_ids,
+    links,
+    children,
+    parent,
+    pages,
+    files,
+    watching,
+    seconds_spent,
+  };
+  return { id: answer.id, issue, detail };
+}
+
+// What the server says about one issue
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** One filter against one issue. Undefined when it cannot be told without the server. */
+type Answer = boolean | undefined;
+
+/** Like the server: any of the values, or with a "!" before the first one none of them. */
+function choice(values: readonly string[] | undefined, holds: (value: string) => Answer): Answer {
+  if (!values?.length) return true;
+  const negated = values[0]?.startsWith("!") ?? false;
+  const answers = values.map((value, index) =>
+    holds(negated && index === 0 ? value.slice(1) : value),
+  );
+  const any = answers.includes(true) ? true : answers.includes(undefined) ? undefined : false;
+  return any === undefined ? undefined : any !== negated;
+}
+
+function inRange(
+  day: string | null,
+  from?: string,
+  to?: string,
+  presence?: "none" | "any",
+): boolean {
+  if (presence && (presence === "none") !== (day === null)) return false;
+  if (!from && !to) return true;
+  return day !== null && (!from || day >= from) && (!to || day <= to);
+}
+
+/** The filters below. A query with any other can only be answered by the server. */
+const readable = new Set([
+  "project_id",
+  "status_id",
+  "category",
+  "type_id",
+  "priority",
+  "assignee_id",
+  "label_id",
+  "sprint_id",
+  "parent_id",
+  "release_id",
+  "due_from",
+  "due_to",
+  "due_date",
+  "start_from",
+  "start_to",
+  "start_date",
+  "standard",
+  "archived",
+  "deleted",
+  "sort",
+  "order",
+]);
+
+/** Whether an issue belongs into a list, as far as the filters can be read here. */
+export function belongs(
+  queryClient: QueryClient,
+  workspaceId: string,
+  query: IssueQuery,
+  issue: Issue | IssueDetail,
+): Answer {
+  const names = Object.entries(query).filter(([, value]) => value !== undefined);
+  if (names.some(([name]) => !readable.has(name))) return undefined;
+
+  const category = (): StatusCategory | undefined =>
+    queryClient
+      .getQueryData<Project[]>(keys.projects(workspaceId))
+      ?.find((project) => project.id === issue.project_id)
+      ?.statuses.find((status) => status.id === issue.status_id)?.category;
+  const sprintState = () =>
+    queryClient
+      .getQueryData<Sprint[]>(keys.sprints(issue.project_id))
+      ?.find((sprint) => sprint.id === issue.sprint_id)?.state;
+  const me = queryClient.getQueryData<Account>(keys.account)?.id;
+  const is = (own: string | null) => (value: string) =>
+    value === "none" ? own === null : value === own;
+
+  const answers: Answer[] = [
+    query.project_id === undefined || query.project_id === issue.project_id,
+    Boolean(query.archived) === (issue.archived_at !== null) || Boolean(query.deleted),
+    Boolean(query.deleted) === (issue.deleted_at !== null),
+    choice(query.status_id, is(issue.status_id)),
+    choice(query.category, (value) => {
+      const own = category();
+      return own === undefined ? undefined : own === value;
+    }),
+    choice(query.type_id, is(issue.type_id)),
+    choice(query.priority, (value) => value === issue.priority),
+    choice(query.assignee_id, (value) =>
+      is(issue.assignee_id)(value === "me" ? (me ?? "") : value),
+    ),
+    choice(query.label_id, (value) => issue.label_ids.includes(value)),
+    choice(query.sprint_id, (value) => {
+      if (value !== "active") return is(issue.sprint_id)(value);
+      if (issue.sprint_id === null) return false;
+      const state = sprintState();
+      return state === undefined ? undefined : state === "active";
+    }),
+    choice(query.parent_id, is(issue.parent_id)),
+    choice(query.release_id, (value) =>
+      "release_ids" in issue ? issue.release_ids.includes(value) : undefined,
+    ),
+    inRange(issue.due_date, query.due_from, query.due_to, query.due_date),
+    inRange(issue.start_date, query.start_from, query.start_to, query.start_date),
+    query.standard === undefined ||
+      (query.standard === "incomplete") === issue.standard_missing.length > 0,
+  ];
+  if (answers.includes(false)) return false;
+  return answers.includes(undefined) ? undefined : true;
+}
+
+/** What a list is sorted by. While it stays the same, the issue keeps its place. */
+const sortValues: { [sort in NonNullable<IssueQuery["sort"]>]: (issue: Issue) => unknown } = {
+  rank: (issue) => issue.rank,
+  created: (issue) => issue.created_at,
+  updated: (issue) => issue.updated_at,
+  due: (issue) => issue.due_date,
+  priority: (issue) => issue.priority,
+  title: (issue) => issue.title,
+  number: (issue) => issue.number,
+};
+
+/** The list with the issue as it is now, or undefined when only the server knows the list. */
+export function placeInList(
+  list: IssueList,
+  query: IssueQuery,
+  issue: Issue,
+  member: Answer,
+): IssueList | undefined {
+  const current = list.items.find((item) => item.id === issue.id);
+  if (member === undefined) return undefined;
+  if (!member && !current) return list;
+  const complete = list.items.length === list.total;
+  if (!member) {
+    if (!complete) return undefined;
+    return { items: list.items.filter((item) => item !== current), total: list.total - 1 };
+  }
+  const sort = query.sort ?? "rank";
+  const stays =
+    current &&
+    current.project_id === issue.project_id &&
+    current.rank === issue.rank &&
+    sortValues[sort](current) === sortValues[sort](issue);
+  if (stays) {
+    if (same(current, issue)) return list;
+    return { ...list, items: list.items.map((item) => (item === current ? issue : item)) };
+  }
+  const ranked = sort === "rank" && query.order !== "desc" && query.project_id !== undefined;
+  if (!ranked || !complete) return undefined;
+  const items = list.items.filter((item) => item !== current);
+  const before = items.findIndex((item) => compareRank(item, issue) > 0);
+  items.splice(before < 0 ? items.length : before, 0, issue);
+  return { items, total: items.length };
+}
+
+const issueNames = (issue: IssueDetail): Issue => {
+  const { issue: base } = patchFromAnswer(issue);
+  return base as Issue;
+};
+
+/**
+ * Puts an issue as the server knows it into everything that is cached. Returns the lists that have
+ * to be asked for again, because their filters or their order cannot be worked out here.
+ */
+function place(queryClient: QueryClient, workspaceId: string, issue: Issue | IssueDetail) {
+  const unsure: QueryKey[] = [];
+  const base = "description" in issue ? issueNames(issue) : issue;
+  eachList(queryClient, (key, list) => {
+    if (key[1] !== workspaceId) return;
+    const query = key[2] as IssueQuery;
+    const next = placeInList(list, query, base, belongs(queryClient, workspaceId, query, issue));
+    if (!next) unsure.push(key);
+    else if (next !== list) queryClient.setQueryData(key, next);
+  });
+  // Asked for by its key before it existed, or before this person could see it.
+  const byKey = keys.issueByKey(workspaceId, issue.key);
+  if (queryClient.getQueryState(byKey)?.status === "error") unsure.push(byKey);
+  eachDetail(queryClient, (key, detail) => {
+    if (detail.id === issue.id) {
+      queryClient.setQueryData(key, { ...detail, ...issue });
+      return;
+    }
+    const is = (item: Issue | null) => item?.id === issue.id;
+    // It became a child of this issue, or is none any more.
+    const child = issue.parent_id === detail.id && issue.deleted_at === null;
+    if (child !== detail.children.some(is)) unsure.push(key);
+    if (!is(detail.parent) && !detail.children.some(is) && !detail.links.some((l) => is(l.issue))) {
+      return;
+    }
+    queryClient.setQueryData(key, {
+      ...detail,
+      children: detail.children.map((item) => (is(item) ? base : item)),
+      parent: is(detail.parent) ? base : detail.parent,
+      links: detail.links.map((link) => (is(link.issue) ? { ...link, issue: base } : link)),
+    });
+  });
+  // What was changed here and is still on its way stays on screen.
+  for (const patch of pending) if (patch.id === issue.id) applyPatch(queryClient, patch);
+  return unsure;
+}
+
+/** Whether the numbers that projects, sprints and releases show may have changed. */
+function changesCounts(before: Issue | undefined, after: IssueDetail): boolean {
+  if (!before) return true;
+  const names = [
+    "project_id",
+    "status_id",
+    "sprint_id",
+    "estimate",
+    "due_date",
+    "resolved_at",
+    "archived_at",
+    "deleted_at",
+  ] as const;
+  return names.some((name) => before[name] !== after[name]);
+}
+
+export interface Placed {
+  /** Queries that have to be loaded again. */
+  unsure: QueryKey[];
+  counts: boolean;
+  /** Nothing that lists hold has changed, so it was a text, a file, a link or a release. */
+  hidden: boolean;
+  /** An issue that shows less or more now, such as the parent it had before. */
+  others: string[];
+}
+
+const nothing: Placed = { unsure: [], counts: false, hidden: false, others: [] };
+
+/**
+ * Puts an issue with all that belongs to it into the cache, wherever it is shown. Without isLatest
+ * it is the newest answer about this issue, otherwise an older one changes nothing.
+ */
+export function placeIssue(
+  queryClient: QueryClient,
+  workspaceId: string,
+  issue: IssueDetail,
+  isLatest = () => true,
+): Placed {
+  if (!isLatest()) return nothing;
+  const before = cachedIssue(queryClient, issue.id);
+  const strip = (item: Issue) => ({ ...item, updated_at: 0, revision: 0 });
+  const base = issueNames(issue);
+  const hidden =
+    before !== undefined &&
+    same(strip("description" in before ? issueNames(before) : before), strip(base));
+  const unsure = place(queryClient, workspaceId, issue);
+  const around = [issue.parent, ...issue.children, ...issue.links.map((link) => link.issue)];
+  for (const other of around) {
+    if (other) unsure.push(...place(queryClient, workspaceId, other));
+  }
+  const parent = before?.parent_id;
+  return {
+    unsure,
+    counts: changesCounts(before, issue),
+    hidden,
+    others: parent && parent !== issue.parent_id ? [parent] : [],
+  };
+}
+
+/** Takes an issue out of every list it is shown in, before the lists are asked for again. */
+export function dropIssue(queryClient: QueryClient, id: string) {
+  eachList(queryClient, (key, list) => {
+    if ((key[2] as IssueQuery).deleted || !list.items.some((item) => item.id === id)) return;
+    const items = list.items.filter((item) => item.id !== id);
+    queryClient.setQueryData(key, { items, total: list.total - 1 });
+  });
+}

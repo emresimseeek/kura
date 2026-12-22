@@ -1,4 +1,10 @@
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
@@ -24,13 +30,17 @@ export function useWorkspaceStandards(workspaceId: string | undefined) {
 }
 
 /** What holds in a project, one for each of its issue types. */
-export function useProjectStandards(projectId: string | undefined) {
-  return useQuery({
+export function projectStandardsQuery(projectId: string | undefined) {
+  return queryOptions({
     queryKey: keys.projectStandards(projectId ?? ""),
     queryFn: ({ signal }) =>
       api.get<ProjectStandard[]>(`/projects/${projectId}/standards`, undefined, signal),
     enabled: projectId !== undefined,
   });
+}
+
+export function useProjectStandards(projectId: string | undefined) {
+  return useQuery(projectStandardsQuery(projectId));
 }
 
 /** What would be marked with standards on. Only for people who manage the workspace. */

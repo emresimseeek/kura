@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type { Comment, StoredFile } from "./types";
@@ -12,11 +12,15 @@ export interface Owner {
 const pathOf = ({ kind, id }: Owner) => `/${kind}s/${id}`;
 
 /** Oldest first, replies among them. */
-export function useComments(owner: Owner) {
-  return useQuery({
+export function commentsQuery(owner: Owner) {
+  return queryOptions({
     queryKey: owner.kind === "issue" ? keys.issueComments(owner.id) : keys.pageComments(owner.id),
     queryFn: ({ signal }) => api.get<Comment[]>(`${pathOf(owner)}/comments`, undefined, signal),
   });
+}
+
+export function useComments(owner: Owner) {
+  return useQuery(commentsQuery(owner));
 }
 
 function useOwnerChange<Input, Answer>(

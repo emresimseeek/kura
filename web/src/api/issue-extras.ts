@@ -1,4 +1,10 @@
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
@@ -30,11 +36,15 @@ function useIssueChange<Input, Result>(
 // Links and pull requests
 
 /** Takes the ID of the issue. */
-export function useIssueUrls(issueId: string) {
-  return useQuery({
+export function issueUrlsQuery(issueId: string) {
+  return queryOptions({
     queryKey: keys.issueUrls(issueId),
     queryFn: ({ signal }) => api.get<IssueUrl[]>(`/issues/${issueId}/urls`, undefined, signal),
   });
+}
+
+export function useIssueUrls(issueId: string) {
+  return useQuery(issueUrlsQuery(issueId));
 }
 
 /** The form shows the error. */
@@ -70,11 +80,15 @@ export function useDuplicateIssue() {
 // The running timer
 
 /** The timer of the signed-in person, or null. Starting another one stops it on the server. */
-export function useRunningTimer() {
-  return useQuery({
+export function timerQuery() {
+  return queryOptions({
     queryKey: keys.timer,
     queryFn: ({ signal }) => api.get<Timer | null>("/me/timer", undefined, signal),
   });
+}
+
+export function useRunningTimer() {
+  return useQuery(timerQuery());
 }
 
 export function useStopRunningTimer() {

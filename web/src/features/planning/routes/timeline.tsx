@@ -39,6 +39,7 @@ import {
   openIssue,
   useIssueFilters,
 } from "@/features/issues";
+import { timelineDone, timelineQuery } from "@/features/issues/views";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
@@ -53,8 +54,6 @@ const zooms = { week: 32, month: 12, quarter: 4 };
 type Zoom = keyof typeof zooms;
 
 const storedZoom = persisted<string>("timeline-zoom", "month");
-/** Finished issues lie in the past, so they would fill the first screen with empty rows. */
-const showDone = persisted("timeline-done", false);
 const rowHeight = 36;
 
 export default function TimelineRoute() {
@@ -64,12 +63,8 @@ export default function TimelineRoute() {
   const zoom: Zoom = stored in zooms ? (stored as Zoom) : "month";
   const dayWidth = zooms[zoom];
   const { filters, setFilters } = useIssueFilters();
-  const done = showDone.use();
-  const issues = useIssues(workspace.id, {
-    ...filters,
-    project_id: project.id,
-    ...(!done && !filters.category && !filters.status_id && { category: ["!done"] }),
-  });
+  const done = timelineDone.use();
+  const issues = useIssues(workspace.id, timelineQuery(project, filters, done));
   const reschedule = useUpdateIssue();
   const [undated, setUndated] = useState(false);
   const [editing, setEditing] = useState<Issue | null>(null);
@@ -137,7 +132,7 @@ export default function TimelineRoute() {
             <DisplaySwitch
               label={t("issues.display.done")}
               checked={done}
-              onChange={showDone.set}
+              onChange={timelineDone.set}
             />
             <DisplaySwitch
               label={t("planning.timeline.undated")}
@@ -202,7 +197,7 @@ export default function TimelineRoute() {
                 </Button>
               ) : (
                 !done && (
-                  <Button variant="outline" onClick={() => showDone.set(true)}>
+                  <Button variant="outline" onClick={() => timelineDone.set(true)}>
                     {t("issues.display.done")}
                   </Button>
                 )

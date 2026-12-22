@@ -35,13 +35,17 @@ export function useSpaces(workspaceId: string) {
 }
 
 /** Flat list in rank order. With archived, archived pages are part of it. */
-export function usePages(spaceId: string | undefined, archived = false) {
-  return useQuery({
+export function pagesQuery(spaceId: string | undefined, archived = false) {
+  return queryOptions({
     queryKey: archived ? keys.archivedPages(spaceId ?? "") : keys.pages(spaceId ?? ""),
     queryFn: ({ signal }) =>
       api.get<PageNode[]>(`/spaces/${spaceId}/pages`, { archived: archived || undefined }, signal),
     enabled: spaceId !== undefined,
   });
+}
+
+export function usePages(spaceId: string | undefined, archived = false) {
+  return useQuery(pagesQuery(spaceId, archived));
 }
 
 export function pageQuery(id: string) {

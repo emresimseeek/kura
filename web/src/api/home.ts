@@ -1,20 +1,28 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type { Home, NotificationList } from "./types";
 
-export function useHome(workspaceId: string) {
-  return useQuery({
+export function homeQuery(workspaceId: string) {
+  return queryOptions({
     queryKey: keys.home(workspaceId),
     queryFn: ({ signal }) => api.get<Home>(`/workspaces/${workspaceId}/home`, undefined, signal),
   });
 }
 
+export function useHome(workspaceId: string) {
+  return useQuery(homeQuery(workspaceId));
+}
+
 /** The newest unread notifications of one workspace. */
-export function useUnreadHere(workspaceId: string, limit: number) {
-  const query = { unread: true, workspace_id: workspaceId, limit };
-  return useQuery({
+export function unreadHereQuery(workspaceId: string) {
+  const query = { unread: true, workspace_id: workspaceId, limit: 5 };
+  return queryOptions({
     queryKey: keys.notificationList(query),
     queryFn: ({ signal }) => api.get<NotificationList>("/me/notifications", query, signal),
   });
+}
+
+export function useUnreadHere(workspaceId: string) {
+  return useQuery(unreadHereQuery(workspaceId));
 }
