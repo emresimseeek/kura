@@ -39,22 +39,10 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  # The web app, and the programs that the browser tests need.
+  web:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    services:
-      postgres:
-        image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
-        env:
-          # Throwaway database that only this job can reach.
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,14 +55,57 @@ jobs:
           node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+      # The key of the cache comes from these files. Each kind of job names others, because the
+      # first to finish saves it, and what one compiles is of little use to the next.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # The web app is built first because the Go build embeds it.
+          cache-dependency-path: |
+            go.sum
+            web/embed.go
       - run: pnpm -C web install --frozen-lockfile
       - run: pnpm -C web check
       - run: pnpm -C web test
       - run: pnpm -C web build
+      - name: Build Kura with the web app inside, and the seeder
+        run: go build -trimpath -o bin/ ./cmd/kura ./test/seed
+        env:
+          CGO_ENABLED: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: bin/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Neither this job nor the next builds the web app: web/dist/.gitkeep stands in for it.
+  go:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607
+        env: &postgres-env
+          # Throwaway database that only this job can reach.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: &postgres-ports
+          - 5432:5432
+        # The data stays in memory. Over TCP only the finished server answers, not the one that
+        # runs while the database is set up.
+        options: &postgres-options >-
+          --mount type=tmpfs,destination=/var/lib/postgresql
+          --health-cmd "pg_isready -h localhost -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
       - name: gofmt
         run: |
           out="$(gofmt -l $(git ls-files '*.go'))"
@@ -83,30 +114,81 @@ jobs:
       - run: go test -race ./...
         env:
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
-      - name: API contract on SQLite
-        run: go test -count=1 -timeout 25m ./test/contract
+
+  contract:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      # What fails on one database says nothing about the other.
+      fail-fast: false
+      matrix:
+        database: [sqlite, postgres]
+    services:
+      postgres:
+        # Without an image the service does not start.
+        image: ${{ matrix.database == 'postgres' && 'postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607' || '' }}
+        env: *postgres-env
+        ports: *postgres-ports
+        options: *postgres-options
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            test/contract/server_test.go
+      - run: go test -count=1 -timeout 25m ./test/contract
         env:
-          KURA_CONTRACT: sqlite
-      - name: API contract on PostgreSQL
-        run: go test -count=1 -timeout 25m ./test/contract
-        env:
-          KURA_CONTRACT: postgres
+          KURA_CONTRACT: ${{ matrix.database }}
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
-      - run: go build -trimpath -o bin/kura ./cmd/kura
-      - run: pnpm -C web exec playwright install --with-deps chromium
-      - name: Browser tests on SQLite
-        run: pnpm -C web e2e
-      - name: Browser tests on PostgreSQL
-        run: |
-          docker exec ${{ job.services.postgres.id }} createdb -U postgres e2e
-          pnpm -C web e2e
+
+  browser:
+    needs: web
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [sqlite, postgres]
+    services:
+      postgres:
+        image: ${{ matrix.database == 'postgres' && 'postgres:18.7-alpine3.25@sha256:28d7b78a525431923d3d0131e6c35b0daea76c6f05d764fecfadc72f6203e607' || '' }}
+        env: *postgres-env
+        ports: *postgres-ports
+        options: *postgres-options
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: bin
+      # An artifact does not keep that a file is a program.
+      - run: chmod +x bin/kura bin/seed
+      - run: pnpm -C web install --frozen-lockfile
+      - run: pnpm -C web exec playwright install --with-deps --only-shell chromium
+      # On PostgreSQL without the tests of the layout, see web/playwright.config.ts.
+      - run: pnpm -C web e2e
         env:
-          KURA_E2E_DATABASE_URL: postgres://postgres@localhost:5432/e2e?sslmode=disable
+          KURA_E2E_SEEDER: ${{ github.workspace }}/bin/seed
+          KURA_E2E_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgres://postgres@localhost:5432/postgres?sslmode=disable' || '' }}
       # What the browser did in a failed test: pnpm -C web exec playwright show-trace trace.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: failed-browser-tests
+          name: failed-browser-tests-${{ matrix.database }}
           path: web/test-results
           if-no-files-found: ignore
           retention-days: 7
