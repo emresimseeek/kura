@@ -41,7 +41,7 @@ export const IssueCard = memo(function IssueCard(props: IssueCardProps) {
   );
 });
 
-export function CardFace({
+export const CardFace = memo(function CardFace({
   issue,
   lookup,
   shown,
@@ -143,4 +143,4 @@ export function CardFace({
       </div>
     </div>
   );
-}
+});

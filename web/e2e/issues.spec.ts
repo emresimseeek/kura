@@ -135,6 +135,56 @@ test("moves cards with mouse and keyboard, and a second person sees it", async (
   await other.context().close();
 });
 
+test("every column of a board scrolls by itself and keeps its place", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { statuses } = await api.get<{ statuses: Status[] }>(`/projects/${project.id}`);
+  const idOf = (name: string) => statuses.find((status) => status.name === name)?.id;
+  for (let number = 1; number <= 24; number++) {
+    await api.createIssue(project, `Order cups ${number}`, { status_id: idOf("Todo") });
+  }
+  await api.createIssue(project, "Taste the new roast", { status_id: idOf("Done") });
+  await page.goto(view(project, "board"));
+
+  const heading = page.getByRole("heading", { level: 2, name: "Todo" });
+  const [last, other] = [card(page, "Order cups 24"), card(page, "Taste the new roast")];
+  const [before, beside] = [await heading.boundingBox(), await other.boundingBox()];
+  await expect(last).not.toBeInViewport();
+  await card(page, "Order cups 2").first().hover();
+  await page.mouse.wheel(0, 5000);
+  await expect(last).toBeInViewport();
+  expect(await heading.boundingBox()).toEqual(before);
+  expect(await other.boundingBox()).toEqual(beside);
+
+  await page.getByRole("link", { name: "List", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "List" })).toBeVisible();
+  await page.goBack();
+  await expect(last).toBeInViewport();
+});
+
+test("dragging to the end of a column scrolls it", async ({ page, api }) => {
+  const project = await api.createProject();
+  const nameOf = await statusNames(api, project);
+  const { statuses } = await api.get<{ statuses: Status[] }>(`/projects/${project.id}`);
+  const review = statuses.find((status) => status.name === "In Review")?.id;
+  for (let number = 1; number <= 24; number++) {
+    await api.createIssue(project, `Order cups ${number}`, { status_id: review });
+  }
+  const { key } = await api.createIssue(project, "Taste the new roast");
+  await page.goto(view(project, "board"));
+
+  const from = await card(page, "Taste the new roast").boundingBox();
+  const to = await page.getByRole("heading", { level: 2, name: "In Review" }).boundingBox();
+  const height = page.viewportSize()?.height;
+  if (!from || !to || !height) throw new Error("The board is not visible");
+  await page.mouse.move(from.x + 40, from.y + 15);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 40, height / 2, { steps: 15 });
+  await page.mouse.move(to.x + 40, height - 60, { steps: 5 });
+  await expect(card(page, "Order cups 24")).toBeInViewport();
+  await page.mouse.up();
+  await expect.poll(async () => nameOf((await read(api, key)).status_id)).toBe("In Review");
+});
+
 test("changes several issues at once from the list", async ({ page, api }) => {
   const project = await api.createProject();
   for (const title of ["First", "Second", "Third"]) await api.createIssue(project, title);

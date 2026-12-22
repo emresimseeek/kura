@@ -10,10 +10,11 @@ export const boardColumns = (count: number) => ({
 });
 
 /**
- * Around columns that end together, one gutter from every edge. The box around it is a container
- * as high as the area, so that a scroll bar lies in the free room below the columns.
+ * Around columns that end together, one gutter from every edge. They take the height of the
+ * area, not what a scroll bar leaves of it, so that the bar lies in the free room below them.
  */
-export const boardClass = "grid h-[100cqh] min-w-min grid-rows-[minmax(0,1fr)] gap-2 p-(--gutter)";
+export const boardClass =
+  "grid h-[var(--area-height,100cqh)] min-w-min grid-rows-[minmax(0,1fr)] gap-2 p-(--gutter)";
 
 /** The surface of a column or, with lanes, of a cell. */
 export const columnClass = "min-h-0 min-w-0 rounded-lg bg-muted/50";

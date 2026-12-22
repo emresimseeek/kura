@@ -408,8 +408,9 @@ function Board({
           selection.issues.length > 0 ? "[--bar:3.5rem] @max-3xl:[--bar:5.75rem]" : "[--bar:0px]",
           single
             ? "overflow-y-hidden"
-            : // Below the headings of the columns and above that bar.
-              "scroll-pt-[calc(var(--gutter)+3.25rem)] scroll-pb-[calc(var(--gutter)+var(--bar))]",
+            : // The scroll bar keeps its room. What is looked for stops below the headings of the
+              // columns and above the bar for selected issues.
+              "[scrollbar-gutter:stable] scroll-pt-[calc(var(--gutter)+3.25rem)] scroll-pb-[calc(var(--gutter)+var(--bar))]",
         )}
       >
         {single ? (
@@ -448,7 +449,7 @@ function Board({
 }
 
 /** The columns of a lane. A scroll bar of the area takes its room from the free room beside them. */
-const laneClass = "grid gap-2 pr-[calc(var(--gutter)-max(0px,100cqw-100%))] pl-(--gutter)";
+const laneClass = "grid gap-2 pr-[calc(var(--gutter)-var(--scrollbar))] pl-(--gutter)";
 
 /**
  * One group of issues across all columns. It is as high as its longest cell, up to a part of the
@@ -477,7 +478,7 @@ function Lane({
         group={lane}
         open={open}
         onToggle={onToggle}
-        className="sticky left-0 w-[min(100%,100cqw)] border-t"
+        className="sticky left-0 w-[min(100%,var(--area-width))] border-t"
       />
       {open && (
         <div ref={ref} className="py-4">
@@ -485,7 +486,7 @@ function Lane({
             className={cn(
               laneClass,
               "grid-rows-[minmax(0,1fr)]",
-              !low && "max-h-[max(16rem,60cqh)]",
+              !low && "max-h-[max(16rem,0.6*var(--area-height))]",
             )}
             style={boardColumns(columns)}
           >
@@ -612,6 +613,8 @@ function BoardCell({ id, itemProps, head, scrolls = true, ...cell }: BoardCellPr
       scrolls={scrolls}
       estimate={cardHeight}
       gap={8}
+      // Lanes show many cells at once, and only few cards of each.
+      overscan={head ? 6 : 3}
       render={(issue) => <IssueCard {...itemProps(issue)} />}
       className={cn(
         columnClass,

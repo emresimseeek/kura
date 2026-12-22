@@ -114,16 +114,27 @@ export function useIssueItems(
   const onEditDone = useCallback(() => setEditing(null), []);
   const { issue: openRef } = useSearch({ strict: false });
   const cursor = useRef<string>(undefined);
+  /** The issue that gets the focus once it is rendered. */
+  const awaited = useRef<string>(undefined);
   const latestReveal = useRef(reveal);
   useLayoutEffect(() => {
     latestReveal.current = reveal;
   });
 
   const focus = useCallback((id: string) => {
+    awaited.current = undefined;
     if (focusIssue(id)) return;
+    awaited.current = id;
     latestReveal.current(id);
     // The item is rendered in the frame after the scroll.
-    requestAnimationFrame(() => requestAnimationFrame(() => focusIssue(id)));
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        // Not when a key went on to another one meanwhile.
+        if (awaited.current !== id) return;
+        awaited.current = undefined;
+        focusIssue(id);
+      }),
+    );
   }, []);
   const follow = useFollow(order, focus);
 
@@ -138,7 +149,7 @@ export function useIssueItems(
   });
 
   const move = (step: number) => {
-    const current = focusedIssue() ?? (openRef ? undefined : cursor.current);
+    const current = awaited.current ?? focusedIssue() ?? (openRef ? undefined : cursor.current);
     const from = order.findIndex((issue) =>
       current ? issue.id === current : issue.key === openRef || issue.id === openRef,
     );

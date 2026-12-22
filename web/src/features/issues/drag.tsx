@@ -249,6 +249,9 @@ function pull(at: number, from: number, to: number, [least, most]: [number, numb
   return 0;
 }
 
+const clamp = (value: number, least: number, most: number) =>
+  Math.min(most, Math.max(least, value));
+
 /** Scrolls to one side if there is more, and says whether there was. */
 function scrollOn(element: HTMLElement, side: "scrollLeft" | "scrollTop", by: number): boolean {
   const before = element[side];
@@ -331,11 +334,13 @@ export function DragArea({
     latestName.current = name;
   }, [name]);
   const [attach] = useState(() => (element: HTMLDivElement) => {
+    const forget = measureArea(element);
     const before = kept.get(name);
     // The cells are as high as they were, so there is enough to scroll.
     if (before) element.scrollTo(before.left, before.top);
     setScroller(element);
     return () => {
+      forget();
       kept.set(latestName.current, {
         left: element.scrollLeft,
         top: element.scrollTop,
@@ -405,8 +410,11 @@ export function DragArea({
     if (!rect || !at || !scroller) return;
     const view = scroller.getBoundingClientRect();
     if (!contains(view, at.x, at.y)) return aim(null);
-    const y = Math.min(view.bottom, Math.max(view.top, rect.top + rect.height / 2));
-    const found = cellAt(rect.left + rect.width / 2, y) ?? cellAt(at.x, y) ?? cellAt(at.x, at.y);
+    const y = clamp(rect.top + rect.height / 2, view.top, view.bottom);
+    // The free room at the sides belongs to the first and the last column.
+    const free = freeView(scroller);
+    const x = clamp(at.x, free.left, free.right);
+    const found = cellAt(rect.left + rect.width / 2, y) ?? cellAt(x, y) ?? cellAt(x, at.y);
     if (!found || !canDrop(found[0], moving)) return aim(null);
     aim({ cell: found[0], slot: ordered ? found[1].slotAt(y) : 0 });
   };
@@ -682,14 +690,11 @@ export function DragArea({
       <WhenMeasured run={() => keys.current?.ready()} />
       <AreaContext value={area}>
         <MovingContext value={movingIds}>
-          {/* Inside, 100cqw and 100cqh are the size of the area, also beside scroll bars. */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]">
-            <div
-              ref={attach}
-              className={cn("relative min-h-0 flex-1 overflow-auto overscroll-contain", className)}
-            >
-              {children}
-            </div>
+          <div
+            ref={attach}
+            className={cn("relative min-h-0 flex-1 overflow-auto overscroll-contain", className)}
+          >
+            {children}
           </div>
         </MovingContext>
       </AreaContext>
@@ -714,6 +719,35 @@ export function DragArea({
       )}
     </DndContext>
   );
+}
+
+/** The room that a box keeps free for its scroll bar, or 0 where it lies above the content. */
+function scrollbarWidth(): number {
+  const probe = document.createElement("div");
+  probe.style.cssText =
+    "position: absolute; width: 5rem; overflow-y: auto; scrollbar-gutter: stable";
+  document.body.append(probe);
+  const width = probe.offsetWidth - probe.clientWidth;
+  probe.remove();
+  return width;
+}
+
+/**
+ * Tells what is in the area its size as --area-width and --area-height, also beside scroll bars,
+ * and the room of one of those as --scrollbar. Container units would say the same, but with them
+ * the browser works out the styles of every cell once more in every frame of scrolling.
+ */
+function measureArea(element: HTMLElement): () => void {
+  const { style } = element;
+  const measure = () => {
+    style.setProperty("--area-width", `${element.offsetWidth}px`);
+    style.setProperty("--area-height", `${element.offsetHeight}px`);
+  };
+  style.setProperty("--scrollbar", `${scrollbarWidth()}px`);
+  measure();
+  const observer = new ResizeObserver(measure);
+  observer.observe(element);
+  return () => observer.disconnect();
 }
 
 /**
@@ -755,7 +789,7 @@ function useOpenIssueInSight(scroller: HTMLElement | null) {
 }
 
 /**
- * Whether something in the area is in sight or less than one height of the area away. Cells further
+ * Whether something in the area is in sight or less than half the height of the area away. Cells further
  * off can be idle.
  */
 export function useNear(): [ref: (element: HTMLElement | null) => void, near: boolean] {
@@ -767,10 +801,10 @@ export function useNear(): [ref: (element: HTMLElement | null) => void, near: bo
     // At once, or the first picture would have empty cells.
     const box = element.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();
-    setNear(box.top < view.bottom + view.height && box.bottom > view.top - view.height);
+    setNear(box.top < view.bottom + view.height / 2 && box.bottom > view.top - view.height / 2);
     const observer = new IntersectionObserver(
       (entries) => setNear(entries.at(-1)?.isIntersecting ?? false),
-      { root: scroller, rootMargin: "100% 0px" },
+      { root: scroller, rootMargin: "50% 0px" },
     );
     observer.observe(element);
     return () => observer.disconnect();
@@ -806,6 +840,8 @@ interface IssueCellProps {
   scrolls?: boolean;
   /** Stays above the issues of a cell that scrolls. */
   head?: ReactNode;
+  /** How many issues beyond the visible ones are rendered on both sides. */
+  overscan?: number;
   /** Of the box that scrolls. */
   scrollerClassName?: string;
   /** Of what scrolls, for example the room around the issues. */
@@ -827,6 +863,7 @@ export function IssueCell({
   className,
   scrolls = false,
   head,
+  overscan = 6,
   scrollerClassName,
   contentClassName,
   idle = false,
@@ -856,7 +893,7 @@ export function IssueCell({
     estimateSize: () => estimate,
     getItemKey: (index) => items[index]?.id ?? index,
     gap,
-    overscan: 6,
+    overscan,
     scrollMargin: scrolls ? 0 : margin,
     initialOffset: before.top,
     initialMeasurementsCache: before.items,
@@ -904,7 +941,7 @@ export function IssueCell({
       slotAt: (y) => {
         // Above and below the box are the first and the last place that can be seen.
         const view = own?.getBoundingClientRect();
-        const seen = view ? Math.min(view.bottom, Math.max(view.top, y)) : y;
+        const seen = view ? clamp(y, view.top, view.bottom) : y;
         const offset = seen - top() + first;
         const slot = places.findIndex((place) => offset < (place.start + place.end) / 2);
         return slot < 0 ? items.length : slot;
@@ -990,18 +1027,17 @@ export function IssueCell({
     >
       {head}
       {scrolls ? (
-        <div className="flex min-h-0 flex-1 flex-col [container-type:inline-size]">
-          <div
-            ref={setOwn}
-            tabIndex={-1}
-            // Only down: a swipe to the side moves the area around it.
-            className={cn(
-              "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain rounded-none",
-              scrollerClassName,
-            )}
-          >
-            <div className={cn("beside-scrollbar", contentClassName)}>{list}</div>
-          </div>
+        <div
+          ref={setOwn}
+          tabIndex={-1}
+          // Only down: a swipe to the side moves the area around it.
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain rounded-none [scrollbar-gutter:stable]",
+            scrollerClassName,
+          )}
+        >
+          {/* The scroll bar lies in the free room beside the issues. */}
+          <div className={cn("mr-[calc(var(--scrollbar)*-1)]", contentClassName)}>{list}</div>
         </div>
       ) : (
         list
@@ -1024,10 +1060,12 @@ export function useIssueDrag(issue: Issue, enabled: boolean) {
     data: { issue },
     disabled: !enabled,
   });
-  const link: DragLink = {
-    ref: setActivatorNodeRef,
-    "aria-describedby": enabled ? attributes["aria-describedby"] : undefined,
-  };
+  const describedBy = enabled ? attributes["aria-describedby"] : undefined;
+  // Every issue hears when a drag begins or ends. With the same link its card has nothing to do.
+  const link = useMemo<DragLink>(
+    () => ({ ref: setActivatorNodeRef, "aria-describedby": describedBy }),
+    [setActivatorNodeRef, describedBy],
+  );
   /** Buttons, fields and the menus they open do not start a drag. */
   const start = (name: string) => (event: SyntheticEvent) => {
     const target = event.target as Element;

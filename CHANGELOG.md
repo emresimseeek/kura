@@ -63,6 +63,10 @@ All notable changes are listed here. The format follows
 - The content stands as a panel beside the sidebar. The window itself never scrolls: toolbars, tabs
   and the header and buttons of dialogs stay, and only the lists and texts between them move.
 - An open issue is a panel of its own beside the list on wide windows.
+- Every column of a board is as high as the window allows and scrolls by itself below its heading,
+  and so do long cells of lanes. Dragging scrolls the column, the lanes or the board near their
+  edges, with the mouse, a finger or the keyboard. A board stands where you left it when an issue
+  closes and when you come back, and its columns always fill the width.
 - The calendar fills the window and shows as many issues on a day as fit, the others in a list of
   the day. It has a small month to jump with, a list of issues without a date to drag onto a day,
   sprints and releases above their days, and a click on a day creates an issue there. Arrows, T, M
