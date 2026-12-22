@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"math/rand/v2"
 	"sort"
 	"sync"
@@ -150,4 +151,34 @@ func TestClosedConnections(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Requests that nobody canceled do not pay for those that were.
+func TestCanceledRequests(t *testing.T) {
+	storetest.Each(t, func(t *testing.T, db *store.DB) {
+		if db.Dialect != store.Postgres {
+			t.Skip("canceling closes no connection")
+		}
+		var all sync.WaitGroup
+		for i := range 40 {
+			all.Go(func() {
+				for range 20 {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Duration(5+i)*time.Millisecond)
+					_ = db.Q().Exec(ctx, "SELECT pg_sleep(1)")
+					cancel()
+				}
+			})
+		}
+		for range 10 {
+			all.Go(func() {
+				for range 20 {
+					if err := db.Q().Exec(t.Context(), "SELECT 1"); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		all.Wait()
+	})
 }

@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"net/url"
@@ -53,10 +54,10 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 	}
 	// Compiling the query for a long list takes longer than running it. This is
 	// not a startup parameter, because connection poolers refuse those.
-	x := sqlx.NewDb(stdlib.OpenDB(*c, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
+	x := sqlx.NewDb(sql.OpenDB(connector{stdlib.GetConnector(*c, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, "SET jit = off")
 		return err
-	}), stdlib.OptionShouldPing(maybeClosed)), "pgx")
+	}), stdlib.OptionShouldPing(maybeClosed))}), "pgx")
 	x.SetMaxOpenConns(10)
 	x.SetMaxIdleConns(10) // Those not needed any more close after a while.
 	x.SetConnMaxIdleTime(5 * time.Minute)
@@ -73,6 +74,23 @@ func Open(ctx context.Context, databaseURL, dataDir string) (*DB, error) {
 func maybeClosed(_ context.Context, p stdlib.ShouldPingParams) bool {
 	return p.IdleDuration > time.Second || waiting(p.Conn.PgConn().Conn())
 }
+
+// connector opens connections that tell the pool when they are closed. The driver
+// closes one when its request is canceled. The pool would hand it to the next
+// request that waits, which fails after getting three of them.
+type connector struct{ driver.Connector }
+
+func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
+	opened, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return conn{opened.(*stdlib.Conn)}, nil
+}
+
+type conn struct{ *stdlib.Conn }
+
+func (c conn) IsValid() bool { return !c.Conn.Conn().IsClosed() }
 
 func openSQLite(ctx context.Context, path string) (*DB, error) {
 	if err := private(path); err != nil {
