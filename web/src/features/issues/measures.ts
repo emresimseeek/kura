@@ -10,6 +10,10 @@ export const rowLeadClass = "flex min-w-0 flex-1 items-center gap-2";
 export const rowKeyClass = "min-w-16 shrink-0 @max-xl:hidden";
 export const rowDueClass = "w-22 justify-end @max-xl:hidden";
 
+/** An issue that waits for the person, with what is said about it in a second line. */
+export const needRowClass =
+  "flex items-center gap-x-2 gap-y-1 px-(--gutter) py-2 @max-xl:flex-wrap";
+
 /** The usual height of a card in pixels, used until it is measured. */
 export const cardHeight = 98;
 

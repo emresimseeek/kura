@@ -284,6 +284,9 @@ export const settings = {
   "workflow.saveStatus": "Save status",
   "workflow.saveType": "Save type",
   "workflow.category": "Category",
+  "workflow.waits": "Waits for a person",
+  "workflow.waitsHint":
+    "Issues with this status stand under “Needs you”: for their assignee and reporter, or for everybody when neither is a person. Their agent does not count as quiet.",
   "workflow.level": "Level",
   "workflow.level.epic": "Epic",
   "workflow.level.standard": "Standard",

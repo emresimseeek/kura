@@ -58,17 +58,28 @@ export function OpenQuestion({
 }
 
 /** The ready answers as buttons, and a field for any other. */
-export function Answers({ question: { id, options } }: { question: Question }) {
+export function Answers({
+  question: { id, options },
+  onSend,
+}: {
+  question: Question;
+  /** Runs before an answer is sent. */
+  onSend?: () => void;
+}) {
   const fieldId = useId();
   const answer = useAnswerQuestion();
   const [draft, setDraft, draftSent] = useDraft<string>(`answer.${id}`);
   const own = draft ?? "";
   const sending = answer.isPending ? answer.variables.answer : null;
 
+  const send = (text: string, onSuccess: () => void) => {
+    onSend?.();
+    answer.mutate({ id, answer: text }, { onSuccess });
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!own.trim() || answer.isPending) return;
-    answer.mutate({ id, answer: own }, { onSuccess: () => draftSent(own) });
+    send(own, () => draftSent(own));
   };
 
   return (
@@ -82,9 +93,7 @@ export function Answers({ question: { id, options } }: { question: Question }) {
             className="h-auto min-h-8 justify-start whitespace-normal py-[5px] text-start wrap-anywhere"
             disabled={answer.isPending}
             pending={sending === option}
-            onClick={() =>
-              answer.mutate({ id, answer: option }, { onSuccess: () => setDraft(null) })
-            }
+            onClick={() => send(option, () => setDraft(null))}
           >
             {option}
           </Button>

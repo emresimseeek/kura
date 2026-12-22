@@ -436,12 +436,16 @@ func projectWith(ctx context.Context, q *store.Q, issueID string) (p Project, er
 
 // silent finds issues whose agent is in state and gave no sign of life for times
 // the minutes that its project allows. An unknown one is not counted. While it
-// waited for an answer it had nothing to say, so the time starts again after that.
+// waited for an answer, or the issue for a person, it had nothing to say, so the
+// time starts again after that.
 func silent(state string, times int64, now int64) filter {
 	var f filter
 	f.add("i.agent_state = ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL", state)
 	f.add("p.agent_quiet_minutes > 0 AND i.agent_seen_at IS NOT NULL AND i.agent_seen_at + p.agent_quiet_minutes * ? <= ?", times*time.Minute.Milliseconds(), now)
 	f.add("NOT EXISTS (SELECT 1 FROM questions x WHERE x.issue_id = i.id AND x.closed_at + p.agent_quiet_minutes * ? > ?)", times*time.Minute.Milliseconds(), now)
+	f.add("NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = i.status_id AND st.waits_for_person)")
+	f.add(`NOT EXISTS (SELECT 1 FROM events ev JOIN statuses st ON st.id = ev.old_value AND st.waits_for_person
+		WHERE ev.issue_id = i.id AND ev.field = 'status_id' AND ev.created_at + p.agent_quiet_minutes * ? > ?)`, times*time.Minute.Milliseconds(), now)
 	return f
 }
 

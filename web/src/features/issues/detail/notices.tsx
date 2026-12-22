@@ -1,7 +1,7 @@
 import { Archive, Bot, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useAccount } from "@/api/account";
-import { useAgentAction, useRestoreIssue, useUpdateIssue } from "@/api/issues";
+import { useRestoreIssue, useUpdateIssue } from "@/api/issues";
 import { useMembers } from "@/api/members";
 import { canWriteProject } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
 import type { Lookup } from "../lookup";
+import { AgentActions } from "./agent-actions";
 import { OpenQuestion, OpenQuestionSkeleton } from "./question";
 
 function Notice({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -90,13 +91,11 @@ function AgentNotice({
   const account = useAccount();
   const members = useMembers(lookup.workspaceId).data;
   const agent = members?.find((member) => member.user.id === issue.assignee_id)?.user;
-  const act = useAgentAction();
   const state = issue.agent_state;
   const name = agent?.name ?? t("common.agent");
   const isOwner = agent?.owner_id === account.id;
   const owner = lookup.user(agent?.owner_id ?? null)?.name ?? t("common.unknownUser");
   if (!state) return null;
-  const stopped = state === "not_started" || state === "quiet";
 
   return (
     <Notice icon={<Bot aria-hidden="true" />}>
@@ -108,40 +107,10 @@ function AgentNotice({
               when: formatRelative(issue.agent_seen_at ?? issue.updated_at),
             })}
       </p>
-      {state === "needs_approval" && isOwner && (
-        <Button
-          variant="outline"
-          size="sm"
-          pending={act.isPending}
-          onClick={() => act.mutate({ id: issue.id, action: "approve" })}
-        >
-          {t("issues.agent.approve")}
-        </Button>
-      )}
-      {(state === "queued" || stopped) && writable && (
+      {(state === "needs_approval" ? isOwner : writable) && (
         // Together they go below the text where there is no room beside it.
-        <div className="ms-auto flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={act.isPending}
-            pending={act.isPending && act.variables.action === "resend"}
-            onClick={() => act.mutate({ id: issue.id, action: "resend" })}
-          >
-            {t(stopped ? "issues.agent.again" : "issues.agent.resend")}
-          </Button>
-          {stopped && (
-            <Button
-              variant="outline"
-              size="sm"
-              title={t("issues.agent.takeBackHint")}
-              disabled={act.isPending}
-              pending={act.isPending && act.variables.action === "take-back"}
-              onClick={() => act.mutate({ id: issue.id, action: "take-back" })}
-            >
-              {t("issues.agent.takeBack")}
-            </Button>
-          )}
+        <div className="ms-auto flex gap-2 empty:hidden">
+          <AgentActions issueId={issue.id} state={state} />
         </div>
       )}
     </Notice>

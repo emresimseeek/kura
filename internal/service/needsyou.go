@@ -1,0 +1,120 @@
+package service
+
+import "context"
+
+// maxNeeds is how many entries an answer holds. The number counts all of them.
+const maxNeeds = 100
+
+// NeedsYou is what cannot go on without the caller.
+type NeedsYou struct {
+	Total int    `json:"total"`
+	Items []Need `json:"items"`
+}
+
+// Need is an issue that waits for the caller. It leaves the list when that is
+// settled, not when somebody has seen it.
+type Need struct {
+	Reason string `db:"reason" json:"reason" enum:"question,approval,not_started,quiet,status"`
+	// Since is when it began to wait.
+	Since int64 `db:"since" json:"since"`
+	Issue Issue `db:"-" json:"issue"`
+	// Question is what to answer, with that reason only.
+	Question *Question `db:"-" json:"question"`
+
+	IssueID string `db:"id" json:"-"`
+}
+
+// needReason is why an issue waits, null when it does not. An issue in a status
+// that waits for a person is not one whose agent has stopped: it did its part.
+const needReason = `CASE WHEN x.id IS NOT NULL THEN 'question'
+	WHEN i.agent_state = 'needs_approval' AND ag.owner_id = ? THEN 'approval'
+	WHEN st.waits_for_person THEN 'status'
+	WHEN i.agent_state IN ('not_started', 'quiet') THEN i.agent_state END`
+
+// needsNobody holds for an issue whose assignee and reporter are both no person
+// who can change it, so that it concerns everybody who can.
+const needsNobody = `NOT EXISTS (SELECT 1 FROM workspace_members wm JOIN users u ON u.id = wm.user_id
+	WHERE wm.workspace_id = p.workspace_id AND (wm.user_id = i.assignee_id OR wm.user_id = i.reporter_id)
+	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1)`
+
+// NeedsYou lists the issues of a workspace that wait for the caller, in the order
+// of the reasons, the most urgent and the longest waiting first. docs/api.md,
+// "Workspaces", says which ones these are.
+func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (NeedsYou, error) {
+	out := NeedsYou{Items: []Need{}}
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return out, err
+	}
+	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+	if err != nil || a.Kind != "human" {
+		return out, err
+	}
+	f := filter{args: []any{a.UserID, a.UserID}}
+	f.in("i.project_id", visible)
+	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
+	f.add("i.agent_state IS NOT NULL OR st.waits_for_person")
+	// Whoever can only read cannot settle anything.
+	f.add(levelSQL + " > 1")
+	// The owner of an agent hears of what it needs, but not of what it has finished.
+	f.add("i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND "+needReason+" <> 'status') OR "+needsNobody,
+		a.UserID, a.UserID, a.UserID, a.UserID)
+	var all []Need
+	if err := q.Select(ctx, &all, `SELECT id, reason, CASE reason WHEN 'question' THEN asked_at
+			WHEN 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
+			ELSE COALESCE(agent_state_at, created_at) END AS since
+		FROM (SELECT i.id, i.rank, i.created_at, i.agent_state_at, x.created_at AS asked_at, `+urgency+` AS urgency, `+needReason+` AS reason
+			FROM issues i JOIN projects p ON p.id = i.project_id JOIN statuses st ON st.id = i.status_id
+			JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
+			LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open'
+			LEFT JOIN users ag ON ag.id = i.assignee_id AND ag.kind = 'agent'
+			WHERE `+f.String()+`) needs
+		WHERE reason IS NOT NULL
+		ORDER BY CASE reason WHEN 'question' THEN 0 WHEN 'approval' THEN 1 WHEN 'status' THEN 3 ELSE 2 END, urgency DESC, since, rank, id`,
+		f.args...); err != nil {
+		return out, err
+	}
+	out.Total = len(all)
+	all = all[:min(len(all), maxNeeds)]
+	if len(all) == 0 {
+		return out, nil
+	}
+
+	ids := make([]string, len(all))
+	for i, n := range all {
+		ids[i] = n.IssueID
+	}
+	issues, err := s.visibleIssues(ctx, q, a, ids)
+	if err != nil {
+		return out, err
+	}
+	var open filter
+	open.add("state = 'open'")
+	open.in("issue_id", ids)
+	questions, err := selectQuestions(ctx, q, "WHERE "+open.String(), open.args...)
+	if err != nil {
+		return out, err
+	}
+	issueOf, questionOf := map[string]Issue{}, map[string]*Question{}
+	for _, is := range issues {
+		issueOf[is.ID] = is
+	}
+	for i, x := range questions {
+		questionOf[x.IssueID] = &questions[i]
+	}
+	for _, n := range all {
+		is, ok := issueOf[n.IssueID]
+		if n.Reason == "question" {
+			n.Question = questionOf[n.IssueID]
+			ok = ok && n.Question != nil
+		}
+		// Settled between the two reads.
+		if !ok {
+			out.Total--
+			continue
+		}
+		n.Issue = is
+		out.Items = append(out.Items, n)
+	}
+	return out, nil
+}

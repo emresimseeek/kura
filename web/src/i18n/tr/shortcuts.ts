@@ -27,6 +27,7 @@ export const shortcuts: Translation<typeof english> = {
   goHome: "Ana sayfa",
   goProjects: "Projeler",
   goInbox: "Gelen kutusu",
+  goNeedsYou: "Seni bekleyenler",
   goMyIssues: "Issue'larım",
   goAllIssues: "Bütün issue'lar",
   goActivity: "Hareketler",

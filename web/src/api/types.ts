@@ -1181,6 +1181,25 @@ export interface Home {
   activity: ActivityEntry[];
 }
 
+/** Why an issue waits for the signed-in person. */
+export type NeedReason = "question" | "approval" | "not_started" | "quiet" | "status";
+
+/** An issue that cannot go on without the signed-in person. */
+export interface Need {
+  reason: NeedReason;
+  /** When it began to wait. */
+  since: number;
+  issue: Issue;
+  /** Only with the reason "question". */
+  question: Question | null;
+}
+
+export interface NeedsYou {
+  /** Of all of them. The answer holds the first ones. */
+  total: number;
+  items: Need[];
+}
+
 /** What went to the trash together is one entry. */
 export interface Trash {
   issues: (Issue & { count: number })[];

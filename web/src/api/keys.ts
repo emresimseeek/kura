@@ -47,6 +47,7 @@ export const keys = {
   standards: (workspaceId: string) => ["workspace", workspaceId, "standards"],
   incomplete: (workspaceId: string) => ["workspace", workspaceId, "standards", "incomplete"],
   home: (workspaceId: string) => ["workspace", workspaceId, "home"],
+  needsYou: (workspaceId: string) => ["workspace", workspaceId, "needs-you"],
   trash: (workspaceId: string) => ["workspace", workspaceId, "trash"],
   search: (workspaceId: string, query: SearchQuery) => ["workspace", workspaceId, "search", query],
 

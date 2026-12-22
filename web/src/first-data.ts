@@ -6,6 +6,7 @@ import { timerQuery } from "@/api/issue-extras";
 import { filtersQuery, issueListQuery, pinnedFiltersQuery } from "@/api/issues";
 import { labelsQuery } from "@/api/labels";
 import { membersQuery, peopleQuery } from "@/api/members";
+import { needsYouQuery } from "@/api/needs-you";
 import { unreadQuery } from "@/api/notifications";
 import { inboxQuery, releasesQuery, sprintsQuery, trashQuery, velocityQuery } from "@/api/planning";
 import { projectQuery, projectsQuery } from "@/api/projects";
@@ -142,6 +143,7 @@ export const workspaceData = (place: Place) =>
       filtersQuery(id),
       pinnedFiltersQuery(id),
       unreadQuery,
+      needsYouQuery(id),
       timerQuery(),
     );
   });

@@ -40,6 +40,7 @@ import {
   Loading,
   range,
   TextSkeleton,
+  TwoLines,
   Waiting,
   widthOf,
 } from "@/components/skeletons";
@@ -61,6 +62,7 @@ import {
   issuePanelClass,
   issuePanelHeadClass,
   issueRowClass,
+  needRowClass,
   rowDueClass,
   rowKeyClass,
   rowLeadClass,
@@ -363,6 +365,32 @@ export function AllIssuesScreenSkeleton() {
     >
       <AllRowsSkeleton workspaceId={workspace?.id ?? ""} withStandards />
     </IssueScreenSkeleton>
+  );
+}
+
+/** Compare NeedRow. */
+export function NeedsYouSkeleton() {
+  return (
+    <Loading>
+      <GroupHeader title={<Line width={112} />} facts={<Line small width={16} />} />
+      {range(4).map((row) => (
+        <div key={row} className={cn(needRowClass, "border-b")}>
+          <Skeleton className="size-4 shrink-0" />
+          <TwoLines index={row} />
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+export function NeedsYouScreenSkeleton() {
+  return (
+    <>
+      <TopBar title={t("common.nav.needsYou")} />
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        <NeedsYouSkeleton />
+      </ScrollArea>
+    </>
   );
 }
 

@@ -970,6 +970,8 @@ type StatusInput struct {
 	Color    *string `json:"color,omitempty"`
 	Icon     *string `json:"icon,omitempty"`
 	AfterID  *string `json:"after_id,omitempty"`
+
+	WaitsForPerson *bool `json:"waits_for_person,omitempty" doc:"Issues with this status need somebody to go on. Not for the category done"`
 }
 
 func (in StatusInput) apply(st *Status) (err error) {
@@ -990,9 +992,18 @@ func (in StatusInput) apply(st *Status) (err error) {
 		}
 	}
 	if in.Icon != nil {
-		st.Icon, err = iconName(*in.Icon)
+		if st.Icon, err = iconName(*in.Icon); err != nil {
+			return err
+		}
 	}
-	return err
+	if in.WaitsForPerson != nil {
+		if *in.WaitsForPerson && st.Category == "done" {
+			return invalid("An issue that is done waits for nobody")
+		}
+		st.WaitsForPerson = *in.WaitsForPerson
+	}
+	st.WaitsForPerson = st.WaitsForPerson && st.Category != "done"
+	return nil
 }
 
 func statusSlug(ctx context.Context, q *store.Q, st Status) (string, error) {
@@ -1061,8 +1072,8 @@ func (s *Service) UpdateStatus(ctx context.Context, a Actor, id string, in Statu
 				return e, err
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE statuses SET name = ?, slug = ?, category = ?, color = ?, icon = ?, rank = ? WHERE id = ?`,
-			st.Name, st.Slug, st.Category, st.Color, st.Icon, st.Rank, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE statuses SET name = ?, slug = ?, category = ?, color = ?, icon = ?, waits_for_person = ?, rank = ? WHERE id = ?`,
+			st.Name, st.Slug, st.Category, st.Color, st.Icon, st.WaitsForPerson, st.Rank, id); err != nil {
 			return e, err
 		}
 		if st.Category != before.Category {
@@ -1078,6 +1089,7 @@ func (s *Service) UpdateStatus(ctx context.Context, a Actor, id string, in Statu
 		e.add(event, "category", before.Category, st.Category)
 		e.add(event, "color", before.Color, st.Color)
 		e.add(event, "icon", before.Icon, st.Icon)
+		e.add(event, "waits_for_person", strconv.FormatBool(before.WaitsForPerson), strconv.FormatBool(st.WaitsForPerson))
 		if st.Rank != before.Rank {
 			e = append(e, event.changed("after_id", nil, optional(*in.AfterID)))
 		}

@@ -59,6 +59,9 @@ func registerWorkspaces(r *router) {
 	route(r, "GET", "/workspaces/{id}/home", "Show the start page", func(ctx context.Context, a service.Actor, in *IDPath) (service.Home, error) {
 		return r.s.Home(ctx, a, in.ID)
 	})
+	route(r, "GET", "/workspaces/{id}/needs-you", "List what waits for you", func(ctx context.Context, a service.Actor, in *IDPath) (service.NeedsYou, error) {
+		return r.s.NeedsYou(ctx, a, in.ID)
+	})
 	route(r, "POST", "/workspaces/{id}/agents", "Create an agent", func(ctx context.Context, a service.Actor, in *nameBody) (service.Member, error) {
 		return r.s.CreateAgent(ctx, a, in.ID, in.Body.Name)
 	})

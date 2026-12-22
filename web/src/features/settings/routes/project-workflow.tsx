@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { ColorField } from "../components/color-field";
-import { Form, Modal, SelectField } from "../components/form";
+import { CheckRow, Form, Modal, SelectField } from "../components/form";
 import { IconField } from "../components/icon-field";
 
 import { SortableRows } from "../components/sortable";
@@ -65,7 +65,10 @@ function Statuses() {
           <>
             <StatusIcon status={status} decorative />
             <span className="truncate">{status.name}</span>
-            <span className="ml-auto text-muted-foreground text-xs">
+            <span className="ml-auto shrink-0 text-muted-foreground text-xs">
+              {status.waits_for_person && (
+                <span className="@max-xl:hidden">{`${t("settings.workflow.waits")} · `}</span>
+              )}
               {t(`common.category.${status.category}`)}
             </span>
           </>
@@ -95,10 +98,13 @@ function StatusForm({ status, onDone }: { status: Status | null; onDone: () => v
   const [name, setName] = useState(status?.name ?? "");
   const [category, setCategory] = useState<StatusCategory>(status?.category ?? "todo");
   const [color, setColor] = useState<Color>((status?.color as Color) || "gray");
+  const [waits, setWaits] = useState(status?.waits_for_person ?? false);
+  const canWait = category !== "done";
   return (
     <Form
       onSubmit={async () => {
-        await save.mutateAsync({ id: status?.id, name, category, color });
+        const waits_for_person = waits && canWait;
+        await save.mutateAsync({ id: status?.id, name, category, color, waits_for_person });
         onDone();
       }}
       submitLabel={t("settings.workflow.saveStatus")}
@@ -119,6 +125,13 @@ function StatusForm({ status, onDone }: { status: Status | null; onDone: () => v
         onChange={(value) => setCategory(value as StatusCategory)}
       />
       <ColorField value={color} onChange={setColor} />
+      <CheckRow
+        label={t("settings.workflow.waits")}
+        description={t("settings.workflow.waitsHint")}
+        checked={waits && canWait}
+        disabled={!canWait}
+        onChange={setWaits}
+      />
     </Form>
   );
 }

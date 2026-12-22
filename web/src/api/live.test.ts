@@ -24,6 +24,7 @@ describe("staleKeys", () => {
     });
     expect(stale).toContainEqual(keys.issues("w"));
     expect(stale).toContainEqual(keys.pinnedFilters("w"));
+    expect(stale).toContainEqual(keys.needsYou("w"));
     expect(stale).toContainEqual(["issue"]);
     expect(stale).toContainEqual(keys.project("p"));
     expect(stale).not.toContainEqual(["pages"]);

@@ -50,6 +50,7 @@ const workspaceParts = new Set([
   "home",
   "labels",
   "members",
+  "needs-you",
   "people",
   "projects",
   "spaces",

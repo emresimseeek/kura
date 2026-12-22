@@ -184,6 +184,7 @@ export interface StatusInput {
   category?: StatusCategory;
   color?: Color;
   icon?: string;
+  waits_for_person?: boolean;
   after_id?: string;
 }
 

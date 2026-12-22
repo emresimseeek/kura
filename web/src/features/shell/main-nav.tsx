@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChevronRight,
   CircleUserRound,
+  Hand,
   History,
   House,
   Inbox,
@@ -42,6 +43,8 @@ const expanded = persisted<Record<string, boolean>>("projects", {});
 interface MainNavProps {
   slug: string;
   unread?: number;
+  /** How many issues wait for the person. */
+  waiting?: number;
   /** Whether the shared wiki may be opened. Undefined until it is known, which keeps its place. */
   wiki: boolean | undefined;
   /** Whether a pinned filter is what the screen shows. */
@@ -49,7 +52,14 @@ interface MainNavProps {
   onSearch?: () => void;
 }
 
-export function MainNav({ slug, unread = 0, wiki, isPinOpen = false, onSearch }: MainNavProps) {
+export function MainNav({
+  slug,
+  unread = 0,
+  waiting = 0,
+  wiki,
+  isPinOpen = false,
+  onSearch,
+}: MainNavProps) {
   const params = { slug };
   return (
     <ul className="grid gap-0.5">
@@ -80,12 +90,14 @@ export function MainNav({ slug, unread = 0, wiki, isPinOpen = false, onSearch }:
         <Link to="/w/$slug/inbox" params={params} className={navItem}>
           <Inbox aria-hidden="true" />
           {t("common.nav.inbox")}
-          {unread > 0 && (
-            <span className="ml-auto text-xs tabular-nums">
-              <span aria-hidden="true">{unread > 99 ? "99+" : unread}</span>
-              <span className="sr-only">{t("common.nav.unread", { count: unread })}</span>
-            </span>
-          )}
+          <NavCount count={unread} label={t("common.nav.unread", { count: unread })} />
+        </Link>
+      </li>
+      <li>
+        <Link to="/w/$slug/needs-you" params={params} className={navItem}>
+          <Hand aria-hidden="true" />
+          {t("common.nav.needsYou")}
+          <NavCount count={waiting} label={t("common.nav.waiting", { count: waiting })} />
         </Link>
       </li>
       <li>
@@ -120,6 +132,17 @@ export function MainNav({ slug, unread = 0, wiki, isPinOpen = false, onSearch }:
         </Link>
       </li>
     </ul>
+  );
+}
+
+/** Something is waiting there. The label says it in words. */
+function NavCount({ count, label }: { count: number; label: string }) {
+  if (count === 0) return null;
+  return (
+    <span className="ml-auto text-xs tabular-nums">
+      <span aria-hidden="true">{count > 99 ? "99+" : count}</span>
+      <span className="sr-only">{label}</span>
+    </span>
   );
 }
 

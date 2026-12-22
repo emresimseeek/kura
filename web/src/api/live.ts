@@ -39,6 +39,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
         keys.issues(workspace),
         keys.pinnedFilters(workspace),
         keys.home(workspace),
+        keys.needsYou(workspace),
         ...openItems,
       ];
     case "filter.updated":
@@ -68,7 +69,7 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
   if (message.issue_id) {
     // For many issues at once. Projects, sprints and releases count theirs, and a page shows them.
     const stale: QueryKey[] = [keys.issues(workspace), keys.projects(workspace), ["sprint"]];
-    stale.push(keys.pinnedFilters(workspace));
+    stale.push(keys.pinnedFilters(workspace), keys.needsYou(workspace));
     if (project) stale.push(keys.project(project));
     // A started or stopped timer is a change of its issue. It is shown on every screen.
     return [...stale, ...openItems, keys.timer, keys.trash(workspace), ...history];
@@ -120,6 +121,7 @@ function refreshAround(
   refresh([...keys.workspace(workspace), "activity"]);
   refresh(keys.home(workspace));
   refresh(keys.pinnedFilters(workspace));
+  refresh(keys.needsYou(workspace));
   refresh([...keys.workspace(workspace), "search"]);
   // A page shows its issues.
   refresh(["page"]);

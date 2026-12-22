@@ -4,6 +4,7 @@ import {
   CircleUserRound,
   FileText,
   FolderKanban,
+  Hand,
   History,
   House,
   Inbox,
@@ -287,6 +288,12 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
             <Inbox aria-hidden="true" />,
             () => void navigate({ to: "/w/$slug/inbox", params }),
             "goInbox",
+          )}
+          {item(
+            t("common.nav.needsYou"),
+            <Hand aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug/needs-you", params }),
+            "goNeedsYou",
           )}
           {item(
             t("common.nav.myIssues"),

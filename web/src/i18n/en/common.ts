@@ -98,6 +98,8 @@ export const common = {
   "nav.home": "Home",
   "nav.inbox": "Inbox",
   "nav.unread": { one: "{count} unread notification", other: "{count} unread notifications" },
+  "nav.needsYou": "Needs you",
+  "nav.waiting": { one: "{count} issue waits for you", other: "{count} issues wait for you" },
   "nav.myIssues": "My issues",
   "nav.allIssues": "All issues",
   "nav.workspaceWiki": "Workspace wiki",

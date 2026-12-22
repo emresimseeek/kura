@@ -10,7 +10,7 @@ export const screens = [
   workspace,
   ...under(
     workspace,
-    "projects inbox my-issues issues search?q=order activity trash wiki issue/APP-1",
+    "projects inbox needs-you my-issues issues search?q=order activity trash wiki issue/APP-1",
   ),
   ...under(
     project,

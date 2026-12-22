@@ -40,6 +40,7 @@ import {
   IssuePageScreenSkeleton,
   ListScreenSkeleton,
   MyIssuesScreenSkeleton,
+  NeedsYouScreenSkeleton,
 } from "@/features/issues/skeletons";
 import { parsePlanningSearch } from "@/features/planning/search";
 import {
@@ -361,6 +362,12 @@ const inboxRoute = createRoute({
   path: "/inbox",
   loader: (from) => workspaceView(from, "inbox"),
   ...screen(InboxScreenSkeleton, () => import("@/features/planning/routes/inbox")),
+});
+
+const needsYouRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/needs-you",
+  ...screen(NeedsYouScreenSkeleton, () => import("@/features/issues/routes/needs-you")),
 });
 
 const myIssuesRoute = createRoute({
@@ -798,6 +805,7 @@ const routeTree = rootRoute.addChildren([
       workspaceHomeRoute,
       projectsRoute,
       inboxRoute,
+      needsYouRoute,
       myIssuesRoute,
       allIssuesRoute,
       searchRoute,

@@ -24,6 +24,7 @@ export const shortcuts = {
   goHome: "Home",
   goProjects: "Projects",
   goInbox: "Inbox",
+  goNeedsYou: "Needs you",
   goMyIssues: "My issues",
   goAllIssues: "All issues",
   goActivity: "Activity",

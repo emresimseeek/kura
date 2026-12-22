@@ -98,6 +98,61 @@ function useFollow(order: Issue[], focus: (id: string) => void) {
 }
 
 /**
+ * J and K go from issue to issue, and open the next one where one is open beside them. The answer
+ * is follow, see useFollow. reveal scrolls an issue into the rendered range.
+ */
+function useSteps(order: Issue[], reveal?: (id: string) => void) {
+  const { issue: openRef } = useSearch({ strict: false });
+  const cursor = useRef<string>(undefined);
+  /** The issue that gets the focus once it is rendered. */
+  const awaited = useRef<string>(undefined);
+  const latestReveal = useRef(reveal);
+  useLayoutEffect(() => {
+    latestReveal.current = reveal;
+  });
+
+  const focus = useCallback((id: string) => {
+    awaited.current = undefined;
+    if (focusIssue(id)) return;
+    awaited.current = id;
+    latestReveal.current?.(id);
+    // The item is rendered in the frame after the scroll.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        // Not when a key went on to another one meanwhile.
+        if (awaited.current !== id) return;
+        awaited.current = undefined;
+        focusIssue(id);
+      }),
+    );
+  }, []);
+  const follow = useFollow(order, focus);
+
+  const move = (step: number) => {
+    const current = awaited.current ?? focusedIssue() ?? (openRef ? undefined : cursor.current);
+    const from = order.findIndex((issue) =>
+      current ? issue.id === current : issue.key === openRef || issue.id === openRef,
+    );
+    const next = order[from < 0 ? 0 : Math.min(order.length - 1, Math.max(0, from + step))];
+    if (!next) return;
+    cursor.current = next.id;
+    focus(next.id);
+    if (openRef) openIssue(next.key);
+  };
+  useShortcut("next", () => move(1));
+  useShortcut("previous", () => move(-1));
+  return follow;
+}
+
+/** J and K, and the keys for the issue with the focus, on a screen without a selection. */
+export function useIssueKeys(order: Issue[]): (id: string) => void {
+  const follow = useSteps(order);
+  const one = (id: string | undefined) => order.filter((issue) => issue.id === id);
+  useCurrentItems({ current: () => one(focusedIssue()), pick: one, follow });
+  return follow;
+}
+
+/**
  * What the board, the lists and the backlog share: selection, editing titles, changes and keys.
  * J and K move, X selects, E edits the title and Esc clears the selection. Enter follows the link.
  * reveal scrolls an issue into the rendered range.
@@ -113,30 +168,7 @@ export function useIssueItems(
   const [editing, setEditing] = useState<string | null>(null);
   const onEditDone = useCallback(() => setEditing(null), []);
   const { issue: openRef } = useSearch({ strict: false });
-  const cursor = useRef<string>(undefined);
-  /** The issue that gets the focus once it is rendered. */
-  const awaited = useRef<string>(undefined);
-  const latestReveal = useRef(reveal);
-  useLayoutEffect(() => {
-    latestReveal.current = reveal;
-  });
-
-  const focus = useCallback((id: string) => {
-    awaited.current = undefined;
-    if (focusIssue(id)) return;
-    awaited.current = id;
-    latestReveal.current(id);
-    // The item is rendered in the frame after the scroll.
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        // Not when a key went on to another one meanwhile.
-        if (awaited.current !== id) return;
-        awaited.current = undefined;
-        focusIssue(id);
-      }),
-    );
-  }, []);
-  const follow = useFollow(order, focus);
+  const follow = useSteps(order, reveal);
 
   useCurrentItems({
     current: () => {
@@ -148,20 +180,6 @@ export function useIssueItems(
     follow,
   });
 
-  const move = (step: number) => {
-    const current = awaited.current ?? focusedIssue() ?? (openRef ? undefined : cursor.current);
-    const from = order.findIndex((issue) =>
-      current ? issue.id === current : issue.key === openRef || issue.id === openRef,
-    );
-    const next = order[from < 0 ? 0 : Math.min(order.length - 1, Math.max(0, from + step))];
-    if (!next) return;
-    cursor.current = next.id;
-    focus(next.id);
-    if (openRef) openIssue(next.key);
-  };
-
-  useShortcut("next", () => move(1));
-  useShortcut("previous", () => move(-1));
   useShortcut("select", () => {
     const id = focusedIssue();
     if (id) selection.toggle(id);

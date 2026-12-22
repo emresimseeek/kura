@@ -99,6 +99,8 @@ export const common: Translation<typeof english> = {
   "nav.home": "Ana sayfa",
   "nav.inbox": "Gelen kutusu",
   "nav.unread": "{count} okunmamış bildirim",
+  "nav.needsYou": "Seni bekleyenler",
+  "nav.waiting": "{count} issue seni bekliyor",
   "nav.myIssues": "Issue'larım",
   "nav.allIssues": "Bütün issue'lar",
   "nav.workspaceWiki": "Workspace wiki",
