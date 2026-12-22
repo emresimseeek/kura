@@ -91,9 +91,10 @@ export function completeBulk(
   return { ...result, failed };
 }
 
-/** What was filled in wins over the change it completes. */
+/** What was filled in wins over the change it completes. Fields that were left alone are undefined. */
 export function mergeIssueInput(change: IssueInput, filled: IssueInput = {}): IssueInput {
-  const next = { ...change, ...filled };
+  const given = Object.entries(filled).filter(([, value]) => value !== undefined);
+  const next: IssueInput = { ...change, ...Object.fromEntries(given) };
   if (change.fields && filled.fields) next.fields = { ...change.fields, ...filled.fields };
   if (filled.label_ids) {
     // The whole set cannot be sent together with single changes to it.
