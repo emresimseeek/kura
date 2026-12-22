@@ -62,7 +62,34 @@ describe("details of the server", () => {
     expect(translateDetail("This URL cannot be used: URL must use https")).toBe(
       "Bu URL kullanılamaz: URL https ile başlamalı",
     );
-    expect(translateDetail("body.title: expected string")).toBeUndefined();
+  });
+
+  it("name the field with a value of the wrong kind", () => {
+    setLocale("tr");
+    for (const [detail, text] of [
+      ["body.title: expected string", "Başlık: metin olmalı"],
+      [
+        "body.due_date: expected string; body.title: expected string",
+        "Bitiş tarihi: metin olmalı; Başlık: metin olmalı",
+      ],
+      ["body.change.label_ids[0]: expected string", "label_ids: metin olmalı"],
+      ["body[0].to_status_id: expected string", "to_status_id: metin olmalı"],
+      ["query.limit: expected number <= 5000", "limit: en fazla 5000 olmalı"],
+      [
+        'body.priority: expected value to be one of "none, low"',
+        "Öncelik: şunlardan biri olmalı: none, low",
+      ],
+      ["body: expected required property name to be present", "Ad: gerekli"],
+      ["body.nope: unexpected property", "nope: tanınmayan alan"],
+      ["body.from: something new", "from: geçerli değil"],
+      [
+        "body: json: cannot unmarshal number 1e999 into Go struct field .estimate of type float64",
+        "Tahmin: geçerli değil",
+      ],
+    ] as const) {
+      expect(translateDetail(detail)).toBe(text);
+    }
+    expect(translateDetail("body: unexpected end of JSON input")).toBeUndefined();
   });
 
   it("all have a Turkish text", () => {

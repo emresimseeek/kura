@@ -81,6 +81,32 @@ export function setLocale(locale: string) {
   );
 }
 
+/** Starts what the server says about one value of a request, like "body.title: expected string". */
+const located = /^(?:body|query|path|header)\b[^: ]*: /;
+
+/** Such texts, joined with "; ", with the name of each field. */
+function translateFields(detail: string): string | undefined {
+  const found = new Map<string, string>();
+  for (const part of detail.split(/; (?=(?:body|query|path|header)\b[^: ]*: )/)) {
+    const place = located.exec(part)?.[0] ?? "";
+    let problem = part.slice(place.length);
+    // The last name says the most: "body.change.label_ids[0]" is about label_ids.
+    let name = [...place.matchAll(/\.(\w+)/g)].at(-1)?.[1];
+    const absent = /^expected required property (\S+) to be present$/.exec(problem);
+    if (absent) {
+      name = absent[1];
+      problem = "expected to be present";
+    }
+    // A number that is too large, for example.
+    name ??= /struct field \S*\.(\w+) of type/.exec(problem)?.[1];
+    if (!name || found.has(name)) continue;
+    const words = name.charAt(0).toUpperCase() + name.slice(1).replaceAll("_", " ");
+    const text = translateDetail(problem) ?? translateDetail("not valid");
+    found.set(name, `${translateDetail(words) ?? name}: ${text}`);
+  }
+  return found.size > 0 ? [...found.values()].join("; ") : undefined;
+}
+
 /**
  * A detail of the server in the current language, or undefined when it has no translation. "{x}"
  * in the list of a language stands for a name or value.
@@ -90,6 +116,7 @@ export function translateDetail(detail: string): string | undefined {
   const texts = locale === "en" ? undefined : serverTexts[locale];
   if (locale === "en") return detail;
   if (!texts) return undefined;
+  if (located.test(detail)) return translateFields(detail);
   const exact = Object.hasOwn(texts, detail) ? texts[detail] : undefined;
   if (exact) return exact;
   // The longest pattern says the most: "Unknown field {x}" comes before "Unknown {x}".
