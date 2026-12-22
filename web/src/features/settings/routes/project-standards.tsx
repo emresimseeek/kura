@@ -42,7 +42,10 @@ export default function ProjectStandardsRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const { manage, notice } = useManage();
-  const standards = useProjectStandards(project.id);
+  const repos = useQuery({ ...projectReposQuery(project.id), enabled: manage });
+  const saved = useProjectStandards(project.id);
+  // The form has a rule only for projects with a repository, so nobody opens it before that is known.
+  const standards = { ...saved, data: manage && repos.isPending ? undefined : saved.data };
   const change = useSwitchProjectStandards(project.id);
   /** The setting that would turn standards on, while the person is asked. */
   const [asking, setAsking] = useState<ProjectStandardsSetting | null>(null);
@@ -137,7 +140,13 @@ export default function ProjectStandardsRoute() {
         )}
         description={t("standards.form.description")}
       >
-        {open && manage && <EditStandard item={open} onDone={() => setOpen(null)} />}
+        {open && manage && (
+          <EditStandard
+            item={open}
+            hasRepository={repos.data && repos.data.length > 0}
+            onDone={() => setOpen(null)}
+          />
+        )}
         {open && !manage && (
           <DialogBody>
             <Markdown value={open.standard.body} workspaceId={workspace.id} />
@@ -188,10 +197,17 @@ function TypeRow({
   );
 }
 
-function EditStandard({ item, onDone }: { item: TypeStandard; onDone: () => void }) {
+function EditStandard({
+  item,
+  hasRepository,
+  onDone,
+}: {
+  item: TypeStandard;
+  hasRepository: boolean | undefined;
+  onDone: () => void;
+}) {
   const project = useProject();
   const save = useSaveProjectStandard(project.id);
-  const repos = useQuery(projectReposQuery(project.id));
   return (
     <StandardForm
       draftName={`standard.${project.id}.${item.type.id}`}
@@ -200,7 +216,7 @@ function EditStandard({ item, onDone }: { item: TypeStandard; onDone: () => void
         value: `field:${field.id}` as const,
         label: field.name,
       }))}
-      hasRepository={Boolean(repos.data?.length)}
+      hasRepository={hasRepository}
       save={save}
       onSave={(input, onSuccess) => save.mutate({ typeId: item.type.id, ...input }, { onSuccess })}
       onDone={onDone}
