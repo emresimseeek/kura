@@ -191,7 +191,8 @@ export const planning = {
   "release.notesMore": "Show all notes",
   "release.notesLess": "Show less",
 
-  "release.ways": "How issues get here",
+  "release.ways": "How issues get into a release",
+  "release.waysHere": "How issues get here",
   "release.wayHand": "By hand",
   "release.wayHandText": "Add them on the page of the release, or choose the release on an issue.",
   "release.wayAuto": "By themselves",
@@ -218,7 +219,7 @@ export const planning = {
   "release.ciPush":
     "Push a tag. All finished issues that are in no release join it, and it is released. Doing it twice changes nothing.",
   "release.ciStep":
-    "You already have a workflow for tags? Then copy only the step below “steps:” to its end.",
+    "If you already have a workflow for tags, add only the step below “steps:” to it.",
   "report.burndown": "Burndown",
   "report.velocity": "Velocity",
   "report.sprint": "Sprint",

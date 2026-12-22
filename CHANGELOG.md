@@ -8,12 +8,16 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- A page for each release with its issues by status, its notes and one button that releases it. Add
+  several issues at once, or every finished issue that is in no release in one step. The screen says
+  how issues get into a release and has a GitHub Actions workflow to copy that releases on a tag.
+- The releases of an issue always show on it, lead to their page, and new ones can be created there.
 - Releases in the API: publish one by name from a build in one step, add and remove several
   issues at once, release with the open issues moved elsewhere, and draft notes from the finished
   issues.
 - A project can let finished issues join the next planned release by themselves. This is off until
-  someone turns it on.
-- Issues can be filtered by `release_id=none`.
+  someone turns it on, on the releases screen or in the project settings.
+- Issues can be filtered by "No release", `release_id=none` in the API.
 - A record of what each API key did in the last 30 days, in plain words: when, what, about which
   issue or page, with what result, from which address and program. Only the person the key belongs to
   can read it, and nothing that was sent or answered is kept. A click on a key opens it.
@@ -34,6 +38,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- Releases are a table: planned ones by date, then the latest released. Order those with the same
+  date from their menu.
 - The app shows at once what it has loaded before. A reload starts with the last state and
   refreshes it behind, and signing out removes all of it from the browser, in every tab.
 - The other screens of a project load while nothing else happens, an issue when the pointer rests

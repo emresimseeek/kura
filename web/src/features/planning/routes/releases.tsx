@@ -64,6 +64,7 @@ export default function ReleasesRoute() {
             title={t("planning.release.emptyTitle")}
             description={t("planning.release.about")}
             action={create}
+            className="mt-auto grow-0"
           />
         )}
         {list.length > 0 && (
@@ -75,7 +76,7 @@ export default function ReleasesRoute() {
           </>
         )}
         {releases.data && (
-          <div className="mt-8 px-(--gutter)">
+          <div className={cn("px-(--gutter)", list.length > 0 ? "mt-8" : "mb-auto pt-8")}>
             <ReleaseWays wide />
           </div>
         )}
@@ -110,7 +111,7 @@ function ReleaseTable({ releases, writable }: { releases: Release[]; writable: b
           <TableHead className={cn("w-32 pl-6", fromMedium)}>
             {t("planning.release.progress")}
           </TableHead>
-          <TableHead className={cn("w-36 text-right", !writable && "w-44", fromSmall)}>
+          <TableHead className={cn("w-44 text-right", fromSmall)}>
             {t("planning.release.issues")}
           </TableHead>
           {writable && (

@@ -36,9 +36,55 @@ test("keeps the progress of every sprint and release at one place", async ({ pag
     await expect(page.getByRole("progressbar")).toHaveCount(3);
     expect(await barsOf(page)).toHaveLength(1);
     await page.goto(view(project, "releases"));
-    await expect(page.getByRole("progressbar")).toHaveCount(2);
-    expect(await barsOf(page)).toHaveLength(1);
+    if (width === 375) {
+      // The columns are words below the name there.
+      await expect(page.getByText("0 of 0 done").filter({ visible: true })).toHaveCount(2);
+    } else {
+      await expect(page.getByRole("progressbar")).toHaveCount(2);
+      expect(await barsOf(page)).toHaveLength(1);
+    }
   }
+});
+
+test("fills a release and releases it", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { statuses } = await api.get<{ statuses: { id: string; category: string }[] }>(
+    `/projects/${project.id}`,
+  );
+  const status_id = statuses.find((status) => status.category === "done")?.id;
+  await api.createIssue(project, "Clean the grinder", { status_id });
+  await api.createIssue(project, "Descale the machine", { status_id });
+  const open = await api.createIssue(project, "Order cups");
+
+  await page.goto(view(project, "releases"));
+  await expect(page.getByText("A release is a version you ship")).toBeVisible();
+  await page.getByRole("button", { name: "Create release" }).click();
+  const create = page.getByRole("dialog", { name: "Create release" });
+  await create.getByLabel("Name").fill("v1.0.0");
+  await create.getByRole("button", { name: "Create release" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "v1.0.0" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Add issues" }).click();
+  const add = page.getByRole("dialog", { name: "Add issues to v1.0.0" });
+  await add.getByRole("searchbox").fill("cups");
+  await expect(add.getByRole("listitem")).toHaveCount(1);
+  await add.getByRole("checkbox", { name: /Order cups/ }).click();
+  await add.getByRole("button", { name: "Add 1 issue" }).click();
+  await page.getByRole("button", { name: "Add finished issues (2)" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Add 2 issues" }).click();
+  await expect(page.getByRole("list", { name: "Done" }).getByRole("listitem")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Release", exact: true }).click();
+  const ship = page.getByRole("alertdialog", { name: "Release v1.0.0?" });
+  await expect(ship.getByLabel("1 issue is still open. Where does it go?")).toBeVisible();
+  await ship.getByRole("button", { name: "Release", exact: true }).click();
+  await expect(page.getByText("This version is out.")).toBeVisible();
+  const releases = await api.get<object[]>(`/projects/${project.id}/releases`);
+  expect(releases).toMatchObject([
+    { state: "released", issue_count: 2, notes: expect.stringContaining("Clean the grinder") },
+  ]);
+  const left = await api.get<{ release_ids: string[] }>(`/issues/${open.id}`);
+  expect(left.release_ids).toEqual([]);
 });
 
 test("changes and removes a sprint from its menu", async ({ page, api }) => {

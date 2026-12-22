@@ -15,7 +15,10 @@ export const screens = [
   ),
   ...under("/settings", "profile preferences notifications security calendar api-keys"),
   ...under(settings, "general members agents labels standards templates transfer"),
-  ...under(`${settings}/p/APP`, "general access workflow transitions fields standards sprints"),
+  ...under(
+    `${settings}/p/APP`,
+    "general access workflow transitions fields standards sprints releases",
+  ),
   ...under("/settings/admin", "overview users workspaces audit system settings webhooks"),
 ];
 

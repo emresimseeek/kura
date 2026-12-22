@@ -741,6 +741,8 @@ curl -fsS https://kura.example.com/api/v1/projects/PROJECT_ID/releases/publish \
   -d '{"name": "1.4.0", "issue_keys": ["NOVA-12", "NOVA-15"]}'
 ```
 
+The releases screen of a project has a complete GitHub Actions workflow with this call to copy.
+
 ## Wiki
 
 | Method and path | Body | Answer |

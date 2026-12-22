@@ -149,14 +149,16 @@ export function useChangeReleaseIssues(workspaceId: string, projectId: string) {
 
 /**
  * Releases a planned release. Its open issues move to another planned one, or out of it with "none".
- * They stay when moveOpenTo is left out.
+ * They stay when moveOpenTo is left out. A date replaces the planned one.
  */
 export function useShipRelease(workspaceId: string, projectId: string) {
   return usePlanningChange(
     workspaceId,
     projectId,
-    ({ id, moveOpenTo }: { id: string; moveOpenTo?: string }) =>
-      api.post<Release>(`/releases/${id}/release`, { move_open_to: moveOpenTo }),
+    async ({ id, date, moveOpenTo }: { id: string; date?: string; moveOpenTo?: string }) => {
+      if (date) await api.patch(`/releases/${id}`, { release_date: date });
+      return api.post<Release>(`/releases/${id}/release`, { move_open_to: moveOpenTo });
+    },
   );
 }
 

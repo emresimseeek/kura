@@ -13,7 +13,15 @@ import { ReleaseCiDialog } from "./release-ci-dialog";
 import { nextRelease } from "./release-data";
 
 /** Says how issues get into a release, with what is needed for each way at hand. */
-export function ReleaseWays({ wide }: { wide?: boolean }) {
+export function ReleaseWays({
+  inside,
+  wide,
+}: {
+  /** On the page of one release, not on the list. */
+  inside?: boolean;
+  /** Beside each other where there is room. */
+  wide?: boolean;
+}) {
   const workspace = useWorkspace();
   const project = useProject();
   const releases = useReleases(project.id).data;
@@ -25,7 +33,7 @@ export function ReleaseWays({ wide }: { wide?: boolean }) {
   const manage = project.access === "manage" && !project.archived_at;
 
   return (
-    <Section title={t("planning.release.ways")}>
+    <Section title={t(inside ? "planning.release.waysHere" : "planning.release.ways")}>
       <ul
         className={cn(
           "grid grid-cols-1 gap-x-8 gap-y-4",
@@ -99,7 +107,7 @@ function Way({
   return (
     <li className="flex min-w-0 items-start gap-2">
       <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1 text-muted-foreground">
+      <div data-edges="" className="min-w-0 flex-1 text-muted-foreground">
         <div className="flex min-h-5 items-center justify-between gap-2 text-foreground">
           <span className="min-w-0">{title}</span>
           {end}

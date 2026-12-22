@@ -179,7 +179,8 @@ export const planning: Translation<typeof english> = {
   "release.notesMore": "Notların tümünü göster",
   "release.notesLess": "Daha az göster",
 
-  "release.ways": "Issue'lar buraya nasıl girer?",
+  "release.ways": "Issue'lar bir release'e nasıl girer?",
+  "release.waysHere": "Issue'lar buraya nasıl girer?",
   "release.wayHand": "Elle",
   "release.wayHandText": "Release'in sayfasında ekle ya da issue'da release'i seç.",
   "release.wayAuto": "Kendiliğinden",
@@ -205,7 +206,7 @@ export const planning: Translation<typeof english> = {
   "release.ciPush":
     "Tag push'la. Hiçbir release'te olmayan biten issue'lar girer ve release yayımlanır. İki kez çalışması bir şeyi değiştirmez.",
   "release.ciStep":
-    "Tag'ler için workflow'un zaten var mı? O zaman yalnızca “steps:” altındaki adımı onun sonuna kopyala.",
+    "Tag'ler için bir workflow'un zaten varsa ona yalnızca “steps:” altındaki adımı ekle.",
   "report.burndown": "Burndown",
   "report.velocity": "Velocity",
   "report.sprint": "Sprint",

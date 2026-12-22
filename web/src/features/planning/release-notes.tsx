@@ -34,7 +34,8 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
     <Button
       type="button"
       variant="outline"
-      size="sm"
+      className={cn(editing && "sm:ml-auto")}
+      size={editing ? "default" : "sm"}
       pending={suggest.isPending}
       onClick={() => (text.trim() ? setAsking(true) : void fill().catch(() => {}))}
     >
@@ -47,16 +48,12 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
     <Section
       title={t("planning.release.notes")}
       actions={
-        writable && (
-          <span className="flex items-center gap-2">
-            {suggestion}
-            {!editing && (
-              <Button variant="outline" size="sm" onClick={() => setDraft(release.notes)}>
-                <Pencil aria-hidden="true" />
-                {t(release.notes ? "planning.release.notesEdit" : "planning.release.notesWrite")}
-              </Button>
-            )}
-          </span>
+        writable &&
+        !editing && (
+          <Button variant="outline" size="sm" onClick={() => setDraft(release.notes)}>
+            <Pencil aria-hidden="true" />
+            {t(release.notes ? "planning.release.notesEdit" : "planning.release.notesWrite")}
+          </Button>
         )
       }
     >
@@ -80,7 +77,7 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
             compact
           />
           <FormError error={save.error} />
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button type="submit" pending={save.isPending}>
               {t("planning.release.notesSave")}
             </Button>
@@ -94,6 +91,7 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
             >
               {t("common.cancel")}
             </Button>
+            {suggestion}
           </div>
         </form>
       ) : release.notes ? (
@@ -116,13 +114,16 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
           )}
         </>
       ) : (
-        <p className="text-muted-foreground">
-          {t(
-            release.state === "planned"
-              ? "planning.release.notesLater"
-              : "planning.release.noNotes",
-          )}
-        </p>
+        <>
+          <p className="text-muted-foreground">
+            {t(
+              release.state === "planned"
+                ? "planning.release.notesLater"
+                : "planning.release.noNotes",
+            )}
+          </p>
+          {suggestion}
+        </>
       )}
       {asking && (
         <ConfirmDialog

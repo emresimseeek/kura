@@ -107,17 +107,21 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
         side={
           <div className="grid grid-cols-1 gap-6">
             <ReleaseFacts release={release} writable={writable} />
-            <div className="border-t pt-4 @max-4xl:hidden">
-              <ReleaseWays />
-            </div>
+            {planned && (
+              <div className="border-t pt-4 @max-4xl:hidden">
+                <ReleaseWays inside />
+              </div>
+            )}
           </div>
         }
       >
         <ReleaseNotes release={release} writable={writable} />
         <ReleaseIssues release={release} writable={writable} />
-        <div className="border-t pt-4 @4xl:hidden">
-          <ReleaseWays wide />
-        </div>
+        {planned && (
+          <div className="border-t pt-4 @4xl:hidden">
+            <ReleaseWays inside wide />
+          </div>
+        )}
       </SplitPage>
       {shipping && (
         <ShipReleaseDialog

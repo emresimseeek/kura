@@ -116,7 +116,6 @@ export function ShipReleaseDialog({
   );
   const [date, setDate] = useState<string | null>(today);
   const [target, setTarget] = useState(others[0]?.id ?? "none");
-  const save = useSaveRelease(project.workspace_id, project.id);
   const ship = useShipRelease(project.workspace_id, project.id);
   const open = release.issue_count - release.done_count;
   const notes = release.notes
@@ -138,11 +137,9 @@ export function ShipReleaseDialog({
       destructive={false}
       onConfirm={async () => {
         const day = date ?? today;
-        if (day !== release.release_date) {
-          await save.mutateAsync({ id: release.id, input: { release_date: day } });
-        }
         await ship.mutateAsync({
           id: release.id,
+          date: day === release.release_date ? undefined : day,
           moveOpenTo: open > 0 && target !== "stay" ? target : undefined,
         });
         toast.success(t("planning.release.shipped", { name: release.name }));
