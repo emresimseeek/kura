@@ -149,7 +149,7 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		write("RestoreIssue", func(ctx context.Context, a Actor) error { return skip(s.RestoreIssue(ctx, a, f.trashed.ID)) }),
 		write("ArchiveDone", func(ctx context.Context, a Actor) error { return skip(s.ArchiveDone(ctx, a, id, ArchiveDone{})) }),
 		write("MoveAll", func(ctx context.Context, a Actor) error {
-			return skip(s.MoveAll(ctx, a, id, MoveAll{f.inProgress, f.todo}))
+			return skip(s.MoveAll(ctx, a, id, MoveAll{FromStatusID: f.inProgress, ToStatusID: f.todo}))
 		}),
 		write("LinkIssue", func(ctx context.Context, a Actor) error {
 			return skip(s.LinkIssue(ctx, a, i, "blocks", f.other.ID))

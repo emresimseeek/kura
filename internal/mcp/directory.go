@@ -37,6 +37,7 @@ type named struct {
 	// What is asked for on tasks of a type, only while something is.
 	Sections []string `json:"required_sections,omitempty"`
 	Fields   []string `json:"required_fields,omitempty"`
+	Done     []string `json:"before_done,omitempty"`
 	// Tasks created before it are not checked.
 	From string `json:"for_tasks_created_from,omitempty"`
 	// The same for start_date and due_date, where it is another time.
@@ -118,7 +119,7 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 			if v.Fields, err = c.inputNames(ctx, d.ID, one.Fields); err != nil {
 				return nil, err
 			}
-			if len(v.Sections)+len(v.Fields) > 0 {
+			if v.Done = doneRules(one.Done); len(v.Sections)+len(v.Fields)+len(v.Done) > 0 {
 				v.From = atPtr(one.AsksFrom)
 				v.DatesFrom = datesFrom(one)
 			}

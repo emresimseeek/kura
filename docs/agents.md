@@ -372,6 +372,28 @@ description, the fields and the new status or assignee in one call. If you do
 not know something that is asked for, do not make it up: leave the task in the
 backlog and ask in a comment.
 
+### Before a task is done
+
+A standard can also ask for something before a task is finished. `before_done` in `get_project` and
+`get_project_standards` says what, and it is absent when nothing is asked for:
+
+- `description` says how the work was checked, in a section "How it was checked".
+- Every box in `description` is ticked.
+- The code of the task is merged, and its build did not fail. This is asked for only where the project has a
+  repository, and Kura believes what it read there, not what a task says.
+- Somebody else finishes the task than the agent that worked on it: a person, or another agent. Nobody finishes
+  its own work by giving the task away first, by making a new one that is done at once or by merging the code.
+
+They hold for every way to a status of the category `done`, also in bulk and when a pull request is merged. The
+refusal `done_unmet` says what is missing and what to do. The section, the ticked boxes and the status can go in one
+call of `update_task`. Write only what is true: tick a box when its work is done, and say what you really ran and saw.
+
+When it has to be somebody else, leave a handover note that says what to look at, put the task into a status for
+review if there is one, and stop. People can go on without all this. They give a reason, which stays in the history;
+a key cannot.
+
+Kura holds back the status of a task. It cannot see whether a check really took place.
+
 ## Tell agents about a project
 
 Under Settings, project, "For agents", people who manage a project write what every agent

@@ -139,7 +139,7 @@ func TestStandardsOn(t *testing.T) {
 			t.Fatalf("bulk answered %+v", bulk)
 		}
 		e.gaps(bulk.Failed[0].Missing, all...)
-		if moved := must(e.MoveAll(ctx, e.owner, e.p.ID, MoveAll{*backlog, *todo}))(t); moved.Changed != 0 || len(moved.Failed) != 1 {
+		if moved := must(e.MoveAll(ctx, e.owner, e.p.ID, MoveAll{FromStatusID: *backlog, ToStatusID: *todo}))(t); moved.Changed != 0 || len(moved.Failed) != 1 {
 			t.Errorf("move-all answered %+v", moved)
 		}
 

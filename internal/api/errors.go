@@ -17,7 +17,7 @@ type Problem struct {
 	Status int    `json:"status"`
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
-	// Missing says what a standard_unmet lacks.
+	// Missing says what a standard_unmet or done_unmet lacks.
 	Missing []service.StandardMissing `json:"missing,omitempty"`
 }
 

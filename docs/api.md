@@ -408,7 +408,7 @@ They are optional and off in a new workspace.
 Standard = {body, sections: {heading, required: boolean, guidance}[], fields: string[], done: ("checked"|"boxes"|"code"|"other")[], asks_from}
 WorkspaceStandard = Standard & {id, workspace_id, type_name, created_at, updated_at}
 ProjectStandard = Standard & {type_id, source: "project"|"workspace"|null, dates_from: number|null}
-StandardMissing = {kind: "section"|"field"|"done", name}
+StandardMissing = {kind: "section"|"field"|"done", name, count?: int, change?: string}
 ```
 
 **Reading and changing**
@@ -524,16 +524,22 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 |---|---|
 | `checked` | A section `How it was checked`, or `Nasıl kontrol edildi`, in its description that is complete as above |
 | `boxes` | No unticked box in its description |
-| `code` | A merged pull request or a commit in `code`, or a merged pull request in `urls`, and none of them with a build that failed. Asked for only while a repository is connected to the project |
-| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, holds it or had it in progress cannot do that itself. A person always can |
+| `code` | A merged pull request or a commit in `code` with `moves`, whose build did not fail. In each repository the newest one counts, so a second pull request can repair the build of the first. A build that runs or is unknown is no hindrance. The state in `urls` proves nothing, because anybody can write it. Asked for only while a repository is connected to the project |
+| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, had it in progress or began it cannot do that itself, nor make an issue that is done at once. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
 
-- They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, for a new issue, in
-  another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies and an issue that is
-  already done are free.
-- The answer is 422 `done_unmet` with all that is missing, `{"kind": "done", "name": "boxes"}`, after everything that
-  `standard_unmet` has to say.
-- A person can finish the issue all the same and sends `done_reason`, a text of 1 to 500 characters. It is kept in the history
-  as `issue.updated` with the field `done_reason`. A key gets 403 `session_required` for it. Without need it is left out.
+- They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, `move-all`, for a new
+  issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies and an issue
+  that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, those of
+  the former one hold for keys as well.
+- The answer is 422 `done_unmet` with all that is missing, after everything that `standard_unmet` has to say:
+  `{"kind": "done", "name": "boxes", "count": 2}`. `count` is the number of open boxes, and `change` names the pull request
+  or commit whose build failed, such as `#12`. `detail` says the same in words.
+- A person can finish the issue all the same and sends `done_reason`, a text of 1 to 500 characters on one line. It is kept in
+  the history as `issue.updated` with the field `done_reason`. A key gets 403 `session_required` for it. Without need it is
+  left out.
+- Changing the category of a status to `done`, or deleting one and moving its issues to such a status, is refused with
+  `done_unmet` as long as one of its issues lacks something. `detail` begins with its key. Archived ones count, those in the
+  trash do not.
 - What a merge or GitHub could not finish stays where it is and says why, in `refused` of `code` or `github`.
 
 **Pages**
@@ -585,11 +591,11 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | GET `/projects/{id}/similar?title=&except=` | | `{id, key, title, status_id}[]` |
 | POST `/issues/{issue}/move` | `{status_id?, after_id?, sprint_id?, done_reason?}` | Issue |
 | POST `/issues/{issue}/restore` | | Issue |
-| POST `/issues/{issue}/transfer` | `{project_id, status_id?, type_id?}` | Issue |
+| POST `/issues/{issue}/transfer` | `{project_id, status_id?, type_id?, done_reason?}` | Issue |
 | POST `/issues/{issue}/duplicate` | `{title?}` | IssueDetail |
 | POST `/issues/bulk` | `{ids, change: IssueInput}` or `{ids, action: "delete"\|"restore"\|"archive"}` | `{changed, failed: [{id, code, detail, missing?}]}` |
 | POST `/projects/{id}/issues/archive-done` | `{status_id?, resolved_before?}` | as bulk |
-| POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id}` | as bulk |
+| POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id, done_reason?}` | as bulk |
 | POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target, close?}`, target an ID or key | IssueLink |
 | GET `/projects/{id}/issue-links` | | `{id, kind: "blocks"\|"relates"\|"duplicates", source_id, target_id}[]` |
 | GET `/issues/{issue}/handovers` | | Handover[], newest first |
@@ -1254,7 +1260,7 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   created_at}]`. Issues are in their releases as if somebody had chosen them.
   Each of `releases` that is public at GitHub has `github: {tag, url, published_at, prerelease}`. That is only for
   the reader: an import connects nothing and leaves it out. Accounts and connected repositories are never in a file.
-  `project` carries `release_auto`, `standards`, `dates` and `dates_since`, the time from which that holds, and `standards: [{type_id, body, sections, fields, asks_from}]` are the
+  `project` carries `release_auto`, `standards`, `dates` and `dates_since`, the time from which that holds, and `standards: [{type_id, body, sections, fields, done, asks_from}]` are the
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
   the switches, own standards and required sections in their file are left out, and `failed` says so.
@@ -1478,7 +1484,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   `list_notifications` takes `kind`: assigned, mentioned, commented, status or due.
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
-  `required_sections` and `required_fields` for each type.
+  `required_sections`, `required_fields` and `before_done` for each type.
 - `whoami` has `today`, the date in the time zone of the user, and for an agent in that of its owner.
 - `update_task_status` takes `start_date` and `due_date` too, because work cannot begin or end without them where a
   project asks for dates.
@@ -1519,7 +1525,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   but `start_date` and `due_date` is required. `dates_for_tasks_created_from` is there when the dates hold from
   another time than the rest.
 - `get_project_standards` answers `{enabled, standards: [{type, body, sections: [{heading, required,
-  guidance}], required_fields}], page_templates: [{id, name, body, sections}]}`. `required_fields` and
+  guidance}], required_fields, before_done?}], page_templates: [{id, name, body, sections}]}`. `before_done` has a sentence for
+  each rule before done, while standards are on. `required_fields` and
   `missing` use the input names of the tools: `assignee`, `priority`, `due_date`, `start_date`, `estimate`,
   `labels`, or the name of a custom field, which is set through `custom_fields`. `missing` is
   `[{kind: "section"|"field"|"custom_field", name}]`.
@@ -1527,6 +1534,12 @@ follow the rules of this document and call the same services. `task_id` takes an
 
 ```text
 standard_unmet: The task is not complete. Missing sections: "Steps to reproduce" (Start where anyone can start. Name every click and input). Missing fields: priority. Write each section in description as a Markdown heading with your own text below it, set the fields, and send them together with this change. get_project_standards has the full standard.
+```
+
+- `done_unmet` says what is missing and what to do about it. No tool takes `done_reason`:
+
+```text
+done_unmet: 2 boxes are still open. Next: finish what the open boxes say and tick them with update_task. Tick nothing that is not true. Until then the task keeps its status. Only a person can finish it without this, in the web app and with a reason.
 ```
 
 - A new task without `status` that is incomplete is created in the backlog, and `missing` tells what to

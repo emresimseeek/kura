@@ -1140,6 +1140,11 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 	if err := q.Select(ctx, &issues, `SELECT id, resolved_at, start_date FROM issues WHERE project_id = ? AND status_id = ?`, p.ID, from.ID); err != nil {
 		return err
 	}
+	if to.Category == "done" && from.Category != "done" {
+		if err := refileDone(ctx, q, a, p, from.ID); err != nil {
+			return err
+		}
+	}
 	var today *string
 	if to.Category == inProgress && from.Category != inProgress {
 		zone, err := zoneOf(ctx, q, a)

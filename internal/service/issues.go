@@ -1097,6 +1097,9 @@ func issueTitle(v string) (string, error) {
 // skips transition rules. Nothing is saved.
 func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projectAccess, is *Issue, in IssueInput, isNew bool) (err error) {
 	before := *is
+	if _, err := doneReason(a, in.DoneReason); err != nil {
+		return err
+	}
 	if in.Title != nil {
 		if is.Title, err = issueTitle(*in.Title); err != nil {
 			return err
@@ -1589,6 +1592,13 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := startIssue(ctx, q, is, in.StatusID != nil); err != nil {
 		return err
 	}
+	var why []Event
+	if is.ResolvedAt != nil {
+		var err error
+		if why, err = s.meetDone(ctx, q, a, p, Issue{}, *is, in.DoneReason, ""); err != nil {
+			return err
+		}
+	}
 	if in.PageID != nil && *in.PageID != "" {
 		pg, sp, err := s.page(ctx, q, a, *in.PageID, canRead)
 		if err != nil {
@@ -1613,7 +1623,7 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 		events = append(events, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", nil, is.AssigneeID))
 	}
 	if is.ResolvedAt != nil {
-		events = append(events, issueEvent(p, is.ID, "issue.resolved"))
+		events = append(append(events, issueEvent(p, is.ID, "issue.resolved")), why...)
 	}
 	for _, userID := range []*string{is.ReporterID, is.AssigneeID} {
 		if userID != nil {
@@ -1726,9 +1736,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	}
 	if resolved && !in.AsDuplicate {
-		if err := s.meetDone(ctx, q, a, p, before, *is, in.DoneReason); err != nil {
+		why, err := s.meetDone(ctx, q, a, p, before, *is, in.DoneReason, "")
+		if err != nil {
 			return err
 		}
+		events = append(events, why...)
 	}
 	is.UpdatedAt = store.Now()
 	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,

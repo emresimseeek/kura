@@ -16,6 +16,8 @@ type ArchiveDone struct {
 type MoveAll struct {
 	FromStatusID string `json:"from_status_id"`
 	ToStatusID   string `json:"to_status_id"`
+	// DoneReason is that of IssueInput, for every issue that needs one.
+	DoneReason *string `json:"done_reason,omitempty"`
 }
 
 // ArchiveDone archives every finished issue of a project.
@@ -40,7 +42,7 @@ func (s *Service) MoveAll(ctx context.Context, a Actor, projectID string, in Mov
 	}
 	var f filter
 	f.add("i.status_id = ?", in.FromStatusID)
-	return s.changeAll(ctx, a, projectID, []string{in.FromStatusID, in.ToStatusID}, f, IssueInput{StatusID: &in.ToStatusID})
+	return s.changeAll(ctx, a, projectID, []string{in.FromStatusID, in.ToStatusID}, f, IssueInput{StatusID: &in.ToStatusID, DoneReason: in.DoneReason})
 }
 
 // changeAll applies change to the issues of a project that match f, each in a

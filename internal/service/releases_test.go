@@ -32,7 +32,7 @@ func TestReleaseJoinsByItself(t *testing.T) {
 		must(e.UpdateIssue(ctx, e.owner, edited.ID, IssueInput{StatusID: done}))(t)
 		must(e.MoveIssue(ctx, e.owner, moved.ID, MoveInput{StatusID: done, AfterID: ptr("")}))(t)
 		must(e.BulkIssues(ctx, e.owner, BulkInput{IDs: []string{bulk.ID}, Change: &IssueInput{StatusID: done}}))(t)
-		must(e.MoveAll(ctx, e.owner, e.p.ID, MoveAll{e.p.status("In Review"), *done}))(t)
+		must(e.MoveAll(ctx, e.owner, e.p.ID, MoveAll{FromStatusID: e.p.status("In Review"), ToStatusID: *done}))(t)
 		created := e.issue("Created", IssueInput{StatusID: done})
 		extra := must(e.CreateStatus(ctx, e.owner, e.p.ID, StatusInput{Name: ptr("Extra"), Category: ptr("todo")}))(t)
 		refiled := e.issue("Refiled", IssueInput{StatusID: &extra.ID})

@@ -97,7 +97,7 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
-	// Missing says what a standard_unmet lacks.
+	// Missing says what a standard_unmet or done_unmet lacks.
 	Missing []StandardMissing
 }
 
@@ -139,7 +139,7 @@ func StatusOf(err error) (status int, code, message string) {
 	return http.StatusInternalServerError, "internal", "Something went wrong on the server"
 }
 
-// MissingOf returns what is missing according to a standard_unmet error.
+// MissingOf returns what is missing according to a standard_unmet or done_unmet error.
 func MissingOf(err error) []StandardMissing {
 	var e *Error
 	if errors.As(err, &e) {

@@ -484,8 +484,26 @@ func TestStandardsThroughTools(t *testing.T) {
 			"description": "## Cause\nA wire was loose"}); !ok {
 			t.Errorf("a complete task: %s", text)
 		}
-		if text, ok := c.call("get_project_standards", map[string]any{"project": "NOVA"}); !ok || !strings.Contains(text, "Cause") {
+		if text, ok := c.call("get_project_standards", map[string]any{"project": "NOVA"}); !ok || !strings.Contains(text, "Cause") || strings.Contains(text, "before_done") {
 			t.Errorf("the standards: %s", text)
+		}
+
+		must(w.SetProjectStandard(ctx, w.owner, w.p.ID, w.p.Types[1].ID, service.StandardInput{Done: &[]string{service.DoneBoxes, service.DoneChecked}}))(t)
+		for _, name := range []string{"get_project", "get_project_standards"} {
+			if text, ok := c.call(name, map[string]any{"project": "NOVA"}); !ok || !strings.Contains(text, "before_done") || !strings.Contains(text, "every box in description is ticked") {
+				t.Errorf("%s does not say what is asked before done: %s", name, text)
+			}
+		}
+		key := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Two steps"), TypeID: &w.p.Types[1].ID, Description: ptr("- [ ] One\n- [ ] Two")}))(t).Key
+		text, ok = c.call("update_task_status", map[string]any{"task_id": key, "status": "Done"})
+		if want := "done_unmet: Say how it was checked. 2 boxes are still open. Next: write a section"; ok || !strings.Contains(strings.ReplaceAll(text, `\"`, `"`), want) || !strings.Contains(text, "Only a person") {
+			t.Errorf("finishing without proof: %s", text)
+		}
+		if text, _ := c.call("update_tasks", map[string]any{"task_ids": []string{key}, "status": "Done"}); !strings.Contains(text, "done_unmet") || !strings.Contains(text, "2 boxes are still open") {
+			t.Errorf("many without proof: %s", text)
+		}
+		if text, ok := c.call("update_task", map[string]any{"task_id": key, "status": "Done", "description": "- [x] One\n- [x] Two\n\n## How it was checked\n\nOpened it twice"}); !ok {
+			t.Errorf("finishing with proof: %s", text)
 		}
 	})
 }

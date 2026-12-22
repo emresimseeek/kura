@@ -1125,7 +1125,7 @@ type BulkFailure struct {
 	ID     string `json:"id"`
 	Code   string `json:"code"`
 	Detail string `json:"detail"`
-	// Missing says what a standard_unmet lacks.
+	// Missing says what a standard_unmet or done_unmet lacks.
 	Missing []StandardMissing `json:"missing,omitempty"`
 }
 
@@ -1240,6 +1240,8 @@ type TransferInput struct {
 	ProjectID string  `json:"project_id"`
 	StatusID  *string `json:"status_id,omitempty"`
 	TypeID    *string `json:"type_id,omitempty"`
+	// DoneReason is that of IssueInput, for the subtasks too.
+	DoneReason *string `json:"done_reason,omitempty"`
 }
 
 // transfer holds what is the same for an issue and its subtasks.
@@ -1252,6 +1254,8 @@ type transfer struct {
 	// waiting is the backlog status that was chosen. Subtasks that are not
 	// complete go there too.
 	waiting *Status
+	// reason is why somebody finishes them without what is asked for.
+	reason *string
 }
 
 // firstOf returns the first item that fits the earliest of the wishes.
@@ -1287,6 +1291,9 @@ func (t transfer) issueType(old IssueType, unfit string) IssueType {
 // workspace. Its old key keeps working.
 func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in TransferInput) (Issue, error) {
 	var is Issue
+	if _, err := doneReason(a, in.DoneReason); err != nil {
+		return is, err
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var from projectAccess
 		var err error
@@ -1313,7 +1320,7 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 				return err
 			}
 		}
-		t := transfer{from: from.Project, to: to.Project}
+		t := transfer{from: from.Project, to: to.Project, reason: in.DoneReason}
 		if err := q.Select(ctx, &t.statuses, `SELECT * FROM statuses WHERE project_id = ? ORDER BY rank`, t.to.ID); err != nil {
 			return err
 		}
@@ -1482,6 +1489,12 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		}
 	}
 	is.StatusID = status.ID
+	var why []Event
+	if is.DeletedAt == nil && before.ResolvedAt == nil && is.ResolvedAt != nil {
+		if why, err = s.meetDone(ctx, q, a, t.to, before, is, t.reason, before.Key); err != nil {
+			return err
+		}
+	}
 	if err := q.Exec(ctx, `UPDATE issues SET project_id = ?, number = ?, type_id = ?, parent_id = ?, status_id = ?, sprint_id = NULL, assignee_id = ?,
 		start_date = ?, rank = ?, resolved_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
 		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.StartDate, is.Rank, is.ResolvedAt, gaps, is.UpdatedAt, is.ID); err != nil {
@@ -1508,7 +1521,8 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		e.Quiet = false
 		events = append(events, e)
 	}
-	if err := s.record(ctx, q, a, append(events, issueChanges(t.to, before, is)...)...); err != nil {
+	events = append(append(events, issueChanges(t.to, before, is)...), why...)
+	if err := s.record(ctx, q, a, events...); err != nil {
 		return err
 	}
 	if is.AssigneeID == nil {

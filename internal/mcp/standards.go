@@ -280,6 +280,42 @@ func unmet(tool, message string, missing []service.StandardMissing) error {
 	return errors.New(b.String())
 }
 
+// beforeDone says what each rule before done asks of an agent, and what to do when it is
+// not met.
+var beforeDone = map[string]struct{ asks, next string }{
+	service.DoneChecked: {`description has a section "How it was checked" with what you ran and what you saw`,
+		`write a section "How it was checked" in description with what you really ran and saw, which can go in the same call as the status`},
+	service.DoneBoxes: {"every box in description is ticked",
+		"finish what the open boxes say and tick them with update_task. Tick nothing that is not true"},
+	service.DoneCode: {"its code is merged and the build of that did not fail, where the project has a repository",
+		"have the code of this task merged. Kura sees that within 5 minutes. When its build failed, repair it first"},
+	service.DoneOther: {"a person or another agent finishes it than the one that worked on it",
+		"leave a handover note that says what to look at, and let a person or another agent finish it"},
+}
+
+// doneRules turns the rules of a standard into sentences.
+func doneRules(names []string) (out []string) {
+	for _, name := range names {
+		out = append(out, beforeDone[name].asks)
+	}
+	return out
+}
+
+// notDone tells what to do about a task that cannot be finished yet. message is that of the
+// service, which has the facts.
+func notDone(message string, missing []service.StandardMissing) error {
+	var b strings.Builder
+	b.WriteString("done_unmet: " + strings.TrimRight(message, ".") + ". Next: ")
+	for i, m := range missing {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(beforeDone[m.Name].next)
+	}
+	b.WriteString(". Until then the task keeps its status. Only a person can finish it without this, in the web app and with a reason.")
+	return errors.New(b.String())
+}
+
 // template finds a page template that can be used in a wiki.
 func (c *call) template(ctx context.Context, sp service.Space, ref string) (service.Template, error) {
 	all, err := c.templates(ctx, sp.WorkspaceID, deref(sp.ProjectID))
@@ -333,7 +369,7 @@ func (t *toolset) standards() {
 		inProject
 		Type string `json:"type,omitempty" jsonschema:"name or ID; all types when not given"`
 	}
-	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, page templates. Read it before you write one. With enabled false it is only a suggestion. Tasks from before for_tasks_created_from are not checked; do not fill them in unasked.",
+	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the starting text, sections with guidance, required fields, what is asked before_done, page templates. Read it before you write one. With enabled false it is only a suggestion. Tasks older than for_tasks_created_from are not checked; do not fill them in unasked.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -354,6 +390,7 @@ func (t *toolset) standards() {
 				Body     string        `json:"body"`
 				Sections []sectionView `json:"sections"`
 				Fields   []string      `json:"required_fields"`
+				Done     []string      `json:"before_done,omitempty"`
 				From     string        `json:"for_tasks_created_from,omitempty"`
 				Dates    string        `json:"dates_for_tasks_created_from,omitempty"`
 			}
@@ -370,9 +407,9 @@ func (t *toolset) standards() {
 				if err != nil {
 					return nil, err
 				}
-				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), fields, atPtr(one.AsksFrom), ""}
+				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), fields, nil, atPtr(one.AsksFrom), ""}
 				if checked(p) {
-					v.Dates = datesFrom(one)
+					v.Dates, v.Done = datesFrom(one), doneRules(one.Done)
 				}
 				standards = append(standards, v)
 			}

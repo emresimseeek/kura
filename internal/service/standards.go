@@ -19,6 +19,9 @@ import (
 type StandardMissing struct {
 	Kind string `json:"kind" enum:"section,field,done" doc:"done comes only with done_unmet, and its name is one of done in the standard"`
 	Name string `json:"name"`
+	// Count and Change come only with the kind done.
+	Count  int    `json:"count,omitempty" doc:"How many boxes are open"`
+	Change string `json:"change,omitempty" doc:"The pull request or commit whose build failed, such as #12"`
 	// Label is the name in words, and Guidance the text of the standard below the
 	// heading. Both are for messages and only known where something is refused.
 	Label    string `json:"-"`
@@ -409,6 +412,8 @@ type rule struct {
 	// from is when the first issue was created that the sections are for.
 	from   int64
 	fields []askedField
+	// done is what is asked for before an issue is finished.
+	done []string
 	// names are those of the custom fields, by ID.
 	names map[string]string
 }
@@ -434,7 +439,7 @@ func (r *rule) asks(name string) bool {
 }
 
 func newRule(st ProjectStandard, fields []CustomField) *rule {
-	r := &rule{headings: map[string]bool{}, guidance: map[string]bool{}, names: map[string]string{}}
+	r := &rule{headings: map[string]bool{}, guidance: map[string]bool{}, names: map[string]string{}, done: st.Done}
 	if st.AsksFrom != nil {
 		r.from = *st.AsksFrom
 	}
@@ -452,8 +457,13 @@ func newRule(st ProjectStandard, fields []CustomField) *rule {
 			r.required = append(r.required, sec)
 		}
 	}
-	if len(r.required) == 0 && len(r.fields) == 0 {
+	if len(r.required) == 0 && len(r.fields) == 0 && len(r.done) == 0 {
 		return nil
+	}
+	if slices.Contains(r.done, DoneChecked) {
+		for _, name := range doneHeadings {
+			r.headings[typeKey(name)] = true
+		}
 	}
 	o := refs.NewOutline(st.Body)
 	for line := range o.Statements(0, len(o.Lines)) {
@@ -470,6 +480,18 @@ func (r *rule) sections(text string) (gaps StandardGaps) {
 	if r == nil || len(r.required) == 0 {
 		return nil
 	}
+	filled := r.filled(text)
+	for _, sec := range r.required {
+		if !filled[typeKey(sec.Heading)] {
+			gaps = append(gaps, StandardMissing{Kind: "section", Name: sec.Heading, Label: sec.Heading, Guidance: sec.Guidance})
+		}
+	}
+	return gaps
+}
+
+// filled returns the keys of the sections of the standard in which a text says something
+// of its own.
+func (r *rule) filled(text string) map[string]bool {
 	o := refs.NewOutline(text)
 	done := map[string]bool{}
 	for i, h := range o.Headings {
@@ -491,12 +513,7 @@ func (r *rule) sections(text string) (gaps StandardGaps) {
 			}
 		}
 	}
-	for _, sec := range r.required {
-		if !done[typeKey(sec.Heading)] {
-			gaps = append(gaps, StandardMissing{"section", sec.Heading, sec.Heading, sec.Guidance})
-		}
-	}
-	return gaps
+	return done
 }
 
 // issue returns what an issue lacks. Its labels and custom fields must be loaded.
