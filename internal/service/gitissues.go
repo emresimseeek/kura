@@ -395,7 +395,8 @@ func (s *Service) followIssues(ctx context.Context, q *store.Q, pr *ProjectRepo,
 			return errGitIssuesTaken
 		}
 		// Issues that came with an earlier connection of the same repository are known.
-		if err := q.Exec(ctx, `UPDATE git_issues SET project_repo_id = ? WHERE project_repo_id IN (SELECT old.id FROM project_repos old JOIN git_repos theirs ON theirs.id = old.repo_id
+		// What was said there meanwhile is in no list of changes, so all comments are read again.
+		if err := q.Exec(ctx, `UPDATE git_issues SET project_repo_id = ?, comments_read_at = NULL WHERE project_repo_id IN (SELECT old.id FROM project_repos old JOIN git_repos theirs ON theirs.id = old.repo_id
 				JOIN git_repos ours ON ours.external_id = theirs.external_id WHERE ours.id = ? AND old.project_id = ? AND old.id <> ?)
 			AND external_id NOT IN (SELECT external_id FROM git_issues WHERE project_repo_id = ?)`, pr.ID, pr.RepoID, pr.ProjectID, pr.ID, pr.ID); err != nil {
 			return err
@@ -488,6 +489,27 @@ func (gi *gitIssue) away(ctx context.Context, q *store.Q, h gitHome) (away bool,
 		return true, nil
 	}
 	return away, q.Get(ctx, &away, `SELECT NOT EXISTS (SELECT 1 FROM issues WHERE id = ? AND project_id = ?)`, *gi.IssueID, h.ID)
+}
+
+// gitIssueToChange loads a row of git_issues to change it, or to do something here that
+// depends on it. The project of the connection is locked before. Members change the title or
+// text and end that an issue follows with the lock of the issue alone, and a message from
+// GitHub needs only the row. So both are locked here, in this order, and the row is read then.
+func gitIssueToChange(ctx context.Context, q *store.Q, where string, args ...any) (gi gitIssue, err error) {
+	if err := q.Get(ctx, &gi, `SELECT id, issue_id FROM git_issues WHERE `+where, args...); err != nil {
+		return gi, err
+	}
+	if gi.IssueID != nil {
+		if err := q.Lock(ctx, "issues", *gi.IssueID); err != nil {
+			return gi, err
+		}
+	}
+	if err := q.Lock(ctx, "git_issues", gi.ID); err != nil {
+		return gi, err
+	}
+	id := gi.ID
+	gi = gitIssue{}
+	return gi, q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE id = ?`, id)
 }
 
 // fromOutside tells whether an issue, or the one that it was copied from, has a text by

@@ -80,8 +80,8 @@ func (s *Service) readIssues(ctx context.Context, v *gitVisit) (err error) {
 	return err
 }
 
-// errNoIssuesNow ends the part about issues when the project was archived or stopped
-// following them while the round went on. When it is back, the same is read again.
+// errNoIssuesNow ends the part about issues when the project was archived, stopped
+// following them or made another choice while the round went on. Later the same is read again.
 var errNoIssuesNow = errors.New("the project does not follow issues now")
 
 // home is gitHome for a round, which ends when the project follows no longer.
@@ -131,8 +131,8 @@ type knownIssue struct {
 	ChangedAt  int64   `db:"changed_at"`
 }
 
-// same says that nothing about an issue is new. A parent and a milestone can change
-// without a date.
+// same says that nothing about an issue is new, as far as that can be told without its
+// text. A parent and a milestone can change without a date.
 func (k knownIssue) same(i github.Issue) bool {
 	return k.Gone == nil && k.ChangedAt == unixMilli(i.UpdatedAt) && k.State == i.State && k.Milestone == gitLine(i.Milestone, 200) && k.Parent == i.Parent
 }
@@ -169,18 +169,30 @@ func (r *issueRound) readList(ctx context.Context) error {
 	}
 	from, until := orZeroTime(r.pr.IssuesFrom), orZeroTime(r.pr.IssuesUntil)
 	choice := fromJSON[GitIssueChoice](r.pr.IssuesChoiceRaw)
-	var due, chosen []github.Issue
+	var due, still, chosen []github.Issue
 	seen := map[int64]bool{}
 	for _, i := range list {
 		seen[i.ID] = true
-		until = max(until, unixMilli(i.UpdatedAt))
+		if complete || !full {
+			until = max(until, unixMilli(i.UpdatedAt))
+		}
 		k, here := known[i.ID]
 		switch {
 		case here && !k.same(i), !here && unixMilli(i.CreatedAt) >= from:
 			due = append(due, i)
-		case !here && choosing && choice.has(i):
+		case here:
+			still = append(still, i)
+		case choosing && choice.has(i):
 			chosen = append(chosen, i)
 		}
+	}
+	changed, err := r.sameSecond(ctx, still)
+	if err != nil {
+		return err
+	}
+	if len(changed) > 0 {
+		due = append(due, changed...)
+		slices.SortFunc(due, func(a, b github.Issue) int { return cmp.Compare(a.Number, b.Number) })
 	}
 	if choosing {
 		if err := r.choose(ctx, chosen); err != nil {
@@ -209,6 +221,9 @@ func (r *issueRound) readList(ctx context.Context) error {
 	listed := r.pr.IssuesListedAt
 	if full {
 		listed = new(v.start.UnixMilli())
+		// A list with an end lacks the latest ones. What changed since the last look follows
+		// directly.
+		v.again = v.again || !complete
 	} else if !complete {
 		// The oldest changes are not in it.
 		listed = nil
@@ -216,12 +231,42 @@ func (r *issueRound) readList(ctx context.Context) error {
 	return q.Exec(ctx, `UPDATE project_repos SET issues_until = ?, issues_listed_at = ? WHERE id = ?`, until, listed, r.pr.ID)
 }
 
+// sameSecond returns those of the issues whose title, text or labels are others than the
+// ones that were read, although nothing else about them is new. GitHub counts in seconds,
+// and a program can open an issue and change it within one.
+func (r *issueRound) sameSecond(ctx context.Context, still []github.Issue) (changed []github.Issue, err error) {
+	// Of any other place these are not kept.
+	const query = `SELECT external_id, title, body, labels FROM git_issues WHERE project_repo_id = ? AND (place IN ('waiting', 'declined') OR place = 'taken' AND issue_id IS NOT NULL AND follows) AND external_id IN (?)`
+	for part := range slices.Chunk(still, 500) {
+		ids := make([]int64, len(part))
+		for n, i := range part {
+			ids[n] = i.ID
+		}
+		var rows []gitIssue
+		if err := r.DB.Q().SelectIn(ctx, &rows, query, r.pr.ID, ids); err != nil {
+			return nil, err
+		}
+		known := map[int64]gitIssue{}
+		for _, gi := range rows {
+			known[gi.ExternalID] = gi
+		}
+		for _, i := range part {
+			if gi, ok := known[i.ID]; ok && (gi.Title != gitTitle(i.Title) || gi.Body != gitText(i.Text, github.IssueURL(r.v.repo.Name, i.Number)) || gi.LabelsRaw != labelsRaw(i.Labels)) {
+				changed = append(changed, i)
+			}
+		}
+	}
+	return changed, nil
+}
+
 // tidy runs once a day. Comments that were deleted at GitHub are in no list either, so
 // those of issues where one waits are read again. And nothing of an issue that was
 // removed for good here is kept but the number.
 func (r *issueRound) tidy(ctx context.Context) error {
+	if err := r.readAgain(ctx, `SELECT id FROM git_issues WHERE project_repo_id = ? AND id IN (SELECT git_issue_id FROM git_comments WHERE waiting_body IS NOT NULL) ORDER BY id`, r.pr.ID); err != nil {
+		return err
+	}
 	for _, query := range []string{
-		`UPDATE git_issues SET comments_read_at = NULL WHERE project_repo_id = ? AND id IN (SELECT git_issue_id FROM git_comments WHERE waiting_body IS NOT NULL)`,
 		`DELETE FROM git_comments WHERE git_issue_id IN (SELECT id FROM git_issues WHERE project_repo_id = ? AND place = 'taken' AND issue_id IS NULL)`,
 		`UPDATE git_issues SET title = '', body = '' WHERE project_repo_id = ? AND place = 'taken' AND issue_id IS NULL AND (title <> '' OR body <> '')`,
 	} {
@@ -232,17 +277,41 @@ func (r *issueRound) tidy(ctx context.Context) error {
 	return nil
 }
 
+// readAgain has all comments of the issues that query names read once more. It changes one
+// row at a time, so that it never has one while it waits for another that somebody else has.
+func (r *issueRound) readAgain(ctx context.Context, query string, args ...any) error {
+	var ids []string
+	if err := r.DB.Q().Select(ctx, &ids, query, args...); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := r.DB.Q().Exec(ctx, `UPDATE git_issues SET comments_read_at = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // choose notes which issues from before are to come. After that the choice is over, and
-// the rounds only have to work through the rows.
+// the rounds only have to work through the rows. Somebody can make another choice while the
+// list is read. Then this one ends, and the next round reads the list for that.
 func (r *issueRound) choose(ctx context.Context, chosen []github.Issue) error {
+	const same = ` WHERE id = ? AND issues_past = 'waiting' AND issues_choice = ? AND COALESCE(issues_from, 0) = ?`
+	choice := []any{r.pr.ID, r.pr.IssuesChoiceRaw, orZeroTime(r.pr.IssuesFrom)}
 	for part := range slices.Chunk(chosen, issuesAtOnce) {
 		if err := r.DB.Tx(ctx, func(q *store.Q) error {
 			h, err := r.home(ctx, q)
 			if err != nil {
 				return err
 			}
+			var n int
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM project_repos`+same, choice...); err != nil {
+				return err
+			}
+			if n == 0 {
+				return errNoIssuesNow
+			}
 			for _, i := range part {
-				var n int
 				if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM git_issues WHERE project_repo_id = ? AND external_id = ?`, r.pr.ID, i.ID); err != nil {
 					return err
 				}
@@ -260,8 +329,11 @@ func (r *issueRound) choose(ctx context.Context, chosen []github.Issue) error {
 			return err
 		}
 	}
-	return r.DB.Q().Exec(ctx, `UPDATE project_repos SET issues_past = 'running', issues_done = 0, issues_total = (SELECT COUNT(*) FROM git_issues gi WHERE gi.project_repo_id = project_repos.id AND gi.place = 'coming' AND NOT gi.outside)
-		WHERE id = ? AND issues_past = 'waiting'`, r.pr.ID)
+	n, err := r.DB.Q().ExecN(ctx, `UPDATE project_repos SET issues_past = 'running', issues_done = 0, issues_total = (SELECT COUNT(*) FROM git_issues gi WHERE gi.project_repo_id = project_repos.id AND gi.place = 'coming' AND NOT gi.outside)`+same, choice...)
+	if err == nil && n == 0 {
+		err = errNoIssuesNow
+	}
+	return err
 }
 
 // Who may write
@@ -295,22 +367,26 @@ func (r *issueRound) outside(ctx context.Context, who github.User) (bool, error)
 		r.v.repo.ID, who.ID, gitLine(who.Login, 200), writes, r.clock().UnixMilli())
 }
 
-// askAgain asks for those that GitHub said nothing about, and lets in what they wrote
-// when they may write.
+// askAgain asks for those that GitHub said nothing about when they wrote what waits, and
+// lets that in when they may write.
 func (r *issueRound) askAgain(ctx context.Context) error {
 	if r.v.repo.Private || r.silent {
 		return nil
 	}
-	const unsure = `bot = FALSE AND outside AND author_external_id IS NOT NULL AND author_external_id NOT IN (SELECT external_id FROM git_people WHERE repo_id = ?)`
+	const (
+		issues = ` FROM git_issues gi WHERE gi.project_repo_id = ? AND gi.outside AND NOT gi.bot AND ` + readsComments + ` AND (gi.place = 'waiting' OR gi.revision > COALESCE(gi.accepted_revision, gi.revision))`
+		// The later text of a comment that was deleted here is of no use.
+		comments = ` FROM git_comments gc JOIN git_issues gi ON gi.id = gc.git_issue_id WHERE gi.project_repo_id = ? AND gi.gone IS NULL AND ` + readsComments + `
+			AND gc.outside AND NOT gc.bot AND gc.waiting_body IS NOT NULL AND (gc.place = 'waiting' OR gc.comment_id IS NOT NULL)`
+	)
 	var people []struct {
 		ID    int64  `db:"id"`
 		Login string `db:"login"`
 	}
-	if err := r.DB.Q().Select(ctx, &people, `SELECT author_external_id AS id, MAX(author) AS login FROM (
-			SELECT author_external_id, author FROM git_issues WHERE project_repo_id = ? AND place = 'waiting' AND `+unsure+`
-			UNION ALL SELECT author_external_id, author FROM git_comments WHERE waiting_body IS NOT NULL AND place <> 'declined'
-				AND git_issue_id IN (SELECT id FROM git_issues WHERE project_repo_id = ?) AND `+unsure+`) unsure
-		GROUP BY author_external_id ORDER BY author_external_id LIMIT ?`, r.pr.ID, r.v.repo.ID, r.pr.ID, r.v.repo.ID, maxAskedPeople); err != nil {
+	if err := r.DB.Q().Select(ctx, &people, `SELECT external_id AS id, MAX(author) AS login FROM (
+			SELECT gi.author_external_id AS external_id, gi.author`+issues+` UNION ALL SELECT gc.author_external_id, gc.author`+comments+`) wrote
+		WHERE external_id IS NOT NULL AND external_id NOT IN (SELECT external_id FROM git_people WHERE repo_id = ? AND NOT writes)
+		GROUP BY external_id ORDER BY external_id LIMIT ?`, r.pr.ID, r.pr.ID, r.v.repo.ID, maxAskedPeople); err != nil {
 		return err
 	}
 	for _, who := range people {
@@ -325,7 +401,7 @@ func (r *issueRound) askAgain(ctx context.Context) error {
 			continue
 		}
 		var theirs []int64
-		if err := r.DB.Q().Select(ctx, &theirs, `SELECT external_id FROM git_issues WHERE project_repo_id = ? AND place = 'waiting' AND author_external_id = ? ORDER BY number`, r.pr.ID, who.ID); err != nil {
+		if err := r.DB.Q().Select(ctx, &theirs, `SELECT gi.external_id`+issues+` AND gi.author_external_id = ? ORDER BY gi.number`, r.pr.ID, who.ID); err != nil {
 			return err
 		}
 		for _, id := range theirs {
@@ -334,8 +410,7 @@ func (r *issueRound) askAgain(ctx context.Context) error {
 			}
 		}
 		// Their comments are read again, and then come in.
-		if err := r.DB.Q().Exec(ctx, `UPDATE git_issues SET comments_read_at = NULL WHERE project_repo_id = ? AND id IN (SELECT git_issue_id FROM git_comments WHERE author_external_id = ? AND waiting_body IS NOT NULL)`,
-			r.pr.ID, who.ID); err != nil {
+		if err := r.readAgain(ctx, `SELECT DISTINCT gi.id`+comments+` AND gc.author_external_id = ? ORDER BY gi.id`, r.pr.ID, who.ID); err != nil {
 			return err
 		}
 	}
@@ -406,9 +481,10 @@ type refusedPart struct{ part, sentence string }
 func (r refusedPart) Error() string { return r.sentence }
 
 // carryIssue brings an issue here in line with the one at GitHub. i is what was read, or
-// nil to go on with what is known already. codeAt is when the code of the repository was
-// read. touch hears of the project when something was done. When the project follows no
-// issues now, errNoIssuesNow is returned.
+// nil to go on with what is known already. outside is also true where GitHub was not asked
+// about the author. codeAt is when the code of the repository was read. touch hears of the
+// project when something was done. When the project follows no issues now, errNoIssuesNow is
+// returned.
 func (s *Service) carryIssue(ctx context.Context, link string, externalID int64, i *github.Issue, outside, quiet bool, codeAt time.Time, touch func(projectID string)) error {
 	refused := map[string]string{}
 	for {
@@ -436,8 +512,7 @@ func (s *Service) carryIssue(ctx context.Context, link string, externalID int64,
 
 // carryOnce does it in one transaction. It returns whether there is something to show.
 func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, externalID int64, i *github.Issue, outside, quiet bool, codeAt time.Time, refused map[string]string) (did bool, err error) {
-	var gi gitIssue
-	err = q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE project_repo_id = ? AND external_id = ?`, h.Link, externalID)
+	gi, err := gitIssueToChange(ctx, q, `project_repo_id = ? AND external_id = ?`, h.Link, externalID)
 	fresh := store.NotFound(err)
 	if err != nil && !fresh {
 		return false, err
@@ -457,7 +532,9 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 		return false, nil
 	}
 	now := []string{}
-	own := false
+	// own says that a part which was changed here may have a later one at GitHub, also when
+	// that was so before. Then it stays offered until somebody decides.
+	own := !fresh && gi.differs()
 	switch {
 	case fresh && (i == nil || unixMilli(i.CreatedAt) < h.From):
 		return false, nil
@@ -465,14 +542,13 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 		gi = newGitIssue(h, *i)
 		gi.Place, gi.Outside = "coming", outside
 	case i != nil:
-		waited := gi.differs()
 		title, text := gitTitle(i.Title), gitText(i.Text, github.IssueURL(h.Repo, gi.Number))
 		if gi.Place == "duplicate" || gi.Place == "taken" && gi.IssueID == nil {
 			// Nothing of it is wanted here.
 			title, text = "", ""
 		}
 		if title != gi.Title || text != gi.Body {
-			own = waited || title != gi.Title && gi.TitleFrom == "own" || text != gi.Body && gi.TextFrom == "own"
+			own = own || title != gi.Title && gi.TitleFrom == "own" || text != gi.Body && gi.TextFrom == "own"
 			gi.Title, gi.Body, gi.Outside = title, text, outside
 			gi.Revision++
 		}
@@ -481,16 +557,20 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 		}
 		gi.learn(h, *i)
 	}
+	if gi.Place == "taken" && gi.Outside && !outside && gi.differs() {
+		// GitHub says only now that the author of what waits may write.
+		gi.Outside = false
+	}
 	if i != nil {
 		now = fromJSON[[]string](labelsRaw(i.Labels))
+		if oneOf(gi.Place, "coming", "waiting", "declined") {
+			gi.LabelsRaw = toJSON(now)
+		}
 	}
 
 	past := gi.CreatedAt < h.From
 	a := h.actor(quiet || past && gi.Place != "taken")
 	if gi.Place == "coming" || gi.Place == "waiting" {
-		if i != nil {
-			gi.LabelsRaw = toJSON(now)
-		}
 		if gi.Outside = outside; outside {
 			did, err = s.keepWaiting(ctx, q, &gi, fresh)
 		} else {
@@ -516,9 +596,6 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 		return true, gi.save(ctx, q)
 	}
 
-	if err := q.Lock(ctx, "issues", *gi.IssueID); err != nil {
-		return false, err
-	}
 	is, err := loadIssue(ctx, q, *gi.IssueID)
 	if err != nil {
 		return false, err
@@ -644,7 +721,7 @@ func (r *issueRound) closeLate(ctx context.Context) error {
 			r.v.unsettled = true
 			continue
 		}
-		if err := r.carry(ctx, one.ID, nil, false); err != nil {
+		if err := r.carry(ctx, one.ID, nil, true); err != nil {
 			return err
 		}
 	}
@@ -723,8 +800,8 @@ func (r *issueRound) lookAt(ctx context.Context, id string, number int64) error 
 		if err != nil {
 			return err
 		}
-		var gi gitIssue
-		if err := q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE id = ?`, id); err != nil {
+		gi, err := gitIssueToChange(ctx, q, `id = ?`, id)
+		if err != nil {
 			return orMissing(err)
 		}
 		q.AfterCommit(func() { r.v.touch(h.ID) })
@@ -774,11 +851,15 @@ func (r *issueRound) takePast(ctx context.Context) error {
 }
 
 // usePlaces puts issues below their parents, whichever of the two came first. A parent
-// that a level forbids is left out.
+// that a level forbids is left out. One that is in the trash or in another project counts
+// once it is back.
 func (r *issueRound) usePlaces(ctx context.Context) error {
+	const here = `i.project_id = ? AND i.deleted_at IS NULL`
 	var due []string
-	if err := r.DB.Q().Select(ctx, &due, `SELECT c.id FROM git_issues c JOIN git_issues pa ON pa.project_repo_id = c.project_repo_id AND pa.number = c.parent_number
-		WHERE c.project_repo_id = ? AND NOT c.parent_used AND c.follows AND c.place = 'taken' AND c.issue_id IS NOT NULL AND pa.place = 'taken' AND pa.issue_id IS NOT NULL ORDER BY c.number`, r.pr.ID); err != nil {
+	if err := r.DB.Q().Select(ctx, &due, `SELECT gi.id FROM git_issues gi WHERE gi.project_repo_id = ? AND NOT gi.parent_used AND gi.parent_number IS NOT NULL AND gi.follows
+		AND EXISTS (SELECT 1 FROM issues i WHERE i.id = gi.issue_id AND `+here+`)
+		AND EXISTS (SELECT 1 FROM git_issues pa JOIN issues i ON i.id = pa.issue_id WHERE pa.project_repo_id = gi.project_repo_id AND pa.number = gi.parent_number AND `+here+`) ORDER BY gi.number`,
+		r.pr.ID, r.pr.ProjectID, r.pr.ProjectID); err != nil {
 		return err
 	}
 	for _, id := range due {
@@ -787,23 +868,17 @@ func (r *issueRound) usePlaces(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			var at struct {
-				IssueID  *string `db:"issue_id"`
-				ParentID *string `db:"parent_id"`
-				Created  int64   `db:"created_at"`
-			}
-			if err := q.Get(ctx, &at, `SELECT c.issue_id, pa.issue_id AS parent_id, c.created_at FROM git_issues c JOIN git_issues pa ON pa.project_repo_id = c.project_repo_id AND pa.number = c.parent_number WHERE c.id = ?`, id); err != nil {
+			gi, err := gitIssueToChange(ctx, q, `id = ?`, id)
+			if err != nil || !gi.Follows || gi.IssueID == nil {
 				return orMissing(err)
 			}
-			if at.IssueID == nil || at.ParentID == nil {
-				return nil
-			}
-			if err := q.Lock(ctx, "issues", *at.IssueID); err != nil {
-				return err
-			}
-			is, err := loadIssue(ctx, q, *at.IssueID)
+			is, err := loadIssue(ctx, q, *gi.IssueID)
 			if err != nil || is.DeletedAt != nil || is.ProjectID != h.ID {
 				return err
+			}
+			var parent string
+			if err := q.Get(ctx, &parent, `SELECT i.id FROM git_issues pa JOIN issues i ON i.id = pa.issue_id WHERE pa.project_repo_id = ? AND pa.number = ? AND `+here, h.Link, gi.ParentNumber, h.ID); err != nil {
+				return orMissing(err)
 			}
 			if err := q.Exec(ctx, `UPDATE git_issues SET parent_used = TRUE WHERE id = ?`, id); err != nil {
 				return err
@@ -812,7 +887,7 @@ func (r *issueRound) usePlaces(ctx context.Context) error {
 			if is.ParentID != nil {
 				return nil
 			}
-			is.ParentID = at.ParentID
+			is.ParentID = &parent
 			err = checkParent(ctx, q, &is)
 			if no, ok := errors.AsType[*Error](err); ok && no.Status < 500 {
 				return nil
@@ -824,7 +899,7 @@ func (r *issueRound) usePlaces(ctx context.Context) error {
 				return err
 			}
 			q.AfterCommit(func() { r.v.touch(h.ID) })
-			if at.Created < h.From {
+			if gi.CreatedAt < h.From {
 				return nil
 			}
 			return r.record(ctx, q, h.actor(r.quiet), issueChanges(h.Project, before, is)...)
@@ -944,7 +1019,7 @@ func (r *issueRound) readChangedComments(ctx context.Context) error {
 		}
 	}
 	if !complete {
-		if err := q.Exec(ctx, `UPDATE git_issues SET comments_read_at = NULL WHERE project_repo_id = ? AND gone IS NULL`, r.pr.ID); err != nil {
+		if err := r.readAgain(ctx, `SELECT id FROM git_issues WHERE project_repo_id = ? AND gone IS NULL ORDER BY id`, r.pr.ID); err != nil {
 			return err
 		}
 	}
@@ -1012,17 +1087,17 @@ func (r *issueRound) meetComments(ctx context.Context, issue string, list []gith
 	})
 }
 
-// withIssue runs fn with the project locked. live tells whether the issue is one here that
-// follows GitHub, so that comments can come in. Where none are read now, fn is left out and
-// all of them are still to come.
+// withIssue runs fn with the project and the issue locked. live tells whether the issue is
+// one here that follows GitHub, so that comments can come in. Where none are read now, fn is
+// left out and all of them are still to come.
 func (r *issueRound) withIssue(ctx context.Context, id string, fn func(q *store.Q, h gitHome, gi gitIssue, live bool) error) error {
 	return r.DB.Tx(ctx, func(q *store.Q) error {
 		h, err := r.home(ctx, q)
 		if err != nil {
 			return err
 		}
-		var gi gitIssue
-		if err := q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE id = ?`, id); err != nil {
+		gi, err := gitIssueToChange(ctx, q, `id = ?`, id)
+		if err != nil {
 			return orMissing(err)
 		}
 		if away, err := gi.away(ctx, q, h); err != nil {
@@ -1041,9 +1116,6 @@ func (r *issueRound) withIssue(ctx context.Context, id string, fn func(q *store.
 func liveIssue(ctx context.Context, q *store.Q, h gitHome, gi gitIssue) (live bool, err error) {
 	if gi.Place != "taken" || gi.IssueID == nil || !gi.Follows {
 		return false, nil
-	}
-	if err := q.Lock(ctx, "issues", *gi.IssueID); err != nil {
-		return false, err
 	}
 	return live, q.Get(ctx, &live, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND project_id = ? AND deleted_at IS NULL)`, *gi.IssueID, h.ID)
 }
@@ -1074,8 +1146,11 @@ func (r *issueRound) meetComment(ctx context.Context, q *store.Q, h gitHome, gi 
 		return false, nil
 	}
 	// Somebody of whom GitHub said nothing before may write after all.
-	welcome := !fresh && gc.Place == "waiting" && gc.Outside && !outside
-	missed := !fresh && gc.Place == "waiting" && !outside && !gc.Outside && live && gi.DecidedBy == nil
+	waits := !fresh && !outside && gc.WaitingBody != nil && gc.Place != "declined"
+	welcome := waits && gc.Outside
+	// Or it came while the issue was in the trash. One that was there when a person let the
+	// issue in was left out on purpose.
+	missed := waits && !gc.Outside && live && (gc.CommentID != nil || gc.Place == "waiting" && (gi.DecidedAt == nil || gc.CreatedAt > *gi.DecidedAt))
 	if gc.Digest == digest && !welcome && !missed {
 		return false, q.Exec(ctx, `UPDATE git_comments SET changed_at = ? WHERE id = ?`, unixMilli(c.UpdatedAt), gc.ID)
 	}
