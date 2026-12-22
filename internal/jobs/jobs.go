@@ -17,7 +17,8 @@ const (
 	cleanEvery   = time.Hour
 	guardEvery   = time.Hour
 	// Which repository is due stands in the database. This only finds out.
-	readEvery = 10 * time.Second
+	readEvery  = 10 * time.Second
+	watchEvery = time.Hour
 )
 
 // Run does due work until ctx ends, and returns when nothing runs any more.
@@ -76,7 +77,6 @@ func upkeep(ctx context.Context, s *service.Service) {
 		if time.Since(cleaned) >= cleanEvery {
 			cleaned = time.Now()
 			try(ctx, s, "cleaning", s.CleanUp)
-			try(ctx, s, "accounts of repositories", s.WatchGitAccounts)
 			try(ctx, s, "backup", s.NightlyBackup)
 		}
 		select {
@@ -106,7 +106,12 @@ func guard(ctx context.Context, s *service.Service) {
 func read(ctx context.Context, s *service.Service) {
 	tick := time.NewTicker(readEvery)
 	defer tick.Stop()
+	var watched time.Time
 	for ctx.Err() == nil {
+		if time.Since(watched) >= watchEvery {
+			watched = time.Now()
+			try(ctx, s, "accounts of repositories", s.WatchGitAccounts)
+		}
 		try(ctx, s, "repositories", s.ReadGitRepos)
 		select {
 		case <-ctx.Done():
