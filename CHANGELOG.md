@@ -29,6 +29,16 @@ All notable changes are listed here. The format follows
   instead of above the bars. Ctrl, Shift and an arrow key moves the start date
   in the timeline too.
 - Public projects look like the board, list and issue panel of the app.
+- Settings use one line per entry with the same icons for edit and delete, and the
+  groups of their menu can be folded.
+- A new API key asks for all projects or only chosen ones, and the list says which.
+- The keys of agents can be reached from your own API keys, the members of a
+  workspace and the administration.
+- Home starts with this week. The inbox has one menu for its actions and, on
+  phones, one for each notification.
+- Titles in search, the command palette and the trash start on one line, and search
+  results show the status of an issue.
+- Pages that are not found look the same everywhere and lead back to the start.
 
 ### Fixed
 
