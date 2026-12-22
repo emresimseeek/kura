@@ -1,4 +1,4 @@
-import { CheckCheck, Inbox, Mail, MailOpen, MailX, Trash2 } from "lucide-react";
+import { CheckCheck, Inbox, Mail, MailOpen, MailX, Server, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
 import { useDeleteNotifications, useInbox, useMarkRead } from "@/api/planning";
@@ -24,7 +24,7 @@ import { t } from "@/i18n";
 import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
-import { notificationText } from "../notification-text";
+import { noticeText, notificationText, notificationTitle } from "../notification-text";
 import { useOpenNotification } from "../use-open-notification";
 
 /** The notification that holds the focus, also when that is on one of its buttons. */
@@ -235,18 +235,29 @@ export default function InboxRoute() {
                       isUnread && "border-primary bg-primary",
                     )}
                   />
-                  <UserAvatar user={item.actor} size="sm" decorative />
+                  {item.details ? (
+                    <span
+                      aria-hidden="true"
+                      className="flex size-5 shrink-0 items-center justify-center rounded-full border text-muted-foreground"
+                    >
+                      <Server className="size-[65%]" />
+                    </span>
+                  ) : (
+                    <UserAvatar user={item.actor} size="sm" decorative />
+                  )}
                   <span className="min-w-0 flex-1">
                     <span className={cn("block truncate", isUnread && "font-semibold")}>
-                      {item.title}
+                      {notificationTitle(item)}
                     </span>
                     <span className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
                       <span className="truncate">
                         {[
                           item.key,
-                          [item.actor?.name, notificationText(item.event)]
-                            .filter(Boolean)
-                            .join(" "),
+                          item.details
+                            ? noticeText(item.details)
+                            : [item.actor?.name, notificationText(item.event)]
+                                .filter(Boolean)
+                                .join(" "),
                           !filter && workspaces.length > 1 && from?.name,
                         ]
                           .filter(Boolean)
@@ -290,7 +301,7 @@ export default function InboxRoute() {
                   </IconButton>
                 </Actions>
                 <Actions className={cn("pr-(--gutter) text-muted-foreground", smallOnly)}>
-                  <RowMenu label={t("common.actionsFor", { name: item.title })}>
+                  <RowMenu label={t("common.actionsFor", { name: notificationTitle(item) })}>
                     <DropdownMenuItem onSelect={() => toggleRead(item)}>
                       {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
                       {t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}

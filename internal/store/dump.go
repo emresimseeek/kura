@@ -76,11 +76,11 @@ func (db *DB) Version(ctx context.Context) (string, error) {
 
 // knownVersion refuses databases and dumps of a newer Kura.
 func (db *DB) knownVersion(version string) error {
-	all, err := migrationsFor(db.Dialect)
+	known, err := Known(db.Dialect, version)
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(all, func(m migration) bool { return m.version == version }) {
+	if !known {
 		return fmt.Errorf("the data has version %q, which this version of Kura does not know", version)
 	}
 	return nil
@@ -100,39 +100,53 @@ func (q *Q) columns(ctx context.Context, name string) ([]string, error) {
 
 // Dump writes all rows as they were at one moment.
 func (db *DB) Dump(ctx context.Context, w io.Writer) error {
+	_, err := db.CountedDump(ctx, w)
+	return err
+}
+
+// CountedDump is Dump, and tells how many rows each table had at that moment.
+// The database counts them itself, so a check of the dump has something to
+// compare with.
+func (db *DB) CountedDump(ctx context.Context, w io.Writer) (map[string]int64, error) {
 	version, err := db.Version(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := db.knownVersion(version); err != nil {
-		return err
+		return nil, err
 	}
 	tables, err := tablesUpTo(db.Dialect, version)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tx, err := db.x.BeginTxx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	q := &Q{x: tx, Dialect: db.Dialect}
 	buffered := bufio.NewWriterSize(w, 1<<16)
 	out := json.NewEncoder(buffered)
 	out.SetEscapeHTML(false)
+	counts := make(map[string]int64, len(tables))
 	for _, t := range tables {
 		columns, err := q.columns(ctx, t.name)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		var n int64
+		if err := q.Get(ctx, &n, "SELECT COUNT(*) FROM "+t.name); err != nil {
+			return nil, err
+		}
+		counts[t.name] = n
 		if err := out.Encode(dumpTable{t.name, columns}); err != nil {
-			return err
+			return nil, err
 		}
 		if err := dumpRows(ctx, q, out, t.name, columns); err != nil {
-			return fmt.Errorf("dump %s: %w", t.name, err)
+			return nil, fmt.Errorf("dump %s: %w", t.name, err)
 		}
 	}
-	return buffered.Flush()
+	return counts, buffered.Flush()
 }
 
 func dumpRows(ctx context.Context, q *Q, out *json.Encoder, name string, columns []string) error {

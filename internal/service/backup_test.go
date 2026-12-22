@@ -297,14 +297,23 @@ func TestRestoreWithOtherKey(t *testing.T) {
 func TestPruneNightly(t *testing.T) {
 	names := []string{"kura-nightly-2020-01-03.tar.gz", "kura-nightly-2020-01-01.tar.gz", "kura-nightly-2020-01-02.tar.gz",
 		"kura-backup-2020-01-01-101010.tar.gz", "kura-nightly-mine.tar.gz", "notes.txt"}
-	for keep, want := range map[int][]string{2: {"kura-nightly-2020-01-01.tar.gz"}, 3: nil, 4: nil} {
+	first, second := "kura-nightly-2020-01-01.tar.gz", "kura-nightly-2020-01-02.tar.gz"
+	for _, x := range []struct {
+		keep int
+		good string
+		want []string
+	}{
+		{2, "", []string{first}}, {3, "", nil}, {4, "", nil},
+		// The last one without a fault stays, also when it is old.
+		{1, second, []string{first}}, {1, first, []string{second}}, {1, "kura-nightly-2020-01-03.tar.gz", []string{first, second}},
+	} {
 		var gone []string
-		err := pruneNightly(slices.Clone(names), keep, func(name string) error {
+		err := pruneNightly(slices.Clone(names), x.keep, x.good, func(name string) error {
 			gone = append(gone, name)
 			return nil
 		})
-		if err != nil || !slices.Equal(gone, want) {
-			t.Errorf("keeping %d removed %v, want %v: %v", keep, gone, want, err)
+		if err != nil || !slices.Equal(gone, x.want) {
+			t.Errorf("keeping %d and %q removed %v, want %v: %v", x.keep, x.good, gone, x.want, err)
 		}
 	}
 }

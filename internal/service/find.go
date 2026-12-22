@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -356,6 +357,9 @@ type Notification struct {
 	Key       string  `json:"key,omitempty"`
 	ReadAt    *int64  `json:"read_at"`
 	CreatedAt int64   `json:"created_at"`
+	// Details belong to a notice about the installation. Its event has a kind
+	// and a time, but no workspace.
+	Details map[string]any `json:"details,omitempty"`
 }
 
 type NotificationList struct {
@@ -419,6 +423,15 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if err := q.Get(ctx, &out.Unread, `SELECT COUNT(*) `+notificationJoins+` WHERE n.read_at IS NULL AND `+f.String(), f.args...); err != nil {
 		return out, err
 	}
+	// Only for administrators in a browser, like the state of the installation.
+	notices := a.admin() == nil && in.WorkspaceID == ""
+	if notices {
+		var n int
+		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM system_notices WHERE read_at IS NULL AND user_id = ?`, a.UserID); err != nil {
+			return out, err
+		}
+		out.Unread += n
+	}
 	if in.Unread {
 		f.add("n.read_at IS NULL")
 	}
@@ -439,6 +452,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if in.Limit <= 0 {
 		in.Limit = 50
 	}
+	in.Limit = min(in.Limit, 200)
 	var rows []struct {
 		Event
 		NotificationID string  `db:"notification_id"`
@@ -454,7 +468,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		e.old_value, e.new_value, e.created_at, n.id AS notification_id, n.read_at, n.created_at AS notified_at,
 		COALESCE(i.title, pg.title) AS title, COALESCE(p.key || '-' || i.number, '') AS issue_key,
 		u.kind AS actor_kind, u.name AS actor_name, u.avatar_file_id AS actor_avatar `+notificationJoins+
-		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, min(in.Limit, 200))...); err != nil {
+		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, in.Limit)...); err != nil {
 		return out, err
 	}
 	for _, r := range rows {
@@ -464,11 +478,68 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		}
 		out.Items = append(out.Items, item)
 	}
+	if !notices || len(in.Kind) > 0 {
+		return out, nil
+	}
+	about, err := systemNotices(ctx, q, a.UserID, in)
+	if err != nil || len(about) == 0 {
+		return out, err
+	}
+	out.Items = append(out.Items, about...)
+	slices.SortFunc(out.Items, func(x, y Notification) int { return strings.Compare(y.ID, x.ID) })
+	out.Items = out.Items[:min(len(out.Items), in.Limit)]
 	return out, nil
 }
 
+// noticeTitles say what a notice about the installation is about. The web app
+// has its own in every language.
+var noticeTitles = map[string]string{
+	noticeBackupFailed: "The nightly backup needs attention",
+	noticeBackupGood:   "The nightly backup is good again",
+}
+
+func (n SystemNotice) notification() Notification {
+	return Notification{ID: n.ID, Event: Event{ID: n.ID, Via: systemActor.Via, Kind: n.Kind, CreatedAt: n.CreatedAt}, Title: noticeTitles[n.Kind],
+		ReadAt: n.ReadAt, CreatedAt: n.CreatedAt, Details: n.Details}
+}
+
+func systemNotices(ctx context.Context, q *store.Q, userID string, in NotificationQuery) ([]Notification, error) {
+	var f filter
+	f.add("user_id = ?", userID)
+	if in.Unread {
+		f.add("read_at IS NULL")
+	}
+	if in.Before != "" {
+		f.add("id < ?", in.Before)
+	}
+	var rows []SystemNotice
+	if err := q.Select(ctx, &rows, `SELECT * FROM system_notices WHERE `+f.String()+` ORDER BY id DESC LIMIT ?`, append(f.args, in.Limit)...); err != nil {
+		return nil, err
+	}
+	out := make([]Notification, len(rows))
+	for i, n := range rows {
+		n.Details = fromJSON[map[string]any](n.DetailsRaw)
+		out[i] = n.notification()
+	}
+	return out, nil
+}
+
+// addNotice puts a notice about the installation into the inbox of a person.
+func (s *Service) addNotice(ctx context.Context, q *store.Q, userID, kind string, details map[string]any) error {
+	if err := q.Insert(ctx, "system_notices", "id, user_id, kind, details, created_at", store.NewID(), userID, kind, toJSON(details), store.Now()); err != nil {
+		return err
+	}
+	q.AfterCommit(func() { s.inboxChanged(userID) })
+	return nil
+}
+
+func (s *Service) inboxChanged(userID string) {
+	s.Live.Publish(live.Message{Kind: "notification"}, func(id string) bool { return id == userID })
+}
+
 // changeNotifications runs a statement on some or all of the caller's
-// notifications and tells their other windows.
+// notifications and notices, and tells their other windows. The statement has
+// %s for the table.
 func (s *Service) changeNotifications(ctx context.Context, a Actor, statement string, f filter, ids []string, all bool) error {
 	if err := a.Person(); err != nil {
 		return err
@@ -481,12 +552,12 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 	}
 	f.add("user_id = ?", a.UserID)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Exec(ctx, statement+" WHERE "+f.String(), f.args...); err != nil {
-			return err
+		for _, table := range []string{"notifications", "system_notices"} {
+			if err := q.Exec(ctx, fmt.Sprintf(statement, table)+" WHERE "+f.String(), f.args...); err != nil {
+				return err
+			}
 		}
-		q.AfterCommit(func() {
-			s.Live.Publish(live.Message{Kind: "notification"}, func(userID string) bool { return userID == a.UserID })
-		})
+		q.AfterCommit(func() { s.inboxChanged(a.UserID) })
 		return nil
 	})
 }
@@ -494,10 +565,10 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 // MarkNotifications marks notifications as read, or as unread.
 func (s *Service) MarkNotifications(ctx context.Context, a Actor, ids []string, all, read bool) error {
 	var f filter
-	statement := "UPDATE notifications SET read_at = NULL"
+	statement := "UPDATE %s SET read_at = NULL"
 	if read {
 		// The statement's own value comes before those of the conditions.
-		statement = "UPDATE notifications SET read_at = COALESCE(read_at, ?)"
+		statement = "UPDATE %s SET read_at = COALESCE(read_at, ?)"
 		f.args = []any{store.Now()}
 	}
 	return s.changeNotifications(ctx, a, statement, f, ids, all)
@@ -510,7 +581,7 @@ func (s *Service) DeleteNotifications(ctx context.Context, a Actor, ids []string
 	if read {
 		f.add("read_at IS NOT NULL")
 	}
-	return s.changeNotifications(ctx, a, "DELETE FROM notifications", f, ids, all || read)
+	return s.changeNotifications(ctx, a, "DELETE FROM %s", f, ids, all || read)
 }
 
 // Trash

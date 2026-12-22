@@ -481,7 +481,8 @@ func (w *world) trash() {
 // backups are written once a night, and the oldest ones go.
 func (w *world) backups() {
 	dir := w.t.TempDir()
-	w.Cfg.BackupDir = dir
+	// As after a start with the new setting.
+	w.Cfg.BackupDir, w.Started = dir, time.Now()
 	defer func() { w.Cfg.BackupDir = "" }()
 	name := func(day string) string { return "kura-nightly-" + *w.date(day) + ".tar.gz" }
 	for _, old := range []string{name("06-07"), name("06-08"), name("06-09"), "notes.txt"} {
@@ -509,4 +510,28 @@ func (w *world) backups() {
 	if info.Size() == 0 {
 		w.t.Error("the backup is empty")
 	}
+	system, err := w.System(w.t.Context(), w.owner)
+	w.ok(err)
+	place := system.Storage.Backups[0]
+	if c := place.Check; c == nil || c.State != "good" || c.Archive != name("06-10") || c.Issues == 0 || place.Problem != "" {
+		w.t.Errorf("after reading it back the place is %+v with %+v", place, c)
+	}
+	// Nothing runs for two days, and the administrators hear of it once.
+	heard := func() (out []string) {
+		w.t.Helper()
+		list, err := w.Notifications(w.t.Context(), w.owner, service.NotificationQuery{})
+		w.ok(err)
+		for _, n := range list.Items {
+			if n.Details != nil {
+				out = append(out, n.Event.Kind)
+			}
+		}
+		return out
+	}
+	w.equal("while all is well", heard(), nil)
+	for range 2 {
+		time.Sleep(48 * time.Hour)
+		w.ok(w.WatchBackups(w.t.Context()))
+	}
+	w.equal("without a backup", heard(), []string{"backup.failed"})
 }

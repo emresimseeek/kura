@@ -11,6 +11,10 @@ export function useOpenNotification(): (item: Notification) => void {
   const navigate = useNavigate();
   return (item) => {
     if (item.read_at === null) mark.mutate({ ids: [item.id] });
+    if (item.details) {
+      void navigate({ to: "/settings/admin/system" });
+      return;
+    }
     const { issue_id: issue, page_id: page, workspace_id: workspaceId } = item.event;
     if (issue && workspaceId === here.id) openIssue(issue);
     else if (issue) void navigate({ to: "/i/$ref", params: { ref: issue } });

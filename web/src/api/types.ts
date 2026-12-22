@@ -1115,6 +1115,16 @@ export interface Notification {
   key?: string;
   read_at: number | null;
   created_at: number;
+  /** Only in a notice about the installation, whose event has no workspace. */
+  details?: BackupNotice;
+}
+
+/** What a notice of the kind backup.failed or backup.good is about. */
+export interface BackupNotice {
+  place: BackupPlace["place"];
+  name: string;
+  problem?: BackupProblem;
+  error?: string;
 }
 
 export interface NotificationList {
@@ -1281,6 +1291,26 @@ export interface BackupPlace {
   /** Empty when the last attempt went well. */
   last_error: string;
   last_error_at: number | null;
+  problem: BackupProblem;
+  /** null before the first one. */
+  check: BackupCheck | null;
+}
+
+/** What administrators have to look at. A backup is late after 36 hours. */
+export type BackupProblem = "" | "failed" | "late" | "damaged" | "unchecked";
+
+/** What reading the last nightly backup back found. */
+export interface BackupCheck {
+  /** The name of the file that was read. */
+  archive: string;
+  checked_at: number;
+  state: "good" | "damaged" | "unchecked";
+  error: string;
+  issues: number;
+  pages: number;
+  files: number;
+  /** What was not checked. */
+  skipped: ("rows" | "load")[];
 }
 
 export interface System {

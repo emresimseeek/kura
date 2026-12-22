@@ -879,7 +879,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | Method and path | Answer |
 |---|---|
 | GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?}]` |
-| GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at}]}` |
+| GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/workspaces/{id}/trash` | `{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}` |
@@ -899,6 +899,11 @@ the top and with a new `id`: another status or assignee of an issue, or another 
 text. Comments, approvals and reminders are always entries of their own. About one issue or page
 a person gets at most one mail an hour; the next one tells of everything that came in the
 meantime and is still unread.
+
+Administrators also find notices about the installation here, in a browser session and without
+`workspace_id` or `kind`. They have `details`, and an `event` whose kind is `backup.failed` or
+`backup.good` and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
+`System`. They are marked and deleted like notifications.
 
 `kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
 separated, with the meaning they have in the notification settings. `unread` always counts all
@@ -1013,12 +1018,20 @@ AdminUser = User & {last_seen_at, has_password, two_factor, providers: string[],
 System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_connections,
   database: {ok, engine, version, migrations, size_bytes, latency_ms},
   storage: {ok, backend: "disk"|"s3", bucket, files_bytes, free_bytes, last_backup_at,
-    backups: [{place: "disk"|"s3", name, last_success_at, last_error, last_error_at}]},
+    backups: [{place: "disk"|"s3", name, last_success_at, last_error, last_error_at,
+      problem: ""|"failed"|"late"|"damaged"|"unchecked", check: BackupCheck|null}]},
   jobs: {waiting, failed}, webhooks: {waiting, failed},
   email: {configured}, sign_in: {password, google, github, registration}}
+BackupCheck = {archive, checked_at, state: "good"|"damaged"|"unchecked", error, issues, pages, files,
+  skipped: ("rows"|"load")[]}
 Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: WebhookKind[], enabled, created_at}
 Delivery = {id, webhook_id, event_id, kind, state, attempts, status_code, last_error, created_at, delivered_at}
 ```
+
+`check` is what reading the last nightly backup back found. `issues` and `pages` count the rows of the
+database, with the trash. `skipped` names what was not checked: `load`, because a dump of PostgreSQL is
+read but not loaded into a database, and `rows`, when an archive does not say how many rows it has to
+have. `problem` is what administrators are told about; a backup is `late` after 36 hours.
 
 ### Webhooks
 

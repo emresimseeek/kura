@@ -52,6 +52,8 @@ type manifest struct {
 	Migration string `json:"migration"`
 	// KeyCheck can be opened only with the secret key of the installation.
 	KeyCheck string `json:"key_check"`
+	// Rows of each table when a dump was made, counted by the database.
+	Rows map[string]int64 `json:"rows,omitempty"`
 }
 
 type BackupResult struct {
@@ -100,7 +102,7 @@ func (s *Service) BackupToS3(ctx context.Context) (string, BackupResult, error) 
 	if err != nil {
 		return "", out, err
 	}
-	return name, out, s.saveBackupState(ctx, placeS3, store.Now(), nil)
+	return name, out, s.saveBackupState(ctx, placeS3, name, store.Now(), nil)
 }
 
 // sendArchive packs and uploads at the same time, so only the copy of the
@@ -172,7 +174,10 @@ func (s *Service) copyDatabase(ctx context.Context, parent string) (databaseCopy
 		c.name = sqliteName
 		err = s.DB.CopyTo(ctx, filepath.Join(c.dir, c.name))
 	} else {
-		err = writeFile(filepath.Join(c.dir, c.name), func(w io.Writer) error { return s.DB.Dump(ctx, w) })
+		err = writeFile(filepath.Join(c.dir, c.name), func(w io.Writer) (err error) {
+			c.manifest.Rows, err = s.DB.CountedDump(ctx, w)
+			return err
+		})
 	}
 	if err != nil {
 		_ = os.RemoveAll(c.dir)
@@ -281,13 +286,18 @@ func (s *Service) RestoreFromS3(ctx context.Context, name string, newKey bool) e
 	if s.Archives == nil {
 		return ErrNoBackupBucket
 	}
-	return s.restore(ctx, func() (io.ReadCloser, error) {
-		f, err := s.Archives.Open(ctx, name)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("there is no %s in the bucket, see kura backup --list", name)
-		}
-		return f, err
-	}, newKey)
+	return s.restore(ctx, func() (io.ReadCloser, error) { return s.openInBucket(ctx, name) }, newKey)
+}
+
+func (s *Service) openInBucket(ctx context.Context, name string) (io.ReadCloser, error) {
+	f, err := s.Archives.Open(ctx, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("there is no %s in the bucket, see kura backup --list", name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 func (s *Service) restore(ctx context.Context, open func() (io.ReadCloser, error), newKey bool) error {
@@ -434,8 +444,8 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 }
 
 // NightlyBackup puts the backup of today into the folder and the bucket when it
-// is time and it is not there yet, and removes the oldest ones. Each place works
-// on its own.
+// is time and it is not there yet, reads it back, and removes the oldest ones.
+// Each place works on its own.
 func (s *Service) NightlyBackup(ctx context.Context) error {
 	dir, now := s.Cfg.BackupDir, time.Now()
 	if dir == "" && s.Archives == nil || now.Hour() < backupHour {
@@ -448,18 +458,18 @@ func (s *Service) NightlyBackup(ctx context.Context) error {
 	var errs []error
 	if dir != "" {
 		at, err := s.nightlyToDisk(ctx, dir, name)
-		errs = append(errs, s.saveBackupState(ctx, placeDisk, at, err))
+		errs = append(errs, s.saveBackupState(ctx, placeDisk, name, at, err))
 	}
 	if s.Archives != nil {
 		at, err := s.nightlyToS3(ctx, name)
-		errs = append(errs, s.saveBackupState(ctx, placeS3, at, err))
+		errs = append(errs, s.saveBackupState(ctx, placeS3, name, at, err))
 	}
 	return errors.Join(errs...)
 }
 
 // nightlyToDisk returns when the backup of today was made, or 0 without one.
 func (s *Service) nightlyToDisk(ctx context.Context, dir, name string) (int64, error) {
-	target, at := filepath.Join(dir, name), store.Now()
+	target, at, made := filepath.Join(dir, name), store.Now(), false
 	if info, err := os.Stat(target); err == nil {
 		at = info.ModTime().UnixMilli()
 	} else {
@@ -471,6 +481,11 @@ func (s *Service) nightlyToDisk(ctx context.Context, dir, name string) (int64, e
 			return 0, err
 		}
 		s.logNightly("folder", dir, name, done)
+		made = true
+	}
+	good, err := s.checkNightly(ctx, placeDisk, name, made, func(context.Context) (io.ReadCloser, error) { return os.Open(target) })
+	if err != nil {
+		return at, err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -481,7 +496,7 @@ func (s *Service) nightlyToDisk(ctx context.Context, dir, name string) (int64, e
 		names = append(names, e.Name())
 	}
 	removeLeftovers(dir)
-	return at, pruneNightly(names, s.Cfg.BackupKeep, func(old string) error { return os.Remove(filepath.Join(dir, old)) })
+	return at, pruneNightly(names, s.Cfg.BackupKeep, good, func(old string) error { return os.Remove(filepath.Join(dir, old)) })
 }
 
 // nightlyToS3 returns when the backup of today was made, or 0 without one.
@@ -498,7 +513,8 @@ func (s *Service) nightlyToS3(ctx context.Context, name string) (int64, error) {
 			names = append(names, a.Name)
 		}
 	}
-	if at == 0 {
+	made := at == 0
+	if made {
 		// Left behind by a crash. Another upload may be running, so not at once.
 		removeLeftovers(s.Cfg.DataDir)
 		if err := s.Archives.Abort(ctx, backupStart, time.Now().Add(-3*24*time.Hour), ownArchive); err != nil {
@@ -511,7 +527,11 @@ func (s *Service) nightlyToS3(ctx context.Context, name string) (int64, error) {
 		s.logNightly("bucket", s.Cfg.BackupS3.Bucket, name, done)
 		at = store.Now()
 	}
-	return at, pruneNightly(names, s.Cfg.BackupKeep, func(old string) error { return s.Archives.Remove(ctx, old) })
+	good, err := s.checkNightly(ctx, placeS3, name, made, func(ctx context.Context) (io.ReadCloser, error) { return s.openInBucket(ctx, name) })
+	if err != nil {
+		return at, err
+	}
+	return at, pruneNightly(names, s.Cfg.BackupKeep, good, func(old string) error { return s.Archives.Remove(ctx, old) })
 }
 
 // sendNightly uploads the archive that is already in the folder, if there is one.
@@ -550,12 +570,16 @@ func dated(name, start, layout string) bool {
 	return named && ended && err == nil && t.Format(layout) == date
 }
 
-// pruneNightly removes the oldest nightly backups and nothing else.
-func pruneNightly(names []string, keep int, remove func(name string) error) error {
+// pruneNightly removes the oldest nightly backups and nothing else. good is the
+// newest one without a fault, which stays in any case.
+func pruneNightly(names []string, keep int, good string, remove func(name string) error) error {
 	names = slices.DeleteFunc(names, func(name string) bool { return !nightlyArchive(name) })
 	// The date in the name makes them sort by age.
 	slices.Sort(names)
 	for _, name := range names[:max(len(names)-keep, 0)] {
+		if name == good {
+			continue
+		}
 		if err := remove(name); err != nil {
 			return fmt.Errorf("remove the old backup %s: %w", name, err)
 		}
@@ -591,6 +615,13 @@ type BackupPlace struct {
 	// LastError is empty when the last attempt went well.
 	LastError   string `json:"last_error"`
 	LastErrorAt *int64 `json:"last_error_at"`
+	// Problem is what administrators have to look at, and empty without one. A
+	// backup is late after 36 hours.
+	Problem string `json:"problem" enum:",failed,late,damaged,unchecked"`
+	// Check is what reading the last nightly backup back found, null before the
+	// first time.
+	Check *BackupCheck `json:"check"`
+	good  bool
 }
 
 // backupState is stored in the settings, one for each place.
@@ -598,15 +629,21 @@ type backupState struct {
 	// Name tells whether the state is still about the same folder or bucket.
 	Name      string `json:"name"`
 	SuccessAt int64  `json:"success_at,omitempty"`
-	Error     string `json:"error,omitempty"`
-	ErrorAt   int64  `json:"error_at,omitempty"`
+	// Archive is the newest backup.
+	Archive string `json:"archive,omitempty"`
+	Error   string `json:"error,omitempty"`
+	ErrorAt int64  `json:"error_at,omitempty"`
+}
+
+func (s *Service) placeName(place string) string {
+	if place == placeS3 {
+		return s.Cfg.BackupS3.Bucket
+	}
+	return s.Cfg.BackupDir
 }
 
 func (s *Service) backupState(ctx context.Context, place string) (backupState, error) {
-	name := s.Cfg.BackupDir
-	if place == placeS3 {
-		name = s.Cfg.BackupS3.Bucket
-	}
+	name := s.placeName(place)
 	var state backupState
 	raw, err := setting(ctx, s.DB.Q(), "backup_"+place, "{}")
 	if err == nil {
@@ -620,7 +657,7 @@ func (s *Service) backupState(ctx context.Context, place string) (backupState, e
 
 // saveBackupState records how an attempt went and returns its error. at is the
 // time of the newest backup, or 0 when there is no new one.
-func (s *Service) saveBackupState(ctx context.Context, place string, at int64, failed error) error {
+func (s *Service) saveBackupState(ctx context.Context, place, archive string, at int64, failed error) error {
 	// An interrupted attempt is repeated after the next start.
 	if ctx.Err() != nil {
 		return failed
@@ -629,7 +666,10 @@ func (s *Service) saveBackupState(ctx context.Context, place string, at int64, f
 	if err != nil {
 		return errors.Join(failed, err)
 	}
-	after := backupState{Name: before.Name, SuccessAt: max(before.SuccessAt, at)}
+	after := backupState{Name: before.Name, SuccessAt: max(before.SuccessAt, at), Archive: before.Archive}
+	if at != 0 {
+		after.Archive = archive
+	}
 	if failed != nil {
 		after.Error, after.ErrorAt = failed.Error(), store.Now()
 		failed = fmt.Errorf("backup to %s %s: %w", place, after.Name, failed)
@@ -659,7 +699,15 @@ func (s *Service) backupPlaces(ctx context.Context) ([]BackupPlace, error) {
 		if err != nil {
 			return nil, err
 		}
+		check, err := s.checkState(ctx, place)
+		if err != nil {
+			return nil, err
+		}
 		p := BackupPlace{Place: place, Name: state.Name, LastError: state.Error}
+		p.Problem, p.good = trouble(state, check, time.Now(), s.Started)
+		if check.CheckedAt != 0 {
+			p.Check = &check.BackupCheck
+		}
 		if state.SuccessAt != 0 {
 			p.LastSuccessAt = &state.SuccessAt
 		}

@@ -15,6 +15,7 @@ const (
 	deliverEvery = 10 * time.Second
 	remindEvery  = time.Minute
 	cleanEvery   = time.Hour
+	guardEvery   = time.Hour
 )
 
 // Run does due work until ctx ends, and returns when nothing runs any more.
@@ -25,6 +26,7 @@ func Run(ctx context.Context, s *service.Service) {
 	running.Go(func() { deliver(ctx, s) })
 	running.Go(func() { upkeep(ctx, s) })
 	running.Go(func() { record(ctx, s) })
+	running.Go(func() { guard(ctx, s) })
 	running.Wait()
 }
 
@@ -74,6 +76,21 @@ func upkeep(ctx context.Context, s *service.Service) {
 		select {
 		case <-ctx.Done():
 		case <-tick.C:
+		}
+	}
+}
+
+// guard looks after the nightly backups from outside, so it also notices one that
+// hangs. It waits first: after a start the backup of today is made or read back.
+func guard(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(guardEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			try(ctx, s, "watching backups", s.WatchBackups)
 		}
 	}
 }

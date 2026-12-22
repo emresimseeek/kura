@@ -271,7 +271,8 @@ What else to know:
   a full one.
 - A backup also needs temporary room next to its target for a copy of the
   database and the new archive. A backup that goes only to a bucket needs room
-  in the data folder for the copy of the database.
+  in the data folder for the copy of the database. Reading a SQLite backup back
+  needs that room in the data folder too.
 - Uploads are limited to `KURA_MAX_UPLOAD_MB` each.
 - The container writes only to `/data`, so it also runs with a read-only root
   filesystem (`read_only: true` in Compose).
@@ -279,7 +280,7 @@ What else to know:
   15 seconds.
 
 Settings, Administration, System shows memory in use, database size, free disk
-space and the last backup.
+space, the last backup and what reading it back found.
 
 ## Backups
 
@@ -317,6 +318,37 @@ KURA_BACKUP_KEEP=7
 
 A folder inside the data volume does not protect against losing that disk. Copy
 the files elsewhere, or let Kura send them to a bucket.
+
+### Checks
+
+After each nightly backup Kura reads the archive back, in the folder and in the
+bucket, and shows the result under Settings, Administration, System:
+
+- the archive is complete and its checksum is right,
+- every file that the database lists is there and unchanged,
+- SQLite: the database opens, passes the integrity check of SQLite, and no row
+  refers to a missing one,
+- PostgreSQL: the dump is complete, and each table has as many rows as the
+  database counted when the dump was made. The dump is **not** loaded into a
+  database; only a restore shows that.
+
+A check reads the archive as a stream and needs little memory. For a backup in a
+bucket it downloads the whole archive once a night.
+
+When a backup failed, has a fault, could not be checked or is older than 36
+hours, every administrator gets one notice in the inbox, and by email when
+[email](#email) is set up and their address is confirmed. A second one follows
+when the backups are good again. Such problems never delete your last good
+backup: the newest archive without a fault stays, whatever `KURA_BACKUP_KEEP`
+says.
+
+Check any archive by hand, with the same settings as the server. The command ends
+with an error when something is wrong:
+
+```sh
+./kura backup --check /srv/backups/kura-2026-01-31.tar.gz
+./kura backup --check --from s3 kura-nightly-2026-01-31.tar.gz
+```
 
 ### Backups in a bucket
 
@@ -469,6 +501,7 @@ in their sections.
 | `./kura backup ARCHIVE` | Write the database and files into one archive |
 | `./kura backup --to s3` | Send one archive to the [bucket for backups](#backups-in-a-bucket) |
 | `./kura backup --list` | List the archives in that bucket |
+| `./kura backup --check [--from s3] ARCHIVE` | Read an archive back and [tell whether it is good](#checks) |
 | `./kura restore [--new-key] ARCHIVE` | Fill an empty installation from a backup |
 | `./kura restore [--new-key] --from s3 NAME` | The same with an archive in the bucket |
 | `./kura health` | Exit with an error if the server does not answer |

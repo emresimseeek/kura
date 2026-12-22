@@ -1,5 +1,4 @@
 import { RefreshCw } from "lucide-react";
-import type { ReactNode } from "react";
 import { useSystem, useTestEmail } from "@/api/admin";
 import type { BackupPlace, System } from "@/api/types";
 import { FormError } from "@/components/error-state";
@@ -7,7 +6,8 @@ import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { getLocale, t } from "@/i18n";
 import { formatBytes, formatDateTime, formatNumber, formatRelative } from "@/lib/format";
-import { Facts, Loaded } from "../components/layout";
+import { cn } from "@/lib/utils";
+import { Facts, Loaded, rowsClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 const yes = (value: boolean) => (value ? t("settings.yes") : t("settings.no"));
@@ -26,18 +26,62 @@ function uptime(seconds: number) {
   }).format(Math.floor(seconds / size));
 }
 
-function BackupState({ place }: { place: BackupPlace }) {
+const bad = "text-destructive";
+const quiet = "text-muted-foreground";
+
+/** One place of the nightly backups: when the last one was made, and what reading it back found. */
+function Backup({ place }: { place: BackupPlace }) {
   return (
-    <>
-      {place.last_success_at ? formatDateTime(place.last_success_at) : t("settings.never")}
+    <li className="grid gap-1 py-2">
+      <div className="flex items-baseline justify-between gap-4">
+        <span className="wrap-anywhere min-w-0 font-medium">
+          {t(place.place === "s3" ? "settings.system.bucket" : "settings.system.backupFolder", {
+            name: place.name,
+          })}
+        </span>
+        <span className="shrink-0 tabular-nums">
+          {place.last_success_at ? formatDateTime(place.last_success_at) : t("settings.never")}
+        </span>
+      </div>
       {place.last_error_at !== null && (
-        <span className="block text-destructive">
+        <p className={cn("wrap-anywhere", bad)}>
           {t("settings.system.backupFailed", {
             time: formatDateTime(place.last_error_at),
             error: place.last_error,
           })}
-        </span>
+        </p>
       )}
+      {place.problem === "late" && <p className={bad}>{t("settings.system.backupLate")}</p>}
+      <Check place={place} />
+    </li>
+  );
+}
+
+function Check({ place: { check, problem } }: { place: BackupPlace }) {
+  if (!check) return <p className={quiet}>{t("settings.system.checkNever")}</p>;
+  const time = formatDateTime(check.checked_at);
+  if (check.state !== "good") {
+    const key =
+      check.state === "damaged" ? "settings.system.checkDamaged" : "settings.system.checkNot";
+    return <p className={cn("wrap-anywhere", bad)}>{t(key, { time, error: check.error })}</p>;
+  }
+  return (
+    <>
+      <p className={quiet}>
+        {t("settings.system.checkGood", {
+          time,
+          issues: t("settings.system.checkIssues", { count: check.issues }),
+          pages: t("settings.system.checkPages", { count: check.pages }),
+          files: t("settings.system.checkFiles", { count: check.files }),
+        })}
+      </p>
+      {check.skipped.map((what) => (
+        <p key={what} className={quiet}>
+          {t(`settings.system.skipped.${what}`)}
+        </p>
+      ))}
+      {/* Good, but long ago. */}
+      {problem === "unchecked" && <p className={bad}>{t("settings.system.checkLate")}</p>}
     </>
   );
 }
@@ -108,15 +152,18 @@ function State({ system }: { system: System }) {
               t("settings.system.backup"),
               storage.last_backup_at ? formatDateTime(storage.last_backup_at) : t("settings.never"),
             ],
-            ...storage.backups.map((place): [string, ReactNode] => [
-              place.place === "s3"
-                ? t("settings.system.backupBucket", { name: place.name })
-                : t("settings.system.backupFolder", { name: place.name }),
-              <BackupState key={place.place} place={place} />,
-            ]),
           ]}
         />
       </Section>
+      {storage.backups.length > 0 && (
+        <Section title={t("settings.system.nightly")}>
+          <ul className={rowsClass}>
+            {storage.backups.map((place) => (
+              <Backup key={place.place} place={place} />
+            ))}
+          </ul>
+        </Section>
+      )}
       <Section title={t("settings.system.background")}>
         <Facts
           items={[

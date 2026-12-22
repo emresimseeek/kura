@@ -43,6 +43,8 @@ Usage: kura [command]
   backup ARCHIVE                    write the database and files to one archive
   backup --to s3                    send the archive to the bucket for backups
   backup --list                     list the archives in that bucket
+  backup --check ARCHIVE            read an archive back and tell if it is good
+  backup --check --from s3 NAME     the same with an archive in the bucket
   restore [--new-key] ARCHIVE       fill an empty installation from a backup
   restore --from s3 NAME            the same with an archive in the bucket
   files copy --to s3|disk           copy all files to or from the S3 bucket

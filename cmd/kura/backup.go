@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	errBackupUsage  = errors.New("use kura backup ARCHIVE, for example kura backup kura.tar.gz, or kura backup --to s3, or kura backup --list")
+	errBackupUsage  = errors.New("use kura backup ARCHIVE, for example kura backup kura.tar.gz, or kura backup --to s3, or kura backup --list, or kura backup --check [--from s3] ARCHIVE")
 	errRestoreUsage = errors.New("use kura restore [--new-key] ARCHIVE, or kura restore [--new-key] --from s3 NAME")
 )
 
@@ -25,13 +25,16 @@ func backupCommand(ctx context.Context, args []string, out io.Writer) error {
 	flags.SetOutput(out)
 	to := flags.String("to", "", "s3 sends the archive to the bucket for backups")
 	list := flags.Bool("list", false, "list the archives in the bucket for backups")
+	check := flags.Bool("check", false, "read an archive back and tell whether it can be restored")
+	from := flags.String("from", "", "with --check, s3 reads the archive from the bucket for backups")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	toFile := *to == "" && !*list && flags.NArg() == 1
-	toS3 := *to == "s3" && !*list && flags.NArg() == 0
-	onlyList := *to == "" && *list && flags.NArg() == 0
-	if !toFile && !toS3 && !onlyList {
+	toFile := *to == "" && !*list && !*check && *from == "" && flags.NArg() == 1
+	toS3 := *to == "s3" && !*list && !*check && *from == "" && flags.NArg() == 0
+	onlyList := *to == "" && *list && !*check && *from == "" && flags.NArg() == 0
+	onlyCheck := *to == "" && !*list && *check && (*from == "" || *from == "s3") && flags.NArg() == 1
+	if !toFile && !toS3 && !onlyList && !onlyCheck {
 		return errBackupUsage
 	}
 	// A backup is what one makes before an update, so it must not start one.
@@ -42,6 +45,9 @@ func backupCommand(ctx context.Context, args []string, out io.Writer) error {
 	defer s.DB.Close()
 	if onlyList {
 		return listBackups(ctx, s, out)
+	}
+	if onlyCheck {
+		return checkBackup(ctx, s, flags.Arg(0), *from == "s3", out)
 	}
 	var done service.BackupResult
 	name := flags.Arg(0)
@@ -60,6 +66,39 @@ func backupCommand(ctx context.Context, args []string, out io.Writer) error {
 	fmt.Fprintln(out, "The archive is not encrypted, so keep it private.")
 	fmt.Fprintln(out, "The secret key is not part of it. Keep secret.key or KURA_SECRET_KEY in another safe place.")
 	return nil
+}
+
+func checkBackup(ctx context.Context, s *service.Service, name string, inBucket bool, out io.Writer) error {
+	check := s.CheckBackup
+	if inBucket {
+		check = s.CheckBackupInS3
+	}
+	c, err := check(ctx, name)
+	if err != nil {
+		return err
+	}
+	if c.MadeAt != 0 {
+		fmt.Fprintf(out, "%s was made by Kura %s on %s.\n", c.Archive, c.Kura, time.UnixMilli(c.MadeAt).Format("2006-01-02 15:04"))
+	}
+	switch c.State {
+	case "damaged":
+		return fmt.Errorf("%s has a fault: %s", c.Archive, c.Error)
+	case "unchecked":
+		return fmt.Errorf("%s could not be checked: %s", c.Archive, c.Error)
+	}
+	fmt.Fprintf(out, "It was read to its end without a fault: %d issues, %d pages and %d files, the trash included.\n", c.Issues, c.Pages, c.Files)
+	for _, what := range c.Skipped {
+		fmt.Fprintln(out, "Not checked:", notChecked[what])
+	}
+	if c.OtherKey {
+		fmt.Fprintln(out, "It was made with another secret key than the one of this installation. A restore needs that key.")
+	}
+	return nil
+}
+
+var notChecked = map[string]string{
+	"load": "the dump of the database was read, but not loaded into a database.",
+	"rows": "the archive does not say how many rows each table has to have. Those of Kura 1.3 and later do.",
 }
 
 func listBackups(ctx context.Context, s *service.Service, out io.Writer) error {
