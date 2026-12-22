@@ -272,7 +272,8 @@ When an agent or nobody reported it, those who manage the project get it. The ne
   anybody can take it.
 
 The settings of a project say after how long that is: 30 minutes, 1 hour (at first), 2 or 4 hours, or never.
-There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long.
+There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long. After a time in which the server was
+off, an agent first has that time once more to call.
 An agent that waits for an answer is not quiet, and neither is one whose issue has a status that waits for a person.
 
 Kura only sees calls. It cannot look into a program on your computer, wake it without a webhook, or

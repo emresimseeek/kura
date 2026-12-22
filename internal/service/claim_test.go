@@ -188,6 +188,27 @@ func TestQuietAgent(t *testing.T) {
 	})
 }
 
+// The database did not answer when a sign of life was to be written.
+func TestSignIsKept(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("Work", IssueInput{})
+		must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, is.ID)
+		e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, is.ID)) })
+		broken, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := e.flushSigns(broken); err == nil {
+			t.Fatal("the signs were written")
+		}
+		e.ok(e.MarkQuietAgents(ctx, time.Now()))
+		if got := e.state(is.ID); got != agentWorking {
+			t.Errorf("the agent is %s", got)
+		}
+	})
+}
+
 func TestTakeBack(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -212,6 +233,7 @@ func TestTakeBack(t *testing.T) {
 		// By itself only where the project wants it, after twice the time.
 		seen := *must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t).Issue.AgentSeenAt
 		at := time.UnixMilli(seen).Add(2 * time.Hour)
+		e.ok(e.MarkQuietAgents(ctx, at.Add(-time.Hour)))
 		e.ok(e.MarkQuietAgents(ctx, at))
 		if got := e.state(is.ID); got != agentQuiet {
 			t.Fatalf("without the setting the agent is %s", got)
@@ -224,6 +246,19 @@ func TestTakeBack(t *testing.T) {
 		e.ok(e.MarkQuietAgents(ctx, at))
 		if d := e.load(is.ID); d.AssigneeID != nil || d.AgentState != nil || d.StatusID != e.p.status("Todo") {
 			t.Errorf("an issue taken back by itself is %+v", d.Issue)
+		}
+
+		// While the server was off nobody could call. The agent has time to do so.
+		seen = *must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t).Issue.AgentSeenAt
+		at = time.UnixMilli(seen).Add(12 * time.Hour)
+		e.ok(e.MarkQuietAgents(ctx, at))
+		e.ok(e.MarkQuietAgents(ctx, at.Add(time.Hour-time.Second)))
+		if got := e.state(is.ID); got != agentQuiet {
+			t.Errorf("after an outage the agent is %q", got)
+		}
+		e.ok(e.MarkQuietAgents(ctx, at.Add(time.Hour)))
+		if e.load(is.ID).AssigneeID != nil {
+			t.Error("an agent that stays quiet after an outage keeps the issue")
 		}
 	})
 }

@@ -372,6 +372,8 @@ type sign struct{ agentID, issueID string }
 // signLog holds signs of life from calls, reading included, until they are
 // written in the background.
 type signLog struct {
+	// waiting keeps a sign until it is written, so that whoever flushes them at the
+	// same time, or after a failure, does not miss it.
 	waiting map[sign]int64
 	// last is when a sign was noted the last time, so that not every call writes.
 	last map[sign]int64
@@ -395,14 +397,19 @@ func (l *signLog) note(x sign, at int64) {
 // flushSigns writes the signs of life that wait. Those of agents that do not
 // have the issue change nothing.
 func (s *Service) flushSigns(ctx context.Context) error {
+	signs := &s.calls.signs
 	s.calls.mu.Lock()
-	waiting := s.calls.signs.waiting
-	s.calls.signs.waiting = nil
+	waiting := maps.Clone(signs.waiting)
 	s.calls.mu.Unlock()
 	for _, x := range slices.SortedFunc(maps.Keys(waiting), func(a, b sign) int { return strings.Compare(a.issueID+a.agentID, b.issueID+b.agentID) }) {
 		if err := s.writeSign(ctx, x, waiting[x]); err != nil {
 			return err
 		}
+		s.calls.mu.Lock()
+		if signs.waiting[x] == waiting[x] {
+			delete(signs.waiting, x)
+		}
+		s.calls.mu.Unlock()
 	}
 	return nil
 }
@@ -469,6 +476,8 @@ func (s *Service) MarkQuietAgents(ctx context.Context, now time.Time) error {
 	}
 	gone := silent(agentQuiet, 2, now.UnixMilli())
 	gone.add("p.agent_take_back")
+	// After a time in which the server was off the agent first gets a chance to call.
+	gone.add("i.agent_state_at + p.agent_quiet_minutes * ? <= ?", time.Minute.Milliseconds(), now.UnixMilli())
 	return s.eachSilent(ctx, gone, func(q *store.Q, p Project, is *Issue) error { return s.takeBack(ctx, q, systemActor, p, is) })
 }
 

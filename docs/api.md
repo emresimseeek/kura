@@ -723,7 +723,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - `resend` asks an agent again, from `queued`, `not_started` and `quiet`, and sets `queued`. `take-back`
   takes the issue from the agent in any state: no assignee, and back to the first `todo` status when it was in
   progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
-  system does it when an agent has been silent for twice the time. Any other approve, resend or
+  system does it when an agent has been silent for twice the time, and `quiet` for at least once the time. Any other approve, resend or
   take-back answers 409 `wrong_state`.
 - Time: an entry has 1 second to 31 days and ends at most a day from now. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and
