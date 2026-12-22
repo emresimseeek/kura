@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useMemo, useState } from "react";
 import { isApiError } from "@/api/client";
-import type { Completion, Refused } from "@/api/completion";
+import { type Completion, isUnmet, type Refused } from "@/api/completion";
 import { useAttach } from "@/api/discussion";
 import { issueQuery } from "@/api/issues";
 import { useProjectDetail } from "@/api/projects";
@@ -34,15 +34,27 @@ import { WhenField } from "@/features/issues/when-field";
 import { useWorkspace } from "@/features/shell";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
+import { markErrorShown } from "@/lib/errors";
+import { DoneGaps, ReasonField } from "./before-done";
 import { missingName } from "./checklist";
 import { isFilled } from "./fields";
-import { fillSection, missingSections, noStandard, sectionKey } from "./sections";
+import {
+  checkedSection,
+  fillSection,
+  missingSections,
+  noStandard,
+  openBoxes,
+  sectionKey,
+} from "./sections";
 
 interface CompleteDialogProps {
   completion: Completion;
   /** Which of several this one is. */
   step: number;
   count: number;
+  /** Why the one before went on without everything. */
+  reason: string;
+  onReason: (reason: string) => void;
   onDone: () => Promise<void>;
   onSkip: () => void;
   onCancel: () => void;
@@ -148,7 +160,7 @@ function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
   const typeId = change.type_id ?? issue.type_id;
   const status = project.data.statuses.find((item) => item.id === change.status_id);
   const assignee = lookup.user(change.assignee_id ?? null);
-  const reason = status
+  const purpose = status
     ? t("standards.complete.forStatus", { status: status.name })
     : assignee
       ? t("standards.complete.forAgent", { name: assignee.name })
@@ -166,8 +178,9 @@ function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
       title={t(props.later ? "standards.complete.due" : "standards.complete.issue", {
         key: issue.key,
       })}
+      finishTitle={t("standards.done.title", { key: issue.key })}
       subject={issue.title}
-      reason={props.later ? t("standards.complete.forDue") : reason}
+      purpose={props.later ? t("standards.complete.forDue") : purpose}
       standard={standards.data?.find((item) => item.type_id === typeId) ?? noStandard}
       base={base}
       upload={upload}
@@ -183,9 +196,10 @@ function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
           onChange={(next) => setValues((now) => ({ ...now, ...next }))}
         />
       )}
-      send={(text) =>
+      send={(text, done_reason) =>
         refused.send({
           ...values,
+          ...(done_reason && { done_reason }),
           ...(text !== undefined && {
             description: text,
             revision: change.revision ?? issue.revision,
@@ -229,7 +243,7 @@ function CompletePage({ refused, ...props }: PartProps<"page">) {
       onStale={() => void query.refetch()}
       title={t("standards.complete.page")}
       subject={change.title ?? page.title}
-      reason={t(
+      purpose={t(
         change.state === "published"
           ? "standards.complete.forPublish"
           : "standards.complete.forText",
@@ -282,18 +296,20 @@ interface CompleteFormProps extends Omit<CompleteDialogProps, "completion">, Sen
   /** Someone else saved a newer version. */
   onStale: () => void;
   title: string;
+  /** Instead of the title when an issue lacks something before it is done. */
+  finishTitle?: string;
   /** The title of the issue or page. */
   subject: string;
   /** What happens once everything is filled in. */
-  reason: string;
+  purpose: string;
   standard: Standard;
   base: ReturnType<typeof useBaseText>;
   upload: (file: File) => Promise<{ url: string; name: string }>;
   project?: ProjectDetail;
   isFilled: (field: string) => boolean;
   renderField: (field: string) => ReactNode;
-  /** Undefined when the saved text stays as it is. */
-  send: (text: string | undefined) => Promise<unknown>;
+  /** The text is undefined when the saved one stays, the reason when nothing is left out. */
+  send: (text: string | undefined, reason: string | undefined) => Promise<unknown>;
 }
 
 function CompleteForm({
@@ -304,9 +320,10 @@ function CompleteForm({
   pending,
   setPending,
   title,
+  finishTitle,
   subject,
-  reason,
-  standard,
+  purpose,
+  standard: asked,
   base,
   upload,
   project,
@@ -315,6 +332,8 @@ function CompleteForm({
   send,
   step,
   count,
+  reason: reasonBefore,
+  onReason,
   onDone,
   onSkip,
   onCancel,
@@ -325,22 +344,51 @@ function CompleteForm({
   const texts = draft ?? {};
   const [tried, setTried] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [reason, setReason] = useState(reasonBefore);
+  /** Everything else is there, and the issue is about to be done. */
+  const finishing = missing.some((item) => item.kind === "done");
+  const checked = checkedSection(base.text, asked, t("standards.done.heading"));
+  const standard = finishing ? checked.standard : asked;
 
   // The unsaved text can already have what the saved one lacks.
-  const open = new Set(missingSections(base.text, standard.sections).map((item) => item.name));
-  const gaps = missing.filter(
-    (item) => item.kind === "field" || !base.fromDraft || open.has(item.name),
+  const open = new Set(
+    missingSections(base.text, standard.sections, false).map((item) => item.name),
   );
+  const unticked = base.fromDraft ? openBoxes(base.text) : 0;
+  const stillMissing = (item: StandardMissing) =>
+    !base.fromDraft ||
+    item.kind === "field" ||
+    (item.kind === "section" && open.has(item.name)) ||
+    (item.kind === "done" &&
+      (item.name === "checked"
+        ? open.has(checked.heading)
+        : item.name !== "boxes" || unticked > 0));
+  const left = missing.filter(stillMissing);
+  // How it was checked can be written here. For the rest there is only a reason.
+  const gaps = left.flatMap((item): StandardMissing[] => {
+    if (item.kind !== "done") return [item];
+    const known = left.some((other) => other.kind === "section" && other.name === checked.heading);
+    return item.name !== "checked" || known ? [] : [{ kind: "section", name: checked.heading }];
+  });
+  const isChecked = (item: StandardMissing) =>
+    finishing && item.kind === "section" && item.name === checked.heading;
+  const rest = left
+    .filter((item) => item.kind === "done" && item.name !== "checked")
+    .map((item) => (item.name === "boxes" && base.fromDraft ? { ...item, count: unticked } : item));
   // Both dates stand in one control, at the place of the first one that is missing.
   const shown = gaps.filter((item, index) => !isDate(item) || gaps.findIndex(isDate) === index);
   const isEmpty = (item: StandardMissing) =>
     item.kind === "section" ? !/[\p{L}\p{Nd}]/u.test(texts[item.name] ?? "") : !isFilled(item.name);
 
+  const leavesOut = rest.length > 0 || gaps.some((item) => isChecked(item) && isEmpty(item));
+  const why = reason.trim();
+
   const submit = async () => {
     setTried(true);
-    if (pending || gaps.some(isEmpty)) return;
+    if (pending || gaps.some((item) => !isChecked(item) && isEmpty(item))) return;
+    if (leavesOut && !why) return;
     const text = gaps
-      .filter((item) => item.kind === "section")
+      .filter((item) => item.kind === "section" && !isEmpty(item))
       .reduce(
         (now, item) => fillSection(now, standard, item.name, texts[item.name] ?? ""),
         base.text,
@@ -348,14 +396,27 @@ function CompleteForm({
     setPending(true);
     setError(null);
     try {
-      await send(text !== base.text || base.fromDraft ? text : undefined);
+      await send(
+        text !== base.text || base.fromDraft ? text : undefined,
+        leavesOut ? why : undefined,
+      );
+      if (leavesOut) onReason(why);
       base.settle();
       setDraft(null);
       await onDone();
     } catch (failure) {
-      if (isApiError(failure, "standard_unmet")) setMissing(failure.missing);
+      if (isUnmet(failure)) {
+        // What was filled in before goes along again.
+        const isNew = (item: StandardMissing) =>
+          !failure.missing.some((next) => next.kind === item.kind && next.name === item.name);
+        const before = missing.filter((item) => item.kind !== "done" && isNew(item));
+        setMissing([...before, ...failure.missing]);
+        setTried(false);
+      }
       if (isApiError(failure, "stale")) onStale();
-      setError(failure);
+      // The next question is no failure.
+      if (isApiError(failure, "done_unmet") && !finishing) markErrorShown(failure);
+      else setError(failure);
     } finally {
       setPending(false);
     }
@@ -371,12 +432,13 @@ function CompleteForm({
         void submit();
       }}
     >
-      <Head title={title}>
+      <Head title={finishing && finishTitle ? finishTitle : title}>
         <p className="break-words text-foreground">{subject}</p>
-        <p>{reason}</p>
+        <p>{finishing ? t("standards.done.missing") : purpose}</p>
         {base.fromDraft && <p>{t("standards.complete.fromDraft")}</p>}
       </Head>
       <DialogBody>
+        <DoneGaps gaps={rest} />
         {shown.map((item, index) => (
           <Gap
             key={isDate(item) ? "dates" : `${item.kind}:${item.name}`}
@@ -390,7 +452,9 @@ function CompleteForm({
                 : undefined
             }
             problem={
-              tried && (isDate(item) ? gaps.filter(isDate).some(isEmpty) : isEmpty(item))
+              tried &&
+              !isChecked(item) &&
+              (isDate(item) ? gaps.filter(isDate).some(isEmpty) : isEmpty(item))
                 ? t(
                     item.kind === "section"
                       ? "standards.complete.sectionEmpty"
@@ -418,6 +482,18 @@ function CompleteForm({
             )}
           </Gap>
         ))}
+        {finishing && left.some((item) => item.kind === "done") && (
+          <ReasonField
+            autoFocus={shown.length === 0}
+            value={reason}
+            onChange={setReason}
+            problem={
+              tried && leavesOut && !why
+                ? t(rest.length > 0 ? "standards.done.reasonEmpty" : "standards.done.eitherEmpty")
+                : undefined
+            }
+          />
+        )}
       </DialogBody>
       <FormError error={error} />
       <DialogFooter className="sm:items-center">
@@ -435,7 +511,13 @@ function CompleteForm({
           </Button>
         )}
         <Button type="submit" pending={pending}>
-          {t(later ? "common.save" : "standards.complete.submit")}
+          {t(
+            later
+              ? "common.save"
+              : finishing
+                ? "standards.done.submit"
+                : "standards.complete.submit",
+          )}
         </Button>
       </DialogFooter>
     </form>

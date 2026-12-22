@@ -439,6 +439,7 @@ export const planning = {
   "activity.fileAdded": "{actor} attached {name}",
   "activity.fileDeleted": "{actor} removed {name}",
   "activity.handover": "{actor} wrote a handover note",
+  "activity.doneReason": "{actor} finished it although something was missing",
   "activity.archived": "{actor} archived it",
   "activity.unarchived": "{actor} restored it from the archive",
   "activity.icon": "{actor} changed the icon",

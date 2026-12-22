@@ -1,6 +1,6 @@
 import type { Standard, StandardMissing, StandardSection } from "@/api/types";
 import { parseMarkdown, type SourceBlock } from "@/components/editor/markdown/blocks";
-import type { Inline } from "@/components/editor/markdown/syntax";
+import type { Block, Inline } from "@/components/editor/markdown/syntax";
 import { fold } from "@/lib/text";
 
 // What a standard asks for, worked out in the browser while someone types. The rules are those of
@@ -235,4 +235,40 @@ export function intoStandard(markdown: string, next: Standard, before = noStanda
   }
   loose.push(markdown.slice(position));
   return join(...loose, body, ...kept);
+}
+
+const checkedKeys = ["How it was checked", "Nasıl kontrol edildi"].map(sectionKey);
+
+/**
+ * The section that says how the work was checked: the one of the standard or of the text, or else a
+ * new one with this heading. The standard comes back with it, because it may only ask for it at the end.
+ */
+export function checkedSection(
+  markdown: string,
+  standard: Standard,
+  heading: string,
+): { heading: string; standard: Standard } {
+  const isOne = (text: string) => checkedKeys.includes(sectionKey(text));
+  const own = standard.sections.find((section) => isOne(section.heading));
+  if (own) return { heading: own.heading, standard };
+  const written = headingsOf(parseMarkdown(markdown)).find((item) => isOne(item.text));
+  const section = { heading: written?.text ?? heading, required: true, guidance: "" };
+  return {
+    heading: section.heading,
+    standard: { ...standard, sections: [...standard.sections, section] },
+  };
+}
+
+/** How many boxes of a text are not ticked. */
+export function openBoxes(markdown: string): number {
+  const count = (blocks: Block[]): number =>
+    blocks.reduce((sum, block) => {
+      if (block.type === "quote") return sum + count(block.children);
+      if (block.type !== "list") return sum;
+      return block.items.reduce(
+        (open, item) => open + (item.checked === false ? 1 : 0) + count(item.children),
+        sum,
+      );
+    }, 0);
+  return count(parseMarkdown(markdown).map((part) => part.block));
 }

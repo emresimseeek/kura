@@ -1,12 +1,13 @@
 import { ListTodo } from "lucide-react";
 import type { CustomField, StandardMissing } from "@/api/types";
 import { t } from "@/i18n";
-import { standardFieldName } from "@/lib/standard-fields";
+import { doneGapText, standardFieldName } from "@/lib/standard-fields";
 import { cn } from "@/lib/utils";
 
 /** What people call something that is missing. */
 export function missingName(item: StandardMissing, fields: CustomField[] = []): string {
   if (item.kind === "section") return item.name;
+  if (item.kind === "done") return doneGapText(item);
   return standardFieldName(item.name, fields) ?? t("standards.field.unknown");
 }
 

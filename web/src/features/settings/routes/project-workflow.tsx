@@ -115,6 +115,8 @@ function StatusForm({ status, onDone }: { status: Status | null; onDone: () => v
       }}
       submitLabel={t("settings.workflow.saveStatus")}
       pending={save.isPending}
+      error={save.error}
+      messages={{ done_unmet: t("settings.workflow.doneUnmet") }}
     >
       <TextField
         label={t("settings.name")}
@@ -253,6 +255,7 @@ function Replace({
       description={t("settings.workflow.deleteHint")}
       confirmLabel={t("common.delete")}
       onConfirm={() => onConfirm(moveTo)}
+      messages={{ done_unmet: t("settings.workflow.doneUnmet") }}
     >
       <SelectField
         label={t("settings.workflow.moveTo")}

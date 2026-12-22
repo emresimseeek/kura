@@ -464,6 +464,7 @@ export const issues = {
   "history.fileAdded": "{actor} added the file {name}",
   "history.fileDeleted": "{actor} deleted the file {name}",
   "history.handover": "{actor} wrote a handover note",
+  "history.doneReason": "{actor} finished this although something was missing: {reason}",
   "history.archived": "{actor} archived this issue",
   "history.unarchived": "{actor} took this issue out of the archive",
   "history.trashed": "{actor} moved this issue to the trash",

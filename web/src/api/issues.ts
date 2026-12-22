@@ -449,7 +449,13 @@ export function useMoveIssue() {
       kind: "issue",
       id: input.id,
       change: { status_id: input.status_id, sprint_id: input.sprint_id },
-      send: (filled) => afterFilling(input.id, filled, () => sendMove(input)),
+      send: async (filled) => {
+        const { id, after, ...change } = input;
+        if (Object.keys(filled).length === 0) return sendMove(input);
+        // What was filled in belongs to the change of status, so both are one request.
+        const issue = await sendUpdate(id, change, filled);
+        return after === undefined ? issue : sendMove({ id, after });
+      },
     }),
   });
 }

@@ -1,5 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState } from "react";
+import { projectReposQuery } from "@/api/git";
 import { useWorkspaceAccess } from "@/api/members";
 import {
   useDeleteProjectStandard,
@@ -189,6 +191,7 @@ function TypeRow({
 function EditStandard({ item, onDone }: { item: TypeStandard; onDone: () => void }) {
   const project = useProject();
   const save = useSaveProjectStandard(project.id);
+  const repos = useQuery(projectReposQuery(project.id));
   return (
     <StandardForm
       draftName={`standard.${project.id}.${item.type.id}`}
@@ -197,10 +200,9 @@ function EditStandard({ item, onDone }: { item: TypeStandard; onDone: () => void
         value: `field:${field.id}` as const,
         label: field.name,
       }))}
+      hasRepository={Boolean(repos.data?.length)}
       save={save}
-      onSave={({ body, sections, fields, new_only }, onSuccess) =>
-        save.mutate({ typeId: item.type.id, body, sections, fields, new_only }, { onSuccess })
-      }
+      onSave={(input, onSuccess) => save.mutate({ typeId: item.type.id, ...input }, { onSuccess })}
       onDone={onDone}
     />
   );

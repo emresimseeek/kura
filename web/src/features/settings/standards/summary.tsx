@@ -15,6 +15,9 @@ export function standardSummary(standard: Standard, customFields?: CustomField[]
   const parts = [
     ...(sections > 0 ? [t("standards.list.sections", { count: sections })] : []),
     ...(names ? [t("standards.list.fields", { names })] : []),
+    ...(standard.done.length > 0
+      ? [t("standards.list.done", { count: standard.done.length })]
+      : []),
   ];
   if (parts.length > 0 && standard.asks_from !== null) parts.push(t("standards.list.newOnly"));
   return parts.join(" · ") || t("standards.list.nothing");

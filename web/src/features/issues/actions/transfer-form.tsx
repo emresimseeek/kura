@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useWorkspace } from "@/features/shell";
+import { useBeforeDone } from "@/features/standards";
 import { t } from "@/i18n";
 import { OptionPicker } from "../picker";
 
@@ -27,6 +28,7 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
   const projects = useProjects(workspace.id);
   const transfer = useTransferIssue();
   const [target, setTarget] = useState("");
+  const beforeDone = useBeforeDone();
   const others = (projects.data ?? []).filter(
     (project) => project.id !== issue.project_id && canWriteProject(project),
   );
@@ -36,7 +38,10 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
   const there = useProjectDetail(refused ? target : undefined).data;
   const backlog = there?.statuses.find((status) => status.category === "backlog");
   const send = (status_id?: string) =>
-    transfer.mutate({ id: issue.id, project_id: target, status_id }, { onSuccess: onDone });
+    transfer.mutate(
+      { id: issue.id, project_id: target, status_id, done_reason: beforeDone.reason },
+      { onSuccess: onDone, onError: beforeDone.onError },
+    );
 
   return (
     <form
@@ -64,6 +69,7 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
             value={[target]}
             onChange={([next = ""]) => {
               transfer.reset();
+              beforeDone.clear();
               setTarget(next);
             }}
             trigger={
@@ -78,9 +84,10 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
             }
           />
         )}
+        {beforeDone.field}
       </DialogBody>
       <FormError
-        error={projects.error ?? transfer.error}
+        error={projects.error ?? (isApiError(transfer.error, "done_unmet") ? null : transfer.error)}
         messages={{ in_use: t("issues.transfer.hasChildren") }}
       />
       <DialogFooter>

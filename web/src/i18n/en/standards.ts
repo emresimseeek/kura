@@ -27,6 +27,22 @@ export const standards = {
     "Work on it has begun, and this project wants a due date. An honest estimate is enough.",
   "complete.later": "Not now",
 
+  // Before an issue is done
+  "done.title": "Finish {key}",
+  "done.missing": "This is still missing before it is done:",
+  // Exactly this heading or its translation. The server looks for it.
+  "done.heading": "How it was checked",
+  "done.gap.checked": "It does not say how it was checked.",
+  "done.gap.boxes": { one: "{count} box is still open.", other: "{count} boxes are still open." },
+  "done.gap.unmerged": "No code for it is merged yet.",
+  "done.gap.failed": "The build of {change} failed.",
+  "done.gap.other": "Somebody other than the agent that did the work has to finish it.",
+  "done.reason": "Finish anyway, because",
+  "done.reasonHint": "The reason stays in the history.",
+  "done.reasonEmpty": "Give a reason.",
+  "done.eitherEmpty": "Say how it was checked, or give a reason.",
+  "done.submit": "Finish",
+
   // New issue
   "new.offer": "Your text is kept. Do you want the sections for {type} as well?",
   "new.adopt": "Add sections",
@@ -103,6 +119,7 @@ export const standards = {
   "list.add": "New standard",
   "list.sections": { one: "{count} required section", other: "{count} required sections" },
   "list.fields": "Required fields: {names}",
+  "list.done": { one: "{count} rule before done", other: "{count} rules before done" },
   "list.newOnly": "New issues only",
   "list.nothing": "Nothing required",
   "source.workspace": "Workspace standard",
@@ -132,6 +149,14 @@ export const standards = {
   "form.noSections": "Add a heading to the text to make it a section.",
   "form.twice": "This heading is in the text twice.",
   "form.fields": "Required fields",
+  "form.done": "Before it is done",
+  "form.doneHint":
+    "Kura holds back the status until then. Whether something was really checked, it cannot see.",
+  "form.done.checked": "A section says how it was checked",
+  "form.done.boxes": "All boxes are ticked",
+  "form.done.code": "The code is merged and its build did not fail",
+  "form.done.codeHint": "Only in projects with a repository",
+  "form.done.other": "Not finished by the agent that did the work",
   "form.newOnly": "Only issues created from now on",
   "form.newOnlyHint": "Older issues are never marked or held back.",
   "form.newOnlySince":

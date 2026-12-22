@@ -587,6 +587,10 @@ export interface StandardMissing {
   kind: "section" | "field" | "done";
   /** The heading, the field or a DoneRule. A custom field is "field:" and its ID. */
   name: string;
+  /** How many boxes are open, for the rule "boxes". */
+  count?: number;
+  /** The change whose build failed, for the rule "code". Without one nothing is merged yet. */
+  change?: string;
 }
 
 /** How much would be marked as incomplete with standards on. */
@@ -810,6 +814,8 @@ export interface IssueTransfer {
   project_id: string;
   status_id?: string;
   type_id?: string;
+  /** As for IssueInput. */
+  done_reason?: string;
 }
 
 export type IssueSort = "rank" | "created" | "updated" | "due" | "priority" | "title" | "number";
@@ -899,6 +905,8 @@ export interface ArchiveDone {
 export interface MoveAll {
   from_status_id: string;
   to_status_id: string;
+  /** As for IssueInput. It holds for all of them. */
+  done_reason?: string;
 }
 
 export type IssueLinkKind = "blocks" | "blocked_by" | "relates" | "duplicates" | "duplicated_by";

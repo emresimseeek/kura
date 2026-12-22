@@ -157,6 +157,8 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return listText(event, actor, "releases", releases);
       case "handover":
         return t("issues.history.handover", { actor });
+      case "done_reason":
+        return t("issues.history.doneReason", { actor, reason: after ?? "" });
       case "archived_at":
         return t(after ? "issues.history.archived" : "issues.history.unarchived", { actor });
       case "links":

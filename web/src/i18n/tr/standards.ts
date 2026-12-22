@@ -30,6 +30,22 @@ export const standards: Translation<typeof english> = {
     "Üzerinde çalışılmaya başlandı ve bu proje bitiş tarihi istiyor. Dürüst bir tahmin yeter.",
   "complete.later": "Şimdi değil",
 
+  // Before an issue is done
+  "done.title": "Bitir: {key}",
+  "done.missing": "Bitmeden önce şunlar eksik:",
+  // Exactly this heading or its translation. The server looks for it.
+  "done.heading": "Nasıl kontrol edildi",
+  "done.gap.checked": "Nasıl kontrol edildiği yazmıyor.",
+  "done.gap.boxes": "{count} kutu hâlâ açık.",
+  "done.gap.unmerged": "Henüz merge edilmiş kodu yok.",
+  "done.gap.failed": "{change} için build başarısız oldu.",
+  "done.gap.other": "İşi yapan agent'tan başka birinin bitirmesi gerekiyor.",
+  "done.reason": "Yine de bitir, çünkü",
+  "done.reasonHint": "Gerekçe geçmişte kalır.",
+  "done.reasonEmpty": "Bir gerekçe yaz.",
+  "done.eitherEmpty": "Nasıl kontrol edildiğini ya da bir gerekçe yaz.",
+  "done.submit": "Bitir",
+
   // New issue
   "new.offer": "Yazdıkların duruyor. {type} bölümleri de eklensin mi?",
   "new.adopt": "Bölümleri ekle",
@@ -101,6 +117,7 @@ export const standards: Translation<typeof english> = {
   "list.add": "Yeni standart",
   "list.sections": "{count} zorunlu bölüm",
   "list.fields": "Zorunlu alanlar: {names}",
+  "list.done": "Bitmeden önce {count} kural",
   "list.newOnly": "Yalnızca yeni issue'lar",
   "list.nothing": "Zorunlu bir şey yok",
   "source.workspace": "Workspace standardı",
@@ -130,6 +147,14 @@ export const standards: Translation<typeof english> = {
   "form.noSections": "Bölüm oluşturmak için metne bir başlık ekle.",
   "form.twice": "Bu başlık metinde iki kez var.",
   "form.fields": "Zorunlu alanlar",
+  "form.done": "Bitmeden önce",
+  "form.doneHint":
+    "Kura o zamana kadar durumu değiştirmez. Bir şeyin gerçekten kontrol edilip edilmediğini göremez.",
+  "form.done.checked": "Bir bölüm nasıl kontrol edildiğini anlatıyor",
+  "form.done.boxes": "Bütün kutular işaretli",
+  "form.done.code": "Kod merge edilmiş ve build'i başarısız değil",
+  "form.done.codeHint": "Yalnızca repository'si olan projelerde",
+  "form.done.other": "İşi yapan agent'ın kendisi bitirmiyor",
   "form.newOnly": "Yalnızca bundan sonra oluşturulan issue'lar",
   "form.newOnlyHint": "Eski issue'lar hiç işaretlenmez ve durdurulmaz.",
   "form.newOnlySince":

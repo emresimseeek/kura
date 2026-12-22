@@ -1,7 +1,7 @@
 import { ApiError } from "@/api/client";
 import type { ErrorCode } from "@/api/types";
 import { t, translateDetail } from "@/i18n";
-import { standardFieldName } from "./standard-fields";
+import { doneGapText, standardFieldName } from "./standard-fields";
 
 const shown = new WeakSet<object>();
 
@@ -41,6 +41,9 @@ export function codeMessage(code: ErrorCode, detail = ""): string {
 /** What to show for any failure. */
 export function errorMessage(error: unknown, messages: ErrorMessages = {}): string {
   if (!(error instanceof ApiError)) return t("common.error.app");
+  if (error.code === "done_unmet" && !messages.done_unmet && error.missing.length > 0) {
+    return error.missing.map(doneGapText).join(" ");
+  }
   const names = error.missing.flatMap((item) =>
     item.kind === "section" ? item.name : (standardFieldName(item.name) ?? []),
   );

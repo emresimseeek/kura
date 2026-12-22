@@ -44,6 +44,7 @@ import {
   missingFields,
   missingSections,
   standardsForNew,
+  useBeforeDone,
 } from "@/features/standards";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
@@ -260,6 +261,7 @@ function NewIssueForm({
   const [tried, setTried] = useState(false);
   /** Someone wanted to create it while the standard still missed something. */
   const [asked, setAsked] = useState(false);
+  const beforeDone = useBeforeDone();
   // What had a value when the other fields were folded stays, also while it is emptied to be written anew.
   const [kept, setKept] = useState<ReadonlySet<StandardField>>(new Set());
   let values = chosen;
@@ -277,6 +279,7 @@ function NewIssueForm({
     setValuesOf(project.id);
     setValues(values);
     setAsked(false);
+    beforeDone.clear();
     setFields({});
   }
   // A refusal is about what was sent.
@@ -370,8 +373,10 @@ function NewIssueForm({
         estimate: estimate.trim() ? points : undefined,
         fields,
         page_id: options.pageId,
+        done_reason: beforeDone.reason,
       },
       {
+        onError: beforeDone.onError,
         onSuccess: (issue) => {
           toast.success(t("issues.create.done", { key: issue.key }), {
             action: { label: t("issues.create.open"), onClick: () => openIssue(issue.key) },
@@ -382,6 +387,7 @@ function NewIssueForm({
           body.startAgain();
           setTried(false);
           setAsked(false);
+          beforeDone.clear();
           setRound((count) => count + 1);
           onCreated(issue, more);
         },
@@ -423,6 +429,7 @@ function NewIssueForm({
             onChange={(type_id) => {
               body.changeType(type_id);
               setAsked(false);
+              beforeDone.clear();
               change({ type_id });
             }}
             trigger={
@@ -493,7 +500,10 @@ function NewIssueForm({
               free
               project={project}
               value={status?.id ?? ""}
-              onChange={(status_id) => change({ status_id })}
+              onChange={(status_id) => {
+                beforeDone.clear();
+                change({ status_id });
+              }}
               trigger={
                 <ChoiceButton label={t("issues.field.status")} text={status?.name}>
                   {status && <StatusIcon status={status} decorative />}
@@ -639,8 +649,11 @@ function NewIssueForm({
             {`${t("issues.field.estimate")}: ${t("issues.fields.invalid.number")}`}
           </p>
         )}
-        {/* The checklist says what a standard misses. */}
-        {!(refused && gaps.length > 0) && <FormError error={create.error} />}
+        {beforeDone.field}
+        {/* The checklist and the lines above say what a standard misses. */}
+        {!(refused && gaps.length > 0) && !isApiError(create.error, "done_unmet") && (
+          <FormError error={create.error} />
+        )}
       </DialogBody>
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         <div className="mr-auto flex items-center gap-2">

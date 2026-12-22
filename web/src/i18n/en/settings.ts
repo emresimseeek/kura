@@ -294,6 +294,8 @@ export const settings = {
   "workflow.level.standard": "Standard",
   "workflow.level.subtask": "Subtask",
   "workflow.moveTo": "Move its issues to",
+  "workflow.doneUnmet":
+    "Issues with this status lack what the standard asks for before done. Move them to a done status one by one first.",
   "workflow.deleteHint": "Issues that use it move to the replacement.",
   "transitions.hint":
     "Choose who may move an issue from one status to another. As soon as one move is set, all others are closed until you set them too.",

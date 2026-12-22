@@ -9,11 +9,16 @@ import type {
   StandardMissing,
 } from "./types";
 
-// Every change that a standard can refuse with "standard_unmet" goes through this file. The person
-// is asked for what is missing, and the change is sent again with it. The dialog is in
-// features/standards, and nothing else has to know the code. Two forms
-// handle it by themselves and offer the backlog instead: the one for a new issue, which already has
-// every field, and the one that moves an issue to another project, where other standards hold.
+// Every change that a standard can refuse goes through this file, with "standard_unmet" for what an
+// issue or page has to have and with "done_unmet" for what comes before done. The person is asked
+// for what is missing, and the change is sent again with it. The dialog is in features/standards,
+// and nothing else has to know the codes. Two forms handle them by themselves and offer the backlog
+// instead: the one for a new issue, which already has every field, and the one that moves an issue
+// to another project, where other standards hold.
+
+/** Whether a standard refused a change. The error says what is missing. */
+export const isUnmet = (error: unknown): error is ApiError =>
+  isApiError(error, "standard_unmet") || isApiError(error, "done_unmet");
 
 /** A change that was refused. */
 export type Refused =
@@ -54,7 +59,7 @@ export function serveCompletions(next: Opener): () => void {
 
 /** Opens the dialog. False when the error is another one, or when nothing can show the dialog. */
 export function askToComplete(error: unknown, refused: Refused, onCancel?: () => void): boolean {
-  if (!opener || !isApiError(error, "standard_unmet")) return false;
+  if (!opener || !isUnmet(error)) return false;
   markErrorShown(error);
   opener({ refused, missing: error.missing, onCancel });
   return true;
@@ -99,7 +104,7 @@ export async function completed<Input extends IssueInput | PageInput, Answer>(
   try {
     return await send();
   } catch (error) {
-    if (!isApiError(error, "standard_unmet")) throw error;
+    if (!isUnmet(error)) throw error;
     const known = typeof subject === "function" ? await subject() : subject;
     return new Promise((resolve, reject) => {
       const refused = {
@@ -120,9 +125,9 @@ export function completeBulk(
   refused: (issueId: string) => Refused | null,
 ): BulkResult & { unchanged: string[] } {
   const failed = result.failed.filter((item) => {
-    if (item.code !== "standard_unmet") return true;
-    const known = refused(item.id);
     const error = new ApiError(422, item.code, item.detail, item.missing);
+    if (!isUnmet(error)) return true;
+    const known = refused(item.id);
     return !known || !askToComplete(error, known);
   });
   return { ...result, failed, unchanged: result.failed.map((item) => item.id) };

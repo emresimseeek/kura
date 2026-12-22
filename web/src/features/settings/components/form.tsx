@@ -20,6 +20,7 @@ import { RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
+import type { ErrorMessages } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { checkRowClass, codeClass, codeLinesClass, switchRowClass } from "./measures";
 
@@ -242,6 +243,8 @@ interface FormProps {
   submitLabel: string;
   pending?: boolean;
   error?: unknown;
+  /** Texts for errors that fit this form better than the general ones. */
+  messages?: ErrorMessages;
   disabled?: boolean;
   /** For a form that stands on the page, not in a dialog. */
   inline?: boolean;
@@ -253,6 +256,7 @@ export function Form({
   submitLabel,
   pending,
   error,
+  messages,
   disabled,
   inline,
   children,
@@ -270,7 +274,7 @@ export function Form({
   return (
     <form onSubmit={submit} className={inline ? "grid gap-4" : "contents"}>
       {inline ? children : <DialogBody>{children}</DialogBody>}
-      <FormError error={error} />
+      <FormError error={error} messages={messages} />
       {inline ? (
         <div>{button}</div>
       ) : (

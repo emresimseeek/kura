@@ -298,6 +298,8 @@ export const settings: Translation<typeof english> = {
   "workflow.level.standard": "Standart",
   "workflow.level.subtask": "Alt görev",
   "workflow.moveTo": "Issue'larını şuraya taşı",
+  "workflow.doneUnmet":
+    "Bu durumdaki issue'larda standardın bitmeden önce istedikleri eksik. Önce onları tek tek biten bir duruma taşı.",
   "workflow.deleteHint": "Bunu kullanan issue'lar seçtiğine taşınır.",
   "transitions.hint":
     "Bir issue'yu durumlar arasında kimin taşıyabileceğini seç. Bir geçiş ayarlanınca, ayarlanmayan diğer geçişler kapanır.",

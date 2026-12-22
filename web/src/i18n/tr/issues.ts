@@ -433,6 +433,7 @@ export const issues: Translation<typeof english> = {
   "history.fileAdded": "{actor} dosya ekledi: {name}",
   "history.fileDeleted": "{actor} dosya sildi: {name}",
   "history.handover": "{actor} devir notu yazdı",
+  "history.doneReason": "{actor} eksiklere rağmen bitirdi: {reason}",
   "history.archived": "{actor} bu issue'yu arşivledi",
   "history.unarchived": "{actor} bu issue'yu arşivden çıkardı",
   "history.trashed": "{actor} bu issue'yu çöp kutusuna taşıdı",

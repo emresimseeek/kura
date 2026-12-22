@@ -1,6 +1,6 @@
 import { type FormEvent, useId, useState } from "react";
 import { useDraftUpload } from "@/api/issue-extras";
-import type { CustomField, Standard, StandardField, StandardInput } from "@/api/types";
+import type { CustomField, DoneRule, Standard, StandardField, StandardInput } from "@/api/types";
 import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,8 @@ export function fieldLabel(name: string, customFields?: CustomField[]): string {
   return standardFieldName(name, customFields) ?? name.replace(/^field:/, "");
 }
 
+const doneRules: DoneRule[] = ["checked", "boxes", "code", "other"];
+
 interface StandardFormProps {
   /** Keeps the text when the dialog is closed by accident. */
   draftName: string;
@@ -32,6 +34,8 @@ interface StandardFormProps {
   customFields: { value: StandardField; label: string }[];
   /** Only a standard of the workspace has a name of its own. */
   typeName?: { value: string; known: string[] };
+  /** Whether merged code can be asked for. Undefined where only some projects have a repository. */
+  hasRepository?: boolean;
   /** The mutation that saves it. */
   save: { isPending: boolean; error: unknown };
   onSave: (input: StandardInput & { type_name?: string }, onSuccess: () => void) => void;
@@ -43,6 +47,7 @@ export function StandardForm({
   standard,
   customFields,
   typeName,
+  hasRepository,
   save,
   onSave,
   onDone,
@@ -53,6 +58,7 @@ export function StandardForm({
   const [name, setName] = useState(typeName?.value ?? "");
   const [required, setRequired] = useState(() => requiredKeys(standard.sections));
   const [fields, setFields] = useState(standard.fields);
+  const [done, setDone] = useState(standard.done);
   const [newOnly, setNewOnly] = useState(standard.asks_from !== null);
   const knownId = useId();
   const body = draft ?? standard.body;
@@ -68,6 +74,10 @@ export function StandardForm({
       )
       .map((value) => ({ value, label: fieldLabel(value) })),
   ];
+  // A rule that was set stays in sight, also after the repository is gone.
+  const rules = doneRules.filter(
+    (rule) => rule !== "code" || hasRepository !== false || standard.done.includes(rule),
+  );
   const discard = () => {
     setDraft(null);
     onDone();
@@ -80,6 +90,7 @@ export function StandardForm({
         body,
         sections: requiredSections(body, required),
         fields,
+        done,
         new_only: newOnly,
       },
       discard,
@@ -125,6 +136,19 @@ export function StandardForm({
                 .map((option) => option.value)
                 .filter((item) => (item === value ? on : fields.includes(item))),
             )
+          }
+        />
+        <RequiredList
+          title={t("standards.form.done")}
+          hint={t("standards.form.doneHint")}
+          items={rules.map((rule) => ({
+            value: rule,
+            label: t(`standards.form.done.${rule}`),
+            checked: done.includes(rule),
+            note: rule === "code" && !hasRepository ? t("standards.form.done.codeHint") : undefined,
+          }))}
+          onChange={(value, on) =>
+            setDone(doneRules.filter((rule) => (rule === value ? on : done.includes(rule))))
           }
         />
         <CheckRow

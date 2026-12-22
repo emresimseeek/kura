@@ -2,8 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { isApiError } from "@/api/client";
-import { type Completion, type Refused, serveCompletions } from "@/api/completion";
+import { type Completion, isUnmet, type Refused, serveCompletions } from "@/api/completion";
 import { errorMessage } from "@/lib/errors";
 
 const CompleteDialog = lazyRouteComponent(() => import("./complete-dialog"));
@@ -24,6 +23,8 @@ export function CompletionHost() {
   const queryClient = useQueryClient();
   const [waiting, setWaiting] = useState<Waiting[]>([]);
   const [finished, setFinished] = useState(0);
+  /** The next one of a series often has the same reason. */
+  const [reason, setReason] = useState("");
   const count = useRef(0);
   const open = useRef(waiting);
 
@@ -49,7 +50,9 @@ export function CompletionHost() {
   const drop = (gone: Waiting[]) => {
     const ids = new Set(gone.map((item) => item.id));
     setWaiting((now) => now.filter((item) => !ids.has(item.id)));
-    setFinished(gone.length === waiting.length ? 0 : finished + 1);
+    const all = gone.length === waiting.length;
+    setFinished(all ? 0 : finished + 1);
+    if (all) setReason("");
   };
   const cancel = (gone: Waiting[]) => {
     drop(gone);
@@ -64,7 +67,7 @@ export function CompletionHost() {
       try {
         await send(item.refused);
       } catch (error) {
-        if (isApiError(error, "standard_unmet")) continue;
+        if (isUnmet(error)) continue;
         toast.error(errorMessage(error));
         item.onCancel?.();
       }
@@ -82,6 +85,8 @@ export function CompletionHost() {
         completion={current}
         step={finished + 1}
         count={finished + waiting.length}
+        reason={reason}
+        onReason={setReason}
         onDone={onDone}
         onSkip={() => cancel([current])}
         onCancel={() => cancel(waiting)}
