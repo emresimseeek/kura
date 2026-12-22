@@ -3,7 +3,8 @@
 The server is set up with environment variables, and all have defaults. With
 Compose, put them in a file named `.env` next to `compose.yaml`; only the ones
 listed under `environment` there reach the container. Sign-up, sign-in methods
-and similar choices are under Settings, Administration.
+and similar choices, such as the daily look for a [new version](install.md#news-of-versions), are under Settings,
+Administration.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -15,6 +16,10 @@ and similar choices are under Settings, Administration.
 | `KURA_SMTP_FROM` | the SMTP user if it is an address, else `kura@` and the host of `KURA_BASE_URL` | Sender address |
 | `KURA_GOOGLE_CLIENT_ID`, `KURA_GOOGLE_CLIENT_SECRET` | empty, meaning no Google sign-in | [Setup](install.md#google-sign-in) |
 | `KURA_GITHUB_CLIENT_ID`, `KURA_GITHUB_CLIENT_SECRET` | empty, meaning no GitHub sign-in | [Setup](install.md#github-sign-in) |
+| `KURA_OIDC_ISSUER` | empty, meaning no such sign-in | Address of an OpenID Connect server exactly as it calls itself, such as `https://id.example.com/realms/team`. [Setup](install.md#single-sign-on-with-openid-connect) |
+| `KURA_OIDC_CLIENT_ID`, `KURA_OIDC_CLIENT_SECRET` | empty | The client that was created there, needed with the address |
+| `KURA_OIDC_NAME` | `Single sign-on` | What the button on the sign-in page calls it, at most 40 characters |
+| `KURA_OIDC_TRUST_EMAIL` | `false` | `true` counts every email address from there as verified. Only where people cannot enter an address of somebody else |
 | `KURA_SECRET_KEY` | generated in the data folder | 64 hexadecimal characters; encrypts stored secrets |
 | `KURA_MAX_UPLOAD_MB` | `25` | Largest file upload, 1 to 2048 |
 | `KURA_S3_ENDPOINT`, `KURA_S3_BUCKET` | empty, meaning files are kept in the data folder | URL and bucket of an S3-compatible [object storage](install.md#object-storage) |

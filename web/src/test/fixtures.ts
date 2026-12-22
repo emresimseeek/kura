@@ -19,6 +19,7 @@ export const instance: Instance = {
   registration: "closed",
   workspace_creation: "everyone",
   providers: [],
+  oidc_name: "",
   email: false,
   max_upload_bytes: 25 * 1024 * 1024,
   version: "0.1.0",

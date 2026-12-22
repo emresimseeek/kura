@@ -68,7 +68,7 @@ type Instance struct {
 	Registration      string   `json:"registration" enum:"closed,open"`
 	WorkspaceCreation string   `json:"workspace_creation" enum:"everyone,admins"`
 	Providers         []string `json:"providers"`
-	OIDCName          string   `json:"oidc_name" doc:"What the provider oidc is called. Empty without one"`
+	OIDCName          string   `json:"oidc_name" doc:"What the provider oidc is called, also while it is off. Empty when none is set up"`
 	Email             bool     `json:"email"`
 	MaxUploadBytes    int64    `json:"max_upload_bytes"`
 	Version           string   `json:"version"`
@@ -91,7 +91,10 @@ func (s *Service) Instance(ctx context.Context) (Instance, error) {
 		out.Providers = append(out.Providers, "github")
 	}
 	if set.OIDC {
-		out.Providers, out.OIDCName = append(out.Providers, ownProvider), s.Cfg.OIDC.Name
+		out.Providers = append(out.Providers, ownProvider)
+	}
+	if s.Cfg.OIDC.Enabled() {
+		out.OIDCName = s.Cfg.OIDC.Name
 	}
 	out.NeedsSetup, err = s.NeedsSetup(ctx)
 	return out, err

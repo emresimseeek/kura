@@ -88,6 +88,7 @@ export const common: Translation<typeof english> = {
   "error.too_large": "Bu, sunucunun kabul ettiğinden büyük.",
   "error.oauth_expired": "Giriş çok uzun sürdü. Tekrar dene.",
   "error.oauth_failed": "Sağlayıcı girişi onaylamadı. Tekrar dene.",
+  "error.oauth_unreachable": "Giriş sunucusu şu anda yanıt vermiyor. Parolanla giriş yapabilirsin.",
   "error.busy": "Sunucu meşgul. Birazdan tekrar dene.",
 
   "conflict.title": "Sen yazarken başka biri burayı değiştirdi",

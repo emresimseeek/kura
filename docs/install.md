@@ -483,6 +483,18 @@ when you no longer need them. It does not do this for PostgreSQL.
 Do not start an older version on an upgraded database. To go back, restore the
 backup made before the update.
 
+### News of versions
+
+Once a day Kura asks GitHub for the list of its releases and shows administrators under Settings, Administration,
+System when there is a newer one. When a version repairs a security fault, they also get one
+notice, in the inbox and by mail. Updating stays your step.
+
+The question goes to `https://api.github.com/repos/emresimseeek/kura/releases` and says nothing about
+your server: no version, no name, no number of users. As with every request, GitHub sees the address
+it comes from. Turn it off with "Look for new versions once a day" under Settings, Administration,
+Settings; the first look is an hour after the start, so there is time for that. A server
+without internet works as before, and the page then says that there was no answer.
+
 ## Commands
 
 Run these on the server with the same settings as Kura. With Compose, put
@@ -574,6 +586,62 @@ off again under Settings, Administration, Settings.
    `https://kura.example.com/api/v1/auth/oauth/github/callback`.
 3. Create a client secret.
 4. Set `KURA_GITHUB_CLIENT_ID` and `KURA_GITHUB_CLIENT_SECRET`.
+
+## Single sign-on with OpenID Connect
+
+People can use the sign-in that your team already has, when its server speaks OpenID Connect. There can be
+one, beside Google and GitHub.
+
+1. On that server, create a client (some call it an application) of the kind **confidential**, or "web", with a client
+   secret and the **authorization code** flow. It has to sign its ID tokens with RS256 or another
+   asymmetric method, which is the rule.
+2. Enter this redirect address, with your `KURA_BASE_URL` in front:
+   `https://kura.example.com/api/v1/auth/oauth/oidc/callback`.
+3. Set the address of the server and the client, then restart Kura:
+
+   ```sh
+   KURA_OIDC_ISSUER=https://id.example.com/realms/team
+   KURA_OIDC_CLIENT_ID=kura
+   KURA_OIDC_CLIENT_SECRET=...
+   KURA_OIDC_NAME=Example ID
+   ```
+
+   The issuer is the address exactly as the server calls itself: open it with
+   `/.well-known/openid-configuration` behind it and copy the value of `issuer`, with or without a slash at the
+   end. When the two differ, the log of Kura shows both.
+4. The sign-in page now has the button "Continue with Example ID".
+
+Kura must reach the server, and the browsers of your people too. All its addresses must have
+`https`; plain `http` works only for `localhost`, for trying out. When its certificate comes from
+an authority of your own, point `SSL_CERT_FILE` at a file with the certificate of that authority (on Linux).
+
+**Who gets in**
+
+- Who has an account already signs in once with the password and links the server under Settings, Account,
+  Security. Kura never links an account because the email address is the same, since whoever runs the
+  sign-in server could then take it over.
+- Who is new needs an [invitation](#invitations) to the same address. To let everybody join whom
+  the server lets in, turn on "New people may join through Example ID" under Settings, Administration, Settings.
+  They get an account without a workspace, and are then invited or added to one.
+- Both need an address that the server calls verified. Many servers never do, and then nobody new gets in, which the log of
+  Kura says once. `KURA_OIDC_TRUST_EMAIL=true` counts every address from there as verified. It is safe
+  only where people cannot enter an address of somebody else themselves.
+
+Who may do what is decided in Kura; groups and roles from the server are not read. A later change of a name or
+an address there changes nothing here.
+
+**Good to know**
+
+- The password stays a way in, so a sign-in server that is down keeps nobody out who has one. Give at
+  least one administrator a password.
+- Signing out of Kura does not sign out there. **Blocking somebody there does not end their session
+  here**, which lasts up to 30 days: use "End sessions" or "Disable" under Settings, Administration,
+  Users. API keys end only with "Disable" or when they are revoked.
+- Kura's two-factor code is not asked for, because the server decides how safe its sign-in is.
+- Before you switch it off or remove the settings, tell people without a password to set one. Later they need
+  "Forgot your password?" or a link from an administrator. The links stay, and count again when the same
+  server is back.
+- With another `KURA_OIDC_ISSUER` nobody is linked any more. People sign in with their password and link again.
 
 ## Following GitHub repositories
 
@@ -678,6 +746,6 @@ address. It is built from `KURA_BASE_URL`.
 ## Limits
 
 - One server per database, so no high availability.
-- Sign-in with a password, Google or GitHub; no SAML or generic single sign-on.
+- Sign-in with a password, Google, GitHub or one OpenID Connect server; no SAML, LDAP or SCIM.
 - No plugins, and GitHub is the only ready-made integration; there are webhooks and an API.
 - No mobile app, and no editing of one page by several people at the same time.

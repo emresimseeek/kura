@@ -291,6 +291,8 @@ export const planning: Translation<typeof english> = {
   "inbox.gitNoAccess": "GitHub bir hesaba artık erişim vermiyor",
   "inbox.gitPaused": "GitHub bir hesabın erişimini durdurdu",
   "inbox.gitEnds": "{date} tarihinde bitiyor",
+  "inbox.versionSecurity": "Yeni bir sürüm bir güvenlik açığını kapatıyor",
+  "inbox.versionOut": "{version} sürümü çıktı",
   "inbox.backupFailed": "Gecelik backup ilgi bekliyor",
   "inbox.backupGood": "Gecelik backup yeniden sağlam",
   "inbox.backupFolder": "Klasör: {name}",

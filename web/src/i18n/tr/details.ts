@@ -25,6 +25,8 @@ export const details: Record<string, string> = {
   "The text has the required heading {x} twice": "Zorunlu {x} başlığı metinde iki kez var",
   "Set the client ID and secret of {x} on the server first":
     "Önce sunucuda {x} için client ID ve secret ayarla",
+  "Set KURA_OIDC_ISSUER and the client on the server first":
+    "Önce sunucuda KURA_OIDC_ISSUER ve client ayarlarını yap",
   "This URL cannot be used: {x}": "Bu URL kullanılamaz: {x}",
   "The file cannot be read as CSV: {x}": "Dosya CSV olarak okunamıyor: {x}",
   "A field can have {x} options": "Bir alanda en fazla {x} seçenek olabilir",

@@ -105,6 +105,7 @@ const texts: Record<
   too_many_codes: () => t("common.error.too_many_codes"),
   oauth_expired: () => t("common.error.oauth_expired"),
   oauth_failed: () => t("common.error.oauth_failed"),
+  oauth_unreachable: () => t("common.error.oauth_unreachable"),
   busy: () => t("common.error.busy"),
   git_sign_in: () => t("git.error.sign_in"),
   git_no_access: () => t("git.error.no_access"),

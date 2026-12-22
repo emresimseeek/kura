@@ -1,5 +1,5 @@
 import type { Reminded } from "@/api/reminders";
-import type { BackupNotice, GitNotice, Notification } from "@/api/types";
+import type { BackupNotice, GitNotice, Notification, VersionNotice } from "@/api/types";
 import { type MessageKey, t } from "@/i18n";
 import { formatDay, toDay } from "@/lib/format";
 
@@ -34,14 +34,18 @@ export function gitNotice({ details }: Notification): GitNotice | undefined {
 export function notificationTitle(item: Notification): string {
   if (item.event.kind === "backup.failed") return t("planning.inbox.backupFailed");
   if (item.event.kind === "backup.good") return t("planning.inbox.backupGood");
+  if (item.event.kind === "version.security") return t("planning.inbox.versionSecurity");
   const git = gitTitles[item.event.kind];
   if (git) return t(git as "planning.inbox.gitExpired");
   return item.title;
 }
 
 /** What a notice of the server is about. */
-export function noticeText(details: BackupNotice | GitNotice): string {
+export function noticeText(details: BackupNotice | GitNotice | VersionNotice): string {
   if ("place" in details) return backupText(details);
+  if ("version" in details) {
+    return t("planning.inbox.versionOut", { version: details.version });
+  }
   const { name, workspace, expires_at: end } = details;
   const when =
     end &&

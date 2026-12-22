@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { startSession } from "@/api/account";
 import { ApiError, api, isApiError } from "@/api/client";
-import { useInstance } from "@/api/instance";
+import { useInstance, useProviderName } from "@/api/instance";
 import type { Account, ErrorCode } from "@/api/types";
 import { useAction } from "@/api/use-action";
 import { FormError } from "@/components/error-state";
@@ -20,6 +20,7 @@ export default function SignInRoute() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const instance = useInstance().data;
+  const nameOf = useProviderName();
   const search = useSearch({ strict: false });
   const login = useAction((input: { email: string; password: string; code?: string }) =>
     api.post<Account>("/auth/login", input),
@@ -79,7 +80,10 @@ export default function SignInRoute() {
             {...form.register("code", rule.required)}
           />
         )}
-        <FormError error={failure} />
+        <FormError
+          error={failure}
+          messages={{ oauth_unreachable: t("auth.signIn.unreachable", { name: nameOf("oidc") }) }}
+        />
         <Button type="submit" pending={login.isPending}>
           {t("auth.signIn.submit")}
         </Button>

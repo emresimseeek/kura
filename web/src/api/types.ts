@@ -57,6 +57,7 @@ export type ErrorCode =
   | "too_many_codes"
   | "internal"
   | "oauth_failed"
+  | "oauth_unreachable"
   | "git_sign_in"
   | "git_no_access"
   | "git_limited"
@@ -117,7 +118,8 @@ export type MemberUser = Omit<User, "locale" | "time_zone" | "is_admin"> & {
   paused_at: number | null;
 };
 
-export type Provider = "google" | "github";
+/** oidc is the OpenID Connect server of this installation, see `Instance.oidc_name`. */
+export type Provider = "google" | "github" | "oidc";
 
 export interface Account extends User {
   has_password: boolean;
@@ -184,6 +186,8 @@ export interface Instance {
   registration: Registration;
   workspace_creation: WorkspaceCreation;
   providers: Provider[];
+  /** What the provider oidc is called, also while it is off. Empty when none is set up. */
+  oidc_name: string;
   /** The server can send email. */
   email: boolean;
   max_upload_bytes: number;
@@ -1596,7 +1600,7 @@ export interface Notification {
   read_at: number | null;
   created_at: number;
   /** Only in a notice of the server itself, whose event has no workspace. */
-  details?: BackupNotice | GitNotice;
+  details?: BackupNotice | GitNotice | VersionNotice;
   /** Only in a reminder, when something was noted. */
   note?: string;
   /** Only in a reminder of an issue: what its status is now. */
@@ -1627,6 +1631,12 @@ export interface GitNotice {
   workspace_id: string;
   workspace: string;
   expires_at?: number | null;
+}
+
+/** What a notice of the kind version.security is about: the newest version. */
+export interface VersionNotice {
+  version: string;
+  url: string;
 }
 
 /** What a notice of the kind backup.failed or backup.good is about. */
@@ -2135,7 +2145,28 @@ export interface System {
   jobs: { waiting: number; failed: number };
   webhooks: { waiting: number; failed: number };
   email: { configured: boolean };
-  sign_in: { password: boolean; google: boolean; github: boolean; registration: Registration };
+  sign_in: {
+    password: boolean;
+    google: boolean;
+    github: boolean;
+    oidc: boolean;
+    registration: Registration;
+  };
+  update: VersionUpdate;
+}
+
+/** Whether there is a newer Kura. */
+export interface VersionUpdate {
+  /** off also for a build without a version, unknown without an answer for 7 days. */
+  state: "off" | "unknown" | "current" | "available";
+  /** Of the newest version, only when it is available. */
+  version: string;
+  url: string;
+  released_at: number | null;
+  /** A version since the running one repairs a security fault. */
+  security: boolean;
+  /** The last look that had an answer. */
+  checked_at: number | null;
 }
 
 export interface AdminSettings {
@@ -2145,6 +2176,11 @@ export interface AdminSettings {
   github: boolean;
   workspace_creation: WorkspaceCreation;
   require_email_verification: boolean;
+  oidc: boolean;
+  /** New people may join through the provider oidc. */
+  oidc_join: boolean;
+  /** Look for new versions once a day. */
+  version_check: boolean;
 }
 
 /** What a webhook can be about. */

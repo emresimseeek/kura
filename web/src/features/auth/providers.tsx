@@ -1,6 +1,6 @@
 import { useSearch } from "@tanstack/react-router";
 import { apiUrl } from "@/api/client";
-import { useInstance } from "@/api/instance";
+import { useInstance, useProviderName } from "@/api/instance";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { keepReturnPath } from "./return-path";
@@ -10,6 +10,7 @@ export function ProviderButtons({ invite }: { invite?: string }) {
   const providers = useInstance().data?.providers ?? [];
   // The router has checked that it stays on this site.
   const { redirect } = useSearch({ strict: false });
+  const nameOf = useProviderName();
   if (providers.length === 0) return null;
   return (
     <div className="grid gap-2">
@@ -20,7 +21,9 @@ export function ProviderButtons({ invite }: { invite?: string }) {
             href={apiUrl(`/auth/oauth/${provider}`, { invite })}
             onClick={() => keepReturnPath(redirect)}
           >
-            {t(`auth.signIn.${provider}`)}
+            <span className="truncate">
+              {t("auth.signIn.continueWith", { name: nameOf(provider) })}
+            </span>
           </a>
         </Button>
       ))}

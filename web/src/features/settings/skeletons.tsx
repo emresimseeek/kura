@@ -1234,7 +1234,14 @@ export function SystemSkeleton() {
       <Waiting>
         <Line width={200} />
       </Waiting>
-      <Section title={t("settings.system.instance")}>
+      <Section
+        title={t("settings.system.instance")}
+        description={
+          <Waiting>
+            <Line width={240} />
+          </Waiting>
+        }
+      >
         <FactsSkeleton
           labels={[
             t("settings.system.version"),
@@ -1288,7 +1295,9 @@ export function AdminSystemScreenSkeleton() {
 }
 
 export function InstanceSkeleton() {
-  const email = useQuery({ ...instanceQuery, enabled: false }).data?.email ?? true;
+  const instance = useQuery({ ...instanceQuery, enabled: false }).data;
+  const email = instance?.email ?? true;
+  const name = instance?.oidc_name || t("auth.signIn.oidc");
   return (
     <div className="grid gap-4">
       <FieldGroup>
@@ -1306,10 +1315,24 @@ export function InstanceSkeleton() {
           description={t("settings.instance.providerHint")}
         />
         <CheckSkeleton
+          label={t("settings.instance.oidc", { name })}
+          description={t("settings.instance.oidcHint")}
+        />
+        {instance?.providers.includes("oidc") && (
+          <CheckSkeleton
+            label={t("settings.instance.oidcJoin", { name })}
+            description={t("settings.instance.oidcJoinHint")}
+          />
+        )}
+        <CheckSkeleton
           label={t("settings.instance.verify")}
           description={email ? undefined : t("settings.notifications.noEmail")}
         />
         <ChoiceFieldSkeleton label={t("settings.instance.creation")} />
+        <CheckSkeleton
+          label={t("settings.instance.versionCheck")}
+          description={t("settings.instance.versionCheckHint")}
+        />
       </FieldGroup>
       <div>
         <Button inert>{t("settings.instance.save")}</Button>

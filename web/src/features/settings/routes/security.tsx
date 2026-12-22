@@ -8,7 +8,7 @@ import {
   useUnlinkProvider,
 } from "@/api/account";
 import { ApiError, apiUrl } from "@/api/client";
-import { useInstance } from "@/api/instance";
+import { useInstance, useProviderName } from "@/api/instance";
 import type { ErrorCode, Provider, Session } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
@@ -24,8 +24,6 @@ import { Loaded, Row, RowText, rowsClass } from "../components/layout";
 import { TwoFactor } from "../components/two-factor";
 import { SettingsPage } from "../settings-page";
 import { RowsSkeleton } from "../skeletons";
-
-const providerNames: Record<Provider, string> = { google: "Google", github: "GitHub" };
 
 export default function SecurityRoute() {
   return (
@@ -94,6 +92,7 @@ function Providers() {
   const account = useAccount();
   const offered = useInstance().data?.providers ?? [];
   const unlink = useUnlinkProvider();
+  const nameOf = useProviderName();
   const [removing, setRemoving] = useState<Provider | null>(null);
   // Set by the server when it sends the browser back from a provider.
   const [result] = useState(() => new URLSearchParams(window.location.search));
@@ -101,26 +100,31 @@ function Providers() {
   if (shown.length === 0) return null;
   const linked = result.get("linked") as Provider | null;
   const failure = result.get("error");
-  const name = removing ? providerNames[removing] : "";
+  const name = removing ? nameOf(removing) : "";
 
   return (
     <Section title={t("settings.security.providers")}>
       {linked && account.providers.includes(linked) && (
-        <p role="status">{t("settings.security.linked", { name: providerNames[linked] })}</p>
+        <p role="status">{t("settings.security.linked", { name: nameOf(linked) })}</p>
       )}
-      <FormError error={failure ? new ApiError(400, failure as ErrorCode, "") : null} />
+      <FormError
+        error={failure ? new ApiError(400, failure as ErrorCode, "") : null}
+        messages={{
+          oauth_unreachable: t("settings.security.unreachable", { name: nameOf("oidc") }),
+        }}
+      />
       <ul className={rowsClass}>
         {shown.map((provider) => (
           <Row key={provider}>
-            <RowText title={providerNames[provider]} />
+            <RowText title={nameOf(provider)} />
             {account.providers.includes(provider) ? (
               <Button variant="outline" size="sm" onClick={() => setRemoving(provider)}>
-                {t("settings.security.unlink", { name: providerNames[provider] })}
+                {t("settings.security.unlink", { name: nameOf(provider) })}
               </Button>
             ) : (
               <Button variant="outline" size="sm" asChild>
                 <a href={apiUrl(`/auth/oauth/${provider}`)}>
-                  {t("settings.security.link", { name: providerNames[provider] })}
+                  {t("settings.security.link", { name: nameOf(provider) })}
                 </a>
               </Button>
             )}

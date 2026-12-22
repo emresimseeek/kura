@@ -1,5 +1,6 @@
 import { RefreshCw } from "lucide-react";
 import { useSystem, useTestEmail } from "@/api/admin";
+import { useProviderName } from "@/api/instance";
 import type { BackupPlace, System } from "@/api/types";
 import { FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
@@ -10,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { Facts, Loaded, rowsClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { SystemSkeleton } from "../skeletons";
+import { VersionLine } from "../version-line";
 
 const yes = (value: boolean) => (value ? t("settings.yes") : t("settings.no"));
 const state = (ok: boolean) => (ok ? t("settings.system.healthy") : t("settings.system.failing"));
@@ -108,13 +110,17 @@ export default function AdminSystemRoute() {
 
 function State({ system }: { system: System }) {
   const test = useTestEmail();
+  const oidc = useProviderName()("oidc");
   const { database, storage, sign_in } = system;
   return (
     <>
       <p className="text-muted-foreground">
         {t("settings.system.checked", { time: formatRelative(system.checked_at) })}
       </p>
-      <Section title={t("settings.system.instance")}>
+      <Section
+        title={t("settings.system.instance")}
+        description={<VersionLine update={system.update} />}
+      >
         <Facts
           items={[
             [t("settings.system.version"), system.version],
@@ -193,6 +199,7 @@ function State({ system }: { system: System }) {
             [t("settings.system.passwordSignIn"), yes(sign_in.password)],
             ["Google", yes(sign_in.google)],
             ["GitHub", yes(sign_in.github)],
+            [oidc, yes(sign_in.oidc)],
             [t("settings.system.registration"), yes(sign_in.registration === "open")],
           ]}
         />

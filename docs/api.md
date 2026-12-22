@@ -199,7 +199,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked Google or GitHub account is a sign-in of its own and does not ask for the code.
 - Providers are `google`, `github` and `oidc`, which is an OpenID Connect server that is called
-  `oidc_name` in `/instance`. The callback always redirects, to `/` after sign-in, to
+  `oidc_name` in `/instance`, also while it is switched off. The callback always redirects, to `/` after sign-in, to
   `/settings/account/security?linked=PROVIDER` after linking, or to the same page (signed
   out: `/sign-in`) with `?error=CODE`. A failure of the start path redirects there too, such as
   `oauth_unreachable` when the server gives no answer. Opened while signed in, the start path links the

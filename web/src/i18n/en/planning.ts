@@ -318,6 +318,8 @@ export const planning = {
   "inbox.gitNoAccess": "GitHub gives an account no access any more",
   "inbox.gitPaused": "GitHub has paused the access of an account",
   "inbox.gitEnds": "Ends on {date}",
+  "inbox.versionSecurity": "A new version repairs a security fault",
+  "inbox.versionOut": "Version {version} is out",
   "inbox.backupFailed": "The nightly backup needs attention",
   "inbox.backupGood": "The nightly backup is good again",
   "inbox.backupFolder": "Folder {name}",
