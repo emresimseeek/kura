@@ -234,7 +234,8 @@ func cutTexts(texts []*string, room int) {
 }
 
 // keep returns the first items that have room. text is the part of an item that
-// can be cut: a long one takes at most half of what is left, unless it is the last.
+// can be cut: a long one takes at most half of what is left, unless it is the last
+// or nothing would be left of its text.
 func keep[T any](items []T, room int, text func(*T) *string) []T {
 	var out []T
 	for i, item := range items {
@@ -247,7 +248,8 @@ func keep[T any](items []T, room int, text func(*T) *string) []T {
 				break
 			}
 			long := text(&item)
-			left := most - (size - textSize(*long))
+			fixed := size - textSize(*long)
+			left := max(most-fixed, min(room-fixed, minText))
 			if left < minText {
 				break
 			}
