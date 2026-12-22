@@ -45,6 +45,26 @@ test("writes an issue with the keyboard", async ({ page, api }) => {
   });
 });
 
+test("keeps the rare fields of a new issue behind a button", async ({ page, api }) => {
+  const project = await api.createProject();
+  await page.goto(view(project, "board"));
+  await page.keyboard.press("c");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await dialog.getByLabel("Title").fill("Order filters");
+  await expect(dialog.getByRole("button", { name: /^Assignee/ })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Due date/ })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "More fields" }).click();
+  await dialog.getByLabel("Estimate").fill("3");
+  // A field with a value stays.
+  await dialog.getByRole("button", { name: "Fewer fields" }).click();
+  await expect(dialog.getByRole("button", { name: /^Due date/ })).toHaveCount(0);
+  await expect(dialog.getByLabel("Estimate")).toHaveValue("3");
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(card(page, "Order filters")).toBeVisible();
+  expect(await read(api, `${project.key}-1`)).toMatchObject({ estimate: 3 });
+});
+
 test("moves cards with mouse and keyboard, and a second person sees it", async ({
   page,
   api,
@@ -60,11 +80,8 @@ test("moves cards with mouse and keyboard, and a second person sees it", async (
   await expect(card(other, "Taste the new roast")).toBeVisible();
 
   await card(page, "Taste the new roast").focus();
-  await page.keyboard.press("Space");
-  await expect(page.getByRole("status").filter({ hasText: key })).toHaveCount(1);
-  // The card is measured in the frames after it was picked up. No person is faster than that.
-  await page.waitForTimeout(100);
-  await page.keyboard.press("ArrowRight");
+  // All at once: a key pressed before the card is measured must not get lost.
+  await Promise.all(["Space", "ArrowRight"].map((name) => page.keyboard.press(name)));
   await expect(page.getByText(`${key} is over In Progress`)).toBeAttached();
   await page.keyboard.press("Space");
   await expect.poll(status).toBe("In Progress");
