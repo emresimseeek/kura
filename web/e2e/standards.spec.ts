@@ -159,3 +159,61 @@ test("asks for the dates of a sub-issue with the form", async ({ page, api }) =>
     due_date: "2027-03-12",
   });
 });
+
+test("asks how the work was checked before an issue is done, or for a reason", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject({ standards: "on" });
+  const { types } = await api.get<{ types: { id: string; name: string }[] }>(
+    `/projects/${project.id}`,
+  );
+  const task = types.find((type) => type.name === "Task")?.id;
+  await api.send("PUT", `/projects/${project.id}/standards/${task}`, {
+    body: "## Reason\n",
+    sections: [],
+    fields: [],
+  });
+  const written = await api.createIssue(project, "Oil the hinges", { type_id: task });
+  const open = await api.createIssue(project, "Paint the fence", {
+    type_id: task,
+    description: "- [x] Sand it\n- [ ] Paint it\n",
+  });
+
+  await page.goto(`/settings/w/${slug}/p/${project.key}/standards`);
+  await page.getByRole("button", { name: "Edit Task" }).click();
+  const form = page.getByRole("dialog", { name: "Standard for Task" });
+  await expect(form.getByRole("checkbox", { name: /merged/ })).toHaveCount(0);
+  await form.getByRole("checkbox", { name: "A section says how it was checked" }).click();
+  await form.getByRole("checkbox", { name: "All boxes are ticked" }).click();
+  await form.getByRole("button", { name: "Save standard" }).click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByText("2 rules before done")).toBeVisible();
+
+  const finish = async (key: string) => {
+    await page.goto(`/w/${slug}/issue/${key}`);
+    await page.getByRole("button", { name: /^Status:/ }).click();
+    await page.getByRole("option", { name: "Done", exact: true }).click();
+    return page.getByRole("dialog", { name: `Finish ${key}` });
+  };
+  const first = await finish(written.key);
+  await first.getByRole("button", { name: "Finish" }).click();
+  await expect(first.getByRole("alert")).toHaveText("Say how it was checked, or give a reason.");
+  await first.getByRole("textbox", { name: "How it was checked" }).click();
+  await page.keyboard.type("Opened every door twice.");
+  await first.getByRole("button", { name: "Finish" }).click();
+  await expect(first).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Status: Done" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "How it was checked" })).toBeVisible();
+
+  const second = await finish(open.key);
+  await expect(second).toContainText("1 box is still open.");
+  await second.getByLabel("Finish anyway, because").fill("The rain does the rest");
+  await second.getByRole("button", { name: "Finish" }).click();
+  await expect(second).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Status: Done" })).toBeVisible();
+  await page.getByRole("tab", { name: "History" }).click();
+  await expect(
+    page.getByText(/although something was missing: The rain does the rest/),
+  ).toBeVisible();
+});

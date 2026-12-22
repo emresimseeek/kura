@@ -149,7 +149,7 @@ export const standards: Translation<typeof english> = {
   "form.fields": "Zorunlu alanlar",
   "form.done": "Bitmeden önce",
   "form.doneHint":
-    "Kura o zamana kadar durumu değiştirmez. Bir şeyin gerçekten kontrol edilip edilmediğini göremez.",
+    "Kura durumu o zamana kadar tutar. Gerçekten kontrol edilip edilmediğini göremez.",
   "form.done.checked": "Bir bölüm nasıl kontrol edildiğini anlatıyor",
   "form.done.boxes": "Bütün kutular işaretli",
   "form.done.code": "Kod merge edilmiş ve build'i başarısız değil",
