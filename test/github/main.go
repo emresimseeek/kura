@@ -115,7 +115,7 @@ func world() (fake *githubtest.Fake, token string) {
 	merge(githubtest.Pull{Title: "Update the build image to 24.04.3", Branch: "bot/image-24.04.3", Author: "updates[bot]"})
 	fake.Pass(3 * time.Hour)
 	repo.Commit("main", "ada", "Say on the receipt which address was used\n\nPeople asked for it often.")
-	merge(githubtest.Pull{Title: "Orders can be exported as a table", Branch: "roc-4-export"})
+	merge(githubtest.Pull{Title: "ROC-3 ROC-4 Orders can be exported as a table", Branch: "export"})
 	repo.Open(githubtest.Pull{Title: "ROC-5 Remember the last filter", Branch: "last-filter", Author: "lin"})
 	return fake, fake.Token("nova-works", repo)
 }

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Link2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useLinkChange, useReleaseCode, useReleaseRepo, useUnlinkChange } from "@/api/git";
 import type { CodeChange, CodeIssue, Issue, Release, ReleaseCode } from "@/api/types";
@@ -108,11 +108,17 @@ function ChangeRefs({ changes }: { changes: CodeChange[] }) {
           {changeName(change)}
         </a>
       ))}
-      {more > 0 && (
-        <span className="@max-xl:hidden" title={t("extras.code.more", { count: more })}>
-          +{formatNumber(more)}
-        </span>
-      )}
+      <More count={more} className="@max-xl:hidden" />
+    </span>
+  );
+}
+
+/** How many of them the row leaves out. */
+function More({ count, className }: { count: number; className?: string }) {
+  if (count <= 0) return null;
+  return (
+    <span className={className} title={t("extras.code.more", { count })}>
+      +{formatNumber(count)}
     </span>
   );
 }
@@ -140,6 +146,25 @@ export function codeFact(known: KnownCode, issue: Issue, releases: Release[]) {
   );
 }
 
+/** The columns of Changes. With little room the rows have none and are only title and end. */
+const sharedColumns = "@xl:col-span-full @xl:grid @xl:grid-cols-subgrid";
+
+/** Around lists of changes: each part of a row is as wide as the widest of all their rows. */
+function Changes({ ends, children }: { ends: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "@xl:grid @xl:gap-x-2 @xl:*:col-span-full",
+        ends
+          ? "@xl:grid-cols-[auto_auto_minmax(0,1fr)_auto_auto]"
+          : "@xl:grid-cols-[auto_auto_minmax(0,1fr)_auto]",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** One pull request or commit. Its title leads to GitHub, and at the end stands where it belongs. */
 function ChangeRow({
   change,
@@ -149,7 +174,7 @@ function ChangeRow({
 }: {
   change: CodeChange;
   writable: boolean;
-  /** Whether rows of this list end with an issue, so that the authors stand below each other. */
+  /** Whether rows of this list end with an issue. */
   ends: boolean;
   onLinked: () => void;
 }) {
@@ -173,7 +198,7 @@ function ChangeRow({
     });
   };
   return (
-    <li className={issueRowClass}>
+    <li className={cn(issueRowClass, sharedColumns)}>
       <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground *:size-4">
         <ChangeIcon change={change} plain />
       </span>
@@ -189,7 +214,7 @@ function ChangeRow({
       >
         {change.title}
       </a>
-      <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs @max-xl:hidden">
+      <span className="max-w-32 shrink-0 truncate text-right text-muted-foreground text-xs @max-xl:hidden">
         {change.author}
       </span>
       {ends && (
@@ -199,6 +224,7 @@ function ChangeRow({
               {issue.key}
             </PanelLink>
           ))}
+          <More count={change.issues.length - firstRefs} />
           {writable && change.issues.length === 0 && change.hidden_issues === 0 && (
             <IssuePicker
               label={t("planning.release.linkChange", { name })}
@@ -231,14 +257,15 @@ function ChangeRows({
   changes,
   first,
   writable,
-  ends = writable || changes.some((change) => change.issues.length > 0),
+  ends,
 }: {
   name: string;
   label: string;
   changes: CodeChange[];
   first: number;
   writable: boolean;
-  ends?: boolean;
+  /** As around them. */
+  ends: boolean;
 }) {
   const [all, setAll] = useKeptState(`${name}.all`, false);
   const focusNext = useFocusNext();
@@ -247,7 +274,7 @@ function ChangeRows({
   const nextTo = (at: number) => changes[at + 1] ?? changes[at - 1];
   return (
     <>
-      <ul aria-label={label} className="pt-1">
+      <ul aria-label={label} className={cn("pt-1", sharedColumns)}>
         {(cut ? changes.slice(0, first) : changes).map((change, at) => (
           <ChangeRow
             key={change.id}
@@ -286,7 +313,7 @@ function Updates({
   name: string;
   first: number;
   changes: CodeChange[];
-  /** As in the list above it. */
+  /** As around them. */
   ends: boolean;
 }) {
   const [open, setOpen] = useKeptState(`${name}.updates`, false);
@@ -379,28 +406,34 @@ export function CodeGroups({
             </ul>
           )}
           {hidden.length > 0 && (
-            <ChangeRows
-              name={`${name}.hidden`}
-              label={also}
-              changes={hidden}
-              first={first}
-              writable={false}
-            />
+            <Changes ends={false}>
+              <ChangeRows
+                name={`${name}.hidden`}
+                label={also}
+                changes={hidden}
+                first={first}
+                writable={false}
+                ends={false}
+              />
+            </Changes>
           )}
         </Fold>
       )}
       {loose.length > 0 && (
         <Fold name={`${name}.loose`} title={title} count={loose.length} folded={folded}>
-          <ChangeRows
-            name={`${name}.loose`}
-            label={title}
-            changes={loose}
-            first={first}
-            writable={writable}
-          />
-          {updates.length > 0 && (
-            <Updates name={name} first={first} changes={updates} ends={writable} />
-          )}
+          <Changes ends={writable}>
+            <ChangeRows
+              name={`${name}.loose`}
+              label={title}
+              changes={loose}
+              first={first}
+              writable={writable}
+              ends={writable}
+            />
+            {updates.length > 0 && (
+              <Updates name={name} first={first} changes={updates} ends={writable} />
+            )}
+          </Changes>
         </Fold>
       )}
       {loose.length === 0 && updates.length > 0 && (
@@ -410,13 +443,16 @@ export function CodeGroups({
           count={updates.length}
           folded
         >
-          <ChangeRows
-            name={`${name}.updates`}
-            label={t("planning.release.updates")}
-            changes={updates}
-            first={first}
-            writable={false}
-          />
+          <Changes ends={false}>
+            <ChangeRows
+              name={`${name}.updates`}
+              label={t("planning.release.updates")}
+              changes={updates}
+              first={first}
+              writable={false}
+              ends={false}
+            />
+          </Changes>
         </Fold>
       )}
     </>
@@ -442,13 +478,23 @@ export function CodeSince({
     ? t("planning.release.since", { tag: code.since })
     : t("planning.release.sinceStart");
   const name = `releases.${project.id}.since`;
+  const ends = writable || changes.some((change) => change.issues.length > 0);
   if (code.changes.length === 0) return <CodeFacts code={code} />;
   const all = (
     <Fold name={name} title={title} count={code.changes.length}>
-      {changes.length > 0 && (
-        <ChangeRows name={name} label={title} changes={changes} first={first} writable={writable} />
-      )}
-      {updates.length > 0 && <Updates name={name} first={first} changes={updates} ends />}
+      <Changes ends={ends}>
+        {changes.length > 0 && (
+          <ChangeRows
+            name={name}
+            label={title}
+            changes={changes}
+            first={first}
+            writable={writable}
+            ends={ends}
+          />
+        )}
+        {updates.length > 0 && <Updates name={name} first={first} changes={updates} ends={ends} />}
+      </Changes>
     </Fold>
   );
   return (

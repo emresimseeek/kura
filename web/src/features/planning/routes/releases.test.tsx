@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { CodeChange, ProjectRepo, Release, ReleaseCode } from "@/api/types";
 import {
@@ -31,6 +31,20 @@ function makeRelease(values: Partial<Release> = {}): Release {
 }
 
 const open = makeIssue({ key: "WEB-1", title: "Remember the filter" });
+const others = ["WEB-4", "WEB-6", "WEB-7"].map((key) => ({
+  id: key,
+  project_id: "project-1",
+  key,
+  title: `Title of ${key}`,
+  status_id: "status-todo",
+  resolved_at: null,
+  release_ids: [],
+  found_in: "title" as const,
+  moves: true,
+  refused: null,
+  later: null,
+}));
+
 function makeChange(values: Partial<CodeChange>): CodeChange {
   return {
     id: "change-9",
@@ -177,4 +191,18 @@ it("says of code that is out that it came out, and of code to come that it comes
   );
   renderApp(path);
   expect(await screen.findByText("Comes with v1.2.0")).toBeInTheDocument();
+});
+
+it("says how many issues of a change its row leaves out", async () => {
+  const since = { ...code, release_id: null, changes: [makeChange({ issues: others })] };
+  mockApi(
+    routes({
+      "GET /projects/project-1/releases": releases.slice(1),
+      "GET /projects/project-1/code": since,
+    }),
+  );
+  renderApp(path);
+  const list = await screen.findByRole("list", { name: "Since v1.2.0" });
+  const [row] = within(list).getAllByRole("listitem");
+  expect(row).toHaveTextContent(/WEB-4WEB-6\+1$/);
 });
