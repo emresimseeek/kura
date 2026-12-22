@@ -29,7 +29,7 @@ FROM gcr.io/distroless/static-debian13:nonroot-130048d94000cec18d16cc44cc561e1e8
 COPY --from=build /out/kura /usr/local/bin/kura
 # A new named volume takes its owner from this folder.
 COPY --from=build --chown=65532:65532 /out/data /data
-COPY LICENSE /LICENSE
+COPY LICENSE THIRD_PARTY_NOTICES.md /
 ENV KURA_ADDR=0.0.0.0:8080 KURA_DATA_DIR=/data
 USER 65532:65532
 VOLUME /data

@@ -11,8 +11,12 @@ before changing what they cover:
 
 ## Setup
 
-You need Go (the version in `go.mod`), Node.js 26 and pnpm 12, which
-switches to the version in `web/package.json`.
+You need Git, Make, Go (the version in `go.mod`), Node.js 26.15 or newer and
+pnpm 12, which switches to the version in `web/package.json`. The race detector
+in `make test` also needs a C compiler (on macOS the command line tools, on Linux
+usually `gcc`).
+
+`make dev` needs the ports 8080 and 5173.
 
 | Command | What it does |
 |---|---|
@@ -22,6 +26,10 @@ switches to the version in `web/package.json`.
 | `make contract` | Starts the server and checks every endpoint and MCP tool against the documents |
 | `make lint` | `gofmt`, `go vet`, web type check and lint |
 | `make web` | Web app only |
+| `make e2e` | Browser tests against the built program |
+
+Before the first `make e2e`, install the browser:
+`pnpm -C web install && pnpm -C web exec playwright install chromium`.
 
 Tests run on SQLite. To run them on PostgreSQL as well, point
 `KURA_TEST_POSTGRES_URL` at a server where the user may create databases:
@@ -53,9 +61,11 @@ project names in files, tests, screenshots or history.
 
 ## Releasing
 
-In `CHANGELOG.md`, rename `[Unreleased]` to `[x.y.z] - YYYY-MM-DD`, add a new
-empty `[Unreleased]` section and update the compare links at the bottom. Then
-push the tag `vx.y.z`. The version comes only from the tag, and the release
-notes are that changelog section.
+In `CHANGELOG.md`, give the section of the new version its date:
+`## [x.y.z] - YYYY-MM-DD`. Update the links at the bottom. Then push the tag
+`vx.y.z`. The version comes only from the tag, and the release notes are that
+changelog section. The release stops if the section has no date.
+
+After the first release, check once that the container package is public.
 
 Contributions are accepted under the [MIT License](LICENSE).

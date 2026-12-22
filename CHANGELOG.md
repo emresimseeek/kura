@@ -4,12 +4,15 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.0] - Unreleased
 
 ### Added
 
 - Projects with board, list, backlog, calendar and timeline views, epics,
   sprints, releases, custom fields, time tracking and saved filters.
+- Issues with comments, attached files, links to other issues and to the web,
+  history and a trash.
+- Light and dark theme and a command palette.
 - Choice of what cards and rows show, sorting on the board, subtasks nested in
   the list, filters remembered per project, and changes to a whole column.
 - Project and workspace wikis with nested pages, templates, revisions and links
@@ -41,4 +44,4 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
-[Unreleased]: https://github.com/emresimseeek/kura/commits/main
+[1.0.0]: https://github.com/emresimseeek/kura/releases/tag/v1.0.0

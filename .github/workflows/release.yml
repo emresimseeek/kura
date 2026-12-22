@@ -32,6 +32,10 @@ jobs:
             echo "::error::CHANGELOG.md has no section for $version"
             exit 1
           fi
+          if ! grep -qE "^## \[${version//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md; then
+            echo "::error::the CHANGELOG.md section for $version has no release date"
+            exit 1
+          fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: web/package.json
@@ -65,11 +69,11 @@ jobs:
               mkdir -p "$RUNNER_TEMP/$name"
               CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
                 -ldflags "-s -w -X main.version=$version" -o "$RUNNER_TEMP/$name/$bin" ./cmd/kura
-              cp LICENSE README.md "$RUNNER_TEMP/$name/"
+              cp LICENSE README.md THIRD_PARTY_NOTICES.md "$RUNNER_TEMP/$name/"
               if [ "$os" = windows ]; then
-                (cd "$RUNNER_TEMP/$name" && zip -q "$GITHUB_WORKSPACE/dist/$name.zip" "$bin" LICENSE README.md)
+                (cd "$RUNNER_TEMP/$name" && zip -q "$GITHUB_WORKSPACE/dist/$name.zip" "$bin" LICENSE README.md THIRD_PARTY_NOTICES.md)
               else
-                tar -C "$RUNNER_TEMP/$name" -czf "dist/$name.tar.gz" "$bin" LICENSE README.md
+                tar -C "$RUNNER_TEMP/$name" -czf "dist/$name.tar.gz" "$bin" LICENSE README.md THIRD_PARTY_NOTICES.md
               fi
             done
           done
