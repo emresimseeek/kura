@@ -932,12 +932,23 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 
 | Method and path | Answer |
 |---|---|
-| GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?}]` |
+| GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[]}]` |
 | GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/workspaces/{id}/trash` | `{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}` |
 | GET `/live?back=` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id}` |
+
+```ts
+TextPart = {text, match?: boolean}   // match: a word that was found
+```
+
+A search hit says where its words stand. `title_parts` is the title in parts, when it has one of them.
+`passage` is the sentence of the description, page or comment with the most of them, at most about
+160 characters, without the signs of Markdown and with `…` where it was cut. Put the `text` of all
+parts together to get the whole. It is what people wrote, so show it as text and never as HTML.
+There is no `passage` when the title says it all, or when the issue was found by its key. The title
+of a comment is that of its issue or page and has no parts.
 
 With `back`, the milliseconds since the client began to load what it shows, `/live` first sends the
 messages of that time, so nothing is lost between loading and connecting. When they are no longer

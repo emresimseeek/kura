@@ -153,6 +153,10 @@ PostgreSQL a generated `tsvector` column with a GIN index.
 dotless i, both when indexing and when querying, so the two databases split text
 into the same words. Ranking is each database's own.
 
+The sentence shown with a hit is cut in Go (`internal/service/found.go`): it reads the original
+texts of the hits, at most 50, and finds the words in them with `store.EachWord`, which follows the
+rules of `Normalize`. Matches are parts of a text and never markup.
+
 ---
 
 ## Storage on Two Databases

@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
 import { ScrollArea, Toolbar } from "@/components/layout";
+import { Marked } from "@/components/marked";
 import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
 import { openIssue } from "@/features/issues";
@@ -125,22 +126,32 @@ export default function SearchRoute() {
               return (
                 <li key={`${hit.kind}-${hit.id}`}>
                   <button type="button" onClick={() => open(hit)} className={resultClass}>
-                    <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    <Icon
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                    />
                     <span className="sr-only">{t(`planning.search.${hit.kind}`)}</span>
                     {/* A page has no key and no status. Their places stay, so that titles line up. */}
-                    <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+                    <span className="min-w-16 shrink-0 text-muted-foreground text-xs/5 tabular-nums @max-xl:hidden">
                       {hit.key}
                     </span>
-                    <span className="flex size-4 shrink-0">
+                    <span className="mt-0.5 flex size-4 shrink-0">
                       {status && <StatusIcon status={status} />}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate">{hit.title}</span>
+                      <span className="block truncate">
+                        {hit.title_parts ? <Marked parts={hit.title_parts} /> : hit.title}
+                      </span>
                       <span className="block truncate text-muted-foreground text-xs tabular-nums @xl:hidden">
                         {[hit.key, place].filter(Boolean).join(" · ")}
                       </span>
+                      {hit.passage && (
+                        <span className="block wrap-anywhere text-muted-foreground text-xs">
+                          <Marked parts={hit.passage} />
+                        </span>
+                      )}
                     </span>
-                    <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs @max-xl:hidden">
+                    <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs/5 @max-xl:hidden">
                       {place}
                     </span>
                   </button>

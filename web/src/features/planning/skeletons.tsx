@@ -265,7 +265,8 @@ export function ActivityScreenSkeleton() {
 // Search
 
 export const searchFieldClass = "w-auto min-w-0 flex-1 basis-56 @max-xl:basis-full";
-export const resultClass = `${rowClass} @max-xl:py-2`;
+/** What stands beside the title is on its line, also when a passage is below it. */
+export const resultClass = cn(rowClass, "items-start py-2");
 
 export function SearchStart() {
   return (
@@ -283,16 +284,17 @@ export function ResultsSkeleton() {
       {range(10).map((row) => (
         <div key={row}>
           <div className={resultClass}>
-            <Skeleton className="size-4 shrink-0" />
+            <Skeleton className="mt-0.5 size-4 shrink-0" />
             <span className="min-w-16 shrink-0 @max-xl:hidden">
-              <Line small width={44} />
+              <Line small width={44} className="h-5" />
             </span>
-            <Skeleton className="size-4 shrink-0 rounded-full" />
+            <Skeleton className="mt-0.5 size-4 shrink-0 rounded-full" />
             <span className="min-w-0 flex-1">
               <Line width={widthOf(row)} />
               <Line small width={widthOf(row, 15, 35)} className="@xl:hidden" />
+              <Line small width={widthOf(row, 45, 90)} />
             </span>
-            <Line small width={64} className="@max-xl:hidden" />
+            <Line small width={64} className="h-5 @max-xl:hidden" />
           </div>
         </div>
       ))}

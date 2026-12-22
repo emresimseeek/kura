@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -61,6 +62,24 @@ func TestNormalize(t *testing.T) {
 	} {
 		if got := store.Normalize(in); got != want {
 			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The words that are marked have to be those that were indexed.
+func TestEachWordFollowsNormalize(t *testing.T) {
+	for _, in := range []string{"İstanbul IŞIK ılık", "NOVA-12: Çağrı!", "cafe\u0301 ½ ﬁne 한국어 x²", "\u0301a\xffb", ""} {
+		var words []string
+		last := 0
+		store.EachWord(in, func(word []byte, start, end int) {
+			if start < 0 || end > len(in) || start >= end || end < last {
+				t.Errorf("%q: %q stands at %d to %d", in, word, start, end)
+			}
+			last = end
+			words = append(words, string(word))
+		})
+		if got, want := strings.Join(words, " "), store.Normalize(in); got != want {
+			t.Errorf("EachWord(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

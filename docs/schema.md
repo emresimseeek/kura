@@ -192,3 +192,4 @@ text: (kind, id) PK, workspace_id, project_id, issue_id, page_id, title, body.
 
 Text is normalized in Go before indexing and before querying, including the
 Turkish dotted and dotless i, so both databases return the same matches.
+The sentence shown with a hit is cut in Go from the original text, which the index does not have.

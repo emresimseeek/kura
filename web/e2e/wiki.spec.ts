@@ -371,4 +371,5 @@ test("says in the search results that a page is in the workspace wiki", async ({
   await page.goto(`/w/${slug}/search?q=How we work&kind=page`);
   const hit = page.getByRole("button", { name: /How we work/ }).first();
   await expect(hit).toContainText("Workspace wiki");
+  await expect(hit.locator("mark").first()).toHaveText("How");
 });

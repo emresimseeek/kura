@@ -347,6 +347,19 @@ func deref(p *string) string {
 	return *p
 }
 
+// marked writes a passage with the words that were found in **.
+func marked(parts []service.TextPart) string {
+	var b strings.Builder
+	for _, p := range parts {
+		if p.Match {
+			b.WriteString("**" + p.Text + "**")
+		} else {
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
+}
+
 // at formats a time in milliseconds as ISO 8601.
 func at(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
 

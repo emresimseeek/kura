@@ -62,6 +62,8 @@ All notable changes are listed here. The format follows
   and `remove` for finished ones to leave out.
 - Moving several issues to the trash can be undone, like a single one. `POST /issues/bulk` takes
   `action: "restore"`.
+- Search shows the sentence that was found, with the words marked, on its page and in the command menu.
+  Agents get it too, so they can tell which result to open.
 
 ### Changed
 

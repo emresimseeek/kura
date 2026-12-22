@@ -1124,6 +1124,12 @@ export interface TemplateInput {
 
 export type SearchKind = "issue" | "page" | "comment";
 
+/** A piece of a text. match says that it is a word that was found. */
+export interface TextPart {
+  text: string;
+  match?: boolean;
+}
+
 export interface SearchResult {
   kind: SearchKind;
   id: string;
@@ -1133,6 +1139,10 @@ export interface SearchResult {
   page_id?: string;
   project_id?: string;
   status_id?: string;
+  /** The title, when words of the search stand in it. */
+  title_parts?: TextPart[];
+  /** The sentence of the text that was found. */
+  passage?: TextPart[];
 }
 
 export interface Notification {

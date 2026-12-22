@@ -126,6 +126,8 @@ change came through MCP.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`.
   `filter` starts from a filter that somebody saved in the web app.
+- `search` gives the sentence that matched as `passage`, with the words in `**`. Often that is enough
+  to know which result to open. It is missing when only the title matched.
 - `get_task` with `include` adds the newest handover note, the comments, the open tasks that
   block it and the start of the linked pages. The whole answer then stays within about 12
   KB, and `cut` says what was shortened and which tool reads the rest.

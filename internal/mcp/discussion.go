@@ -447,10 +447,10 @@ func (t *toolset) discussion() {
 	type search struct {
 		Query     string `json:"query" jsonschema:"words, or a task key"`
 		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
-		Project   string `json:"project,omitempty" jsonschema:"search only this project and its wiki"`
+		Project   string `json:"project,omitempty" jsonschema:"only this project and its wiki"`
 		Kind      string `json:"kind,omitempty" jsonschema:"task, page or comment"`
 	}
-	add(t, "search", reads, "Find tasks, wiki pages and comments by words.",
+	add(t, "search", reads, "Find tasks, wiki pages and comments by words. passage is the sentence found, the words in **.",
 		func(ctx context.Context, c *call, in search) (any, error) {
 			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
 			switch in.Kind {
@@ -486,13 +486,14 @@ func (t *toolset) discussion() {
 				TaskID    string `json:"task_id,omitempty"`
 				PageID    string `json:"page_id,omitempty"`
 				ProjectID string `json:"project_id,omitempty"`
+				Passage   string `json:"passage,omitempty"`
 			}
 			out := []hit{}
 			for _, h := range hits {
 				if h.Kind == "issue" {
 					h.Kind = "task"
 				}
-				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID)})
+				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID), marked(h.Passage)})
 			}
 			return map[string]any{"results": out}, nil
 		})

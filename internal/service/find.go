@@ -233,6 +233,10 @@ type SearchHit struct {
 	PageID    *string `db:"page_id" json:"page_id,omitempty"`
 	ProjectID *string `db:"project_id" json:"project_id,omitempty"`
 	StatusID  *string `db:"status_id" json:"status_id,omitempty"`
+	// TitleParts is the title in pieces, when words of the search stand in it.
+	TitleParts []TextPart `db:"-" json:"title_parts,omitempty"`
+	// Passage is the sentence of the text that was found.
+	Passage []TextPart `db:"-" json:"passage,omitempty"`
 }
 
 const maxHits = 50
@@ -328,15 +332,62 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 		WHERE `+strings.Join(f.parts, " AND ")+` ORDER BY `+order+`, d.id LIMIT 50`, f.args...); err != nil {
 		return nil, err
 	}
+	byKey := len(out)
 	for _, h := range hits {
 		if len(out) == maxHits {
 			break
 		}
-		if len(out) == 0 || h.ID != out[0].ID {
+		if byKey == 0 || h.ID != out[0].ID {
 			out = append(out, h)
 		}
 	}
-	return out, nil
+	return out, showFound(ctx, q, out[byKey:], store.SearchWords(in.Q))
+}
+
+// showFound adds to each hit where the words stand in its title and text. The
+// index has only normalized words, so the texts are read as they were written.
+func showFound(ctx context.Context, q *store.Q, hits []SearchHit, words []string) error {
+	if len(hits) == 0 {
+		return nil
+	}
+	ids := map[string][]string{}
+	for _, h := range hits {
+		ids[h.Kind] = append(ids[h.Kind], h.ID)
+	}
+	var issues, pages, comments filter
+	issues.in("id", ids["issue"])
+	pages.in("id", ids["page"])
+	comments.in("id", ids["comment"])
+	var rows []struct {
+		ID   string `db:"id"`
+		Body string `db:"body"`
+	}
+	if err := q.Select(ctx, &rows, `SELECT id, description AS body FROM issues WHERE `+issues.String()+`
+		UNION ALL SELECT id, body FROM pages WHERE `+pages.String()+`
+		UNION ALL SELECT id, body FROM comments WHERE `+comments.String(),
+		slices.Concat(issues.args, pages.args, comments.args)...); err != nil {
+		return err
+	}
+	texts := make(map[string]string, len(rows))
+	for _, r := range rows {
+		texts[r.ID] = r.Body
+	}
+	for i := range hits {
+		h, least := &hits[i], 1
+		// The title of a comment is that of its issue or page, where nothing was looked for.
+		if h.Kind != "comment" {
+			found := findWords(h.Title, words)
+			if len(found) > 0 {
+				h.TitleParts = markWords(h.Title, 0, len(h.Title), found)
+			}
+			// A title with all the words says enough. Some of them in the text add nothing.
+			if distinct(found) == len(words) {
+				least = len(words)
+			}
+		}
+		h.Passage = passage(texts[h.ID], words, least)
+	}
+	return nil
 }
 
 // Notifications

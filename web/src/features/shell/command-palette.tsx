@@ -25,6 +25,7 @@ import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { SearchResult } from "@/api/types";
 import { StatusIcon } from "@/components/issue-icons";
+import { Marked } from "@/components/marked";
 import { ProjectIcon } from "@/components/project-icon";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
@@ -185,20 +186,30 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                   key={`${result.kind}-${result.id}`}
                   value={hitValue(result)}
                   forceMount
+                  className="items-start"
                   onSelect={() => {
                     onClose();
                     openResult(result);
                   }}
                 >
-                  <Icon aria-label={t(`common.palette.${result.kind}`)} />
+                  <Icon aria-label={t(`common.palette.${result.kind}`)} className="mt-0.5" />
                   {/* A page has no key and no status. Their places stay, so that titles line up. */}
-                  <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
+                  <span className="min-w-16 shrink-0 text-muted-foreground text-xs/5 tabular-nums">
                     {result.key}
                   </span>
-                  <span className="flex size-4 shrink-0">
+                  <span className="mt-0.5 flex size-4 shrink-0">
                     {status && <StatusIcon status={status} decorative />}
                   </span>
-                  <span className="min-w-0 truncate">{result.title}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">
+                      {result.title_parts ? <Marked parts={result.title_parts} /> : result.title}
+                    </span>
+                    {result.passage && (
+                      <span className="block wrap-anywhere text-muted-foreground text-xs">
+                        <Marked parts={result.passage} />
+                      </span>
+                    )}
+                  </span>
                 </CommandItem>
               );
             })}

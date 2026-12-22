@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -15,14 +16,12 @@ func Normalize(s string) string {
 	b.Grow(len(s))
 	space := true
 	for _, r := range norm.NFKD.String(s) {
-		switch {
-		case r == 'ı' || r == 'İ':
-			r = 'i'
-		case unicode.Is(unicode.Mn, r):
+		r, accent := folded(r)
+		if accent {
 			continue
 		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(unicode.ToLower(r))
+		if r != 0 {
+			b.WriteRune(r)
 			space = false
 		} else if !space {
 			b.WriteByte(' ')
@@ -30,6 +29,69 @@ func Normalize(s string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// folded returns the letter or digit that stands for r in the index, or 0 for
+// what parts words. An accent does neither.
+func folded(r rune) (out rune, accent bool) {
+	switch {
+	case r == 'ı' || r == 'İ':
+		return 'i', false
+	case unicode.Is(unicode.Mn, r):
+		return 0, true
+	case unicode.IsLetter(r) || unicode.IsDigit(r):
+		return unicode.ToLower(r), false
+	}
+	return 0, false
+}
+
+// EachWord calls yield with every word of s as Normalize writes it, and with
+// the bytes of s it stands for. The word is only valid during the call.
+func EachWord(s string, yield func(word []byte, start, end int)) {
+	var word, letters []byte
+	start, end := 0, 0
+	flush := func() {
+		if len(word) > 0 {
+			yield(word, start, end)
+			word = word[:0]
+		}
+	}
+	for i, r := range s {
+		// Most letters need no tables. Texts can be long.
+		if r < utf8.RuneSelf {
+			if 'A' <= r && r <= 'Z' {
+				r += 'a' - 'A'
+			}
+			if 'a' <= r && r <= 'z' || '0' <= r && r <= '9' {
+				if len(word) == 0 {
+					start = i
+				}
+				word, end = append(word, byte(r)), i+1
+			} else {
+				flush()
+			}
+			continue
+		}
+		size := utf8.RuneLen(r)
+		letters = norm.NFKD.AppendString(letters[:0], string(r))
+		for _, l := range string(letters) {
+			l, accent := folded(l)
+			switch {
+			case accent:
+				if len(word) > 0 {
+					end = i + size
+				}
+			case l == 0:
+				flush()
+			default:
+				if len(word) == 0 {
+					start = i
+				}
+				word, end = utf8.AppendRune(word, l), i+size
+			}
+		}
+	}
+	flush()
 }
 
 type SearchDoc struct {
@@ -57,15 +119,19 @@ func (q *Q) UnindexDoc(ctx context.Context, kind, id string) error {
 	return q.Exec(ctx, `DELETE FROM search_documents WHERE kind = ? AND id = ?`, kind, id)
 }
 
+// SearchWords returns the words that a search for input looks for. A text has
+// to have a word that starts with each of them.
+func SearchWords(input string) []string {
+	words := strings.Fields(Normalize(input))
+	return words[:min(len(words), 12)]
+}
+
 // SearchClause returns SQL for matching search_documents d by word prefixes,
 // with its argument and an ORDER BY expression. ok is false for empty input.
 func (q *Q) SearchClause(input string) (join, where, order string, arg any, ok bool) {
-	words := strings.Fields(Normalize(input))
+	words := SearchWords(input)
 	if len(words) == 0 {
 		return "", "", "", nil, false
-	}
-	if len(words) > 12 {
-		words = words[:12]
 	}
 	if q.Dialect == SQLite {
 		for i, w := range words {
