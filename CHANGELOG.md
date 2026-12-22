@@ -9,14 +9,16 @@ All notable changes are listed here. The format follows
 ### Added
 
 - A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
-  and date, with the numbers shown before. Labels, milestones, people and comments come along, nobody is notified, and
-  Kura writes nothing back. An issue says where it is from and when GitHub still has it open.
+  and date, with the numbers shown before, and a warning when more people can read the project than the repository.
+  Labels, milestones, people and comments come along, nobody is notified, and Kura writes nothing back. An issue says
+  where it is from and when GitHub still has it open. In another project it gets nothing more from there.
 - Titles and texts of such issues can be changed here; a later one from GitHub is then only offered, side by side. An
   issue that is closed there is finished here by the rules of the project. "Take over completely" ends the connection
   for one issue.
 - Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
   somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there.
-  No list, search, export, key or agent sees them before, and later changes to them wait again.
+  No list, search, export, key or agent sees them before, and later changes to them wait again. At most 50 comments
+  wait for each issue; the next ones come when these are decided.
 - An agent does not choose an accepted issue of a stranger as its next task by itself. `claim_task` with its key answers
   `approval_needed` until a person assigns it to the agent or approves.
 - A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
@@ -25,8 +27,8 @@ All notable changes are listed here. The format follows
   ones on top of the list. Agents do the same with the relation `duplicates`.
 - The standard of an issue type can ask for proof before an issue is done, with four switches that are off at first: how it
   was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
-  work. They hold for every way to done, also for agents, in bulk, by way of another project and when a pull request is
-  merged. People can go on with a reason, which stands in the history.
+  work. They hold for every way to done, also for agents, in bulk and when a pull request is merged, and an agent does
+  not get around them with another type or project. People can go on with a reason, which stands in the history.
 - After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
   button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
 

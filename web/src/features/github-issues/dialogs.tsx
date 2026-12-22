@@ -189,14 +189,12 @@ export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose
         </DialogHeader>
         <DialogBody>
           {waiting ? (
-            <>
-              <ul className="grid grid-cols-1 gap-6">
-                {waiting.map((comment) => (
-                  <Waiting key={comment.id} projectId={issue.project_id} comment={comment} />
-                ))}
-              </ul>
+            <ul className="grid grid-cols-1 gap-6">
+              {waiting.map((comment) => (
+                <Waiting key={comment.id} projectId={issue.project_id} comment={comment} />
+              ))}
               {there.data?.more_comments && <MoreComments />}
-            </>
+            </ul>
           ) : there.isError ? (
             <ErrorState error={there.error} onRetry={() => void there.refetch()} />
           ) : (

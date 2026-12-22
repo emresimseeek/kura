@@ -268,8 +268,8 @@ function BoxIssue({
                     }
                   />
                 ))}
+                {issue.more_comments && <MoreComments />}
               </ul>
-              {issue.more_comments && <MoreComments />}
             </Section>
           )}
         </article>
