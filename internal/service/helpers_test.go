@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"log/slog"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
 )
+
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 // env is a server with one workspace and one project, both made by owner.
 type env struct {
@@ -45,6 +48,8 @@ func newService(t *testing.T, db *store.DB) *Service {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Hashes are strong because they are slow. TestPasswordCost has the real ones.
+	s.hashMemory = 64
 	return s
 }
 

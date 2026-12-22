@@ -6,23 +6,60 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
 
+// Main runs the tests of a package and then removes what they shared. Packages
+// that use Each call it from TestMain.
+func Main(m *testing.M) int {
+	inMain = true
+	defer func() {
+		if template.name != "" {
+			if err := onServer(context.Background(), dropDatabase(template.name)); err != nil {
+				fmt.Fprintln(os.Stderr, "drop the template:", err)
+			}
+		}
+	}()
+	return m.Run()
+}
+
+var inMain bool
+
 // Each runs fn on SQLite, and on PostgreSQL when KURA_TEST_POSTGRES_URL points
-// at a server where databases may be created.
+// at a server where databases may be created. The tables are there already. The
+// test runs beside others, so all it shares with them is the program.
 func Each(t *testing.T, fn func(t *testing.T, db *store.DB)) {
+	t.Helper()
+	if !inMain {
+		t.Fatal("the package needs a TestMain that calls storetest.Main")
+	}
+	t.Parallel()
 	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
 		t.Run(string(d), func(t *testing.T) {
 			t.Parallel()
-			db := Empty(t, d)
-			if err := db.Migrate(t.Context()); err != nil {
+			if d == store.Postgres {
+				serverOrSkip(t)
+				name, err := migratedTemplate()
+				if err != nil {
+					t.Fatal(err)
+				}
+				fn(t, postgres(t, name))
+				return
+			}
+			raw, err := migratedFile()
+			if err != nil {
 				t.Fatal(err)
 			}
-			fn(t, db)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, fileName), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			fn(t, sqlite(t, dir))
 		})
 	}
 }
@@ -32,13 +69,71 @@ func Each(t *testing.T, fn func(t *testing.T, db *store.DB)) {
 func Empty(t *testing.T, d store.Dialect) *store.DB {
 	t.Helper()
 	if d == store.Postgres {
-		admin := os.Getenv("KURA_TEST_POSTGRES_URL")
-		if admin == "" {
-			t.Skip("KURA_TEST_POSTGRES_URL is not set")
-		}
-		return postgres(t, admin)
+		serverOrSkip(t)
+		return postgres(t, "template1")
 	}
-	db, err := store.Open(t.Context(), "", t.TempDir())
+	return sqlite(t, t.TempDir())
+}
+
+// fileName is how store.Open calls the database in its folder.
+const fileName = "kura.db"
+
+// migratedFile is a SQLite database with all tables. The migrations run once,
+// and each test gets a copy.
+var migratedFile = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "kura-test-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if err := migrated("", dir); err != nil {
+		return nil, err
+	}
+	// Closing it has put everything into the one file.
+	if _, err := os.Stat(filepath.Join(dir, fileName+"-wal")); !os.IsNotExist(err) {
+		return nil, fmt.Errorf("the database is still open: %w", err)
+	}
+	return os.ReadFile(filepath.Join(dir, fileName))
+})
+
+// template is the same for PostgreSQL: the server copies it for each test.
+var template struct {
+	once sync.Once
+	name string
+	err  error
+}
+
+func migratedTemplate() (string, error) {
+	template.once.Do(func() {
+		name := newName()
+		if template.err = onServer(context.Background(), "CREATE DATABASE "+name); template.err != nil {
+			return
+		}
+		template.name = name
+		var address string
+		if address, template.err = addressOf(name); template.err == nil {
+			template.err = migrated(address, "")
+		}
+	})
+	return template.name, template.err
+}
+
+func migrated(address, dir string) error {
+	ctx := context.Background()
+	db, err := store.Open(ctx, address, dir)
+	if err != nil {
+		return err
+	}
+	err = db.Migrate(ctx)
+	if closed := db.Close(); err == nil {
+		err = closed
+	}
+	return err
+}
+
+func sqlite(t *testing.T, dir string) *store.DB {
+	t.Helper()
+	db, err := store.Open(t.Context(), "", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,31 +141,57 @@ func Empty(t *testing.T, d store.Dialect) *store.DB {
 	return db
 }
 
-func postgres(t *testing.T, admin string) *store.DB {
+func postgres(t *testing.T, from string) *store.DB {
 	t.Helper()
-	root, err := store.Open(t.Context(), admin, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := "kura_test_" + strings.ReplaceAll(store.NewID(), "-", "")
-	if err := root.Q().Exec(t.Context(), "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + name
-	db, err := store.Open(t.Context(), u.String(), "")
-	if err != nil {
+	name := newName()
+	if err := onServer(t.Context(), "CREATE DATABASE "+name+" TEMPLATE "+from); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		db.Close()
-		if err := root.Q().Exec(context.Background(), fmt.Sprintf("DROP DATABASE %s WITH (FORCE)", name)); err != nil {
+		if err := onServer(context.Background(), dropDatabase(name)); err != nil {
 			t.Error(err)
 		}
-		root.Close()
 	})
+	address, err := addressOf(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), address, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+func serverAddress() string { return os.Getenv("KURA_TEST_POSTGRES_URL") }
+
+func serverOrSkip(t *testing.T) {
+	t.Helper()
+	if serverAddress() == "" {
+		t.Skip("KURA_TEST_POSTGRES_URL is not set")
+	}
+}
+
+func newName() string { return "kura_test_" + strings.ReplaceAll(store.NewID(), "-", "") }
+
+func dropDatabase(name string) string { return "DROP DATABASE " + name + " WITH (FORCE)" }
+
+func addressOf(name string) (string, error) {
+	u, err := url.Parse(serverAddress())
+	if err != nil {
+		return "", err
+	}
+	u.Path = "/" + name
+	return u.String(), nil
+}
+
+// onServer runs a statement outside of the databases of the tests.
+func onServer(ctx context.Context, statement string) error {
+	db, err := store.Open(ctx, serverAddress(), "")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.Q().Exec(ctx, statement)
 }

@@ -54,7 +54,9 @@ type Service struct {
 	limits, daily *limiter
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
-	calls              callLog
+	// hashMemory is what a new password hash needs, in KiB.
+	hashMemory uint32
+	calls      callLog
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -83,7 +85,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1),
 		clock: time.Now, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
-		importing: make(chan struct{}, 1),
+		importing: make(chan struct{}, 1), hashMemory: argonMemory,
 	}, nil
 }
 

@@ -2,12 +2,15 @@ package store_test
 
 import (
 	"math/rand/v2"
+	"os"
 	"sort"
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
 )
+
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 func TestRankBetween(t *testing.T) {
 	ranks := []string{}

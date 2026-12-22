@@ -98,18 +98,20 @@ func TestSecondFactorDay(t *testing.T) {
 }
 
 func TestEmailLookupLimit(t *testing.T) {
-	for _, smtp := range []string{"", "smtp://127.0.0.1:1"} {
-		each(t, func(t *testing.T, e *env) {
-			e.Cfg.SMTPURL = smtp
-			mia := e.person("Mia")
-			ask := func(email string) error {
-				return skip(e.UpdateMe(t.Context(), mia, ProfileInput{Email: &email}))
-			}
-			for range 4 {
-				e.refused(ask("olga-owner@example.com"), "exists")
-			}
-			e.refused(ask("olga-owner@example.com"), "rate_limited")
-			e.refused(ask("nobody@example.com"), "rate_limited")
+	for name, smtp := range map[string]string{"without mail": "", "with mail": "smtp://127.0.0.1:1"} {
+		t.Run(name, func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				e.Cfg.SMTPURL = smtp
+				mia := e.person("Mia")
+				ask := func(email string) error {
+					return skip(e.UpdateMe(t.Context(), mia, ProfileInput{Email: &email}))
+				}
+				for range 4 {
+					e.refused(ask("olga-owner@example.com"), "exists")
+				}
+				e.refused(ask("olga-owner@example.com"), "rate_limited")
+				e.refused(ask("nobody@example.com"), "rate_limited")
+			})
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/base32"
 	"io"
 	"net/http"
@@ -66,6 +67,14 @@ func TestSetupOnce(t *testing.T) {
 		_, _, err := e.Setup(t.Context(), in, "", "")
 		e.refused(err, "already_set_up")
 	})
+}
+
+func TestPasswordCost(t *testing.T) {
+	s := must(New(nil, config.Config{SecretKey: bytes.Repeat([]byte{7}, 32)}, nil, "test"))(t)
+	hash := s.hashPassword(password)
+	if !strings.HasPrefix(hash, "$argon2id$v=19$m=19456,t=2,p=1$") || !s.checkPassword(hash, password) || s.checkPassword(hash, password+"x") {
+		t.Errorf("the hash is %s", hash)
+	}
 }
 
 func TestTwoFactor(t *testing.T) {
