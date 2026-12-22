@@ -19,11 +19,15 @@ import (
 // a long time without a look, give one for the project.
 const movesAtOnce = 20
 
+// restoredSQL has the conditions of the index events_restored, because the history grows
+// without an end.
+const restoredSQL = `SELECT MAX(created_at) FROM events WHERE project_id = ? AND kind = 'project.updated' AND field = 'archived_at' AND new_value IS NULL`
+
 // movesSince is from when on pull requests move the issues of a project. What happened
 // while it was archived moves nothing either.
 func movesSince(ctx context.Context, q *store.Q, pr ProjectRepo) (int64, error) {
 	var back *int64
-	err := q.Get(ctx, &back, `SELECT MAX(created_at) FROM events WHERE project_id = ? AND kind = 'project.updated' AND field = 'archived_at' AND new_value IS NULL`, pr.ProjectID)
+	err := q.Get(ctx, &back, restoredSQL, pr.ProjectID)
 	if err != nil || back == nil {
 		return pr.EnabledAt, err
 	}

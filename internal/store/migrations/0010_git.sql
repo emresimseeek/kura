@@ -201,6 +201,10 @@ CREATE TABLE release_changes (
 );
 CREATE INDEX release_changes_change ON release_changes (change_id);
 
+-- When a project came back from the archive, because pull requests from before that move
+-- no issues.
+CREATE INDEX events_restored ON events (project_id, created_at) WHERE kind = 'project.updated' AND field = 'archived_at' AND new_value IS NULL;
+
 -- Who wrote the notes: somebody here, Kura from the finished issues, or GitHub.
 -- What is there already counts as written by somebody, so nothing replaces it.
 ALTER TABLE releases ADD COLUMN notes_from TEXT NOT NULL DEFAULT 'own' CHECK (notes_from IN ('own', 'draft', 'github'));

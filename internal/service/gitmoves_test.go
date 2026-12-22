@@ -45,6 +45,25 @@ func TestRefusedMove(t *testing.T) {
 	}
 }
 
+// It is asked for whenever somebody adds an address, so it must not read the whole history.
+func TestRestoredHasAnIndex(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("PostgreSQL chooses by the size of the table")
+		}
+		var plan []struct {
+			ID      int    `db:"id"`
+			Parent  int    `db:"parent"`
+			NotUsed int    `db:"notused"`
+			Detail  string `db:"detail"`
+		}
+		e.ok(e.DB.Q().Select(t.Context(), &plan, "EXPLAIN QUERY PLAN "+restoredSQL, e.p.ID))
+		if got := fmt.Sprint(plan); !strings.Contains(got, "events_restored") {
+			t.Errorf("the plan: %s", got)
+		}
+	})
+}
+
 // moving lets pull requests move the issues of the project.
 func (r *reading) moving() *reading {
 	r.sql(`UPDATE project_repos SET opened_status_id = ?, merged_status_id = ? WHERE id = ?`, r.p.status("In Progress"), r.p.status("Done"), r.link)
