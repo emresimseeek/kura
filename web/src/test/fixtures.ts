@@ -79,6 +79,7 @@ export function makeProject(values: Partial<Project> = {}): Project {
     visibility: "workspace",
     sprints_enabled: false,
     agent_approval: false,
+    release_auto: false,
     standards: "inherit",
     standards_enabled: false,
     rank: "a",

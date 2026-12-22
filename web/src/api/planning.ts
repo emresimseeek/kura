@@ -11,6 +11,7 @@ import { api } from "./client";
 import { keys } from "./keys";
 import type {
   Burndown,
+  ChangedRelease,
   ImportResult,
   NotificationKind,
   NotificationList,
@@ -52,10 +53,10 @@ function refreshPlanning(queryClient: QueryClient, workspaceId: string, projectI
   ]);
 }
 
-function usePlanningChange<Input>(
+function usePlanningChange<Input, Output>(
   workspaceId: string,
   projectId: string,
-  mutationFn: (input: Input) => Promise<unknown>,
+  mutationFn: (input: Input) => Promise<Output>,
 ) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -117,6 +118,42 @@ export function useSaveRelease(workspaceId: string, projectId: string) {
     ({ id, input }: { id?: string; input: ReleaseInput }) =>
       id ? api.patch(`/releases/${id}`, input) : api.post(`/projects/${projectId}/releases`, input),
   );
+}
+
+export interface ReleaseIssuesInput {
+  id: string;
+  /** Keys or IDs, at most 500 at once. The same for remove. */
+  add?: string[];
+  remove?: string[];
+  /** Also adds the finished issues that are in no release, those of release_id none and category done. */
+  add_done?: boolean;
+}
+
+export function useChangeReleaseIssues(workspaceId: string, projectId: string) {
+  return usePlanningChange(workspaceId, projectId, ({ id, ...input }: ReleaseIssuesInput) =>
+    api.post<ChangedRelease>(`/releases/${id}/issues`, input),
+  );
+}
+
+/**
+ * Releases a planned release. Its open issues move to another planned one, or out of it with "none".
+ * They stay when moveOpenTo is left out.
+ */
+export function useShipRelease(workspaceId: string, projectId: string) {
+  return usePlanningChange(
+    workspaceId,
+    projectId,
+    ({ id, moveOpenTo }: { id: string; moveOpenTo?: string }) =>
+      api.post<Release>(`/releases/${id}/release`, { move_open_to: moveOpenTo }),
+  );
+}
+
+/** Drafts notes from the finished issues of a release. Nothing is saved. */
+export function useDraftReleaseNotes() {
+  return useMutation({
+    mutationFn: async (id: string) =>
+      (await api.get<{ notes: string }>(`/releases/${id}/notes`)).notes,
+  });
 }
 
 /** Puts a sprint or release after another one, or first with "". */

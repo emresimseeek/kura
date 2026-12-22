@@ -542,7 +542,7 @@ var fieldTypes = map[string]string{
 	"kind": "id", "field": "string|null", "old_value": "value", "new_value": "value", "token": "id", "secret": "id",
 
 	"is_admin": "boolean", "has_password": "boolean", "two_factor": "boolean", "current": "boolean",
-	"sprints_enabled": "boolean", "agent_approval": "boolean", "required": "boolean", "watching": "boolean",
+	"sprints_enabled": "boolean", "agent_approval": "boolean", "release_auto": "boolean", "required": "boolean", "watching": "boolean",
 	"is_shared": "boolean", "ok": "boolean", "configured": "boolean", "password": "boolean", "google": "boolean",
 	"github": "boolean", "enabled": "boolean",
 

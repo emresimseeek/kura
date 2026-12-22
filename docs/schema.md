@@ -59,7 +59,7 @@ name of a tool or the pattern of a path, never a path itself, and no arguments o
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), standards (`inherit`, `on`, `off`), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), standards (`inherit`, `on`, `off`), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
 | `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
 | `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), created_at, updated_at; unique (workspace_id, type_key) |
@@ -87,7 +87,7 @@ whose field is gone is ignored. docs/api.md, "Standards", has the rules.
 | `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), created_by, created_at |
 | `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank, created_at |
 | `releases` | id, project_id, name, notes, state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
-| `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`). Version 1 uses only `fixes` |
+| `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`; only `fixes` is used), automatic (default false). True when a finished issue joined by itself; reopening then takes it out again |
 | `time_entries` | id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at |
 | `custom_fields` | id, project_id, name, type (`text`, `number`, `date`, `checkbox`, `select`, `multi_select`, `user`, `url`), options, hidden_options (JSON, default `[]`), default_value, required, rank |
 | `custom_field_values` | (issue_id, field_id) PK, value (JSON) |

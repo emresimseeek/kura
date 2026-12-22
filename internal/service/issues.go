@@ -429,7 +429,7 @@ type IssueFilter struct {
 	LabelID      []string `query:"label_id"`
 	SprintID     []string `query:"sprint_id" doc:"Sprint IDs, none or active"`
 	ParentID     []string `query:"parent_id" doc:"Issue IDs or none"`
-	ReleaseID    []string `query:"release_id"`
+	ReleaseID    []string `query:"release_id" doc:"Release IDs or none"`
 	DueFrom      string   `query:"due_from"`
 	DueTo        string   `query:"due_to"`
 	DueDate      string   `query:"due_date" enum:"none,any" doc:"Without or with a due date"`
@@ -579,7 +579,16 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 			return column("i.sprint_id", true)(alt, values)
 		}},
 		{in.ParentID, column(parentColumn, true)},
-		{in.ReleaseID, inTable("issue_releases", "release_id")},
+		{in.ReleaseID, func(alt *filter, values []string) error {
+			if slices.Contains(values, "none") {
+				alt.add("NOT EXISTS (SELECT 1 FROM issue_releases ir WHERE ir.issue_id = i.id)")
+				values = slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "none" })
+			}
+			if len(values) == 0 {
+				return nil
+			}
+			return inTable("issue_releases", "release_id")(alt, values)
+		}},
 	} {
 		if err := f.choice(c.values, c.build); err != nil {
 			return err
@@ -1182,16 +1191,16 @@ func (s *Service) setIssueParts(ctx context.Context, q *store.Q, p Project, is I
 	}
 	for _, set := range []struct {
 		ids                                 *[]string
-		field, current, clear, owner, table string
+		field, current, leave, owner, table string
 		columns, message                    string
 		scope                               string
 		tail                                []any
 	}{
 		{ids: in.LabelIDs, field: "label_ids", current: `SELECT label_id FROM issue_labels WHERE issue_id = ? ORDER BY label_id`,
-			clear: `DELETE FROM issue_labels WHERE issue_id = ?`, owner: `SELECT id FROM labels WHERE workspace_id = ?`, scope: p.WorkspaceID,
+			leave: `DELETE FROM issue_labels WHERE issue_id = ? AND label_id = ?`, owner: `SELECT id FROM labels WHERE workspace_id = ?`, scope: p.WorkspaceID,
 			table: "issue_labels", columns: "issue_id, label_id", message: "A label is not in this workspace"},
 		{ids: in.ReleaseIDs, field: "release_ids", current: `SELECT release_id FROM issue_releases WHERE issue_id = ? AND kind = 'fixes' ORDER BY release_id`,
-			clear: `DELETE FROM issue_releases WHERE issue_id = ? AND kind = 'fixes'`, owner: `SELECT id FROM releases WHERE project_id = ?`, scope: p.ID,
+			leave: `DELETE FROM issue_releases WHERE issue_id = ? AND release_id = ? AND kind = 'fixes'`, owner: `SELECT id FROM releases WHERE project_id = ?`, scope: p.ID,
 			table: "issue_releases", columns: "issue_id, release_id, kind", tail: []any{"fixes"}, message: "A release is not in this project"},
 	} {
 		if set.ids == nil {
@@ -1208,10 +1217,19 @@ func (s *Service) setIssueParts(ctx context.Context, q *store.Q, p Project, is I
 		if slices.Equal(before, after) {
 			continue
 		}
-		if err := q.Exec(ctx, set.clear, is.ID); err != nil {
-			return nil, err
+		// Those that stay keep their row, which may say how it came about.
+		for _, id := range before {
+			if slices.Contains(after, id) {
+				continue
+			}
+			if err := q.Exec(ctx, set.leave, is.ID, id); err != nil {
+				return nil, err
+			}
 		}
 		for _, id := range after {
+			if slices.Contains(before, id) {
+				continue
+			}
 			if !slices.Contains(allowed, id) {
 				return nil, invalid(set.message)
 			}

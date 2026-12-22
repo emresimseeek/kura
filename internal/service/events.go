@@ -37,7 +37,8 @@ type Event struct {
 
 	// Mentions are the users newly named in the text this event is about.
 	Mentions []string `db:"-" json:"-"`
-	// Quiet events notify nobody.
+	// Quiet events notify nobody. They belong to a change of many issues, and
+	// open browsers hear of all of them in one message about the project.
 	Quiet bool `db:"-" json:"-"`
 	// Ref is the comment, sprint or release behind the event, and Texts are the
 	// texts it changed when Field does not say so. Only webhooks tell them.
@@ -85,6 +86,11 @@ func (c *changes) addText(e Event, field, before, after string) {
 // record writes events to the history, notifies people, queues webhooks and,
 // after the commit, tells open browsers. Everyone hears only what they can read.
 func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Event) error {
+	joined, err := followReleases(ctx, q, a, events)
+	if err != nil {
+		return err
+	}
+	events = slices.Concat(events, joined)
 	type subject struct{ workspace, project, page, kind string }
 	known := map[subject]map[string]bool{}
 	sent := map[live.Message]bool{}
@@ -94,7 +100,6 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 			about.kind = e.Kind
 		}
 		audience, ok := known[about]
-		var err error
 		if !ok {
 			if audience, err = s.readers(ctx, q, e); err != nil {
 				return err
@@ -130,8 +135,12 @@ func (s *Service) announce(ctx context.Context, q *store.Q, a Actor, e Event) er
 }
 
 func (e Event) message() live.Message {
-	return live.Message{Kind: e.Kind, WorkspaceID: e.WorkspaceID, ProjectID: deref(e.ProjectID), IssueID: deref(e.IssueID),
+	m := live.Message{Kind: e.Kind, WorkspaceID: e.WorkspaceID, ProjectID: deref(e.ProjectID), IssueID: deref(e.IssueID),
 		PageID: deref(e.PageID), ActorID: deref(e.ActorID)}
+	if e.Quiet {
+		m.IssueID = ""
+	}
+	return m
 }
 
 func (s *Service) publish(q *store.Q, m live.Message, audience map[string]bool) {

@@ -6,6 +6,10 @@ import (
 	"github.com/emresimseeek/kura/internal/service"
 )
 
+type releaseNotes struct {
+	Notes string `json:"notes"`
+}
+
 func registerPlanning(r *router) {
 	type sprintBody struct {
 		IDPath
@@ -53,6 +57,33 @@ func registerPlanning(r *router) {
 	})
 	route(r, "PATCH", "/releases/{id}", "Update a release", func(ctx context.Context, a service.Actor, in *releaseBody) (service.Release, error) {
 		return r.s.UpdateRelease(ctx, a, in.ID, in.Body)
+	})
+	route(r, "GET", "/releases/{id}", "Get a release", func(ctx context.Context, a service.Actor, in *IDPath) (service.Release, error) {
+		return r.s.Release(ctx, a, in.ID)
+	})
+	route(r, "POST", "/projects/{id}/releases/publish", "Publish a release", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.PublishInput
+	}) (service.PublishedRelease, error) {
+		return r.s.PublishRelease(ctx, a, in.ID, in.Body)
+	})
+	route(r, "POST", "/releases/{id}/release", "Release a planned release", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			MoveOpenTo string `json:"move_open_to,omitempty" doc:"Another planned release, or none. Open issues stay when absent"`
+		}
+	}) (service.Release, error) {
+		return r.s.ShipRelease(ctx, a, in.ID, in.Body.MoveOpenTo)
+	})
+	route(r, "POST", "/releases/{id}/issues", "Change the issues of a release", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.ReleaseIssuesInput
+	}) (service.ChangedRelease, error) {
+		return r.s.SetReleaseIssues(ctx, a, in.ID, in.Body)
+	})
+	route(r, "GET", "/releases/{id}/notes", "Draft the notes of a release", func(ctx context.Context, a service.Actor, in *IDPath) (releaseNotes, error) {
+		notes, err := r.s.ReleaseNotes(ctx, a, in.ID)
+		return releaseNotes{notes}, err
 	})
 	action(r, "DELETE", "/releases/{id}", "Delete a release", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteRelease(ctx, a, in.ID)

@@ -22,7 +22,9 @@ type Project struct {
 	NextIssueNumber int64  `db:"next_issue_number" json:"-"`
 	SprintsEnabled  bool   `db:"sprints_enabled" json:"sprints_enabled"`
 	AgentApproval   bool   `db:"agent_approval" json:"agent_approval"`
-	Standards       string `db:"standards" json:"standards" enum:"inherit,on,off"`
+	// ReleaseAuto lets finished issues join the next planned release.
+	ReleaseAuto bool   `db:"release_auto" json:"release_auto"`
+	Standards   string `db:"standards" json:"standards" enum:"inherit,on,off"`
 	// StandardsEnabled is what holds in the end, see standardsOnSQL.
 	StandardsEnabled bool   `db:"standards_enabled" json:"standards_enabled"`
 	Rank             string `db:"rank" json:"rank"`
@@ -194,6 +196,7 @@ type ProjectInput struct {
 	Visibility     *string `json:"visibility,omitempty" enum:"workspace,private,public"`
 	SprintsEnabled *bool   `json:"sprints_enabled,omitempty"`
 	AgentApproval  *bool   `json:"agent_approval,omitempty"`
+	ReleaseAuto    *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
 	Standards      *string `json:"standards,omitempty" enum:"inherit,on,off"`
 	Archived       *bool   `json:"archived,omitempty"`
 	AfterID        *string `json:"after_id,omitempty"`
@@ -248,6 +251,9 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	}
 	if in.AgentApproval != nil {
 		p.AgentApproval = *in.AgentApproval
+	}
+	if in.ReleaseAuto != nil {
+		p.ReleaseAuto = *in.ReleaseAuto
 	}
 	if in.Standards != nil {
 		if !oneOf(*in.Standards, "inherit", "on", "off") {
@@ -362,8 +368,8 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, standards, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, standards, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -470,6 +476,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "visibility", before.Visibility, p.Visibility)
 		events.add(e, "sprints_enabled", strconv.FormatBool(before.SprintsEnabled), strconv.FormatBool(p.SprintsEnabled))
 		events.add(e, "agent_approval", strconv.FormatBool(before.AgentApproval), strconv.FormatBool(p.AgentApproval))
+		events.add(e, "release_auto", strconv.FormatBool(before.ReleaseAuto), strconv.FormatBool(p.ReleaseAuto))
 		events.add(e, "standards", before.Standards, p.Standards)
 		events.add(e, "archived_at", timeText(before.ArchivedAt), timeText(p.ArchivedAt))
 		if p.Rank != before.Rank {
@@ -495,8 +502,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
+			release_auto = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {
@@ -1031,7 +1038,9 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 			events = append(events, e)
 		}
 		if kind := resolution(is.ResolvedAt != nil, to.Category == "done"); kind != "" {
-			events = append(events, issueEvent(p, is.ID, kind))
+			e := issueEvent(p, is.ID, kind)
+			e.Quiet = true
+			events = append(events, e)
 		}
 	}
 	return s.record(ctx, q, a, events...)

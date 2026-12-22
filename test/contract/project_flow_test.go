@@ -159,6 +159,13 @@ func TestSprintAndReports(t *testing.T) {
 	released := c.object(t, "PATCH", "/releases/"+str(release, "id"), obj{"state": "released"}, "Release")
 	same(t, "release", []any{num(released, "issue_count"), num(released, "done_count"), released["released_at"] != nil}, []any{1, 1, true})
 	c.send(t, "POST", path+"/releases", obj{"name": "1.0"}).refused(t, 409, "exists")
+	c.send(t, "POST", "/releases/"+str(release, "id")+"/release", obj{}).refused(t, 409, "wrong_state")
+	publish := answerOf("POST /projects/{id}/releases/publish")
+	body := obj{"name": "1.1", "issue_keys": []any{open["key"], "NOPE-1"}}
+	first := c.object(t, "POST", path+"/releases/publish", body, publish)
+	same(t, "published", []any{first["published"], first["state"], num(first, "issue_count"), first["skipped"]}, []any{true, "released", 1, []any{"NOPE-1"}})
+	again := c.object(t, "POST", path+"/releases/publish", body, publish)
+	same(t, "published again", []any{again["published"], again["id"], again["released_at"]}, []any{false, first["id"], first["released_at"]})
 }
 
 func TestWiki(t *testing.T) {

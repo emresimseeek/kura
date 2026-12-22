@@ -102,6 +102,8 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		read("Burndown", func(ctx context.Context, a Actor) error { return ignore409(skip(s.Burndown(ctx, a, f.sprint.ID))) }),
 		read("Velocity", func(ctx context.Context, a Actor) error { return skip(s.Velocity(ctx, a, id)) }),
 		read("Releases", func(ctx context.Context, a Actor) error { return skip(s.Releases(ctx, a, id)) }),
+		read("Release", func(ctx context.Context, a Actor) error { return skip(s.Release(ctx, a, f.release.ID)) }),
+		read("ReleaseNotes", func(ctx context.Context, a Actor) error { return skip(s.ReleaseNotes(ctx, a, f.release.ID)) }),
 		read("ProjectStandards", func(ctx context.Context, a Actor) error { return skip(s.ProjectStandards(ctx, a, id)) }),
 		read("Pages", func(ctx context.Context, a Actor) error { return skip(s.Pages(ctx, a, f.sp, false)) }),
 		read("Page", func(ctx context.Context, a Actor) error { return skip(s.Page(ctx, a, pg)) }),
@@ -160,6 +162,15 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		}),
 		write("UpdateRelease", func(ctx context.Context, a Actor) error {
 			return skip(s.UpdateRelease(ctx, a, f.release.ID, ReleaseInput{State: ptr("released")}))
+		}),
+		write("SetReleaseIssues", func(ctx context.Context, a Actor) error {
+			return skip(s.SetReleaseIssues(ctx, a, f.release.ID, ReleaseIssuesInput{Add: []string{i}}))
+		}),
+		write("ShipRelease", func(ctx context.Context, a Actor) error {
+			return ignore409(skip(s.ShipRelease(ctx, a, f.release.ID, "")))
+		}),
+		write("PublishRelease", func(ctx context.Context, a Actor) error {
+			return skip(s.PublishRelease(ctx, a, id, PublishInput{Name: "v3"}))
 		}),
 		write("CreatePage", func(ctx context.Context, a Actor) error {
 			return skip(s.CreatePage(ctx, a, f.sp, NewPageInput{Title: "New"}))
@@ -237,7 +248,8 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 	}
 }
 
-// ignore409 is for reports of a sprint that has not started.
+// ignore409 is for reports of a sprint that has not started, and for a release that
+// is out already.
 func ignore409(err error) error {
 	if status, _, _ := StatusOf(err); status == 409 {
 		return nil

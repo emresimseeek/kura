@@ -320,6 +320,8 @@ export interface Project {
   visibility: Visibility;
   sprints_enabled: boolean;
   agent_approval: boolean;
+  /** Finished issues that are in no release join the next planned one. */
+  release_auto: boolean;
   /** The project's own choice. */
   standards: ProjectStandardsSetting;
   /** What holds in the end. When false, nothing is checked or marked. */
@@ -827,6 +829,12 @@ export interface Release {
   released_at: number | null;
   issue_count: number;
   done_count: number;
+}
+
+/** The answer to a change of its issues. */
+export interface ChangedRelease extends Release {
+  /** The given issues that are not in the project. */
+  skipped: string[];
 }
 
 export interface Burndown {

@@ -75,6 +75,7 @@ export interface ProjectInput extends Partial<ProjectCreate> {
   visibility?: Visibility;
   sprints_enabled?: boolean;
   agent_approval?: boolean;
+  release_auto?: boolean;
   archived?: boolean;
   after_id?: string;
 }

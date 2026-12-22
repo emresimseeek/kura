@@ -1444,7 +1444,10 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.Rank, is.ResolvedAt, gaps, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
-	if err := q.Exec(ctx, `DELETE FROM issue_releases WHERE issue_id = ?`, is.ID); err != nil {
+	left, err := changeReleases(ctx, q, t.to, []string{is.ID}, func() error {
+		return q.Exec(ctx, `DELETE FROM issue_releases WHERE issue_id = ?`, is.ID)
+	})
+	if err != nil {
 		return err
 	}
 	// The history and the search entries follow the issue. Otherwise they would
@@ -1458,6 +1461,10 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	// Status and type have new IDs but mean the same, so they are no change.
 	before.StatusID, before.TypeID = is.StatusID, is.TypeID
 	events := []Event{issueEvent(t.to, is.ID, "issue.updated").changed("project_id", &t.from.ID, &t.to.ID)}
+	for _, e := range left {
+		e.Quiet = false
+		events = append(events, e)
+	}
 	if err := s.record(ctx, q, a, append(events, issueChanges(t.to, before, is)...)...); err != nil {
 		return err
 	}

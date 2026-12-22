@@ -73,6 +73,7 @@ type dumpProject struct {
 	Visibility      string `db:"visibility" json:"visibility"`
 	SprintsEnabled  bool   `db:"sprints_enabled" json:"sprints_enabled"`
 	AgentApproval   bool   `db:"agent_approval" json:"agent_approval"`
+	ReleaseAuto     bool   `db:"release_auto" json:"release_auto"`
 	Standards       string `db:"standards" json:"standards"`
 	Rank            string `db:"rank" json:"rank"`
 	NextIssueNumber int64  `db:"next_issue_number" json:"next_issue_number"`
@@ -306,7 +307,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	d := &dump{Format: "kura", Version: 1, Statuses: []Status{}, Types: []IssueType{}, Transitions: []Transition{}, Labels: []dumpLabel{},
 		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
 		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, Standards: []dumpStandard{}}
-	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, standards, rank,
+	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, standards, rank,
 		next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
 	if err != nil {
 		return nil, orNotFound(err)
@@ -1093,7 +1094,7 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		key = src.Key
 	}
 	if err := (ProjectInput{Name: &src.Name, Key: &key, Description: &src.Description, Icon: &src.Icon, Visibility: &src.Visibility,
-		SprintsEnabled: &src.SprintsEnabled, AgentApproval: &src.AgentApproval}).apply(&m.p); err != nil {
+		SprintsEnabled: &src.SprintsEnabled, AgentApproval: &src.AgentApproval, ReleaseAuto: &src.ReleaseAuto}).apply(&m.p); err != nil {
 		return err
 	}
 	m.p.Standards = "inherit"
@@ -1140,8 +1141,8 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		next = max(next, is.Number+1)
 	}
 	if err := m.q.Insert(ctx, "projects", `id, workspace_id, key, name, description, icon, visibility, next_issue_number, sprints_enabled,
-		agent_approval, standards, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
-		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.Standards, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
+		agent_approval, release_auto, standards, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
+		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.ReleaseAuto, m.p.Standards, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
 		return orConflict(err, keyTaken)
 	}
 	if err := m.q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at",

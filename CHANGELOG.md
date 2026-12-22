@@ -4,6 +4,22 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Releases in the API: publish one by name from a build in one step, add and remove several
+  issues at once, release with the open issues moved elsewhere, and draft notes from the finished
+  issues.
+- A project can let finished issues join the next planned release by themselves. This is off until
+  someone turns it on.
+- Issues can be filtered by `release_id=none`.
+
+### Changed
+
+- A release gets the day as its date and a list of its finished issues as its notes when it is
+  released without them.
+
 ## [1.1.0] - 2026-12-22
 
 ### Changed

@@ -426,6 +426,18 @@ var cases = map[string]func(x *env) request{
 	"POST /projects/{id}/releases": func(x *env) request {
 		return request{path: x.projectPath() + "/releases", body: x.releaseBody(), watch: x.projectPath() + "/releases"}
 	},
+	"GET /releases/{id}":       func(x *env) request { return get("/releases/" + x.release()) },
+	"GET /releases/{id}/notes": func(x *env) request { return get("/releases/" + x.release() + "/notes") },
+	"POST /releases/{id}/issues": func(x *env) request {
+		return request{path: "/releases/" + x.release() + "/issues", body: obj{"add": []string{str(x.by.issue(x.t, x.proj, nil), "key")}},
+			watch: x.projectPath() + "/releases"}
+	},
+	"POST /releases/{id}/release": func(x *env) request {
+		return request{path: "/releases/" + x.release() + "/release", body: obj{}, watch: x.projectPath() + "/releases"}
+	},
+	"POST /projects/{id}/releases/publish": func(x *env) request {
+		return request{path: x.projectPath() + "/releases/publish", body: obj{"name": "v " + letters(6)}, watch: x.projectPath() + "/releases"}
+	},
 	"PATCH /releases/{id}": func(x *env) request {
 		return request{path: "/releases/" + x.release(), body: obj{"state": "released"}, watch: x.projectPath() + "/releases"}
 	},

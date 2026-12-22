@@ -308,7 +308,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, release_auto, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon}` | Status |
@@ -318,7 +318,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 | POST `/projects/{id}/fields`, PATCH, DELETE `/fields/{id}` | `{name, type, options, hidden_options, default_value, required, after_id}` | CustomField |
 
 ```ts
-Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval,
+Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
   standards: "inherit"|"on"|"off", standards_enabled: boolean, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id}
@@ -511,7 +511,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 | POST `/time/{id}/stop`, PATCH, DELETE `/time/{id}` | `{note, started_at, seconds}` | TimeEntry |
 
 List query: `project_id`, `key`, `q`, `status_id`, `category`, `type_id`, `priority`, `assignee_id`
-(`none` and `me` work), `label_id`, `sprint_id` (`none`, `active`), `parent_id` (`none`), `release_id`,
+(`none` and `me` work), `label_id`, `sprint_id` (`none`, `active`), `parent_id` (`none`), `release_id` (`none`),
 `field.FIELD_ID`, `field_from.FIELD_ID`, `field_to.FIELD_ID`, `field_empty.FIELD_ID`, `due_from`, `due_to`, `due_date`
 (`none`, `any`), `start_from`, `start_to`, `start_date` (`none`, `any`), `standard` (`incomplete`, `complete`),
 `updated_since`, `archived`, `deleted`, `sort`
@@ -580,7 +580,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   estimate, labels and custom fields. Files used in the description are copied and their
   addresses changed. Comments, history, time, links, subtasks and `recurrence` are not
   copied, and no agent is started.
-- `release_ids` are the releases that contain the issue.
+- `release_ids` are the releases that contain the issue. An issue can also join one by itself, see
+  "Releases".
 - `url` must be http or https. `state` is only for `pull_request` and is `open` unless given;
   `pull_request_state` is that of the pull request added last. `checklist_*` count the
   Markdown checkboxes in the description.
@@ -667,7 +668,11 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 | POST `/sprints/{id}/start` | `{start_date, end_date}` | Sprint |
 | POST `/sprints/{id}/close` | `{move_open_to: sprint ID or ""}` | Sprint |
 | GET, POST `/projects/{id}/releases` | `{name, notes, release_date}` | Release[] |
-| PATCH, DELETE `/releases/{id}` | `{..., state, after_id}` | Release |
+| GET, PATCH, DELETE `/releases/{id}` | `{..., state, after_id}` | Release |
+| POST `/releases/{id}/issues` | `{add: string[], remove: string[], add_done: boolean}` | `Release & {skipped: string[]}` |
+| GET `/releases/{id}/notes` | | `{notes}` |
+| POST `/releases/{id}/release` | `{move_open_to: release ID or "none"}` | Release |
+| POST `/projects/{id}/releases/publish` | `{name, notes?, issue_keys?, release_date?, include_done?}` | `Release & {published: boolean, skipped: string[]}` |
 | GET `/sprints/{id}/burndown` | | `{unit, total, days: [{date, remaining, ideal}]}` |
 | GET `/projects/{id}/velocity` | | `[{sprint_id, name, committed, completed}]` |
 | GET, POST `/workspaces/{id}/filters` | `{name, project_id?, query: object, is_shared}` | SavedFilter[] |
@@ -690,6 +695,41 @@ SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 - `days` runs from `start_date` to `end_date`, or to the day it closed if that is later, in the
   caller's time zone. `remaining` is the open sum at the end of the day, so issues added
   later raise it, and `null` for days to come. `ideal` falls evenly from `total` to 0.
+
+### Releases
+
+A release is a version that you ship, and issues belong to it. An issue can be in several.
+
+- Issues get into a release in three ways: with `release_ids` of the issue, with `/releases/{id}/issues`
+  or `publish`, and by themselves.
+- By themselves only where the project has `release_auto`, which is off at first. Then an issue that
+  becomes done, whatever way that happens, and is in no release joins the next planned one: the one with the
+  earliest `release_date`, then the first in the list. Reopening it takes it out again, unless
+  somebody chose the release or it is no longer planned. Issues that were done before are not added,
+  nor are imported ones.
+- `add` and `remove` have IDs or keys, at most 500 each. `add_done` also adds every finished issue of the
+  project that is in no release and not archived, as the list query `release_id=none&category=done` finds
+  them; it needs a `planned` release (409 `wrong_state`). An issue that is added by hand leaves other
+  planned releases that it had joined by itself. `skipped` has the ones that are not in the project, are in the
+  trash or cannot be seen by the caller; they are no error.
+- `release` is for a `planned` release (409 `wrong_state`). `move_open_to` says where its open issues
+  go: another planned release of the project, or `none`. Without it they stay.
+- When a release becomes `released` for the first time, by any of these ways, `released_at` is set, and
+  `release_date` too if it has none: the present day in the caller's time zone. If `notes` are
+  neither sent nor there, they become the draft that `/releases/{id}/notes` gives: its finished
+  issues, one line each with key and title, below the names of their types.
+- `publish` is for builds and agents, and an API key with the scope `write` may use it. It takes the planned
+  release with exactly this name or creates it, adds the issues, with `include_done` like `add_done`, and
+  releases it. When a release with this name was released before, nothing changes and
+  `published` is `false`, so it can be repeated. One that was archived without being released
+  answers 409 `wrong_state`.
+- Issues can still be added and removed by hand after the release, to correct it.
+
+```sh
+curl -fsS https://kura.example.com/api/v1/projects/PROJECT_ID/releases/publish \
+  -H "Authorization: Bearer $KURA_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "1.4.0", "issue_keys": ["NOVA-12", "NOVA-15"]}'
+```
 - Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
   the issues that stayed in it.
 - `query` of a filter has the names and text values of the issue list query, for example
@@ -773,6 +813,7 @@ meantime and is still unread.
 separated, with the meaning they have in the notification settings. `unread` always counts all
 kinds.
 
+A change of many issues at once, such as closing a sprint, sends one message for the project, without `issue_id`.
 After any live message the client refetches what it shows. It reconnects with a
 growing delay and refetches everything after reconnecting.
 
