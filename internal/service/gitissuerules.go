@@ -115,7 +115,10 @@ var (
 	// tags, definitions of links and addresses.
 	verbatimRe = regexp.MustCompile(`!?\[[^\[\]]*\]\((?:[^()\n]|\([^()\n]*\))*\)|</?[A-Za-z][^<>]*>|(?m:^ {0,3}\[[^\]\n]+\]:[ \t]*\S+)|(?i:\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>]*)`)
 	numberRe   = regexp.MustCompile(`([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+)?#([1-9][0-9]{0,9})\b`)
-	fenceRe    = regexp.MustCompile("^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$")
+	// ownPathRe is where the address of a link, a picture or the definition of a link begins
+	// with a slash, in all the ways that Markdown has to write one.
+	ownPathRe = regexp.MustCompile(`(\]\(\s*<?|(?m:^(?:[ \t>*+0-9.)-]|\[[ xX]\][ \t])*\[(?:[^\[\]\\\n]|\\.)+\]:[ \t]*<?))(?:\\?/|&#0*47;|&#[xX]0*2[fF];|&sol;)`)
+	fenceRe   = regexp.MustCompile("^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$")
 )
 
 // namedNumbers lists the issues of the repository that a text names as #12.
@@ -142,7 +145,7 @@ func textHere(text, repo string, keys map[int64]string) string {
 		}
 		return fmt.Sprintf("[%s#%d](%s)", name, number, github.IssueURL(at, number))
 	})
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "](/", "]("+github.Web+"/"), "](</", "](<"+github.Web+"/")
+	text = ownPathRe.ReplaceAllString(text, "${1}"+github.Web+"/")
 	text = strings.ReplaceAll(text, filesPath, "/files/")
 	if found := refs.Parse(text); len(found.UserIDs)+len(found.PageIDs) > 0 {
 		// Somebody wrote it so that it still means one. No link is worth that.
