@@ -9,6 +9,7 @@ import { api } from "./client";
 import { keys } from "./keys";
 import type {
   IncompleteCount,
+  Project,
   ProjectDetail,
   ProjectStandard,
   ProjectStandardsSetting,
@@ -18,6 +19,10 @@ import type {
   WorkspaceStandard,
   WorkspaceStandardInput,
 } from "./types";
+
+/** Whether issues of the project are checked: by standards, or for the dates of the workspace. */
+export const checksIssues = (project: Pick<Project, "standards_enabled" | "dates_from">) =>
+  project.standards_enabled || project.dates_from !== null;
 
 /** By name. */
 export function useWorkspaceStandards(workspaceId: string | undefined) {
@@ -118,6 +123,13 @@ export function useDeleteProjectStandard(projectId: string) {
 export function useRequireDates(projectId: string) {
   return useStandardChange((required: boolean) =>
     api.put<ProjectStandard[]>(`/projects/${projectId}/standards/dates`, { required }),
+  );
+}
+
+/** The same for every project of a workspace. */
+export function useRequireDatesEverywhere(workspaceId: string) {
+  return useStandardChange((dates_required: boolean) =>
+    api.patch<Workspace>(`/workspaces/${workspaceId}`, { dates_required }),
   );
 }
 

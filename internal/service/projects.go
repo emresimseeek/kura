@@ -35,13 +35,19 @@ type Project struct {
 	StandardsEnabled bool `db:"standards_enabled" json:"standards_enabled"`
 	// StandardsFrom is when they began to hold the last time.
 	StandardsFrom *int64 `db:"standards_from" json:"-"`
-	Rank          string `db:"rank" json:"rank"`
-	ArchivedAt    *int64 `db:"archived_at" json:"archived_at"`
-	CreatedAt     int64  `db:"created_at" json:"created_at"`
-	UpdatedAt     int64  `db:"updated_at" json:"updated_at"`
-	Access        string `db:"-" json:"access" enum:"read,write,manage"`
-	IssueCount    int    `db:"issue_count" json:"issue_count"`
-	DoneCount     int    `db:"done_count" json:"done_count"`
+	// Dates tells whether the project goes along when the workspace asks for dates.
+	Dates string `db:"dates" json:"dates" enum:"inherit,off" doc:"off leaves the project out where the workspace asks for dates"`
+	// DatesSince is when it began to, the last time.
+	DatesSince *int64 `db:"dates_since" json:"-"`
+	// DatesFrom is what holds in the end, see datesFromSQL.
+	DatesFrom  *int64 `db:"dates_from" json:"dates_from" doc:"Issues created from this time on need a start and a due date because the workspace asks for them. Null when it does not"`
+	Rank       string `db:"rank" json:"rank"`
+	ArchivedAt *int64 `db:"archived_at" json:"archived_at"`
+	CreatedAt  int64  `db:"created_at" json:"created_at"`
+	UpdatedAt  int64  `db:"updated_at" json:"updated_at"`
+	Access     string `db:"-" json:"access" enum:"read,write,manage"`
+	IssueCount int    `db:"issue_count" json:"issue_count"`
+	DoneCount  int    `db:"done_count" json:"done_count"`
 	// NextDueDate is the earliest due date among open issues.
 	NextDueDate *string     `db:"next_due_date" json:"next_due_date"`
 	Statuses    []Status    `db:"-" json:"statuses"`
@@ -127,7 +133,7 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 		Project
 		AccessLevel int `db:"access_level"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count,
+	if err := q.Select(ctx, &rows, `SELECT p.*, `+levelSQL+` AS access_level, `+standardsOnSQL+` AS standards_enabled, `+datesFromSQL+` AS dates_from, COALESCE(c.total, 0) AS issue_count, COALESCE(c.done, 0) AS done_count,
 		c.next_due AS next_due_date FROM projects p `+projectJoins+` LEFT JOIN `+projectCounts+` c ON c.project_id = p.id
 		WHERE `+f.String()+` ORDER BY p.rank, p.id`, f.args...); err != nil {
 		return nil, err
@@ -188,14 +194,14 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 		return ProjectDetail{}, errNotFound
 	}
 	d := ProjectDetail{Project: found[0], AgentText: found[0].AgentText, Transitions: []Transition{}, Members: []ProjectMember{}, RequiredFields: map[string][]string{}}
-	if d.StandardsEnabled {
+	if d.StandardsEnabled || d.DatesFrom != nil {
 		standards, err := projectStandards(ctx, q, d.Project)
 		if err != nil {
 			return d, err
 		}
 		for _, st := range standards {
-			if len(st.Fields) > 0 {
-				d.RequiredFields[st.TypeID] = st.Fields
+			if fields := st.Holding(d.StandardsEnabled).Fields; len(fields) > 0 {
+				d.RequiredFields[st.TypeID] = fields
 			}
 		}
 	}
@@ -358,7 +364,7 @@ func addLeads(ctx context.Context, q *store.Q, projectID string, a Actor) error 
 
 func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput) (ProjectDetail, error) {
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -658,6 +664,15 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 		if err != nil {
 			return err
 		}
+		// Issues that were not new for the old workspace are not for the next one.
+		since := store.Now()
+		var asked *int64
+		if err := q.Get(ctx, &asked, `SELECT `+datesFromSQL+` FROM projects p WHERE p.id = ?`, id); err != nil {
+			return err
+		}
+		if asked != nil {
+			since = *asked
+		}
 		if from.WorkspaceID == in.WorkspaceID {
 			return invalid("The project is already in this workspace")
 		}
@@ -690,8 +705,8 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 		if err := moveLabels(ctx, q, id, from.WorkspaceID, p.WorkspaceID); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE projects SET workspace_id = ?, key = ?, rank = ?, updated_at = ? WHERE id = ?`,
-			p.WorkspaceID, p.Key, p.Rank, store.Now(), id); err != nil {
+		if err := q.Exec(ctx, `UPDATE projects SET workspace_id = ?, key = ?, rank = ?, dates_since = ?, updated_at = ? WHERE id = ?`,
+			p.WorkspaceID, p.Key, p.Rank, since, store.Now(), id); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		for _, step := range []struct {

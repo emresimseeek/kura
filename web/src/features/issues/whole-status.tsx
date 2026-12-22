@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { useArchiveDone, useIssueCount, useMoveAll } from "@/api/issues";
+import { checksIssues } from "@/api/standards";
 import type { ProjectDetail, Status } from "@/api/types";
 import { LabeledChoice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -73,7 +74,7 @@ export function MoveAllDialog({ project, ...dialog }: WholeStatusProps) {
   const incomplete = useIssueCount(
     project.workspace_id,
     { ...query, standard: "incomplete" },
-    asks && project.standards_enabled,
+    asks && checksIssues(project),
   );
   const options = (statuses: Status[]) =>
     statuses.map((status) => ({ value: status.id, label: status.name }));

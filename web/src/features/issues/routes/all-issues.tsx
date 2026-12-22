@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useIssues } from "@/api/issues";
 import { useProjects } from "@/api/projects";
+import { checksIssues } from "@/api/standards";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -23,7 +24,7 @@ const storedGroup = persisted<string>("all-issues-group", "project");
 export default function AllIssuesRoute() {
   const workspace = useWorkspace();
   const projects = useProjects(workspace.id).data;
-  const withStandards = projects?.some((project) => project.standards_enabled) ?? true;
+  const withStandards = projects?.some(checksIssues) ?? true;
   const { filters, setFilters } = useIssueFilters(withStandards ? [] : withoutStandards, "all");
   const groupBy = known(storedGroup.use(), groupings);
   const sort = known(allSort.use(), ownSorts);

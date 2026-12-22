@@ -43,6 +43,7 @@ import {
   jumpTo,
   missingFields,
   missingSections,
+  standardsForNew,
 } from "@/features/standards";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
@@ -74,8 +75,6 @@ interface NewIssueDialogProps {
   onDone: (created: Issue | null) => void;
 }
 
-const noStandards: ProjectStandard[] = [];
-
 /** The project of the issue that was created last. */
 const lastProject = persisted("new-issue-project", "");
 
@@ -100,6 +99,10 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
   ) {
     setShown({ project: project.data, standards: standards.data });
   }
+  const asked = useMemo(
+    () => (shown ? standardsForNew(shown.project, shown.standards) : []),
+    [shown],
+  );
   // With "create more" the dialog answers when it is closed.
   const [created, setCreated] = useState<Issue | null>(null);
   const failed = projects.isError ? projects : project.isError ? project : null;
@@ -122,7 +125,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
           <NewIssueForm
             options={options}
             project={shown.project}
-            standards={(shown.project.standards_enabled && shown.standards) || noStandards}
+            standards={asked}
             loading={shown.project.id !== projectId}
             problem={problem}
             onCreated={(issue, more) => {

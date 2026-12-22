@@ -19,10 +19,12 @@ type Workspace struct {
 	Description string  `db:"description" json:"description"`
 	LogoFileID  *string `db:"logo_file_id" json:"-"`
 	// StandardsEnabled holds for projects that do not choose themselves.
-	StandardsEnabled bool   `db:"standards_enabled" json:"standards_enabled"`
-	Role             string `db:"role" json:"role" enum:"owner,admin,member,viewer"`
-	CreatedAt        int64  `db:"created_at" json:"created_at"`
-	UpdatedAt        int64  `db:"updated_at" json:"updated_at"`
+	StandardsEnabled bool `db:"standards_enabled" json:"standards_enabled"`
+	// DatesFrom holds for every project that is not left out.
+	DatesFrom *int64 `db:"dates_from" json:"dates_from" doc:"Since when new issues need a start and a due date in every project. Null when they do not"`
+	Role      string `db:"role" json:"role" enum:"owner,admin,member,viewer"`
+	CreatedAt int64  `db:"created_at" json:"created_at"`
+	UpdatedAt int64  `db:"updated_at" json:"updated_at"`
 }
 
 // MemberUser is what members of a workspace see of each other's accounts. Who
@@ -142,6 +144,7 @@ type WorkspaceInput struct {
 	Description *string `json:"description,omitempty"`
 
 	StandardsEnabled *bool `json:"standards_enabled,omitempty"`
+	DatesRequired    *bool `json:"dates_required,omitempty" doc:"Whether issues created from now on need a start and a due date in every project. Read it as dates_from"`
 }
 
 func (in WorkspaceInput) apply(w *Workspace) (err error) {
@@ -159,6 +162,13 @@ func (in WorkspaceInput) apply(w *Workspace) (err error) {
 	if in.StandardsEnabled != nil {
 		w.StandardsEnabled = *in.StandardsEnabled
 	}
+	if in.DatesRequired != nil && *in.DatesRequired != (w.DatesFrom != nil) {
+		w.DatesFrom = nil
+		if *in.DatesRequired {
+			now := store.Now()
+			w.DatesFrom = &now
+		}
+	}
 	if in.Description != nil {
 		w.Description, err = text("Description", *in.Description, 0, 2000)
 	}
@@ -167,8 +177,8 @@ func (in WorkspaceInput) apply(w *Workspace) (err error) {
 
 func saveWorkspace(ctx context.Context, q *store.Q, w *Workspace) error {
 	w.UpdatedAt = store.Now()
-	return orConflict(q.Exec(ctx, `UPDATE workspaces SET name = ?, slug = ?, description = ?, standards_enabled = ?, updated_at = ? WHERE id = ?`,
-		w.Name, w.Slug, w.Description, w.StandardsEnabled, w.UpdatedAt, w.ID), "This address is already in use")
+	return orConflict(q.Exec(ctx, `UPDATE workspaces SET name = ?, slug = ?, description = ?, standards_enabled = ?, dates_from = ?, updated_at = ? WHERE id = ?`,
+		w.Name, w.Slug, w.Description, w.StandardsEnabled, w.DatesFrom, w.UpdatedAt, w.ID), "This address is already in use")
 }
 
 func (s *Service) CreateWorkspace(ctx context.Context, a Actor, in WorkspaceInput) (Workspace, error) {
@@ -252,6 +262,7 @@ func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in Wo
 		events.add(e, "slug", before.Slug, w.Slug)
 		events.addText(e, "description", before.Description, w.Description)
 		events.add(e, "standards_enabled", strconv.FormatBool(before.StandardsEnabled), strconv.FormatBool(w.StandardsEnabled))
+		events.add(e, "dates_required", strconv.FormatBool(before.DatesFrom != nil), strconv.FormatBool(w.DatesFrom != nil))
 		if len(events) == 0 {
 			return nil
 		}
@@ -268,6 +279,12 @@ func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in Wo
 				}
 			}
 			if err := markWorkspace(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		if before.DatesFrom != nil && w.DatesFrom == nil {
+			// Turning it on marks nothing, because no issue is new yet.
+			if err := markIssues(ctx, q, "i.standard_missing IS NOT NULL AND i.project_id IN (SELECT id FROM projects WHERE workspace_id = ?)", id); err != nil {
 				return err
 			}
 		}

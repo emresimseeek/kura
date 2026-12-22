@@ -88,3 +88,7 @@ export function formatRelative(timestamp: number, now = Date.now()): string {
   }
   return format.format(0, "second");
 }
+
+/** "Nova, Atlas and Website". */
+export const listText = (names: string[]) =>
+  new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(names);

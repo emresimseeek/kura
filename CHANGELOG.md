@@ -32,6 +32,9 @@ All notable changes are listed here. The format follows
 - Finished issues show how long they took, from the first time in progress until they were done, beside the
   planned duration. The API and `get_task` have it as `seconds_taken`.
 - An agent that lists its own tasks is told how many of them lack dates.
+- "New issues need a start and a due date" can be turned on for the whole workspace, in its standards.
+  It holds for every project, also for new ones, and asks for nothing else. A project can be left out in
+  its own settings.
 
 ## [1.2.0] - 2026-12-22
 

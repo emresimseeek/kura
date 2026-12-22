@@ -57,6 +57,16 @@ func (g StandardGaps) MarshalJSON() ([]byte, error) {
 // standardsOnSQL says whether standards are checked in project p.
 const standardsOnSQL = `(p.standards = 'on' OR (p.standards = 'inherit' AND EXISTS (SELECT 1 FROM workspaces sw WHERE sw.id = p.workspace_id AND sw.standards_enabled)))`
 
+// datesFromSQL is since when the workspace asks new issues of project p for a
+// start and a due date, or null when it does not or the project is left out. It
+// has nothing to do with the switches of standards.
+const datesFromSQL = `(SELECT CASE WHEN p.dates_since > dw.dates_from THEN p.dates_since ELSE dw.dates_from END
+	FROM workspaces dw WHERE dw.id = p.workspace_id AND p.dates = 'inherit')`
+
+// typeDatesSQL is datesFromSQL for issues of type t. Subtasks are left out,
+// because they happen within the dates of their parent.
+const typeDatesSQL = `CASE WHEN t.level <> 'subtask' THEN ` + datesFromSQL + ` END`
+
 // typeKey is how a workspace standard and the issue types of projects are
 // matched, and headings too. Names without a letter or digit are compared as
 // they are.
@@ -105,6 +115,40 @@ type ProjectStandard struct {
 	Standard
 	TypeID string  `json:"type_id"`
 	Source *string `json:"source" enum:"project,workspace" doc:"Null when nothing is asked for"`
+	// DatesFrom is apart from Standard, which people edit and which the switch
+	// of the project belongs to.
+	DatesFrom *int64 `json:"dates_from" doc:"Issues created from this time on need start_date and due_date because the workspace asks for them, also while standards are off. Null when it does not"`
+}
+
+// Holding returns what is checked. on tells whether standards are: without them
+// only the dates that the workspace asks for are left. The text and its
+// headings stay as a suggestion.
+func (st ProjectStandard) Holding(on bool) ProjectStandard {
+	if !on {
+		sections := slices.Clone(st.Sections)
+		for i := range sections {
+			sections[i].Required = false
+		}
+		st.Sections, st.Fields, st.AsksFrom = sections, []string{}, nil
+	}
+	if st.DatesFrom == nil {
+		return st
+	}
+	switch asks := func(name string) bool { return slices.Contains(st.Fields, name) }; {
+	case len(st.Fields) == 0 && !slices.ContainsFunc(st.Sections, func(s StandardSection) bool { return s.Required }):
+		st.AsksFrom = st.DatesFrom
+	case asks("start_date") && asks("due_date") && (st.AsksFrom == nil || *st.AsksFrom <= *st.DatesFrom):
+		// The standard asked for them before.
+		st.DatesFrom = nil
+		return st
+	}
+	st.Fields = slices.Clone(st.Fields)
+	for _, name := range dateFields {
+		if !slices.Contains(st.Fields, name) {
+			st.Fields = append(st.Fields, name)
+		}
+	}
+	return st
 }
 
 type SectionInput struct {
@@ -352,15 +396,46 @@ type rule struct {
 	// guidance has every line of the standard, so that a text which only
 	// arranges them differently is not complete.
 	guidance map[string]bool
-	fields   []string
-	// from is when the first issue was created that the rule is for.
-	from int64
+	// from is when the first issue was created that the sections are for.
+	from   int64
+	fields []askedField
 	// names are those of the custom fields, by ID.
 	names map[string]string
 }
 
-func newRule(st Standard, fields []CustomField) *rule {
-	r := &rule{headings: map[string]bool{}, guidance: map[string]bool{}, fields: st.Fields, names: map[string]string{}}
+// askedField is a field that issues need which were created at from or later.
+type askedField struct {
+	name string
+	from int64
+}
+
+func (r *rule) ask(name string, from int64) {
+	if i := slices.IndexFunc(r.fields, func(f askedField) bool { return f.name == name }); i >= 0 {
+		r.fields[i].from = min(r.fields[i].from, from)
+	} else {
+		r.fields = append(r.fields, askedField{name, from})
+	}
+}
+
+// asks tells whether new issues need a field, whoever asks for it: a standard,
+// the switch for dates of the project or that of the workspace.
+func (r *rule) asks(name string) bool {
+	return r != nil && slices.ContainsFunc(r.fields, func(f askedField) bool { return f.name == name })
+}
+
+func newRule(st ProjectStandard, fields []CustomField) *rule {
+	r := &rule{headings: map[string]bool{}, guidance: map[string]bool{}, names: map[string]string{}}
+	if st.AsksFrom != nil {
+		r.from = *st.AsksFrom
+	}
+	for _, name := range st.Fields {
+		r.ask(name, r.from)
+	}
+	if st.DatesFrom != nil {
+		for _, name := range dateFields {
+			r.ask(name, *st.DatesFrom)
+		}
+	}
 	for _, sec := range st.Sections {
 		r.headings[typeKey(sec.Heading)] = true
 		if sec.Required {
@@ -369,9 +444,6 @@ func newRule(st Standard, fields []CustomField) *rule {
 	}
 	if len(r.required) == 0 && len(r.fields) == 0 {
 		return nil
-	}
-	if st.AsksFrom != nil {
-		r.from = *st.AsksFrom
 	}
 	o := refs.NewOutline(st.Body)
 	for line := range o.Statements(0, len(o.Lines)) {
@@ -419,12 +491,18 @@ func (r *rule) sections(text string) (gaps StandardGaps) {
 
 // issue returns what an issue lacks. Its labels and custom fields must be loaded.
 func (r *rule) issue(is *Issue) StandardGaps {
-	if r == nil || is.CreatedAt < r.from {
+	if r == nil {
 		return nil
 	}
-	gaps := r.sections(is.Description)
-	for _, name := range r.fields {
-		filled, label := false, standardFields[name]
+	var gaps StandardGaps
+	if is.CreatedAt >= r.from {
+		gaps = r.sections(is.Description)
+	}
+	for _, f := range r.fields {
+		if is.CreatedAt < f.from {
+			continue
+		}
+		name, filled, label := f.name, false, standardFields[f.name]
 		switch name {
 		case "assignee_id":
 			filled = is.AssigneeID != nil
@@ -513,20 +591,22 @@ func (b *ruleBook) issues(ctx context.Context, typeID string) (*rule, error) {
 }
 
 // typeStandard returns what holds for issues of a type and the custom fields of
-// its project. It is empty while standards are off, unless always is set. Then
-// it says what would hold for the issues there are, so one that asks only for
-// new issues stays empty.
-func typeStandard(ctx context.Context, q *store.Q, typeID string, always bool) (st Standard, fields []CustomField, err error) {
+// its project. While standards are off it has only the dates that the workspace
+// asks for, unless always is set. Then it says what would hold for the issues
+// there are, so a standard that asks only for new issues stays out.
+func typeStandard(ctx context.Context, q *store.Q, typeID string, always bool) (st ProjectStandard, fields []CustomField, err error) {
 	var at struct {
 		IssueType
 		WorkspaceID string `db:"workspace_id"`
 		From        *int64 `db:"standards_from"`
+		Dates       *int64 `db:"dates_from"`
 		On          bool   `db:"standards_on"`
 	}
-	if err := q.Get(ctx, &at, `SELECT t.*, p.workspace_id, p.standards_from, `+standardsOnSQL+` AS standards_on FROM issue_types t JOIN projects p ON p.id = t.project_id
+	if err := q.Get(ctx, &at, `SELECT t.*, p.workspace_id, p.standards_from, `+typeDatesSQL+` AS dates_from, `+standardsOnSQL+` AS standards_on FROM issue_types t JOIN projects p ON p.id = t.project_id
 		WHERE t.id = ?`, typeID); err != nil {
 		return st, nil, orNotFound(err)
 	}
+	st = ProjectStandard{TypeID: typeID, DatesFrom: at.Dates}
 	if !at.On && !always {
 		return st, nil, nil
 	}
@@ -538,12 +618,13 @@ func typeStandard(ctx context.Context, q *store.Q, typeID string, always bool) (
 	if fields, err = projectFields(ctx, q, at.ProjectID); err != nil {
 		return st, nil, err
 	}
-	st = standardFor(at.IssueType, rows, rows, fields).Standard
-	if !at.On && st.AsksFrom != nil {
-		return Standard{}, nil, nil
+	found := standardFor(at.IssueType, rows, rows, fields)
+	if !at.On && found.AsksFrom != nil {
+		return st, nil, nil
 	}
-	st.notBefore(at.From)
-	return st, fields, nil
+	found.DatesFrom = at.Dates
+	found.notBefore(at.From)
+	return found, fields, nil
 }
 
 // standardsHold tells whether standards are checked in a project now.
@@ -562,14 +643,14 @@ func beginStandards(ctx context.Context, q *store.Q, scope string, args ...any) 
 // fillDates gives a new issue that comes by itself, and has one date, the other
 // one too where its standard asks for it. Nobody is there to be asked.
 func fillDates(ctx context.Context, q *store.Q, is *Issue) error {
-	st, _, err := typeStandard(ctx, q, is.TypeID, false)
+	r, err := newRuleBook(q, false).issues(ctx, is.TypeID)
 	if err != nil {
 		return err
 	}
-	if is.StartDate == nil && slices.Contains(st.Fields, "start_date") {
+	if is.StartDate == nil && r.asks("start_date") {
 		is.StartDate = is.DueDate
 	}
-	if is.DueDate == nil && slices.Contains(st.Fields, "due_date") {
+	if is.DueDate == nil && r.asks("due_date") {
 		is.DueDate = is.StartDate
 	}
 	return nil
@@ -607,7 +688,7 @@ func (b *ruleBook) pages(ctx context.Context, spaceID string, templateID *string
 		return nil, orNotFound(err)
 	}
 	t.decode()
-	b.templates[*templateID] = newRule(Standard{Body: t.Body, Sections: t.Sections}, nil)
+	b.templates[*templateID] = newRule(ProjectStandard{Standard: Standard{Body: t.Body, Sections: t.Sections}}, nil)
 	return b.templates[*templateID], nil
 }
 
@@ -1187,8 +1268,12 @@ func (s *Service) DeleteStandard(ctx context.Context, a Actor, id string) error 
 // projectStandards lists what holds for each type of a project, whether
 // standards are on or not. It does not check access.
 func projectStandards(ctx context.Context, q *store.Q, p Project) ([]ProjectStandard, error) {
-	var types []IssueType
-	if err := q.Select(ctx, &types, `SELECT * FROM issue_types WHERE project_id = ? ORDER BY rank, id`, p.ID); err != nil {
+	var types []struct {
+		IssueType
+		Dates *int64 `db:"dates_from"`
+	}
+	if err := q.Select(ctx, &types, `SELECT t.*, `+typeDatesSQL+` AS dates_from FROM issue_types t JOIN projects p ON p.id = t.project_id
+		WHERE t.project_id = ? ORDER BY t.rank, t.id`, p.ID); err != nil {
 		return nil, err
 	}
 	var rows []standardRow
@@ -1202,8 +1287,9 @@ func projectStandards(ctx context.Context, q *store.Q, p Project) ([]ProjectStan
 	}
 	out := make([]ProjectStandard, len(types))
 	for i, t := range types {
-		out[i] = standardFor(t, rows, rows, fields)
+		out[i] = standardFor(t.IssueType, rows, rows, fields)
 		out[i].notBefore(p.StandardsFrom)
+		out[i].DatesFrom = t.Dates
 	}
 	return out, nil
 }
@@ -1273,8 +1359,11 @@ func (s *Service) setOwnStandard(ctx context.Context, q *store.Q, a Actor, p Pro
 		return out, false, err
 	}
 	source := "project"
-	out = ProjectStandard{r.standard(), typeID, &source}
+	out = ProjectStandard{Standard: r.standard(), TypeID: typeID, Source: &source}
 	out.notBefore(p.StandardsFrom)
+	if err := q.Get(ctx, &out.DatesFrom, `SELECT `+typeDatesSQL+` FROM issue_types t JOIN projects p ON p.id = t.project_id WHERE t.id = ?`, typeID); err != nil {
+		return out, false, err
+	}
 	if found && r.same(old) {
 		return out, false, nil
 	}
@@ -1294,6 +1383,9 @@ func (s *Service) setOwnStandard(ctx context.Context, q *store.Q, a Actor, p Pro
 // for those who want dates and nothing else: where standards were off, they are
 // turned on, but only what the project itself had written down holds then.
 // Subtasks are left out, because they happen within the dates of their parent.
+//
+// Where the workspace asks for them, the project follows it or is left out, and
+// its standards only change when they ask for dates as well and shall not.
 func (s *Service) RequireDates(ctx context.Context, a Actor, projectID string, required bool) ([]ProjectStandard, error) {
 	var out []ProjectStandard
 	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (events changes, err error) {
@@ -1301,15 +1393,40 @@ func (s *Service) RequireDates(ctx context.Context, a Actor, projectID string, r
 		if err != nil {
 			return nil, err
 		}
-		if out, err = projectStandards(ctx, q, p); err != nil || (!on && !required) {
+		var shared bool
+		if err := q.Get(ctx, &shared, `SELECT dates_from IS NOT NULL FROM workspaces WHERE id = ?`, p.WorkspaceID); err != nil {
+			return nil, err
+		}
+		e, newOnly := projectEvent(p, "project.updated"), true
+		dates := p.Dates
+		if required {
+			dates = "inherit"
+		} else if shared {
+			dates = "off"
+		}
+		if dates != p.Dates {
+			now := store.Now()
+			if err := q.Exec(ctx, `UPDATE projects SET dates = ?, dates_since = ?, updated_at = ? WHERE id = ?`, dates, now, now, projectID); err != nil {
+				return nil, err
+			}
+			events.add(e, "dates", p.Dates, dates)
+		}
+		if required && shared || !required && !on {
+			// The standards of the project have nothing to do with it.
+			if out, err = projectStandards(ctx, q, p); err != nil || len(events) == 0 {
+				return nil, err
+			}
+			return events, markIssues(ctx, q, "i.project_id = ?", projectID)
+		}
+		before, err := projectStandards(ctx, q, p)
+		if err != nil {
 			return nil, err
 		}
 		var types []IssueType
 		if err := q.Select(ctx, &types, `SELECT * FROM issue_types WHERE project_id = ?`, projectID); err != nil {
 			return nil, err
 		}
-		e, newOnly := projectEvent(p, "project.updated"), true
-		for _, st := range out {
+		for _, st := range before {
 			i := slices.IndexFunc(types, func(t IssueType) bool { return t.ID == st.TypeID })
 			if i < 0 {
 				continue

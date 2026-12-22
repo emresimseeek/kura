@@ -103,6 +103,37 @@ test("asks for dates on new issues and leaves older ones alone", async ({ page, 
   await expect(page.getByRole("button", { name: "Due date: Set due date" })).toBeVisible();
 });
 
+test("asks for dates in every project of a workspace, and one project stays out", async ({
+  page,
+  api,
+}) => {
+  // Its own workspace, because the switch holds for every project in it.
+  const name = `Dates ${Date.now()}`;
+  const workspace = await api.post<{ id: string; slug: string }>("/workspaces", { name });
+  const make = (key: string) =>
+    api.post<{ id: string }>(`/workspaces/${workspace.id}/projects`, { name: key, key });
+  const [, left] = [await make("STAYS"), await make("LEFT")];
+  const missing = async (id: string) =>
+    (await api.get<{ required_fields: object }>(`/projects/${id}`)).required_fields;
+  const dates = page.getByRole("switch", { name: /^New issues need a start and a due date/ });
+  const question = page.getByRole("alertdialog");
+
+  await page.goto(`/settings/w/${workspace.slug}/standards`);
+  await dates.click();
+  await expect(question).toContainText("STAYS and LEFT");
+  await question.getByRole("button", { name: "Ask for dates" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(dates).toBeChecked();
+
+  await page.goto(`/settings/w/${workspace.slug}/p/LEFT/standards`);
+  await expect(page.getByText("Set for the whole workspace.")).toBeVisible();
+  await dates.click();
+  await expect(page.getByText("This project is left out.")).toBeVisible();
+  await expect(dates).not.toBeChecked();
+  expect(await missing(left.id)).toEqual({});
+  expect(await missing((await make("LATER")).id)).not.toEqual({});
+});
+
 test("asks for the dates of a sub-issue with the form", async ({ page, api }) => {
   const project = await api.createProject();
   const { types } = await api.get<{ types: { id: string; level: string }[] }>(

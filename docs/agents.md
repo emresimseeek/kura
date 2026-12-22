@@ -234,6 +234,7 @@ headings are near, and changes nothing.
 ### Work with standards
 
 Standards are optional and off unless a workspace or project turns them on. A
+workspace can also ask for dates alone, in all its projects; the answers look the same. A
 project with standards asks that issues and pages are complete: some sections in
 the text, some fields set. `standards_enabled` in `get_project` says whether it
 does. When it is `false`, nothing below is refused or marked, and `body` in

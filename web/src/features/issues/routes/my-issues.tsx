@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useAccount } from "@/api/account";
 import { useIssues } from "@/api/issues";
 import { useProjects } from "@/api/projects";
+import { checksIssues } from "@/api/standards";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -27,7 +28,7 @@ export default function MyIssuesRoute() {
   const workspace = useWorkspace();
   const account = useAccount();
   const projects = useProjects(workspace.id).data;
-  const withStandards = projects?.some((project) => project.standards_enabled) ?? true;
+  const withStandards = projects?.some(checksIssues) ?? true;
   const { filters, setFilters } = useIssueFilters(withStandards ? ownWithout : withoutStandards);
   const groupBy = known(storedGroup.use(), groupings);
   const sort = known(ownSort.use(), ownSorts);

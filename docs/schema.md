@@ -40,7 +40,7 @@ real foreign keys instead of an untyped `target_id`.
 | `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, last_used_at, last_used_ip, last_used_via (`api`, `mcp`), last_used_client, last_action, expires_at, revoked_at, created_at |
 | `api_key_projects` | (api_key_id, project_id) PK. Used when the key is `limited`; no rows then means no project |
 | `api_key_calls` | id, api_key_id, workspace_id, project_id, issue_id, page_id, via (`api`, `mcp`), action, writes, status (`ok` or the code of an error), ip, client, created_at. Kept for 30 days, and the newest 5000 of a key |
-| `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), standards_enabled (default false), created_at, updated_at |
+| `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), standards_enabled (default false), dates_from (since when new issues need dates in every project, null while they do not), created_at, updated_at |
 | `workspace_members` | (workspace_id, user_id) PK, role (`owner`, `admin`, `member`, `viewer`), limited (default false), joined_at |
 | `invitations` | id, workspace_id, email, role, project_ids (JSON, null = not limited), token_hash, invited_by, expires_at, accepted_at, created_at |
 | `project_members` | (project_id, user_id) PK, role (`lead`, `member`, `viewer`) |
@@ -59,7 +59,7 @@ name of a tool or the pattern of a path, never a path itself, and no arguments o
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), agent_quiet_minutes (default 60, 0 is off), agent_take_back (default false), agent_text, standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), agent_quiet_minutes (default 60, 0 is off), agent_take_back (default false), agent_text, standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), dates (`inherit`, or `off` when the project is left out of the workspace's `dates_from`), dates_since, rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
 | `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
 | `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), asks_from (null for all issues), created_at, updated_at; unique (workspace_id, type_key) |
@@ -79,7 +79,9 @@ whose field is gone is ignored. docs/api.md, "Standards", has the rules.
 
 A standard with `asks_from` holds for issues with `created_at` at or after it. `standards_from` of the
 project is when standards were turned on the last time, by its own switch or that of its workspace;
-the later of the two counts, because issues made while standards were off are not new.
+the later of the two counts, because issues made while standards were off are not new. In the same way
+the later of the workspace's `dates_from` and the project's `dates_since` counts, which is when the project
+came back in or from another workspace. `dates_from` does not depend on `standards`.
 
 ## Issues and planning
 
@@ -105,7 +107,7 @@ the later of the two counts, because issues made while standards were off are no
 - `checklist_total` and `checklist_done` are counted when a description is saved,
   because lists do not load descriptions.
 - `standard_missing` is the JSON list `[{kind, name}]` of docs/api.md, or null when nothing is
-  missing or standards are off, so that a partial index finds incomplete issues. It is for
+  missing or nothing is asked for, so that a partial index finds incomplete issues. It is for
   showing and filtering; checks compute it again.
 - `agent_state_at` is when the state began, and `agent_seen_at` when the agent last did something with the
   issue. Null there means unknown and never counts as quiet. `claimed_at` and `claimed_key_id` say since

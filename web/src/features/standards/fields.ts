@@ -2,19 +2,44 @@ import type {
   FieldValue,
   Issue,
   IssueInput,
+  Project,
   ProjectStandard,
   Standard,
   StandardMissing,
 } from "@/api/types";
 import { noStandard } from "./sections";
 
-/** What holds for an issue that exists. A standard for new issues leaves older ones alone. */
+const withDates = <S extends Standard>(standard: S): S => ({
+  ...standard,
+  fields: [...new Set([...standard.fields, "start_date", "due_date"] as const)],
+});
+
+/**
+ * What holds for an issue that exists. A standard for new issues leaves older ones alone, and so do
+ * the dates that the workspace asks for, also while standards are off.
+ */
 export function standardOf(
   issue: Pick<Issue, "type_id" | "created_at">,
+  project: Pick<Project, "standards_enabled">,
   standards: ProjectStandard[] = [],
 ): Standard {
   const standard = standards.find((item) => item.type_id === issue.type_id);
-  return standard && issue.created_at >= (standard.asks_from ?? 0) ? standard : noStandard;
+  if (!standard) return noStandard;
+  const holds = project.standards_enabled && issue.created_at >= (standard.asks_from ?? 0);
+  const asked: Standard = holds ? standard : noStandard;
+  const dated = standard.dates_from !== null && issue.created_at >= standard.dates_from;
+  return dated ? withDates(asked) : asked;
+}
+
+/** What new issues need, one for each type. */
+export function standardsForNew(
+  project: Pick<Project, "standards_enabled">,
+  standards: ProjectStandard[] = [],
+): ProjectStandard[] {
+  return standards.map((standard) => {
+    const asked = project.standards_enabled ? standard : { ...standard, ...noStandard };
+    return standard.dates_from === null ? asked : withDates(asked);
+  });
 }
 
 const hasValue = (value: FieldValue | undefined) =>

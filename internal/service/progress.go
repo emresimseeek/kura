@@ -97,10 +97,10 @@ func sendBack(ctx context.Context, q *store.Q, is *Issue, backlog string) (Stand
 
 // needsDue tells whether a key may not begin work on is in a status of this
 // category because nobody said when it is due, although its project asks for
-// that. It counts for old issues too, whatever AsksFrom says. A subtask happens
+// that. It counts for old issues too, whatever AsksFrom and DatesFrom say. A subtask happens
 // within the dates of its parent.
 func (r *rule) needsDue(ctx context.Context, q *store.Q, a Actor, is *Issue, category string) (bool, error) {
-	if r == nil || a.KeyID == "" || category != inProgress || is.DueDate != nil || !slices.Contains(r.fields, "due_date") {
+	if a.KeyID == "" || category != inProgress || is.DueDate != nil || !r.asks("due_date") {
 		return false, nil
 	}
 	var level string

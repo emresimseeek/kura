@@ -22,8 +22,9 @@ import { t } from "@/i18n";
 import { Modal, SwitchRow } from "../components/form";
 import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { WorkspaceDatesSwitch } from "../standards/dates-switch";
 import { StandardForm } from "../standards/standard-form";
-import { PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
+import { offNote, PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
 import { TurnOnDialog } from "../standards/turn-on-dialog";
 
 export default function WorkspaceStandardsRoute() {
@@ -54,12 +55,13 @@ export default function WorkspaceStandardsRoute() {
         />
         {!asking && <FormError error={change.error} />}
       </div>
+      <WorkspaceDatesSwitch manage={manage} />
       <Section
         title={t("standards.list.title")}
         description={
           <>
             {t("standards.list.workspaceHint")}
-            {!workspace.standards_enabled && ` ${t("standards.switch.offNote")}`}
+            {!workspace.standards_enabled && ` ${offNote(workspace)}`}
           </>
         }
       >

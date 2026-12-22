@@ -5,6 +5,7 @@ import { useLabels } from "@/api/labels";
 import { useMembers } from "@/api/members";
 import { useReleases, useSprints } from "@/api/planning";
 import { useProjectDetail, useProjects } from "@/api/projects";
+import { checksIssues } from "@/api/standards";
 import type { CustomField, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
@@ -266,9 +267,7 @@ function useDimensions(
     })),
   ];
 
-  const standards = project
-    ? project.standards_enabled
-    : !projectId && projects.some((item) => item.standards_enabled);
+  const standards = project ? checksIssues(project) : !projectId && projects.some(checksIssues);
 
   const dimensions: Dimension[] = [
     {

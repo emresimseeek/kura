@@ -364,6 +364,28 @@ func TestRequiredDates(t *testing.T) {
 	})
 }
 
+// Where the workspace asks for dates alone, agents hear it as from a standard,
+// and nothing else looks required.
+func TestDatesOfWorkspace(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		on := true
+		must(w.UpdateWorkspace(t.Context(), w.owner, w.ws, service.WorkspaceInput{DatesRequired: &on}))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		text, ok := c.call("get_project", map[string]any{"project": "NOVA"})
+		if !ok || !strings.Contains(text, `standards_enabled\":true`) || !strings.Contains(text, `required_fields\":[\"start_date\",\"due_date\"]`) ||
+			strings.Contains(text, "required_sections") {
+			t.Errorf("get_project says %s", text)
+		}
+		text, ok = c.call("get_project_standards", map[string]any{"project": "NOVA", "type": "Task"})
+		if !ok || !strings.Contains(text, `enabled\":true`) || strings.Contains(text, `required\":true`) || strings.Count(text, "for_tasks_created_from") != 1 {
+			t.Errorf("get_project_standards says %s", text)
+		}
+		if text, ok := c.call("create_task", map[string]any{"project": "NOVA", "title": "New"}); !ok || !strings.Contains(text, "set start_date, due_date.") {
+			t.Errorf("create_task without dates says %s", text)
+		}
+	})
+}
+
 func TestGetFile(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})

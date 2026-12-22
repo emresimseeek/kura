@@ -10,7 +10,7 @@ import { unreadQuery } from "@/api/notifications";
 import { inboxQuery, releasesQuery, sprintsQuery, trashQuery, velocityQuery } from "@/api/planning";
 import { projectQuery, projectsQuery } from "@/api/projects";
 import { atHand } from "@/api/query-client";
-import { projectStandardsQuery } from "@/api/standards";
+import { checksIssues, projectStandardsQuery } from "@/api/standards";
 import type { Account, Issue, IssueQuery, Project, Workspace } from "@/api/types";
 import { pageQuery, pagesQuery, spacesQuery } from "@/api/wiki";
 import { workspacesQuery } from "@/api/workspaces";
@@ -236,7 +236,7 @@ export const dataAhead = (place: Place, pause: () => Promise<void>) =>
     if (small && project.types.some((type) => type.level === "subtask")) {
       await lists(here, parentsQuery(project));
     }
-    if (project.standards_enabled) await all(here, projectStandardsQuery(project.id));
+    if (checksIssues(project)) await all(here, projectStandardsQuery(project.id));
     await pause();
     await workspaceViews.home(here);
     await workspaceViews.myIssues(here);
@@ -249,7 +249,7 @@ export const dataAhead = (place: Place, pause: () => Promise<void>) =>
 /** The filter for standards makes no sense where no project has them. */
 async function withoutStandards(place: InWorkspace): Promise<readonly FilterName[]> {
   const projects = await atHand(place.client, projectsQuery(place.workspace.id));
-  const used = projects.some((item) => !item.archived_at && item.standards_enabled);
+  const used = projects.some((item) => !item.archived_at && checksIssues(item));
   return used ? [] : ["standard"];
 }
 

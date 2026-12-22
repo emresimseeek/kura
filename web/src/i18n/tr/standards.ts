@@ -57,6 +57,8 @@ export const standards: Translation<typeof english> = {
   "switch.on": "Açık",
   "switch.off": "Kapalı",
   "switch.offNote": "Standartlar burada kapalı: hiçbir şey istenmez ve yeni issue'lar boş başlar.",
+  "switch.offNoteDates":
+    "Standartlar burada kapalı: yalnızca tarihler istenir ve yeni issue'lar boş başlar.",
   "switch.confirmTitle": "Standartlar açılsın mı?",
   "switch.confirm": "Standartları aç",
   "switch.counting": "Eksikler sayılıyor",
@@ -79,6 +81,20 @@ export const standards: Translation<typeof english> = {
   "dates.ownToo": "Projenin kendi standartlarında zorunlu olanlar da yeni issue'larda istenir.",
   "dates.narrows":
     "Bu projenin standartları yalnızca bundan sonra oluşturulan issue'lar için geçerli olur. Eskilerin işaretleri kalkar.",
+  "dates.shared": "Bütün workspace için ayarlandı. Bir proje bunun dışında kalabilir.",
+  "dates.left": "Workspace bunu istiyor. Bu proje bunun dışında.",
+  "dates.every":
+    "Yeni açılanlar dahil bütün projelerde geçerlidir. Bir proje kendi ayarlarından bunun dışında kalabilir.",
+  "dates.leftOut": "Dışında kalanlar: {names}.",
+  "dates.everyTitle": "Bütün projelerde tarih istensin mi?",
+  "dates.newly":
+    "Şu projelerde yeni geçerli olur: {names}. Sonradan açılan her projede de geçerlidir. Yalnızca bundan sonra oluşturulan issue'lardan tarih istenir, başka bir şey istenmez.",
+  "dates.newlyNone":
+    "Var olan projeler zaten tarih istiyor ya da bunun dışında, bu yüzden yalnızca sonradan açılan projelerde yeni geçerli olur.",
+  "dates.stopTitle": "Bütün projelerde tarih istemek kapatılsın mı?",
+  "dates.stops":
+    "Yeni issue'lardan artık tarih istenmez ve eksik tarih işaretleri kalkar. Tarihi kendi ayarıyla isteyen projeler istemeye devam eder.",
+  "dates.stop": "Kapat",
 
   // Settings: the list
   "list.title": "Issue standartları",

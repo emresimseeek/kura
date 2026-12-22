@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useIssueCount } from "@/api/issues";
 import { useCloseSprint, useSaveSprint, useStartSprint } from "@/api/planning";
 import { useProjectDetail } from "@/api/projects";
+import { checksIssues } from "@/api/standards";
 import type { Sprint } from "@/api/types";
 import { LabeledChoice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -56,11 +57,12 @@ function SprintForm({
   const save = useSaveSprint(workspaceId, projectId);
   const begin = useStartSprint(workspaceId, projectId);
   // Starting is free. Incomplete issues are held back later, when their status changes.
-  const standardsOn = useProjectDetail(projectId).data?.standards_enabled ?? false;
+  const project = useProjectDetail(projectId).data;
+  const checked = project !== undefined && checksIssues(project);
   const incomplete = useIssueCount(
     workspaceId,
     { project_id: projectId, sprint_id: sprint ? [sprint.id] : undefined, standard: "incomplete" },
-    start && standardsOn,
+    start && checked,
   ).data;
   const invalid = from !== null && to !== null && from > to;
   const title = start
@@ -111,7 +113,7 @@ function SprintForm({
             {t("planning.dates.order")}
           </p>
         )}
-        {start && standardsOn && Boolean(incomplete) && (
+        {start && checked && Boolean(incomplete) && (
           <p className="text-muted-foreground">
             {t("standards.sprint.incomplete", { count: incomplete ?? 0 })}
           </p>

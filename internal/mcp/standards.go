@@ -140,6 +140,19 @@ func (c *call) fieldName(ctx context.Context, projectID, id string) (string, err
 	return id, nil
 }
 
+// checked tells whether something is asked of the tasks of a project, by
+// standards or by the workspace, which can ask for dates alone.
+func checked(p service.Project) bool { return p.StandardsEnabled || p.DatesFrom != nil }
+
+// datesFrom is empty unless the dates have a time of their own, because the
+// workspace asks for them and the standard for something else.
+func datesFrom(st service.ProjectStandard) string {
+	if st.DatesFrom == nil || st.AsksFrom != nil && *st.AsksFrom == *st.DatesFrom {
+		return ""
+	}
+	return at(*st.DatesFrom)
+}
+
 // sectionGaps is gaps for pages, which have no fields.
 func sectionGaps(missing []service.StandardMissing) []gap {
 	var out []gap
@@ -332,6 +345,7 @@ func (t *toolset) standards() {
 				Sections []sectionView `json:"sections"`
 				Fields   []string      `json:"required_fields"`
 				From     string        `json:"for_tasks_created_from,omitempty"`
+				Dates    string        `json:"dates_for_tasks_created_from,omitempty"`
 			}
 			standards := []standard{}
 			for _, one := range all {
@@ -339,11 +353,17 @@ func (t *toolset) standards() {
 				if i < 0 || (only != "" && only != one.TypeID) {
 					continue
 				}
+				if checked(p) {
+					one = one.Holding(p.StandardsEnabled)
+				}
 				fields, err := c.inputNames(ctx, p.ID, one.Fields)
 				if err != nil {
 					return nil, err
 				}
-				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), fields, atPtr(one.AsksFrom)}
+				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), fields, atPtr(one.AsksFrom), ""}
+				if checked(p) {
+					v.Dates = datesFrom(one)
+				}
 				standards = append(standards, v)
 			}
 			templates, err := c.templates(ctx, p.WorkspaceID, p.ID)
@@ -352,9 +372,16 @@ func (t *toolset) standards() {
 			}
 			pages := []pageTemplate{}
 			for _, t := range templates {
-				pages = append(pages, pageTemplate{t.ID, t.Name, deref(t.ProjectID), t.Body, sectionViews(t.Sections)})
+				v := pageTemplate{t.ID, t.Name, deref(t.ProjectID), t.Body, sectionViews(t.Sections)}
+				if checked(p) && !p.StandardsEnabled {
+					// The workspace asks for dates, and pages have none.
+					for i := range v.Sections {
+						v.Sections[i].Required = false
+					}
+				}
+				pages = append(pages, v)
 			}
-			return map[string]any{"enabled": p.StandardsEnabled, "standards": standards, "page_templates": pages}, nil
+			return map[string]any{"enabled": checked(p), "standards": standards, "page_templates": pages}, nil
 		})
 
 	type save struct {

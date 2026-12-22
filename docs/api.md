@@ -260,7 +260,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces` | `{name, slug?}` | Workspace[] |
-| PATCH, DELETE `/workspaces/{id}` | `{name, slug, description, standards_enabled}` | Workspace |
+| PATCH, DELETE `/workspaces/{id}` | `{name, slug, description, standards_enabled, dates_required}` | Workspace |
 | GET `/workspaces/{id}/home` | | Home |
 | GET `/workspaces/{id}/members` | | Member[] |
 | PATCH, DELETE `/workspaces/{id}/members/{user_id}` | `{role, limited, project_ids}` | Member |
@@ -276,7 +276,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | PATCH, DELETE `/labels/{id}` | `{name, color}` | Label |
 
 ```ts
-Workspace = {id, slug, name, description, standards_enabled: boolean, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
+Workspace = {id, slug, name, description, standards_enabled: boolean, dates_from: number|null, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
 Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at}
 Invitation = {id, email, role, limited: boolean, project_ids: string[], invited_by, expires_at, created_at}
 Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: {event, title, key?}[]}
@@ -333,7 +333,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, standards: "inherit"|"on"|"off", standards_enabled: boolean, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
@@ -346,7 +346,8 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 `after_id` moves an item directly after another one; `""` moves it to the front.
 
 - `required_fields` says which fields a new issue of each type needs, such as `start_date` and
-  `due_date`, named as in Standards. It is `{}` while standards are off.
+  `due_date`, named as in Standards. While standards are off it has only the dates that the workspace
+  asks for, or is `{}`.
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
   date among open issues, or `null`.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
@@ -393,7 +394,7 @@ They are optional and off in a new workspace.
 ```ts
 Standard = {body, sections: {heading, required: boolean, guidance}[], fields: string[], asks_from}
 WorkspaceStandard = Standard & {id, workspace_id, type_name, created_at, updated_at}
-ProjectStandard = Standard & {type_id, source: "project"|"workspace"|null}
+ProjectStandard = Standard & {type_id, source: "project"|"workspace"|null, dates_from: number|null}
 StandardMissing = {kind: "section"|"field", name}
 ```
 
@@ -434,6 +435,17 @@ StandardMissing = {kind: "section"|"field", name}
   project had written down itself holds too, for new issues. Where they were on already, the
   dates are added to what holds, which is then for new issues only. `required: false` takes both
   fields out again and leaves the switch as it is.
+- PATCH `/workspaces/{id}` with `dates_required: true` asks for the same two dates in every project of
+  the workspace, also in those made later, and for nothing else: `standards_enabled`, sections and page
+  templates stay as they are. `Workspace.dates_from` is the time from which it holds, `null` while it is off. Turning it
+  off and on again starts anew.
+- `Project.dates_from` is that time for one project, `null` when nobody asks or the project is left out
+  (`dates: "off"`). It is later than that of the workspace when the project came back in or from another
+  workspace. A ProjectStandard has it too, `null` for subtasks. There `fields` and `asks_from` are
+  only those of the standard, and issues created at or after `dates_from` need both dates as well, also while standards are off.
+- While the workspace asks, PUT `/projects/{id}/standards/dates` decides whether the project goes
+  along: `required: false` leaves it out and takes the dates out of its own standards, `required: true` takes
+  it back in without giving it any. What a project asked for itself before stays when the workspace turns its switch off.
 - While standards are on, clients offer `body` as the starting text of a new issue. While they are
   off, a new issue starts empty. The server never adds `body` to a description itself, and a
   description that is still exactly `body` counts as no text: while standards are on it is saved as `""`.
@@ -451,7 +463,7 @@ StandardMissing = {kind: "section"|"field", name}
 - A field is complete when it has a value: `priority` other than `none`, at least one label, a custom
   field that is not empty, a checkbox that is checked.
 
-**What is checked** when standards are on and the type has one. The rules look at the result of
+**What is checked** when standards are on and the type has one, or the workspace asks for dates. The rules look at the result of
 the whole request, so one PATCH can add what is missing and change the status.
 
 | Change | Rule |
@@ -464,7 +476,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 | Any other change of an issue outside the backlog, or assigned to an agent | The list of what is missing must not get a new entry. So an old incomplete issue can be repaired step by step |
 | Change of type | Like any other change, against the standard of the new type |
 | Any other change in the backlog | Free |
-| An API key gives a status of the category `in_progress`, where the standard asks for `due_date` | Needs a due date, whatever `asks_from` says. Subtasks are free. The same request can have it. People are not refused; the app asks them afterwards |
+| An API key gives a status of the category `in_progress`, where the standard or the workspace asks for `due_date` | Needs a due date, whatever `asks_from` and `dates_from` say. Subtasks are free. The same request can have it. People are not refused; the app asks them afterwards |
 
 - The backlog is every status of the category `backlog`. Sprints do not count: adding issues to a
   sprint and starting it change no status and are free. Before a start, the app shows how many
@@ -506,14 +518,14 @@ the whole request, so one PATCH can add what is missing and change the status.
 - `standard_missing` of issues and pages is stored and kept current in the same transaction when
   a text, field, type, standard, template or switch changes, in the backlog and for done, archived
   and trashed ones too. This changes neither `updated_at` nor `revision` and writes no history. The checks
-  above never use the stored value. While standards are off it is `[]` everywhere.
+  above never use the stored value. While standards are off it has at most the dates that the workspace asks for.
 - The two counts tell what would be marked with standards on, whatever the switch says, without
   archived and trashed issues and pages. The workspace's leaves out archived projects. `projects` has only projects that are set to `inherit`; the
   shared wiki is only in the total. The app shows the count before someone turns standards on.
 - Turning standards on marks what is incomplete and moves or changes nothing. Turning them off
   removes the marks. The standards themselves stay.
 - The history has `workspace.updated` or `project.updated` with the field `standards_enabled`,
-  `standards` or `standard` (`new_value`: the name or ID of the type). These messages and
+  `dates_required`, `standards`, `dates` or `standard` (`new_value`: the name or ID of the type). These messages and
   `template.updated` also mean that marks may have changed.
 
 **Defaults** of a new workspace, in English, defined in `internal/service/standards.go` and
@@ -1144,7 +1156,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
   `list_notifications` takes `kind`: assigned, mentioned, commented, status or due.
 - `get_project` has `transitions` when the project does not allow every change of status, each
-  `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while standards are on
+  `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
   `required_sections` and `required_fields` for each type.
 - `whoami` has `today`, the date in the time zone of the user, and for an agent in that of its owner.
 - `update_task_status` takes `due_date` too, because work cannot begin without one where a project asks for dates.
@@ -1166,6 +1178,9 @@ follow the rules of this document and call the same services. `task_id` takes an
   `update_task` one of `description`, `edits` and `section`. All edits apply or none. No match, several
   matches and edits that overlap are `invalid`. With `revision`, a text that has changed is `stale`. A change of a part
   makes a new version like any other. Only the tools have these; `PATCH` takes the whole text.
+- In the tools, `standards_enabled` and `enabled` are also true when only the workspace asks for dates. Then nothing
+  but `start_date` and `due_date` is required. `dates_for_tasks_created_from` is there when the dates hold from
+  another time than the rest.
 - `get_project_standards` answers `{enabled, standards: [{type, body, sections: [{heading, required,
   guidance}], required_fields}], page_templates: [{id, name, body, sections}]}`. `required_fields` and
   `missing` use the input names of the tools: `assignee`, `priority`, `due_date`, `start_date`, `estimate`,

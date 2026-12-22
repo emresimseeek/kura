@@ -28,6 +28,13 @@ new issue, open Settings, your project, Standards, and turn on "New issues need 
 due date". Issues that are there already stay as they are, and nothing else is
 asked for.
 
+The same switch is under Settings, Workspace, Standards, for people who manage the
+workspace. There it holds for every project, also for those made later, and says before you
+turn it on for which projects that is new. It asks for the two dates only: standards of the
+workspace stay on or off as they are. A project shows that this is "Set for the whole
+workspace", and who manages the project can leave it out with the switch there. When the
+workspace stops asking, projects that turned it on themselves go on.
+
 - A new issue without dates waits in the backlog until it has both. Start, due and
   a duration stand together in the form: choose "1 week", and the due date follows
   from the start, or from today. Both days count, so "1 day" starts and ends on
@@ -38,6 +45,8 @@ asked for.
 - A copy counts as new, and so does an issue from a CSV file, which is marked but
   keeps its status. An issue that repeats gets its next dates by itself.
 - Issues made while standards were off do not count as new when you turn them on
-  again.
+  again. The same goes for the switch of the workspace, for a project that was left out for a
+  while, and for one that comes from another workspace.
+- An issue that moves to another project needs what is asked for there.
 
 How an agent works with them is in [agents](agents.md#work-with-standards).

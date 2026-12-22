@@ -1,3 +1,4 @@
+import { checksIssues } from "@/api/standards";
 import type {
   AgentState,
   IssueQuery,
@@ -209,11 +210,11 @@ export const filterPlace = (accountId: string, scopeId: string, view?: "all") =>
 
 /** The filters that make no sense on a screen, with those that never do in its project. */
 export function withoutOf(
-  project: Pick<Project, "standards_enabled"> | null | undefined,
+  project: Pick<Project, "standards_enabled" | "dates_from"> | null | undefined,
   unwanted: readonly FilterName[],
 ): readonly FilterName[] {
   if (!project) return unwanted;
-  return project.standards_enabled
+  return checksIssues(project)
     ? [...unwanted, "project_id"]
     : [...unwanted, "project_id", "standard"];
 }

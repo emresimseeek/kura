@@ -21,7 +21,7 @@ type project struct {
 }
 
 func projectView(p service.Project) project {
-	return project{p.ID, p.Key, p.Name, p.Description, p.WorkspaceID, p.Access, p.SprintsEnabled, p.StandardsEnabled, p.IssueCount, p.DoneCount, atPtr(p.ArchivedAt)}
+	return project{p.ID, p.Key, p.Name, p.Description, p.WorkspaceID, p.Access, p.SprintsEnabled, checked(p), p.IssueCount, p.DoneCount, atPtr(p.ArchivedAt)}
 }
 
 type named struct {
@@ -33,11 +33,13 @@ type named struct {
 	Role     string `json:"role,omitempty"`
 	Options  any    `json:"options,omitempty"`
 	Required bool   `json:"required,omitempty"`
-	// What the standard of a type asks for, only while standards are on.
+	// What is asked for on tasks of a type, only while something is.
 	Sections []string `json:"required_sections,omitempty"`
 	Fields   []string `json:"required_fields,omitempty"`
 	// Tasks created before it are not checked.
 	From string `json:"for_tasks_created_from,omitempty"`
+	// The same for start_date and due_date, where it is another time.
+	DatesFrom string `json:"dates_for_tasks_created_from,omitempty"`
 }
 
 // transition is an allowed change of status. Without From it is one from
@@ -92,7 +94,7 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 		out.Transitions = append(out.Transitions, v)
 	}
 	var standards []service.ProjectStandard
-	if d.StandardsEnabled {
+	if checked(d.Project) {
 		var err error
 		if standards, err = c.s.ProjectStandards(ctx, c.a, d.ID); err != nil {
 			return nil, err
@@ -104,6 +106,7 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 			if one.TypeID != t.ID {
 				continue
 			}
+			one = one.Holding(d.StandardsEnabled)
 			for _, s := range one.Sections {
 				if s.Required {
 					v.Sections = append(v.Sections, s.Heading)
@@ -115,6 +118,7 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 			}
 			if len(v.Sections)+len(v.Fields) > 0 {
 				v.From = atPtr(one.AsksFrom)
+				v.DatesFrom = datesFrom(one)
 			}
 		}
 		out.Types = append(out.Types, v)

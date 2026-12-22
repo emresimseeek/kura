@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { checksIssues } from "@/api/standards";
 import type { ProjectDetail } from "@/api/types";
 import {
   DropdownMenuItem,
@@ -91,13 +92,13 @@ interface FieldChoice {
 /**
  * What cards and rows show, chosen for each project and view and remembered in this browser.
  * On screens with several projects, place is the ID of the workspace and project is left out.
- * withStandards says whether any of them has standards.
+ * withStandards says whether any of them checks issues.
  */
 export function useShownFields(
   view: "board" | "list" | "backlog" | "my-issues" | "all-issues",
   place: string,
   project?: ProjectDetail,
-  withStandards = project?.standards_enabled ?? false,
+  withStandards = project !== undefined && checksIssues(project),
 ): FieldChoice {
   const id = `${place}/${view}`;
   const choices = stored.use()[id];

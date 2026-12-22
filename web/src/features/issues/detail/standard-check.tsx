@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { useProjectStandards } from "@/api/standards";
+import { checksIssues, useProjectStandards } from "@/api/standards";
 import type { IssueDetail, ProjectDetail, StandardMissing } from "@/api/types";
 import {
   addSection,
@@ -26,11 +26,11 @@ export function StandardCheck({
   /** Holds the text and the fields. */
   root: RefObject<HTMLElement | null>;
 }) {
-  const on = project.standards_enabled;
+  const on = checksIssues(project);
   const standards = useProjectStandards(on ? project.id : undefined).data;
   if (!on) return null;
 
-  const standard = standardOf(issue, standards);
+  const standard = standardOf(issue, project, standards);
   const missing = texts.dirty
     ? [
         ...missingSections(texts.text, standard.sections),

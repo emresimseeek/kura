@@ -60,6 +60,8 @@ export const standards = {
   "switch.on": "On",
   "switch.off": "Off",
   "switch.offNote": "Standards are off here: nothing is asked for, and new issues start empty.",
+  "switch.offNoteDates":
+    "Standards are off here: only the dates are asked for, and new issues start empty.",
   "switch.confirmTitle": "Turn on standards?",
   "switch.confirm": "Turn on standards",
   "switch.counting": "Counting what is incomplete",
@@ -85,6 +87,20 @@ export const standards = {
   "dates.ownToo": "What the project's own standards require is asked for on new issues as well.",
   "dates.narrows":
     "The standards of this project then hold only for issues created from now on. Older ones lose their marks.",
+  "dates.shared": "Set for the whole workspace. A project can be left out.",
+  "dates.left": "The workspace asks for this. This project is left out.",
+  "dates.every":
+    "It holds for every project, also for new ones. A project can be left out in its own settings.",
+  "dates.leftOut": "Left out: {names}.",
+  "dates.everyTitle": "Ask for dates in every project?",
+  "dates.newly":
+    "It will newly hold for {names}, and for every project made later. Only issues created from now on need dates, and nothing else is asked for.",
+  "dates.newlyNone":
+    "The projects that are there ask for dates already or are left out, so it will newly hold only for those made later.",
+  "dates.stopTitle": "Stop asking for dates in every project?",
+  "dates.stops":
+    "New issues no longer need dates, and marks for missing ones go away. Projects that ask for dates by their own settings keep doing so.",
+  "dates.stop": "Turn off",
 
   // Settings: the list
   "list.title": "Issue standards",

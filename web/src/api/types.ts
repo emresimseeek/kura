@@ -273,6 +273,8 @@ export interface Workspace {
   description: string;
   /** Holds for every project whose own setting is "inherit", and for the shared wiki. */
   standards_enabled: boolean;
+  /** Since when new issues need a start and a due date in every project. Null when they do not. */
+  dates_from: number | null;
   role: WorkspaceRole;
   created_at: number;
   updated_at: number;
@@ -373,8 +375,15 @@ export interface Project {
   agent_take_back: boolean;
   /** The project's own choice. */
   standards: ProjectStandardsSetting;
-  /** What holds in the end. When false, nothing is checked or marked. */
+  /** What holds in the end. When false, nothing is checked or marked, apart from dates_from. */
   standards_enabled: boolean;
+  /** "off" leaves the project out where the workspace asks for dates. */
+  dates: "inherit" | "off";
+  /**
+   * Issues created from this time on need a start and a due date because the workspace asks for
+   * them. Null when it does not.
+   */
+  dates_from: number | null;
   rank: string;
   archived_at: number | null;
   created_at: number;
@@ -525,6 +534,8 @@ export interface ProjectStandard extends Standard {
   type_id: string;
   /** null when neither the project nor the workspace has a standard for the type. */
   source: "project" | "workspace" | null;
+  /** As in the project, and null for subtasks. The dates are not among the fields. */
+  dates_from: number | null;
 }
 
 export interface StandardInput {

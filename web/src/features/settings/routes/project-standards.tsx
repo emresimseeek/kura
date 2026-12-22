@@ -26,7 +26,7 @@ import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 import { DatesSwitch } from "../standards/dates-switch";
 import { StandardForm } from "../standards/standard-form";
-import { PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
+import { offNote, PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
 import { TurnOnDialog } from "../standards/turn-on-dialog";
 
 interface TypeStandard {
@@ -83,7 +83,7 @@ export default function ProjectStandardsRoute() {
         description={
           <>
             {t("standards.list.projectHint")}
-            {!project.standards_enabled && ` ${t("standards.switch.offNote")}`}
+            {!project.standards_enabled && ` ${offNote(project)}`}
           </>
         }
       >
@@ -96,6 +96,7 @@ export default function ProjectStandardsRoute() {
                   ...noStandard,
                   type_id: type.id,
                   source: null,
+                  dates_from: null,
                 },
               }))}
               rowKey={(item) => item.type.id}

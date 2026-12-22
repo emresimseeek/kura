@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Eye } from "lucide-react";
-import type { CustomField, Standard } from "@/api/types";
+import type { CustomField, Project, Standard } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
 import { Section } from "@/components/layout";
 import { useWorkspace } from "@/features/shell";
@@ -19,6 +19,10 @@ export function standardSummary(standard: Standard, customFields?: CustomField[]
   if (parts.length > 0 && standard.asks_from !== null) parts.push(t("standards.list.newOnly"));
   return parts.join(" · ") || t("standards.list.nothing");
 }
+
+/** What the list of standards says while they are off. */
+export const offNote = ({ dates_from }: Pick<Project, "dates_from">) =>
+  t(dates_from === null ? "standards.switch.offNote" : "standards.switch.offNoteDates");
 
 /** Shows a standard to those who cannot change it. */
 export function PreviewButton({ name, onClick }: { name: string; onClick: () => void }) {
