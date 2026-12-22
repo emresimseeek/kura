@@ -186,7 +186,7 @@ func (t *toolset) releases() {
 
 	type save struct {
 		inProject
-		Release *string `json:"release,omitempty" jsonschema:"name or ID of the one to change; absent makes a new one"`
+		Release *string `json:"release,omitempty" jsonschema:"name or ID of one to change; absent makes a new one"`
 		Name    *string `json:"name,omitempty" jsonschema:"such as 1.4.0; needed for a new one"`
 		Notes   *string `json:"notes,omitempty" jsonschema:"Markdown"`
 		Date    *string `json:"release_date,omitempty" jsonschema:"YYYY-MM-DD; empty clears"`
@@ -194,7 +194,7 @@ func (t *toolset) releases() {
 		releaseTasks
 		Remove []string `json:"remove_tasks,omitempty" jsonschema:"keys or IDs"`
 	}
-	add(t, "save_release", changes, "Plan a new release or change one: name, notes, date, and which tasks are in it. For the releases of a single task, update_task has releases.",
+	add(t, "save_release", changes, "Plan a release or change one: name, notes, date, and which tasks are in it. For the releases of one task, update_task has releases.",
 		func(ctx context.Context, c *call, in save) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

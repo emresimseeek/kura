@@ -62,6 +62,7 @@ export const common: Translation<typeof english> = {
   "error.in_use": "Bu hâlâ kullanılıyor.",
   "error.needed": "Türünün son örneği olduğu için kalmalı.",
   "error.standard_unmet": "Önce projenin standardında istenen yerleri doldur.",
+  "error.done_unmet": "Bu henüz bitmiş sayılmıyor. Önce istenen bir şey eksik.",
   "error.standard_missing": "Önce standardın istediklerini doldur: {names}",
   "error.transition": "Bu projenin kuralları bu durum değişikliğine izin vermiyor.",
   "error.wrong_state": "Bu artık mümkün değil. Durum değişmiş.",

@@ -271,7 +271,7 @@ func (t *toolset) discussion() {
 	type history struct {
 		TaskRef
 		Before string `json:"before,omitempty" jsonschema:"id of the last entry you have"`
-		Limit  int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
+		Limit  int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
 	}
 	add(t, "list_task_activity", reads, "History of one task, newest first: who changed what and when. For a project or page use list_activity.",
 		func(ctx context.Context, c *call, in history) (any, error) {
@@ -299,9 +299,9 @@ func (t *toolset) discussion() {
 		Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
 		PageID    string `json:"page_id,omitempty" jsonschema:"only this wiki page"`
 		Before    string `json:"before,omitempty" jsonschema:"id of the last entry you have"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
 	}
-	add(t, "list_activity", reads, "What happened to all tasks and pages of a project or workspace, or to one page, newest first. Use it to catch up or to report on a period.",
+	add(t, "list_activity", reads, "What happened to all tasks and pages of a project or workspace, or to one page, newest first, to catch up or report on a period.",
 		func(ctx context.Context, c *call, in feed) (any, error) {
 			return c.feed(ctx, in.Workspace, in.Project, in.PageID, in.Before, in.Limit)
 		})
@@ -404,7 +404,7 @@ func (t *toolset) discussion() {
 		Unread    bool   `json:"unread,omitempty" jsonschema:"only unread ones"`
 		Kind      string `json:"kind,omitempty" jsonschema:"assigned, mentioned, commented, status or due"`
 		Before    string `json:"before,omitempty" jsonschema:"id of the last item you have"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
+		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
 	}
 	add(t, "list_notifications", reads, "Your inbox, what waits for you: assignments, mentions, and changes to what you watch.",
 		func(ctx context.Context, c *call, in inbox) (any, error) {

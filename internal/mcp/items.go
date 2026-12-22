@@ -86,7 +86,7 @@ func (t *toolset) filters() {
 		})
 	type save struct {
 		list
-		Filter *string            `json:"filter,omitempty" jsonschema:"name or ID of the one to change; absent makes a new one"`
+		Filter *string            `json:"filter,omitempty" jsonschema:"name or ID of one to change; absent makes a new one"`
 		Name   *string            `json:"name,omitempty"`
 		Shared *bool              `json:"shared,omitempty" jsonschema:"others see it too"`
 		Query  *map[string]string `json:"query,omitempty" jsonschema:"such as {\"category\": \"todo,in_progress\", \"assignee_id\": \"me\", \"label_id\": \"!ID\"}: names of the API's issue list, IDs as values, ! excludes"`
@@ -251,7 +251,7 @@ func (t *toolset) items() {
 		either
 		Revision *int64 `json:"revision,omitempty" jsonschema:"bring back this earlier text of the page instead"`
 	}
-	add(t, "restore_item", changes, "Take a task or page out of the trash, with what was deleted together with it. With revision, make an earlier version of a page the current one.",
+	add(t, "restore_item", changes, "Take a task or page out of the trash, with what was deleted together with it. With revision, bring back an earlier version of a page.",
 		func(ctx context.Context, c *call, in restore) (any, error) {
 			if err := c.taskOrPage(ctx, in.either); err != nil {
 				return nil, err

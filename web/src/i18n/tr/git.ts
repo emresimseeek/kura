@@ -135,6 +135,9 @@ export const git: Translation<typeof english> = {
   "error.no_repos": "Bu token hiçbir repository'yi okuyamıyor. Oluştururken seç.",
   "error.branch": "Repository'de bu adda bir branch yok.",
   "error.releases_taken": "Bu projenin release'leri başka bir repository'den geliyor.",
+  "error.issues_taken": "Bu repository'nin issue'larını zaten başka bir proje alıyor.",
+  "error.issues_off": "Bu repository'nin GitHub'da issue'ları yok.",
+  "error.issues_running": "Issue'lar şu an alınıyor. Bitmesini bekle.",
   "error.account_gone":
     "Bu repository'nin GitHub hesabının bağlantısı kesildi. Repository'yi yeniden seç.",
   "error.from_github": "Bu release'in tarihi GitHub'dan geliyor. Orada değiştir.",

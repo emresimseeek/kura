@@ -210,6 +210,7 @@ export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
     handover: null,
     handover_count: 0,
     question: null,
+    github: null,
     ...values,
   };
 }

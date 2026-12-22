@@ -146,7 +146,7 @@ type textParts struct {
 	Section *struct {
 		Heading string `json:"heading"`
 		Text    string `json:"text"`
-	} `json:"section,omitempty" jsonschema:"new text for all that stands below a heading"`
+	} `json:"section,omitempty" jsonschema:"new text for all below a heading"`
 }
 
 func (p textParts) change() (c service.TextChange) {
@@ -177,7 +177,7 @@ func (t *toolset) pages() {
 		inWiki
 		Archived bool `json:"include_archived,omitempty"`
 	}
-	add(t, "list_pages", reads, "The tree of a wiki, to see what is written down and where a new page belongs. Without space_id or project, every wiki of the workspace. To find a page by words use search.",
+	add(t, "list_pages", reads, "The tree of a wiki, to see what there is and where a new page belongs. Without space_id or project, every wiki of the workspace. By words use search.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			var spaces []service.Space
 			if in.SpaceID != "" || in.Project != "" {
@@ -251,7 +251,7 @@ func (t *toolset) pages() {
 		State    *string `json:"state,omitempty" jsonschema:"draft or published"`
 		Template *string `json:"template,omitempty" jsonschema:"name or ID from get_project_standards; gives the text when there is no body"`
 	}
-	add(t, "create_page", adds, "Write down knowledge that stays useful: a decision with its reason, how something works or is done. Without state, a page that lacks a section its template requires starts as a draft, and missing names the sections.",
+	add(t, "create_page", adds, "Write down knowledge that stays useful: a decision with its reason, how something works or is done. Without state, a page that lacks required sections of its template starts as a draft, and missing names them.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)

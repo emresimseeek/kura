@@ -315,7 +315,7 @@ type taskFields struct {
 	Labels      *[]string `json:"labels,omitempty" jsonschema:"names or IDs; replaces the whole set"`
 	Parent      *string   `json:"parent,omitempty" jsonschema:"key or ID of the epic or task above; empty clears"`
 	Sprint      *string   `json:"sprint,omitempty" jsonschema:"name, ID, active or none"`
-	Releases    *[]string `json:"releases,omitempty" jsonschema:"names or IDs of the versions it ships in; replaces the whole set"`
+	Releases    *[]string `json:"releases,omitempty" jsonschema:"names or IDs, where it ships; replaces the whole set"`
 	Estimate    *float64  `json:"estimate,omitempty" jsonschema:"story points; 0 clears"`
 	StartDate   *string   `json:"start_date,omitempty" jsonschema:"YYYY-MM-DD, the day work can begin; empty clears"`
 	DueDate     *string   `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, the last day of an honest estimate; empty clears"`
@@ -458,7 +458,7 @@ type listTasks struct {
 	Archived  bool   `json:"archived,omitempty" jsonschema:"only archived tasks"`
 	Sort      string `json:"sort,omitempty" jsonschema:"rank, created, updated, due, priority, title or number"`
 	Order     string `json:"order,omitempty" jsonschema:"asc or desc"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
 	Offset    int    `json:"offset,omitempty"`
 }
 
@@ -715,7 +715,7 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 }
 
 func (t *toolset) tasks() {
-	add(t, "list_tasks", reads, "Find tasks by status, assignee, sprint, release, dates and more: your own work with assignee me, what to plan with category backlog.",
+	add(t, "list_tasks", reads, "Find tasks by status, assignee, sprint, release, dates and more: your own with assignee me, what to plan with category backlog.",
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
 	type getTask struct {
@@ -749,7 +749,7 @@ func (t *toolset) tasks() {
 		PageID    string `json:"page_id,omitempty" jsonschema:"wiki page it comes from"`
 		taskFields
 	}
-	add(t, "create_task", adds, "Create one task, after search shows there is none for it. Give start_date and due_date, always where get_project requires them, and what else it requires for the type. Without status a complete task counts as planned; an incomplete one waits in the backlog, and next in the answer says what to add now.",
+	add(t, "create_task", adds, "Create one task, after search shows there is none for it. Give start_date and due_date, and what else get_project requires for the type. Without status a complete task counts as planned; an incomplete one waits in the backlog, and next says what to add now.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -782,7 +782,7 @@ func (t *toolset) tasks() {
 		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Change one task: any fields in one call, only those given change. Leave a handover when you stop before it is done, together with assignee none if you give it back. Send revision when you rewrite title or description; edits or section change a part of the description.",
+	add(t, "update_task", changes, "Change one task: only the fields given change. Leave a handover when you stop before it is done, with assignee none if you give it back. Send revision when you rewrite title or description; edits or section change a part of the description.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			return c.update(ctx, in.TaskRef, func(_ service.IssueDetail, p service.Project) (service.IssueInput, error) {
 				input, err := c.input(ctx, p, in.taskFields)
@@ -824,7 +824,7 @@ func (t *toolset) tasks() {
 		Remove    []string `json:"remove_labels,omitempty"`
 		Archived  *bool    `json:"archived,omitempty"`
 	}
-	add(t, "update_tasks", changes, "Make the same change to several tasks, with values as in update_task. Refused ones are in failed, the others change. To put tasks into a release use save_release.",
+	add(t, "update_tasks", changes, "Make the same change to several tasks, with values as in update_task. Refused ones are in failed. To put tasks into a release use save_release.",
 		func(ctx context.Context, c *call, in updateMany) (any, error) {
 			if in.Status == nil && in.Priority == nil && in.Assignee == nil && in.Sprint == nil && in.Parent == nil && in.StartDate == nil &&
 				in.DueDate == nil && in.Archived == nil && len(in.AddLabels)+len(in.Remove) == 0 {
@@ -860,7 +860,7 @@ func (t *toolset) tasks() {
 		Kind  string  `json:"kind,omitempty" jsonschema:"link or pull_request; link when not given"`
 		State *string `json:"state,omitempty" jsonschema:"of a pull request: open, draft, merged or closed"`
 	}
-	add(t, "add_task_link", adds, "Put a web address on a task. Do it with kind pull_request as soon as you open one. Those of a connected repository are recognized, commits too.",
+	add(t, "add_task_link", adds, "Put a web address on a task, with kind pull_request as soon as you open one. Those of a connected repository are recognized, commits too.",
 		func(ctx context.Context, c *call, in addLink) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -928,7 +928,7 @@ func (t *toolset) tasks() {
 		Sprint  *string `json:"sprint,omitempty" jsonschema:"name, ID, active or none; within the same project"`
 		After   *string `json:"after_task_id,omitempty" jsonschema:"task to place it after; empty puts it first; within the same project"`
 	}
-	add(t, "move_task", changes, "Move a task to another project, which changes its key, or to another place in the order of its own.",
+	add(t, "move_task", changes, "Move a task to another project, which changes its key, or to another place in its own.",
 		func(ctx context.Context, c *call, in move) (any, error) {
 			d, from, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -1013,7 +1013,7 @@ func (t *toolset) tasks() {
 		Relation string `json:"relation" jsonschema:"blocks, blocked_by, relates, duplicates, duplicated_by or subtask (the target becomes a child of task_id)"`
 		Target   string `json:"target_task_id" jsonschema:"key or ID"`
 	}
-	add(t, "create_task_relation", changes, "Relate two tasks, above all blocked_by when you cannot go on before another is done. Reads as: task_id <relation> target_task_id.",
+	add(t, "create_task_relation", changes, "Relate two tasks, above all blocked_by when you cannot go on before another is done. Reads: task_id <relation> target_task_id.",
 		func(ctx context.Context, c *call, in relate) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {

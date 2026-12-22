@@ -48,6 +48,7 @@ export type ErrorCode =
   | "too_large"
   | "invalid"
   | "standard_unmet"
+  | "done_unmet"
   | "rate_limited"
   | "too_many_codes"
   | "internal"
@@ -64,6 +65,9 @@ export type ErrorCode =
   | "git_no_repos"
   | "git_branch"
   | "git_releases_taken"
+  | "git_issues_taken"
+  | "git_issues_off"
+  | "git_issues_running"
   | "git_account_gone"
   | "from_github"
   | "not_on_github"
@@ -529,6 +533,9 @@ export type StandardField =
   | "label_ids"
   | `field:${string}`;
 
+/** What is asked for before an issue is finished. */
+export type DoneRule = "checked" | "boxes" | "code" | "other";
+
 export interface Standard {
   /** Markdown that a new issue starts with. */
   body: string;
@@ -536,6 +543,8 @@ export interface Standard {
   sections: StandardSection[];
   /** Required fields. */
   fields: StandardField[];
+  /** All are off in a new standard. */
+  done: DoneRule[];
   /** Only issues created from this time on are checked. Null for all. */
   asks_from: number | null;
 }
@@ -562,6 +571,7 @@ export interface StandardInput {
   body?: string;
   sections?: StandardSectionInput[];
   fields?: StandardField[];
+  done?: DoneRule[];
   /** Check only issues that are created from now on. Left out, nothing changes. */
   new_only?: boolean;
 }
@@ -573,8 +583,9 @@ export interface WorkspaceStandardInput extends StandardInput {
 
 /** Something a standard asks for that an issue or page lacks. */
 export interface StandardMissing {
-  kind: "section" | "field";
-  /** The heading, or the field. A custom field is "field:" and its ID. */
+  /** done comes only with the code "done_unmet". */
+  kind: "section" | "field" | "done";
+  /** The heading, the field or a DoneRule. A custom field is "field:" and its ID. */
   name: string;
 }
 
@@ -700,6 +711,8 @@ export interface IssueDetail extends Issue {
   handover_count: number;
   /** The newest one, whatever became of it. */
   question: Question | null;
+  /** The issue at GitHub that this one came from. null for one that was made here. */
+  github: IssueGitHub | null;
 }
 
 /** What the agent of an issue needs to know from a person. While it is open the agent waits. */
@@ -770,6 +783,8 @@ export interface IssueInput {
   revision?: number;
   /** Only for a new issue: the page it is made from. */
   page_id?: string;
+  /** Why the issue is finished although "done_unmet" refused it. It is kept in the history. */
+  done_reason?: string;
 }
 
 export type IssueCreate = IssueInput & { title: string };
@@ -779,6 +794,15 @@ export interface IssueMove {
   /** Left out, the place stays. "" is the front of the project. */
   after_id?: string;
   sprint_id?: string;
+  done_reason?: string;
+}
+
+/** An open issue that may say the same as a new one. */
+export interface SimilarIssue {
+  id: string;
+  key: string;
+  title: string;
+  status_id: string;
 }
 
 /** Without a status and type, those with the same name are used. */
@@ -860,7 +884,7 @@ export type BulkIssues = { ids: string[] } & (
 
 export interface BulkResult {
   changed: number;
-  /** missing comes with the code "standard_unmet". */
+  /** missing comes with the codes "standard_unmet" and "done_unmet". */
   failed: { id: string; code: ErrorCode; detail: string; missing?: StandardMissing[] }[];
 }
 
@@ -1412,6 +1436,12 @@ export interface ProjectRepo {
   past: "off" | "waiting" | "running" | "done";
   past_done: number;
   past_total: number;
+  /** Issues of GitHub become issues of the project. Only one project of a repository can. */
+  follows_issues: boolean;
+  /** Taking over the issues from before. */
+  issues_past: "off" | "waiting" | "running" | "done";
+  issues_done: number;
+  issues_total: number;
   state: "ok" | "no_access";
   /** null when the account is disconnected. */
   account_state: GitState | null;
@@ -1441,8 +1471,137 @@ export interface RepoChange {
   follows_releases?: boolean;
   release_source?: ReleaseSource;
   take_past?: boolean;
+  /** true follows only issues that are opened from now on. */
+  follows_issues?: boolean;
   opened_status_id?: string;
   merged_status_id?: string;
+}
+
+/** Which issues from before are taken over. New ones follow anyway. */
+export interface GitIssueChoice {
+  /** none takes only the issues that are opened from now on. */
+  state: "none" | "open" | "all";
+  /** Only issues with one of these labels of GitHub. */
+  labels?: string[];
+  /** Only issues opened from this time on. */
+  since?: number;
+  /** Labels of GitHub that are created in the workspace. Others that it lacks are left out. */
+  make_labels?: string[];
+}
+
+/** What taking over the issues would do. */
+export interface GitIssuePreview {
+  /** How many the choice has, without those that are known. */
+  issues: number;
+  open: number;
+  closed: number;
+  /** Taken over, declined or deleted here before. They do not come again. */
+  known: number;
+  comments: number;
+  /** Of the issues, those by people who may not write to the repository. They wait for a look. */
+  outside: number;
+  labels: { name: string; color: string; issues: number; label_id: string | null }[];
+  people: { login: string; issues: number; user_id: string | null }[];
+  milestones: { title: string; issues: number; release_id: string | null }[];
+  /** Issues of a private repository would be shown to more people. */
+  wider_readers: boolean;
+}
+
+/** The issue at GitHub that an issue came from. */
+export interface IssueGitHub {
+  repo: string;
+  number: number;
+  url: string;
+  /** Empty when the account was deleted. */
+  author: string;
+  follows: boolean;
+  /** At GitHub. The status here can be another one. */
+  state: "open" | "closed";
+  /** "completed", "not_planned", "duplicate" or empty. */
+  state_reason: string;
+  closed_at: number | null;
+  /** own once somebody changed it here. It stays then. */
+  title_from: "github" | "own";
+  text_from: "github" | "own";
+  /** GitHub has a later title or text, which was not taken because of a change here. */
+  differs: boolean;
+  /** Why the issue was not finished here when it was closed at GitHub. */
+  refused: string | null;
+  /** hidden is deleted, moved or no longer shown to Kura. */
+  gone: "deleted" | "moved" | "hidden" | null;
+  gone_at: number | null;
+  /** Comments and a later text of strangers that wait for a look. */
+  waiting: number;
+}
+
+/** A comment of GitHub that is not here, or has another text here. */
+export interface GitComment {
+  id: string;
+  url: string;
+  body: string;
+  /** Goes back with accept, so that nobody lets in a text that they did not see. */
+  revision: number;
+  author: string;
+  bot: boolean;
+  place: "waiting" | "declined";
+  /** The comment here, when this is a later text of it. */
+  comment_id: string | null;
+  created_at: number;
+  changed_at: number;
+}
+
+export interface GitBoxIssue {
+  id: string;
+  repo: string;
+  number: number;
+  url: string;
+  title: string;
+  /** Markdown by a stranger. */
+  body: string;
+  revision: number;
+  author: string;
+  bot: boolean;
+  /** The names at GitHub. */
+  labels: string[];
+  state: "open" | "closed";
+  place: "waiting" | "declined";
+  comments: GitComment[];
+  decided_by: string | null;
+  decided_at: number | null;
+  created_at: number;
+  changed_at: number;
+}
+
+/** What people without write rights wrote on a public repository, before somebody lets it in. */
+export interface GitBox {
+  issues: GitBoxIssue[];
+  total: number;
+  /** Issues of the project where a comment or a later text waits. */
+  later: { issue_id: string; key: string; title: string; text: boolean; comments: number }[];
+}
+
+export interface GitAccept {
+  revision: number;
+  /** Which comments come along. The others go on waiting at the issue. */
+  comments?: { id: string; revision: number }[];
+  type_id?: string;
+}
+
+/** What GitHub has for an issue that is here. */
+export interface GitHubText {
+  title: string;
+  body: string;
+  revision: number;
+  /** The author has no write rights, and nobody let this text in yet. */
+  waits: boolean;
+  comments: GitComment[];
+}
+
+/** What of it the issue takes. With neither it keeps what it has. */
+export interface GitHubTextChoice {
+  title?: boolean;
+  body?: boolean;
+  revision: number;
 }
 
 /** What the start page of a workspace shows. */

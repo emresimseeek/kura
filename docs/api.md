@@ -64,7 +64,7 @@ session is over.
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
 | 429 | `rate_limited`, `too_many_codes` |
-| 500, 501, 502, 503 | `internal`, `not_ready` (part of a version that is still being made), `oauth_failed`, `mail_failed`, `git_down`, `git_limited`, `busy` |
+| 500, 502, 503 | `internal`, `oauth_failed`, `mail_failed`, `git_down`, `git_limited`, `busy` |
 
 ### Limits
 

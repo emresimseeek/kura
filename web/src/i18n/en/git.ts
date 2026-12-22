@@ -141,6 +141,9 @@ export const git = {
   "error.no_repos": "This token can read no repository. Choose some when you create it.",
   "error.branch": "The repository has no branch with this name.",
   "error.releases_taken": "The releases of this project come from another repository.",
+  "error.issues_taken": "Another project already gets the issues of this repository.",
+  "error.issues_off": "This repository has no issues at GitHub.",
+  "error.issues_running": "The issues are being taken over. Wait until that is done.",
   "error.account_gone":
     "The GitHub account of this repository was disconnected. Choose the repository again.",
   "error.from_github": "The date of this release comes from GitHub. Change it there.",

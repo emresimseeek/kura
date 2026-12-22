@@ -7,6 +7,7 @@ const standard: ProjectStandard = {
   body: "## Why\n",
   sections: [{ heading: "Why", required: true, guidance: "" }],
   fields: ["priority", "due_date"],
+  done: [],
   asks_from: 200,
   dates_from: 100,
 };

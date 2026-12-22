@@ -10,6 +10,7 @@ export const noStandard: Standard = {
   body: "",
   sections: [],
   fields: [],
+  done: [],
   asks_from: null,
 };
 

@@ -61,6 +61,7 @@ export const common = {
   "error.in_use": "This is still in use.",
   "error.needed": "This is the last one of its kind and has to stay.",
   "error.standard_unmet": "Fill in what the standard of the project asks for first.",
+  "error.done_unmet": "This is not finished yet. Something that is asked for before is missing.",
   "error.standard_missing": "Fill in what the standard asks for first: {names}",
   "error.transition": "The rules of this project do not allow this change of status.",
   "error.wrong_state": "This is not possible any more. The state has changed.",

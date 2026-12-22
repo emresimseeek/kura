@@ -196,6 +196,7 @@ export const keys: Translation<typeof english> = {
   "why.not_found": "Bulunamadı ya da yetkisi yok",
   "why.invalid": "Reddedildi: geçerli değil",
   "why.standard_unmet": "Reddedildi: zorunlu bir şey eksik",
+  "why.done_unmet": "Reddedildi: bitmeden önce istenen bir şey eksik",
   "why.stale": "Reddedildi: bu arada değişmişti",
   "why.exists": "Reddedildi: zaten var",
   "why.ambiguous": "Reddedildi: ad birden çok şeye uyuyor",

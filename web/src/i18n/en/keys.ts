@@ -200,6 +200,7 @@ export const keys = {
   "why.not_found": "Not found, or no access",
   "why.invalid": "Refused: not valid",
   "why.standard_unmet": "Refused: something required is missing",
+  "why.done_unmet": "Refused: something is missing before done",
   "why.stale": "Refused: it had changed meanwhile",
   "why.exists": "Refused: it exists already",
   "why.ambiguous": "Refused: the name fits several",

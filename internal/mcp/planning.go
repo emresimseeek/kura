@@ -160,7 +160,7 @@ func (t *toolset) planning() {
 		inProject
 		Sprint string `json:"sprint,omitempty" jsonschema:"name, ID or active"`
 	}
-	add(t, "get_sprint_report", reads, "How sprints go. With sprint: its burndown, the open work at the end of each day against the ideal. Without: what the last ten closed sprints planned and finished, to judge how much fits into the next one.",
+	add(t, "get_sprint_report", reads, "How sprints go. With sprint: its burndown, open work at the end of each day against the ideal. Without: what the last ten closed sprints planned and finished, to judge what fits into the next.",
 		func(ctx context.Context, c *call, in report) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

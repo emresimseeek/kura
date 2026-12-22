@@ -333,7 +333,7 @@ func (t *toolset) standards() {
 		inProject
 		Type string `json:"type,omitempty" jsonschema:"name or ID; all types when not given"`
 	}
-	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, and the page templates. Read it before you write a description or a page. With enabled false it is only a suggestion. Tasks from before for_tasks_created_from are not checked; do not fill them in unasked.",
+	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, page templates. Read it before you write one. With enabled false it is only a suggestion. Tasks from before for_tasks_created_from are not checked; do not fill them in unasked.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -396,7 +396,7 @@ func (t *toolset) standards() {
 
 	type save struct {
 		inWiki
-		Template *string `json:"template,omitempty" jsonschema:"name or ID of the one to change; absent makes a new one"`
+		Template *string `json:"template,omitempty" jsonschema:"name or ID of one to change; absent makes a new one"`
 		Name     *string `json:"name,omitempty"`
 		Body     *string `json:"body,omitempty" jsonschema:"Markdown with headings; the text below a heading says what to write there"`
 	}

@@ -256,7 +256,7 @@ func (t *toolset) directory() {
 		Project   string `json:"project" jsonschema:"key, name or ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Read how a project works before you write to it: its text for agents, statuses and allowed transitions, issue types with what a new task must have, custom fields, members, open sprints and planned releases.",
+	add(t, "get_project", reads, "Read how a project works before you write to it: its text for agents, statuses, transitions, types with what a new task must have, custom fields, members, open sprints and planned releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

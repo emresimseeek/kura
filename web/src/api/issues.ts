@@ -300,6 +300,7 @@ function fromLists(
     handover: null,
     handover_count: 0,
     question: null,
+    github: null,
     ...found,
     parent: parent || null,
   };
