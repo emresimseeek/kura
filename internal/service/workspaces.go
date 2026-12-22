@@ -775,13 +775,11 @@ func (s *Service) invitationLink(ctx context.Context, q *store.Q, a Actor, w Wor
 		inv.Email, a.UserID, inv.Email); err != nil {
 		return "", err
 	}
-	m := Mail{To: inv.Email, Subject: a.Name + " invited you to " + w.Name,
-		Text: "Open this link to join " + w.Name + " on " + name + ":\n\n" + link + "\n\nIt works for two weeks.\n"}
-	if len(locales) > 0 && locales[0] == "tr" {
-		m.Subject = a.Name + " seni " + w.Name + " çalışma alanına davet etti"
-		m.Text = name + " üzerindeki " + w.Name + " çalışma alanına katılmak için bu bağlantıyı aç:\n\n" + link + "\n\nBağlantı iki hafta geçerli.\n"
+	locale := ""
+	if len(locales) > 0 {
+		locale = locales[0]
 	}
-	return link, s.enqueue(ctx, q, "mail", m)
+	return link, s.enqueue(ctx, q, "mail", invitationMail(name, inv.Email, locale, a.Name, w.Name, link))
 }
 
 // Invite returns the invitation and its link. A new invitation replaces an open

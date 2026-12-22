@@ -257,6 +257,8 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 - An agent belongs to the person who created it. Its owner or a workspace manager can
   change its role (`member`, `viewer`) or remove it; only the owner can rename it and use
   its keys.
+- The mail of an invitation has the names of the inviter and the workspace in quotation marks, and
+  only in its text. A space behind each `.`, `:` and `@` in them keeps them from becoming links.
 - An open invitation is replaced by a new one for the same address. Inviting a member
   answers 409 `exists`. `role` is `admin`, `member` or `viewer`.
 - Deleting a workspace or project is immediate and permanent. An archived project is

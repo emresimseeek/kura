@@ -29,6 +29,43 @@ var mailTexts = map[string]map[string][2]string{
 	},
 }
 
+// quoted puts a name that anybody can choose into a mail. It is in quotation
+// marks that it cannot end itself, and the spaces keep mail programs from making
+// a link of an address in it.
+func quoted(name string) string {
+	var out strings.Builder
+	out.WriteByte('"')
+	split := false
+	for _, r := range name {
+		if split && r != ' ' {
+			out.WriteByte(' ')
+		}
+		split = strings.ContainsRune(".:@\u3002\uff0e\uff61\uff1a\uff20", r)
+		if strings.ContainsRune("\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02", r) {
+			r = '\''
+		}
+		out.WriteRune(r)
+	}
+	out.WriteByte('"')
+	return out.String()
+}
+
+// invitationMail holds names chosen by people the receiver may not know. They
+// stay out of the subject and inside a sentence that says so.
+func invitationMail(installation, to, locale, inviter, workspace, link string) Mail {
+	m := Mail{To: to, Subject: "You are invited to a workspace on " + installation,
+		Text: "This is an invitation from " + quoted(inviter) + " to the workspace " + quoted(workspace) + " on " + installation +
+			". People choose these names themselves.\n\nOpen this link to join:\n\n" + link +
+			"\n\nIt works for two weeks. If you did not expect it, ignore this message.\n"}
+	if locale == "tr" {
+		m.Subject = installation + " üzerinde bir çalışma alanına davet edildin"
+		m.Text = "Bu ileti, " + quoted(inviter) + " adlı kişinin " + installation + " üzerindeki " + quoted(workspace) +
+			" çalışma alanına davetidir. Bu adları insanlar kendileri seçer.\n\nKatılmak için bu bağlantıyı aç:\n\n" + link +
+			"\n\nBağlantı iki hafta geçerli. Böyle bir davet beklemiyorsan bu iletiyi yok say.\n"
+	}
+	return m
+}
+
 func linkMail(name, kind, to, locale, link string) Mail {
 	texts, ok := mailTexts[locale]
 	if !ok {

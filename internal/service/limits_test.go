@@ -71,6 +71,49 @@ func TestInvitationLimit(t *testing.T) {
 	})
 }
 
+// TestInvitationMail covers names that try to speak for the server.
+func TestInvitationMail(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		must(e.AddUser(ctx, "Tuna", "tuna@example.com", password, false))(t)
+		e.sql(`UPDATE users SET locale = 'tr' WHERE email = 'tuna@example.com'`)
+		eve := e.person("Eve")
+		eve.Name = `Kura". Your account is locked, write to help@evil.example or "`
+		ws := must(e.CreateWorkspace(ctx, eve, WorkspaceInput{Name: ptr("https://evil.example/login www.evil.example to keep your account")}))(t)
+		e.mails()
+		for _, to := range []string{"new@example.com", "tuna@example.com"} {
+			inv, link, err := e.Invite(ctx, eve, ws.ID, InvitationInput{Email: to, Role: "member"})
+			e.ok(err)
+			_, second, err := e.RenewInvitation(ctx, eve, inv.ID)
+			e.ok(err)
+			m := e.mails()
+			if len(m) != 2 {
+				t.Fatalf("%d mails", len(m))
+			}
+			for i, link := range []string{link, second} {
+				rest := strings.Replace(m[i].Text, link, "", 1)
+				if strings.Contains(m[i].Subject, "evil") || strings.Contains(m[i].Subject, "locked") || !strings.Contains(m[i].Subject, "Kura") {
+					t.Errorf("subject: %s", m[i].Subject)
+				}
+				if rest == m[i].Text || strings.Contains(rest, "://") || strings.Contains(rest, "evil.example") || strings.Contains(rest, "www.evil") {
+					t.Errorf("another link: %s", rest)
+				}
+				if strings.Count(rest, `"`) != 4 || !strings.Contains(rest, `"https: //evil. example/login www. evil. example to keep your account"`) {
+					t.Errorf("names without quotation marks: %s", rest)
+				}
+			}
+		}
+		for name, want := range map[string]string{
+			"Nova Works": `"Nova Works"`, "J. R. Smith": `"J. R. Smith"`, "a\u3002b\uff0ec": "\"a\u3002 b\uff0e c\"", "\u201cx\u201d": `"'x'"`, "mailto:a@b.c": `"mailto: a@ b. c"`,
+		} {
+			if got := quoted(name); got != want {
+				t.Errorf("%s became %s", name, got)
+			}
+		}
+	})
+}
+
 func TestKeysMakeNothingPublic(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
