@@ -689,7 +689,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   estimate, labels and custom fields. Its due date is the next one in the future, and the
   start date keeps its distance, unless it was only set because the work began. A monthly issue for the 31st is due on the last day of a shorter
   month and on the 31st again after it. The rule moves to the new issue, so reopening the old one
-  creates nothing. "Today" follows the server's time zone. No agent is started for the copy.
+  creates nothing. Without a date the next one counts from today in the caller's time zone, and for an
+  agent in that of its owner. No agent is started for the copy.
 - Assigning an issue to an agent, in any way, sets `queued` and writes `agent.assigned`. If the
   project asks for approval and someone other than the agent's owner assigned it, the state
   is `needs_approval` until the owner approves; to decline, change the assignee. Without a
