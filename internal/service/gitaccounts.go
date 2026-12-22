@@ -1266,8 +1266,8 @@ func (s *Service) ReadProjectRepo(ctx context.Context, a Actor, id string) (out 
 
 var errGitMessage = fail(401, "unauthenticated", "The signature of this message is not right")
 
-// wrongGitMessages is how many messages with a wrong signature an address may send in
-// 15 minutes.
+// wrongGitMessages is how many messages with a wrong signature, or that did not arrive as
+// a whole, an address may send in 15 minutes.
 func wrongGitMessages(ip string) limit { return limit{"git-message:" + addressKey(ip), 30} }
 
 // MayReceiveGit refuses an address that has sent too many wrong messages, before
@@ -1277,6 +1277,13 @@ func (s *Service) MayReceiveGit(ip string) error {
 		return fail(429, "rate_limited", "Too many attempts. Try again in a few minutes")
 	}
 	return nil
+}
+
+// GitMessageBroke counts a message that did not arrive as a whole like one with a wrong
+// signature. Otherwise somebody could keep all others waiting with slow ones for ever.
+func (s *Service) GitMessageBroke(ip string) {
+	// At the limit there is nothing more to count.
+	_, _ = s.limits.take(wrongGitMessages(ip))
 }
 
 // ReceiveGitMessage takes a message from GitHub. It checks the signature before it

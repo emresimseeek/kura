@@ -179,6 +179,10 @@ func (r *router) receiveGit() {
 		answer := http.NewResponseController(w)
 		_ = answer.SetReadDeadline(time.Now().Add(gitBody))
 		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			// It held a turn all the same, and nobody knows from whom it was.
+			r.s.GitMessageBroke(ip)
+		}
 		if _, large := errors.AsType[*http.MaxBytesError](err); large {
 			return errGitTooLarge
 		}

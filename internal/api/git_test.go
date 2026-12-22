@@ -1,11 +1,13 @@
 package api
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
@@ -119,6 +121,25 @@ func TestGitMessages(t *testing.T) {
 		}
 		if safePath(gitPath+"some-account/events") != gitPath+"..." {
 			t.Error("the log shows the address for messages")
+		}
+	})
+}
+
+// A message that breaks off held a turn as well, so an address cannot go on with them.
+func TestBrokenGitMessages(t *testing.T) {
+	each(t, func(w *world) {
+		send := func(body io.Reader) int {
+			out := httptest.NewRecorder()
+			w.ServeHTTP(out, httptest.NewRequestWithContext(t.Context(), "POST", "http://kura.test"+gitPath+"nothing/events", body))
+			return out.Code
+		}
+		for n := range 30 {
+			if status := send(io.MultiReader(strings.NewReader("{"), iotest.ErrReader(io.ErrUnexpectedEOF))); status != 400 {
+				t.Fatalf("broken message %d: %d", n, status)
+			}
+		}
+		if status := send(strings.NewReader("{}")); status != 429 {
+			t.Errorf("after them: %d", status)
 		}
 	})
 }
