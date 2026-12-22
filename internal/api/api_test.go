@@ -149,6 +149,12 @@ func (w *world) build() {
 	w.ids["changes"] = store.NewID()
 	w.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, state, changed_at, created_at) SELECT ?, repo_id, 1, 'Faster lists', 'https://example.com/pull/1', 'open', 1, 1 FROM project_repos`, w.ids["changes"])
 	w.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, created_at) VALUES (?, ?, 'title', 1)`, w.ids["changes"], one.ID)
+	const known = `INSERT INTO git_issues (id, project_repo_id, external_id, number, url, place, issue_id, title, outside, state, changed_at, created_at) VALUES (?, ?, ?, ?, 'https://example.com/issues/1', ?, ?, 'Dark window', TRUE, 'open', 1, 1)`
+	taken := store.NewID()
+	w.ids["github-issues"], w.ids["github-comments"] = store.NewID(), store.NewID()
+	w.sql(known, w.ids["github-issues"], w.ids["project-repos"], 1, 1, "waiting", nil)
+	w.sql(known, taken, w.ids["project-repos"], 2, 2, "taken", one.ID)
+	w.sql(`INSERT INTO git_comments (id, git_issue_id, external_id, url, place, waiting_body, outside, changed_at, created_at) VALUES (?, ?, 1, 'https://example.com/issues/2', 'waiting', 'Me too', TRUE, 1, 1)`, w.ids["github-comments"], taken)
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:]}
 }

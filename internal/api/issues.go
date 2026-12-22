@@ -64,7 +64,7 @@ func registerIssues(r *router) {
 	})
 	route(r, "GET", "/projects/{id}/similar", "Find similar issues", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
-		Title string `query:"title" minLength:"1" maxLength:"300" required:"true"`
+		Title string `query:"title"`
 	}) ([]service.SimilarIssue, error) {
 		return r.s.SimilarIssues(ctx, a, in.ID, in.Title)
 	})
