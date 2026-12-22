@@ -16,7 +16,6 @@ import { ShortcutKeys } from "@/components/shortcut-keys";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { TopBar } from "@/features/shell";
@@ -41,10 +40,13 @@ function focusNotification(id: string) {
 const wideOnly = "@max-xl:hidden pointer-coarse:hidden";
 const smallOnly = "@xl:pointer-fine:hidden";
 
+const views = ["all", "unread", "mentions"] as const;
+
 export default function InboxRoute() {
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [view, setView] = useState<(typeof views)[number]>("all");
+  const unreadOnly = view === "unread";
+  const mentions = view === "mentions";
   const [filter, setFilter] = useState<string>();
-  const [mentions, setMentions] = useState(false);
   const [clearing, setClearing] = useState<"read" | "all" | null>(null);
   const workspaces = useWorkspaces().data ?? [];
   const inbox = useInbox({ unread: unreadOnly, mentions, workspaceId: filter });
@@ -155,30 +157,20 @@ export default function InboxRoute() {
         }
       />
       <Toolbar>
-        {/* Looks like one choice of three, but mentions can be all of them or the unread ones. */}
-        <div className="flex">
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            spacing={0}
-            value={unreadOnly ? "unread" : "all"}
-            onValueChange={(next) => next && setUnreadOnly(next === "unread")}
-            aria-label={t("planning.inbox.filter")}
-          >
-            <ToggleGroupItem value="all">{t("planning.inbox.all")}</ToggleGroupItem>
-            <ToggleGroupItem value="unread" className="rounded-r-none!">
-              {t("planning.inbox.unread")}
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          spacing={0}
+          value={view}
+          onValueChange={(next) => setView(views.find((item) => item === next) ?? view)}
+          aria-label={t("planning.inbox.filter")}
+        >
+          {views.map((item) => (
+            <ToggleGroupItem key={item} value={item}>
+              {t(`planning.inbox.${item}`)}
             </ToggleGroupItem>
-          </ToggleGroup>
-          <Toggle
-            variant="outline"
-            className="rounded-l-none border-l-0 px-2 focus-visible:z-10"
-            pressed={mentions}
-            onPressedChange={setMentions}
-          >
-            {t("planning.inbox.mentions")}
-          </Toggle>
-        </div>
+          ))}
+        </ToggleGroup>
         {workspaces.length > 1 && (
           <Choice
             className="@max-xl:flex-[1_1_8rem]"
@@ -210,8 +202,7 @@ export default function InboxRoute() {
               <Button
                 variant="outline"
                 onClick={() => {
-                  setUnreadOnly(false);
-                  setMentions(false);
+                  setView("all");
                   setFilter(undefined);
                 }}
               >

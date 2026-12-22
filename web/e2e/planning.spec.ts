@@ -163,6 +163,15 @@ test("shows a public project without a session", async ({ api, browser }) => {
   await context.close();
 });
 
+test("switches between the views of the inbox", async ({ page }) => {
+  await page.goto(`/w/${slug}/inbox`);
+  for (const name of ["Mentions", "All", "Unread", "Mentions", "Unread", "All"]) {
+    const view = page.getByRole("radio", { name, exact: true });
+    await view.click();
+    await expect(view).toBeChecked();
+  }
+});
+
 test("tells about a mention while the inbox is open", async ({ page, api, browser }) => {
   const project = await api.createProject();
   const issue = await api.createIssue(project, `Ask about ${project.key}`);
