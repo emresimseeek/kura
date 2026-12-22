@@ -226,7 +226,7 @@ func (t *toolset) discussion() {
 		Body    string `json:"body" jsonschema:"Markdown; [@Name](/u/USER_ID) mentions someone"`
 		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
 	}
-	add(t, "create_task_comment", adds, "Say what happened on a task: a result and how you checked it, a question, a reason you stopped. Not for knowledge that others need later, that is a page.",
+	add(t, "create_task_comment", adds, "Say what happened on a task: a result and how you checked it, a reason you stopped. Not for knowledge that others need later, that is a page.",
 		func(ctx context.Context, c *call, in add_) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {

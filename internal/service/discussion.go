@@ -153,24 +153,30 @@ func (s *Service) AddComment(ctx context.Context, a Actor, issueID, pageID, mark
 				cm.ParentID = parent.ParentID
 			}
 		}
-		if err := q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, body, created_at",
-			cm.ID, cm.IssueID, cm.PageID, cm.ParentID, cm.AuthorID, cm.Body, cm.CreatedAt); err != nil {
-			return err
-		}
-		if err := s.commentSaved(ctx, q, a, c, cm, ""); err != nil {
-			return err
-		}
-		if err := s.watch(ctx, q, a.UserID, c.IssueID, c.PageID); err != nil {
-			return err
-		}
-		e := c.event("comment.created").changed("", nil, &cm.ID)
-		e.Mentions, e.Ref = newMentions("", cm.Body), cm.ID
-		if err := s.record(ctx, q, a, e); err != nil {
+		if err := s.insertComment(ctx, q, a, c, cm, cm.Body); err != nil {
 			return err
 		}
 		return s.touched(ctx, q, a, c)
 	})
 	return cm, err
+}
+
+// insertComment saves a new comment and tells of it. own is the part of its text
+// that the author wrote: nobody is mentioned by a quotation.
+func (s *Service) insertComment(ctx context.Context, q *store.Q, a Actor, c container, cm Comment, own string) error {
+	if err := q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, body, created_at",
+		cm.ID, cm.IssueID, cm.PageID, cm.ParentID, cm.AuthorID, cm.Body, cm.CreatedAt); err != nil {
+		return err
+	}
+	if err := s.commentSaved(ctx, q, a, c, cm, ""); err != nil {
+		return err
+	}
+	if err := s.watch(ctx, q, a.UserID, c.IssueID, c.PageID); err != nil {
+		return err
+	}
+	e := c.event("comment.created").changed("", nil, &cm.ID)
+	e.Mentions, e.Ref = newMentions("", own), cm.ID
+	return s.record(ctx, q, a, e)
 }
 
 type CommentInput struct {

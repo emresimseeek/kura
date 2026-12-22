@@ -116,6 +116,9 @@ func (e Event) hookKind() (kind string, fields []string) {
 	switch e.Kind {
 	case "agent.assigned", "agent.approval_needed", "comment.created", "mentioned":
 		return e.Kind, nil
+	case "agent.answered":
+		// The agent is to go on, as if it was assigned again.
+		return "agent.assigned", nil
 	case "sprint.updated":
 		if e.Field == "state" {
 			return map[string]string{"active": "sprint.started", "closed": "sprint.closed"}[deref(e.NewValue)], nil
@@ -229,7 +232,7 @@ func (n *notice) payload(p place) string {
 		out.IssueKey = issueKey(p.Key, p.Number)
 	}
 	switch n.kind {
-	case "comment.created":
+	case "comment.created", "agent.assigned":
 		out.CommentID = optional(n.Ref)
 	case "mentioned":
 		out.CommentID, out.Mentioned = optional(n.Ref), n.NewValue
@@ -385,7 +388,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	if err != nil || !audience[agentID] {
 		return noWake, err
 	}
-	if e.Kind != "agent.assigned" && (e.Kind != "mentioned" || a.UserID != owner) {
+	if !oneOf(e.Kind, "agent.assigned", "agent.answered") && (e.Kind != "mentioned" || a.UserID != owner) {
 		if ok, err := approved(ctx, q, agentID, owner, e); err != nil || !ok {
 			return noWake, err
 		}

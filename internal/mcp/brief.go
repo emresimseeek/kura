@@ -104,7 +104,7 @@ type part struct {
 // the rest share what is left. What was asked for alone gets most of it.
 func (t *taskDetail) fit(limit int, wanted []string) {
 	base, all := *t, *t
-	base.Description, base.Handover, base.Comments, base.Blockers, base.Pages = "", nil, nil, nil, nil
+	base.Description, base.Handover, base.Question, base.Comments, base.Blockers, base.Pages = "", nil, nil, nil, nil, nil
 	base.Children, base.Relations, base.URLs, base.Files, base.Fields = nil, nil, nil, nil, nil
 
 	const whole = "get_task without include has all"
@@ -158,15 +158,18 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 		note := *h
 		t.Handover = &note
 		parts["handover"] = part{jsonSize(h), func(room int) string {
-			var needs []int
-			for _, s := range note.texts() {
-				needs = append(needs, textSize(*s))
-			}
-			empty := handover{By: h.By, At: h.At}
-			for i, n := range share(room-jsonSize(empty)-60, needs) {
-				*note.texts()[i] = cutText(*note.texts()[i], n)
-			}
+			cutTexts(note.texts(), room-jsonSize(handover{By: h.By, At: h.At})-60)
 			return "handover: long parts only begin here. get_task with include handover alone has more"
+		}}
+	}
+	if x := all.Question; x != nil {
+		shown := *x
+		t.Question = &shown
+		parts["question"] = part{jsonSize(x), func(room int) string {
+			empty := shown
+			empty.Question, empty.Explanation, empty.Answer = "", "", ""
+			cutTexts(shown.texts(), room-jsonSize(empty)-40)
+			return "question: long parts only begin here. " + whole
 		}}
 	}
 
@@ -217,6 +220,17 @@ func share(room int, needs []int) []int {
 		room -= out[i]
 	}
 	return out
+}
+
+// cutTexts makes texts shorter until they have room together.
+func cutTexts(texts []*string, room int) {
+	needs := make([]int, len(texts))
+	for i, s := range texts {
+		needs[i] = textSize(*s)
+	}
+	for i, n := range share(room, needs) {
+		*texts[i] = cutText(*texts[i], n)
+	}
 }
 
 // keep returns the first items that have room. text is the part of an item that

@@ -264,6 +264,23 @@ func registerIssueActions(r *router) {
 	route(r, "POST", "/issues/{issue}/agent/take-back", "Take an issue back from its agent", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
 		return r.s.TakeBackAgent(ctx, a, in.Issue)
 	})
+	route(r, "POST", "/issues/{issue}/questions", "Ask a question as the agent of an issue", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		Body service.QuestionInput
+	}) (service.Question, error) {
+		return r.s.AskQuestion(ctx, a, in.Issue, in.Body)
+	})
+	route(r, "POST", "/questions/{id}/answer", "Answer a question", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Answer string `json:"answer" doc:"One of the ready answers or any other text, in Markdown"`
+		}
+	}) (service.Question, error) {
+		return r.s.AnswerQuestion(ctx, a, in.ID, in.Body.Answer)
+	})
+	route(r, "POST", "/questions/{id}/withdraw", "Take a question back", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
+		return r.s.WithdrawQuestion(ctx, a, in.ID)
+	})
 	route(r, "POST", "/issues/{issue}/agent/resend", "Ask an agent again", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
 		return r.s.ResendAgent(ctx, a, in.Issue)
 	})

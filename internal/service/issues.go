@@ -86,6 +86,8 @@ type IssueDetail struct {
 	// Handover is the newest note, and HandoverCount counts it and the earlier ones.
 	Handover      *Handover `json:"handover"`
 	HandoverCount int       `json:"handover_count"`
+	// Question is the newest one, whatever became of it.
+	Question *Question `json:"question"`
 	// TakenFrom is who had the issue until this change took it from them.
 	TakenFrom string `json:"-"`
 }
@@ -390,6 +392,13 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 			return d, err
 		}
 		d.Handover = &newest
+	}
+	questions, err := selectQuestions(ctx, q, `WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
+	if err != nil {
+		return d, err
+	}
+	if len(questions) > 0 {
+		d.Question = &questions[0]
 	}
 	d.SecondsTaken, err = secondsTaken(ctx, q, d.Issue)
 	return d, err

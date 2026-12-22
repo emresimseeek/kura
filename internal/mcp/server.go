@@ -35,7 +35,7 @@ Work on a task
 2. Take it with claim_task before you start, or let that find the next one; it answers with all of get_task. Leave a task that somebody else has.
 3. Put the pull request on it with add_task_link. Comment what you did, how you checked it and what is open. When you stop earlier, leave a handover with update_task.
 4. Then set the review status if there is one. Set done only when nothing is left to do, merging included.
-5. Blocked by another task: create_task_relation blocked_by. Otherwise ask in a comment that mentions who can answer. Never set done to get rid of a task.
+5. Blocked by another task: create_task_relation blocked_by. A person has to decide: ask_question, then look at get_task later. Never set done to get rid of a task.
 
 New tasks
 - Search first. Write a title that says the result, and a description that is clear without your context.
@@ -232,6 +232,8 @@ func (t *toolset) advise(code, message string, k kind) string {
 		return "Several workspaces have a task with this key. Give workspace too, or the ID of the task"
 	case "held":
 		next = "Leave it to them and take another one: claim_task with project"
+	case "question_open":
+		next = "get_task shows it, and ask_question with withdraw takes it back"
 	case "none_ready":
 		next = "list_tasks with category todo shows what is planned, and with blocked what waits for something. Ask before you take on other work"
 	case "transition":

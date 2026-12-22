@@ -62,6 +62,7 @@ type taskDetail struct {
 	// HandoverAt says that there is a note where it was not asked for.
 	HandoverAt string    `json:"handover_at,omitempty"`
 	Handover   *handover `json:"handover,omitempty"`
+	Question   *question `json:"question,omitempty"`
 	Blockers   []blocker `json:"blockers,omitempty"`
 	Comments   []comment `json:"comments,omitempty"`
 	// Cut names what include left out, and how to read it.
@@ -229,6 +230,9 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
+	}
+	if d.Question != nil {
+		out.Question = questionView(people, *d.Question)
 	}
 	if d.Parent != nil {
 		out.Parent = &taskRef{d.Parent.ID, d.Parent.Key, d.Parent.Title}
@@ -729,6 +733,7 @@ func (t *toolset) tasks() {
 		})
 
 	t.claiming()
+	t.asking()
 
 	type create struct {
 		Project   string `json:"project" jsonschema:"key, name or ID"`

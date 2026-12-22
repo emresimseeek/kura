@@ -328,7 +328,7 @@ func (s *Service) takeBack(ctx context.Context, q *store.Q, a Actor, p Project, 
 // dropWakes forgets requests to start that are still being sent.
 func dropWakes(ctx context.Context, q *store.Q, issueID string) error {
 	return q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND event_id IN
-		(SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.assigned')`, issueID)
+		(SELECT id FROM events WHERE issue_id = ? AND kind IN ('agent.assigned', 'agent.answered'))`, issueID)
 }
 
 // closeQuestions ends the open questions of the issues that match where, which
@@ -435,11 +435,13 @@ func projectWith(ctx context.Context, q *store.Q, issueID string) (p Project, er
 // Quiet agents
 
 // silent finds issues whose agent is in state and gave no sign of life for times
-// the minutes that its project allows. An unknown one is not counted.
+// the minutes that its project allows. An unknown one is not counted. While it
+// waited for an answer it had nothing to say, so the time starts again after that.
 func silent(state string, times int64, now int64) filter {
 	var f filter
 	f.add("i.agent_state = ? AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND p.archived_at IS NULL", state)
 	f.add("p.agent_quiet_minutes > 0 AND i.agent_seen_at IS NOT NULL AND i.agent_seen_at + p.agent_quiet_minutes * ? <= ?", times*time.Minute.Milliseconds(), now)
+	f.add("NOT EXISTS (SELECT 1 FROM questions x WHERE x.issue_id = i.id AND x.closed_at + p.agent_quiet_minutes * ? > ?)", times*time.Minute.Milliseconds(), now)
 	return f
 }
 
@@ -512,7 +514,7 @@ func ignoreGone(err error) error {
 	return err
 }
 
-// responsibleFor returns who hears that an agent is quiet: the reporter, or
+// responsibleFor returns who hears that an agent is quiet or asks: the reporter, or
 // without a person there everybody who manages the project.
 func responsibleFor(ctx context.Context, q *store.Q, issueID string, audience map[string]bool) ([]string, error) {
 	var reporter []string
