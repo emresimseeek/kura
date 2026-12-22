@@ -18,6 +18,7 @@ import {
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { BulkBar } from "../bulk-bar";
 import { reportFailed } from "../bulk-result";
 import { DisplayMenu } from "../display-menu";
@@ -244,7 +245,7 @@ function Backlog({
             <CardFace {...itemProps(issue)} />
           </div>
         )}
-        className="pb-16"
+        className="scroll-pt-9 scroll-pb-16 pb-16"
       >
         {sections.map((section, row) => (
           <section key={section.id} aria-label={nameOf(section.id)}>
@@ -275,7 +276,7 @@ function Backlog({
               }
             />
             {!collapsed.has(section.id) && (
-              <div className="relative">
+              <div className={cn("relative", section.items.length === 0 && "border-b")}>
                 {section.items.length === 0 && <EmptySection cell={section.id} />}
                 <IssueCell
                   id={section.id}
@@ -285,7 +286,7 @@ function Backlog({
                   items={section.items}
                   estimate={rowHeight}
                   render={(issue) => <DraggableRow {...itemProps(issue)} />}
-                  className="min-h-12"
+                  className={cn(section.items.length === 0 && "min-h-9")}
                 />
               </div>
             )}
@@ -339,7 +340,7 @@ function SectionMenu({
 function EmptySection({ cell }: { cell: string }) {
   const { dragging } = useDropState(cell);
   return (
-    <p className="pointer-events-none absolute inset-x-0 top-0 px-4 py-3 text-muted-foreground">
+    <p className="pointer-events-none absolute inset-0 flex items-center px-4 text-muted-foreground">
       {t(dragging ? "issues.backlog.dropHere" : "issues.backlog.emptySection")}
     </p>
   );

@@ -23,6 +23,9 @@ interface IssueListProps {
   itemProps: ReturnType<typeof useIssueItems>["itemProps"];
 }
 
+/** The height of a GroupHeader in pixels. */
+const groupHeight = 36;
+
 /** Rows under collapsible headings. Only the visible ones are rendered. */
 export function IssueList({
   ref,
@@ -41,7 +44,7 @@ export function IssueList({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller,
-    estimateSize: () => rowHeight,
+    estimateSize: (index) => (rows[index]?.kind === "group" ? groupHeight : rowHeight),
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 10,
     useFlushSync: false,
@@ -62,7 +65,7 @@ export function IssueList({
   };
 
   return (
-    <div ref={setScroller} className="min-h-0 flex-1 overflow-y-auto pb-16">
+    <div ref={setScroller} className="min-h-0 flex-1 scroll-pb-16 overflow-y-auto pb-16">
       <ul aria-label={label} className="relative" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {
           const row = rows[item.index];

@@ -71,7 +71,7 @@ export function ChildProgress({ issue }: { issue: Issue }) {
 export function BlockedMark({ issue }: { issue: Issue }) {
   if (!issue.blocked || issue.resolved_at !== null) return null;
   return (
-    <Mark className="font-medium text-destructive">
+    <Mark data-blocked="" className="font-medium text-destructive">
       <CircleSlash2 aria-hidden="true" />
       {t("issues.mark.blocked")}
     </Mark>

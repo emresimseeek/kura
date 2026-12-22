@@ -1,7 +1,7 @@
 import { CalendarPlus, ChevronDown, ChevronRight, Tag } from "lucide-react";
 import { type ComponentProps, memo } from "react";
 import type { IssueUpdate } from "@/api/issues";
-import type { Issue } from "@/api/types";
+import type { Issue, Label } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
@@ -39,8 +39,8 @@ interface IssueRowProps {
   context?: boolean;
 }
 
-/** The height of a row in pixels. */
-export const rowHeight = 36;
+/** The height of a row in pixels. Fingers need more room than a pointer. */
+export const rowHeight = window.matchMedia("(pointer: coarse)").matches ? 44 : 36;
 
 /** One issue in a list. Status, priority, labels, due date and assignee change in place. */
 export const IssueRow = memo(function IssueRow({
@@ -61,7 +61,6 @@ export const IssueRow = memo(function IssueRow({
   const project = lookup.project(issue);
   const status = lookup.status(issue);
   const type = lookup.type(issue);
-  const labels = lookup.labels(issue);
   const assignee = lookup.user(issue.assignee_id);
   const editable = !context && lookup.canWrite(issue);
   const priority = t(`common.priority.${issue.priority}`);
@@ -72,144 +71,127 @@ export const IssueRow = memo(function IssueRow({
       data-issue-item={context ? undefined : ""}
       title={context ? t("issues.list.context") : undefined}
       className={cn(
-        "group/row relative flex h-9 items-center gap-2 border-b px-4 hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset",
+        "group/row relative flex h-9 items-center gap-4 border-b px-4 hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset pointer-coarse:h-11",
         context && "text-muted-foreground",
         open && "bg-muted",
         selected && !context && "bg-primary/10 hover:bg-primary/15",
       )}
     >
-      <Controls className={cn(context && "invisible")}>
-        <Checkbox
-          checked={selected}
-          aria-label={t("issues.select", { key: issue.key })}
-          className="opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 data-checked:opacity-100 pointer-coarse:opacity-100"
-          onClick={(event) => {
-            event.preventDefault();
-            onSelect(issue.id, event.shiftKey);
-          }}
-        />
-      </Controls>
-      {level && (
-        <Controls className={level === "child" ? "w-12" : "w-6"}>
-          {(level === "folded" || level === "unfolded") && (
-            <IconButton
-              size="icon-xs"
-              label={t(level === "folded" ? "issues.list.unfold" : "issues.list.fold", {
-                key: issue.key,
-              })}
-              aria-expanded={level === "unfolded"}
-              className="text-muted-foreground"
-              onClick={() => onFold?.(issue.id)}
-            >
-              {level === "folded" ? (
-                <ChevronRight aria-hidden="true" />
-              ) : (
-                <ChevronDown aria-hidden="true" />
-              )}
-            </IconButton>
-          )}
+      {/* Every icon has a column of 16 px. Its button is larger and reaches into the gaps. */}
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <Controls>
+          <Checkbox
+            checked={selected}
+            disabled={context}
+            aria-label={t("issues.select", { key: issue.key })}
+            onClick={(event) => {
+              event.preventDefault();
+              onSelect(issue.id, event.shiftKey);
+            }}
+          />
         </Controls>
-      )}
-      {shown.has("priority") && (
-        <Controls className="w-6 justify-center">
-          {editable ? (
-            <PriorityPicker
-              value={issue.priority}
-              onChange={(next) => onUpdate({ id: issue.id, priority: next })}
-              trigger={
-                <IconButton
-                  size="icon-xs"
-                  label={`${t("issues.field.priority")}: ${priority}`}
-                  shortcut="priority"
-                >
-                  <PriorityIcon priority={issue.priority} decorative className="size-4" />
-                </IconButton>
-              }
-            />
-          ) : (
-            <PriorityIcon priority={issue.priority} />
-          )}
-        </Controls>
-      )}
-      {shown.has("key") && (
-        <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums max-sm:hidden">
-          {issue.key}
-        </span>
-      )}
-      {shown.has("status") && (
-        <Controls className="w-6 justify-center">
-          {status && project && editable ? (
-            <StatusPicker
-              project={project}
-              value={issue.status_id}
-              onChange={(next) => onUpdate({ id: issue.id, status_id: next })}
-              trigger={
-                <IconButton
-                  size="icon-xs"
-                  label={`${t("issues.field.status")}: ${status.name}`}
-                  shortcut="status"
-                >
-                  <StatusIcon status={status} decorative className="size-4" />
-                </IconButton>
-              }
-            />
-          ) : (
-            status && <StatusIcon status={status} />
-          )}
-        </Controls>
-      )}
-      {type && shown.has("type") && <IssueTypeIcon type={type} className="max-sm:hidden" />}
-      {editing ? (
-        <TitleInput issue={issue} onDone={onEditDone} className="h-7 min-w-0 flex-1" />
-      ) : (
-        <PanelLink
-          issueKey={issue.key}
-          data-row-link=""
-          data-issue={context ? undefined : issue.id}
-          aria-current={open || undefined}
-          // The link covers the whole row, below the buttons.
-          className="min-w-32 flex-1 select-none truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"
-          {...link}
-        >
-          {issue.title}
-        </PanelLink>
-      )}
-      <span className="ml-auto flex min-w-0 max-w-1/2 items-center gap-3 overflow-hidden max-md:hidden">
+        {shown.has("priority") && (
+          <Controls className="w-4 justify-center">
+            {editable ? (
+              <PriorityPicker
+                value={issue.priority}
+                onChange={(next) => onUpdate({ id: issue.id, priority: next })}
+                trigger={
+                  <IconButton
+                    size="icon-xs"
+                    label={`${t("issues.field.priority")}: ${priority}`}
+                    shortcut="priority"
+                  >
+                    <PriorityIcon priority={issue.priority} decorative className="size-4" />
+                  </IconButton>
+                }
+              />
+            ) : (
+              <PriorityIcon priority={issue.priority} className="size-4" />
+            )}
+          </Controls>
+        )}
+        {shown.has("key") && (
+          <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+            {issue.key}
+          </span>
+        )}
+        {shown.has("status") && (
+          <Controls className="w-4 justify-center">
+            {status && project && editable ? (
+              <StatusPicker
+                project={project}
+                value={issue.status_id}
+                onChange={(next) => onUpdate({ id: issue.id, status_id: next })}
+                trigger={
+                  <IconButton
+                    size="icon-xs"
+                    label={`${t("issues.field.status")}: ${status.name}`}
+                    shortcut="status"
+                  >
+                    <StatusIcon status={status} decorative className="size-4" />
+                  </IconButton>
+                }
+              />
+            ) : (
+              status && <StatusIcon status={status} className="size-4" />
+            )}
+          </Controls>
+        )}
+        {level && (
+          // Only the title of a subtask is indented, so that all other columns stay straight.
+          <Controls className={level === "child" ? "w-10" : "w-4 justify-center"}>
+            {(level === "folded" || level === "unfolded") && (
+              <IconButton
+                size="icon-xs"
+                label={t(level === "folded" ? "issues.list.unfold" : "issues.list.fold", {
+                  key: issue.key,
+                })}
+                aria-expanded={level === "unfolded"}
+                className="text-muted-foreground"
+                onClick={() => onFold?.(issue.id)}
+              >
+                {level === "folded" ? (
+                  <ChevronRight aria-hidden="true" />
+                ) : (
+                  <ChevronDown aria-hidden="true" />
+                )}
+              </IconButton>
+            )}
+          </Controls>
+        )}
+        {type && shown.has("type") && <IssueTypeIcon type={type} className="@max-xl:hidden" />}
+        {editing ? (
+          <TitleInput issue={issue} onDone={onEditDone} className="h-7 min-w-0 flex-1" />
+        ) : (
+          <PanelLink
+            issueKey={issue.key}
+            data-row-link=""
+            data-issue={context ? undefined : issue.id}
+            aria-current={open || undefined}
+            // The link covers the whole row, below the buttons.
+            className="min-w-0 flex-1 select-none truncate outline-none after:absolute after:inset-0 focus-visible:ring-0"
+            {...link}
+          >
+            {issue.title}
+          </PanelLink>
+        )}
+      </div>
+      {/* With little room only what blocks the issue. */}
+      <span className="flex min-w-0 max-w-1/2 shrink-0 items-center gap-3 overflow-hidden empty:hidden @max-xl:hidden @max-4xl:[&:not(:has([data-blocked]))]:hidden @max-4xl:[&>:not([data-blocked])]:hidden">
         <FieldMarks issue={issue} lookup={lookup} shown={shown} />
       </span>
       {shown.has("labels") && (
-        <Controls className="gap-1 max-lg:hidden">
-          {labels.slice(0, 2).map((label) => (
-            <LabelBadge key={label.id} label={label} className="max-w-28" />
-          ))}
-          {labels.length > 2 && (
-            <span
-              className="text-muted-foreground text-xs tabular-nums"
-              title={labels.map((label) => label.name).join(", ")}
-            >
-              +{labels.length - 2}
-            </span>
-          )}
-          {editable && (
-            <LabelPicker
-              value={issue.label_ids}
-              onChange={(next) => onUpdate({ id: issue.id, label_ids: next })}
-              trigger={
-                <IconButton
-                  size="icon-xs"
-                  label={t("issues.field.labels")}
-                  shortcut="labels"
-                  className="text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100"
-                >
-                  <Tag aria-hidden="true" />
-                </IconButton>
-              }
-            />
-          )}
-        </Controls>
+        <RowLabels
+          issue={issue}
+          labels={lookup.labels(issue)}
+          editable={editable}
+          beside={shown.has("due")}
+          onChange={(label_ids) => onUpdate({ id: issue.id, label_ids })}
+        />
       )}
       {shown.has("due") && (
-        <Controls className="w-20 justify-end max-sm:hidden">
+        <Controls className="w-22 justify-end @max-xl:hidden">
           {editable ? (
             <DatePicker
               label={t("issues.field.due")}
@@ -227,7 +209,7 @@ export const IssueRow = memo(function IssueRow({
         </Controls>
       )}
       {shown.has("assignee") && (
-        <Controls>
+        <Controls className="w-5 justify-center">
           {editable ? (
             <UserPicker
               workspaceId={lookup.workspaceId}
@@ -237,7 +219,6 @@ export const IssueRow = memo(function IssueRow({
               trigger={
                 <IconButton
                   size="icon-xs"
-                  edge="end"
                   label={`${t("issues.field.assignee")}: ${assigneeName(issue, lookup)}`}
                   shortcut="assignee"
                 >
@@ -253,6 +234,83 @@ export const IssueRow = memo(function IssueRow({
     </div>
   );
 });
+
+/** The labels open their picker themselves. Without any, a button appears where they would end. */
+function RowLabels({
+  issue,
+  labels,
+  editable,
+  beside,
+  onChange,
+}: {
+  issue: Issue;
+  labels: Label[];
+  editable: boolean;
+  /** The column of the due date follows and leaves room for the button in front of its dates. */
+  beside: boolean;
+  onChange: (labelIds: string[]) => void;
+}) {
+  const name = t("issues.field.labels");
+  const names = labels.map((label) => label.name).join(", ");
+  const badges = (
+    <>
+      {labels.slice(0, 2).map((label) => (
+        <LabelBadge
+          key={label.id}
+          label={label}
+          className="max-w-28 group-hover/labels:border-foreground/25"
+        />
+      ))}
+      {labels.length > 2 && (
+        <span className="text-muted-foreground text-xs tabular-nums">+{labels.length - 2}</span>
+      )}
+    </>
+  );
+  if (!editable) {
+    if (labels.length === 0) return null;
+    return (
+      <span title={names} className="flex shrink-0 items-center gap-1 @max-4xl:hidden">
+        {badges}
+      </span>
+    );
+  }
+  const empty = labels.length === 0;
+  return (
+    // An empty column takes no room, not even its gap.
+    <Controls
+      className={cn("@max-4xl:hidden", empty && (beside ? "-ml-4 w-0" : "w-4 justify-center"))}
+    >
+      <LabelPicker
+        value={issue.label_ids}
+        onChange={onChange}
+        trigger={
+          empty ? (
+            <IconButton
+              size="icon-xs"
+              label={name}
+              shortcut="labels"
+              className={cn(
+                "text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100",
+                beside && "absolute left-1",
+              )}
+            >
+              <Tag aria-hidden="true" />
+            </IconButton>
+          ) : (
+            <IconButton
+              size="xs"
+              label={`${name}: ${names}`}
+              shortcut="labels"
+              className="group/labels rounded-md border-0 px-0 font-normal hover:bg-transparent data-[state=open]:bg-transparent dark:hover:bg-transparent"
+            >
+              {badges}
+            </IconButton>
+          )
+        }
+      />
+    </Controls>
+  );
+}
 
 export function assigneeName(issue: Issue, lookup: Lookup): string {
   if (!issue.assignee_id) return t("common.userPicker.unassigned");
@@ -273,6 +331,7 @@ function DueButton({
       <IconButton
         {...props}
         size="icon-xs"
+        edge="end"
         label={label}
         shortcut="due"
         className="text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100"
@@ -286,6 +345,7 @@ function DueButton({
     <IconButton
       {...props}
       size="xs"
+      edge="end"
       label={`${label}: ${text}${overdue ? `, ${t("issues.mark.overdue")}` : ""}`}
       shortcut="due"
       className={cn("tabular-nums", overdue ? "text-destructive" : "text-muted-foreground")}
