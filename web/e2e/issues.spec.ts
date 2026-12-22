@@ -223,3 +223,18 @@ test("takes the # away from a key that was typed in full", async ({ page, api })
   await expect(dialog).toHaveCount(0);
   expect((await read(api, `${project.key}-2`)).description).toBe(`See ${key} first`);
 });
+
+test("keeps a plain space behind a key that was typed in full", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { key } = await api.createIssue(project, "Named elsewhere");
+  await page.goto(view(project, "board"));
+  await expect(card(page, "Named elsewhere")).toBeVisible();
+  await page.keyboard.press("c");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await dialog.getByLabel("Title").fill("Names it");
+  await dialog.getByRole("textbox", { name: "Description" }).click();
+  await page.keyboard.type(`See ${key} first`);
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await read(api, `${project.key}-2`)).description).toBe(`See ${key} first`);
+});

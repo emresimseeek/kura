@@ -72,6 +72,16 @@ export const IssueChips = Extension.create({
         },
       },
       props: { decorations: (state) => chipsKey.getState(state)?.decorations },
+      // Typing right after a chip, a browser may put a non-breaking space behind the key.
+      // Not behind "#KEY": the rule above has to take the sign first.
+      appendTransaction: (transactions, _old, { selection, tr }) => {
+        if (!transactions.some((one) => one.docChanged) || !selection.empty) return null;
+        const { $from, from } = selection;
+        const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
+        return /(?<![#A-Z0-9])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\u00a0$/.test(before)
+          ? tr.insertText(" ", from - 1, from)
+          : null;
+      },
     }),
   ],
 });
