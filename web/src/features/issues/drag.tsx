@@ -9,6 +9,7 @@ import {
   KeyboardCode,
   type KeyboardCoordinateGetter,
   KeyboardSensor,
+  type KeyboardSensorOptions,
   MouseSensor,
   TouchSensor,
   useDndContext,
@@ -106,6 +107,19 @@ const dragKeys = new Set<string>([
   KeyboardCode.Enter,
   KeyboardCode.Esc,
 ]);
+
+// The same objects in every render. With new ones every card and row would render again.
+const mouseOptions = { activationConstraint: { distance: 6 } };
+const touchOptions = { activationConstraint: { delay: 250, tolerance: 8 } };
+const keyboardOptions: KeyboardSensorOptions = {
+  scrollBehavior: "auto",
+  // Enter opens the issue.
+  keyboardCodes: {
+    start: [KeyboardCode.Space],
+    cancel: [KeyboardCode.Esc],
+    end: [KeyboardCode.Space, KeyboardCode.Enter],
+  },
+};
 
 /**
  * Lets the keys of a drag through one after the other. Picking an issue up and each move take a
@@ -375,19 +389,19 @@ export function DragArea({
   useShortcut("moveLeft", () => moveBy(true, -1), movable);
   useShortcut("moveRight", () => moveBy(true, 1), movable);
 
+  const latestCoordinates = useRef(coordinates);
+  useLayoutEffect(() => {
+    latestCoordinates.current = coordinates;
+  });
+  const [keyboard] = useState(() => ({
+    ...keyboardOptions,
+    coordinateGetter: (...given: Parameters<KeyboardCoordinateGetter>) =>
+      latestCoordinates.current(...given),
+  }));
   const sensors = useSensors(
-    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: coordinates,
-      scrollBehavior: "auto",
-      // Enter opens the issue.
-      keyboardCodes: {
-        start: [KeyboardCode.Space],
-        cancel: [KeyboardCode.Esc],
-        end: [KeyboardCode.Space, KeyboardCode.Enter],
-      },
-    }),
+    useSensor(MouseSensor, mouseOptions),
+    useSensor(TouchSensor, touchOptions),
+    useSensor(KeyboardSensor, keyboard),
   );
 
   const describePlace = (key: string) => {
