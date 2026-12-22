@@ -387,3 +387,22 @@ func TestAPIKeysEnd(t *testing.T) {
 		e.refused(skip(e.KeyActor(ctx, token, "api", "")), "bad_key")
 	})
 }
+
+// In some countries clocks change at midnight, so a day begins at one.
+func TestDaysInZones(t *testing.T) {
+	for _, tt := range []struct{ zone, date, start, end string }{
+		{"Europe/Berlin", "2026-03-29", "2026-03-28T23:00:00Z", "2026-03-29T22:00:00Z"},
+		{"America/Santiago", "2026-09-05", "2026-09-05T04:00:00Z", "2026-09-06T04:00:00Z"},
+		{"America/Santiago", "2026-09-06", "2026-09-06T04:00:00Z", "2026-09-07T03:00:00Z"},
+		{"Africa/Cairo", "2026-04-24", "2026-04-23T22:00:00Z", "2026-04-24T21:00:00Z"},
+	} {
+		zone := location(tt.zone)
+		start, end := must(startOf(tt.date, zone))(t), must(endOf(tt.date, zone))(t)
+		if got := start.UTC().Format(time.RFC3339); got != tt.start {
+			t.Errorf("%s in %s starts at %s, want %s", tt.date, tt.zone, got, tt.start)
+		}
+		if got := end.UTC().Format(time.RFC3339); got != tt.end {
+			t.Errorf("%s in %s ends at %s, want %s", tt.date, tt.zone, got, tt.end)
+		}
+	}
+}

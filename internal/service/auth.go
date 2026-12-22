@@ -218,6 +218,26 @@ func location(timeZone string) *time.Location {
 	return time.UTC
 }
 
+// startOf returns the first moment of a date like 2026-01-31 in a zone. Where
+// clocks change at midnight that is not always 00:00, and time.Date may then
+// return an hour of the day before.
+func startOf(date string, zone *time.Location) (time.Time, error) {
+	t, err := time.ParseInLocation(time.DateOnly, date, zone)
+	if err == nil && t.Format(time.DateOnly) < date {
+		t = t.Add(time.Hour)
+	}
+	return t, err
+}
+
+// endOf returns the first moment after a date in a zone.
+func endOf(date string, zone *time.Location) (time.Time, error) {
+	day, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return day, err
+	}
+	return startOf(day.AddDate(0, 0, 1).Format(time.DateOnly), zone)
+}
+
 func createSession(ctx context.Context, q *store.Q, userID, ip, agent string) (string, error) {
 	token, now := randomToken(""), store.Now()
 	agent = strings.ToValidUTF8(agent[:min(len(agent), 300)], "")

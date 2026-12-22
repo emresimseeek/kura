@@ -229,11 +229,10 @@ func (r reminder) due(now time.Time, since int64) string {
 	if err != nil {
 		zone = time.UTC
 	}
-	day, err := time.ParseInLocation(time.DateOnly, r.DueDate, zone)
+	end, err := endOf(r.DueDate, zone)
 	if err != nil {
 		return ""
 	}
-	end := day.AddDate(0, 0, 1)
 	begin := end.Add(-time.Duration(r.Minutes) * time.Minute)
 	isNew := func(from time.Time) bool { return max(from.UnixMilli(), r.Changed) > since }
 	switch {

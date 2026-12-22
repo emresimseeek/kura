@@ -658,11 +658,12 @@ func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burnd
 		return out, orNotFound(err)
 	}
 	zone := location(name)
-	first, err := time.ParseInLocation(time.DateOnly, *sp.StartDate, zone)
+	// The days are counted in UTC, where each has 24 hours.
+	first, err := time.Parse(time.DateOnly, *sp.StartDate)
 	if err != nil {
 		return out, err
 	}
-	planned, err := time.ParseInLocation(time.DateOnly, *sp.EndDate, zone)
+	planned, err := time.Parse(time.DateOnly, *sp.EndDate)
 	if err != nil {
 		return out, err
 	}
@@ -671,13 +672,12 @@ func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burnd
 	if sp.ClosedAt != nil {
 		until = *sp.ClosedAt
 		if closed := time.UnixMilli(until).In(zone).Format(time.DateOnly); closed > *sp.EndDate {
-			if last, err = time.ParseInLocation(time.DateOnly, closed, zone); err != nil {
+			if last, err = time.Parse(time.DateOnly, closed); err != nil {
 				return out, err
 			}
 		}
 	}
-	// Rounded, because a day with a clock change is not 24 hours long.
-	span := int(planned.Sub(first).Round(24*time.Hour) / (24 * time.Hour))
+	span := int(planned.Sub(first) / (24 * time.Hour))
 	today := time.UnixMilli(until).In(zone).Format(time.DateOnly)
 	for n, day := 0, first; !day.After(last) && n < 2*maxSprintDays; n, day = n+1, day.AddDate(0, 0, 1) {
 		d := BurndownDay{Date: day.Format(time.DateOnly)}
@@ -685,7 +685,11 @@ func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burnd
 			d.Ideal = out.Total * float64(span-n) / float64(span)
 		}
 		if d.Date <= today {
-			cut := max(min(day.AddDate(0, 0, 1).UnixMilli()-1, until), *sp.StartedAt)
+			end, err := endOf(d.Date, zone)
+			if err != nil {
+				return out, err
+			}
+			cut := max(min(end.UnixMilli()-1, until), *sp.StartedAt)
 			open := sumIssues(h.at(sp.ID, cut), out.Unit, openIssueState)
 			d.Remaining = &open
 		}
