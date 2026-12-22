@@ -11,16 +11,20 @@ All notable changes are listed here. The format follows
 - Projects with board, list, backlog, calendar and timeline views, epics,
   sprints, releases, custom fields, time tracking and saved filters.
 - Issues with comments, attached files, links to other issues and to the web,
-  history and a trash.
+  watching, history, an archive and a trash that keeps things for 30 days.
+- Changing many issues at once, copying an issue, and moving one to another
+  project, where its old key keeps working.
 - Light and dark theme and a command palette.
 - Choice of what cards and rows show, sorting on the board, subtasks nested in
   the list, filters remembered per project, and changes to a whole column.
-- Project and workspace wikis with nested pages, templates, revisions and links
-  between pages and issues.
+- Project and workspace wikis with nested pages, drafts, templates, comments,
+  attached files, revisions that can be compared and restored, and links between
+  pages and issues.
 - Standards, optional and off by default: required sections and fields that an
   issue has before it leaves the backlog or goes to an agent, and a page before
   it is published, with a count of what is incomplete.
-- A start page for each workspace with what is next and what is due this week.
+- A start page for each workspace with what is next, what is due this week and
+  the latest activity.
 - One menu of actions for issues, by right click, long press or key, and
   keyboard shortcuts for issues, screens and the inbox, listed on `?`.
 - Markdown editor with underline, tables, task lists, mentions, images that can
@@ -29,12 +33,17 @@ All notable changes are listed here. The format follows
 - Email and password sign-in, email verification, optional Google and GitHub
   sign-in and optional two-factor sign-in.
 - Workspace roles, invitations and limits to chosen projects.
+- Limits on sign-in attempts, codes, invitations and mails.
 - Public read-only projects.
 - Notifications in the app and by email, live updates and a calendar feed.
 - Burndown and velocity reports, status transition rules and recurring issues.
 - Administration: users, workspaces, settings, audit log and system state.
-- REST API, MCP server, scoped API keys, agent users and signed webhooks for
-  issues, comments, mentions, pages, sprints and releases.
+- REST API, MCP server over HTTP and, with `kura mcp`, over stdio, scoped API
+  keys, and signed webhooks for issues, comments, mentions, pages, sprints and
+  releases.
+- Agent users with an owner, keys and a name in the history of their own. An
+  assignment, a mention or a comment can start their work through a webhook, and
+  a project can ask for the owner's approval first.
 - Export to CSV, JSON and Markdown, and import from CSV and JSON.
 - Backup, restore and nightly backups; command line account recovery.
 - Nightly backups to any S3-compatible bucket, besides or instead of a folder;
