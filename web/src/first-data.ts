@@ -1,6 +1,7 @@
 import type { FetchQueryOptions, QueryClient, QueryKey } from "@tanstack/react-query";
 import { activityQuery } from "@/api/activity";
 import { commentsQuery } from "@/api/discussion";
+import { projectReposQuery, releaseCodeQuery } from "@/api/git";
 import { homeQuery, unreadHereQuery } from "@/api/home";
 import { timerQuery } from "@/api/issue-extras";
 import { filtersQuery, issueListQuery, pinnedFiltersQuery } from "@/api/issues";
@@ -194,8 +195,12 @@ const views = {
   sprints: (place) => all(place, sprintsQuery(place.project.id)),
   releases: async (place) => {
     const { id } = place.project;
+    const code = releaseCode(place);
     const next = nextRelease(await atHand(place.client, releasesQuery(id)));
-    return lists(place, finishedQuery(id), ...(next ? [releaseIssuesQuery(id, next.id)] : []));
+    return Promise.all([
+      lists(place, finishedQuery(id), ...(next ? [releaseIssuesQuery(id, next.id)] : [])),
+      code(next?.id),
+    ]);
   },
   reports: (place) => all(place, sprintsQuery(place.project.id), velocityQuery(place.project.id)),
   wiki: async (place) => {
@@ -204,10 +209,21 @@ const views = {
   },
 } satisfies Record<string, (place: InProject) => Load>;
 
-/** The page of one release: its issues, and the finished ones that are in none. */
+/** Asks for the code of a release, or for what came since the last, where there is a repository. */
+function releaseCode(place: InProject): (id: string | undefined) => Load {
+  const { client, project } = place;
+  const repos = atHand(client, projectReposQuery(project.id)).catch(() => []);
+  return async (id) => {
+    if (!(await repos).some((repo) => repo.follows_releases)) return;
+    return all(place, releaseCodeQuery(project.id, id));
+  };
+}
+
+/** The page of one release: its issues and code, and the finished issues that are in none. */
 export const releaseData = (place: Place, id: string) =>
   inProject(place, (here) =>
     Promise.all([
+      releaseCode(here)(id),
       all(here, releasesQuery(here.project.id)),
       lists(here, releaseIssuesQuery(here.project.id, id), finishedQuery(here.project.id)),
     ]),

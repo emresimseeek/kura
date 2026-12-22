@@ -137,4 +137,7 @@ export const git: Translation<typeof english> = {
   "error.releases_taken": "Bu projenin release'leri başka bir repository'den geliyor.",
   "error.account_gone":
     "Bu repository'nin GitHub hesabının bağlantısı kesildi. Repository'yi yeniden seç.",
+  "error.from_github": "Bu release'in tarihi GitHub'dan geliyor. Orada değiştir.",
+  "error.not_on_github": "GitHub'da bu release için not yok.",
+  "error.not_connected": "Bu proje hiçbir repository'nin release'lerini izlemiyor.",
 };

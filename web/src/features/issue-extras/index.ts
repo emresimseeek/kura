@@ -1,3 +1,4 @@
+export { BuildMark, ChangeIcon, changeName, FailedBuildMark } from "./change";
 export { ChecklistCount } from "./checklist-count";
 export { useUrlsPart } from "./issue-urls";
 export { commonLabelIds, labelChange } from "./labels";

@@ -6,20 +6,29 @@ import { colorValue } from "@/lib/colors";
 const states = {
   open: { icon: GitPullRequest, color: "green" },
   draft: { icon: GitPullRequestDraft, color: "gray" },
-  merged: { icon: GitMerge, color: "purple" },
+  merged: { icon: GitMerge, color: "blue" },
   closed: { icon: GitPullRequestClosed, color: "red" },
 };
 
 /** The state of a pull request as icon. The word belongs beside it. */
 export function PullRequestIcon({
   state,
+  plain = false,
   className,
 }: {
   state: PullRequestState;
+  /** In the color of the text. */
+  plain?: boolean;
   className?: string;
 }) {
   const { icon: Icon, color } = states[state];
-  return <Icon aria-hidden="true" className={className} style={{ color: colorValue(color) }} />;
+  return (
+    <Icon
+      aria-hidden="true"
+      className={className}
+      style={plain ? undefined : { color: colorValue(color) }}
+    />
+  );
 }
 
 /** The state of a pull request as icon and word. */

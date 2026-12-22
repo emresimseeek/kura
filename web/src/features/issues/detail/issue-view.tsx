@@ -207,7 +207,7 @@ function Parts({
     { name: "children", ...useSubIssuesPart(props, project) },
     { name: "links", ...useLinkedIssuesPart(props) },
     { name: "pages", ...useLinkedPagesPart(props) },
-    { name: "urls", ...useUrlsPart(props.issue.id, props.editable) },
+    { name: "urls", ...useUrlsPart(props.issue.id, props.issue.code, props.editable) },
     { name: "files", ...files },
     { name: "time", ...useTimePart(props) },
     { name: "handover", ...useHandoverPart(props) },

@@ -143,4 +143,7 @@ export const git = {
   "error.releases_taken": "The releases of this project come from another repository.",
   "error.account_gone":
     "The GitHub account of this repository was disconnected. Choose the repository again.",
+  "error.from_github": "The date of this release comes from GitHub. Change it there.",
+  "error.not_on_github": "GitHub has no notes for this release.",
+  "error.not_connected": "This project follows the releases of no repository.",
 } as const;

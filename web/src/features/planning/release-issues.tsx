@@ -1,14 +1,17 @@
 import { Plus } from "lucide-react";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import { useIssues } from "@/api/issues";
-import { useChangeReleaseIssues } from "@/api/planning";
+import { useChangeReleaseIssues, useMoveReleaseIssues } from "@/api/planning";
 import type { Issue, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { AddIssuesDialog } from "./release-add-issues";
-import { releaseIssuesQuery } from "./release-data";
+import { CodeError, CodeFacts, CodeGroups, codeFact, useCode } from "./release-code-list";
+import { nextRelease, releaseIssuesQuery } from "./release-data";
+import { shortName } from "./release-head";
 import { IssueGroup } from "./release-issue-group";
 import { LeftOut } from "./release-left-out";
 import { ReleaseIssuesSkeleton } from "./skeletons";
@@ -17,10 +20,13 @@ import { issueGroup, issueLink, useFocusNext } from "./use-focus-next";
 /** What is in a release: open issues first, because they decide whether it can go out. */
 export function ReleaseIssues({
   release,
+  releases,
   writable,
   first,
 }: {
   release: Release;
+  /** All of the project. */
+  releases: Release[];
   writable: boolean;
   /** How many issues of a group show until the others are wanted. */
   first?: number;
@@ -37,6 +43,10 @@ export function ReleaseIssues({
   );
   const change = useChangeReleaseIssues(project.workspace_id, project.id);
   const planned = release.state === "planned";
+  const code = useCode(release, planned && writable);
+  const { known } = code;
+  const fact = known && ((issue: Issue) => codeFact(known, issue));
+  const loading = list.isPending || code.waiting;
   // On the list only the first of each group show, and the page of the release is one step away.
   const removal = first ? "pointer" : "touch";
 
@@ -82,22 +92,30 @@ export function ReleaseIssues({
   };
   return (
     <div className="grid grid-cols-1 gap-4">
-      {list.isPending && <ReleaseIssuesSkeleton />}
+      {loading && !list.isError && <ReleaseIssuesSkeleton />}
       {list.isError && !list.data && (
         <ErrorState error={list.error} onRetry={() => void list.refetch()} />
       )}
-      {list.data && open.length > 0 && (
+      {!loading && list.data && open.length > 0 && (
         <IssueGroup
           name={`${name}.open`}
           title={t("planning.release.open")}
           issues={open}
           first={first}
-          actions={add}
+          fact={fact}
+          actions={
+            <>
+              {writable && release.state === "released" && release.git && (
+                <MoveOpen release={release} releases={releases} ids={open.map(({ id }) => id)} />
+              )}
+              {add}
+            </>
+          }
           onRemove={remove(open)}
           removal={removal}
         />
       )}
-      {list.data && (finished.length > 0 || open.length === 0) && (
+      {!loading && list.data && (finished.length > 0 || open.length === 0) && (
         <IssueGroup
           name={`${name}.finished`}
           title={t(
@@ -109,14 +127,71 @@ export function ReleaseIssues({
           first={first}
           // On the page of a version that is out, its notes have said the same already.
           folded={planned ? open.length > 0 : release.notes !== ""}
+          fact={fact}
           actions={open.length === 0 && add}
           empty={t("planning.release.nothingInside")}
           onRemove={remove(finished)}
           removal={removal}
         />
       )}
-      {list.data && planned && writable && <LeftOut release={release} />}
+      {!loading && list.data && planned && writable && <LeftOut release={release} />}
+      {!loading && known && (
+        <CodeGroups
+          known={known}
+          name={name}
+          first={first}
+          // The list of versions has only one line for it, and a version that is out has told it.
+          folded={first !== undefined || (!planned && release.notes !== "")}
+          writable={writable}
+        />
+      )}
+      {!loading && known && <CodeFacts code={known.code} />}
+      {!loading && code.error !== undefined && (
+        <CodeError error={code.error} onRetry={code.retry} />
+      )}
       {adding && <AddIssuesDialog release={release} onClose={close} />}
     </div>
+  );
+}
+
+/**
+ * GitHub can publish a version while issues in it are open. They stay until somebody sends them on
+ * to the next one.
+ */
+function MoveOpen({
+  release,
+  releases,
+  ids,
+}: {
+  release: Release;
+  releases: Release[];
+  ids: string[];
+}) {
+  const project = useProject();
+  const move = useMoveReleaseIssues(project.workspace_id, project.id);
+  const next = nextRelease(releases);
+  if (!next) return null;
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      pending={move.isPending}
+      aria-label={t("planning.release.moveOpenNamed", { count: ids.length, name: next.name })}
+      onClick={() =>
+        move.mutate(
+          { from: release.id, to: next.id, ids },
+          {
+            onSuccess: () =>
+              toast.success(
+                t("planning.release.openMoved", { count: ids.length, name: next.name }),
+              ),
+          },
+        )
+      }
+    >
+      {t("planning.release.moveOpen", {
+        name: shortName(next.name) || t("planning.release.nextWord"),
+      })}
+    </Button>
   );
 }

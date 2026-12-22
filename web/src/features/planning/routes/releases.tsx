@@ -2,6 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Plus, Settings2 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useReleaseRepo } from "@/api/git";
 import { useIssues } from "@/api/issues";
 import { usePlanRelease, useReleases } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
@@ -16,6 +17,8 @@ import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useKeptScroll, useKeptState } from "../kept";
+import { gitPlace, ownTitle } from "../release-code";
+import { CodeSince, useCode } from "../release-code-list";
 import {
   finishedQuery,
   firstWords,
@@ -68,7 +71,8 @@ function Releases() {
   const later = list.filter((release) => release.state === "planned" && release !== next);
   const released = list.filter((release) => release.state === "released");
   const archived = list.filter((release) => release.state === "archived");
-  const ready = releases.data !== undefined && finished.data !== undefined;
+  const code = useCode(next, writable, releases.data !== undefined);
+  const ready = releases.data !== undefined && finished.data !== undefined && !code.waiting;
   const area = useRef<HTMLDivElement>(null);
   useKeptScroll(`releases.${project.id}.scroll`, area, ready);
   const focusNext = useFocusNext();
@@ -124,8 +128,8 @@ function Releases() {
       />
       <ScrollArea ref={area} tabIndex={-1}>
         {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
-        {!failed && !(releases.data && finished.data) && <ReleasesSkeleton writable={writable} />}
-        {releases.data && finished.data && (
+        {!failed && !ready && <ReleasesSkeleton writable={writable} />}
+        {ready && releases.data && finished.data && (
           <Column className={releaseColumn}>
             {next ? (
               <div className={releaseBody}>
@@ -138,6 +142,7 @@ function Releases() {
                 <ReleaseIssues
                   key={`${next.id}.issues`}
                   release={next}
+                  releases={releases.data}
                   writable={writable}
                   first={first}
                 />
@@ -145,6 +150,7 @@ function Releases() {
             ) : (
               <NextUnplanned
                 releases={releases.data}
+                code={code}
                 finished={finished.data.items}
                 writable={writable}
                 draft={draft}
@@ -184,6 +190,7 @@ function Releases() {
 /** No version is planned: the next one is a name away, with what is finished already. */
 function NextUnplanned({
   releases,
+  code,
   finished,
   writable,
   draft,
@@ -191,6 +198,7 @@ function NextUnplanned({
   plan,
 }: {
   releases: Release[];
+  code: ReturnType<typeof useCode>;
   finished: Issue[];
   writable: boolean;
   draft: VersionDraft;
@@ -242,6 +250,7 @@ function NextUnplanned({
           </p>
         )
       )}
+      <CodeSince loaded={code} first={first} writable={writable} />
     </div>
   );
 }
@@ -338,13 +347,32 @@ function Fact({ children, className }: { children: ReactNode; className?: string
   return <span className={cn("text-muted-foreground tabular-nums", className)}>{children}</span>;
 }
 
+/** What is unusual about a version at GitHub, for its line. The page of the version has the rest. */
+function useGitMark(release: Release): string | undefined {
+  const repo = useReleaseRepo(release.project_id);
+  // Whatever came out before the project was connected needs no word on every line.
+  switch (gitPlace(release, repo && { ...repo, past: "off" })) {
+    case "draft":
+      return t("planning.release.gitHubDraft");
+    case "gone":
+      return t("planning.release.gitHubGone");
+    case "missing":
+      return t("planning.release.gitHubNotYet");
+    default:
+      return release.git?.prerelease ? t("planning.release.prerelease") : undefined;
+  }
+}
+
 /** One version as a line: its name, what it brought, and when. */
 function Version({ release, year }: { release: Release; year?: number }) {
   const workspace = useWorkspace();
   const project = useProject();
   const planned = release.state === "planned";
-  const words = planned ? "" : firstWords(release.notes);
   const quiet = release.state === "archived";
+  const words = [ownTitle(release), planned ? "" : firstWords(release.notes)]
+    .filter(Boolean)
+    .join(". ");
+  const mark = useGitMark(release);
   return (
     <li className={planned ? versionRowClass : releasedRowClass}>
       <span className="flex min-w-0 flex-1 flex-col">
@@ -359,6 +387,7 @@ function Version({ release, year }: { release: Release; year?: number }) {
         >
           {release.name}
           {quiet && <span className="sr-only">, {t("planning.release.archived")}</span>}
+          {mark && <span className="ml-3 font-normal text-muted-foreground">{mark}</span>}
         </Link>
         {words && <span className="truncate text-muted-foreground">{words}</span>}
       </span>

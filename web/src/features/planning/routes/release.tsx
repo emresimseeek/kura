@@ -100,9 +100,13 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
             />
             {/* Before it is out the issues are the question, afterwards what it brought. */}
             {!planned && notes}
-            {planned && <ReleaseIssues release={release} writable={writable} />}
+            {planned && <ReleaseIssues release={release} releases={releases} writable={writable} />}
           </div>
-          {planned ? notes : <ReleaseIssues release={release} writable={writable} />}
+          {planned ? (
+            notes
+          ) : (
+            <ReleaseIssues release={release} releases={releases} writable={writable} />
+          )}
         </Column>
       </ScrollArea>
     </>

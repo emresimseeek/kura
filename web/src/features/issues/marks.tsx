@@ -15,7 +15,7 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import type { AgentState, CustomField, FieldValue, Issue, ProjectDetail } from "@/api/types";
 import { UserAvatar } from "@/components/user-avatar";
-import { ChecklistCount, PullRequestMark } from "@/features/issue-extras";
+import { ChecklistCount, FailedBuildMark, PullRequestMark } from "@/features/issue-extras";
 import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
 import { formatDateTime, formatDay, formatNumber, formatRelative, toDay } from "@/lib/format";
@@ -181,6 +181,7 @@ export function FieldMarks({
         </Mark>
       )}
       {shown.has("pull_request") && <PullRequestMark issue={issue} />}
+      {shown.has("pull_request") && <FailedBuildMark issue={issue} />}
       {shown.has("checklist") && <ChecklistCount issue={issue} />}
       {shown.has("children") && <ChildProgress issue={issue} />}
       {shown.has("comments") && issue.comment_count > 0 && (

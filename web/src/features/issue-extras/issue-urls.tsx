@@ -1,5 +1,7 @@
-import { Link2, Pencil, Plus, Trash2 } from "lucide-react";
+import { Link2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { toast } from "sonner";
+import { useLinkChange, useUnlinkChange } from "@/api/git";
 import {
   useAddIssueUrl,
   useDeleteIssueUrl,
@@ -7,7 +9,7 @@ import {
   useUpdateIssueUrl,
 } from "@/api/issue-extras";
 import { limits } from "@/api/limits";
-import type { IssueUrl, IssueUrlKind, PullRequestState } from "@/api/types";
+import type { IssueCode, IssueUrl, IssueUrlKind, PullRequestState } from "@/api/types";
 import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState, FormError } from "@/components/error-state";
@@ -15,7 +17,8 @@ import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
+import { BuildMark, ChangeIcon, changeName } from "./change";
 import { AddButton, type IssuePart, PartRow } from "./part-row";
 import { PullRequestIcon } from "./pull-request-mark";
 
@@ -24,22 +27,27 @@ const kinds: readonly IssueUrlKind[] = ["link", "pull_request"];
 /** The usual paths of pull and merge requests. */
 const pullRequestPath = /\/(pull|pulls|pull-requests|merge_requests)\/\d+/;
 
-/** Web addresses and pull requests of one issue. Takes its ID. */
-export function useUrlsPart(issueId: string, editable: boolean): IssuePart {
+/**
+ * Web addresses, pull requests and commits of one issue. Those of connected repositories come from
+ * there and stand first. The entries that say the same are left out.
+ */
+export function useUrlsPart(issueId: string, code: IssueCode[], editable: boolean): IssuePart {
   const urls = useIssueUrls(issueId);
+  const known = new Set(code.map((change) => change.url_id));
+  const others = urls.data?.filter((item) => !known.has(item.id));
   const remove = useDeleteIssueUrl();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<IssueUrl | null>(null);
 
   const start = () => setAdding(true);
-  if (!adding && !urls.isError && !urls.data?.length) {
+  if (!adding && !urls.isError && !others?.length && code.length === 0) {
     const add = editable && <AddButton onClick={start}>{t("extras.urls.add")}</AddButton>;
     return { add, section: null };
   }
   const section = (
     <Section
-      title={t("extras.urls.title")}
+      title={t(code.length > 0 ? "extras.code.title" : "extras.urls.title")}
       actions={
         editable && (
           <IconButton label={t("extras.urls.add")} onClick={start}>
@@ -52,9 +60,12 @@ export function useUrlsPart(issueId: string, editable: boolean): IssuePart {
       {urls.isError && (
         <ErrorState error={urls.error} onRetry={() => void urls.refetch()} className="py-4" />
       )}
-      {urls.data && urls.data.length > 0 && (
+      {(code.length > 0 || (others && others.length > 0)) && (
         <ul>
-          {urls.data.map((item) =>
+          {code.map((change) => (
+            <CodeRow key={change.id} change={change} issueId={issueId} editable={editable} />
+          ))}
+          {others?.map((item) =>
             editable && editing === item.id ? (
               <li key={item.id}>
                 <EditForm item={item} onDone={() => setEditing(null)} />
@@ -82,6 +93,67 @@ export function useUrlsPart(issueId: string, editable: boolean): IssuePart {
     </Section>
   );
   return { add: null, section };
+}
+
+/** A pull request or commit as GitHub has it. Only where it belongs can be changed here. */
+function CodeRow({
+  change,
+  issueId,
+  editable,
+}: {
+  change: IssueCode;
+  issueId: string;
+  editable: boolean;
+}) {
+  const link = useLinkChange();
+  const removal = useUnlinkChange();
+  const at = { change: change.id, issue: issueId };
+  const name = changeName(change);
+  const { state, build_state: build } = change;
+  // How it was built counts until it is merged. After that the branch and the release say it.
+  const shown = state === "open" || state === "draft" ? build : null;
+  const unlink = () =>
+    removal.mutate(at, {
+      onSuccess: () =>
+        toast.success(t("extras.code.unlinked", { name }), {
+          action: { label: t("issues.action.undo"), onClick: () => link.mutate(at) },
+        }),
+    });
+  return (
+    <PartRow
+      icon={<ChangeIcon change={change} />}
+      kind={change.number === null ? t("extras.code.commit") : t(`extras.pr.${state}`)}
+      note={change.refused && (translateDetail(change.refused) ?? change.refused)}
+      end={
+        (shown || editable) && (
+          <Actions className="gap-2 text-muted-foreground">
+            {shown && <BuildMark state={shown} url={change.build_url} />}
+            {editable && (
+              <IconButton
+                size="icon-xs"
+                label={t("extras.code.unlink", { name })}
+                disabled={removal.isPending}
+                onClick={unlink}
+              >
+                <X aria-hidden="true" />
+              </IconButton>
+            )}
+          </Actions>
+        )
+      }
+    >
+      <a
+        href={change.url}
+        target="_blank"
+        rel="noreferrer"
+        title={change.title}
+        className="flex min-w-0 gap-2 rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span className="shrink-0 text-muted-foreground tabular-nums">{name}</span>
+        <span className="truncate">{change.title}</span>
+      </a>
+    </PartRow>
+  );
 }
 
 /** The title, or else the address without its scheme. */

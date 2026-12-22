@@ -70,6 +70,7 @@ export const keys = {
     "code",
     releaseId ?? "next",
   ],
+  releaseForm: (releaseId: string) => ["release-form", releaseId],
   projectStandards: (projectId: string) => ["project", projectId, "standards"],
   projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],
   velocity: (projectId: string) => ["project", projectId, "velocity"],

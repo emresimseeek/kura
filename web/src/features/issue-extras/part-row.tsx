@@ -36,12 +36,14 @@ interface PartRowProps {
   children: ReactNode;
   /** Stands at the right end. */
   end?: ReactNode;
+  /** A sentence below the name. */
+  note?: ReactNode;
 }
 
 /** A line of a section. With little room the kind moves below the name. */
-export function PartRow({ icon, kind, detail, children, end }: PartRowProps) {
-  return (
-    <li className={cn(innerRowClass, "relative @max-lg:min-h-13")}>
+export function PartRow({ icon, kind, detail, children, end, note }: PartRowProps) {
+  const row = (
+    <>
       <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground *:size-4">
         {icon}
       </span>
@@ -55,6 +57,15 @@ export function PartRow({ icon, kind, detail, children, end }: PartRowProps) {
         <div className="flex min-w-0 flex-1">{children}</div>
       </div>
       {end}
+    </>
+  );
+  const rowClass = cn(innerRowClass, "relative @max-lg:min-h-13");
+  if (!note) return <li className={rowClass}>{row}</li>;
+  return (
+    <li>
+      <div className={rowClass}>{row}</div>
+      {/* Below the name, which stands after the icon and the kind. */}
+      <p className="pb-2 pl-40 text-xs @max-lg:pl-6">{note}</p>
     </li>
   );
 }

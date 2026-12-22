@@ -50,7 +50,15 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     case "git.updated":
       // An account, a connected repository, or what was read from it.
       return project
-        ? [keys.projectRepos(project), keys.releases(project)]
+        ? [
+            keys.projectRepos(project),
+            keys.releases(project),
+            ["project", project, "code"],
+            // Builds and pull requests stand on issues.
+            keys.issues(workspace),
+            keys.pinnedFilters(workspace),
+            ["issue"],
+          ]
         : [keys.gitAccounts(workspace), ["project"]];
     case "label.updated":
       // A deleted label also disappears from issues and pages.

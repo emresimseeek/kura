@@ -111,4 +111,7 @@ const texts: Record<
   git_branch: () => t("git.error.branch"),
   git_releases_taken: () => t("git.error.releases_taken"),
   git_account_gone: () => t("git.error.account_gone"),
+  from_github: () => t("git.error.from_github"),
+  not_on_github: () => t("git.error.not_on_github"),
+  not_connected: () => t("git.error.not_connected"),
 };

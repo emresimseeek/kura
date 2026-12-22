@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { CalendarDays } from "lucide-react";
+import { CalendarDays, ExternalLink } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
+import { useReleaseRepo } from "@/api/git";
 import { type usePlanRelease, useSaveRelease } from "@/api/planning";
 import { canManageProject, canWriteProject } from "@/api/projects";
 import type { Release } from "@/api/types";
@@ -14,11 +15,12 @@ import { t } from "@/i18n";
 import { formatDay, parseDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { IssueProgress } from "./progress";
+import { gitPlace, ownTitle } from "./release-code";
 import { nextName, nextRelease } from "./release-data";
 import { ShipReleaseDialog } from "./release-dialogs";
 import { ReleaseMenu } from "./release-menu";
 import { EditNotes } from "./release-notes";
-import { Head, mainAction } from "./release-parts";
+import { factLinkClass, Head, mainAction } from "./release-parts";
 
 /** A name for a button, or "" when it is too long for one. */
 export function shortName(name: string) {
@@ -193,13 +195,17 @@ export function ReleaseHead({
   const [shipping, setShipping] = useState(false);
   const planned = release.state === "planned";
   const short = shortName(release.name);
+  const title = ownTitle(release);
   return (
     <>
       <Head
         stacked={planned && writable}
         name={
           page ? (
-            <h1 className="min-w-0 break-words font-semibold text-lg">{release.name}</h1>
+            <span className="min-w-0">
+              <h1 className="break-words font-semibold text-lg">{release.name}</h1>
+              {title && <p className="break-words text-muted-foreground">{title}</p>}
+            </span>
           ) : (
             <h2 className="relative flex min-w-0 grow font-semibold text-lg">
               <Link
@@ -267,6 +273,7 @@ function PlannedFacts({ release, releases }: { release: Release; releases: Relea
         <IssueProgress single done={release.done_count} total={release.issue_count} />
       )}
       {nextRelease(releases)?.id === release.id && <JoinsByItself />}
+      <GitFacts release={release} />
     </>
   );
 }
@@ -285,6 +292,44 @@ function ShippedFacts({ release }: { release: Release }) {
       <span className="text-muted-foreground">
         {t("planning.release.issueCount", { count: release.issue_count })}
       </span>
+      <GitFacts release={release} />
+    </>
+  );
+}
+
+/** What GitHub has of the version. Nothing in a project that follows no repository. */
+function GitFacts({ release }: { release: Release }) {
+  const project = useProject();
+  const repo = useReleaseRepo(project.id);
+  const place = gitPlace(release, repo);
+  const { git } = release;
+  if (!place) return null;
+  return (
+    <>
+      {git?.prerelease && (
+        <span className="text-muted-foreground">{t("planning.release.prerelease")}</span>
+      )}
+      {place === "missing" || place === "gone" || !git ? (
+        <span className="text-muted-foreground">
+          {t(place === "gone" ? "planning.release.gitHubGone" : "planning.release.gitHubNotYet")}
+        </span>
+      ) : (
+        <a
+          href={git.url}
+          target="_blank"
+          rel="noreferrer"
+          className={cn(factLinkClass, "inline-flex min-w-0 items-center gap-1")}
+        >
+          <span className="truncate">
+            {place === "draft"
+              ? t("planning.release.gitHubDraft")
+              : git.tag === release.name
+                ? t("planning.release.gitHub")
+                : t("planning.release.gitHubTag", { tag: git.tag })}
+          </span>
+          <ExternalLink aria-hidden="true" className="size-3.5 shrink-0" />
+        </a>
+      )}
     </>
   );
 }

@@ -5,6 +5,7 @@ export const releaseHead = "[data-release-head]";
 /** The first group of issues. */
 export const issueGroup = "[data-issue-group]";
 export const issueLink = (id: string) => `[data-issue="${CSS.escape(id)}"]`;
+export const changeLink = (id: string) => `[data-change="${CSS.escape(id)}"]`;
 export const versionLink = (id: string) => `[data-version="${CSS.escape(id)}"]`;
 
 /**

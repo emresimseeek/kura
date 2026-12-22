@@ -18,6 +18,10 @@ export const mainAction = "@max-xl:order-first @max-xl:flex-1";
 export const touchable =
   "pointer-coarse:[&>button]:relative pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:-inset-x-0.5 pointer-coarse:[&>button]:after:-inset-y-2.25";
 
+/** A fact that leads somewhere, among facts that do not. */
+export const factLinkClass =
+  "rounded-sm text-muted-foreground underline decoration-border underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+
 /** An issue in a release. */
 export const issueRowClass = `${innerRowClass} group/row relative pointer-coarse:min-h-11`;
 /** A version as a line, and one that says in a second one what it brought. */

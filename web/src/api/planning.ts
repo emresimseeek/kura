@@ -134,6 +134,9 @@ export function useSaveRelease(workspaceId: string, projectId: string) {
   );
 }
 
+/** The most that one request takes. */
+const issuesAtOnce = 500;
+
 export interface ReleaseIssuesInput {
   id: string;
   /** Keys or IDs, at most 500 at once. The same for remove. */
@@ -156,6 +159,22 @@ export function usePlanRelease(workspaceId: string, projectId: string) {
     projectId,
     (input: ReleaseInput & Omit<ReleaseIssuesInput, "id">) =>
       api.post<ChangedRelease>(`/projects/${projectId}/releases`, input),
+  );
+}
+
+/** Moves open issues of a release that came out without them to another one. */
+export function useMoveReleaseIssues(workspaceId: string, projectId: string) {
+  return usePlanningChange(
+    workspaceId,
+    projectId,
+    async ({ from, to, ids }: { from: string; to: string; ids: string[] }) => {
+      // First the new place, so that a failure in between leaves them in both and loses none.
+      for (let start = 0; start < ids.length; start += issuesAtOnce) {
+        const part = ids.slice(start, start + issuesAtOnce);
+        await api.post(`/releases/${to}/issues`, { add: part });
+        await api.post(`/releases/${from}/issues`, { remove: part });
+      }
+    },
   );
 }
 

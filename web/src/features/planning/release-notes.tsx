@@ -1,5 +1,6 @@
 import { ListPlus, Pencil } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { useDraftReleaseNotes, useSaveRelease } from "@/api/planning";
 import type { Release } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -10,7 +11,9 @@ import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
-import { BlockHead } from "./release-parts";
+import { cn } from "@/lib/utils";
+import { CompareNotesDialog } from "./release-dialogs";
+import { BlockHead, touchable } from "./release-parts";
 
 /** Unsaved notes survive leaving the page. Null while nobody writes. */
 const useNotesDraft = (release: Release) => useDraft<string>(`release.${release.id}`);
@@ -56,6 +59,7 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
 
   const content = (
     <div className="grid min-w-0 max-w-[72ch] grid-cols-1 gap-3">
+      {writable && !editing && <OtherNotes release={release} />}
       {editing ? (
         <form
           className="grid grid-cols-1 gap-3"
@@ -75,6 +79,9 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
             autoFocus
             compact
           />
+          {release.notes_from === "github" && (
+            <p className="text-muted-foreground">{t("planning.release.notesFollow")}</p>
+          )}
           <FormError error={save.error} />
           <div className="flex flex-wrap gap-2">
             <Button type="submit" pending={save.isPending}>
@@ -133,5 +140,60 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
       />
       {content}
     </section>
+  );
+}
+
+/** Says that GitHub has other notes than those that somebody wrote here, which win until then. */
+function OtherNotes({ release }: { release: Release }) {
+  const project = useProject();
+  const save = useSaveRelease(project.workspace_id, project.id);
+  const [comparing, setComparing] = useState(false);
+  const theirs = release.git?.other_notes;
+  if (!theirs) return null;
+  const own = release.notes;
+  const use = () =>
+    save.mutate(
+      { id: release.id, input: { notes_from: "github" } },
+      {
+        onSuccess: () =>
+          toast.success(t("planning.release.otherNotesUsed"), {
+            action: {
+              label: t("issues.action.undo"),
+              onClick: () => save.mutate({ id: release.id, input: { notes: own } }),
+            },
+          }),
+      },
+    );
+  return (
+    <div
+      className={cn("flex min-h-7 flex-wrap items-center gap-x-4 text-muted-foreground", touchable)}
+    >
+      <span>{t("planning.release.otherNotes")}</span>
+      <Button
+        variant="link"
+        size="sm"
+        className="px-0 text-foreground"
+        onClick={() => setComparing(true)}
+      >
+        {t("planning.release.otherNotesCompare")}
+      </Button>
+      <Button
+        variant="link"
+        size="sm"
+        className="px-0 text-foreground"
+        pending={save.isPending}
+        onClick={use}
+      >
+        {t("planning.release.otherNotesUse")}
+      </Button>
+      {comparing && (
+        <CompareNotesDialog
+          release={release}
+          theirs={theirs}
+          onUse={use}
+          onClose={() => setComparing(false)}
+        />
+      )}
+    </div>
   );
 }

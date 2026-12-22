@@ -1,10 +1,4 @@
-import {
-  type QueryKey,
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import type {
@@ -86,7 +80,7 @@ const isWorking = (repo: ProjectRepo) =>
   repo.failing_since === null &&
   (repo.read_at === null || repo.past === "waiting" || repo.past === "running");
 
-function projectReposQuery(projectId: string) {
+export function projectReposQuery(projectId: string) {
   return queryOptions({
     queryKey: keys.projectRepos(projectId),
     queryFn: ({ signal }) =>
@@ -99,6 +93,17 @@ export function useProjectRepos(projectId: string) {
     ...projectReposQuery(projectId),
     refetchInterval: ({ state }) => (state.data?.some(isWorking) ? busyEvery : quietEvery),
   });
+}
+
+/**
+ * The repository that the releases of a project come from. Undefined while that is not known, and
+ * null where there is none. Its state is of no interest here, so nothing asks again and again.
+ */
+export function useReleaseRepo(projectId: string): ProjectRepo | null | undefined {
+  const repos = useQuery(projectReposQuery(projectId));
+  if (repos.data) return repos.data.find((repo) => repo.follows_releases) ?? null;
+  // Without an answer the screens are as they are without a repository.
+  return repos.isError ? null : undefined;
 }
 
 export function useRepoPreview(projectId: string, repo: ConnectRepo | null) {
@@ -164,46 +169,55 @@ export function useDisconnectRepo(workspaceId: string, projectId: string) {
 
 // Code
 
-/** What was merged since the last release. It goes out with the next one. */
-export function useProjectCode(projectId: string, enabled = true) {
-  return useQuery({
-    queryKey: keys.code(projectId),
-    queryFn: ({ signal }) => api.get<ReleaseCode>(`/projects/${projectId}/code`, undefined, signal),
-    enabled,
-  });
-}
-
-export function useReleaseCode(projectId: string, releaseId: string, enabled = true) {
-  return useQuery({
+/** Without a release it is what was merged since the last one. It goes out with the next. */
+export function releaseCodeQuery(projectId: string, releaseId?: string) {
+  const path = releaseId ? `/releases/${releaseId}/code` : `/projects/${projectId}/code`;
+  return queryOptions({
     queryKey: keys.code(projectId, releaseId),
-    queryFn: ({ signal }) => api.get<ReleaseCode>(`/releases/${releaseId}/code`, undefined, signal),
-    enabled,
+    queryFn: ({ signal }) => api.get<ReleaseCode>(path, undefined, signal),
   });
 }
 
-/** Both change what an issue shows. issue is an ID or a key. */
-const linked = (projectId: string): QueryKey[] => [["project", projectId, "code"], ["issue"]];
+export function useReleaseCode(projectId: string, releaseId: string | undefined, enabled = true) {
+  return useQuery({ ...releaseCodeQuery(projectId, releaseId), enabled });
+}
 
-export function useLinkChange(projectId: string) {
-  return useAction(
-    ({ change, issue }: { change: string; issue: string }) =>
-      api.post<CodeChange>(`/changes/${change}/issues/${encodeURIComponent(issue)}`),
-    linked(projectId),
+/** Says by hand which issue a pull request or commit belongs to. issue is an ID or a key. */
+export function useLinkChange() {
+  return useLinking(({ change, issue }) =>
+    api.post<CodeChange>(`/changes/${change}/issues/${encodeURIComponent(issue)}`),
   );
 }
 
 /** The link does not come back by itself, whatever the code names. */
-export function useUnlinkChange(projectId: string) {
-  return useAction(
-    ({ change, issue }: { change: string; issue: string }) =>
-      api.delete(`/changes/${change}/issues/${encodeURIComponent(issue)}`),
-    linked(projectId),
+export function useUnlinkChange() {
+  return useLinking(({ change, issue }) =>
+    api.delete(`/changes/${change}/issues/${encodeURIComponent(issue)}`),
   );
 }
 
-/** The address of GitHub's form for a planned release, filled in. Kura itself writes nothing there. */
-export function useReleaseForm() {
-  return useAction((releaseId: string) =>
-    api.get<ReleaseFormLink>(`/releases/${releaseId}/github-form`),
-  );
+/** It changes what the issue shows in lists too, such as the state of its pull request. */
+function useLinking(mutationFn: (link: { change: string; issue: string }) => Promise<unknown>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () =>
+      Promise.all(
+        [["project"], ["issues"], ["issue"]].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
+  });
+}
+
+/** GitHub's form for a planned release, filled in as it is now. Kura itself writes nothing there. */
+export function useReleaseForm(id: string) {
+  return useQuery({
+    queryKey: keys.releaseForm(id),
+    queryFn: ({ signal }) =>
+      api.get<ReleaseFormLink>(`/releases/${id}/github-form`, undefined, signal),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
 }
