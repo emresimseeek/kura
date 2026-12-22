@@ -70,7 +70,7 @@ export const IssueRow = memo(function IssueRow({
       title={context ? t("issues.list.context") : undefined}
       className={cn(
         issueRowClass,
-        "group/row relative hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset",
+        "group/row relative hover:bg-muted/60 keyboard:has-[a[data-row-link]:focus-visible]:ring-2 keyboard:has-[a[data-row-link]:focus-visible]:ring-ring keyboard:has-[a[data-row-link]:focus-visible]:ring-inset",
         context && "text-muted-foreground",
         open && "bg-muted",
         selected && !context && "bg-primary/10 hover:bg-primary/15",
@@ -306,7 +306,7 @@ function RowLabels({
               size="xs"
               label={`${name}: ${names}`}
               shortcut="labels"
-              className="group/labels rounded-md border-0 px-0 font-normal hover:bg-transparent data-[state=open]:bg-transparent dark:hover:bg-transparent"
+              className="group/labels rounded-md border-0 px-0 focus-visible:ring-2 font-normal hover:bg-transparent data-[state=open]:bg-transparent dark:hover:bg-transparent"
             >
               {badges}
             </IconButton>

@@ -693,7 +693,7 @@ export function ReportsScreenSkeleton() {
 export function UndatedToggle({ children, ...props }: ComponentProps<typeof Toggle>) {
   return (
     <Toggle
-      className="gap-1.5 border-0 px-2 data-[state=off]:text-foreground data-[state=on]:bg-foreground/10 dark:data-[state=on]:bg-foreground/20"
+      className="gap-1.5 border-0 px-2 focus-visible:ring-2 data-[state=off]:text-foreground data-[state=on]:bg-foreground/10 dark:data-[state=on]:bg-foreground/20"
       aria-label={t("planning.calendar.showUndated")}
       {...props}
     >

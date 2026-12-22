@@ -54,7 +54,8 @@ function entryLabel(issue: Issue, today: string): string {
   return isOverdue(issue, today) ? `${label}, ${t("issues.mark.overdue")}` : label;
 }
 
-const surface = "text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const surface =
+  "text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 /** Key and dates step back behind the title, but not further than the text of finished issues. */
 const detailClass = (issue: Issue) =>

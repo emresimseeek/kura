@@ -20,6 +20,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { TopBar } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { showFocusRing } from "@/lib/focus-ring";
 import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
@@ -76,6 +77,7 @@ export default function InboxRoute() {
     const next = items[from < 0 ? 0 : Math.max(0, from + by)];
     if (next) {
       cursor.current = next.id;
+      showFocusRing();
       focusNotification(next.id);
     } else if (inbox.hasNextPage && !inbox.isFetchingNextPage) {
       void inbox.fetchNextPage();

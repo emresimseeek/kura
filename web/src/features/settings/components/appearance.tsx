@@ -178,7 +178,7 @@ function Tile({ value, label, className, children }: TileProps) {
       value={value}
       className={cn(
         tileClass,
-        "outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:chosen",
+        "outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring data-checked:chosen",
         className,
       )}
     >

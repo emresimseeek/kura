@@ -261,7 +261,10 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           draggable={false}
           title={page.title}
           aria-current={page.id === currentId ? "page" : undefined}
-          className={cn(treeNameClass, "outline-none focus-visible:ring-2 focus-visible:ring-ring")}
+          className={cn(
+            treeNameClass,
+            "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          )}
         >
           <PageIcon icon={page.icon} />
           <span className="truncate">{page.title}</span>

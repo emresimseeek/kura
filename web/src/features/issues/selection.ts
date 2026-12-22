@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useUpdateIssue } from "@/api/issues";
 import type { Issue } from "@/api/types";
 import { useShortcut } from "@/hooks/use-shortcut";
+import { showFocusRing } from "@/lib/focus-ring";
 import { useCurrentItems } from "./actions/current";
 import type { Lookup } from "./lookup";
 import { openIssue } from "./open-issue";
@@ -136,6 +137,7 @@ function useSteps(order: Issue[], reveal?: (id: string) => void) {
     const next = order[from < 0 ? 0 : Math.min(order.length - 1, Math.max(0, from + step))];
     if (!next) return;
     cursor.current = next.id;
+    showFocusRing();
     focus(next.id);
     if (openRef) openIssue(next.key);
   };

@@ -13,3 +13,20 @@ for (const path of screens) {
     expect(refused).toEqual([]);
   });
 }
+
+test("shows where the focus is only to those who walk by keyboard", async ({ page }) => {
+  await page.goto(screens[0] ?? "/");
+  await loaded(page);
+  const account = page.getByRole("button", { name: /^Account menu/ });
+  const focused = account.and(page.locator(":focus"));
+
+  await account.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(focused).toHaveCSS("box-shadow", "none");
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(account).not.toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(focused).toHaveCSS("box-shadow", /0px 0px 0px 2px inset/);
+});

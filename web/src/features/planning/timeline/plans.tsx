@@ -51,7 +51,7 @@ export function Plans({ sprints, releases, from, dayWidth }: PlansProps) {
               <span className="block h-full" style={{ width: room }}>
                 <SprintMark
                   sprint={sprint}
-                  className="sticky left-[calc(var(--names)+0.5rem)] ml-2 h-7 w-fit max-w-[calc(100%-0.5rem)]"
+                  className="sticky left-[calc(var(--names)+0.5rem)] ml-2 h-7 focus-visible:ring-inset w-fit max-w-[calc(100%-0.5rem)]"
                 />
               </span>
             )}

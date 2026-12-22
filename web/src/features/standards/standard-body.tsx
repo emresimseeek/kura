@@ -60,7 +60,7 @@ export function BodyField({
         </div>
         <TabsContent
           value="edit"
-          className="rounded-lg border border-input p-3 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"
+          className="rounded-lg border border-input p-3 focus-within:border-ring keyboard:has-[[contenteditable]:focus-visible]:ring-1 keyboard:has-[[contenteditable]:focus-visible]:ring-ring keyboard:has-[[contenteditable]:focus-visible]:ring-inset"
         >
           <Editor
             value={value}

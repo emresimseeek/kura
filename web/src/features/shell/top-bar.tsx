@@ -154,7 +154,8 @@ function Step({
         {back && <ChevronLeft aria-hidden="true" className="size-3.5 shrink-0 @xl:hidden" />}
         <span
           className={cn(
-            "min-w-0 truncate",
+            // Room for the ring of the link, which is cut off here.
+            "-m-1 min-w-0 truncate p-1",
             // As high as the bar for a finger.
             back && "pointer-coarse:@max-xl:[&_a]:block pointer-coarse:@max-xl:[&_a]:py-3",
           )}

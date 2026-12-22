@@ -4,12 +4,14 @@ import { queryClient } from "@/api/query-client";
 import { markedAccount } from "@/api/session";
 import { forgetStored, keepStored } from "@/api/stored";
 import { loadLocale } from "@/i18n";
+import { watchFocusRing } from "@/lib/focus-ring";
 import { loadAhead, loadFirstScreen } from "./ahead";
 import { App } from "./app";
 import { router } from "./router";
 import { watchSession } from "./session";
 import "./index.css";
 
+watchFocusRing();
 watchSession(queryClient, router);
 loadFirstScreen(router);
 loadAhead(router, queryClient);

@@ -1,7 +1,7 @@
 /** The outside of the editor, shared with what stands in for it while it loads. */
 export function frameClass(compact: boolean | undefined): string {
   return compact
-    ? "relative rounded-lg border border-input bg-transparent transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30"
+    ? "relative rounded-lg border border-input bg-transparent transition-colors focus-within:border-ring keyboard:has-[[contenteditable]:focus-visible]:ring-1 keyboard:has-[[contenteditable]:focus-visible]:ring-ring keyboard:has-[[contenteditable]:focus-visible]:ring-inset dark:bg-input/30"
     : "relative";
 }
 

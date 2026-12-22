@@ -127,7 +127,7 @@ function SortableItem({
       type="button"
       ref={sortable.setActivatorNodeRef}
       aria-label={t("common.drag.handle", { name: item.name })}
-      className="-mx-1 cursor-grab touch-none rounded-sm p-1 text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+      className="-mx-1 cursor-grab touch-none rounded-sm p-1 text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
       {...sortable.attributes}
       {...sortable.listeners}
     >

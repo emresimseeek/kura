@@ -5,6 +5,16 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * The ring around what has the focus is only for those who walk by keyboard. lib/focus-ring.ts marks
+ * the root element for that. Without its mark, before it runs, the guess of the browser counts.
+ * focus-visible takes the place of the variant of Tailwind. keyboard is for selectors that ask with
+ * :focus-visible for something inside: keyboard:has-[a:focus-visible]:ring-2. Never use
+ * :focus-visible without one of the two.
+ */
+@custom-variant focus-visible (&:focus-visible:where(:root:not([data-focus-ring="off"]) *));
+@custom-variant keyboard (&:where(:root:not([data-focus-ring="off"]) *));
+
 /* State variants used by src/components/ui. */
 @custom-variant data-open (&:where([data-state="open"]));
 @custom-variant data-closed (&:where([data-state="closed"]));
@@ -84,6 +94,11 @@
   border-color: var(--primary);
   background-color: --alpha(var(--primary) / 10%);
   color: var(--foreground);
+}
+
+/* The ring around something again, where the part it is made of has it inside. */
+@utility ring-outset {
+  --tw-ring-inset: ;
 }
 
 @utility no-scrollbar {
@@ -173,7 +188,18 @@
 
   a,
   [tabindex] {
-    @apply rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring;
+    @apply rounded-sm;
+  }
+
+  /* One ring for everything, never the line that a browser draws. */
+  :focus {
+    outline: none;
+  }
+
+  :is(a, button, input, select, textarea, summary, [tabindex]) {
+    @apply focus-visible:ring-2 focus-visible:ring-ring;
+    /* Scrolled into view it leaves room for the ring. */
+    scroll-margin-block: 0.25rem;
   }
 
   button:not(:disabled),

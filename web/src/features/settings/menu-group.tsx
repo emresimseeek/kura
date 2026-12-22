@@ -106,7 +106,7 @@ export function MenuGroup({ id, pages, params, children }: GroupProps) {
             type="button"
             aria-expanded={open}
             onClick={() => folded.set(open ? [...closed, id] : closed.filter((it) => it !== id))}
-            className="flex h-7 w-full items-center justify-between rounded-md px-2 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex h-7 w-full items-center justify-between rounded-md px-2 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
             {title}
             <ChevronRight

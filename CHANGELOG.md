@@ -63,6 +63,9 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- Only those who walk through Kura with Tab, the arrow keys or J and K see a ring around what has the focus.
+  It is no longer there after a click, Escape or a shortcut, and it is one thin grey line everywhere that
+  is never cut off. A text field in use has a slightly stronger border.
 - While a screen loads it already looks like itself. The title, the tools, and the headings of columns
   and days stand at once, only what is not known yet is grey, and nothing moves when the data comes. A
   short wait shows no grey at all.

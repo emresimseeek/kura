@@ -159,10 +159,10 @@ export function GroupHeader({
 }
 
 const row =
-  "flex min-h-9 min-w-0 items-center gap-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring active:bg-muted";
+  "flex min-h-9 min-w-0 items-center gap-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted";
 
 /** A line of a list over the whole width of the screen. Give the list divide-y or the row border-b. */
-export const rowClass = `${row} w-full rounded-none px-(--gutter) focus-visible:ring-inset`;
+export const rowClass = `${row} w-full rounded-none px-(--gutter)`;
 
 /** A line of a list inside a section. Its text stands on the edge, its fill 8 px outside. */
 export const innerRowClass = `${row} -mx-2 w-[calc(100%+1rem)] rounded-md px-2`;

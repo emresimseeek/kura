@@ -97,7 +97,7 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
     <li
       data-issue-item=""
       className={cn(
-        "relative hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset",
+        "relative hover:bg-muted/60 keyboard:has-[a[data-row-link]:focus-visible]:ring-2 keyboard:has-[a[data-row-link]:focus-visible]:ring-ring keyboard:has-[a[data-row-link]:focus-visible]:ring-inset",
         open && "bg-muted",
       )}
     >

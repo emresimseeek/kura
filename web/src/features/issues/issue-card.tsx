@@ -61,7 +61,7 @@ export const CardFace = memo(function CardFace({
       data-issue-item=""
       className={cn(
         issueCardClass,
-        "group/card relative hover:border-foreground/20 active:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring",
+        "group/card relative hover:border-foreground/20 active:bg-muted/60 keyboard:has-[a[data-issue]:focus-visible]:ring-2 keyboard:has-[a[data-issue]:focus-visible]:ring-ring keyboard:has-[a[data-issue]:focus-visible]:ring-inset",
         open && "border-foreground/30 bg-muted/60",
         selected && "border-primary bg-primary/10 hover:border-primary",
       )}
