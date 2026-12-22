@@ -11,8 +11,13 @@ export const rowKeyClass = "min-w-16 shrink-0 @max-xl:hidden";
 export const rowDueClass = "w-22 justify-end @max-xl:hidden";
 
 /** An issue that waits for the person, with what is said about it in a second line. */
-export const needRowClass =
-  "flex items-center gap-x-2 gap-y-1 px-(--gutter) py-2 @max-xl:flex-wrap";
+export const needRowClass = "flex items-center gap-2 px-(--gutter) py-2 @max-xl:flex-wrap";
+
+/** On touch a button of 28 px in such a row answers to 44, and an answer of 32 px with 12 between them too. */
+export const touchRowClass =
+  "pointer-coarse:[&>button]:relative pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:inset-x-0 pointer-coarse:[&>button]:after:-inset-y-2";
+export const touchAnswerClass =
+  "pointer-coarse:[&>button]:relative pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:inset-x-0 pointer-coarse:[&>button]:after:-inset-y-1.5";
 
 /** The usual height of a card in pixels, used until it is measured. */
 export const cardHeight = 98;

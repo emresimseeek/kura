@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { AgentActions } from "../detail/agent-actions";
 import { Answers } from "../detail/question";
 import { Controls, PanelLink } from "../marks";
-import { needRowClass } from "../measures";
+import { needRowClass, touchRowClass } from "../measures";
 import { openIssue } from "../open-issue";
 import { useIssueKeys } from "../selection";
 import { NeedsYouSkeleton } from "../skeletons";
@@ -59,11 +59,13 @@ export default function NeedsYouRoute() {
         {groups.map(({ name, of }) => {
           const group = items.filter(({ reason }) => of.includes(reason));
           if (group.length === 0) return null;
+          // The last group that is shown goes on after the last entry.
+          const isCut = data && data.total > items.length && group.at(-1) === items.at(-1);
           return (
             <section key={name}>
               <GroupHeader
                 title={t(`issues.needs.group.${name}`)}
-                facts={<span>{formatNumber(group.length)}</span>}
+                facts={<span>{`${formatNumber(group.length)}${isCut ? "+" : ""}`}</span>}
               />
               <ul className="divide-y border-b">
                 {group.map((need) => (
@@ -124,7 +126,14 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
           </p>
         </div>
         {reason !== "question" && (
-          <Controls className="gap-2 @max-xl:basis-full @max-xl:pl-6">
+          <Controls
+            className={cn(
+              "gap-2",
+              // Two buttons leave no room for the title beside them.
+              (reason === "quiet" || reason === "not_started") && "@max-xl:basis-full @max-xl:pl-6",
+              touchRowClass,
+            )}
+          >
             {reason === "status" ? (
               <Button variant="outline" size="sm" onClick={() => openIssue(issue.key)}>
                 {t("issues.needs.open")}

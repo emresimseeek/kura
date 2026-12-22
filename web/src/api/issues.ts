@@ -7,7 +7,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { api } from "./client";
+import { api, isApiError } from "./client";
 import {
   askToComplete,
   askWhenDue,
@@ -482,7 +482,11 @@ function useIssueAction<Input, Answer>(
   meta?: { silent: boolean },
 ) {
   const refresh = useRefreshIssues();
-  return useMutation({ mutationFn, onSuccess: refresh, meta });
+  const onError = (error: Error) => {
+    // Somebody else was first, so what the screen offers is old.
+    if (isApiError(error) && [403, 404, 409].includes(error.status)) refresh();
+  };
+  return useMutation({ mutationFn, onSuccess: refresh, onError, meta });
 }
 
 /**

@@ -13,7 +13,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
+import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
+import { touchAnswerClass } from "../measures";
 
 const cardClass = "grid grid-cols-1 gap-3 rounded-lg border bg-muted/50 p-3";
 
@@ -84,7 +86,7 @@ export function Answers({
 
   return (
     <>
-      <div className="grid grid-cols-1 gap-2">
+      <div className={cn("grid grid-cols-1 gap-2 pointer-coarse:gap-3", touchAnswerClass)}>
         {options.map((option) => (
           <Button
             key={option}
@@ -101,7 +103,7 @@ export function Answers({
       </div>
       <form onSubmit={submit} className="grid grid-cols-1 gap-2">
         <FieldLabel htmlFor={fieldId}>{t("issues.question.own")}</FieldLabel>
-        <div className="flex items-end gap-2">
+        <div className={cn("flex items-end gap-2", touchAnswerClass)}>
           <Textarea
             id={fieldId}
             rows={1}
