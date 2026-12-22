@@ -41,7 +41,11 @@ test("takes a sprint from planning to closing", async ({ page, api }) => {
     .last()
     .click();
   await start.getByRole("button", { name: "End date" }).click();
-  await page.getByRole("button", { name: /^In two weeks/ }).click();
+  await expect(page.getByRole("dialog", { name: "Start date" })).toHaveCount(0);
+  await page
+    .getByRole("dialog", { name: "End date" })
+    .getByRole("button", { name: /^In two weeks/ })
+    .click();
   await start.getByRole("button", { name: "Start sprint" }).click();
   await expect(page.getByRole("button", { name: "Close sprint" })).toBeVisible();
 
