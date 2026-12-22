@@ -27,7 +27,6 @@
   --secondary: var(--muted);
   --accent: var(--muted);
   --accent-foreground: var(--secondary-foreground);
-  --ring: var(--primary);
 
   /*
    * The main button. --primary is for what stands on a surface: links, marks, checked boxes, lines.
@@ -82,6 +81,7 @@
   --destructive: oklch(0.5 0.2 27);
   --border: oklch(0.916 0 0);
   --input: oklch(0.65 0 0);
+  --ring: oklch(0.191 0 0);
   --sidebar: oklch(0.98 0 0);
   --sidebar-accent: oklch(0.945 0 0);
   --tag-gray: oklch(0.55 0 0);
@@ -99,6 +99,7 @@
     --destructive: oklch(0.746 0.153 23);
     --border: oklch(1 0 0 / 9%);
     --input: oklch(0.535 0 0);
+    --ring: oklch(0.985 0 0);
     --sidebar: oklch(0.165 0 0);
     --sidebar-accent: oklch(0.27 0 0);
     --tag-gray: oklch(0.68 0 0);
@@ -118,6 +119,7 @@
   --destructive: oklch(0.514 0.21 27.325);
   --border: oklch(0.922 0 0);
   --input: oklch(0.65 0 0);
+  --ring: oklch(0.205 0 0);
   --sidebar: oklch(0.98 0 0);
   --sidebar-accent: oklch(0.945 0 0);
   --tag-gray: oklch(0.55 0 0);
@@ -135,6 +137,7 @@
     --destructive: oklch(0.722 0.172 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(0.528 0 0);
+    --ring: oklch(0.922 0 0);
     --sidebar: oklch(0.119 0 0);
     --sidebar-accent: oklch(0.224 0 0);
     --tag-gray: oklch(0.68 0 0);
@@ -154,6 +157,7 @@
   --destructive: oklch(0.514 0.21 27.325);
   --border: oklch(0.923 0.003 48.717);
   --input: oklch(0.65 0.01 56.259);
+  --ring: oklch(0.216 0.006 56.043);
   --sidebar: oklch(0.98 0.001 106.423);
   --sidebar-accent: oklch(0.945 0.001 106.424);
   --tag-gray: oklch(0.55 0.01 56.259);
@@ -171,6 +175,7 @@
     --destructive: oklch(0.728 0.168 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(0.528 0.013 58.071);
+    --ring: oklch(0.923 0.003 48.717);
     --sidebar: oklch(0.121 0.004 49.25);
     --sidebar-accent: oklch(0.226 0.007 34.298);
     --tag-gray: oklch(0.68 0.013 58.071);
@@ -190,6 +195,7 @@
   --destructive: oklch(0.514 0.21 27.325);
   --border: oklch(0.92 0.004 286.32);
   --input: oklch(0.65 0.015 286.067);
+  --ring: oklch(0.21 0.006 285.885);
   --sidebar: oklch(0.98 0 0);
   --sidebar-accent: oklch(0.945 0.001 286.375);
   --tag-gray: oklch(0.55 0.015 286.067);
@@ -207,6 +213,7 @@
     --destructive: oklch(0.727 0.168 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(0.528 0.016 285.938);
+    --ring: oklch(0.92 0.004 286.32);
     --sidebar: oklch(0.115 0.005 285.823);
     --sidebar-accent: oklch(0.22 0.006 286.033);
     --tag-gray: oklch(0.68 0.016 285.938);
@@ -226,6 +233,7 @@
   --destructive: oklch(0.511 0.209 27.325);
   --border: oklch(0.922 0.005 325.62);
   --input: oklch(0.65 0.019 323.02);
+  --ring: oklch(0.212 0.019 322.12);
   --sidebar: oklch(0.98 0 0);
   --sidebar-accent: oklch(0.945 0.003 325.6);
   --tag-gray: oklch(0.55 0.019 323.02);
@@ -243,6 +251,7 @@
     --destructive: oklch(0.723 0.172 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(0.528 0.034 322.5);
+    --ring: oklch(0.922 0.005 325.62);
     --sidebar: oklch(0.119 0.008 326);
     --sidebar-accent: oklch(0.224 0.024 320.12);
     --tag-gray: oklch(0.68 0.034 322.5);
@@ -262,6 +271,7 @@
   --destructive: oklch(0.513 0.209 27.325);
   --border: oklch(0.93 0.007 106.5);
   --input: oklch(0.65 0.021 106.9);
+  --ring: oklch(0.228 0.013 107.4);
   --sidebar: oklch(0.98 0.003 106.5);
   --sidebar-accent: oklch(0.945 0.005 106.5);
   --tag-gray: oklch(0.55 0.021 106.9);
@@ -279,6 +289,7 @@
     --destructive: oklch(0.744 0.155 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(0.532 0.031 107.3);
+    --ring: oklch(0.93 0.007 106.5);
     --sidebar: oklch(0.127 0.006 107.1);
     --sidebar-accent: oklch(0.232 0.016 107.4);
     --tag-gray: oklch(0.68 0.031 107.3);
@@ -298,6 +309,7 @@
   --destructive: oklch(0.512 0.209 27.325);
   --border: oklch(0.925 0.005 214.3);
   --input: oklch(0.65 0.014 214.4);
+  --ring: oklch(0.218 0.008 223.9);
   --sidebar: oklch(0.98 0.002 197.1);
   --sidebar-accent: oklch(0.945 0.002 197.1);
   --tag-gray: oklch(0.55 0.014 214.4);
@@ -315,6 +327,7 @@
     --destructive: oklch(0.73 0.166 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(0.528 0.021 213.5);
+    --ring: oklch(0.925 0.005 214.3);
     --sidebar: oklch(0.122 0.004 228.8);
     --sidebar-accent: oklch(0.227 0.011 216.9);
     --tag-gray: oklch(0.68 0.021 213.5);
@@ -334,6 +347,7 @@
   --destructive: oklch(0.511 0.209 27.325);
   --border: oklch(0.922 0.005 34.3);
   --input: oklch(0.65 0.014 41.2);
+  --ring: oklch(0.214 0.009 43.1);
   --sidebar: oklch(0.98 0.002 67.8);
   --sidebar-accent: oklch(0.945 0.002 17.2);
   --tag-gray: oklch(0.55 0.014 41.2);
@@ -351,13 +365,17 @@
     --destructive: oklch(0.728 0.168 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(0.528 0.021 43.1);
+    --ring: oklch(0.922 0.005 34.3);
     --sidebar: oklch(0.121 0.004 49.3);
     --sidebar-accent: oklch(0.226 0.011 36.5);
     --tag-gray: oklch(0.68 0.021 43.1);
   }
 }
 
-/* Accents. Without one, the ground's own primary color stays. */
+/*
+ * Accents. Without one, the primary color of the ground stays. The ring around what has the focus is
+ * never an accent, because a red one would look like a mistake in a field.
+ */
 
 [data-accent="red"] {
   --primary: oklch(0.505 0.213 27.518);

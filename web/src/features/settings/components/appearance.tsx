@@ -26,7 +26,7 @@ export function AppearanceSection() {
         </Button>
       }
     >
-      <div className="grid gap-4">
+      <div className="grid gap-4 pt-2">
         <Tiles
           label={t("settings.preferences.mode")}
           value={look.mode}
@@ -63,7 +63,7 @@ export function AppearanceSection() {
               key={accent}
               value={accent}
               label={t(`settings.preferences.accent.${accent}`)}
-              className="grid-cols-[4.5rem_1fr] items-center gap-2 @xl:grid-cols-1 @xl:gap-1"
+              className="grid-cols-[4.5rem_1fr] items-center gap-2 text-left @xl:grid-cols-1 @xl:gap-1 @xl:text-center"
             >
               <Scene look={{ ...look, accent }} />
             </Tile>
@@ -120,7 +120,7 @@ function Tile({ value, label, className, children }: TileProps) {
       <span aria-hidden="true" className="flex h-12 min-w-0 overflow-hidden rounded-md border">
         {children}
       </span>
-      <span className="min-w-0 truncate text-xs leading-5 @max-xl:text-left">{label}</span>
+      <span className="min-w-0 truncate text-xs leading-5">{label}</span>
     </RadioGroup.Item>
   );
 }
