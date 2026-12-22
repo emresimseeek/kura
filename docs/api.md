@@ -983,6 +983,10 @@ IssueCode = {id, repo_id: string, repo: string, number: number|null, sha: string
   project. `account_state` is `null` when the account was disconnected.
 - Disconnecting an account deletes its key or token at once. What was read stays, there and when a repository
   is disconnected. The app itself can only be deleted at GitHub.
+- When another project goes on reading a repository, the one that was disconnected, or moved to another workspace, gets
+  nothing new from it: a pull request that changes later leaves the `code` of its issues, keeps its entry in `urls` as
+  it was, and has only its number as the title in the lists of releases. Results of builds are gone. An issue that moves to a
+  project without the repository keeps the entry in `urls` as it was too.
 
 Pull requests and commits are linked to the issues that they are about.
 

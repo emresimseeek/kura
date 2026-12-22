@@ -16,19 +16,35 @@ const maxRelated = 1000
 
 const codeSelect = `SELECT c.*, gr.name AS repo_name FROM git_changes c JOIN git_repos gr ON gr.id = c.repo_id `
 
+// projectCode is codeSelect for those who read one project, with pr as its connection. Other
+// projects can go on reading the repository after that has ended. Then a title that was
+// changed since is only the number, and builds are left out, because nothing tells when they
+// ended.
+const projectCode = `c.id, c.repo_id, c.number, c.sha, CASE WHEN ` + codeKnown + ` THEN c.title ELSE '#' || c.number END AS title, c.url, c.author, c.bot, c.state, c.merged_at,
+	CASE WHEN pr.enabled THEN c.build_state END AS build_state, CASE WHEN pr.enabled THEN c.build_url END AS build_url, gr.name AS repo_name`
+
+const projectCodeFrom = ` FROM git_changes c JOIN git_repos gr ON gr.id = c.repo_id JOIN project_repos pr ON pr.repo_id = c.repo_id `
+
+// codeKnown says that a change is as it was while the project was connected. A commit never
+// changes.
+const codeKnown = `(pr.enabled OR c.sha IS NOT NULL OR c.changed_at <= pr.known_until)`
+
+// endConnection is what an UPDATE of project_repos sets when a connection ends.
+const endConnection = `enabled = FALSE, known_until = (SELECT COALESCE(MAX(c.changed_at), 0) FROM git_changes c WHERE c.repo_id = project_repos.repo_id AND c.number IS NOT NULL)`
+
 // The newest first. What was never merged goes by when it was opened.
 const codeOrder = ` ORDER BY COALESCE(c.merged_at, c.created_at) DESC, c.id DESC`
 
 // changesOf is what an issue shows. Titles of a repository are only for those who can read
-// a project of it, and an issue can have moved to another one.
+// a project of it, and an issue can have moved to another one. After the connection ended, a
+// pull request that went on stays only as the entry in the addresses.
 func changesOf(ctx context.Context, q *store.Q, issueID string) ([]IssueCode, error) {
 	out := []IssueCode{}
-	return out, q.Select(ctx, &out, `SELECT c.*, gr.name AS repo_name, ci.found_in, ci.moves, ci.refused,
+	return out, q.Select(ctx, &out, `SELECT `+projectCode+`, ci.found_in, ci.moves, ci.refused,
 			(SELECT MIN(u.id) FROM issue_urls u WHERE u.issue_id = ci.issue_id AND u.change_id = c.id) AS url_id,
 			(SELECT r.id FROM release_changes rc JOIN releases r ON r.id = rc.release_id WHERE rc.change_id = c.id AND r.project_id = i.project_id
-				AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease AND g.gone_at IS NULL) ORDER BY r.released_at, r.id LIMIT 1) AS release_id
-		FROM git_change_issues ci JOIN issues i ON i.id = ci.issue_id JOIN git_changes c ON c.id = ci.change_id JOIN git_repos gr ON gr.id = c.repo_id
-		WHERE ci.issue_id = ? AND NOT ci.removed AND EXISTS (SELECT 1 FROM project_repos pr WHERE pr.repo_id = c.repo_id AND pr.project_id = i.project_id)`+codeOrder, issueID)
+				AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease AND g.gone_at IS NULL) ORDER BY r.released_at, r.id LIMIT 1) AS release_id`+projectCodeFrom+`JOIN git_change_issues ci ON ci.change_id = c.id JOIN issues i ON i.id = ci.issue_id
+		WHERE ci.issue_id = ? AND NOT ci.removed AND pr.project_id = i.project_id AND `+codeKnown+codeOrder, issueID)
 }
 
 // readableChange loads a change for somebody who can read a project of its repository.
@@ -179,7 +195,8 @@ func listedCode(ctx context.Context, q *store.Q, r Release) (Code, error) {
 	}
 	out.State, out.Since, out.Until, out.BuildState, out.BuildURL = r.link.Code, r.link.SinceTag, &r.link.Tag, r.link.BuildState, r.link.BuildURL
 	out.CompareURL = r.Git.CompareURL
-	return out, q.Select(ctx, &out.Changes, codeSelect+`JOIN release_changes rc ON rc.change_id = c.id WHERE rc.release_id = ?`+codeOrder, r.ID)
+	return out, q.Select(ctx, &out.Changes, `SELECT `+projectCode+projectCodeFrom+`JOIN release_changes rc ON rc.change_id = c.id
+		WHERE rc.release_id = ? AND pr.project_id = ?`+codeOrder, r.ID, r.ProjectID)
 }
 
 // releaseFacts is what the hints about code need of a release.
@@ -217,10 +234,10 @@ func (s *Service) finishCode(ctx context.Context, q *store.Q, a Actor, projectID
 		return err
 	}
 	var related []CodeChange
-	if err := q.Select(ctx, &related, codeSelect+`WHERE c.state <> 'closed' AND c.id IN (SELECT ci.change_id FROM git_change_issues ci
+	if err := q.Select(ctx, &related, `SELECT `+projectCode+projectCodeFrom+`WHERE c.state <> 'closed' AND c.id IN (SELECT ci.change_id FROM git_change_issues ci
 			JOIN issue_releases x ON x.issue_id = ci.issue_id JOIN issues i ON i.id = ci.issue_id
 			WHERE x.release_id = ? AND x.kind = 'fixes' AND NOT ci.removed AND i.deleted_at IS NULL)
-		AND EXISTS (SELECT 1 FROM project_repos pr WHERE pr.repo_id = c.repo_id AND pr.project_id = ?)`+codeOrder+` LIMIT ?`,
+		AND pr.project_id = ? AND `+codeKnown+codeOrder+` LIMIT ?`,
 		own.ID, projectID, maxRelated+len(out.Changes)); err != nil {
 		return err
 	}

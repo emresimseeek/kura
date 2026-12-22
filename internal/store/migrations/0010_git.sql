@@ -82,6 +82,9 @@ CREATE TABLE project_repos (
   repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
   -- False after disconnecting, because what was read stays.
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  -- Up to which changed_at its pull requests were known when it was disconnected. What
+  -- others read of them later is not for this project.
+  known_until BIGINT,
   -- Since when it is connected. What happened before moves no issue and tells nobody.
   enabled_at BIGINT NOT NULL,
   follows_releases BOOLEAN NOT NULL DEFAULT TRUE,

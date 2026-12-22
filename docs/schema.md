@@ -177,13 +177,15 @@ thing is renamed.
 |---|---|
 | `git_accounts` | id, workspace_id, kind (`app`, `token`), external_id, name, app_id, app_client_id, app_slug, installation_id (null until the app is installed), secret (encrypted: the key of the app, or the token), message_secret (encrypted, null when no messages are accepted), messages (whether GitHub was told to send them), state (`pending`, `ok`, `expired`, `no_access`, `paused`), state_at, expires_at, warned_at, last_message_at, created_by, created_at |
 | `git_repos` | id, workspace_id, account_id (null once the account is disconnected), external_id, name, private, default_branch, branch (null follows the default one), head, build_state (`running`, `passed`, `failed`), build_url, state (`ok`, `no_access`), etags (JSON), pulls_until, read_at, listed_at, next_read_at, asked_at, locked_until, failures, failing_since, last_error, last_message_at, created_at; unique (workspace_id, external_id) |
-| `project_repos` | id, project_id, repo_id, enabled, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, created_by, created_at; unique (project_id, repo_id) |
+| `project_repos` | id, project_id, repo_id, enabled, known_until, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, created_by, created_at; unique (project_id, repo_id) |
 | `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
 | `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, unreleased, created_at; unique (repo_id, number) and (repo_id, sha) |
 | `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), due (`opened`, `merged`: the movement that is still to come), refused, removed, created_by, created_at |
 | `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
 
-- Nothing that was read is deleted when a repository is disconnected: `enabled` becomes false. A project
+- Nothing that was read is deleted when a repository is disconnected: `enabled` becomes false. Other projects can go on
+  reading it, so `known_until` has the last `changed_at` of a pull request until then, and what changed later is not
+  shown in the project. A project
   has at most one repository that is on and follows releases, enforced by a partial unique index.
 - `opened_status_id` and `merged_status_id` have no foreign keys. One that points at nothing says that the
   status was deleted, and then a pull request moves nothing.

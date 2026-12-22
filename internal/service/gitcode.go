@@ -407,7 +407,8 @@ func (u *IssueURL) show(c Change) {
 }
 
 // syncURLs gives the entries of pull requests the title and state that these have. where
-// chooses among git_changes. Somebody can have sent another state meanwhile.
+// chooses among git_changes. Somebody can have sent another state meanwhile. In a project
+// that is not connected to the repository, or no longer, they stay as they are.
 func syncURLs(ctx context.Context, q *store.Q, where string, args ...any) error {
 	var rows []struct {
 		ID    string `db:"id"`
@@ -417,6 +418,7 @@ func syncURLs(ctx context.Context, q *store.Q, where string, args ...any) error 
 		Was   string `db:"was"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT u.id, c.title, c.state, u.title AS shown, u.state AS was FROM issue_urls u JOIN git_changes c ON c.id = u.change_id
+		JOIN issues i ON i.id = u.issue_id JOIN project_repos pr ON pr.repo_id = c.repo_id AND pr.project_id = i.project_id AND pr.enabled
 		WHERE u.kind = 'pull_request' AND c.number IS NOT NULL AND c.`+where+` ORDER BY u.id`, args...); err != nil {
 		return err
 	}

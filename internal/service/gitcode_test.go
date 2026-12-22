@@ -177,6 +177,64 @@ func TestHiddenIssuesAreOnlyCounted(t *testing.T) {
 }
 
 // got1 is the ID of the only change.
+// Another project goes on reading the repository. What happens there after a project was
+// disconnected or moved away, or an issue went to another project, is not for them.
+func TestCodeAfterTheConnection(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		stays, apart := e.project("Star", "STAR"), e.project("Apart", "APART")
+		away := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Elsewhere")}))(t)
+		for _, end := range []func(r *reading){
+			func(r *reading) { e.ok(e.DisconnectProjectRepo(ctx, e.owner, r.link)) },
+			func(r *reading) { must(e.MoveProject(ctx, e.owner, e.p.ID, MoveProjectInput{WorkspaceID: away.ID}))(t) },
+		} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			e.sql(`INSERT INTO project_repos (id, project_id, repo_id, follows_releases, enabled_at, created_at) VALUES (?, ?, ?, FALSE, ?, ?)`, store.NewID(), stays.ID, r.id, r.at, r.at)
+			is, gone := e.issue("Stays", IssueInput{}), e.issue("Goes", IssueInput{})
+			merged := repo.Open(githubtest.Pull{Title: is.Key + " Merged", Branch: "merged"})
+			repo.Merge(merged, "squash")
+			open := repo.Open(githubtest.Pull{Title: is.Key + " Open", Branch: "open", Text: "Closes " + gone.Key})
+			repo.Release(githubtest.Release{Tag: "v1.1.0"})
+			repo.Build("open", "SUCCESS")
+			r.look()
+			var release string
+			e.ok(e.DB.Q().Get(ctx, &release, `SELECT id FROM releases WHERE project_id = ? AND name = 'v1.1.0'`, e.p.ID))
+			listed := func() string {
+				t.Helper()
+				return strings.Join(titles(must(e.ReleaseCode(ctx, e.owner, release))(t).Changes), ", ")
+			}
+			if d := r.load(is.ID); deref(d.BuildState) != "passed" || len(d.Code) != 2 || listed() != is.Key+" Merged" {
+				t.Fatalf("while it is connected: build %s, %+v, %s", deref(d.BuildState), d.Code, listed())
+			}
+
+			must(e.TransferIssue(ctx, e.owner, gone.ID, TransferInput{ProjectID: apart.ID}))(t)
+			end(r)
+			before := r.load(is.ID).URLs
+			if d := r.load(is.ID); d.BuildState != nil || len(d.Code) != 2 || d.Code[0].BuildState != nil || d.Code[1].BuildState != nil || listed() != is.Key+" Merged" {
+				t.Errorf("what was read stays, without builds: %+v, %s", d.Code, listed())
+			}
+			repo.EditPull(open, is.Key+" Secret", "Closes "+gone.Key, false)
+			repo.EditPull(merged, is.Key+" Secret too", "", false)
+			repo.Build("open", "FAILURE")
+			r.look()
+			if n := e.count(`SELECT COUNT(*) FROM git_changes WHERE title LIKE '%Secret%'`); n != 2 {
+				t.Fatalf("the project that stays has read %d changes", n)
+			}
+			d := r.load(is.ID)
+			if d.BuildState != nil || len(d.Code) != 0 || toJSON(d.URLs) != toJSON(before) {
+				t.Errorf("after the end: build %s, %+v, %+v", deref(d.BuildState), d.Code, d.URLs)
+			}
+			if got := listed(); got != "#1" {
+				t.Errorf("the release lists %s", got)
+			}
+			if d = r.load(gone.ID); d.BuildState != nil || len(d.Code) != 0 || len(d.URLs) != 1 || d.URLs[0].Title != is.Key+" Open" {
+				t.Errorf("the issue that went away: build %s, %+v, %+v", deref(d.BuildState), d.Code, d.URLs)
+			}
+		}
+	})
+}
+
 func got1(c Code) string { return c.Changes[0].ID }
 
 func titles(changes []CodeChange) (out []string) {

@@ -1238,7 +1238,7 @@ func (s *Service) DisconnectProjectRepo(ctx context.Context, a Actor, id string)
 		if err := lockWork(ctx, q, workspaceID, repo.ProjectID); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE project_repos SET enabled = FALSE, past = CASE WHEN past = 'done' THEN past ELSE 'off' END WHERE id = ?`, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE project_repos SET `+endConnection+`, past = CASE WHEN past = 'done' THEN past ELSE 'off' END WHERE id = ? AND enabled`, id); err != nil {
 			return err
 		}
 		if err := s.audit(ctx, q, a, "git.repo_removed", "project_repo", id, map[string]any{"name": repo.Name, "project_id": repo.ProjectID}); err != nil {

@@ -121,6 +121,7 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,
 	(SELECT gc.build_state FROM issue_urls u LEFT JOIN git_changes gc ON gc.id = u.change_id AND gc.state IN ('open', 'draft')
+		AND EXISTS (SELECT 1 FROM project_repos pr WHERE pr.repo_id = gc.repo_id AND pr.project_id = i.project_id AND pr.enabled)
 		WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS build_state,
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id = i.id AND c.body <> '') AS comment_count,
 	(SELECT COUNT(*) FROM issues c WHERE c.parent_id = i.id AND c.deleted_at IS NULL) AS child_count,
