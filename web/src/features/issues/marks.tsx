@@ -18,7 +18,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { ChecklistCount, PullRequestMark } from "@/features/issue-extras";
 import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
-import { formatDateTime, formatDay, formatNumber, toDay } from "@/lib/format";
+import { formatDateTime, formatDay, formatNumber, formatRelative, toDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "./lookup";
 import type { ShownFields } from "./shown-fields";
@@ -78,11 +78,18 @@ export function BlockedMark({ issue }: { issue: Issue }) {
   );
 }
 
-export function AgentMark({ state }: { state: AgentState | null }) {
+export function AgentMark({ state, seenAt }: { state: AgentState | null; seenAt?: number | null }) {
   if (!state) return null;
   const waiting = state !== "queued" && state !== "working";
   return (
-    <Mark className={cn(waiting && "font-medium text-foreground")}>
+    <Mark
+      className={cn(waiting && "font-medium text-foreground")}
+      title={
+        state === "quiet" && seenAt
+          ? t("issues.agent.lastSeen", { when: formatRelative(seenAt) })
+          : undefined
+      }
+    >
       <Bot aria-hidden="true" />
       {t(`issues.agent.${state}`)}
     </Mark>
@@ -157,7 +164,7 @@ export function FieldMarks({
   return (
     <>
       <BlockedMark issue={issue} />
-      <AgentMark state={issue.agent_state} />
+      <AgentMark state={issue.agent_state} seenAt={issue.agent_seen_at} />
       {shown.has("standard") && <IncompleteMark issue={issue} project={project} />}
       {shown.has("start") && issue.start_date && (
         <Mark title={t("issues.field.start")}>

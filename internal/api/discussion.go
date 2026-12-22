@@ -261,6 +261,9 @@ func registerIssueActions(r *router) {
 	route(r, "POST", "/issues/{issue}/agent/approve", "Approve an agent", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
 		return r.s.ApproveAgent(ctx, a, in.Issue)
 	})
+	route(r, "POST", "/issues/{issue}/agent/take-back", "Take an issue back from its agent", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
+		return r.s.TakeBackAgent(ctx, a, in.Issue)
+	})
 	route(r, "POST", "/issues/{issue}/agent/resend", "Ask an agent again", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
 		return r.s.ResendAgent(ctx, a, in.Issue)
 	})

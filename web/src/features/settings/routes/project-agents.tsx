@@ -7,6 +7,7 @@ import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { Form, SwitchRow } from "../components/form";
+import { QuietAgents } from "../project/quiet-agents";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
@@ -25,6 +26,7 @@ export default function ProjectAgentsRoute() {
         disabled={locked || update.isPending}
         onChange={(agent_approval) => update.mutate({ agent_approval })}
       />
+      <QuietAgents project={project} locked={locked} />
     </SettingsPage>
   );
 }

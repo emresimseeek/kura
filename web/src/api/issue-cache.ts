@@ -270,7 +270,9 @@ export function belongs(
 
   const isReady = (): Answer => {
     if (issue.assignee_id !== null || issue.blocked) return false;
-    if (issue.archived_at !== null || issue.standard_missing.length > 0) return false;
+    if (issue.archived_at !== null) return false;
+    // Only whoever takes the issue can add the assignee that a standard asks for.
+    if (issue.standard_missing.some((gap) => gap.name !== "assignee_id")) return false;
     const level = project?.types.find((type) => type.id === issue.type_id)?.level;
     const own = category();
     return own === undefined || level === undefined

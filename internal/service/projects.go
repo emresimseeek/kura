@@ -227,6 +227,8 @@ type ProjectInput struct {
 	SprintsEnabled *bool   `json:"sprints_enabled,omitempty"`
 	AgentApproval  *bool   `json:"agent_approval,omitempty"`
 	ReleaseAuto    *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
+	QuietMinutes   *int64  `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
+	TakeBack       *bool   `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
 	Standards      *string `json:"standards,omitempty" enum:"inherit,on,off"`
 	Archived       *bool   `json:"archived,omitempty"`
 	AgentText      *string `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
@@ -285,6 +287,15 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	}
 	if in.ReleaseAuto != nil {
 		p.ReleaseAuto = *in.ReleaseAuto
+	}
+	if in.QuietMinutes != nil {
+		if !slices.Contains(agentQuietTimes, *in.QuietMinutes) {
+			return invalid("An agent can be quiet for 30, 60, 120 or 240 minutes, or 0 for ever")
+		}
+		p.AgentQuietMinutes = *in.QuietMinutes
+	}
+	if in.TakeBack != nil {
+		p.AgentTakeBack = *in.TakeBack
 	}
 	if in.Standards != nil {
 		if !oneOf(*in.Standards, "inherit", "on", "off") {
@@ -364,7 +375,7 @@ func addLeads(ctx context.Context, q *store.Q, projectID string, a Actor) error 
 
 func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput) (ProjectDetail, error) {
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", AgentQuietMinutes: defaultQuietMinutes, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -410,8 +421,8 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_text, standards, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agent_text, standards, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -524,6 +535,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "agent_approval", strconv.FormatBool(before.AgentApproval), strconv.FormatBool(p.AgentApproval))
 		events.add(e, "release_auto", strconv.FormatBool(before.ReleaseAuto), strconv.FormatBool(p.ReleaseAuto))
 		events.addText(e, "agent_text", before.AgentText, p.AgentText)
+		events.add(e, "agent_quiet_minutes", strconv.FormatInt(before.AgentQuietMinutes, 10), strconv.FormatInt(p.AgentQuietMinutes, 10))
+		events.add(e, "agent_take_back", strconv.FormatBool(before.AgentTakeBack), strconv.FormatBool(p.AgentTakeBack))
 		events.add(e, "standards", before.Standards, p.Standards)
 		events.add(e, "archived_at", timeText(before.ArchivedAt), timeText(p.ArchivedAt))
 		if p.Rank != before.Rank {
@@ -549,8 +562,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			release_auto = ?, agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
+			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {
@@ -853,7 +866,11 @@ func (s *Service) unassignOthers(ctx context.Context, q *store.Q, a Actor, p Pro
 			continue
 		}
 		n++
-		if err := q.Exec(ctx, `UPDATE issues SET assignee_id = NULL, agent_state = NULL, agent_state_at = NULL, updated_at = ? WHERE id = ?`, store.Now(), is.ID); err != nil {
+		if err := q.Exec(ctx, `UPDATE issues SET assignee_id = NULL, agent_state = NULL, agent_state_at = NULL, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL,
+			updated_at = ? WHERE id = ?`, store.Now(), is.ID); err != nil {
+			return n, err
+		}
+		if err := closeQuestions(ctx, q, "id = ?", is.ID); err != nil {
 			return n, err
 		}
 		e, err := insertEvent(ctx, q, a, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", &is.AssigneeID, nil))
@@ -1101,12 +1118,15 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 	}
 	now := store.Now()
 	var resolved any = now
+	holder := `agent_state = NULL, agent_state_at = NULL, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL,`
 	if to.Category != "done" {
-		resolved = nil
+		resolved, holder = nil, ""
+	} else if err := closeQuestions(ctx, q, "project_id = ? AND status_id = ?", p.ID, from.ID); err != nil {
+		return err
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = CASE WHEN resolved_at IS NOT NULL AND ? = 'done' THEN resolved_at ELSE ? END,
-		agent_state = CASE WHEN ? = 'done' THEN NULL ELSE agent_state END, start_date = COALESCE(start_date, ?),
-		updated_at = ? WHERE project_id = ? AND status_id = ?`, to.ID, to.Category, resolved, to.Category, today, now, p.ID, from.ID); err != nil {
+		`+holder+` start_date = COALESCE(start_date, ?), updated_at = ? WHERE project_id = ? AND status_id = ?`,
+		to.ID, to.Category, resolved, today, now, p.ID, from.ID); err != nil {
 		return err
 	}
 	var events []Event

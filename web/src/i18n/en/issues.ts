@@ -164,14 +164,18 @@ export const issues = {
   "agent.waiting": "Waiting for an answer",
   "agent.about.needs_approval":
     "{name} waits for your approval before it starts. To decline, change the assignee.",
-  "agent.about.queued": "{name} was asked to start.",
+  "agent.about.queued": "This waits for {name} to start.",
   "agent.about.working": "{name} is working on this.",
   "agent.about.not_started": "{name} did not start within ten minutes.",
-  "agent.about.quiet": "{name} has not been heard from for a while.",
+  "agent.about.quiet": "{name} works on this, but was last heard of {when}.",
   "agent.about.waiting": "{name} waits for an answer.",
   "agent.waitsFor": "{name} waits for approval by {owner}.",
   "agent.approve": "Approve",
   "agent.resend": "Resend",
+  "agent.again": "Start again",
+  "agent.takeBack": "Take back",
+  "agent.takeBackHint": "Nobody has it then, and it is ready to start.",
+  "agent.lastSeen": "Last heard of {when}",
 
   // Drag and drop
   "drag.instructions":
@@ -445,6 +449,7 @@ export const issues = {
   "history.threadReopened": "{actor} reopened a thread",
   "history.agentStarted": "{name} was asked to start",
   "history.agentWaiting": "{name} waits for approval to start",
+  "history.agentQuiet": "{name} has gone quiet",
 
   // Board, sprint and backlog
   "board.add": "New issue in {status}",

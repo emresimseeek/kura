@@ -1,0 +1,250 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+func (e *env) state(id string) string {
+	e.t.Helper()
+	return deref(e.load(id).AgentState)
+}
+
+func TestClaim(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		one, two := e.agent(e.owner, "Bot One"), e.agent(e.owner, "Bot Two")
+		is := e.issue("First", IssueInput{})
+
+		c := must(e.ClaimIssue(ctx, one, is.Key, ClaimInput{DueDate: ptr("2031-01-03")}))(t)
+		if c.AlreadyHeld != nil || deref(c.Issue.AssigneeID) != one.UserID || c.Issue.StatusID != e.p.status("In Progress") ||
+			deref(c.Issue.AgentState) != agentWorking || c.Issue.AgentSeenAt == nil || deref(c.Issue.DueDate) != "2031-01-03" {
+			t.Errorf("a claimed issue is %+v, held %+v", c.Issue.Issue, c.AlreadyHeld)
+		}
+		_, err := e.ClaimIssue(ctx, two, is.Key, ClaimInput{})
+		if e.refused(err, "held"); !strings.Contains(err.Error(), "Bot One has this issue since 20") {
+			t.Errorf("somebody else hears %v", err)
+		}
+		// A second session of the same agent, with a key of its own.
+		again := must(e.ClaimIssue(ctx, e.key(e.owner, one.UserID, nil), is.Key, ClaimInput{DueDate: ptr("2032-01-01")}))(t)
+		if h := again.AlreadyHeld; h == nil || h.Since == nil || deref(h.Key) != "Key" || h.ThisKey || deref(again.Issue.DueDate) != "2031-01-03" {
+			t.Errorf("the same account hears %+v", h)
+		}
+		if h := must(e.ClaimIssue(ctx, one, is.Key, ClaimInput{}))(t).AlreadyHeld; h == nil || !h.ThisKey {
+			t.Errorf("the same key hears %+v", h)
+		}
+
+		// Assigned is not begun: the claim starts it.
+		asked := e.issue("Asked", IssueInput{AssigneeID: &two.UserID})
+		if c := must(e.ClaimIssue(ctx, two, asked.ID, ClaimInput{}))(t); c.AlreadyHeld != nil || deref(c.Issue.AgentState) != agentWorking {
+			t.Errorf("an assigned issue is claimed as %+v", c)
+		}
+		e.refused(skip(e.ClaimIssue(ctx, one, asked.ID, ClaimInput{})), "held")
+		// Neither is one that a person began and handed over.
+		given := e.issue("Given", IssueInput{AssigneeID: &two.UserID, StatusID: ptr(e.p.status("In Progress"))})
+		if c := must(e.ClaimIssue(ctx, two, given.ID, ClaimInput{}))(t); c.AlreadyHeld != nil || deref(c.Issue.AgentState) != agentWorking {
+			t.Errorf("an issue that was handed over is claimed as %+v", c)
+		}
+
+		done := e.issue("Done", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		e.refused(skip(e.ClaimIssue(ctx, one, done.ID, ClaimInput{})), "wrong_state")
+		e.refused(skip(e.ClaimIssue(ctx, e.join("Rita Reader", "viewer"), e.issue("Other", IssueInput{}).ID, ClaimInput{})), "forbidden")
+	})
+}
+
+func TestClaimNext(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		e.issue("Epic", IssueInput{TypeID: ptr(e.p.kind("Epic")), Priority: ptr("urgent")})
+		e.issue("Backlog", IssueInput{StatusID: ptr(e.p.status("Backlog")), Priority: ptr("urgent")})
+		e.issue("Mine", IssueInput{AssigneeID: &e.owner.UserID, Priority: ptr("urgent")})
+		blocked := e.issue("Blocked", IssueInput{Priority: ptr("urgent")})
+		last := e.issue("Last", IssueInput{})
+		e.issue("Later", IssueInput{Priority: ptr("high"), DueDate: ptr("2031-02-01")})
+		e.issue("Sooner", IssueInput{Priority: ptr("high"), DueDate: ptr("2031-01-01")})
+		e.issue("Undated", IssueInput{Priority: ptr("high")})
+		must(e.LinkIssue(ctx, e.owner, last.ID, "blocks", blocked.ID))(t)
+
+		var got []string
+		for range 4 {
+			got = append(got, must(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{}))(t).Issue.Title)
+		}
+		if want := []string{"Sooner", "Later", "Undated", "Last"}; !slices.Equal(got, want) {
+			t.Errorf("the order is %v, want %v", got, want)
+		}
+		e.refused(skip(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{})), "none_ready")
+
+		// Somebody was faster after the search and before the lock.
+		if _, _, err := e.claim(ctx, e.agent(e.owner, "Slow"), last.ID, ClaimInput{}, true); !errors.Is(err, errTaken) {
+			t.Errorf("an issue that is taken meanwhile: %v", err)
+		}
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
+		other := e.issue("Needs approval", IssueInput{})
+		e.refused(skip(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{})), "approval_needed")
+		e.refused(skip(e.ClaimIssue(ctx, bot, other.ID, ClaimInput{})), "approval_needed")
+	})
+}
+
+// Whatever the order, each of many claims at once gets an issue of its own.
+func TestClaimsAtOnce(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		const issues, agents = 3, 6
+		for range issues {
+			e.issue("Work", IssueInput{})
+		}
+		var bots []Actor
+		for i := range agents {
+			bots = append(bots, e.agent(e.owner, "Bot "+string(rune('A'+i))))
+		}
+		got, codes := make([]string, agents), make([]string, agents)
+		var wg sync.WaitGroup
+		for i, bot := range bots {
+			wg.Go(func() {
+				c, err := e.ClaimNext(t.Context(), bot, e.p.ID, ClaimInput{})
+				got[i], codes[i] = c.Issue.ID, codeOf(err)
+			})
+		}
+		wg.Wait()
+		slices.Sort(got)
+		slices.Sort(codes)
+		if n := len(slices.Compact(got)); n != issues+1 {
+			t.Errorf("%d agents got %d of %d issues", agents, n-1, issues)
+		}
+		if want := []string{"", "", "", "none_ready", "none_ready", "none_ready"}; !slices.Equal(codes, want) {
+			t.Errorf("the answers are %v", codes)
+		}
+	})
+}
+
+func TestQuietAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot, rep := e.agent(e.owner, "Bot"), e.join("Rob Reporter", "member")
+		is := must(e.CreateIssue(ctx, rep, e.p.ID, IssueInput{Title: ptr("Work")}))(t)
+		// One that an agent reported goes to those who manage the project.
+		own := must(e.CreateIssue(ctx, bot, e.p.ID, IssueInput{Title: ptr("Own")}))(t)
+		seen := *must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t).Issue.AgentSeenAt
+		must(e.ClaimIssue(ctx, bot, own.ID, ClaimInput{}))(t)
+		e.sql(`UPDATE issues SET agent_seen_at = ? WHERE agent_state = 'working'`, seen)
+		after := func(d time.Duration) time.Time { return time.UnixMilli(seen).Add(d) }
+		notices := func(a Actor) int {
+			return e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE ev.kind = 'agent.quiet' AND n.user_id = ?`, a.UserID)
+		}
+
+		e.ok(e.MarkQuietAgents(ctx, after(59*time.Minute)))
+		if got := e.state(is.ID); got != agentWorking {
+			t.Fatalf("before its time the agent is %s", got)
+		}
+		e.ok(e.MarkQuietAgents(ctx, after(time.Hour)))
+		e.ok(e.MarkQuietAgents(ctx, after(3*time.Hour)))
+		if got := e.state(is.ID); got != agentQuiet || notices(rep) != 1 || notices(e.owner) != 1 {
+			t.Fatalf("the agent is %s, %d and %d notices", got, notices(rep), notices(e.owner))
+		}
+
+		// Reading is a sign of life, and nobody is told of it.
+		e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, is.ID)) })
+		e.ok(e.FlushCalls(ctx))
+		if got := e.state(is.ID); got != agentWorking || notices(rep) != 1 {
+			t.Errorf("after a sign the agent is %s", got)
+		}
+		// The unlucky order: the sign was given but not written when the job runs.
+		e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, own.ID)
+		e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, own.ID)) })
+		e.ok(e.MarkQuietAgents(ctx, time.Now()))
+		if got := e.state(own.ID); got != agentWorking {
+			t.Errorf("a sign that waits to be written is lost: %s", got)
+		}
+		// Others who read the issue do not keep it alive.
+		e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, is.ID)
+		e.call(e.agent(e.owner, "Other"), "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, e.owner, is.ID)) })
+		e.ok(e.MarkQuietAgents(ctx, time.Now()))
+		if got := e.state(is.ID); got != agentQuiet {
+			t.Errorf("after a look of somebody else the agent is %s", got)
+		}
+
+		// Waiting is no silence, and lasts until the question is answered.
+		e.sql(`UPDATE issues SET agent_state = 'waiting', agent_seen_at = 1 WHERE id = ?`, own.ID)
+		e.ok(e.MarkQuietAgents(ctx, time.Now()))
+		must(e.UpdateIssue(ctx, bot, own.ID, IssueInput{Priority: ptr("high")}))(t)
+		if got := e.state(own.ID); got != agentWaiting {
+			t.Errorf("an agent that waits is %s", got)
+		}
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{QuietMinutes: ptr(int64(0))}))(t)
+		e.sql(`UPDATE issues SET agent_state = 'working', agent_seen_at = 1`)
+		e.ok(e.MarkQuietAgents(ctx, time.Now()))
+		if got := e.state(is.ID); got != agentWorking {
+			t.Errorf("without a limit the agent is %s", got)
+		}
+	})
+}
+
+func TestTakeBack(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("Work", IssueInput{})
+		e.refused(skip(e.TakeBackAgent(ctx, e.owner, is.ID)), "wrong_state")
+		must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		e.sql(`INSERT INTO questions (id, issue_id, asked_by, body, state, created_at) VALUES (?, ?, ?, 'Which one?', 'open', 1)`, store.NewID(), is.ID, bot.UserID)
+		// No rule for changes of status leads back.
+		must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{{FromStatusID: e.p.status("Todo"), ToStatusID: e.p.status("In Progress")}}))(t)
+		back := must(e.TakeBackAgent(ctx, e.owner, is.ID))(t)
+		if back.AssigneeID != nil || back.AgentState != nil || back.AgentSeenAt != nil || back.StatusID != e.p.status("Todo") {
+			t.Errorf("an issue taken back is %+v", back)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM issues WHERE claimed_at IS NOT NULL OR claimed_key_id IS NOT NULL`); n != 0 {
+			t.Error("the claim is still there")
+		}
+		if n := e.count(`SELECT COUNT(*) FROM questions WHERE state = 'open'`); n != 0 {
+			t.Error("its question is still open")
+		}
+
+		// By itself only where the project wants it, after twice the time.
+		seen := *must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t).Issue.AgentSeenAt
+		at := time.UnixMilli(seen).Add(2 * time.Hour)
+		e.ok(e.MarkQuietAgents(ctx, at))
+		if got := e.state(is.ID); got != agentQuiet {
+			t.Fatalf("without the setting the agent is %s", got)
+		}
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{TakeBack: ptr(true)}))(t)
+		e.ok(e.MarkQuietAgents(ctx, at.Add(-time.Second)))
+		if got := e.state(is.ID); got != agentQuiet {
+			t.Errorf("too early the agent is %s", got)
+		}
+		e.ok(e.MarkQuietAgents(ctx, at))
+		if d := e.load(is.ID); d.AssigneeID != nil || d.AgentState != nil || d.StatusID != e.p.status("Todo") {
+			t.Errorf("an issue taken back by itself is %+v", d.Issue)
+		}
+	})
+}
+
+func TestTakenFrom(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot, mia := e.agent(e.owner, "Bot"), e.join("Mia Member", "member")
+		is := e.issue("Work", IssueInput{AssigneeID: &mia.UserID})
+		if d := must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{Priority: ptr("high")}))(t); d.TakenFrom != "" {
+			t.Errorf("a change of the priority took it from %s", d.TakenFrom)
+		}
+		if d := must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{AssigneeID: &bot.UserID}))(t); d.TakenFrom != mia.UserID {
+			t.Errorf("it was taken from %q", d.TakenFrom)
+		}
+		res := must(e.BulkIssues(ctx, mia, BulkInput{IDs: []string{is.ID}, Change: &IssueInput{AssigneeID: &mia.UserID}}))(t)
+		if res.TakenFrom[is.ID] != bot.UserID {
+			t.Errorf("many at once: %v", res.TakenFrom)
+		}
+		if d := must(e.UpdateIssue(ctx, mia, is.ID, IssueInput{AssigneeID: ptr("")}))(t); d.TakenFrom != "" {
+			t.Errorf("giving back an own issue took it from %s", d.TakenFrom)
+		}
+	})
+}

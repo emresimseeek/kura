@@ -88,6 +88,7 @@ export const keys = {
   "did.search": "Searched {what}",
   "did.start": "Started {what}",
   "did.stop": "Stopped {what}",
+  "did.take": "Took {what}",
   "did.write": "Wrote {what}",
 
   "tried.add": "Tried to add {what}",
@@ -108,6 +109,7 @@ export const keys = {
   "tried.search": "Tried to search {what}",
   "tried.start": "Tried to start {what}",
   "tried.stop": "Tried to stop {what}",
+  "tried.take": "Tried to take {what}",
   "tried.write": "Tried to write {what}",
 
   "what.connection": "the connection",
@@ -123,6 +125,7 @@ export const keys = {
   "what.someIssues": "several issues",
   "what.doneIssues": "the finished issues of {placeOf}",
   "what.item": "{item}",
+  "what.itemBack": "{item} back from its agent",
   "what.status": "the status of {itemOf}",
   "what.assignee": "the assignee of {itemOf}",
   "what.dueDate": "the due date of {itemOf}",
@@ -202,6 +205,9 @@ export const keys = {
   "why.deleted": "Refused: it is in the trash",
   "why.transition": "Refused: this change of status is not allowed",
   "why.wrong_state": "Refused: not possible in its state",
+  "why.held": "Refused: somebody else has it",
+  "why.none_ready": "Nothing was ready to start",
+  "why.approval_needed": "Refused: a person has to approve first",
   "why.in_use": "Refused: it is in use",
   "why.too_large": "Refused: too large",
   "why.rate_limited": "Refused: too many calls",

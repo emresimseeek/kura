@@ -197,6 +197,8 @@ func TestAgentApproval(t *testing.T) {
 	agent.comment(t, path, "I am on it")
 	same(t, "state after the agent did something", boss.getIssue(t, path[len("/issues/"):])["agent_state"], "working")
 	author.send(t, "POST", path+"/agent/resend", nil).refused(t, 409, "wrong_state")
+	author.send(t, "POST", path+"/claim", nil).refused(t, 409, "held")
+	same(t, "holder", agent.object(t, "POST", path+"/claim", nil, "Claim")["already_held"].(obj)["this_key"], true)
 	more := author.comment(t, path, "One more thing")
 	same(t, "comment", r.next(t, secret, "comment.created").body["comment_id"], more["id"]) // nothing about the agent's own
 	boss.must(t, "PATCH", path, obj{"status_id": status(p, "done")})
@@ -211,4 +213,8 @@ func TestAgentApproval(t *testing.T) {
 	_, path = assign(author)
 	author.must(t, "PATCH", path, obj{"assignee_id": ""})
 	same(t, "state after declining", boss.getIssue(t, path[len("/issues/"):])["agent_state"], nil)
+	agent.send(t, "POST", path+"/claim", nil).refused(t, 409, "approval_needed")
+	author.send(t, "POST", path+"/agent/take-back", nil).refused(t, 409, "wrong_state")
+	_, path = assign(author)
+	same(t, "assignee after taking it back", author.object(t, "POST", path+"/agent/take-back", nil, "Issue")["assignee_id"], nil)
 }

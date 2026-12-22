@@ -7,6 +7,7 @@ import { canWriteProject } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { formatRelative } from "@/lib/format";
 import type { Lookup } from "../lookup";
 
 function Notice({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -86,13 +87,17 @@ function AgentNotice({
   const isOwner = agent?.owner_id === account.id;
   const owner = lookup.user(agent?.owner_id ?? null)?.name ?? t("common.unknownUser");
   if (!state) return null;
+  const stopped = state === "not_started" || state === "quiet";
 
   return (
     <Notice icon={<Bot aria-hidden="true" />}>
-      <p className="min-w-0 flex-1">
+      <p className="min-w-0 flex-1 basis-44">
         {state === "needs_approval" && !isOwner
           ? t("issues.agent.waitsFor", { name, owner })
-          : t(`issues.agent.about.${state}`, { name })}
+          : t(`issues.agent.about.${state}`, {
+              name,
+              when: formatRelative(issue.agent_seen_at ?? issue.updated_at),
+            })}
       </p>
       {state === "needs_approval" && isOwner && (
         <Button
@@ -104,15 +109,31 @@ function AgentNotice({
           {t("issues.agent.approve")}
         </Button>
       )}
-      {(state === "not_started" || state === "queued") && writable && (
-        <Button
-          variant="outline"
-          size="sm"
-          pending={act.isPending}
-          onClick={() => act.mutate({ id: issue.id, action: "resend" })}
-        >
-          {t("issues.agent.resend")}
-        </Button>
+      {(state === "queued" || stopped) && writable && (
+        // Together they go below the text where there is no room beside it.
+        <div className="ms-auto flex gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={act.isPending}
+            pending={act.isPending && act.variables.action === "resend"}
+            onClick={() => act.mutate({ id: issue.id, action: "resend" })}
+          >
+            {t(stopped ? "issues.agent.again" : "issues.agent.resend")}
+          </Button>
+          {stopped && (
+            <Button
+              variant="outline"
+              size="sm"
+              title={t("issues.agent.takeBackHint")}
+              disabled={act.isPending}
+              pending={act.isPending && act.variables.action === "take-back"}
+              onClick={() => act.mutate({ id: issue.id, action: "take-back" })}
+            >
+              {t("issues.agent.takeBack")}
+            </Button>
+          )}
+        </div>
       )}
     </Notice>
   );

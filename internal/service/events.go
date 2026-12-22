@@ -17,7 +17,7 @@ import (
 // Kinds: {workspace,member,project,status,type,field,sprint,release,issue,page,
 // comment}.{created,updated,deleted}, issue.restored, page.restored,
 // issue.resolved, issue.reopened, issue.due, issue.overdue, mentioned,
-// agent.assigned and agent.approval_needed. Reports should count issue.resolved and
+// agent.assigned, agent.approval_needed and agent.quiet. Reports should count issue.resolved and
 // issue.reopened, which stay right when statuses are changed or deleted later.
 type Event struct {
 	ID          string  `db:"id" json:"id"`
@@ -201,6 +201,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		return nil
 	case e.Kind == "agent.approval_needed":
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.NewValue)
+	case e.Kind == "agent.quiet":
+		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case kind == "assigned":
 		users = []string{*e.NewValue}
 	default:
@@ -220,7 +222,7 @@ func (e Event) notificationKind() string {
 	switch {
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, e.Kind == "agent.approval_needed":
+	case e.Field == "assignee_id" && e.NewValue != nil, e.Kind == "agent.approval_needed", e.Kind == "agent.quiet":
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
@@ -420,16 +422,19 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 
 var mailReasons = map[string]map[string]string{
 	"en": {"assigned": "This was assigned to you.", "mentioned": "You were mentioned.", "commented": "There is a new comment.",
-		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue."},
+		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue.", "quiet": "The agent on this has gone quiet."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
-		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti."},
+		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti.", "quiet": "Bunun üzerindeki agent'tan ses çıkmıyor."},
 }
 
 // mailReason says in one sentence why someone is mailed about e.
 func (e Event) mailReason(locale string) string {
 	kind := e.notificationKind()
-	if e.Kind == "issue.overdue" {
+	switch e.Kind {
+	case "issue.overdue":
 		kind = "overdue"
+	case "agent.quiet":
+		kind = "quiet"
 	}
 	reasons := mailReasons[locale]
 	if reasons == nil {

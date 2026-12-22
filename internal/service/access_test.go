@@ -131,6 +131,13 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		write("MoveIssue", func(ctx context.Context, a Actor) error {
 			return skip(s.MoveIssue(ctx, a, i, MoveInput{StatusID: &f.inProgress, AfterID: ptr("")}))
 		}),
+		write("ClaimIssue", func(ctx context.Context, a Actor) error {
+			return ignore409(skip(s.ClaimIssue(ctx, a, i, ClaimInput{})))
+		}),
+		write("ClaimNext", func(ctx context.Context, a Actor) error {
+			return ignore409(skip(s.ClaimNext(ctx, a, id, ClaimInput{})))
+		}),
+		write("TakeBackAgent", func(ctx context.Context, a Actor) error { return ignore409(skip(s.TakeBackAgent(ctx, a, i))) }),
 		write("DuplicateIssue", func(ctx context.Context, a Actor) error { return skip(s.DuplicateIssue(ctx, a, i, nil)) }),
 		write("RestoreIssue", func(ctx context.Context, a Actor) error { return skip(s.RestoreIssue(ctx, a, f.trashed.ID)) }),
 		write("ArchiveDone", func(ctx context.Context, a Actor) error { return skip(s.ArchiveDone(ctx, a, id, ArchiveDone{})) }),

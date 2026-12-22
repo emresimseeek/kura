@@ -350,8 +350,17 @@ var cases = map[string]func(x *env) request{
 		link := x.by.object(x.t, "POST", path+"/links", obj{"kind": "blocks", "target": str(x.by.issue(x.t, x.proj, nil), "id")}, "IssueLink")
 		return request{path: "/issue-links/" + str(link, "id"), watch: path}
 	},
-	"POST /issues/{issue}/agent/approve": func(x *env) request { return get(x.issuePath() + "/agent/approve") },
-	"POST /issues/{issue}/agent/resend":  func(x *env) request { return get(x.issuePath() + "/agent/resend") },
+	"POST /issues/{issue}/agent/approve":   func(x *env) request { return get(x.issuePath() + "/agent/approve") },
+	"POST /issues/{issue}/agent/take-back": func(x *env) request { return get(x.issuePath() + "/agent/take-back") },
+	"POST /issues/{issue}/claim": func(x *env) request {
+		path := x.issuePath()
+		return request{path: path + "/claim", body: obj{"due_date": "2031-01-03"}, watch: path}
+	},
+	"POST /projects/{id}/claim": func(x *env) request {
+		path := x.issuePath()
+		return request{path: x.projectPath() + "/claim", watch: path}
+	},
+	"POST /issues/{issue}/agent/resend": func(x *env) request { return get(x.issuePath() + "/agent/resend") },
 	"GET /issues/{issue}/time": func(x *env) request {
 		path := x.issuePath() + "/time"
 		x.by.must(x.t, "POST", path, timeBody)

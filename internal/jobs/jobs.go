@@ -67,6 +67,7 @@ func upkeep(ctx context.Context, s *service.Service) {
 	var cleaned time.Time
 	for ctx.Err() == nil {
 		try(ctx, s, "agents", s.MarkIdleAgents)
+		try(ctx, s, "quiet agents", func(ctx context.Context) error { return s.MarkQuietAgents(ctx, time.Now()) })
 		try(ctx, s, "reminders", s.RemindDue)
 		if time.Since(cleaned) >= cleanEvery {
 			cleaned = time.Now()

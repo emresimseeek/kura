@@ -127,7 +127,7 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 
 // extra is what some tools get in addition.
 var extra = map[string]map[string]any{
-	"create_time_entry": {"minutes": 5}, "update_time_entry": {"note": "changed"}, "update_task": {"title": "Changed"}, "update_page": {"body": "Changed"},
+	"claim_task": {"task_id": "NOVA-1"}, "create_time_entry": {"minutes": 5}, "update_time_entry": {"note": "changed"}, "update_task": {"title": "Changed"}, "update_page": {"body": "Changed"},
 	"update_task_comment": {"body": "Changed"}, "update_task_link": {"title": "Changed"}, "update_project": {"description": "Changed"},
 	"move_task": {"after_task_id": ""}, "create_page": {"project": "NOVA"},
 	"update_tasks": {"priority": "high"}, "update_label": {"color": "red"}, "update_sprint": {"goal": "Changed"}, "save_release": {"name": "2.0"},
@@ -298,6 +298,40 @@ func TestSavedFilterThroughTools(t *testing.T) {
 			if text, ok := c.call("list_tasks", tc.args); !ok || !strings.Contains(text, tc.want) || !strings.Contains(text, `total\":1`) {
 				t.Errorf("list_tasks with %v says %s", tc.args, text)
 			}
+		}
+	})
+}
+
+func TestClaimTask(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		bot := must(w.CreateAgent(ctx, w.owner, w.ws, "Bot"))(t)
+		two := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.User.ID, Scopes: []string{"read", "write"}})
+		// Two is blocked by One.
+		if text, ok := two.call("claim_task", map[string]any{"project": "NOVA"}); !ok || !strings.Contains(text, `key\":\"NOVA-1`) || strings.Contains(text, "already_held") {
+			t.Errorf("the next task: %s", text)
+		}
+		if text, ok := two.call("claim_task", map[string]any{"task_id": "NOVA-1"}); !ok || !strings.Contains(text, "another session of it may be working on it") {
+			t.Errorf("a task that the agent has: %s", text)
+		}
+		if text, ok := c.call("claim_task", map[string]any{"task_id": "NOVA-1"}); ok || !strings.Contains(text, "held: Bot has this issue since") {
+			t.Errorf("a task of somebody else: %s", text)
+		}
+		if text, ok := c.call("claim_task", map[string]any{"project": "NOVA"}); ok || !strings.Contains(text, "none_ready") {
+			t.Errorf("nothing left: %s", text)
+		}
+		if text, ok := c.call("claim_task", map[string]any{}); ok || !strings.Contains(text, "Give task_id, or project") {
+			t.Errorf("without any input: %s", text)
+		}
+		if text, ok := c.call("update_task_assignee", map[string]any{"task_id": "NOVA-1", "assignee": "me"}); !ok || !strings.Contains(text, `taken_from\":\"Bot`) {
+			t.Errorf("taking a task away: %s", text)
+		}
+		if text, ok := c.call("update_tasks", map[string]any{"task_ids": []string{"NOVA-1"}, "assignee": "Bot"}); !ok || strings.Contains(text, "taken_from") {
+			t.Errorf("giving away an own task: %s", text)
+		}
+		if text, ok := c.call("update_tasks", map[string]any{"task_ids": []string{"NOVA-1"}, "assignee": "none"}); !ok || !strings.Contains(text, `taken_from\":{\"NOVA-1\":\"Bot`) {
+			t.Errorf("taking tasks away: %s", text)
 		}
 	})
 }

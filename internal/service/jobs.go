@@ -126,8 +126,8 @@ func (s *Service) MarkIdleAgents(ctx context.Context) error {
 			if err != nil || n == 0 {
 				return err
 			}
-			var p Project
-			if err := q.Get(ctx, &p, `SELECT p.* FROM projects p JOIN issues i ON i.project_id = p.id WHERE i.id = ?`, id); err != nil {
+			p, err := projectWith(ctx, q, id)
+			if err != nil {
 				return err
 			}
 			return s.announce(ctx, q, systemActor, issueEvent(p, id, "issue.updated"))

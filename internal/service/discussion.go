@@ -1116,12 +1116,14 @@ type BulkFailure struct {
 type BulkResult struct {
 	Changed int           `json:"changed"`
 	Failed  []BulkFailure `json:"failed"`
+	// TakenFrom has who lost an issue to this change, by the ID of the issue.
+	TakenFrom map[string]string `json:"-"`
 }
 
 // BulkIssues changes every issue in a transaction of its own, so one refusal
 // does not stop the others.
 func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkResult, error) {
-	out := BulkResult{Failed: []BulkFailure{}}
+	out := BulkResult{Failed: []BulkFailure{}, TakenFrom: map[string]string{}}
 	if a.UserID == "" {
 		return out, errSignIn
 	}
@@ -1168,6 +1170,7 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 		}
 		seen[id] = true
 		var err error
+		var from string
 		switch in.Action {
 		case "delete":
 			err = s.DeleteIssue(ctx, a, id, false)
@@ -1179,8 +1182,16 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 				if err != nil {
 					return err
 				}
-				return s.changeIssue(ctx, q, a, acc, &is, change)
+				before := is.AssigneeID
+				if err := s.changeIssue(ctx, q, a, acc, &is, change); err != nil {
+					return err
+				}
+				from = takenFrom(a, before, is.AssigneeID)
+				return nil
 			})
+		}
+		if err == nil && from != "" {
+			out.TakenFrom[id] = from
 		}
 		if err := s.tally(ctx, &out, id, err); err != nil {
 			return out, err
@@ -1543,11 +1554,12 @@ func (s *Service) ApproveAgent(ctx context.Context, a Actor, ref string) (Issue,
 	})
 }
 
-// ResendAgent asks the assigned agent again, when it did not start.
+// ResendAgent asks the assigned agent again, when it did not start or fell
+// silent.
 func (s *Service) ResendAgent(ctx context.Context, a Actor, ref string) (Issue, error) {
 	return s.startAgent(ctx, a, ref, func(q *store.Q, is Issue) error {
-		if is.AssigneeID == nil || !oneOf(deref(is.AgentState), "queued", "not_started") {
-			return fail(409, "wrong_state", "No agent is waiting to start on this issue")
+		if is.AssigneeID == nil || !oneOf(deref(is.AgentState), agentQueued, agentNotStarted, agentQuiet) {
+			return fail(409, "wrong_state", "No agent is waiting to start or quiet on this issue")
 		}
 		return nil
 	})
@@ -1570,11 +1582,10 @@ func (s *Service) startAgent(ctx context.Context, a Actor, ref string, check fun
 			return unmet(gaps, "")
 		}
 		// A request that is still being retried would start the same work twice.
-		if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND event_id IN
-			(SELECT id FROM events WHERE issue_id = ? AND kind = 'agent.assigned')`, is.ID); err != nil {
+		if err := dropWakes(ctx, q, is.ID); err != nil {
 			return err
 		}
-		if err := s.queueAgent(ctx, q, a, acc.Project, &is); err != nil {
+		if err := s.queueAgent(ctx, q, a, acc.Project, &is, deref(is.AgentState) == agentQuiet); err != nil {
 			return err
 		}
 		if err := s.agentWorked(ctx, q, a, &is); err != nil {

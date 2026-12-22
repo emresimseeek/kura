@@ -33,6 +33,9 @@ export type ErrorCode =
   | "needed"
   | "transition"
   | "wrong_state"
+  | "held"
+  | "none_ready"
+  | "approval_needed"
   | "last_owner"
   | "last_admin"
   | "last_sign_in"
@@ -598,6 +601,8 @@ export interface Issue {
   due_date: string | null;
   recurrence: string | null;
   agent_state: AgentState | null;
+  /** The last sign of life of the agent that has the issue. null is unknown. */
+  agent_seen_at: number | null;
   rank: string;
   revision: number;
   resolved_at: number | null;

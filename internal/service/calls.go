@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -168,6 +169,7 @@ type callLog struct {
 	waiting []keyCall
 	used    map[string]keyUse
 	dropped int
+	signs   signLog
 	// writing lets one batch follow the other.
 	writing sync.Mutex
 }
@@ -194,6 +196,9 @@ func (s *Service) RecordCall(ctx context.Context, a Actor, c Call) {
 		l.dropped++
 	}
 	l.use(row.KeyID, row.use())
+	if a.Kind == "agent" && row.IssueID != nil {
+		l.signs.note(sign{a.UserID, *row.IssueID}, row.CreatedAt)
+	}
 	l.mu.Unlock()
 	s.wakeCalls()
 }
@@ -278,8 +283,13 @@ func (l *callLog) putBack(calls []keyCall, used map[string]keyUse) {
 	}
 }
 
-// FlushCalls writes the calls that wait, in short transactions.
+// FlushCalls writes the calls that wait, in short transactions, and which agents
+// gave a sign of life with them.
 func (s *Service) FlushCalls(ctx context.Context) error {
+	return errors.Join(s.writeWaiting(ctx), s.flushSigns(ctx))
+}
+
+func (s *Service) writeWaiting(ctx context.Context) error {
 	s.calls.writing.Lock()
 	defer s.calls.writing.Unlock()
 	for {

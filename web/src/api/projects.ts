@@ -82,6 +82,8 @@ export interface ProjectInput extends Partial<ProjectCreate> {
   agent_approval?: boolean;
   agent_text?: string;
   release_auto?: boolean;
+  agent_quiet_minutes?: number;
+  agent_take_back?: boolean;
   archived?: boolean;
   after_id?: string;
 }

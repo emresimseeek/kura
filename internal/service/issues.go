@@ -39,13 +39,19 @@ type Issue struct {
 	// issue is due on the last day of a shorter month.
 	RecurrenceDay *int    `db:"recurrence_day" json:"-"`
 	AgentState    *string `db:"agent_state" json:"agent_state" enum:"needs_approval,queued,working,not_started,quiet,waiting"`
-	Rank          string  `db:"rank" json:"rank"`
-	Revision      int64   `db:"revision" json:"revision"`
-	ResolvedAt    *int64  `db:"resolved_at" json:"resolved_at"`
-	ArchivedAt    *int64  `db:"archived_at" json:"archived_at"`
-	DeletedAt     *int64  `db:"deleted_at" json:"deleted_at"`
-	CreatedAt     int64   `db:"created_at" json:"created_at"`
-	UpdatedAt     int64   `db:"updated_at" json:"updated_at"`
+	AgentStateAt  *int64  `db:"agent_state_at" json:"-"`
+	AgentSeenAt   *int64  `db:"agent_seen_at" json:"agent_seen_at" doc:"The last sign of life of the agent that has the issue. null is unknown"`
+	// ClaimedAt and ClaimedKeyID say since when an agent has the issue and with
+	// which key, which can be gone.
+	ClaimedAt    *int64  `db:"claimed_at" json:"-"`
+	ClaimedKeyID *string `db:"claimed_key_id" json:"-"`
+	Rank         string  `db:"rank" json:"rank"`
+	Revision     int64   `db:"revision" json:"revision"`
+	ResolvedAt   *int64  `db:"resolved_at" json:"resolved_at"`
+	ArchivedAt   *int64  `db:"archived_at" json:"archived_at"`
+	DeletedAt    *int64  `db:"deleted_at" json:"deleted_at"`
+	CreatedAt    int64   `db:"created_at" json:"created_at"`
+	UpdatedAt    int64   `db:"updated_at" json:"updated_at"`
 
 	LabelsRaw        string         `db:"labels_raw" json:"-"`
 	LabelIDs         []string       `db:"-" json:"label_ids"`
@@ -80,6 +86,8 @@ type IssueDetail struct {
 	// Handover is the newest note, and HandoverCount counts it and the earlier ones.
 	Handover      *Handover `json:"handover"`
 	HandoverCount int       `json:"handover_count"`
+	// TakenFrom is who had the issue until this change took it from them.
+	TakenFrom string `json:"-"`
 }
 
 type IssueLink struct {
@@ -104,7 +112,7 @@ const partColumns = `(SELECT COALESCE(string_agg(il.label_id, ','), '') FROM iss
 	(SELECT COALESCE(string_agg('"' || v.field_id || '":' || v.value, ','), '') FROM custom_field_values v WHERE v.issue_id = i.id) AS fields_raw`
 
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.title,
-	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.rank, i.revision,
+	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,
@@ -500,6 +508,8 @@ type IssueList struct {
 	Total int     `json:"total"`
 }
 
+const urgency = "CASE i.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END"
+
 // issueOrder returns the ORDER BY of a list. Issues without a due date come
 // last in both directions.
 func issueOrder(sort, order string) (string, error) {
@@ -521,7 +531,7 @@ func issueOrder(sort, order string) (string, error) {
 	case "due":
 		by = "CASE WHEN i.due_date IS NULL THEN 1 ELSE 0 END, i.due_date"
 	case "priority":
-		by = "CASE i.priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END"
+		by = urgency
 		order = firstNonEmpty(order, "desc")
 	case "title":
 		by = "(SELECT d.title FROM search_documents d WHERE d.kind = 'issue' AND d.id = i.id)"
@@ -694,7 +704,9 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 // ready leaves the issues that somebody can take now. An epic is a goal with
 // tasks below it, so nobody takes it as work.
 func (f *filter) ready(visible []string) {
-	f.add(`i.assignee_id IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND i.standard_missing IS NULL`)
+	f.add(`i.assignee_id IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL`)
+	// Where the standard asks for an assignee, only whoever takes it can add that.
+	f.add(`i.standard_missing IS NULL OR i.standard_missing = ?`, StandardGaps{{Kind: "field", Name: "assignee_id"}})
 	f.add(`(SELECT st.category FROM statuses st WHERE st.id = i.status_id) = 'todo'`)
 	f.add(`(SELECT ty.level FROM issue_types ty WHERE ty.id = i.type_id) <> 'epic'`)
 	f.blocked(false, visible)
@@ -1568,7 +1580,7 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 }
 
 func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in IssueInput) (IssueDetail, error) {
-	var id string
+	var id, from string
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		is, acc, err := s.issueToChange(ctx, q, a, ref, in)
 		if err != nil {
@@ -1578,12 +1590,28 @@ func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in Issue
 		if in.Description, err = in.Parts.change(is.Description, is.Title, "description", in.Description, in.Revision, is.Revision); err != nil {
 			return err
 		}
-		return s.changeIssue(ctx, q, a, acc, &is, in)
+		before := is.AssigneeID
+		if err := s.changeIssue(ctx, q, a, acc, &is, in); err != nil {
+			return err
+		}
+		from = takenFrom(a, before, is.AssigneeID)
+		return nil
 	})
 	if err != nil {
 		return IssueDetail{}, err
 	}
-	return s.Issue(ctx, a, id)
+	d, err := s.Issue(ctx, a, id)
+	d.TakenFrom = from
+	return d, err
+}
+
+// takenFrom is who lost an issue to somebody or nobody else, except the one who
+// did it.
+func takenFrom(a Actor, before, after *string) string {
+	if deref(before) == deref(after) || deref(before) == a.UserID {
+		return ""
+	}
+	return deref(before)
 }
 
 // issueToChange loads an issue for changeIssue. What checkParent looks at needs
@@ -2148,12 +2176,26 @@ func (s *Service) RestoreIssue(ctx context.Context, a Actor, ref string) (Issue,
 
 // Agents
 
+// setAgentState starts a state in which no agent holds the issue. For the others
+// see agentAlive.
 func setAgentState(ctx context.Context, q *store.Q, is *Issue, state string) error {
 	if deref(is.AgentState) == state {
 		return nil
 	}
 	is.AgentState = optional(state)
-	return q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, is.AgentState, store.Now(), is.ID)
+	return releaseAgent(ctx, q, is)
+}
+
+// releaseAgent saves the state of is and forgets who held the issue. A question
+// they had asked is closed.
+func releaseAgent(ctx context.Context, q *store.Q, is *Issue) error {
+	now := store.Now()
+	is.AgentStateAt, is.AgentSeenAt, is.ClaimedAt, is.ClaimedKeyID = &now, nil, nil, nil
+	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL WHERE id = ?`,
+		is.AgentState, now, is.ID); err != nil {
+		return err
+	}
+	return closeQuestions(ctx, q, "id = ?", is.ID)
 }
 
 // assignAgent follows a change of assignee. Unless its owner assigned the agent,
@@ -2171,12 +2213,12 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	case u.Kind != "agent":
 		return setAgentState(ctx, q, is, "")
 	case p.AgentApproval && a.UserID != deref(u.OwnerID):
-		if err := setAgentState(ctx, q, is, "needs_approval"); err != nil {
+		if err := setAgentState(ctx, q, is, agentNeedsApproval); err != nil {
 			return err
 		}
 		return s.record(ctx, q, a, issueEvent(p, is.ID, "agent.approval_needed").changed("", nil, &u.ID))
 	}
-	if err := s.queueAgent(ctx, q, a, p, is); err != nil {
+	if err := s.queueAgent(ctx, q, a, p, is, false); err != nil {
 		return err
 	}
 	return s.agentWorked(ctx, q, a, is)
@@ -2184,8 +2226,9 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 
 // queueAgent asks the assigned agent to start, through a webhook. Without a
 // matching webhook the request is only written to the history, and there is no
-// state to show. Approving and resending call it too.
-func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
+// state to show, unless somebody wants it to start again: then the issue waits
+// for the agent to come and look. Approving and resending call it too.
+func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, again bool) error {
 	const kind = "agent.assigned"
 	hooks, err := webhooksOf(ctx, q, p.WorkspaceID, &p.ID)
 	if err != nil {
@@ -2199,28 +2242,30 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 		}
 		switch answer {
 		case wake:
-			is.AgentState = optional("queued")
+			is.AgentState = optional(agentQueued)
 		case wakeTooOften:
 			// People see that it does not run and can resend.
-			is.AgentState = optional("not_started")
+			is.AgentState = optional(agentNotStarted)
 		}
+	} else if again {
+		is.AgentState = optional(agentQueued)
 	}
 	// Always written, so resending restarts the clock for "not started".
-	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ? WHERE id = ?`, is.AgentState, store.Now(), is.ID); err != nil {
+	if err := releaseAgent(ctx, q, is); err != nil {
 		return err
 	}
 	return s.record(ctx, q, a, issueEvent(p, is.ID, kind).changed("", nil, is.AssigneeID))
 }
 
 // agentWorked updates the agent state after any write to an issue, such as a
-// comment: the assigned agent shows as working, unless its owner has yet to
-// approve, and done clears the state.
+// comment: the assigned agent holds the issue and shows as working, unless its
+// owner has yet to approve or it waits for an answer, and done clears the state.
 func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	if is.ResolvedAt != nil {
 		return setAgentState(ctx, q, is, "")
 	}
-	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && deref(is.AgentState) != "needs_approval" {
-		return setAgentState(ctx, q, is, "working")
+	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && deref(is.AgentState) != agentNeedsApproval {
+		return agentAlive(ctx, q, a, is)
 	}
 	return nil
 }

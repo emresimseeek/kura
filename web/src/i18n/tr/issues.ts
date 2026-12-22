@@ -164,14 +164,18 @@ export const issues: Translation<typeof english> = {
   "agent.waiting": "Cevap bekliyor",
   "agent.about.needs_approval":
     "{name} başlamak için onayını bekliyor. Onaylamak istemezsen atananı değiştir.",
-  "agent.about.queued": "{name} başlaması için çağrıldı.",
+  "agent.about.queued": "{name} başlasın diye bekliyor.",
   "agent.about.working": "{name} bunun üzerinde çalışıyor.",
   "agent.about.not_started": "{name} on dakika içinde başlamadı.",
-  "agent.about.quiet": "{name} bir süredir ses vermiyor.",
+  "agent.about.quiet": "{name} bunun üzerinde çalışıyor ama ondan son haber {when} geldi.",
   "agent.about.waiting": "{name} cevap bekliyor.",
   "agent.waitsFor": "{name} başlamak için {owner} onayını bekliyor.",
   "agent.approve": "Onayla",
   "agent.resend": "Yeniden gönder",
+  "agent.again": "Yeniden başlat",
+  "agent.takeBack": "Geri al",
+  "agent.takeBackHint": "Issue kimsede kalmaz ve yeniden başlamaya hazır olur.",
+  "agent.lastSeen": "Son haber {when}",
 
   // Drag and drop
   "drag.instructions":
@@ -414,6 +418,7 @@ export const issues: Translation<typeof english> = {
   "history.threadReopened": "{actor} bir konuşmayı yeniden açtı",
   "history.agentStarted": "{name} başlaması için çağrıldı",
   "history.agentWaiting": "{name} başlamak için onay bekliyor",
+  "history.agentQuiet": "{name} sessiz kaldı",
 
   // Board, sprint and backlog
   "board.add": "{status} sütununda yeni issue",

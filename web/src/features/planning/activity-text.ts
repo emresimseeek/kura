@@ -131,6 +131,8 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
           : t("planning.activity.agentStarted", { actor });
       case "agent.approval_needed":
         return t("planning.activity.approval", { name: person(event.new_value) });
+      case "agent.quiet":
+        return t("planning.activity.quiet", { name: person(event.new_value) });
       default:
         return t("planning.activity.changed", { actor });
     }

@@ -205,6 +205,8 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return t("issues.history.agentStarted", { name: person(event.new_value ?? "") });
       case "agent.approval_needed":
         return t("issues.history.agentWaiting", { name: person(event.new_value ?? "") });
+      case "agent.quiet":
+        return t("issues.history.agentQuiet", { name: person(event.new_value ?? "") });
       default:
         return null;
     }

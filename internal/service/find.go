@@ -378,7 +378,7 @@ type NotificationQuery struct {
 // notificationEvents tells the events behind each kind of notification, as
 // notify sorts them.
 var notificationEvents = map[string]string{
-	"assigned":  "e.field = 'assignee_id' OR e.kind = 'agent.approval_needed'",
+	"assigned":  "e.field = 'assignee_id' OR e.kind IN ('agent.approval_needed', 'agent.quiet')",
 	"mentioned": "e.kind = 'mentioned'",
 	"commented": "e.kind = 'comment.created'",
 	"status":    "e.field = 'status_id'",

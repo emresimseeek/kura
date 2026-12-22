@@ -526,8 +526,11 @@ export function useLinkPage() {
   });
 }
 
+/** Lets an agent start, asks it to start again, or takes the issue away from it. */
+export type AgentAction = "approve" | "resend" | "take-back";
+
 export function useAgentAction() {
-  return useIssueAction(({ id, action }: { id: string; action: "approve" | "resend" }) =>
+  return useIssueAction(({ id, action }: { id: string; action: AgentAction }) =>
     completed<IssueInput, Issue>({ kind: "issue", id }, (filled) =>
       afterFilling(id, filled, () => api.post<Issue>(`/issues/${id}/agent/${action}`)),
     ),

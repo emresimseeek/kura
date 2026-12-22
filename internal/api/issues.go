@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
@@ -81,6 +82,18 @@ func registerIssues(r *router) {
 		Body service.MoveInput
 	}) (service.Issue, error) {
 		return r.s.MoveIssue(ctx, a, in.Issue, in.Body)
+	})
+	route(r, "POST", "/issues/{issue}/claim", "Claim an issue", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		Body *service.ClaimInput
+	}) (service.Claim, error) {
+		return r.s.ClaimIssue(ctx, a, in.Issue, *cmp.Or(in.Body, &service.ClaimInput{}))
+	})
+	route(r, "POST", "/projects/{id}/claim", "Claim the next ready issue", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body *service.ClaimInput
+	}) (service.Claim, error) {
+		return r.s.ClaimNext(ctx, a, in.ID, *cmp.Or(in.Body, &service.ClaimInput{}))
 	})
 	route(r, "POST", "/issues/{issue}/restore", "Restore an issue", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {
 		return r.s.RestoreIssue(ctx, a, in.Issue)

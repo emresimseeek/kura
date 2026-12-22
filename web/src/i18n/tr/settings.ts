@@ -256,6 +256,15 @@ export const settings: Translation<typeof english> = {
   "agentText.example":
     "Hangi repository, nasıl build ve kontrol edilir, neye dokunulmaz, ne zaman sorulur.",
   "agentText.save": "Metni kaydet",
+  "quiet.after": "Agent şu kadar süre sonra sessiz sayılır",
+  "quiet.afterHint":
+    "Bir issue üzerinde çalışırken hiç ses vermediği süre. Sorumlu kişilere bir kez haber verilir. Issue ile ilgili her çağrı ses vermek sayılır. Kura, bilgisayarındaki bir programı durduramaz ya da uyandıramaz.",
+  "quiet.never": "Hiçbir zaman",
+  "quiet.minutes": { one: "{count} dakika", other: "{count} dakika" },
+  "quiet.hours": { one: "{count} saat", other: "{count} saat" },
+  "quiet.takeBack": "Sessiz agent'lardan issue'ları geri al",
+  "quiet.takeBackHint": "{time} ses çıkmazsa issue kimsede kalmaz ve yeniden başlamaya hazır olur.",
+  "quiet.takeBackOff": "Yalnızca agent'lar sessiz sayılabiliyorsa kullanılabilir.",
   "project.archive": "Projeyi arşivle",
   "project.unarchive": "Arşivden çıkar",
   "project.archiveHint": "Arşivlenmiş proje salt okunurdur.",

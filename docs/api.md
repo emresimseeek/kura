@@ -59,7 +59,7 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email` |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim `held`, `none_ready`, `approval_needed` |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet` (with `missing`, see Standards) |
@@ -322,7 +322,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_text, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, release_auto, agent_text, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon}` | Status |
@@ -562,7 +562,8 @@ the whole request, so one PATCH can add what is missing and change the status.
 | GET `/issues/{issue}/handovers` | | Handover[], newest first |
 | GET, POST `/issues/{issue}/urls` | `{url, title?, kind?, state?}` | IssueUrl[] |
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
-| POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend` | | Issue |
+| POST `/issues/{issue}/claim`, `/projects/{id}/claim` | `{due_date?}` or none | Claim |
+| POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend`, `/issues/{issue}/agent/take-back` | | Issue |
 | GET, POST `/issues/{issue}/time` | `{note, started_at, seconds}` or `{note, start: true}` | TimeEntry[] |
 | POST `/time/{id}/stop`, PATCH, DELETE `/time/{id}` | `{note, started_at, seconds}` | TimeEntry |
 
@@ -586,7 +587,7 @@ Multi-value filters are comma separated.
 - `due_date=none` and `start_date=none` find issues without the date, `any` those with one.
   `standard=incomplete` finds issues with something in `standard_missing`, `complete` all others.
 - `ready=true` finds what somebody can take now: category `todo`, no assignee, not blocked, nothing
-  in `standard_missing`, not archived, and no epic. `blocked=true` finds issues that an open issue
+  in `standard_missing` (a missing assignee does not count), not archived, and no epic. `blocked=true` finds issues that an open issue
   blocks. As in `blocked` of an issue, one that the caller cannot read does not count.
 - `q` matches words of the title and description, or a key. `key` takes up to 100 current or
   former keys and also finds archived issues; use it to draw mentions. A mention without a
@@ -602,7 +603,7 @@ IssueInput = {title, description, type_id, status_id, priority, assignee_id, par
   release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}}
 Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, title, priority: "none"|"low"|"medium"|"high"|"urgent",
   assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting",
-  rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
+  agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
   standard_missing: StandardMissing[]}
@@ -612,6 +613,7 @@ IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[]
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
 IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
+Claim = {issue: IssueDetail, already_held: null|{since, key: string|null, this_key: boolean, seen_at}}
 TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at, ended_at, seconds}
 ```
 
@@ -675,9 +677,27 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   project asks for approval and someone other than the agent's owner assigned it, the state
   is `needs_approval` until the owner approves; to decline, change the assignee. Without a
   matching webhook the state stays `null`. `working` starts with the agent's first change or
-  comment. `queued` becomes `not_started` after ten minutes, and people with write access can
-  resend from both. The state is cleared when the assignee changes or the issue is `done`.
-  Any other approve or resend answers 409 `wrong_state`.
+  comment. `queued` becomes `not_started` after ten minutes. The state is cleared when the
+  assignee changes or the issue is `done`, and open questions of the agent are closed then.
+- A claim makes the caller, a person or an agent, the assignee and gives the issue the first status of
+  `in_progress` that the transitions allow, in one step, so that of two calls at once only one gets
+  the issue. That of a project takes the issue that is `ready` and first by priority, due date and
+  `rank`, or answers 409 `none_ready`. `due_date` is set where the issue has none.
+  - An issue that somebody else has is 409 `held`, with their name and since when in `detail`. One
+    that the caller's account already works on is no error: `already_held` says since when and
+    through which key, because another session of the same account can be at it.
+  - In a project with `agent_approval` an agent can claim only what was approved for it, otherwise
+    409 `approval_needed`. A claim of a finished or archived issue is 409 `wrong_state`.
+- `agent_seen_at` is the agent's last sign of life: any call through one of its keys that reads or
+  changes the issue, written at most once a minute. After `agent_quiet_minutes` without one, `working`
+  becomes `quiet`, `agent.quiet` is written, and the reporter is told, or the people who manage the
+  project when no person reported it. The next sign makes it `working` again without a word.
+  `waiting` stays until the question is answered or taken back.
+- `resend` asks an agent again, from `queued`, `not_started` and `quiet`, and sets `queued`. `take-back`
+  takes the issue from the agent in any state: no assignee, and back to the first `todo` status when it was in
+  progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
+  system does it when an agent has been silent for twice the time. Any other approve, resend or
+  take-back answers 409 `wrong_state`.
 - Time: an entry has 1 second to 31 days and ends at most a day from now. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and
   `seconds`, which can be changed on finished entries. When an issue is archived or moved to the trash,
@@ -732,7 +752,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 - Event kinds are `workspace`, `member`, `project`, `status`, `type`, `field`, `sprint`, `release`,
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
-  `agent.assigned` and `agent.approval_needed`. In `.updated`, `field` is the name used in the
+  `agent.assigned`, `agent.approval_needed` and `agent.quiet`. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In
   `comment.created`, `new_value` is the comment ID.
@@ -1131,6 +1151,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `add_task_link` | `task_id, workspace?, url, title?, kind?: link\|pull_request, state?: open\|draft\|merged\|closed` | write |
 | `update_task_link` | `link_id, title?, state?` | write |
 | `delete_task_link` | `link_id` | delete |
+| `claim_task` | `task_id?, project?, workspace?, due_date?`; without `task_id` the next ready task of `project` | write |
 | `duplicate_task` | `task_id, workspace?, title?` | write |
 | `update_tasks` | `task_ids` (at most 100), `workspace?, status?, priority?, assignee?, sprint?, parent?, start_date?, due_date?, add_labels?, remove_labels?, archived?` | write |
 | `update_project` | `project, workspace?, name?, description?, icon?` | write |
@@ -1165,7 +1186,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` says that there is a note.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
-- `get_project` has `for_agents: {note, text}` when people wrote a text for agents.
+- `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,
@@ -1187,6 +1208,8 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
   `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
 - `link_page_to_task` takes the link away with `unlink`.
+- `claim_task` answers `{task, already_held?, for_agents?}`, the task as `get_task` has it with every
+  `include`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - `get_page` takes `outline` and `section` (a heading). It then answers the page without its text, but with
   `outline: string[]`, the headings with their marks, or `section: {heading, text}`.
@@ -1224,7 +1247,7 @@ What has no tool, and why:
 |---|---|
 | `/admin/*`, `/auth/*`, `/setup`, `/invitations/*`, `/live`, everything of `/me/*` but the account and the inbox, making workspaces and agents | Need a browser session |
 | Settings, members, invitations and standards of a workspace; settings, members, statuses, types, transitions, fields and standards of a project; moving and deleting a project; permanent deletion | Need manage, which keys never have. `get_project` and `get_project_standards` read them |
-| Approving an agent or asking it again | The decision of a person |
+| Approving an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
 | Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |

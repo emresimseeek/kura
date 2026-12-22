@@ -86,6 +86,7 @@ export const keys: Translation<typeof english> = {
   "did.search": "{what} arama yaptı",
   "did.start": "{what} başlattı",
   "did.stop": "{what} durdurdu",
+  "did.take": "{what} aldı",
   "did.write": "{what} yazdı",
 
   "tried.add": "{what} eklemek istedi",
@@ -106,6 +107,7 @@ export const keys: Translation<typeof english> = {
   "tried.search": "{what} arama yapmak istedi",
   "tried.start": "{what} başlatmak istedi",
   "tried.stop": "{what} durdurmak istedi",
+  "tried.take": "{what} almak istedi",
   "tried.write": "{what} yazmak istedi",
 
   "what.connection": "bağlantıyı",
@@ -121,6 +123,7 @@ export const keys: Translation<typeof english> = {
   "what.someIssues": "birden çok issue'yu",
   "what.doneIssues": "{placeOf} biten issue'larını",
   "what.item": "{item}",
+  "what.itemBack": "{item} agent'ından geri",
   "what.status": "{itemOf} durumunu",
   "what.assignee": "{itemOf} atananını",
   "what.dueDate": "{itemOf} bitiş tarihini",
@@ -198,6 +201,9 @@ export const keys: Translation<typeof english> = {
   "why.deleted": "Reddedildi: çöp kutusunda",
   "why.transition": "Reddedildi: bu durum geçişine izin yok",
   "why.wrong_state": "Reddedildi: bu haliyle yapılamaz",
+  "why.held": "Reddedildi: başkasında",
+  "why.none_ready": "Başlamaya hazır bir şey yoktu",
+  "why.approval_needed": "Reddedildi: önce bir kişinin onayı gerekir",
   "why.in_use": "Reddedildi: kullanımda",
   "why.too_large": "Reddedildi: çok büyük",
   "why.rate_limited": "Reddedildi: çok fazla çağrı",

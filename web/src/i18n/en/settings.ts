@@ -252,6 +252,16 @@ export const settings = {
   "agentText.example":
     "Which repository, how to build and check, what must not be touched, when to ask.",
   "agentText.save": "Save text",
+  "quiet.after": "An agent counts as quiet after",
+  "quiet.afterHint":
+    "This is the time without a sign of life while it works on an issue. The people responsible hear about it once. Any call about the issue is a sign of life. Kura cannot stop or wake a program on your computer.",
+  "quiet.never": "Never",
+  "quiet.minutes": { one: "{count} minute", other: "{count} minutes" },
+  "quiet.hours": { one: "{count} hour", other: "{count} hours" },
+  "quiet.takeBack": "Take issues back from quiet agents",
+  "quiet.takeBackHint":
+    "After {time} without a sign of life the issue has no assignee any more and is ready to start.",
+  "quiet.takeBackOff": "Only possible when agents can count as quiet.",
   "project.archive": "Archive project",
   "project.unarchive": "Restore from archive",
   "project.archiveHint": "An archived project is read-only.",

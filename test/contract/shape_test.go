@@ -529,7 +529,7 @@ var fieldTypes = map[string]string{
 	"last_seen_at": "time", "checked_at": "time", "disabled_at": "time|null", "last_used_at": "time|null", "revoked_at": "time|null",
 	"archived_at": "time|null", "deleted_at": "time|null", "resolved_at": "time|null", "edited_at": "time|null",
 	"ended_at": "time|null", "closed_at": "time|null", "released_at": "time|null", "read_at": "time|null",
-	"delivered_at": "time|null", "last_backup_at": "time|null",
+	"delivered_at": "time|null", "last_backup_at": "time|null", "agent_seen_at": "time|null", "since": "time|null", "seen_at": "time|null",
 	"start_date": "date|null", "due_date": "date|null", "end_date": "date|null", "release_date": "date|null",
 
 	"last_used_ip": "string", "last_used_client": "string", "last_action": "string", "client": "string", "status": "id", "writes": "boolean",

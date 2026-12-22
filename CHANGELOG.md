@@ -14,6 +14,12 @@ All notable changes are listed here. The format follows
 - Saved filters can be pinned to the sidebar, up to 8 in your own order, each with the number of issues
   it finds right now.
 - Issues can be filtered by what is ready to start, what is blocked and what an agent does with them.
+- Agents take an issue and start it in one step with the tool `claim_task`, by its key or simply the next
+  one that is ready. Two agents never get the same issue, and one that another session of the same agent
+  already has is marked as such. An answer also says when a change took an issue away from somebody.
+- An issue shows when its agent has gone quiet and when it was last heard of, and the person who reported
+  it is told once. "Start again" and "Take back" are beside it. A project chooses after how long that
+  is, and whether an issue is taken back by itself.
 - Agents can change a part of a page or description, by passages or by the section below a heading, and
   read only the outline or one section of a page. Nothing is changed when a passage or heading is not
   found or is there more than once.

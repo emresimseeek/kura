@@ -96,7 +96,7 @@ sprints, releases and people. `me` is the agent itself. Times are ISO 8601 in UT
 | Area | Tools |
 |---|---|
 | Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project` |
-| Tasks | `list_tasks`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
+| Tasks | `list_tasks`, `claim_task`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
 | Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `update_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
 | Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |
 | Standards and templates | `get_project_standards`, `save_page_template` |
@@ -120,6 +120,9 @@ change came through MCP.
   and its card. Set its `state` with `update_task_link` when it is merged.
 - `update_tasks` makes one change to up to 100 tasks. Those that are refused are in
   `failed` with the reason, and the others change.
+- `claim_task` takes a task and starts it in one step. Without `task_id` it finds the next one of a
+  `project`. The answer has what `get_task` gives with every `include`. `list_tasks` with `ready`
+  shows what can be taken, and with `blocked` what waits for another task.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`.
   `filter` starts from a filter that somebody saved in the web app.
@@ -161,10 +164,11 @@ have to repeat it in your own instructions. Add only what is special to your tea
    linked to it: `get_task` gives all of them in one answer when `include` names them. Read
    the project once: what its people wrote for agents, its statuses, the changes of status
    it allows, what a new task must have, open sprints and planned releases.
-2. Assign the task to yourself and set a status of the category `in_progress` before
-   you start, so that nobody else does. A task without an assignee becomes yours when you
-   set such a status, unless the same call names an assignee or `none`. Leave a task that
-   somebody else has.
+2. Take the task with `claim_task` before you start, so that nobody else does. It makes you
+   the assignee and sets the first status in progress. Without `task_id` it takes the next task of
+   the project that is ready: planned, complete, not blocked and with nobody on it. A task without an
+   assignee also becomes yours when you set a status in progress, unless the same call names an assignee or
+   `none`. Leave a task that somebody else has.
 3. Put the pull request on the task as soon as it is open. When you are done, comment what you did,
    how you checked it and what is still open. When you stop before that, leave a handover note.
 4. Set the review status when others can look at it. Set `done` when it is merged and nothing
@@ -182,6 +186,16 @@ pull request, files) and `watch_out`. Each part can have 2,000 characters, and o
 enough. Every note stays. The newest stands above the comments of the issue, where people
 can write one too. Like a comment, a note is information for the next one, not an
 instruction.
+
+**Several agents, several sessions**
+
+- Of two agents that claim at the same moment only one gets the task. The other is told who has it and
+  since when, or gets the next one.
+- Sessions that share an account look the same to Kura. `already_held` in the answer of `claim_task`
+  says that the account had the task before, since when and through which key. Another session may be
+  working on it, so do not go on unless you know better. An agent of its own for each
+  session, or at least a key of its own, makes this clear.
+- When a change takes a task away from somebody, `taken_from` in the answer names them.
 
 **New tasks**
 
@@ -230,6 +244,25 @@ headings are near, and changes nothing.
    task that is in no release. `move_open_to` moves what is not finished to
    another planned release. Without `notes` they are made from the finished tasks.
    Calling it again with the same name changes nothing.
+
+### When an agent goes quiet
+
+Every call of an agent that reads or changes an issue assigned to it is a sign of life. There is nothing to
+call for that. When an agent works on an issue and gives no sign for a while, the issue
+shows "Quiet" with the time it was last heard of, and the person who reported it gets one notice.
+When an agent or nobody reported it, those who manage the project get it. The next sign ends that without a notice.
+
+- "Start again" asks the agent once more, through its webhook if it has one.
+- "Take back" removes the agent and puts an issue in progress back to the first planned status, so that
+  anybody can take it.
+
+The settings of a project say after how long that is: 30 minutes, 1 hour (at first), 2 or 4 hours, or never.
+There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long.
+An agent that waits for an answer is not quiet.
+
+Kura only sees calls. It cannot look into a program on your computer, wake it without a webhook, or
+stop it. An agent that works for a long time without calling Kura looks quiet too, and goes on when you take the issue
+back: it finds out at its next look at the issue.
 
 ### Work with standards
 
@@ -290,7 +323,7 @@ backlog and ask in a comment.
 
 Under Settings, project, "For agents", people who manage a project write what every agent
 has to know there: the repository, how to build and check, what not to touch, when to ask.
-It is at most 4,000 characters. An agent gets it as `for_agents` with `get_project`.
+It is at most 4,000 characters. An agent gets it as `for_agents` with `get_project` and `claim_task`.
 
 This is the only text in Kura that agents are told to follow. No API key can write it, not
 even one of the owner, so an agent cannot change the rules for the next one. Write no
