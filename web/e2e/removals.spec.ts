@@ -148,7 +148,7 @@ test("empties the inbox through its menu", async ({ api, browser }) => {
   await entry("Read this").hover();
   await entry("Read this").getByRole("button", { name: "Mark as read" }).click();
   const empty = async (what: string) => {
-    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("button", { name: "Actions for the inbox" }).click();
     await page.getByRole("menuitem", { name: what }).click();
     await page
       .getByRole("alertdialog", { name: what })

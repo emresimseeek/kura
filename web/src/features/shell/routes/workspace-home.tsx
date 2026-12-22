@@ -104,7 +104,7 @@ export default function WorkspaceHome() {
                 >
                   {due}
                 </span>
-                <span className="w-32 shrink-0 text-right text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+                <span className="w-28 shrink-0 text-right text-muted-foreground text-xs tabular-nums @max-xl:hidden">
                   {done}
                 </span>
               </Link>

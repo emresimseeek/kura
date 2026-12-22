@@ -259,7 +259,8 @@ test("lists what was deleted together once in the trash", async ({ page, api }) 
   await expect(entry).toContainText(`Manual ${project.key}`);
   await expect(entry).toContainText("with 2 pages below");
 
-  await entry.getByRole("button", { name: "Delete Manual" }).click();
+  await entry.getByRole("button", { name: "Actions for Manual" }).click();
+  await page.getByRole("menuitem", { name: "Delete for good" }).click();
   await expect(page.getByText("2 items below go with it.")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
 

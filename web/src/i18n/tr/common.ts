@@ -145,7 +145,7 @@ export const common: Translation<typeof english> = {
   "project.emptyLimited": "Yalnızca seninle paylaşılan projeleri görürsün.",
   "project.nextDue": "Sıradaki bitiş tarihi {date}",
   "project.overdueSince": "{date} tarihinden beri gecikmiş",
-  "project.progress": "{total} issue'dan {done} tanesi tamamlandı",
+  "project.progress": "{done}/{total} bitti",
   "project.private": "Özel",
 
   "palette.title": "Komut menüsü",

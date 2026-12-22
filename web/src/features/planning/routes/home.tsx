@@ -99,7 +99,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
   const describe = useActivityText(workspace.id);
 
   return (
-    <div className="grid grid-cols-1 gap-y-8 py-6 @4xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div className="grid grid-cols-1 gap-8 px-(--gutter) py-6 *:[--gutter:0px] @4xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div data-edges="" className={column}>
         <Section
           title={t("planning.home.week")}
@@ -189,7 +189,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
   );
 }
 
-const column = "grid min-w-0 grid-cols-1 content-start gap-8 px-(--gutter)";
+const column = "grid min-w-0 grid-cols-1 content-start gap-8";
 
 /** The rows of one part, how it loads, or that it has none. */
 function Rows<Item>({

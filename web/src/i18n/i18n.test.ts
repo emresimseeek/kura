@@ -10,7 +10,7 @@ const variablesIn = (message: string | Plural) => {
 
 describe("t", () => {
   it("fills in variables", () => {
-    expect(t("common.project.progress", { done: 3, total: 12 })).toBe("3 of 12 issues done");
+    expect(t("common.project.progress", { done: 3, total: 12 })).toBe("3 of 12 done");
   });
 
   it("picks the plural form and formats the number", () => {

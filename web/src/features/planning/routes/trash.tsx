@@ -163,7 +163,7 @@ export default function TrashRoute() {
                           </RowMenu>
                         ) : (
                           // Keeps the buttons of all rows below each other.
-                          entry.restore && canPurge && <span className="size-7" />
+                          entry.restore && canPurge && <span className="size-7 [--pull:6px]" />
                         )}
                       </Actions>
                     </li>

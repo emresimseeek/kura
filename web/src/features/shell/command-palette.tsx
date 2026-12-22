@@ -1,7 +1,6 @@
 import { useNavigate, useParams } from "@tanstack/react-router";
 import {
   BookOpen,
-  CircleDot,
   CircleUserRound,
   FileText,
   FolderKanban,
@@ -13,6 +12,7 @@ import {
   MessageSquare,
   Search,
   Settings,
+  SquareCheck,
   SquarePen,
   Trash2,
 } from "lucide-react";
@@ -22,6 +22,7 @@ import { useWorkspaceAccess } from "@/api/members";
 import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { SearchResult } from "@/api/types";
+import { StatusIcon } from "@/components/issue-icons";
 import { ProjectIcon } from "@/components/project-icon";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
@@ -79,7 +80,7 @@ export function CommandPalette({ open, onOpenChange, onNewIssue }: CommandPalett
   );
 }
 
-const resultIcons = { issue: CircleDot, page: FileText, comment: MessageSquare };
+const resultIcons = { issue: SquareCheck, page: FileText, comment: MessageSquare };
 
 interface PaletteContentProps {
   onClose: () => void;
@@ -157,6 +158,8 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
             )}
             {hits.map((result) => {
               const Icon = resultIcons[result.kind];
+              const project = projects.data?.find((item) => item.id === result.project_id);
+              const status = project?.statuses.find((item) => item.id === result.status_id);
               return (
                 <CommandItem
                   key={`${result.kind}-${result.id}`}
@@ -168,9 +171,12 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                   }}
                 >
                   <Icon aria-label={t(`common.palette.${result.kind}`)} />
-                  {/* The place of the key stays free for a page, so that the titles line up. */}
+                  {/* A page has no key and no status. Their places stay, so that titles line up. */}
                   <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
                     {result.key}
+                  </span>
+                  <span className="flex size-4 shrink-0">
+                    {status && <StatusIcon status={status} decorative />}
                   </span>
                   <span className="min-w-0 truncate">{result.title}</span>
                 </CommandItem>

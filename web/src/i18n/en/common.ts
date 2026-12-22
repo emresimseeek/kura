@@ -143,7 +143,7 @@ export const common = {
   "project.emptyLimited": "You see only the projects that are shared with you.",
   "project.nextDue": "Next due {date}",
   "project.overdueSince": "Overdue since {date}",
-  "project.progress": "{done} of {total} issues done",
+  "project.progress": "{done} of {total} done",
   "project.private": "Private",
 
   "palette.title": "Command menu",
