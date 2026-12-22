@@ -30,6 +30,8 @@ const (
 	discoveryLifetime = time.Hour
 	// discoveryPause is the wait after a failure while there is still an old answer.
 	discoveryPause = time.Minute
+	// firstPause is the wait without one. Nobody can sign in there meanwhile, so it is short.
+	firstPause = 10 * time.Second
 	// maxOIDCAnswer is far more than any key set or profile.
 	maxOIDCAnswer = 1 << 20
 )
@@ -38,14 +40,27 @@ const (
 type oidcState struct {
 	mu     sync.Mutex
 	server *oidcServer
-	next   time.Time
+	// next is when the server is asked again, after a good answer or a failure.
+	next time.Time
+	// asking is the question that is on its way. Everybody who comes meanwhile shares it.
+	asking *discovery
 	// warned is for the hint about addresses, once per start.
 	warned sync.Once
+}
+
+// discovery is one question to the server. Once done is closed, server is what counts
+// now, or nil when nothing is known.
+type discovery struct {
+	done   chan struct{}
+	server *oidcServer
 }
 
 type oidcServer struct {
 	provider *oidc.Provider
 	oauth    oauth2.Config
+	keys     oidc.KeySet
+	// algorithms are those that the server signs with and that need its keys.
+	algorithms []string
 }
 
 // start returns the address where the person signs in.
@@ -87,40 +102,63 @@ func (t shortAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // oidcServer reads what the server says about itself, at the first sign-in and then
-// every hour. While that fails, the old answer is used.
+// every hour. While that fails, the old answer is used. There is never more than one
+// question on its way, and none for a while after a failure, so nobody can tie up
+// connections by asking for a sign-in again and again.
 func (s *Service) oidcServer(ctx context.Context) (*oidcServer, error) {
 	s.oidc.mu.Lock()
-	known, next := s.oidc.server, s.oidc.next
+	server, asking := s.oidc.server, s.oidc.asking
+	if s.clock().Before(s.oidc.next) {
+		s.oidc.mu.Unlock()
+		if server == nil {
+			return nil, s.oidcUnreachable()
+		}
+		return server, nil
+	}
+	if asking == nil {
+		asking = &discovery{done: make(chan struct{})}
+		s.oidc.asking = asking
+		// The others still wait when the one who came first leaves.
+		go s.ask(context.WithoutCancel(ctx), asking)
+	}
 	s.oidc.mu.Unlock()
-	now := s.clock()
-	if known != nil && now.Before(next) {
-		return known, nil
-	}
-	// Not under the lock, so that nobody waits for more than one slow answer.
-	fresh, err := s.discover(ctx)
-	if ctx.Err() != nil {
+	select {
+	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-asking.done:
 	}
+	if asking.server == nil {
+		return nil, s.oidcUnreachable()
+	}
+	return asking.server, nil
+}
+
+// ask ends with the time limit of s.HTTP at the latest.
+func (s *Service) ask(ctx context.Context, asking *discovery) {
+	fresh, err := s.discover(ctx)
 	if err != nil {
 		s.oidcFailed("discovery", err)
 	}
 	s.oidc.mu.Lock()
 	defer s.oidc.mu.Unlock()
+	pause := discoveryLifetime
 	switch {
 	case err == nil:
-		s.oidc.server, s.oidc.next = fresh, now.Add(discoveryLifetime)
-		return fresh, nil
-	case known == nil:
-		return nil, s.oidcUnreachable()
-	case s.oidc.server == known:
-		s.oidc.next = now.Add(discoveryPause)
+		s.oidc.server = fresh
+	case s.oidc.server == nil:
+		pause = firstPause
+	default:
+		pause = discoveryPause
 	}
-	return known, nil
+	s.oidc.next, s.oidc.asking = s.clock().Add(pause), nil
+	asking.server = s.oidc.server
+	close(asking.done)
 }
 
 func (s *Service) discover(ctx context.Context) (*oidcServer, error) {
 	set := s.Cfg.OIDC
-	p, err := oidc.NewProvider(oidc.ClientContext(ctx, s.oidcHTTP()), set.Issuer)
+	client := s.oidcHTTP()
+	p, err := oidc.NewProvider(oidc.ClientContext(ctx, client), set.Issuer)
 	if err != nil {
 		return nil, err
 	}
@@ -130,6 +168,7 @@ func (s *Service) discover(ctx context.Context) (*oidcServer, error) {
 		Keys      string   `json:"jwks_uri"`
 		UserInfo  string   `json:"userinfo_endpoint"`
 		Methods   []string `json:"token_endpoint_auth_methods_supported"`
+		Signs     []string `json:"id_token_signing_alg_values_supported"`
 	}
 	if err := p.Claims(&said); err != nil {
 		return nil, err
@@ -150,8 +189,40 @@ func (s *Service) discover(ctx context.Context) (*oidcServer, error) {
 	if slices.Contains(said.Methods, "client_secret_post") && !slices.Contains(said.Methods, "client_secret_basic") {
 		endpoint.AuthStyle = oauth2.AuthStyleInParams
 	}
-	return &oidcServer{p, oauth2.Config{ClientID: set.ClientID, ClientSecret: set.ClientSecret, Endpoint: endpoint,
+	// An algorithm with a shared secret, or none, is never accepted.
+	algorithms := slices.DeleteFunc(said.Signs, func(a string) bool {
+		return !oneOf(a, oidc.RS256, oidc.RS384, oidc.RS512, oidc.ES256, oidc.ES384, oidc.ES512, oidc.PS256, oidc.PS384, oidc.PS512, oidc.EdDSA)
+	})
+	forKeys := *client
+	forKeys.Transport = onlyGood{client.Transport}
+	keys := oidc.NewRemoteKeySet(oidc.ClientContext(ctx, &forKeys), said.Keys)
+	return &oidcServer{keys: keys, algorithms: algorithms, provider: p, oauth: oauth2.Config{ClientID: set.ClientID, ClientSecret: set.ClientSecret, Endpoint: endpoint,
 		RedirectURL: s.callbackURL(ownProvider), Scopes: []string{oidc.ScopeOpenID, oidc.ScopeProfile, oidc.ScopeEmail}}}, nil
+}
+
+// onlyGood makes an error of an answer such as 503, for what is of no use without one.
+type onlyGood struct{ base http.RoundTripper }
+
+func (t onlyGood) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := t.base.RoundTrip(r)
+	if err == nil && res.StatusCode >= http.StatusBadRequest {
+		res.Body.Close()
+		return nil, oidcProblem("it answered " + strconv.Itoa(res.StatusCode))
+	}
+	return res, err
+}
+
+// askedKeys remembers why a signature was not accepted. The verifier only tells it as
+// text, and keys that nobody could fetch are no fault of the token.
+type askedKeys struct {
+	oidc.KeySet
+	err error
+}
+
+func (k *askedKeys) VerifySignature(ctx context.Context, token string) ([]byte, error) {
+	payload, err := k.KeySet.VerifySignature(ctx, token)
+	k.err = err
+	return payload, err
 }
 
 // oidcClaims are what an ID token says besides what the library reads.
@@ -195,7 +266,15 @@ func (s *Service) oidcIdentity(ctx context.Context, st oauthState, code string) 
 		s.oidcFailed("token", oidcProblem("the answer has no ID token"))
 		return oauthIdentity{}, refused
 	}
-	id, err := server.provider.Verifier(&oidc.Config{ClientID: s.Cfg.OIDC.ClientID, Now: s.clock}).Verify(ctx, raw)
+	keys := &askedKeys{KeySet: server.keys}
+	id, err := oidc.NewVerifier(s.Cfg.OIDC.Issuer, keys, &oidc.Config{ClientID: s.Cfg.OIDC.ClientID, SupportedSigningAlgs: server.algorithms, Now: s.clock}).Verify(ctx, raw)
+	if ctx.Err() != nil {
+		return oauthIdentity{}, ctx.Err()
+	}
+	if _, silent := errors.AsType[*url.Error](keys.err); silent {
+		s.oidcFailed("keys", keys.err)
+		return oauthIdentity{}, s.oidcUnreachable()
+	}
 	if err != nil {
 		s.oidcFailed("id token", err)
 		return oauthIdentity{}, refused

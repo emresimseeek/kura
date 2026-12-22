@@ -19,7 +19,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/config"
@@ -34,8 +36,10 @@ type signInServer struct {
 	t   *testing.T
 	now func() time.Time
 
-	mu    sync.Mutex
-	down  bool
+	mu   sync.Mutex
+	down bool
+	// fails has the paths that answer with this status, or not at all with 0.
+	fails map[string]int
 	calls []string
 	// about is what discovery answers.
 	about map[string]any
@@ -101,7 +105,13 @@ func (f *signInServer) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("connection refused")
 	}
 	w := httptest.NewRecorder()
-	f.serve(w, r)
+	if status, ok := f.fails[strings.TrimPrefix(r.URL.String(), testIssuer)]; !ok {
+		f.serve(w, r)
+	} else if status == 0 {
+		return nil, errors.New("connection refused")
+	} else {
+		w.WriteHeader(status)
+	}
 	return w.Result(), nil
 }
 
@@ -498,6 +508,14 @@ func TestOIDCDiscovery(t *testing.T) {
 		e.server.down = true
 		e.refused(start(), "oauth_unreachable")
 		e.server.down = false
+		// It is not asked again at once, but soon.
+		e.server.asked(about)
+		e.refused(start(), "oauth_unreachable")
+		if n := e.server.asked(about); n != 0 {
+			t.Errorf("asked %d times right after a failure", n)
+		}
+		later := func() { e.at = e.at.Add(firstPause) }
+		later()
 
 		// What the server names has to be as safe as the server itself.
 		for _, key := range []string{"authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint"} {
@@ -505,6 +523,7 @@ func TestOIDCDiscovery(t *testing.T) {
 			say(key, "http://id.example.com/x")
 			e.refused(start(), "oauth_unreachable")
 			say(key, right)
+			later()
 		}
 		say("issuer", testIssuer+"/")
 		e.refused(start(), "oauth_unreachable")
@@ -512,6 +531,7 @@ func TestOIDCDiscovery(t *testing.T) {
 			t.Errorf("the log does not show both spellings:\n%s", e.log)
 		}
 		say("issuer", testIssuer)
+		later()
 		must(e.signIn(ctx, e.owner, ""))(t)
 
 		// It is asked again after an hour, and the old answer helps while it is silent.
@@ -537,6 +557,100 @@ func TestOIDCDiscovery(t *testing.T) {
 		if n := e.server.asked("/token"); n != 1 {
 			t.Errorf("the code was sent %d times", n)
 		}
+	})
+}
+
+// While the server is silent, everybody shares one question to it. The clock is that of
+// synctest, so nobody really waits.
+func TestOIDCSilentServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const about = "/.well-known/openid-configuration"
+		server := newSignInServer(t, time.Now)
+		var silent atomic.Bool
+		s := &Service{clock: time.Now, Log: slog.New(slog.DiscardHandler), HTTP: &http.Client{Timeout: 15 * time.Second,
+			Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				res, err := server.RoundTrip(r)
+				if silent.Load() {
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				}
+				return res, err
+			})}}
+		s.Cfg.OIDC = config.OIDC{OAuthApp: config.OAuthApp{ClientID: "kura", ClientSecret: "made-up-secret"}, Issuer: testIssuer, Name: "Team"}
+		// click lets many people come while the server is asked. The first leaves again.
+		click := func() (first error, others []error) {
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			gone, results := make(chan error, 1), make(chan error, 20)
+			go func() { _, err := s.oidcServer(ctx); gone <- err }()
+			synctest.Wait()
+			for range cap(results) {
+				go func() { _, err := s.oidcServer(t.Context()); results <- err }()
+			}
+			synctest.Wait()
+			leave()
+			first = <-gone
+			for range cap(results) {
+				others = append(others, <-results)
+			}
+			return first, others
+		}
+
+		silent.Store(true)
+		first, others := click()
+		if !errors.Is(first, context.Canceled) {
+			t.Errorf("who left got %v", first)
+		}
+		for _, err := range others {
+			if codeOf(err) != "oauth_unreachable" {
+				t.Errorf("who waited got %v", err)
+			}
+		}
+		if _, err := s.oidcServer(t.Context()); codeOf(err) != "oauth_unreachable" {
+			t.Errorf("right after the failure: %v", err)
+		}
+		if n := server.asked(about); n != 1 {
+			t.Errorf("a silent server was asked %d times", n)
+		}
+
+		// It is back, and what it said helps through the next silence.
+		time.Sleep(firstPause)
+		silent.Store(false)
+		known := must(s.oidcServer(t.Context()))(t)
+		time.Sleep(discoveryLifetime)
+		silent.Store(true)
+		server.asked(about)
+		_, others = click()
+		if err := errors.Join(others...); err != nil {
+			t.Errorf("with an old answer: %v", err)
+		}
+		if again := must(s.oidcServer(t.Context()))(t); again != known {
+			t.Error("the old answer was forgotten")
+		}
+		if n := server.asked(about); n != 1 {
+			t.Errorf("a silent server was asked %d times in place of its old answer", n)
+		}
+	})
+}
+
+// Without the keys of the server nobody can tell whether a token is good. That is not
+// the fault of who signs in.
+func TestOIDCKeysOutOfReach(t *testing.T) {
+	eachOIDC(t, func(t *testing.T, e *oidcEnv) {
+		ctx := t.Context()
+		e.server.person = person("olga", "olga-owner@example.com", true)
+		for status, problem := range map[int]string{0: "no answer", 503: "it answered 503"} {
+			e.server.set(func() { e.server.fails = map[string]int{"/keys": status} })
+			e.refused(skip(e.signIn(ctx, e.owner, "")), "oauth_unreachable")
+			if !strings.Contains(e.log.String(), `step=keys problem="`+problem+`"`) {
+				t.Errorf("the log does not say %q:\n%s", problem, e.log)
+			}
+		}
+		e.server.set(func() { e.server.fails = nil })
+		must(e.signIn(ctx, e.owner, ""))(t)
+		// Keys that are known already are enough.
+		e.server.set(func() { e.server.fails = map[string]int{"/keys": 0} })
+		must(e.signIn(ctx, Actor{}, ""))(t)
 	})
 }
 

@@ -202,7 +202,8 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   `oidc_name` in `/instance`, also while it is switched off. The callback always redirects, to `/` after sign-in, to
   `/settings/account/security?linked=PROVIDER` after linking, or to the same page (signed
   out: `/sign-in`) with `?error=CODE`. A failure of the start path redirects there too, such as
-  `oauth_unreachable` when the server gives no answer. Opened while signed in, the start path links the
+  `oauth_unreachable` when the server or its keys give no answer. After that it is asked again in 10 seconds at the
+  earliest. Opened while signed in, the start path links the
   provider. An invitation counts only when its token was sent as `invite` and the
   provider's verified email is the invited one. With `oidc_join`, somebody new with a verified email gets an account
   through `oidc` without an invitation, and no workspace. An account that has the email already is never linked by it: that is
