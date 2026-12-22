@@ -14,7 +14,7 @@ export const screens = [
   ),
   ...under(
     project,
-    "board list backlog calendar timeline sprints releases reports wiki board?issue=APP-2",
+    "board list backlog calendar timeline sprints releases reports wiki from-github board?issue=APP-2",
   ),
   ...under("/settings", "profile preferences notifications security calendar api-keys"),
   ...under(settings, "general members agents labels standards templates github transfer"),
