@@ -18,6 +18,7 @@ function PopoverContent({
   sideOffset = 4,
   collisionPadding = 8,
   instant = false,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content> & {
   /** Opens and closes without motion, for popovers that a key press opens. */
@@ -35,6 +36,14 @@ function PopoverContent({
           instant && "duration-0",
           className,
         )}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event);
+          // The focus was in here and is nowhere now, so the button gets it back. When something
+          // else took it while this faded out, such as the next popover, it stays there: losing it
+          // would close that one again.
+          const { activeElement, body } = document;
+          if (activeElement && activeElement !== body) event.preventDefault();
+        }}
         {...props}
       />
     </PopoverPrimitive.Portal>

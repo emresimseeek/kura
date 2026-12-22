@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError } from "@/api/client";
 import { makeUser } from "@/test/fixtures";
@@ -6,6 +6,7 @@ import { mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
 import { ConfirmDialog } from "./confirm-dialog";
 import { DatePicker } from "./date-picker";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { UserPicker } from "./user-picker";
 
 describe("ConfirmDialog", () => {
@@ -62,6 +63,47 @@ describe("UserPicker", () => {
     expect(screen.queryByRole("option", { name: /Build Agent/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: /Işıl/ }));
     expect(onChange).toHaveBeenCalledWith("1");
+  });
+});
+
+function Two({ open, onClose }: { open: "first" | "second" | null; onClose: () => void }) {
+  return (["first", "second"] as const).map((name) => (
+    <Popover key={name} open={open === name} onOpenChange={(next) => !next && onClose()}>
+      <PopoverTrigger>{name}</PopoverTrigger>
+      <PopoverContent aria-label={name}>
+        <button type="button">In {name}</button>
+      </PopoverContent>
+    </Popover>
+  ));
+}
+
+describe("Popover", () => {
+  // The one that goes gives the focus back after the next one is there and has taken it.
+  it("stays open when the one before it goes later", () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      const { rerender } = render(<Two open="first" onClose={onClose} />);
+      expect(screen.getByRole("button", { name: "In first" })).toHaveFocus();
+      rerender(<Two open="second" onClose={onClose} />);
+      act(() => vi.runAllTimers());
+      expect(screen.getByRole("button", { name: "In second" })).toHaveFocus();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the focus back to its button", () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(<Two open="first" onClose={() => {}} />);
+      rerender(<Two open={null} onClose={() => {}} />);
+      act(() => vi.runAllTimers());
+      expect(screen.getByRole("button", { name: "first" })).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
