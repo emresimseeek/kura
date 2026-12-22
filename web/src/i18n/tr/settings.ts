@@ -241,7 +241,7 @@ export const settings: Translation<typeof english> = {
   "agents.removeHint": "Key'leri çalışmayı bırakır ve bitirmediği issue'lar yeniden boşa çıkar.",
   "agents.stopAll": "Tüm işleri durdur",
   "agents.stopAllTitle": "{name} için tüm işler durdurulsun mu?",
-  "agents.stopAllCount": "Bu agent'ın {count} issue'su durdurulur.",
+  "agents.stopAllCount": "{count} issue üzerindeki çalışması durdurulur.",
   "agents.stopAllHint":
     "Bu, tüm workspace'lerde bu hesabın her oturumu için geçerlidir. Yeniden izin verene kadar Kura'da hiçbir şeyi değiştiremez.",
   "agents.resume": "Yeniden çalışmasına izin ver",

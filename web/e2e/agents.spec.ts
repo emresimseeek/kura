@@ -172,6 +172,60 @@ test("a person answers the question of an agent, which then goes on", async ({ p
   await expect(page.getByText("Three thin ones")).toBeVisible();
 });
 
+test("a person sends a plan back, approves the next one and stops the agent", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const { id, key } = await api.createIssue(project, "Move the shelf");
+  const { user: agent } = await api.post<{ user: { id: string; name: string } }>(
+    `/workspaces/${await api.workspaceId()}/agents`,
+    { name: `Agent ${project.key}` },
+  );
+  const { token } = await api.post<{ token: string }>("/me/api-keys", {
+    name: "Mover",
+    user_id: agent.id,
+    scopes: ["read", "write"],
+  });
+  const asAgent = (path: string, data: object) =>
+    fetch(new URL(`/api/v1/issues/${id}${path}`, page.url()), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  await page.goto(`/w/${slug}/issue/${key}`);
+  await expect(page.getByRole("heading", { name: "Move the shelf" })).toBeVisible();
+  expect((await asAgent("/claim", {})).ok).toBe(true);
+  expect((await asAgent("/questions", { plan: "To the left wall." })).ok).toBe(true);
+
+  const plan = page.getByRole("region", { name: "Plan waits for your approval" });
+  await expect(plan).toContainText("To the left wall.");
+  await plan.getByRole("button", { name: "Send back" }).click();
+  const field = plan.getByLabel("What should change?");
+  await expect(field).toBeFocused();
+  await expect(plan.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await field.fill("The window is there.");
+  await plan.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(plan).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Plan, sent back by/ })).toBeVisible();
+  await expect(page.getByText("The window is there.")).toBeVisible();
+
+  expect((await asAgent("/questions", { plan: "To the right wall." })).ok).toBe(true);
+  await expect(plan).toContainText("To the right wall.");
+  await plan.getByRole("button", { name: "Approve" }).click();
+  await expect(plan).toHaveCount(0);
+  const decided = page.getByRole("button", { name: /^Plan, approved by/ });
+  await expect(page.getByText("To the right wall.")).toHaveCount(0);
+  await decided.click();
+  await expect(page.getByText("To the right wall.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByText(/^Stopped by .* The agent hears of it/)).toBeVisible();
+  expect((await asAgent("/comments", { body: "One more thing" })).status).toBe(409);
+  await page.getByRole("tab", { name: /^Runs/ }).click();
+  await expect(page.getByRole("tabpanel").getByRole("listitem")).toContainText("Stopped");
+});
+
 test("what waits for a person stands under Needs you until it is settled", async ({
   page,
   api,

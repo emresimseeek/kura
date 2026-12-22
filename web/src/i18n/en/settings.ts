@@ -237,11 +237,11 @@ export const settings = {
   "agents.stopAll": "Stop all work",
   "agents.stopAllTitle": "Stop all work of {name}?",
   "agents.stopAllCount": {
-    one: "{count} issue of this agent is stopped.",
-    other: "{count} issues of this agent are stopped.",
+    one: "This stops its work on {count} issue.",
+    other: "This stops its work on {count} issues.",
   },
   "agents.stopAllHint":
-    "This holds for every session of this account, in all workspaces. Until you let it work again, it can change nothing in Kura.",
+    "It holds for every session of this account, in all workspaces. Until you let it work again, it can change nothing in Kura.",
   "agents.resume": "Let it work again",
   "agents.resumeTitle": "Let {name} work again?",
   "agents.resumeHint": "It can take and change issues again, in all workspaces.",

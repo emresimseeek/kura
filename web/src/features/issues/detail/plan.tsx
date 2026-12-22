@@ -171,7 +171,7 @@ export function DecidedPlan({ plan, lookup }: { plan: Question; lookup: Lookup }
   const name = creditName(lookup.user(plan.answered_by), plan.answered_name);
   return (
     <div className="grid grid-cols-1 gap-2">
-      <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+      <div className="flex min-w-0 items-center text-muted-foreground">
         <Button
           variant="ghost"
           size="sm"

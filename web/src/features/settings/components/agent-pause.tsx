@@ -2,7 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 import { useState } from "react";
 import { usePauseAgent, useResumeAgent } from "@/api/agents";
 import { issueListQuery } from "@/api/issues";
-import type { AgentState, MemberUser } from "@/api/types";
+import type { IssueQuery, MemberUser } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { t } from "@/i18n";
@@ -14,15 +14,19 @@ interface AgentDialogProps {
   onClose: () => void;
 }
 
-/** One that still waits for approval has not begun, so there is nothing to stop. */
-const stoppable: AgentState[] = ["queued", "working", "waiting", "not_started", "quiet"];
+/** Not finished. One that still waits for approval has not begun, so there is nothing to stop. */
+const stoppable: IssueQuery = {
+  category: ["backlog", "todo", "in_progress"],
+  agent_state: ["none", "queued", "working", "waiting", "not_started", "quiet"],
+};
+const stopped: IssueQuery = { agent_state: ["stopped"] };
 
-/** How many issues of an agent are in these states, in every workspace of the person. */
-function useAgentIssues(agentId: string | undefined, states: AgentState[]) {
+/** How many of its issues an agent has in this state, in every workspace of the person. */
+function useAgentIssues(agentId: string | undefined, query: IssueQuery) {
   const { data: workspaces = [] } = useWorkspaces();
   return useQueries({
     queries: workspaces.map(({ id }) => ({
-      ...issueListQuery(id, { assignee_id: [agentId ?? ""], agent_state: states, limit: 1 }),
+      ...issueListQuery(id, { ...query, assignee_id: [agentId ?? ""], limit: 1 }),
       staleTime: 0,
       enabled: agentId !== undefined,
     })),
@@ -47,8 +51,8 @@ export function PauseDialog({ agent, onClose }: AgentDialogProps) {
       title={t("settings.agents.stopAllTitle", { name: agent?.name ?? "" })}
       description={
         <div className="grid gap-2">
-          {!isPending && count !== undefined && (
-            <p>{t("settings.agents.stopAllCount", { count })}</p>
+          {!isPending && Boolean(count) && (
+            <p>{t("settings.agents.stopAllCount", { count: count ?? 0 })}</p>
           )}
           <p>{t("settings.agents.stopAllHint")}</p>
         </div>
@@ -64,7 +68,7 @@ export function PauseDialog({ agent, onClose }: AgentDialogProps) {
 /** Asks whether an own agent also goes on with the issues on which it was stopped. */
 export function ResumeDialog({ agent, onClose }: AgentDialogProps) {
   const resume = useResumeAgent();
-  const { count = 0, isPending } = useAgentIssues(agent?.id, ["stopped"]);
+  const { count = 0, isPending } = useAgentIssues(agent?.id, stopped);
   const [declined, setDeclined] = useState(false);
   const close = () => {
     setDeclined(false);

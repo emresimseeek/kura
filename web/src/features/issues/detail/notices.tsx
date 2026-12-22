@@ -15,14 +15,25 @@ import { AgentActions } from "./agent-actions";
 import { OpenPlan } from "./plan";
 import { OpenQuestion, OpenQuestionSkeleton } from "./question";
 
-function Notice({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+interface NoticeProps {
+  icon: ReactNode;
+  text: ReactNode;
+  /** The buttons. They go below the text where there is no room beside it. */
+  children?: ReactNode;
+}
+
+function Notice({ icon, text, children }: NoticeProps) {
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 [&>svg]:size-4 [&>svg]:shrink-0"
+      className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2"
     >
-      {icon}
-      {children}
+      {/* The icon stands on the first line of the text. */}
+      <div className="flex min-w-0 flex-1 basis-50 items-start gap-2 [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0">
+        {icon}
+        <div className="min-w-0 flex-1">{text}</div>
+      </div>
+      {children && <div className="ms-auto flex gap-2 empty:hidden">{children}</div>}
     </div>
   );
 }
@@ -43,8 +54,7 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
 
   if (issue.deleted_at !== null) {
     return (
-      <Notice icon={<Trash2 aria-hidden="true" />}>
-        <p className="min-w-0 flex-1">{t("issues.trash.notice")}</p>
+      <Notice icon={<Trash2 aria-hidden="true" />} text={t("issues.trash.notice")}>
         {writable && (
           <Button
             variant="outline"
@@ -61,8 +71,7 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
   return (
     <>
       {issue.archived_at !== null && (
-        <Notice icon={<Archive aria-hidden="true" />}>
-          <p className="min-w-0 flex-1">{t("issues.archive.notice")}</p>
+        <Notice icon={<Archive aria-hidden="true" />} text={t("issues.archive.notice")}>
           {writable && (
             <Button
               variant="outline"
@@ -127,27 +136,28 @@ function AgentNotice({
   };
 
   return (
-    <Notice icon={<Bot aria-hidden="true" />}>
-      <div className="min-w-0 flex-1 basis-44">
-        <p>{text()}</p>
-        {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
-          // The words of a program, so they stand as a quotation with their time.
-          <p className="text-muted-foreground wrap-anywhere">
-            {`“${run.line}” `}
-            <time
-              dateTime={new Date(run.line_at).toISOString()}
-              className="whitespace-nowrap text-xs tabular-nums"
-            >
-              {formatClockTime(run.line_at)}
-            </time>
-          </p>
-        )}
-      </div>
+    <Notice
+      icon={<Bot aria-hidden="true" />}
+      text={
+        <>
+          <p>{text()}</p>
+          {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
+            // The words of a program, so they stand as a quotation with their time.
+            <p className="text-muted-foreground wrap-anywhere">
+              {`“${run.line}” `}
+              <time
+                dateTime={new Date(run.line_at).toISOString()}
+                className="whitespace-nowrap text-xs tabular-nums"
+              >
+                {formatClockTime(run.line_at)}
+              </time>
+            </p>
+          )}
+        </>
+      }
+    >
       {(state === "needs_approval" ? isOwner : writable) && (
-        // Together they go below the text where there is no room beside it.
-        <div className="ms-auto flex gap-2 empty:hidden">
-          <AgentActions issueId={issue.id} state={state} />
-        </div>
+        <AgentActions issueId={issue.id} state={state} />
       )}
     </Notice>
   );

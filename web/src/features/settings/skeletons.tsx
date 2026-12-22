@@ -182,7 +182,7 @@ function ChoiceFieldSkeleton({ label, description }: { label: string; descriptio
   );
 }
 
-function SwitchSkeleton({ label, description }: { label: string; description?: ReactNode }) {
+function SwitchSkeleton({ label, description }: { label: ReactNode; description?: ReactNode }) {
   return (
     <div className={switchRowClass}>
       <span className="min-w-0">
@@ -902,6 +902,21 @@ export function ProjectAgentsScreenSkeleton() {
         label={t("settings.project.approval")}
         description={t("settings.project.approvalHint")}
       />
+      <Section title={t("settings.planFirst.title")} description={t("settings.planFirst.hint")}>
+        <div className="grid gap-4 pt-2">
+          {/* As many as a new project has. */}
+          {range(4).map((index) => (
+            <SwitchSkeleton
+              key={index}
+              label={
+                <Waiting>
+                  <Line width={40 + ((index * 23) % 60)} />
+                </Waiting>
+              }
+            />
+          ))}
+        </div>
+      </Section>
       <ChoiceFieldSkeleton
         label={t("settings.quiet.after")}
         description={t("settings.quiet.afterHint")}

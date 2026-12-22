@@ -52,11 +52,12 @@ export function formatDateTime(timestamp: number): string {
   });
 }
 
-const clock = { hour: "2-digit", minute: "2-digit" } as const;
-
 /** The day too, unless it is today, and the year unless it is this one. */
 function clockOptions(timestamp: number, now: number): Intl.DateTimeFormatOptions {
   const [date, today] = [new Date(timestamp), new Date(now)];
+  // As formatDateTime writes it: "2:20 PM", but "02:20" where the day has 24 hours.
+  const { hour12 } = new Intl.DateTimeFormat(getLocale(), { hour: "numeric" }).resolvedOptions();
+  const clock = { hour: hour12 ? "numeric" : "2-digit", minute: "2-digit" } as const;
   if (date.toDateString() === today.toDateString()) return clock;
   const year = date.getFullYear() === today.getFullYear() ? undefined : "numeric";
   return { day: "numeric", month: "short", year, ...clock };
