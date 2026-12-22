@@ -10,7 +10,7 @@ import {
   Search,
   SlidersHorizontal,
 } from "lucide-react";
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useState } from "react";
 import { canWriteProject } from "@/api/projects";
 import { markedAccount } from "@/api/session";
 import type { Project, Status } from "@/api/types";
@@ -49,6 +49,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
 import { TopBar } from "@/features/shell/top-bar";
 import { t } from "@/i18n";
+import { scrollbarWidth } from "@/lib/scrollbar";
 import { cn } from "@/lib/utils";
 import { type ShownFields, useShownFields } from "./fields";
 import { type FilterName, filterPlace, filtersIn, remembered } from "./filter-values";
@@ -439,6 +440,8 @@ export function BoardSkeleton({
   laneBy?: string;
 }) {
   const { shown } = useShownFields("board", project?.id ?? "", project);
+  // Its columns have more free room at their sides where a scroll bar takes some, as on the board.
+  const [scrollbar] = useState(scrollbarWidth);
   const columns = statuses && (which === "all" ? statuses : boardStatuses(statuses));
   const count = columns?.length ?? (which === "all" ? 5 : 4); // Those of a new project.
   const heading = (column: number, className?: string) => {
@@ -470,7 +473,10 @@ export function BoardSkeleton({
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-hidden [container-type:size]">
+    <div
+      className="min-h-0 flex-1 overflow-hidden [container-type:size]"
+      style={{ "--scrollbar": `${scrollbar}px` } as CSSProperties}
+    >
       <Loading inert className="h-full">
         {laneBy === "none" ? (
           <div className={boardClass} style={boardColumns(count)}>

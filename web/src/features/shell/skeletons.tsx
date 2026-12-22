@@ -60,7 +60,11 @@ export function SidebarSkeleton() {
         )}
       </div>
       <SidebarNav label={t("common.nav.main")}>
-        <MainNav slug={slug} wiki={workspace && canManageWorkspace(workspace) ? true : undefined} />
+        <MainNav
+          slug={slug}
+          wiki={workspace && canManageWorkspace(workspace) ? true : undefined}
+          isPinOpen={false}
+        />
         <PinnedSkeleton slug={slug} />
         <section className="mt-4">
           <div className={projectsHead}>
@@ -68,7 +72,11 @@ export function SidebarSkeleton() {
               {t("common.nav.projects")}
             </h2>
           </div>
-          {projects ? <ProjectRows slug={slug} projects={projects} /> : <ProjectRowsSkeleton />}
+          {projects ? (
+            <ProjectRows slug={slug} projects={projects} isPinOpen={false} />
+          ) : (
+            <ProjectRowsSkeleton />
+          )}
         </section>
       </SidebarNav>
       <div className={sidebarFoot}>

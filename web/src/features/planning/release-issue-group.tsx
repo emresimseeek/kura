@@ -86,14 +86,8 @@ export function IssueGroup({
             onClick={() => setOpen(!open)}
             className="flex min-h-8 min-w-0 items-center rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
           >
-            {/* What is seen of it stands on the edge, and the title where the keys below it do. */}
-            <Chevron
-              aria-hidden="true"
-              className={cn(
-                "size-4 shrink-0 text-muted-foreground",
-                open ? "-ml-1 mr-3" : "-ml-1.5 mr-3.5",
-              )}
-            />
+            {/* On the edge, above the icons of the issues, with the title above their keys. */}
+            <Chevron aria-hidden="true" className="mr-2 size-4 shrink-0 text-muted-foreground" />
             <span className={cn("min-w-0", counted ? "py-1.5" : "truncate")}>{title}</span>
             {!counted && (
               <span className="ml-2 shrink-0 font-normal text-muted-foreground tabular-nums">

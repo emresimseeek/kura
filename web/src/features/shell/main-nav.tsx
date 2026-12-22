@@ -48,7 +48,7 @@ interface MainNavProps {
   /** Whether the shared wiki may be opened. Undefined until it is known, which keeps its place. */
   wiki: boolean | undefined;
   /** Whether a pinned filter is what the screen shows. */
-  isPinOpen?: boolean;
+  isPinOpen: boolean;
   onSearch?: () => void;
 }
 
@@ -57,7 +57,7 @@ export function MainNav({
   unread = 0,
   waiting = 0,
   wiki,
-  isPinOpen = false,
+  isPinOpen,
   onSearch,
 }: MainNavProps) {
   const params = { slug };
@@ -149,10 +149,10 @@ function NavCount({ count, label }: { count: number; label: string }) {
 interface ProjectRowsProps {
   slug: string;
   projects: Project[];
-  isPinOpen?: boolean;
+  isPinOpen: boolean;
 }
 
-export function ProjectRows({ slug, projects, isPinOpen = false }: ProjectRowsProps) {
+export function ProjectRows({ slug, projects, isPinOpen }: ProjectRowsProps) {
   return (
     <ul className="grid grid-cols-1 gap-0.5">
       {projects.map((project) => (

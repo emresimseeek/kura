@@ -66,7 +66,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
           onSearch={onSearch}
         />
         <PinnedList />
-        <ProjectList />
+        <ProjectList isPinOpen={isPinOpen} />
       </SidebarNav>
       <div className={sidebarFoot}>
         <Link to="/w/$slug/trash" params={params} className={navItem}>
@@ -79,7 +79,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
   );
 }
 
-function ProjectList() {
+function ProjectList({ isPinOpen }: { isPinOpen: boolean }) {
   const workspace = useWorkspace();
   const access = useWorkspaceAccess(workspace);
   const projects = useProjects(workspace.id);
@@ -120,7 +120,9 @@ function ProjectList() {
       {projects.data?.length === 0 && (
         <p className="px-2 py-1 text-muted-foreground text-xs">{t("common.project.emptyTitle")}</p>
       )}
-      {projects.data && <ProjectRows slug={workspace.slug} projects={projects.data} />}
+      {projects.data && (
+        <ProjectRows slug={workspace.slug} projects={projects.data} isPinOpen={isPinOpen} />
+      )}
       <CreateProjectDialog open={creating} onOpenChange={setCreating} />
     </section>
   );
