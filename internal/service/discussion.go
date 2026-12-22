@@ -729,63 +729,73 @@ func (s *Service) LinkIssue(ctx context.Context, a Actor, ref, kind, target stri
 		if err != nil {
 			return err
 		}
-		if target, err = s.issueID(ctx, q, a, acc.Project.WorkspaceID, target); err != nil {
-			return err
-		}
-		other, otherAcc, err := s.issue(ctx, q, a, target, canRead)
+		id, err := s.link(ctx, q, a, is, acc, kind, target)
 		if err != nil {
-			return err
-		}
-		switch {
-		case other.ID == is.ID:
-			return invalid("An issue cannot be linked to itself")
-		case otherAcc.Project.WorkspaceID != acc.Project.WorkspaceID:
-			return invalid("Both issues must be in the same workspace")
-		case other.DeletedAt != nil:
-			return fail(409, "deleted", "The other issue is in the trash")
-		}
-		source, dest := is.ID, other.ID
-		switch kind {
-		case "blocks", "duplicates":
-		case "relates":
-			// The same both ways, so one order lets the database refuse a second one.
-			source, dest = min(source, dest), max(source, dest)
-		case "blocked_by":
-			kind, source, dest = "blocks", dest, source
-		case "duplicated_by":
-			kind, source, dest = "duplicates", dest, source
-		default:
-			return invalid("Unknown kind of link")
-		}
-		var linked int
-		if err := q.Get(ctx, &linked, `SELECT COUNT(*) FROM issue_links WHERE kind = ? AND ((source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?))`,
-			kind, source, dest, dest, source); err != nil {
-			return err
-		}
-		const taken = "These issues already have a link of this kind"
-		if linked > 0 {
-			return fail(409, "exists", taken)
-		}
-		id := store.NewID()
-		if err := q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at", id, source, dest, kind, a.UserID, store.Now()); err != nil {
-			return orConflict(err, taken)
-		}
-		if err := s.recordLink(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"), issueEvent(otherAcc.Project, other.ID, "issue.updated"), true); err != nil {
 			return err
 		}
 		if err := s.agentWorked(ctx, q, a, &is); err != nil {
 			return err
 		}
-		links, err := s.issueLinks(ctx, q, a, is.ID)
-		if err != nil {
-			return err
-		}
-		if i := slices.IndexFunc(links, func(l IssueLink) bool { return l.ID == id }); i >= 0 {
-			out = links[i]
-		}
-		return nil
+		out, err = s.linkOf(ctx, q, a, is.ID, id)
+		return err
 	})
 	return out, err
+}
+
+// linkOf returns a link as it stands at one of its two issues.
+func (s *Service) linkOf(ctx context.Context, q *store.Q, a Actor, issueID, linkID string) (IssueLink, error) {
+	links, err := s.issueLinks(ctx, q, a, issueID)
+	if i := slices.IndexFunc(links, func(l IssueLink) bool { return l.ID == linkID }); i >= 0 {
+		return links[i], err
+	}
+	return IssueLink{}, err
+}
+
+// link stores a link of an issue loaded with canWrite and returns its ID.
+func (s *Service) link(ctx context.Context, q *store.Q, a Actor, is Issue, acc projectAccess, kind, target string) (string, error) {
+	target, err := s.issueID(ctx, q, a, acc.Project.WorkspaceID, target)
+	if err != nil {
+		return "", err
+	}
+	other, otherAcc, err := s.issue(ctx, q, a, target, canRead)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case other.ID == is.ID:
+		return "", invalid("An issue cannot be linked to itself")
+	case otherAcc.Project.WorkspaceID != acc.Project.WorkspaceID:
+		return "", invalid("Both issues must be in the same workspace")
+	case other.DeletedAt != nil:
+		return "", fail(409, "deleted", "The other issue is in the trash")
+	}
+	source, dest := is.ID, other.ID
+	switch kind {
+	case "blocks", "duplicates":
+	case "relates":
+		// The same both ways, so one order lets the database refuse a second one.
+		source, dest = min(source, dest), max(source, dest)
+	case "blocked_by":
+		kind, source, dest = "blocks", dest, source
+	case "duplicated_by":
+		kind, source, dest = "duplicates", dest, source
+	default:
+		return "", invalid("Unknown kind of link")
+	}
+	var linked int
+	if err := q.Get(ctx, &linked, `SELECT COUNT(*) FROM issue_links WHERE kind = ? AND ((source_id = ? AND target_id = ?) OR (source_id = ? AND target_id = ?))`,
+		kind, source, dest, dest, source); err != nil {
+		return "", err
+	}
+	const taken = "These issues already have a link of this kind"
+	if linked > 0 {
+		return "", fail(409, "exists", taken)
+	}
+	id := store.NewID()
+	if err := q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at", id, source, dest, kind, a.UserID, store.Now()); err != nil {
+		return "", orConflict(err, taken)
+	}
+	return id, s.recordLink(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"), issueEvent(otherAcc.Project, other.ID, "issue.updated"), true)
 }
 
 // UnlinkIssues removes a link. Writing to either of the two issues is enough.

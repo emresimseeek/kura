@@ -61,6 +61,14 @@ func TestIssueChanges(t *testing.T) {
 	c.must(t, "DELETE", "/issue-links/"+str(link, "id"), nil)
 	same(t, "blocked", c.getIssue(t, str(child, "id"))["blocked"], false)
 
+	// A duplicate is finished with its link.
+	twin := c.issue(t, p, obj{"title": "Child"})
+	near := c.list(t, project+"/similar?title=Child&except="+str(twin, "id"), "{id, key, title, status_id}[]")
+	same(t, "similar", pluck(near, "id"), []string{str(child, "id")})
+	c.send(t, "POST", issuePath(twin)+"/links", obj{"kind": "relates", "target": child["id"], "close": true}).refused(t, 422, "invalid")
+	c.object(t, "POST", issuePath(twin)+"/links", obj{"kind": "duplicates", "target": child["key"], "close": true}, "IssueLink")
+	same(t, "both ends", []any{c.getIssue(t, str(twin, "id"))["resolved_at"] != nil, c.getIssue(t, str(child, "id"))["resolved_at"]}, []any{true, nil})
+
 	// Addresses.
 	pull := c.object(t, "POST", path+"/urls", obj{"url": "https://code.example.com/pull/1", "kind": "pull_request"}, "IssueUrl")
 	same(t, "state of a pull request", []any{pull["state"], c.getIssue(t, str(issue, "id"))["pull_request_state"]}, []any{"open", "open"})

@@ -200,7 +200,7 @@ func (s *Service) claim(ctx context.Context, a Actor, ref string, with ClaimInpu
 			in.DueDate = with.DueDate
 		}
 		if category != inProgress {
-			status, err := startStatus(ctx, q, acc, is.StatusID)
+			status, err := firstStatus(ctx, q, acc, is.StatusID, inProgress)
 			if err != nil {
 				return err
 			}
@@ -232,11 +232,11 @@ func (s *Service) claim(ctx context.Context, a Actor, ref string, with ClaimInpu
 	return id, held, err
 }
 
-// startStatus is the first status in progress that the rules allow, or empty
+// firstStatus is the first status of a category that the rules allow, or empty
 // where the project has none.
-func startStatus(ctx context.Context, q *store.Q, acc projectAccess, from string) (string, error) {
+func firstStatus(ctx context.Context, q *store.Q, acc projectAccess, from, category string) (string, error) {
 	var ids []string
-	if err := q.Select(ctx, &ids, `SELECT id FROM statuses WHERE project_id = ? AND category = 'in_progress' ORDER BY rank, id`, acc.Project.ID); err != nil {
+	if err := q.Select(ctx, &ids, `SELECT id FROM statuses WHERE project_id = ? AND category = ? ORDER BY rank, id`, acc.Project.ID, category); err != nil {
 		return "", err
 	}
 	var refused error

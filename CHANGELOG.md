@@ -26,6 +26,10 @@ All notable changes are listed here. The format follows
 - Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
   build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
 - A JSON export says under which tag and address a release is public at GitHub.
+- A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
+  agents. Nothing is held back because of it.
+- "Duplicate of" in the menu of an issue links it to the one that goes on and finishes it in the same step, with the similar
+  ones on top of the list. Agents do the same with the relation `duplicates`.
 - Search shows the sentence that was found, with the words marked, on its page and in the command menu.
   Agents get it too, so they can tell which result to open.
 

@@ -381,7 +381,8 @@ func TestRequiredDates(t *testing.T) {
 		if text, ok := c.call("create_task", fresh); !ok || !strings.Contains(text, "set start_date, due_date") || !strings.Contains(text, "real estimate") {
 			t.Errorf("create_task without dates says %s", text)
 		}
-		fresh["start_date"], fresh["due_date"] = "2031-01-01", "2031-01-03"
+		// With another title, because the first one is named as similar.
+		fresh["title"], fresh["start_date"], fresh["due_date"] = "Another", "2031-01-01", "2031-01-03"
 		if text, ok := c.call("create_task", fresh); !ok || strings.Contains(text, "missing") || strings.Contains(text, "next") {
 			t.Errorf("create_task with dates says %s", text)
 		}

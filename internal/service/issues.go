@@ -1082,6 +1082,9 @@ type IssueInput struct {
 	DoneReason *string `json:"done_reason,omitempty" doc:"Why the issue is finished although done_unmet refused it. It is kept in the history. Not with an API key"`
 	// FromGitHub is for the reader, whose text is that of GitHub.
 	FromGitHub bool `json:"-"`
+	// AsDuplicate finishes an issue whose work goes on in another one. What the project
+	// asks for before work begins or ends does not stand in the way.
+	AsDuplicate bool `json:"-"`
 	// Parts changes the description of an issue that exists.
 	Parts TextChange `json:"-"`
 }
@@ -1706,7 +1709,11 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if len(events) == 0 {
 		return s.agentWorked(ctx, q, a, is)
 	}
-	if err := meetStandard(ctx, q, a, before, is); err != nil {
+	if in.AsDuplicate {
+		if _, err := issueGaps(ctx, q, is); err != nil {
+			return err
+		}
+	} else if err := meetStandard(ctx, q, a, before, is); err != nil {
 		return err
 	}
 	if rewritten {
@@ -1718,7 +1725,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		is.Revision++
 		is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	}
-	if resolved {
+	if resolved && !in.AsDuplicate {
 		if err := s.meetDone(ctx, q, a, p, before, *is, in.DoneReason); err != nil {
 			return err
 		}

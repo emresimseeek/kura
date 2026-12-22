@@ -64,9 +64,10 @@ func registerIssues(r *router) {
 	})
 	route(r, "GET", "/projects/{id}/similar", "Find similar issues", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
-		Title string `query:"title"`
+		Title  string `query:"title"`
+		Except string `query:"except" doc:"The ID of an issue to leave out, such as the one with this title"`
 	}) ([]service.SimilarIssue, error) {
-		return r.s.SimilarIssues(ctx, a, in.ID, in.Title)
+		return r.s.SimilarIssues(ctx, a, in.ID, in.Title, in.Except)
 	})
 	route(r, "GET", "/issues/{issue}", "Get an issue", func(ctx context.Context, a service.Actor, in *IssuePath) (service.IssueDetail, error) {
 		return r.s.Issue(ctx, a, in.Issue)

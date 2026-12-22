@@ -146,3 +146,30 @@ func (q *Q) SearchClause(input string) (join, where, order string, arg any, ok b
 	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`,
 		`ts_rank(d.tsv, sq.query) DESC`, strings.Join(words, " & "), true
 }
+
+// TitleClause returns SQL for matching search_documents d whose title has at least one of
+// the words, with its argument. They are written as Normalize does, and one that ends in *
+// stands for all that start so. ok is false without words.
+func (q *Q) TitleClause(words []string) (join, where string, arg any, ok bool) {
+	if len(words) == 0 {
+		return "", "", nil, false
+	}
+	terms := make([]string, len(words))
+	for i, w := range words {
+		start, open := strings.CutSuffix(w, "*")
+		switch {
+		case q.Dialect == SQLite && open:
+			terms[i] = `"` + start + `"*`
+		case q.Dialect == SQLite:
+			terms[i] = `"` + start + `"`
+		case open:
+			terms[i] = start + ":*A"
+		default:
+			terms[i] = start + ":A"
+		}
+	}
+	if q.Dialect == SQLite {
+		return `JOIN search_fts ON search_fts.rowid = d.rowid`, `search_fts MATCH ?`, "title : (" + strings.Join(terms, " OR ") + ")", true
+	}
+	return `CROSS JOIN (SELECT to_tsquery('simple', ?) AS query) sq`, `d.tsv @@ sq.query`, strings.Join(terms, " | "), true
+}

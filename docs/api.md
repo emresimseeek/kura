@@ -582,7 +582,7 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | GET `/workspaces/{id}/issues` | query below | `{items: Issue[], total}` |
 | POST `/projects/{id}/issues` | IssueInput with `title` | IssueDetail |
 | GET, PATCH, DELETE `/issues/{issue}` | IssueInput | IssueDetail |
-| GET `/projects/{id}/similar?title=` | | `{id, key, title, status_id}[]` |
+| GET `/projects/{id}/similar?title=&except=` | | `{id, key, title, status_id}[]` |
 | POST `/issues/{issue}/move` | `{status_id?, after_id?, sprint_id?, done_reason?}` | Issue |
 | POST `/issues/{issue}/restore` | | Issue |
 | POST `/issues/{issue}/transfer` | `{project_id, status_id?, type_id?}` | Issue |
@@ -673,10 +673,14 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   another, in their order. Both leave out archived and trashed issues, have no limit of 500,
   need write, and otherwise work like bulk: each issue on its own, with transitions, standards and history.
 - `similar` has up to three open issues of the project whose title is close to a new one, the closest first. It is a hint
-  while somebody writes, and nothing is refused because of it.
+  while somebody writes, and nothing is refused because of it. Two words in common make a good part of one of the titles, or one
+  that hardly any other issue has. Words count as the same when they begin alike, so `page` finds `pages` and `sayfa` finds
+  `sayfası`; accents, dotted and dotless i and words such as `the` do not matter. Titles with different numbers are not similar.
+  `except` is the ID of an issue to leave out.
 - `close: true` with the kind `duplicates` or `duplicated_by` also finishes the duplicate, in the same step: with the first `done`
-  status that the caller may give it. It needs write for that issue. Missing dates and the rules before done do not stand in the
-  way, because the work goes on in the other issue. When it is done already, only the link is made.
+  status that the caller may give it. It needs write for that issue and read for the other one. Missing dates and the rules before done do not stand in the
+  way, because the work goes on in the other issue, and one that repeats does not repeat again. When it is done already, only the
+  link is made; when it was linked already, it is only finished. Where no `done` status is allowed, nothing changes (409 `transition`).
 - `rank` is one order for the whole project; columns and lanes show slices of it. Without
   `after_id` the place stays, `""` is the front of the project, and an ID means directly
   after that issue, whatever its status. If that issue is gone, the rest of the move is
@@ -1465,6 +1469,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   one of the task. `ask_question` answers `{question, next?}`; `next` says how to read the answer later.
 - `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents, and
   `linking_code`, one sentence on how code finds its task, when the project has a connected repository.
+- `create_task` answers `similar: [{id, key, title, status}]`, up to three open tasks of the project that may say the same. The new
+  one is there all the same. `create_task_relation` with `duplicates` finishes `task_id`, and with `duplicated_by` the target.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,

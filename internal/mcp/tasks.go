@@ -174,7 +174,32 @@ type saved struct {
 	task
 	// TakenFrom is who had the task until this change.
 	TakenFrom string `json:"taken_from,omitempty"`
-	Next      string `json:"next,omitempty"`
+	// Similar are open tasks that may say the same as a new one.
+	Similar []similarTask `json:"similar,omitempty"`
+	Next    string        `json:"next,omitempty"`
+}
+
+type similarTask struct {
+	taskRef
+	Status string `json:"status"`
+}
+
+// similar names open tasks of the project that may say the same as a new one. That one
+// exists by now, so a failure here is no answer to it.
+func (c *call) similar(ctx context.Context, p service.Project, is service.Issue) []similarTask {
+	found, err := c.s.SimilarIssues(ctx, c.a, p.ID, is.Title, is.ID, deref(is.ParentID))
+	if err != nil {
+		return nil
+	}
+	var out []similarTask
+	for _, f := range found {
+		v := similarTask{taskRef: taskRef{f.ID, f.Key, f.Title}}
+		if i := slices.IndexFunc(p.Statuses, func(s service.Status) bool { return s.ID == f.StatusID }); i >= 0 {
+			v.Status = p.Statuses[i].Name
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func (c *call) saved(ctx context.Context, is service.Issue, releaseIDs []string) (saved, error) {
@@ -749,7 +774,7 @@ func (t *toolset) tasks() {
 		PageID    string `json:"page_id,omitempty" jsonschema:"wiki page it comes from"`
 		taskFields
 	}
-	add(t, "create_task", adds, "Create one task, after search shows there is none for it. Give start_date and due_date, and what else get_project requires for the type. Without status a complete task counts as planned; an incomplete one waits in the backlog, and next says what to add now.",
+	add(t, "create_task", adds, "Create one task, after search shows there is none for it. Give start_date and due_date, and what else get_project requires for the type. Without status a complete task counts as planned; an incomplete one waits in the backlog, and next says what to add now. similar names open tasks that may say the same.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -765,7 +790,19 @@ func (t *toolset) tasks() {
 			if err != nil {
 				return nil, err
 			}
-			return c.saved(ctx, d.Issue, d.ReleaseIDs)
+			out, err := c.saved(ctx, d.Issue, d.ReleaseIDs)
+			if err != nil {
+				return nil, err
+			}
+			if out.Similar = c.similar(ctx, p, d.Issue); len(out.Similar) > 0 {
+				keys := make([]string, len(out.Similar))
+				for i, s := range out.Similar {
+					keys[i] = s.Key
+				}
+				out.Next = strings.TrimSpace(out.Next + " Compare with " + strings.Join(keys, ", ") +
+					". If one says the same, create_task_relation duplicates finishes yours. Otherwise go on.")
+			}
+			return out, nil
 		})
 
 	type update struct {
@@ -1013,7 +1050,7 @@ func (t *toolset) tasks() {
 		Relation string `json:"relation" jsonschema:"blocks, blocked_by, relates, duplicates, duplicated_by or subtask (the target becomes a child of task_id)"`
 		Target   string `json:"target_task_id" jsonschema:"key or ID"`
 	}
-	add(t, "create_task_relation", changes, "Relate two tasks, above all blocked_by when you cannot go on before another is done. Reads: task_id <relation> target_task_id.",
+	add(t, "create_task_relation", changes, "Relate two tasks, above all blocked_by when you cannot go on before another is done. Reads: task_id <relation> target_task_id. duplicates also finishes task_id, duplicated_by the target.",
 		func(ctx context.Context, c *call, in relate) (any, error) {
 			d, p, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -1030,7 +1067,11 @@ func (t *toolset) tasks() {
 			case "related":
 				in.Relation = "relates"
 			}
-			l, err := c.s.LinkIssue(ctx, c.a, d.ID, in.Relation, in.Target)
+			link := c.s.LinkIssue
+			if in.Relation == "duplicates" || in.Relation == "duplicated_by" {
+				link = c.s.CloseDuplicate
+			}
+			l, err := link(ctx, c.a, d.ID, in.Relation, in.Target)
 			if err != nil {
 				return nil, err
 			}

@@ -1,7 +1,13 @@
 package service
 
 import (
+	"cmp"
 	"context"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 // SimilarIssue is an open issue that may say the same as a new one.
@@ -12,14 +18,211 @@ type SimilarIssue struct {
 	StatusID string `db:"status_id" json:"status_id"`
 }
 
+const (
+	maxSimilar = 3
+	// maxCompared bounds the work in a project of any size. The newest ones count.
+	maxCompared = 5000
+	// maxTitleWords is more than titles have that say one thing.
+	maxTitleWords = 20
+)
+
+// similarCandidate has at least one word in common with a title.
+type similarCandidate struct {
+	SimilarIssue
+	Number int64 `db:"number"`
+	// Words is the title as the index has it.
+	Words string `db:"words"`
+}
+
+// openHere are the conditions for issues i of a project that are not finished, with
+// status st.
+const openHere = `i.project_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL AND st.category <> 'done'`
+
 // SimilarIssues returns up to three open issues of a project whose title is close to
-// this one. It is a hint and never refuses anything.
-func (s *Service) SimilarIssues(ctx context.Context, a Actor, projectID, title string) ([]SimilarIssue, error) {
-	if _, err := s.anyProject(ctx, s.DB.Q(), a, projectID, canRead); err != nil {
+// this one, the closest first. It is a hint and never refuses anything. except are IDs
+// to leave out, such as the issue that has the title.
+func (s *Service) SimilarIssues(ctx context.Context, a Actor, projectID, title string, except ...string) ([]SimilarIssue, error) {
+	q := s.DB.Q()
+	if _, err := s.anyProject(ctx, q, a, projectID, canRead); err != nil {
 		return nil, err
 	}
-	// Nothing is compared yet.
-	return []SimilarIssue{}, nil
+	out := []SimilarIssue{}
+	words := titleWords(store.Normalize(title))
+	join, match, arg, ok := q.TitleClause(similarStarts(words))
+	if !ok {
+		return out, nil
+	}
+	f := filter{args: []any{arg}}
+	f.parts = []string{match, "d.kind = 'issue'"}
+	f.add(openHere, projectID)
+	if except = slices.DeleteFunc(slices.Clone(except), func(id string) bool { return id == "" }); len(except) > 0 {
+		var left filter
+		left.in("i.id", except)
+		f.add("NOT ("+left.String()+")", left.args...)
+	}
+	var found []similarCandidate
+	if err := q.Select(ctx, &found, `SELECT i.id, p.key || '-' || i.number AS key, i.title, i.status_id, i.number, d.title AS words
+		FROM search_documents d `+join+`
+		JOIN issues i ON i.id = d.issue_id
+		JOIN statuses st ON st.id = i.status_id
+		JOIN projects p ON p.id = i.project_id
+		WHERE `+f.String()+` ORDER BY i.number DESC LIMIT ?`, append(f.args, maxCompared)...); err != nil || len(found) == 0 {
+		return out, err
+	}
+	var open int
+	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM issues i JOIN statuses st ON st.id = i.status_id WHERE `+openHere, projectID); err != nil {
+		return nil, err
+	}
+	for _, c := range closest(words, open, found) {
+		out = append(out, c.SimilarIssue)
+	}
+	return out, nil
+}
+
+// fillWords stand in titles of every kind, as the index writes them.
+var fillWords = func() map[string]bool {
+	out := map[string]bool{}
+	for w := range strings.FieldsSeq(`a an the and or of in on at to for from by with as is are be it its this that not no when if
+		ve veya ya ile icin bir bu su o da de ki mi her ne gibi olarak olan degil`) {
+		out[w] = true
+	}
+	return out
+}()
+
+// titleWords returns the words of a normalized title that say something, each once.
+func titleWords(title string) []string {
+	var out []string
+	for w := range strings.FieldsSeq(title) {
+		if (len(w) > 1 || isNumber(w)) && !fillWords[w] && !slices.Contains(out, w) {
+			if out = append(out, w); len(out) == maxTitleWords {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func isNumber(w string) bool { return strings.Trim(w, "0123456789") == "" }
+
+// leastStem is how many letters two forms of a word share at least.
+const leastStem = 4
+
+// similarStarts returns what the index has to look for, so that it finds every word that
+// sameWord takes for one of words. A * stands for any ending.
+func similarStarts(words []string) []string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		letters := []rune(w)
+		if out[i] = w; len(letters) >= leastStem && !strings.ContainsAny(w, "0123456789") {
+			out[i] = string(letters[:max(leastStem, (len(letters)+1)/2)]) + "*"
+		}
+	}
+	return out
+}
+
+// sameWord tells whether two words look like forms of one, such as page and pages or
+// giris and girisi. The index knows no grammar, so this goes by how they begin.
+func sameWord(one, two string) bool {
+	if one == two {
+		return true
+	}
+	if strings.ContainsAny(one+two, "0123456789") {
+		return false
+	}
+	a, b := []rune(one), []rune(two)
+	short, long := min(len(a), len(b)), max(len(a), len(b))
+	shared := 0
+	for shared < short && a[shared] == b[shared] {
+		shared++
+	}
+	switch {
+	case shared < leastStem:
+		return false
+	case shared == short:
+		return 2*shared >= long
+	}
+	return 3*shared >= 2*long
+}
+
+// closest picks the candidates that are close enough to a title with these words. open is
+// how many open issues there are. None is better than a wrong one, so two words in common
+// have to be a good part of one of the titles. One word is enough when hardly any other
+// issue has it and the titles are short.
+func closest(words []string, open int, found []similarCandidate) []similarCandidate {
+	type match struct {
+		candidate similarCandidate
+		of        []int
+		length    int
+		score     float64
+	}
+	matches := make([]match, 0, len(found))
+	having := make([]int, len(words))
+	for _, c := range found {
+		all := titleWords(c.Words)
+		others, m := slices.Clone(all), match{candidate: c, length: len(all)}
+		for i, w := range words {
+			if at := slices.IndexFunc(others, func(o string) bool { return sameWord(w, o) }); at >= 0 {
+				m.of = append(m.of, i)
+				having[i]++
+				// Each word stands for one.
+				others = slices.Delete(others, at, at+1)
+			}
+		}
+		if len(m.of) > 0 && !otherNumbers(words, all) {
+			matches = append(matches, m)
+		}
+	}
+	// A word that few issues have says more.
+	weights, total := make([]float64, len(words)), 0.0
+	for i, n := range having {
+		weights[i] = math.Log(1 + float64(max(open, 1))/float64(max(n, 1)))
+		total += weights[i]
+	}
+	matches = slices.DeleteFunc(matches, func(m match) bool {
+		n := len(m.of)
+		if n == len(words) && n == m.length {
+			return false
+		}
+		if n > 1 {
+			return max(share(m.of, weights, total), float64(n)/float64(m.length)) < 0.5
+		}
+		rare := having[m.of[0]] <= maxSimilar && having[m.of[0]]*10 <= open && len([]rune(words[m.of[0]])) >= leastStem
+		return !rare || max(len(words), m.length) > 2
+	})
+	for i := range matches {
+		m := &matches[i]
+		// What was typed counts more than what the other title says besides.
+		m.score = 2*share(m.of, weights, total) + float64(len(m.of))/float64(m.length)
+	}
+	slices.SortFunc(matches, func(x, y match) int {
+		return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(y.candidate.Number, x.candidate.Number))
+	})
+	var out []similarCandidate
+	for _, m := range matches[:min(len(matches), maxSimilar)] {
+		out = append(out, m.candidate)
+	}
+	return out
+}
+
+// share is how much of a title the words of say.
+func share(of []int, weights []float64, total float64) float64 {
+	sum := 0.0
+	for _, i := range of {
+		sum += weights[i]
+	}
+	return sum / total
+}
+
+// otherNumbers tells whether two titles are about different numbers, such as two versions
+// or sprints.
+func otherNumbers(one, two []string) bool {
+	numbers := func(words []string) []string {
+		out := slices.DeleteFunc(slices.Clone(words), func(w string) bool { return !isNumber(w) })
+		slices.Sort(out)
+		return out
+	}
+	a, b := numbers(one), numbers(two)
+	return len(a) > 0 && len(b) > 0 && !slices.Equal(a, b)
 }
 
 // CloseDuplicate links an issue to another one that says the same, and finishes the
@@ -29,8 +232,55 @@ func (s *Service) CloseDuplicate(ctx context.Context, a Actor, ref, kind, target
 	if !oneOf(kind, "duplicates", "duplicated_by") {
 		return IssueLink{}, invalid("Only a duplicate can be closed with its link")
 	}
-	if _, _, err := s.issue(ctx, s.DB.Q(), a, ref, canRead); err != nil {
-		return IssueLink{}, err
-	}
-	return IssueLink{}, errNotReady
+	var out IssueLink
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		self, selfAcc, err := s.issue(ctx, q, a, ref, canRead)
+		if err != nil {
+			return err
+		}
+		if target, err = s.issueID(ctx, q, a, selfAcc.Project.WorkspaceID, target); err != nil {
+			return err
+		}
+		duplicate, original := self.ID, target
+		if kind == "duplicated_by" {
+			duplicate, original = original, duplicate
+		}
+		if _, err := s.lockOrder(ctx, q, a, duplicate); err != nil {
+			return err
+		}
+		is, acc, err := s.issue(ctx, q, a, duplicate, canWrite)
+		if err != nil {
+			return err
+		}
+		var linkID string
+		err = q.Get(ctx, &linkID, `SELECT id FROM issue_links WHERE kind = 'duplicates' AND source_id = ? AND target_id = ?`, is.ID, original)
+		if err != nil && !store.NotFound(err) {
+			return err
+		}
+		open := is.ResolvedAt == nil
+		// A link that is there already is kept, as long as there is something left to do.
+		if linkID == "" || !open {
+			if linkID, err = s.link(ctx, q, a, is, acc, "duplicates", original); err != nil {
+				return err
+			}
+		}
+		if open {
+			status, err := firstStatus(ctx, q, acc, is.StatusID, "done")
+			if err != nil {
+				return err
+			}
+			if status == "" {
+				return fail(409, "transition", "The project has no status for finished work")
+			}
+			// The next one of a series would be a duplicate again.
+			if err := s.changeIssue(ctx, q, a, acc, &is, IssueInput{StatusID: &status, Recurrence: new(string), AsDuplicate: true}); err != nil {
+				return err
+			}
+		} else if err := s.agentWorked(ctx, q, a, &is); err != nil {
+			return err
+		}
+		out, err = s.linkOf(ctx, q, a, self.ID, linkID)
+		return err
+	})
+	return out, err
 }

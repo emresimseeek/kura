@@ -119,6 +119,8 @@ change came through MCP.
 - `add_task_link` with `kind` `pull_request` shows the pull request on the issue
   and its card. Set its `state` with `update_task_link` when it is merged. In a project with a connected
   GitHub repository Kura follows the state by itself, see "Code from GitHub".
+- `create_task` names open tasks that may say the same as the new one in `similar`. The task is created all the
+  same. `create_task_relation` with `duplicates` links the two and finishes the duplicate in one step.
 - `update_tasks` makes one change to up to 100 tasks. Those that are refused are in
   `failed` with the reason, and the others change.
 - `claim_task` takes a task and starts it in one step. Without `task_id` it finds the next one of a
