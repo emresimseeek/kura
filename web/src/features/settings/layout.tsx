@@ -16,6 +16,7 @@ import {
   ProjectGroupSkeleton,
   SettingsBack,
   settingsNav,
+  WorkspaceGroupSkeleton,
 } from "./menu-group";
 import { accountPages, adminPages, projectPages, workspacePages } from "./nav";
 
@@ -36,9 +37,9 @@ function showOpenPage() {
 
 function SettingsMenu() {
   const account = useAccount();
-  const { slug } = useParams({ strict: false });
+  const { slug, projectKey } = useParams({ strict: false });
   const lastSlug = lastWorkspace.use();
-  const workspaces = useWorkspaces().data ?? [];
+  const { data: workspaces = [], isPending } = useWorkspaces();
   const { pathname } = useLocation();
   // biome-ignore lint/correctness/useExhaustiveDependencies: another page is another place in the menu
   useEffect(showOpenPage, [pathname]);
@@ -50,6 +51,12 @@ function SettingsMenu() {
       <SidebarNav label={t("settings.menu")} className={settingsNav}>
         <div data-settings-menu="" className="contents">
           <MenuGroup id="account" pages={accountPages} />
+          {isPending && (
+            <>
+              <WorkspaceGroupSkeleton slug={slug ?? lastSlug} />
+              <ProjectGroupSkeleton slug={slug ?? lastSlug} projectKey={projectKey} />
+            </>
+          )}
           {workspace && <WorkspaceGroups workspace={workspace} workspaces={workspaces} />}
           {account.is_admin && <MenuGroup id="admin" pages={adminPages} />}
         </div>

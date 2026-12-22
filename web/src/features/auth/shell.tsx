@@ -29,7 +29,7 @@ export function AuthShell({
           <div className="text-center">
             <h1 className="font-semibold text-lg tracking-tight">{title}</h1>
             {description && (
-              <p className="mt-1 text-balance text-muted-foreground">{description}</p>
+              <div className="mt-1 text-balance text-muted-foreground">{description}</div>
             )}
             {failure !== undefined && failure !== null && (
               <p role="alert" className="mt-1 text-balance text-muted-foreground">

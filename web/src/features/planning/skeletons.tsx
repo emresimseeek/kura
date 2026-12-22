@@ -6,6 +6,7 @@ import {
   Ellipsis,
   Package,
   Plus,
+  RotateCcw,
   Search,
   Table2,
 } from "lucide-react";
@@ -15,6 +16,7 @@ import { canWriteProject } from "@/api/projects";
 import { canWriteWorkspace, useWorkspaces } from "@/api/workspaces";
 import { EmptyState } from "@/components/empty-state";
 import {
+  Actions,
   GroupHeader,
   innerRowClass,
   rowClass,
@@ -339,8 +341,15 @@ export function TrashRowsSkeleton() {
               <Line small width={widthOf(row, 25, 45)} className="@xl:hidden" />
             </span>
             <Line small width={72} className="@max-xl:hidden" />
-            <Skeleton className="h-7 w-24 rounded-lg" />
-            <span className="size-7 shrink-0" />
+            <Actions>
+              <Blank>
+                <Button variant="outline" size="sm">
+                  <RotateCcw aria-hidden="true" />
+                  {t("planning.trash.restore")}
+                </Button>
+              </Blank>
+              <span className="size-7 [--pull:6px]" />
+            </Actions>
           </div>
         ))}
       </Loading>

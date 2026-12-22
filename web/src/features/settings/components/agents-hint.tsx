@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Fragment, type ReactNode } from "react";
 import type { Workspace } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
+import { Line, Waiting } from "@/components/skeletons";
 import { t } from "@/i18n";
 
 function AgentsLink({ slug, children }: { slug: string; children: ReactNode }) {
@@ -18,13 +19,20 @@ function AgentsLink({ slug, children }: { slug: string; children: ReactNode }) {
 
 /** Leads to the agents from where people look for them and their keys. */
 export function AgentsHint({ workspace }: { workspace?: Workspace }) {
-  const workspaces = useWorkspaces().data ?? [];
+  const { data: workspaces = [], isPending } = useWorkspaces();
   if (workspace) {
     return (
       <>
         {t("settings.agents.where")}{" "}
         <AgentsLink slug={workspace.slug}>{t("settings.agents.open")}</AgentsLink>
       </>
+    );
+  }
+  if (isPending) {
+    return (
+      <Waiting>
+        <Line width="60%" />
+      </Waiting>
     );
   }
   if (workspaces.length === 0) return null;

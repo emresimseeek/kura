@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
 import { canManageProject } from "@/api/projects";
+import type { ProjectDetail } from "@/api/types";
 import { canManageWorkspace, canWriteWorkspace, workspacesQuery } from "@/api/workspaces";
 import { Actions, Section } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
@@ -76,8 +77,9 @@ import {
   ProjectGroupSkeleton,
   SettingsBack,
   settingsNav,
+  WorkspaceGroupSkeleton,
 } from "./menu-group";
-import { accountPages, adminPages, workspacePages } from "./nav";
+import { accountPages, adminPages } from "./nav";
 import { SettingsPage } from "./settings-page";
 
 /*
@@ -92,18 +94,18 @@ export function SettingsSidebarSkeleton() {
   const lastSlug = lastWorkspace.use();
   const workspace = openWorkspace(workspaces, slug, lastSlug);
   const isAdmin = useKnownAccount()?.is_admin;
-  const params = { slug: workspace?.slug ?? slug ?? lastSlug };
+  const slugOf = workspace?.slug ?? slug ?? lastSlug;
   return (
     <>
       <SettingsBack />
       <SidebarNav label={t("settings.menu")} className={settingsNav}>
         <MenuGroup id="account" pages={accountPages} />
-        <MenuGroup id="workspace" pages={workspacePages} params={params}>
+        <WorkspaceGroupSkeleton slug={slugOf}>
           {workspaces.length > 1 && (
             <ChoiceSkeleton className={menuChoiceClass}>{workspace?.name}</ChoiceSkeleton>
           )}
-        </MenuGroup>
-        <ProjectGroupSkeleton slug={params.slug} projectKey={projectKey} />
+        </WorkspaceGroupSkeleton>
+        <ProjectGroupSkeleton slug={slugOf} projectKey={projectKey} />
         {isAdmin && <MenuGroup id="admin" pages={adminPages} />}
       </SidebarNav>
     </>
@@ -270,17 +272,6 @@ function ActSkeleton({ title, description }: { title: string; description: strin
     </Section>
   );
 }
-
-const agentsHint = (known: boolean) =>
-  known ? (
-    <AgentsHint />
-  ) : (
-    <Waiting>
-      <Line width="60%" />
-    </Waiting>
-  );
-
-const useWorkspacesKnown = () => useQuery(workspacesQuery).data !== undefined;
 
 // Account
 
@@ -530,7 +521,7 @@ export function ApiKeysScreenSkeleton() {
       wide="very"
       fill
       title={t("settings.page.apiKeys")}
-      description={agentsHint(useWorkspacesKnown())}
+      description={<AgentsHint />}
       actions={<Button>{t("settings.keys.create")}</Button>}
     >
       <KeysSkeleton />
@@ -851,6 +842,21 @@ export function ProjectGeneralScreenSkeleton() {
   );
 }
 
+export function MembersOfProjectSkeleton() {
+  const project = useKnownProject();
+  const manages = useManagesProject();
+  // The members come with the project, their names later.
+  const count = project && "members" in project ? (project as ProjectDetail).members.length : 3;
+  return (
+    <RowsSkeleton
+      rows={count}
+      picture="size-5 rounded-full"
+      role={manages !== false}
+      icons={manages === false ? 0 : 1}
+    />
+  );
+}
+
 export function ProjectAccessScreenSkeleton() {
   const manages = useManagesProject();
   const isPublic = useKnownProject()?.visibility === "public";
@@ -875,11 +881,7 @@ export function ProjectAccessScreenSkeleton() {
           </Allowed>
         }
       >
-        <RowsSkeleton
-          picture="size-5 rounded-full"
-          role={manages !== false}
-          icons={manages === false ? 0 : 1}
-        />
+        <MembersOfProjectSkeleton />
       </Section>
     </SettingsPage>
   );
@@ -1044,7 +1046,7 @@ export function AdminUsersScreenSkeleton() {
   return (
     <SettingsPage
       title={t("settings.page.users")}
-      description={agentsHint(useWorkspacesKnown())}
+      description={<AgentsHint />}
       actions={<Button>{t("settings.users.create")}</Button>}
     >
       <div className="grid grid-cols-1 gap-4">
@@ -1059,10 +1061,7 @@ export const WorkspacesSkeleton = () => <RowsSkeleton two rows={4} icons={2} />;
 
 export function AdminWorkspacesScreenSkeleton() {
   return (
-    <SettingsPage
-      title={t("settings.page.workspaces")}
-      description={agentsHint(useWorkspacesKnown())}
-    >
+    <SettingsPage title={t("settings.page.workspaces")} description={<AgentsHint />}>
       <WorkspacesSkeleton />
     </SettingsPage>
   );

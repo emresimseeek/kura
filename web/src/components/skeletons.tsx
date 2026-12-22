@@ -62,7 +62,8 @@ export function Waiting({ className, style, ...props }: ComponentProps<"div">) {
   }, []);
   return (
     <div
-      className={cn("fade-in animate-in fill-mode-both duration-150", className)}
+      // The duration is meant for coming in. Alone it would also let every change of size take time.
+      className={cn("fade-in animate-in fill-mode-both transition-none duration-150", className)}
       style={{ ...timing, ...style }}
       {...props}
     />

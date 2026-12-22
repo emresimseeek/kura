@@ -7,7 +7,7 @@ import { navItem } from "@/features/shell/nav-item";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
-import { projectPages, type SettingsPage } from "./nav";
+import { projectPages, type SettingsPage, workspacePages } from "./nav";
 
 /* The parts of the settings menu that also stand while the settings load. */
 
@@ -33,6 +33,14 @@ export function openWorkspace(workspaces: Workspace[], slug: string | undefined,
     workspaces.find((item) => item.slug === slug) ??
     workspaces.find((item) => item.slug === last) ??
     workspaces[0]
+  );
+}
+
+export function WorkspaceGroupSkeleton({ slug, children }: { slug: string; children?: ReactNode }) {
+  return (
+    <MenuGroup id="workspace" pages={workspacePages} params={{ slug }}>
+      {children}
+    </MenuGroup>
   );
 }
 

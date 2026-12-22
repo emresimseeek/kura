@@ -70,7 +70,9 @@ export function SettingsPage({
           )}
         >
           {description && (
-            <p className="max-w-prose shrink-0 text-muted-foreground empty:hidden">{description}</p>
+            <div className="max-w-prose shrink-0 text-muted-foreground empty:hidden">
+              {description}
+            </div>
           )}
           {children}
         </Column>

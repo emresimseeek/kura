@@ -15,6 +15,7 @@ import { Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
+import { MembersOfProjectSkeleton } from "../skeletons";
 
 const roleOptions = () =>
   (["lead", "member", "viewer"] as const).map((value) => ({
@@ -26,7 +27,8 @@ export default function ProjectAccessRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const { manage, notice } = useManage();
-  const members = useMembers(workspace.id).data ?? [];
+  const known = useMembers(workspace.id);
+  const members = known.data ?? [];
   const update = useUpdateProject(project.id);
   const setRole = useSetProjectMember(project.id);
   const remove = useRemoveProjectMember(project.id);
@@ -65,40 +67,44 @@ export default function ProjectAccessRoute() {
         )}
       </div>
       <Section title={t("settings.access.members")} actions={add}>
-        <Rows
-          items={project.members}
-          rowKey={(member) => member.user_id}
-          empty={{ title: t("settings.access.noMembers") }}
-        >
-          {(member) => (
-            <>
-              <UserAvatar user={userOf(member.user_id)} size="sm" decorative />
-              <RowText title={nameOf(member.user_id)} />
-              {manage ? (
-                <Actions className="text-muted-foreground">
-                  <RoleChoice
-                    label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
-                    value={member.role}
-                    options={roleOptions()}
-                    onChange={(role) =>
-                      setRole.mutate({ userId: member.user_id, role: role as ProjectRole })
-                    }
-                  />
-                  <IconButton
-                    label={t("settings.removeItem", { name: nameOf(member.user_id) })}
-                    onClick={() => setRemoving(member)}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </IconButton>
-                </Actions>
-              ) : (
-                <span className="text-muted-foreground">
-                  {t(`settings.projectRole.${member.role}`)}
-                </span>
-              )}
-            </>
-          )}
-        </Rows>
+        {known.isPending ? (
+          <MembersOfProjectSkeleton />
+        ) : (
+          <Rows
+            items={project.members}
+            rowKey={(member) => member.user_id}
+            empty={{ title: t("settings.access.noMembers") }}
+          >
+            {(member) => (
+              <>
+                <UserAvatar user={userOf(member.user_id)} size="sm" decorative />
+                <RowText title={nameOf(member.user_id)} />
+                {manage ? (
+                  <Actions className="text-muted-foreground">
+                    <RoleChoice
+                      label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
+                      value={member.role}
+                      options={roleOptions()}
+                      onChange={(role) =>
+                        setRole.mutate({ userId: member.user_id, role: role as ProjectRole })
+                      }
+                    />
+                    <IconButton
+                      label={t("settings.removeItem", { name: nameOf(member.user_id) })}
+                      onClick={() => setRemoving(member)}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </IconButton>
+                  </Actions>
+                ) : (
+                  <span className="text-muted-foreground">
+                    {t(`settings.projectRole.${member.role}`)}
+                  </span>
+                )}
+              </>
+            )}
+          </Rows>
+        )}
       </Section>
       <Modal open={adding} onOpenChange={setAdding} title={t("settings.access.add")}>
         <AddForm onDone={() => setAdding(false)} />
