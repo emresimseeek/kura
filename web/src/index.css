@@ -257,6 +257,15 @@
     -webkit-touch-callout: none;
   }
 
+  /* Messages stand above the bar of a selection, which is two lines high where there is little room. */
+  :root:has([data-bulk-bar]) [data-sonner-toaster] {
+    translate: 0 -5.625rem;
+
+    @media (width >= 64rem) {
+      translate: 0 -3.75rem;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *,
     ::before,

@@ -159,6 +159,17 @@ interface Written {
   undo: Patch[];
   /** The issues that were not finished before. */
   open: string[];
+  /** Those that already were as the change makes them. */
+  same: string[];
+}
+
+/** Whether a change leaves an issue as it was, apart from its place in the order. */
+function changesNothing({ issue, detail }: Patch, before: Patch): boolean {
+  const was = { ...before.issue, ...before.detail };
+  return Object.entries({ ...issue, ...detail }).every(
+    ([name, value]) =>
+      name === "rank" || JSON.stringify(value) === JSON.stringify(was[name as keyof typeof was]),
+  );
 }
 
 /** Which change of the person a write belongs to, by its input. */
@@ -198,6 +209,10 @@ function useIssueWrite<Input extends object, Answer>(options: {
       changes.set(input, thisChange());
       const patches = options.patches(input, queryClient);
       const undo = patches.map((patch) => inverse(queryClient, patch));
+      const same = patches.flatMap((patch, index) => {
+        const before = undo[index];
+        return before && changesNothing(patch, before) ? [patch.id] : [];
+      });
       const open = patches.flatMap(({ id }) =>
         cachedIssue(queryClient, id)?.resolved_at === null ? [id] : [],
       );
@@ -205,7 +220,7 @@ function useIssueWrite<Input extends object, Answer>(options: {
         pending.add(patch);
         applyPatch(queryClient, patch);
       }
-      return { patches, undo, open };
+      return { patches, undo, open, same };
     },
     onError: (error, input, written) => {
       if (written) settle(written, written.undo);
@@ -215,7 +230,10 @@ function useIssueWrite<Input extends object, Answer>(options: {
     },
     onSuccess: (answer, input, written) => {
       const change = changes.get(input);
-      if (change && options.told) tellChange(change, options.told(answer, input, written.open));
+      if (change && options.told) {
+        const { ids = [], ...told } = options.told(answer, input, written.open);
+        tellChange(change, { ...told, ids: ids.filter((id) => !written.same.includes(id)) });
+      }
       const known = options.answer?.(answer);
       settle(written, known ?? []);
       const unchanged = options.unchanged?.(answer) ?? [];

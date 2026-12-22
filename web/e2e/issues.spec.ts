@@ -198,7 +198,7 @@ test("takes a change of several issues back, except where somebody else went on"
   await api.patch(`/issues/${second.id}`, { priority: "low" });
 
   await bar.getByRole("button", { name: "Clear selection" }).click();
-  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("Control+z");
   await expect(page.getByText("2 of 3 changed back")).toBeVisible();
   await expect(page.getByText(`${project.key}-2: changed by you since`)).toBeVisible();
   const priorities = await Promise.all(

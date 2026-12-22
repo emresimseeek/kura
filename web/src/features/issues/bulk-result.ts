@@ -12,6 +12,9 @@ export function reportFailed({ failed }: BulkResult) {
   toast.error(t("issues.bulk.failed", { count: failed.length, detail }));
 }
 
+/** So that the message goes away when the key brings the issues back. */
+export const trashToast = (ids: string[]) => `trash-${ids[0]}`;
+
 /** Moves several issues to the trash, says so and offers to bring them back. */
 export function useTrashIssues(): (ids: string[]) => Promise<void> {
   const bulk = useBulkIssues();
@@ -25,6 +28,7 @@ export function useTrashIssues(): (ids: string[]) => Promise<void> {
     const undo = () =>
       void bulk.mutateAsync({ ids, action: "restore" }).then(reportFailed, () => {});
     toast.success(t("issues.bulk.trashed", { count: ids.length }), {
+      id: trashToast(ids),
       action: { label: t("issues.action.undo"), onClick: undo },
     });
   };

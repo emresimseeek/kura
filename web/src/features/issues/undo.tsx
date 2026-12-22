@@ -10,6 +10,7 @@ import type { Person, UndoSkipped } from "@/api/types";
 import { useWorkspace } from "@/features/shell";
 import { isFocusTaken, useShortcut } from "@/hooks/use-shortcut";
 import { type MessageKey, t } from "@/i18n";
+import { trashToast } from "./bulk-result";
 
 const names: Record<string, Extract<MessageKey, `issues.field.${string}`>> = {
   title: "issues.field.title",
@@ -59,6 +60,7 @@ export function useUndoLast(): (change?: Change) => void {
     const [first] = changed;
     const [stays] = skipped;
     if (!first && !stays) return void toast(t("issues.undo.nothing"));
+    if (change.trashed.length > 0) toast.dismiss(trashToast(change.trashed));
     if (!stays) {
       const count = changed.length;
       if (change.trashed.length > 0) {

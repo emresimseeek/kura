@@ -59,6 +59,7 @@ export function BulkBar({
   return (
     <section
       aria-label={t("issues.bulk.label")}
+      data-bulk-bar=""
       // With little room the changes stand in a line of their own that scrolls.
       className={cn(
         "absolute inset-x-(--gutter) bottom-4 z-30 mx-auto flex w-fit max-w-[calc(100%-2*var(--gutter))] flex-wrap items-center gap-1 rounded-lg border bg-popover p-1.5 shadow-lg",

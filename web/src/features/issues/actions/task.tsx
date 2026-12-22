@@ -14,7 +14,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { reportFailed, useTrashIssues } from "../bulk-result";
+import { reportFailed, trashToast, useTrashIssues } from "../bulk-result";
 import { openIssue } from "../open-issue";
 import { IssuePicker } from "../property-pickers";
 import { ChangePicker, type IssueChange } from "./change-picker";
@@ -194,6 +194,7 @@ function TrashDialog({
     } else {
       await remove.mutateAsync({ id: first.id });
       toast.success(t("issues.trash.done", { key: first.key }), {
+        id: trashToast([first.id]),
         action: { label: t("issues.action.undo"), onClick: () => restore.mutate(first.id) },
       });
     }
