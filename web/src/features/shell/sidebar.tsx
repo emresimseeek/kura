@@ -9,13 +9,14 @@ import {
   Lock,
   Plus,
   Search,
+  Settings,
   SquarePen,
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
 import { useUnreadCount } from "@/api/notifications";
-import { useProjects } from "@/api/projects";
+import { canManageProject, useProjects } from "@/api/projects";
 import type { Project } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
@@ -51,8 +52,8 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
 
   return (
     <>
-      <div className="flex h-11 shrink-0 items-center gap-1 px-2">
-        <LogoMark className="mx-1.5" />
+      <div className="flex h-11 shrink-0 items-center gap-1 px-4">
+        <LogoMark />
         <div className="min-w-0 flex-1">
           <WorkspaceSwitcher />
         </div>
@@ -146,7 +147,7 @@ function ProjectList() {
 
   return (
     <section className="mt-4">
-      <div className="mb-0.5 flex h-7 items-center pl-2">
+      <div className="mb-0.5 flex h-7 items-center px-2">
         <h2 className="font-medium text-muted-foreground text-xs">
           <Link
             to="/w/$slug/projects"
@@ -159,7 +160,8 @@ function ProjectList() {
         {access.writeShared && (
           <IconButton
             size="icon-xs"
-            className="ml-auto"
+            edge="end"
+            className="ml-auto text-muted-foreground"
             label={t("common.project.new")}
             onClick={() => setCreating(true)}
           >
@@ -199,7 +201,7 @@ function ProjectItem({ project }: { project: Project }) {
 
   return (
     <li>
-      <div className="flex items-center">
+      <div className="flex items-center gap-1 pr-2">
         <Link
           to="/w/$slug/p/$projectKey"
           params={params}
@@ -219,6 +221,8 @@ function ProjectItem({ project }: { project: Project }) {
         <Button
           variant="ghost"
           size="icon-xs"
+          edge="end"
+          className="text-muted-foreground"
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
           aria-label={t("common.nav.expand", { name: project.name })}
@@ -240,6 +244,18 @@ function ProjectItem({ project }: { project: Project }) {
               </Link>
             </li>
           ))}
+          {canManageProject(project) && (
+            <li>
+              <Link
+                to="/settings/w/$slug/p/$projectKey/general"
+                params={params}
+                className={navItem}
+              >
+                <Settings aria-hidden="true" />
+                {t("common.nav.settings")}
+              </Link>
+            </li>
+          )}
         </ul>
       )}
     </li>

@@ -32,7 +32,7 @@ export function UserMenu() {
         aria-label={`${t("common.user.menu")}: ${account.name}`}
         className={navItem}
       >
-        <UserAvatar user={account} size="sm" decorative />
+        <UserAvatar user={account} size="xs" decorative />
         <span className="truncate">{account.name}</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="w-56">

@@ -62,13 +62,13 @@ export default function WorkspaceHome() {
       >
         {(project, handle) => (
           <>
-            {sortable && <span className="flex w-8 shrink-0 justify-end">{handle}</span>}
+            {sortable && <span className="ml-4 w-5 shrink-0">{handle}</span>}
             <Link
               to="/w/$slug/p/$projectKey"
               params={{ slug: workspace.slug, projectKey: project.key }}
               className={cn(
-                "flex h-9 min-w-0 flex-1 items-center gap-3 rounded-none px-4 focus-visible:ring-inset",
-                sortable && "pl-2",
+                "flex h-9 min-w-0 flex-1 items-center gap-2 rounded-none px-4 focus-visible:ring-inset",
+                sortable && "pl-1",
               )}
             >
               <ProjectIcon project={project} />
