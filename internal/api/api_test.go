@@ -144,6 +144,9 @@ func (w *world) build() {
 		"git-accounts":  account.ID,
 		"project-repos": must(s.ConnectProjectRepo(ctx, a, p.ID, service.ProjectRepoInput{AccountID: account.ID, ExternalID: repo.ID()}))(t).ID,
 	}
+	w.ids["changes"] = store.NewID()
+	w.sql(`INSERT INTO git_changes (id, repo_id, number, title, url, state, changed_at, created_at) SELECT ?, repo_id, 1, 'Faster lists', 'https://example.com/pull/1', 'open', 1, 1 FROM project_repos`, w.ids["changes"])
+	w.sql(`INSERT INTO git_change_issues (change_id, issue_id, found_in, created_at) VALUES (?, ?, 'title', 1)`, w.ids["changes"], one.ID)
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:]}
 }

@@ -20,6 +20,8 @@ func TestNoGitHub(t *testing.T) {
 		{"PATCH", "/project-repos/" + unknownID, obj{"follows_releases": true}},
 		{"DELETE", "/project-repos/" + unknownID, nil},
 		{"POST", "/project-repos/" + unknownID + "/read", nil},
+		{"POST", "/changes/" + unknownID + "/issues/" + unknownID, nil},
+		{"DELETE", "/changes/" + unknownID + "/issues/" + unknownID, nil},
 	} {
 		c.send(t, r.method, r.path, r.body).refused(t, 404, "not_found")
 		nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")

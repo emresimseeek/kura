@@ -921,7 +921,8 @@ A workspace connects GitHub accounts, and a project then follows repositories of
 | PATCH, DELETE `/project-repos/{id}` | `{branch, follows_releases, release_source, take_past, opened_status_id, merged_status_id}` | ProjectRepo |
 | POST `/project-repos/{id}/read` | | ProjectRepo |
 | GET `/projects/{id}/code`, `/releases/{id}/code` | | Code |
-| POST, DELETE `/changes/{id}/issues/{issue}` | | CodeChange |
+| POST `/changes/{id}/issues/{issue}` | | CodeChange |
+| DELETE `/changes/{id}/issues/{issue}` | | 204 |
 | GET `/git/github/created`, `/git/github/installed` | | redirect to the settings, with `?account=ID` or `?error=CODE` |
 | POST `/git/github/{account}/events` | a message of GitHub | 204 |
 
