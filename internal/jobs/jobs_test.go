@@ -321,21 +321,29 @@ func (w *world) wakes() {
 		before = len(all)
 	}
 	is := w.issue(service.IssueInput{})
-	name := func(times int) {
+	name := func(by service.Actor, times int) {
 		for range times {
-			_, err := w.AddComment(ctx, one, is.ID, "", "[@Two](/u/"+two.UserID+")", "")
+			_, err := w.AddComment(ctx, by, is.ID, "", "[@Two](/u/"+two.UserID+")", "")
 			w.ok(err)
 			time.Sleep(time.Second)
 		}
 	}
-	name(12)
+	name(one, 12)
 	woken("one issue", 10)
 	time.Sleep(23 * time.Hour)
-	name(1)
+	name(one, 1)
 	woken("the same day", 0)
 	time.Sleep(time.Hour)
-	name(1)
+	name(one, 1)
 	woken("a day later", 1)
+	// The key of a person counts too, because an agent may be using it.
+	key := w.owner
+	key.Via, key.KeyID, key.Scopes = "api", "key", []string{"read", "write"}
+	name(key, 12)
+	woken("a person with a key", 10)
+	name(w.owner, 1)
+	name(key, 1)
+	woken("after the person came by", 2)
 
 	time.Sleep(time.Hour)
 	var last service.IssueDetail
