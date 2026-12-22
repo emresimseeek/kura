@@ -646,6 +646,33 @@ func TestGitLease(t *testing.T) {
 	})
 }
 
+// With release_auto a pre-release takes the finished issues once it becomes final, whenever
+// that is seen.
+func TestPromotedReleaseTakesFinishedIssues(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(true)}))(t)
+		is := e.issue("Without code", IssueInput{})
+		for _, between := range []bool{true, false} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			repo.Release(githubtest.Release{Tag: "v1.1.0"})
+			e.sql(`UPDATE issues SET status_id = ?, resolved_at = ? WHERE id = ?`, e.p.status("Done"), fake.Now().Add(time.Second).UnixMilli(), is.ID)
+			id := repo.Release(githubtest.Release{Tag: "v1.2.0", Prerelease: true})
+			if between {
+				if r.look(); len(r.load(is.ID).ReleaseIDs) != 0 {
+					t.Error("the pre-release took it")
+				}
+			}
+			repo.Edit(id, "", "", false)
+			r.look()
+			if got := r.sees(is.ID); !strings.HasSuffix(got, "in v1.2.0") || !strings.Contains(r.state(), is.Key+" Without code") {
+				t.Errorf("seen in between %v: %s\n%s", between, got, r.state())
+			}
+		}
+	})
+}
+
 func TestNextPlannedRelease(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

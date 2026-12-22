@@ -292,6 +292,10 @@ func (s *Service) takeRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, 
 		} else if now := deref(row.SHA); now != deref(known.SHA) {
 			moved = tagMoved(p, &row, deref(known.SHA))
 		}
+		if row.Prerelease != known.Prerelease {
+			// It counts from another version now, and a final one takes its issues.
+			row.Code = "waiting"
+		}
 		// One that was deleted here comes back only with the past.
 		back := pr.takesPast() && known.ReleaseID == nil
 		events, err := s.placeRelease(ctx, q, p, known, row, back, quiet || back)
@@ -372,6 +376,23 @@ func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known
 	settled, err := s.settleEntry(ctx, q, p, *row.ReleaseID, ships, quiet)
 	if err != nil {
 		return nil, err
+	}
+	if known != nil && known.out() && known.ReleaseID != nil && known.Prerelease && !row.Prerelease && row.out() && p.ReleaseAuto {
+		// It came out as a pre-release, which takes none.
+		own, err := loadRelease(ctx, q, *row.ReleaseID)
+		if err != nil {
+			return nil, err
+		}
+		joined, err := joinSinceLast(ctx, q, p, own, *row.PublishedAt)
+		if err != nil {
+			return nil, err
+		}
+		if len(joined) > 0 {
+			if joined, err = redraftNotes(ctx, q, p, own.ID, joined); err != nil {
+				return nil, err
+			}
+		}
+		settled = append(settled, joined...)
 	}
 	if created != nil {
 		// What it began with is no change.

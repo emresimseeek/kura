@@ -362,6 +362,12 @@ func TestReleasesWheneverTheyAreSeen(t *testing.T) {
 		{"code of one issue in two releases", nil, func(w world) []func() {
 			return []func(){merge(w, w.key+" Lists", "a"), release(w, "v1.1.0"), merge(w, w.key+" Rest", "b"), release(w, "v1.2.0")}
 		}, []string{"One is Done", "\n  in v1.1.0"}},
+		{"a pre-release that becomes final", nil, func(w world) []func() {
+			var id int64
+			return []func(){merge(w, w.key+" Lists", "a"), func() { w.repo.Release(githubtest.Release{Tag: "v1.1.0-rc.1", Prerelease: true}) },
+				merge(w, "Last repair", "b"), func() { id = w.repo.Release(githubtest.Release{Tag: "v1.1.0", Prerelease: true}) },
+				func() { w.repo.Edit(id, "", "", false) }}
+		}, []string{`changes ["Last repair" "NOVA-1 Lists"]`, "compare/v1.0.0...v1.1.0\"", "One is Done", "\n  in v1.1.0"}},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			each(t, func(t *testing.T, e *env) {

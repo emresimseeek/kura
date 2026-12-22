@@ -995,7 +995,7 @@ Pull requests and commits are linked to the issues that they are about.
 - One entry of `Code` is a merged pull request, or a commit on the branch that came without one. Everything after
   the last final release belongs to the next planned release, or stands alone in `/projects/{id}/code`. When a
   release comes out, its list is written once: from the version before it, by number and not by date, to its
-  tag. A pre-release counts from the version before it.
+  tag. A pre-release counts from the version before it, and is listed anew when it becomes final.
 - `state` says why there is no list: `none` when the project follows no releases, or the release is not at GitHub
   or from long before the connection; `waiting` while it was not read; `unrelated` when there is no common
   history; `later` when the code goes to a planned release before this one. With `cut` there are more than 2,000,

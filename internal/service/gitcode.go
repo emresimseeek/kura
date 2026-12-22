@@ -775,27 +775,25 @@ func (s *Service) codeListed(ctx context.Context, q *store.Q, p Project, r gitRe
 	if err != nil || len(events) == 0 {
 		return err
 	}
-	own, err := loadRelease(ctx, q, id)
-	if err != nil {
+	if events, err = redraftNotes(ctx, q, p, id, events); err != nil || quiet {
 		return err
 	}
-	if own.NotesFrom == "draft" || own.NotesFrom == "own" && strings.TrimSpace(own.Notes) == "" {
-		// They were made before the issues were known.
-		notes, err := draftNotes(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		if notes != "" && notes != own.Notes {
-			if err := q.Exec(ctx, `UPDATE releases SET notes = ?, notes_from = 'draft' WHERE id = ?`, notes, id); err != nil {
-				return err
-			}
-			events = append(events, releaseEvent(p, id, "release.updated").changed("notes", nil, nil))
-		}
-	}
-	if quiet {
-		return nil
-	}
 	return s.record(ctx, q, systemActor, events...)
+}
+
+// redraftNotes makes the notes of a release anew that Kura made before its issues were
+// known, and adds that to events.
+func redraftNotes(ctx context.Context, q *store.Q, p Project, id string, events []Event) ([]Event, error) {
+	own, err := loadRelease(ctx, q, id)
+	if err != nil || own.NotesFrom != "draft" && (own.NotesFrom != "own" || strings.TrimSpace(own.Notes) != "") {
+		return events, err
+	}
+	notes, err := draftNotes(ctx, q, id)
+	if err != nil || notes == "" || notes == own.Notes {
+		return events, err
+	}
+	return append(events, releaseEvent(p, id, "release.updated").changed("notes", nil, nil)),
+		q.Exec(ctx, `UPDATE releases SET notes = ?, notes_from = 'draft' WHERE id = ?`, notes, id)
 }
 
 // askAboutChange has the repository of a change read soon.
