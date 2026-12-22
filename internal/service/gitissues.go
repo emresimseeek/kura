@@ -559,8 +559,9 @@ func (s *Service) gitHome(ctx context.Context, q *store.Q, link string) (h gitHo
 		return h, err
 	}
 	err = q.Get(ctx, &h, `SELECT p.*, pr.id AS link, gr.name AS repo, gr.id AS repo_id, pr.enabled, pr.enabled AND pr.follows_issues AND p.archived_at IS NULL AS follows,
-		COALESCE(pr.issues_from, 0) AS issues_from, COALESCE((SELECT u.time_zone FROM users u WHERE u.id = pr.created_by), 'UTC') AS zone
-		FROM project_repos pr JOIN projects p ON p.id = pr.project_id JOIN git_repos gr ON gr.id = pr.repo_id WHERE pr.id = ?`, link)
+		COALESCE(pr.issues_from, 0) AS issues_from, COALESCE(o.time_zone, u.time_zone, 'UTC') AS zone
+		FROM project_repos pr JOIN projects p ON p.id = pr.project_id JOIN git_repos gr ON gr.id = pr.repo_id
+		LEFT JOIN users u ON u.id = pr.created_by LEFT JOIN users o ON o.id = u.owner_id WHERE pr.id = ?`, link)
 	return h, orMissing(err)
 }
 

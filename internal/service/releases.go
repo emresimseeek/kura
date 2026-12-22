@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -191,7 +192,7 @@ func saveRelease(ctx context.Context, q *store.Q, a Actor, p Project, r *Release
 	}
 	if at := r.link; at != nil && at.out() && r.State != "planned" {
 		if before.State == "planned" {
-			r.ReleasedAt, r.ReleaseDate = at.PublishedAt, new(gitDay(*at.PublishedAt))
+			r.ReleasedAt, r.ReleaseDate = at.PublishedAt, cmp.Or(at.PublishedDay, r.ReleaseDate)
 		} else if deref(r.ReleaseDate) != deref(before.ReleaseDate) {
 			return nil, errReleaseDate
 		}

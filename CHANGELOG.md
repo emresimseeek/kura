@@ -37,6 +37,11 @@ All notable changes are listed here. The format follows
 - The history of an issue that moves to another project names its new status when that is of another category, and its
   new type when that has another name.
 
+### Fixed
+
+- A release from GitHub has the day on which it came out where the person lives who connected the repository, and no
+  longer the day in UTC, which around midnight was the one before or after. Dates that stand wrong are corrected after the update.
+
 ## [1.4.0] - 2026-12-23
 
 ### Added

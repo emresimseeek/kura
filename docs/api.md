@@ -937,7 +937,9 @@ Where a project follows the releases of a GitHub repository, they come by themse
   tag or title, it is matched anew, and the one that it no longer means stays planned.
 - `git` is what GitHub says, or `null`. `gone` means that it is no longer there, and nothing else changes here
   then. A pre-release never collects finished issues. `compare_url` is `null` until the code was read.
-- The date is that of GitHub, in UTC. Another `release_date` is refused with 409 `from_github`.
+- The date is the day on which it was published, in the time zone of the person who connected the repository (for an
+  agent that of its owner, `UTC` when that person is gone). It is decided once: when the person changes the time zone
+  later, only releases that come after that go by the new one. Another `release_date` is refused with 409 `from_github`.
 - `notes_from` says who wrote the notes: somebody here (`own`), Kura from the finished issues (`draft`), or
   `github`. Only the last two follow GitHub. When somebody wrote others here, `other_notes` has those of GitHub,
   and a PATCH with `notes_from: "github"` takes them. Emptying the notes does the same. 409 `not_on_github` when

@@ -158,3 +158,8 @@ UPDATE git_change_issues SET by_key = TRUE WHERE found_in IN ('address', 'hand')
 -- When the duplicate was finished together with this link, as in resolved_at of the
 -- issue. It is no longer the same once the issue was opened again.
 ALTER TABLE issue_links ADD COLUMN resolved_at BIGINT;
+
+-- The date of a release: the day of published_at where the person lives who connected the
+-- repository. Kept, so that it does not move with that person. The server fills it in for
+-- rows from before, because a time zone needs its rules.
+ALTER TABLE git_releases ADD COLUMN published_day TEXT;

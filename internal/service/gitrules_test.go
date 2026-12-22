@@ -135,7 +135,7 @@ func TestMissingReleases(t *testing.T) {
 
 func TestSettleRelease(t *testing.T) {
 	const out = int64(1_700_000_000_000) // 2023-11-14
-	public := gitRelease{PublishedAt: new(out), Notes: "Theirs\r\nmore"}
+	public := gitRelease{PublishedAt: new(out), PublishedDay: new("2023-11-14"), Notes: "Theirs\r\nmore"}
 	planned := Release{State: "planned", NotesFrom: "own", ReleaseDate: new("2030-01-01")}
 
 	got := settleRelease(planned, public)
@@ -327,6 +327,42 @@ func TestIsSettled(t *testing.T) {
 	} {
 		if got := isSettled(x.commits, "main", start); got != x.want {
 			t.Errorf("%s: got %v", x.name, got)
+		}
+	}
+}
+
+func TestPublishedDay(t *testing.T) {
+	at := func(text string) *int64 { return new(moment(t, text).UnixMilli()) }
+	for _, x := range []struct{ out, zone, want string }{
+		{"2027-03-01T20:59:59Z", "Europe/Istanbul", "2027-03-01"},
+		{"2027-03-01T21:00:00Z", "Europe/Istanbul", "2027-03-02"},
+		{"2027-03-02T04:59:59Z", "America/New_York", "2027-03-01"},
+		{"2027-03-02T05:00:00Z", "America/New_York", "2027-03-02"},
+	} {
+		if got := publishedDay(nil, gitRelease{PublishedAt: at(x.out)}, x.zone); deref(got) != x.want {
+			t.Errorf("%s in %s: got %s, want %s", x.out, x.zone, deref(got), x.want)
+		}
+	}
+
+	known := gitRelease{PublishedAt: at("2027-03-01T21:30:00Z"), PublishedDay: new("2027-03-02")}
+	if got := publishedDay(&known, gitRelease{PublishedAt: known.PublishedAt}, "UTC"); deref(got) != "2027-03-02" {
+		t.Errorf("the day moved with the person: %s", deref(got))
+	}
+	if got := publishedDay(&known, gitRelease{PublishedAt: at("2027-03-05T21:30:00Z")}, "UTC"); deref(got) != "2027-03-05" {
+		t.Errorf("published anew: %s", deref(got))
+	}
+	if got := publishedDay(&known, gitRelease{Draft: true}, "UTC"); got != nil {
+		t.Errorf("a draft has a day: %s", *got)
+	}
+
+	for _, x := range []struct{ name, state, date, want string }{
+		{"the day in UTC", "released", "2027-03-01", "2027-03-02"},
+		{"archived since", "archived", "2027-03-01", "2027-03-02"},
+		{"chosen by somebody", "released", "2027-02-01", "2027-02-01"},
+		{"taken back", "planned", "2027-03-01", "2027-03-01"},
+	} {
+		if got := correctedDate(Release{State: x.state, ReleaseDate: &x.date}, known); deref(got) != x.want {
+			t.Errorf("%s: got %s, want %s", x.name, deref(got), x.want)
 		}
 	}
 }

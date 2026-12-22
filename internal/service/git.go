@@ -414,6 +414,7 @@ type gitRelease struct {
 	Draft         bool    `db:"draft"`
 	Prerelease    bool    `db:"prerelease"`
 	PublishedAt   *int64  `db:"published_at"`
+	PublishedDay  *string `db:"published_day"`
 	ChangedAt     int64   `db:"changed_at"`
 	GoneAt        *int64  `db:"gone_at"`
 	BuildState    *string `db:"build_state"`

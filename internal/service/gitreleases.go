@@ -366,12 +366,17 @@ func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known
 			row.Code = "waiting"
 		}
 	}
+	zone, err := connectorZone(ctx, q, row.ProjectRepoID)
+	if err != nil {
+		return nil, err
+	}
+	row.PublishedDay = publishedDay(known, row, zone)
 	if known == nil {
-		err = q.Insert(ctx, "git_releases", "id, project_repo_id, release_id, external_id, tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, code, created_at",
-			row.ID, row.ProjectRepoID, row.ReleaseID, row.ExternalID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt)
+		err = q.Insert(ctx, "git_releases", "id, project_repo_id, release_id, external_id, tag, sha, title, notes, url, draft, prerelease, published_at, published_day, changed_at, gone_at, code, created_at",
+			row.ID, row.ProjectRepoID, row.ReleaseID, row.ExternalID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.PublishedDay, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt)
 	} else {
-		err = q.Exec(ctx, `UPDATE git_releases SET release_id = ?, tag = ?, sha = ?, title = ?, notes = ?, url = ?, draft = ?, prerelease = ?, published_at = ?, changed_at = ?, gone_at = ?, code = ?, created_at = ? WHERE id = ?`,
-			row.ReleaseID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt, row.ID)
+		err = q.Exec(ctx, `UPDATE git_releases SET release_id = ?, tag = ?, sha = ?, title = ?, notes = ?, url = ?, draft = ?, prerelease = ?, published_at = ?, published_day = ?, changed_at = ?, gone_at = ?, code = ?, created_at = ? WHERE id = ?`,
+			row.ReleaseID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.PublishedDay, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt, row.ID)
 	}
 	if err != nil || row.ReleaseID == nil {
 		return nil, err
@@ -816,6 +821,63 @@ func (s *Service) finishPast(ctx context.Context, v *gitVisit, pr ProjectRepo) e
 		v.touch(p.ID)
 		return []Event{projectEvent(p, "release.taken_over").changed("", nil, new(fmt.Sprint(n)))}, false, nil
 	})
+}
+
+// DateReleases gives a day to what was published before days were kept, and corrects the
+// dates that came from it. It needs nothing from GitHub, so it also reaches repositories
+// that say nothing new or are disconnected. Every row is done once, and nobody is told:
+// open browsers only load the project again.
+func (s *Service) DateReleases(ctx context.Context) error {
+	const undated = ` FROM git_releases g JOIN project_repos pr ON pr.id = g.project_repo_id WHERE g.published_at IS NOT NULL AND g.published_day IS NULL`
+	var projects []Project
+	if err := s.DB.Q().Select(ctx, &projects, `SELECT * FROM projects WHERE id IN (SELECT pr.project_id`+undated+`) ORDER BY id`); err != nil {
+		return err
+	}
+	for _, p := range projects {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := lockWork(ctx, q, p.WorkspaceID, p.ID); err != nil {
+				return orMissing(err)
+			}
+			var rows []gitRelease
+			if err := q.Select(ctx, &rows, `SELECT g.*`+undated+` AND pr.project_id = ? ORDER BY g.id`, p.ID); err != nil {
+				return err
+			}
+			corrected := false
+			for _, g := range rows {
+				zone, err := connectorZone(ctx, q, g.ProjectRepoID)
+				if err != nil {
+					return err
+				}
+				g.PublishedDay = publishedDay(nil, g, zone)
+				if err := q.Exec(ctx, `UPDATE git_releases SET published_day = ? WHERE id = ?`, g.PublishedDay, g.ID); err != nil {
+					return err
+				}
+				if g.ReleaseID == nil {
+					continue
+				}
+				own, err := loadRelease(ctx, q, *g.ReleaseID)
+				if err != nil {
+					return err
+				}
+				if own.link == nil || own.link.ID != g.ID {
+					continue
+				}
+				if day := correctedDate(own, g); deref(day) != deref(own.ReleaseDate) {
+					if err := q.Exec(ctx, `UPDATE releases SET release_date = ? WHERE id = ?`, day, own.ID); err != nil {
+						return err
+					}
+					corrected = true
+				}
+			}
+			if !corrected {
+				return nil
+			}
+			return s.announce(ctx, q, systemActor, projectEvent(p, "repository.read"))
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Messages

@@ -240,7 +240,7 @@ func (s *Service) advance(ctx context.Context, q *store.Q, pr ProjectRepo, m due
 	a := systemActor
 	a.Quiet = quiet
 	// The start date is a day where the person lives who connected the two.
-	if err := q.Get(ctx, &a.Zone, `SELECT COALESCE((SELECT u.time_zone FROM project_repos pr JOIN users u ON u.id = pr.created_by WHERE pr.id = ?), 'UTC')`, pr.ID); err != nil {
+	if a.Zone, err = connectorZone(ctx, q, pr.ID); err != nil {
 		return false, err
 	}
 	if err := s.record(ctx, q, a, issueEvent(p, is.ID, "issue.updated").changed("pull_"+step, nil, &m.URL)); err != nil {

@@ -179,7 +179,7 @@ thing is renamed.
 | `git_repos` | id, workspace_id, account_id (null once the account is disconnected), external_id, name, private, default_branch, branch (null follows the default one), head, build_state (`running`, `passed`, `failed`), build_url, state (`ok`, `no_access`), etags (JSON), pulls_until, read_at, listed_at, next_read_at, asked_at, locked_until, failures, failing_since, last_error, last_message_at, created_at; unique (workspace_id, external_id) |
 | `git_repo_names` | (workspace_id, name) PK, repo_id. Former names, in lower case, so that old addresses still find it |
 | `project_repos` | id, project_id, repo_id, enabled, known_until, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, follows_issues, issues_from, issues_choice (JSON), issues_past (as past), issues_done, issues_total, issues_until, comments_until, issues_listed_at, created_by, created_at; unique (project_id, repo_id) |
-| `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
+| `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, published_day, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
 | `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, created_at; unique (repo_id, number) and (repo_id, sha) |
 | `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), due (`opened`, `merged`: the movement that is still to come), refused, removed, created_by, by_key (only an API key brought the two together, which is no proof before done), created_at |
 | `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
@@ -197,6 +197,10 @@ thing is renamed.
 - A row of `git_releases` without a release is one that was deleted here, or that came out before the connection
   when the past was not wanted, or a draft that was deleted before Kura heard of it. The row keeps it from coming
   back, and so does one of `git_change_issues` with `removed`.
+- `published_day` is the date of the release: the day of `published_at` in the time zone of `project_repos.created_by`, of
+  the owner when that is an agent, and in UTC when there is nobody. It is decided once and changes only with `published_at`,
+  so no date moves when that person changes the time zone. Null for a draft, and for a row of 1.4 until the server
+  has filled it in after the update, which also corrects a `release_date` that was the day in UTC.
 - `notes_from` says who wrote the notes of a release: a person, Kura from the finished issues, or GitHub.
   Only the last two follow GitHub.
 - `issue_urls.change_id` is the pull request or commit behind an address. The row of a pull request has the title

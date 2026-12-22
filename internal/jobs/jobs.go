@@ -110,6 +110,7 @@ func read(ctx context.Context, s *service.Service) {
 	for ctx.Err() == nil {
 		if time.Since(watched) >= watchEvery {
 			watched = time.Now()
+			try(ctx, s, "days of releases", s.DateReleases)
 			try(ctx, s, "accounts of repositories", s.WatchGitAccounts)
 		}
 		try(ctx, s, "repositories", s.ReadGitRepos)

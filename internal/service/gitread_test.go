@@ -314,6 +314,79 @@ func TestGitTakesThePast(t *testing.T) {
 	})
 }
 
+// The date of a release is the day where the person lives who connected the repository.
+func TestGitReleaseDay(t *testing.T) {
+	for _, x := range []struct {
+		zone string
+		// wait brings the clock, which begins on 10 March at 12:00 UTC, close to midnight.
+		wait                      time.Duration
+		first, utc, second, later string
+	}{
+		{"Europe/Istanbul", 9*time.Hour + 30*time.Minute, "2026-03-11", "2026-03-10", "2026-03-12", "2026-03-12"},
+		{"America/New_York", 14 * time.Hour, "2026-03-10", "2026-03-11", "2026-03-11", "2026-03-13"},
+	} {
+		t.Run(x.zone, func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				ctx, fake := t.Context(), githubtest.New()
+				repo := fake.NewRepo("nova-works/rocket", true)
+				fake.Pass(x.wait)
+				first := repo.Release(githubtest.Release{Tag: "v1.0.0"})
+				r := e.follow(fake, fake.NewApp("nova-works"), repo, fake.Now(), "waiting")
+				dates := func(when string, want ...string) {
+					t.Helper()
+					var got []string
+					e.ok(e.DB.Q().Select(ctx, &got, `SELECT release_date FROM releases ORDER BY name`))
+					if !slices.Equal(got, want) {
+						t.Errorf("%s: got %v, want %v", when, got, want)
+					}
+				}
+				// An agent lives where its owner does.
+				e.sql(`UPDATE users SET time_zone = ? WHERE id = ?`, x.zone, e.owner.UserID)
+				e.sql(`UPDATE project_repos SET created_by = ?`, e.agent(e.owner, "Builder").UserID)
+
+				// The right day was given here by hand, and connecting leaves it.
+				mine := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("v1.0.0"), State: ptr("released"), ReleaseDate: &x.first}))(t)
+				r.look()
+				dates("connected", x.first)
+				fake.Pass(24 * time.Hour)
+				repo.Release(githubtest.Release{Tag: "v1.1.0"})
+				r.look()
+				dates("followed", x.first, x.second)
+
+				// Somebody who moves takes no old date along.
+				e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, e.owner.UserID)
+				repo.Edit(first, "", "Better", false)
+				fake.Pass(24 * time.Hour)
+				repo.Release(githubtest.Release{Tag: "v1.2.0"})
+				r.look()
+				dates("moved", x.first, x.second, x.later)
+				e.refused(skip(e.UpdateRelease(ctx, e.owner, mine.ID, ReleaseInput{ReleaseDate: &x.utc})), "from_github")
+				must(e.UpdateRelease(ctx, e.owner, mine.ID, ReleaseInput{State: ptr("planned"), ReleaseDate: ptr("2030-01-01")}))(t)
+				must(e.UpdateRelease(ctx, e.owner, mine.ID, ReleaseInput{State: ptr("released")}))(t)
+				dates("released again", x.first, x.second, x.later)
+
+				// As 1.4 left it.
+				e.sql(`UPDATE users SET time_zone = ? WHERE id = ?`, x.zone, e.owner.UserID)
+				e.sql(`DELETE FROM releases WHERE id <> ?`, mine.ID)
+				e.sql(`UPDATE git_releases SET published_day = NULL`)
+				e.sql(`UPDATE releases SET release_date = ?`, x.utc)
+				events := e.count(`SELECT COUNT(*) FROM events`)
+				e.ok(e.DateReleases(ctx))
+				dates("corrected", x.first)
+				if e.count(`SELECT COUNT(*) FROM events`) != events {
+					t.Error("the correction was told")
+				}
+				e.sql(`UPDATE users SET time_zone = 'UTC' WHERE id = ?`, e.owner.UserID)
+				e.ok(e.DateReleases(ctx))
+				dates("only once", x.first)
+				if n := e.count(`SELECT COUNT(*) FROM git_releases WHERE published_day IS NULL`); n != 0 {
+					t.Errorf("%d without a day", n)
+				}
+			})
+		})
+	}
+}
+
 func TestGitReleaseGone(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

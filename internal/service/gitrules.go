@@ -260,7 +260,9 @@ func settleRelease(own Release, at gitRelease) settled {
 			out.State = "released"
 		}
 		out.ReleasedAt = at.PublishedAt
-		out.ReleaseDate = optional(gitDay(*at.PublishedAt))
+		if at.PublishedDay != nil {
+			out.ReleaseDate = at.PublishedDay
+		}
 	}
 	notes := strings.ReplaceAll(at.Notes, "\r\n", "\n")
 	theirs := strings.TrimSpace(notes)
@@ -275,9 +277,30 @@ func settleRelease(own Release, at gitRelease) settled {
 	return out
 }
 
-// gitDay is the date of a release. It is the same on every server, so it does not
-// go by where anybody lives.
-func gitDay(at int64) string { return time.UnixMilli(at).UTC().Format(time.DateOnly) }
+// publishedDay is the date of a release: the day on which it came out where the person
+// lives who connected the repository. It is decided once and then kept in the row, so
+// that no old date moves when that person changes the time zone or somebody else connects
+// the repository again. Only another time at GitHub decides it anew. known is what row
+// was before, or nil.
+func publishedDay(known *gitRelease, row gitRelease, zone string) *string {
+	if row.PublishedAt == nil {
+		return nil
+	}
+	if known != nil && known.PublishedDay != nil && known.PublishedAt != nil && *known.PublishedAt == *row.PublishedAt {
+		return known.PublishedDay
+	}
+	return new(dayIn(time.UnixMilli(*row.PublishedAt), zone))
+}
+
+// correctedDate is the date of a release here once the day of the leading row at is
+// known, for one that got the day in UTC from Kura 1.4. A date that is not that one was
+// chosen by somebody and stays, and so does that of a planned release.
+func correctedDate(own Release, at gitRelease) *string {
+	if own.State == "planned" || at.PublishedAt == nil || deref(own.ReleaseDate) != dayIn(time.UnixMilli(*at.PublishedAt), "UTC") {
+		return own.ReleaseDate
+	}
+	return at.PublishedDay
+}
 
 // unixMilli is a time as it is stored, and 0 for none.
 func unixMilli(t time.Time) int64 {
