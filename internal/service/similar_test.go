@@ -154,6 +154,15 @@ func TestCloseDuplicate(t *testing.T) {
 		_, err = e.CloseDuplicate(ctx, e.join("Vera", "viewer"), four.ID, "duplicates", away.ID)
 		e.refused(err, "forbidden")
 
+		// A key cannot finish an issue as a duplicate and then take away that it is one.
+		key, five := e.key(e.owner, "", []string{ScopeRead, ScopeWrite, ScopeDelete}), e.issue("Five", IssueInput{})
+		link = must(e.CloseDuplicate(ctx, key, five.ID, "duplicates", one.ID))(t)
+		e.refused(e.UnlinkIssues(ctx, key, link.ID), "wrong_state")
+		must(e.UpdateIssue(ctx, key, five.ID, IssueInput{StatusID: ptr(e.p.status("Todo"))}))(t)
+		must(e.UpdateIssue(ctx, key, five.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.ok(e.UnlinkIssues(ctx, key, link.ID))
+		e.ok(e.UnlinkIssues(ctx, e.owner, must(e.CloseDuplicate(ctx, key, e.issue("Six", IssueInput{}).ID, "duplicates", one.ID))(t).ID))
+
 		// When the rules keep it open, there is no link either.
 		must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{{ToStatusID: e.p.status("In Progress")}}))(t)
 		_, err = e.CloseDuplicate(ctx, e.owner, four.ID, "duplicates", away.ID)

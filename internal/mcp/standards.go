@@ -287,8 +287,8 @@ var beforeDone = map[string]struct{ asks, next string }{
 		`write a section "How it was checked" in description with what you really ran and saw, which can go in the same call as the status`},
 	service.DoneBoxes: {"every box in description is ticked",
 		"finish what the open boxes say and tick them with update_task. Tick nothing that is not true"},
-	service.DoneCode: {"its code is merged and the build of that did not fail, where the project has a repository",
-		"have the code of this task merged. Kura sees that within 5 minutes. When its build failed, repair it first"},
+	service.DoneCode: {"its code is merged and the build of that did not fail, where the project has a repository. The pull request names the key in its title or branch: a link that you add is no proof",
+		"have the code of this task merged, with its key in the title or branch of the pull request. Kura sees that within 5 minutes. When its build failed, repair it first"},
 	service.DoneOther: {"a person or another agent finishes it than the one that worked on it",
 		"leave a handover note that says what to look at, and let a person or another agent finish it"},
 }

@@ -138,3 +138,17 @@ CREATE INDEX git_comments_waiting ON git_comments (git_issue_id, created_at) WHE
 -- A JSON list of what an issue of the type needs before it is done: checked, boxes,
 -- code, other.
 ALTER TABLE issue_standards ADD COLUMN done_rules TEXT NOT NULL DEFAULT '[]';
+
+-- The type that an issue had where it was, when an API key moved it to another project:
+-- its rules go on for keys. Null when a person moved it.
+ALTER TABLE issue_keys ADD COLUMN type_id TEXT REFERENCES issue_types (id) ON DELETE SET NULL;
+
+-- An API key said that code belongs to an issue. That shows it there, but proves nothing.
+ALTER TABLE issue_urls ADD COLUMN by_key BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE git_change_issues ADD COLUMN by_key BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE issue_urls SET by_key = TRUE WHERE created_by IN (SELECT id FROM users WHERE kind = 'agent');
+UPDATE git_change_issues SET by_key = TRUE WHERE found_in IN ('address', 'hand') AND created_by IN (SELECT id FROM users WHERE kind = 'agent');
+
+-- When the duplicate was finished together with this link, as in resolved_at of the
+-- issue. It is no longer the same once the issue was opened again.
+ALTER TABLE issue_links ADD COLUMN resolved_at BIGINT;

@@ -38,13 +38,24 @@ type codeLink struct {
 	Removed   bool    `db:"removed"`
 	CreatedBy *string `db:"created_by"`
 	CreatedAt int64   `db:"created_at"`
+	// ByKey says that only an API key brought the two together.
+	ByKey bool `db:"by_key"`
 }
 
 func (l codeLink) save(ctx context.Context, q *store.Q) error {
-	return q.Exec(ctx, `INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, moved, due, refused, removed, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.Exec(ctx, `INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, moved, due, refused, removed, created_by, created_at, by_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (change_id, issue_id) DO UPDATE SET found_in = excluded.found_in, moves = excluded.moves, moved = excluded.moved, due = excluded.due,
-			refused = excluded.refused, removed = excluded.removed, created_by = excluded.created_by`,
-		l.ChangeID, l.IssueID, l.FoundIn, l.Moves, l.Moved, l.Due, l.Refused, l.Removed, l.CreatedBy, l.CreatedAt)
+			refused = excluded.refused, removed = excluded.removed, created_by = excluded.created_by, by_key = excluded.by_key`,
+		l.ChangeID, l.IssueID, l.FoundIn, l.Moves, l.Moved, l.Due, l.Refused, l.Removed, l.CreatedBy, l.CreatedAt, l.ByKey)
+}
+
+// vouch makes a link that came from an API key one that a person made by hand.
+func (l codeLink) vouch(ctx context.Context, q *store.Q, a Actor) error {
+	if !l.ByKey || a.KeyID != "" {
+		return nil
+	}
+	l.FoundIn, l.ByKey, l.CreatedBy = "hand", false, &a.UserID
+	return l.save(ctx, q)
 }
 
 // loadLink returns the link of a change to an issue, or nil. It can be a removed one.
@@ -278,6 +289,7 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			return err
 		}
 		w, found := wanted[id]
+		named := found && w.moves
 		switch {
 		case !late:
 		case old != nil:
@@ -306,6 +318,14 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			continue
 		}
 		l := linkOf(old, id, c.Change, w.foundIn, w.moves, c.Was, v.repo.branch(), since)
+		switch {
+		case named:
+			// The code says it itself.
+			l.ByKey = false
+		case l.FoundIn == "address" && (!late || old == nil):
+			// The account of who added it can be gone.
+			l.ByKey = !slices.ContainsFunc(urls, func(u IssueURL) bool { return !u.ByKey && (u.CreatedBy != nil || old != nil && !old.ByKey) })
+		}
 		if !sameLink(old, l) {
 			if err := l.save(ctx, q); err != nil {
 				return err
@@ -564,7 +584,9 @@ func (s *Service) linkAddress(ctx context.Context, v *gitVisit, u codeAddress, c
 		}
 		v.touch(u.ProjectID)
 		if old == nil {
-			if err := linkOf(nil, u.IssueID, c, "address", true, "", v.repo.branch(), since).save(ctx, q); err != nil {
+			l := linkOf(nil, u.IssueID, c, "address", true, "", v.repo.branch(), since)
+			l.ByKey = is.ByKey
+			if err := l.save(ctx, q); err != nil {
 				return err
 			}
 		}
@@ -616,6 +638,8 @@ func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, 
 		if err := l.save(ctx, q); err != nil {
 			return false, err
 		}
+	} else if err := old.vouch(ctx, q, a); err != nil {
+		return false, err
 	}
 	var shown []IssueURL
 	if err := q.Select(ctx, &shown, `SELECT * FROM issue_urls WHERE issue_id = ? AND change_id = ?`, is.ID, c.ID); err != nil {
@@ -638,7 +662,7 @@ func linkNow(ctx context.Context, q *store.Q, pr ProjectRepo, c Change, issueID,
 		return codeLink{}, err
 	}
 	l := linkOf(nil, issueID, c, foundIn, true, "", firstNonEmpty(deref(pr.Branch), pr.DefaultBranch), since)
-	l.CreatedBy = &a.UserID
+	l.CreatedBy, l.ByKey = &a.UserID, a.KeyID != ""
 	if foundIn == "hand" {
 		l.Due, l.Moved = nil, c.reached()
 	}
@@ -696,6 +720,8 @@ func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (ou
 			if err := s.urlsChanged(ctx, q, a, acc.Project, &is, nil, &c.URL); err != nil {
 				return err
 			}
+		} else if err := old.vouch(ctx, q, a); err != nil {
+			return err
 		}
 		rows := []CodeChange{c}
 		err = s.fillChanges(ctx, q, a, rows, nil)

@@ -1969,6 +1969,8 @@ type IssueURL struct {
 	// ChangeID is the pull request or commit in git_changes behind the address. Title and
 	// state of a pull request are then those of GitHub.
 	ChangeID *string `db:"change_id" json:"-"`
+	// ByKey says that an API key added it, which is no proof before done.
+	ByKey bool `db:"by_key" json:"-"`
 }
 
 type IssueURLInput struct {
@@ -2033,8 +2035,8 @@ func newIssueURL(in IssueURLInput) (IssueURL, error) {
 }
 
 func insertIssueURL(ctx context.Context, q *store.Q, u IssueURL) error {
-	return q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at, change_id",
-		u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt, u.ChangeID)
+	return q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at, change_id, by_key",
+		u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt, u.ChangeID, u.ByKey)
 }
 
 func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in IssueURLInput) (IssueURL, error) {
@@ -2042,7 +2044,7 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 	if err != nil {
 		return u, err
 	}
-	u.CreatedBy = &a.UserID
+	u.CreatedBy, u.ByKey = &a.UserID, a.KeyID != ""
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
 		if err != nil {

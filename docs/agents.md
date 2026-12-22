@@ -273,7 +273,8 @@ there. `get_project` and `claim_task` then have the sentence `linking_code`, whi
 
 - Put the key into the name of the branch or the title of the pull request, or into the first line of a commit.
 - Or give the address of the pull request or commit to `add_task_link`. That is the way for a public repository
-  where no key should be seen. The answer says what Kura knows about it.
+  where no key should be seen. The answer says what Kura knows about it. It shows the code at the task, but where merged code
+  is asked for before a task is done it does not count as proof. There the code names the key, or a person adds the address.
 
 While Kura cannot read GitHub, because the account was disconnected or a token has expired, these answers say so. Then
 keep the state of your pull request up to date with `update_task_link`.
@@ -392,9 +393,13 @@ A standard can also ask for something before a task is finished. `before_done` i
 - `description` says how the work was checked, in a section "How it was checked".
 - Every box in `description` is ticked.
 - The code of the task is merged, and its build did not fail. This is asked for only where the project has a
-  repository, and Kura believes what it read there, not what a task says.
+  repository, and Kura believes what it read there, not what a task says. A link that you added yourself proves nothing: the
+  pull request has the key in its title or branch.
 - Somebody else finishes the task than the agent that worked on it: a person, or another agent. Nobody finishes
   its own work by giving the task away first, by making a new one that is done at once or by merging the code.
+
+Another type or another project is no way around them: what was asked for there goes on for you. A task that you finished
+as a duplicate stays one. Open it again before you take the relation away.
 
 They hold for every way to a status of the category `done`, also in bulk and when a pull request is merged. The
 refusal `done_unmet` says what is missing and what to do. The section, the ticked boxes and the status can go in one

@@ -804,8 +804,10 @@ func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) erro
 		var ends struct {
 			Source string `db:"source_id"`
 			Target string `db:"target_id"`
+			// Resolved is when the source was finished as a duplicate of the target.
+			Resolved *int64 `db:"resolved_at"`
 		}
-		if err := q.Get(ctx, &ends, `SELECT source_id, target_id FROM issue_links WHERE id = ?`, linkID); err != nil {
+		if err := q.Get(ctx, &ends, `SELECT source_id, target_id, resolved_at FROM issue_links WHERE id = ?`, linkID); err != nil {
 			return orNotFound(err)
 		}
 		source, sourceAcc, err := s.issue(ctx, q, a, ends.Source, canRead)
@@ -825,6 +827,10 @@ func (s *Service) UnlinkIssues(ctx context.Context, a Actor, linkID string) erro
 		}
 		if err := a.mayDelete(); err != nil {
 			return err
+		}
+		if a.KeyID != "" && ends.Resolved != nil && source.ResolvedAt != nil && *ends.Resolved == *source.ResolvedAt {
+			// Nothing was asked for because the work goes on in the other issue.
+			return fail(409, "wrong_state", source.Key+" was finished as a duplicate. Open it again before you remove this link")
 		}
 		if err := q.Exec(ctx, `DELETE FROM issue_links WHERE id = ?`, linkID); err != nil {
 			return err
@@ -1438,7 +1444,12 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	if err != nil {
 		return err
 	}
-	if err := q.Insert(ctx, "issue_keys", "project_id, number, issue_id", t.from.ID, is.Number, is.ID); err != nil {
+	// The rules before done of the project that it leaves go on for keys. See typesOf.
+	var held *string
+	if a.KeyID != "" {
+		held = &before.TypeID
+	}
+	if err := q.Insert(ctx, "issue_keys", "project_id, number, issue_id, type_id", t.from.ID, is.Number, is.ID, held); err != nil {
 		return err
 	}
 	if err := q.Get(ctx, &is.Number, `UPDATE projects SET next_issue_number = next_issue_number + 1 WHERE id = ? RETURNING next_issue_number - 1`, t.to.ID); err != nil {

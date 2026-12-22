@@ -277,6 +277,9 @@ func (s *Service) CloseDuplicate(ctx context.Context, a Actor, ref, kind, target
 			if err := s.changeIssue(ctx, q, a, acc, &is, IssueInput{StatusID: &status, Recurrence: new(string), AsDuplicate: true}); err != nil {
 				return err
 			}
+			if err := q.Exec(ctx, `UPDATE issue_links SET resolved_at = ? WHERE id = ?`, is.ResolvedAt, linkID); err != nil {
+				return err
+			}
 		} else if err := s.agentWorked(ctx, q, a, &is); err != nil {
 			return err
 		}

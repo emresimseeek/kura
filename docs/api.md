@@ -527,13 +527,13 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 |---|---|
 | `checked` | A section `How it was checked`, or `Nasıl kontrol edildi`, in its description that is complete as above |
 | `boxes` | No unticked box in its description |
-| `code` | A merged pull request or a commit in `code` with `moves`, whose build did not fail. In each repository the newest one counts, so a second pull request can repair the build of the first. A build that runs or is unknown is no hindrance. The state in `urls` proves nothing, because anybody can write it. Asked for only while a repository is connected to the project |
-| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, had it in progress or began it cannot do that itself, nor make an issue that is done at once. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
+| `code` | A merged pull request or a commit in `code` with `moves`, whose build did not fail. In each repository the newest one counts, so a second pull request can repair the build of the first. A build that runs or is unknown is no hindrance. The state in `urls` proves nothing, because anybody can write it, and neither does code that only an API key linked, by its address or by hand: the pull request or commit names the issue itself, or a person links it. Asked for only while a repository is connected to the project |
+| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, had it in progress, began it or gave it away itself cannot do that itself, nor make an issue that is done at once. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
 
 - They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, `move-all`, for a new
   issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies, an issue
-  that is closed as a duplicate and one that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, those of
-  the former one hold for keys as well.
+  that is closed as a duplicate and one that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, or
+  moved it to another project, those of the former type and project go on for keys, and for what a merge or GitHub finishes.
 - The answer is 422 `done_unmet` with all that is missing, after everything that `standard_unmet` has to say:
   `{"kind": "done", "name": "boxes", "count": 2}`. `count` is the number of open boxes, and `change` names the pull request
   or commit whose build failed, such as `#12`. `detail` says the same in words.
@@ -691,6 +691,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   status that the caller may give it. It needs write for that issue and read for the other one. Missing dates and the rules before done do not stand in the
   way, because the work goes on in the other issue, and one that repeats does not repeat again. When it is done already, only the
   link is made; when it was linked already, it is only finished. Where no `done` status is allowed, nothing changes (409 `transition`).
+  A key cannot remove such a link while the duplicate is finished by it (409 `wrong_state`). It opens the issue again first.
 - `rank` is one order for the whole project; columns and lanes show slices of it. Without
   `after_id` the place stays, `""` is the front of the project, and an ID means directly
   after that issue, whatever its status. If that issue is gone, the rest of the move is
