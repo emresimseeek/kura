@@ -41,7 +41,7 @@ const releaseSelect = `SELECT r.*,
 
 const releaseTaken = "A release with this name already exists"
 
-var errReleaseState = fail(409, "wrong_state", "The release is not in a state that allows this")
+var errReleaseState = fail(409, "wrong_state", "This works only with a planned release")
 
 func (in ReleaseInput) apply(r *Release) (err error) {
 	if in.Name != nil {
