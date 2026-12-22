@@ -384,6 +384,9 @@ func TestRequiredDates(t *testing.T) {
 		if text, ok := c.call("update_task_status", begin); ok || !strings.Contains(text, "Give due_date in the same call: today plus an honest estimate.") {
 			t.Errorf("beginning without a due date says %s", text)
 		}
+		if text, ok := c.call("move_task", begin); ok || strings.Contains(text, "in the same call") || !strings.Contains(text, "due_date with update_task, then move it again") {
+			t.Errorf("moving it without a due date says %s", text)
+		}
 		mine := map[string]any{"project": "NOVA", "assignee": "me"}
 		if text, ok := c.call("update_task", map[string]any{"task_id": "NOVA-1", "assignee": "me"}); !ok {
 			t.Errorf("taking it says %s", text)

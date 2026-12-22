@@ -207,7 +207,8 @@ func unmet(tool, message string, missing []service.StandardMissing) error {
 	if key, _, ok := strings.Cut(message, ": Missing "); ok {
 		about = key
 	}
-	if _, advice, ok := strings.Cut(message, ". Give "); ok {
+	// move_task has no input for the dates.
+	if _, advice, ok := strings.Cut(message, ". Give "); ok && tool != "move_task" {
 		var lacks []string
 		for _, m := range missing {
 			if m.Name == "start_date" || m.Name == "due_date" {
