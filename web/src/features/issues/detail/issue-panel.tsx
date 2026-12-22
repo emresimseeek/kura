@@ -66,7 +66,8 @@ export default function IssuePanel({
             {issue && (
               <>
                 <IssueActions issue={issue} />
-                <Button asChild variant="ghost" size="icon-sm">
+                {/* What concerns the panel stands apart from what concerns the issue. */}
+                <Button asChild variant="ghost" size="icon-sm" className="ml-3">
                   <Link
                     to="/w/$slug/issue/$key"
                     params={{ slug: workspace.slug, key: issue.key }}

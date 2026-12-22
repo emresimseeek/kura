@@ -1,6 +1,5 @@
 export const extras = {
   "urls.title": "Links and pull requests",
-  "urls.empty": "No links or pull requests yet.",
   "urls.add": "Add link",
   "urls.address": "Address",
   "urls.name": "Title",

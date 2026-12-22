@@ -3,7 +3,6 @@ import type { Translation } from "../types";
 
 export const extras: Translation<typeof en> = {
   "urls.title": "Bağlantılar ve pull request'ler",
-  "urls.empty": "Henüz bağlantı ya da pull request yok.",
   "urls.add": "Bağlantı ekle",
   "urls.address": "Adres",
   "urls.name": "Başlık",

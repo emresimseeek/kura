@@ -1,4 +1,4 @@
-import { use, useMemo, useRef } from "react";
+import { Fragment, use, useMemo, useRef } from "react";
 import { useIssue, useUpdateIssue } from "@/api/issues";
 import { canWriteProject, useProjectDetail } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
@@ -7,19 +7,25 @@ import { ErrorState } from "@/components/error-state";
 import { SplitPage } from "@/components/layout";
 import { TextSkeleton } from "@/components/skeletons";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { IssueUrls } from "@/features/issue-extras";
+import { AddLine, useUrlsPart } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { surfaceOf } from "../actions/current";
-import { useLookup, useProjectDetails } from "../lookup";
+import { type Lookup, useLookup, useProjectDetails } from "../lookup";
 import { History } from "./history";
 import { Notices } from "./notices";
 import { SurfaceContext } from "./parts";
 import { Properties } from "./properties";
-import { Files, LinkedIssues, LinkedPages, SubIssues } from "./sections";
+import {
+  useFilesPart,
+  useLinkedIssuesPart,
+  useLinkedPagesPart,
+  useSubIssuesPart,
+} from "./sections";
 import { StandardCheck } from "./standard-check";
 import { DescriptionField, TitleField, useIssueTexts } from "./texts";
-import { TimeSection } from "./time";
+import { useTimePart } from "./time";
 
 /** Whether the fields of an issue can be changed. In the trash and in an archive nothing can. */
 function canEditIssue(issue: IssueDetail, project: ProjectDetail | undefined): boolean {
@@ -81,7 +87,6 @@ function Loaded({
   );
   const lookup = useLookup(workspaceId, projects);
   const editable = canEditIssue(issue, project);
-  const section = { issue, lookup, editable };
   const page = use(SurfaceContext) === "page";
 
   return (
@@ -113,12 +118,7 @@ function Loaded({
       }
     >
       <DescriptionField issue={issue} texts={texts} editable={editable} workspaceId={workspaceId} />
-      <SubIssues {...section} project={project} />
-      <LinkedIssues {...section} />
-      <LinkedPages {...section} />
-      <IssueUrls issueId={issue.id} editable={editable} />
-      <Files {...section} />
-      <TimeSection {...section} />
+      <Parts issue={issue} project={project} lookup={lookup} editable={editable} />
       <Tabs defaultValue="comments" className="gap-3">
         <TabsList variant="line">
           <TabsTrigger value="comments">
@@ -144,5 +144,51 @@ function Loaded({
         </TabsContent>
       </Tabs>
     </SplitPage>
+  );
+}
+
+/** What belongs to the issue. Buttons in one line stand for all that it does not have yet. */
+function Parts({
+  project,
+  ...props
+}: {
+  issue: IssueDetail;
+  project: ProjectDetail;
+  lookup: Lookup;
+  editable: boolean;
+}) {
+  const files = useFilesPart(props);
+  const parts = [
+    { name: "children", ...useSubIssuesPart(props, project) },
+    { name: "links", ...useLinkedIssuesPart(props) },
+    { name: "pages", ...useLinkedPagesPart(props) },
+    { name: "urls", ...useUrlsPart(props.issue.id, props.editable) },
+    { name: "files", ...files },
+    { name: "time", ...useTimePart(props) },
+  ];
+  const some = parts.some((part) => part.add);
+  if (!some && !parts.some((part) => part.section)) return files.extra;
+  return (
+    <div
+      {...files.zone}
+      className={cn(
+        "grid grid-cols-1 gap-8",
+        // The buttons belong close to the description.
+        some && "-mt-4",
+        files.zone.className,
+      )}
+    >
+      {files.extra}
+      {some && (
+        <AddLine>
+          {parts.map((part) => (
+            <Fragment key={part.name}>{part.add}</Fragment>
+          ))}
+        </AddLine>
+      )}
+      {parts.map((part) => (
+        <Fragment key={part.name}>{part.section}</Fragment>
+      ))}
+    </div>
   );
 }

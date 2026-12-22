@@ -280,7 +280,7 @@ export const issues: Translation<typeof english> = {
   "pages.remove": "{title} bağlantısını kaldır",
   "pages.mention": "Bundan bahsediyor",
   "pages.manual": "Bağlı",
-  "pages.created_from": "Bu sayfadan oluşturuldu",
+  "pages.created_from": "Bundan oluşturuldu",
   "files.title": "Dosyalar",
   "files.add": "Dosya ekle",
   "files.drop": "Eklemek için dosyaları bırak",

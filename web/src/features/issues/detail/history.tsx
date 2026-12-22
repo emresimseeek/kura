@@ -42,7 +42,9 @@ export function History({ issue, project, lookup }: HistoryProps) {
               {event.actor_id ? (
                 <UserAvatar user={lookup.user(event.actor_id)} size="sm" decorative />
               ) : (
-                <Settings2 aria-hidden="true" className="m-0.5 size-4 text-muted-foreground" />
+                <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+                  <Settings2 aria-hidden="true" className="size-4" />
+                </span>
               )}
               <p className="min-w-0 flex-1 break-words">
                 {text}{" "}
@@ -58,7 +60,10 @@ export function History({ issue, project, lookup }: HistoryProps) {
       {history.hasNextPage && (
         <Button
           variant="ghost"
-          className="w-fit"
+          size="sm"
+          edge="start"
+          // The text stands where that of the changes does.
+          className="ml-[calc(1.75rem-var(--pull))] w-fit text-muted-foreground"
           pending={history.isFetchingNextPage}
           onClick={() => void history.fetchNextPage()}
         >

@@ -140,7 +140,8 @@ export function DescriptionField({ issue, texts, editable, workspaceId }: Descri
     );
   }
   return (
-    <div className="grid gap-2">
+    // Only as high as the text, with the first line where it stands without the editor.
+    <div className="grid grid-cols-1 gap-2 [&_.rich-text]:min-h-6">
       <Editor
         key={texts.editorKey}
         value={texts.text}

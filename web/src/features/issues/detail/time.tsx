@@ -18,19 +18,20 @@ import { ListSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
+import { AddButton, type IssuePart } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { formatDay, parseDay, toDay } from "@/lib/format";
 import { formatClock, formatDuration, parseDuration } from "../duration";
 import type { Lookup } from "../lookup";
 import { Section } from "./parts";
 
-interface TimeSectionProps {
+interface TimePartProps {
   issue: IssueDetail;
   lookup: Lookup;
   editable: boolean;
 }
 
-export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
+export function useTimePart({ issue, lookup, editable }: TimePartProps): IssuePart {
   const account = useAccount();
   const entries = useTimeEntries(issue.id);
   const add = useAddTime();
@@ -43,7 +44,24 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
     (entry) => entry.ended_at === null && entry.user_id === account.id,
   );
 
-  return (
+  const start = {
+    pending: add.isPending,
+    disabled: entries.isPending,
+    onClick: () => add.mutate({ issueId: issue.id, note: "", start: true }),
+  };
+  const none = entries.data ? entries.data.length === 0 : issue.seconds_spent === 0;
+  if (none && form === null && !entries.isError) {
+    const buttons = editable && (
+      <>
+        <AddButton onClick={() => setForm("new")}>{t("issues.time.add")}</AddButton>
+        <AddButton {...start}>{t("issues.time.start")}</AddButton>
+      </>
+    );
+    return { add: buttons, section: null };
+  }
+  const canChange = (entry: TimeEntry) => editable && (entry.user_id === account.id || manage);
+  const anyChange = entries.data?.some(canChange);
+  const section = (
     <Section
       title={t("issues.time.title")}
       detail={issue.seconds_spent > 0 ? formatDuration(issue.seconds_spent) : undefined}
@@ -61,13 +79,7 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
                 {t("issues.time.stop")}
               </Button>
             ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                pending={add.isPending}
-                disabled={entries.isPending}
-                onClick={() => add.mutate({ issueId: issue.id, note: "", start: true })}
-              >
+              <Button variant="ghost" size="sm" {...start}>
                 <Play aria-hidden="true" />
                 {t("issues.time.start")}
               </Button>
@@ -99,16 +111,19 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
                     <span className="text-muted-foreground">{t("issues.time.noNote")}</span>
                   )}
                 </span>
-                <span className="text-muted-foreground text-xs tabular-nums">
+                <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
                   {formatDay(toDay(new Date(entry.started_at)))}
                 </span>
                 {entry.ended_at === null ? (
                   <Clock since={entry.started_at} />
                 ) : (
-                  <span className="tabular-nums">{formatDuration(entry.seconds)}</span>
+                  <span className="w-20 shrink-0 text-right tabular-nums">
+                    {formatDuration(entry.seconds)}
+                  </span>
                 )}
-                {editable && (entry.user_id === account.id || manage) && (
-                  <Actions className="gap-0 text-muted-foreground">
+                {anyChange && !canChange(entry) && <span className="w-11 shrink-0" />}
+                {canChange(entry) && (
+                  <Actions className="w-11 justify-end gap-0 text-muted-foreground">
                     {entry.ended_at !== null && (
                       <IconButton
                         size="icon-xs"
@@ -142,6 +157,7 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
       />
     </Section>
   );
+  return { add: null, section };
 }
 
 /** Counts up once a second while a timer runs. */
@@ -152,7 +168,11 @@ function Clock({ since }: { since: number }) {
     return () => clearInterval(timer);
   }, []);
   return (
-    <span role="timer" aria-label={t("issues.time.running")} className="font-medium tabular-nums">
+    <span
+      role="timer"
+      aria-label={t("issues.time.running")}
+      className="w-20 shrink-0 text-right font-medium tabular-nums"
+    >
       {formatClock((now - since) / 1000)}
     </span>
   );
@@ -194,7 +214,7 @@ function TimeForm({
 
   return (
     <form onSubmit={submit} className="grid gap-3 rounded-lg border p-3">
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 @lg:grid-cols-2">
         <TextField
           autoFocus
           label={t("issues.time.duration")}

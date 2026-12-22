@@ -16,6 +16,7 @@ import { innerRowClass, Section as PageSection } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { UserAvatar } from "@/components/user-avatar";
+import { PartRow } from "@/features/issue-extras";
 import { useWorkspace } from "@/features/shell";
 import { fieldPlace } from "@/features/standards/jump";
 import { t } from "@/i18n";
@@ -202,32 +203,35 @@ function isValid(
 interface RelatedIssueProps {
   issue: Issue;
   lookup: Lookup;
-  /** Says how the issue is related, in front of it. */
-  prefix?: ReactNode;
+  /** Says how the issue is related. */
+  kind?: string;
   removeLabel?: string;
   onRemove?: () => void;
 }
 
 /** One line for a sub-issue or a linked issue. */
-export function RelatedIssue({ issue, lookup, prefix, removeLabel, onRemove }: RelatedIssueProps) {
+export function RelatedIssue({ issue, lookup, kind, removeLabel, onRemove }: RelatedIssueProps) {
   const status = lookup.status(issue);
-  return (
-    <li className={cn(innerRowClass, "relative")}>
-      {prefix}
-      {status && <StatusIcon status={status} />}
-      <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
-        {issue.key}
-      </span>
-      <IssueLink
-        issueKey={issue.key}
-        className={cn(
-          "min-w-0 flex-1 truncate after:absolute after:inset-0",
-          issue.resolved_at !== null && "text-muted-foreground",
-        )}
-      >
-        {issue.title}
-      </IssueLink>
-      {issue.assignee_id && <UserAvatar user={lookup.user(issue.assignee_id)} size="sm" />}
+  const icon = status && <StatusIcon status={status} />;
+  const key = (
+    <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+      {issue.key}
+    </span>
+  );
+  const title = (
+    <IssueLink
+      issueKey={issue.key}
+      className={cn(
+        "min-w-0 flex-1 truncate after:absolute after:inset-0",
+        issue.resolved_at !== null && "text-muted-foreground",
+      )}
+    >
+      {issue.title}
+    </IssueLink>
+  );
+  const end = (
+    <>
+      <UserAvatar user={lookup.user(issue.assignee_id)} size="sm" />
       {onRemove && (
         <IconButton
           size="icon-xs"
@@ -239,6 +243,21 @@ export function RelatedIssue({ issue, lookup, prefix, removeLabel, onRemove }: R
           <X aria-hidden="true" />
         </IconButton>
       )}
+    </>
+  );
+  if (kind) {
+    return (
+      <PartRow icon={icon} kind={kind} detail={key} end={end}>
+        {title}
+      </PartRow>
+    );
+  }
+  return (
+    <li className={cn(innerRowClass, "relative")}>
+      {icon}
+      {key}
+      {title}
+      {end}
     </li>
   );
 }

@@ -12,12 +12,12 @@ import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
-import { Actions, innerRowClass, Section } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
+import { Actions, Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { PullRequestStateMark } from "./pull-request-mark";
+import { AddButton, type IssuePart, PartRow } from "./part-row";
+import { PullRequestIcon } from "./pull-request-mark";
 
 const states: readonly PullRequestState[] = ["open", "draft", "merged", "closed"];
 const kinds: readonly IssueUrlKind[] = ["link", "pull_request"];
@@ -25,31 +25,32 @@ const kinds: readonly IssueUrlKind[] = ["link", "pull_request"];
 const pullRequestPath = /\/(pull|pulls|pull-requests|merge_requests)\/\d+/;
 
 /** Web addresses and pull requests of one issue. Takes its ID. */
-export function IssueUrls({ issueId, editable }: { issueId: string; editable: boolean }) {
+export function useUrlsPart(issueId: string, editable: boolean): IssuePart {
   const urls = useIssueUrls(issueId);
   const remove = useDeleteIssueUrl();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<IssueUrl | null>(null);
 
-  return (
+  const start = () => setAdding(true);
+  if (!adding && !urls.isError && !urls.data?.length) {
+    const add = editable && <AddButton onClick={start}>{t("extras.urls.add")}</AddButton>;
+    return { add, section: null };
+  }
+  const section = (
     <Section
       title={t("extras.urls.title")}
       actions={
         editable && (
-          <IconButton label={t("extras.urls.add")} onClick={() => setAdding(true)}>
+          <IconButton label={t("extras.urls.add")} onClick={start}>
             <Plus aria-hidden="true" />
           </IconButton>
         )
       }
     >
       {adding && <AddForm issueId={issueId} onDone={() => setAdding(false)} />}
-      {urls.isPending && <ListSkeleton rows={1} />}
       {urls.isError && (
         <ErrorState error={urls.error} onRetry={() => void urls.refetch()} className="py-4" />
-      )}
-      {urls.data?.length === 0 && !adding && (
-        <p className="text-muted-foreground">{t("extras.urls.empty")}</p>
       )}
       {urls.data && urls.data.length > 0 && (
         <ul>
@@ -80,6 +81,7 @@ export function IssueUrls({ issueId, editable }: { issueId: string; editable: bo
       />
     </Section>
   );
+  return { add: null, section };
 }
 
 /** The title, or else the address without its scheme. */
@@ -98,39 +100,36 @@ function Row({
 }) {
   const name = nameOf(item);
   return (
-    <li className={innerRowClass}>
-      {item.state ? (
-        <PullRequestStateMark state={item.state} className="w-20" />
-      ) : (
-        <span className="inline-flex w-20 shrink-0 items-center gap-1 text-muted-foreground text-xs">
-          <Link2 aria-hidden="true" className="size-3.5" />
-          {t(`extras.kind.${item.kind}`)}
-        </span>
-      )}
+    <PartRow
+      icon={item.state ? <PullRequestIcon state={item.state} /> : <Link2 aria-hidden="true" />}
+      kind={item.state ? t(`extras.pr.${item.state}`) : t(`extras.kind.${item.kind}`)}
+      end={
+        editable && (
+          <Actions className="gap-0 text-muted-foreground">
+            <IconButton size="icon-xs" label={t("extras.urls.edit", { name })} onClick={onEdit}>
+              <Pencil aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              size="icon-xs"
+              label={t("extras.urls.removeNamed", { name })}
+              onClick={onRemove}
+            >
+              <Trash2 aria-hidden="true" />
+            </IconButton>
+          </Actions>
+        )
+      }
+    >
       <a
         href={item.url}
         target="_blank"
         rel="noreferrer"
         title={item.url}
-        className="min-w-0 flex-1 truncate rounded-sm underline decoration-foreground/30 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="truncate rounded-sm underline decoration-foreground/30 underline-offset-4 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         {name}
       </a>
-      {editable && (
-        <Actions className="gap-0 text-muted-foreground">
-          <IconButton size="icon-xs" label={t("extras.urls.edit", { name })} onClick={onEdit}>
-            <Pencil aria-hidden="true" />
-          </IconButton>
-          <IconButton
-            size="icon-xs"
-            label={t("extras.urls.removeNamed", { name })}
-            onClick={onRemove}
-          >
-            <Trash2 aria-hidden="true" />
-          </IconButton>
-        </Actions>
-      )}
-    </li>
+    </PartRow>
   );
 }
 
@@ -184,7 +183,7 @@ function AddForm({ issueId, onDone }: { issueId: string; onDone: () => void }) {
       }}
       className="grid gap-3 rounded-lg border p-3"
     >
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 @lg:grid-cols-2">
         <TextField
           autoFocus
           required

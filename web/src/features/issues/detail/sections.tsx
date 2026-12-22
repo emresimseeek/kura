@@ -1,6 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { Download, FileText, Link2, Paperclip, Plus, Trash2, Unlink } from "lucide-react";
-import { type DragEvent, type FormEvent, useRef, useState } from "react";
+import { Download, FileText, Link2, Paperclip, Plus, Trash2, X } from "lucide-react";
+import {
+  type ComponentProps,
+  type DragEvent,
+  type FormEvent,
+  type ReactElement,
+  type ReactNode,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { fileUrl } from "@/api/client";
 import {
@@ -33,12 +41,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { AddButton, type IssuePart, PartRow } from "@/features/issue-extras";
 import { useActiveItem } from "@/hooks/use-active-item";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatNumber } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
 import { IssuePicker } from "../property-pickers";
 import { RelatedIssue, Section } from "./parts";
@@ -49,28 +57,31 @@ interface SectionProps {
   editable: boolean;
 }
 
-export function SubIssues({
-  issue,
-  project,
-  lookup,
-  editable,
-}: SectionProps & { project: ProjectDetail }) {
+export function useSubIssuesPart(
+  { issue, lookup, editable }: SectionProps,
+  project: ProjectDetail,
+): IssuePart {
   const [adding, setAdding] = useState(false);
   const level = lookup.type(issue)?.level;
   // Epics hold normal issues, and those hold subtasks.
   const childType =
     project.types.find((type) => type.level === (level === "epic" ? "standard" : "subtask")) ??
     project.types.find((type) => type.level === "standard");
-  if (level === "subtask") return null;
+  if (level === "subtask") return { add: null, section: null };
 
+  const start = () => setAdding(true);
+  if (issue.children.length === 0 && !adding) {
+    const add = editable && <AddButton onClick={start}>{t("issues.children.add")}</AddButton>;
+    return { add, section: null };
+  }
   const done = formatNumber(issue.child_done_count);
-  return (
+  const section = (
     <Section
       title={t("issues.children.title")}
       detail={issue.child_count > 0 ? `${done}/${formatNumber(issue.child_count)}` : undefined}
       actions={
         editable && (
-          <IconButton label={t("issues.children.add")} onClick={() => setAdding(true)}>
+          <IconButton label={t("issues.children.add")} onClick={start}>
             <Plus aria-hidden="true" />
           </IconButton>
         )
@@ -88,6 +99,7 @@ export function SubIssues({
       )}
     </Section>
   );
+  return { add: null, section };
 }
 
 /** Stays open after each new sub-issue, so several can be typed in a row. */
@@ -130,11 +142,11 @@ function NewChild({
           onChange={(event) => setTitle(event.target.value)}
           onKeyDown={(event) => event.key === "Escape" && onDone()}
         />
-        <Button type="submit" variant="outline" pending={create.isPending}>
-          {t("issues.children.create")}
-        </Button>
         <Button type="button" variant="ghost" onClick={onDone}>
           {t("common.close")}
+        </Button>
+        <Button type="submit" variant="outline" pending={create.isPending}>
+          {t("issues.children.create")}
         </Button>
       </div>
       <FormError error={create.error} />
@@ -150,7 +162,7 @@ const linkKinds: readonly IssueLinkKind[] = [
   "duplicated_by",
 ];
 
-export function LinkedIssues({ issue, lookup, editable }: SectionProps) {
+export function useLinkedIssuesPart({ issue, lookup, editable }: SectionProps): IssuePart {
   const add = useAddIssueLink();
   const remove = useDeleteIssueLink();
   const [kind, setKind] = useState<IssueLinkKind | null>(null);
@@ -158,30 +170,37 @@ export function LinkedIssues({ issue, lookup, editable }: SectionProps) {
     (a, b) => linkKinds.indexOf(a.kind) - linkKinds.indexOf(b.kind),
   );
 
-  return (
+  const menu = (trigger: ReactElement, align: "start" | "end") => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <DropdownMenuContent
+        align={align}
+        className="w-48"
+        // The list of issues opens next and takes the focus.
+        onCloseAutoFocus={(event) => kind && event.preventDefault()}
+      >
+        {linkKinds.map((item) => (
+          <DropdownMenuItem key={item} onSelect={() => setKind(item)}>
+            {t(`issues.links.${item}`)}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  if (links.length === 0 && !kind) {
+    const add = editable && menu(<AddButton>{t("issues.links.add")}</AddButton>, "start");
+    return { add, section: null };
+  }
+  const section = (
     <Section
       title={t("issues.links.title")}
       actions={
-        editable && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" aria-label={t("issues.links.add")}>
-                <Plus aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              className="w-48"
-              // The list of issues opens next and takes the focus.
-              onCloseAutoFocus={(event) => kind && event.preventDefault()}
-            >
-              {linkKinds.map((item) => (
-                <DropdownMenuItem key={item} onSelect={() => setKind(item)}>
-                  {t(`issues.links.${item}`)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+        editable &&
+        menu(
+          <Button variant="ghost" size="icon-sm" aria-label={t("issues.links.add")}>
+            <Plus aria-hidden="true" />
+          </Button>,
+          "end",
         )
       }
     >
@@ -192,11 +211,7 @@ export function LinkedIssues({ issue, lookup, editable }: SectionProps) {
               key={link.id}
               issue={link.issue}
               lookup={lookup}
-              prefix={
-                <span className="w-28 shrink-0 truncate text-muted-foreground text-xs">
-                  {t(`issues.links.${link.kind}`)}
-                </span>
-              }
+              kind={t(`issues.links.${link.kind}`)}
               removeLabel={t("issues.links.remove", { key: link.issue.key })}
               onRemove={editable ? () => remove.mutate(link.id) : undefined}
             />
@@ -226,40 +241,47 @@ export function LinkedIssues({ issue, lookup, editable }: SectionProps) {
       )}
     </Section>
   );
+  return { add: null, section };
 }
 
 /** Wiki pages that mention the issue, were linked by hand, or that it was made from. */
-export function LinkedPages({ issue, lookup, editable }: SectionProps) {
+export function useLinkedPagesPart({ issue, lookup, editable }: SectionProps): IssuePart {
   const link = useLinkPage();
-  return (
+  const picker = (trigger: ReactElement, align: "start" | "end") => (
+    <PagePicker
+      workspaceId={lookup.workspaceId}
+      exclude={issue.pages.map((page) => page.id)}
+      onSelect={(pageId) => link.mutate({ pageId, issueId: issue.id })}
+      trigger={trigger}
+      align={align}
+    />
+  );
+  if (issue.pages.length === 0) {
+    const add = editable && picker(<AddButton>{t("issues.pages.add")}</AddButton>, "start");
+    return { add, section: null };
+  }
+  const section = (
     <Section
       title={t("issues.pages.title")}
       actions={
-        editable && (
-          <PagePicker
-            workspaceId={lookup.workspaceId}
-            exclude={issue.pages.map((page) => page.id)}
-            onSelect={(pageId) => link.mutate({ pageId, issueId: issue.id })}
-          />
+        editable &&
+        picker(
+          <Button variant="ghost" size="icon-sm" aria-label={t("issues.pages.add")}>
+            <Plus aria-hidden="true" />
+          </Button>,
+          "end",
         )
       }
     >
-      {issue.pages.length > 0 && (
-        <ul>
-          {issue.pages.map((page) => (
-            <li key={page.id} className={cn(innerRowClass, "relative")}>
-              <FileText aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-              <Link
-                to="/p/$id"
-                params={{ id: page.id }}
-                className="min-w-0 flex-1 truncate after:absolute after:inset-0"
-              >
-                {page.title}
-              </Link>
-              <span className="shrink-0 text-muted-foreground text-xs">
-                {t(`issues.pages.${page.origin}`)}
-              </span>
-              {editable && page.origin === "manual" && (
+      <ul>
+        {issue.pages.map((page) => (
+          <PartRow
+            key={page.id}
+            icon={<FileText aria-hidden="true" />}
+            kind={t(`issues.pages.${page.origin}`)}
+            end={
+              editable &&
+              page.origin === "manual" && (
                 <IconButton
                   size="icon-xs"
                   edge="end"
@@ -267,25 +289,39 @@ export function LinkedPages({ issue, lookup, editable }: SectionProps) {
                   className="relative z-10 text-muted-foreground"
                   onClick={() => link.mutate({ pageId: page.id, issueId: issue.id, remove: true })}
                 >
-                  <Unlink aria-hidden="true" />
+                  <X aria-hidden="true" />
                 </IconButton>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+              )
+            }
+          >
+            <Link
+              to="/p/$id"
+              params={{ id: page.id }}
+              className="min-w-0 flex-1 truncate after:absolute after:inset-0"
+            >
+              {page.title}
+            </Link>
+          </PartRow>
+        ))}
+      </ul>
     </Section>
   );
+  return { add: null, section };
 }
 
 function PagePicker({
   workspaceId,
   exclude,
   onSelect,
+  trigger,
+  align,
 }: {
   workspaceId: string;
   exclude: string[];
   onSelect: (pageId: string) => void;
+  /** A button. It must accept a ref and click props. */
+  trigger: ReactElement;
+  align: "start" | "end";
 }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
@@ -298,12 +334,8 @@ function PagePicker({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={label}>
-          <Plus aria-hidden="true" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-80 p-0" aria-label={label}>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent align={align} className="w-80 p-0" aria-label={label}>
         <Command {...active} shouldFilter={false} loop>
           <CommandInput
             value={text}
@@ -343,7 +375,14 @@ function PagePicker({
   );
 }
 
-export function Files({ issue, editable }: SectionProps) {
+interface FilesPart extends IssuePart {
+  /** Files can be dropped anywhere on the box that gets these. */
+  zone: Pick<ComponentProps<"div">, "onDragOver" | "onDragLeave" | "onDrop" | "className">;
+  /** Belongs into the box as well. */
+  extra: ReactNode;
+}
+
+export function useFilesPart({ issue, editable }: SectionProps): FilesPart {
   const upload = useUploadFile(issue.id);
   const remove = useDeleteFile();
   const [deleting, setDeleting] = useState<StoredFile | null>(null);
@@ -365,99 +404,31 @@ export function Files({ issue, editable }: SectionProps) {
   const drag = (event: DragEvent) => {
     if (!editable || !event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
+    const within = event.relatedTarget as Node | null;
+    if (event.type === "dragleave" && event.currentTarget.contains(within)) return;
     setOver(event.type === "dragover");
     if (event.type === "drop") void add(event.dataTransfer.files);
   };
-
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: dropping is an extra way to do what the button does
-    <div
-      onDragOver={drag}
-      onDragLeave={drag}
-      onDrop={drag}
-      className={cn("rounded-lg", over && "ring-2 ring-ring")}
-    >
-      <Section
-        title={t("issues.files.title")}
-        detail={issue.files.length > 0 ? formatNumber(issue.files.length) : undefined}
-        actions={
-          editable && (
-            <>
-              <input
-                ref={input}
-                type="file"
-                multiple
-                hidden
-                onChange={(event) => {
-                  void add(event.target.files).finally(() => {
-                    if (input.current) input.current.value = "";
-                  });
-                }}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                pending={upload.isPending}
-                onClick={() => input.current?.click()}
-              >
-                <Paperclip aria-hidden="true" />
-                {t("issues.files.add")}
-              </Button>
-            </>
-          )
-        }
-      >
-        {over && <p className="text-muted-foreground">{t("issues.files.drop")}</p>}
-        {issue.files.length > 0 && (
-          <ul>
-            {issue.files.map((file) => (
-              <li key={file.id} className={innerRowClass}>
-                {file.mime_type.startsWith("image/") ? (
-                  <img
-                    src={fileUrl(file.id)}
-                    alt=""
-                    loading="lazy"
-                    className="size-5 shrink-0 rounded-sm border object-cover"
-                  />
-                ) : (
-                  <Paperclip aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                )}
-                <a
-                  href={fileUrl(file.id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-w-0 flex-1 truncate underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
-                >
-                  {file.name}
-                </a>
-                <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                  {formatBytes(file.size)}
-                </span>
-                <Actions className="gap-0 text-muted-foreground">
-                  <Button asChild variant="ghost" size="icon-xs">
-                    <a
-                      href={fileUrl(file.id, { download: true })}
-                      aria-label={t("issues.files.download", { name: file.name })}
-                      title={t("issues.files.download", { name: file.name })}
-                    >
-                      <Download aria-hidden="true" />
-                    </a>
-                  </Button>
-                  {editable && (
-                    <IconButton
-                      size="icon-xs"
-                      label={t("issues.files.delete")}
-                      onClick={() => setDeleting(file)}
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </IconButton>
-                  )}
-                </Actions>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Section>
+  const zone = {
+    onDragOver: drag,
+    onDragLeave: drag,
+    onDrop: drag,
+    className: over ? "rounded-sm outline-2 outline-ring outline-offset-8" : undefined,
+  };
+  const choose = () => input.current?.click();
+  const extra = (
+    <>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        onChange={(event) => {
+          void add(event.target.files).finally(() => {
+            if (input.current) input.current.value = "";
+          });
+        }}
+      />
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(open) => !open && setDeleting(null)}
@@ -466,6 +437,82 @@ export function Files({ issue, editable }: SectionProps) {
         confirmLabel={t("issues.files.delete")}
         onConfirm={() => deleting && remove.mutateAsync(deleting.id)}
       />
-    </div>
+    </>
   );
+  if (issue.files.length === 0 && !over) {
+    const button = editable && (
+      <AddButton pending={upload.isPending} onClick={choose}>
+        {t("issues.files.add")}
+      </AddButton>
+    );
+    return { add: button, section: null, zone, extra };
+  }
+  const section = (
+    <Section
+      title={t("issues.files.title")}
+      detail={issue.files.length > 0 ? formatNumber(issue.files.length) : undefined}
+      actions={
+        editable && (
+          <IconButton label={t("issues.files.add")} pending={upload.isPending} onClick={choose}>
+            <Plus aria-hidden="true" />
+          </IconButton>
+        )
+      }
+    >
+      {over && <p className="text-muted-foreground">{t("issues.files.drop")}</p>}
+      {issue.files.length > 0 && (
+        <ul>
+          {issue.files.map((file) => (
+            <li key={file.id} className={innerRowClass}>
+              {/* A picture and an icon take the same place. */}
+              <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+                {file.mime_type.startsWith("image/") ? (
+                  <img
+                    src={fileUrl(file.id)}
+                    alt=""
+                    loading="lazy"
+                    className="size-5 rounded-sm border object-cover"
+                  />
+                ) : (
+                  <Paperclip aria-hidden="true" className="size-4" />
+                )}
+              </span>
+              <a
+                href={fileUrl(file.id)}
+                target="_blank"
+                rel="noreferrer"
+                className="min-w-0 flex-1 truncate underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
+              >
+                {file.name}
+              </a>
+              <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                {formatBytes(file.size)}
+              </span>
+              <Actions className="gap-0 text-muted-foreground">
+                <Button asChild variant="ghost" size="icon-xs">
+                  <a
+                    href={fileUrl(file.id, { download: true })}
+                    aria-label={t("issues.files.download", { name: file.name })}
+                    title={t("issues.files.download", { name: file.name })}
+                  >
+                    <Download aria-hidden="true" />
+                  </a>
+                </Button>
+                {editable && (
+                  <IconButton
+                    size="icon-xs"
+                    label={t("issues.files.delete")}
+                    onClick={() => setDeleting(file)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
+                )}
+              </Actions>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+  return { add: null, section, zone, extra };
 }

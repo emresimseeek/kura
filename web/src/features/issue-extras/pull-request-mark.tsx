@@ -2,7 +2,6 @@ import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } f
 import type { Issue, PullRequestState } from "@/api/types";
 import { t } from "@/i18n";
 import { colorValue } from "@/lib/colors";
-import { cn } from "@/lib/utils";
 
 const states = {
   open: { icon: GitPullRequest, color: "green" },
@@ -11,8 +10,8 @@ const states = {
   closed: { icon: GitPullRequestClosed, color: "red" },
 };
 
-/** The state of a pull request as icon and word. */
-export function PullRequestStateMark({
+/** The state of a pull request as icon. The word belongs beside it. */
+export function PullRequestIcon({
   state,
   className,
 }: {
@@ -20,14 +19,14 @@ export function PullRequestStateMark({
   className?: string;
 }) {
   const { icon: Icon, color } = states[state];
+  return <Icon aria-hidden="true" className={className} style={{ color: colorValue(color) }} />;
+}
+
+/** The state of a pull request as icon and word. */
+export function PullRequestStateMark({ state }: { state: PullRequestState }) {
   return (
-    <span
-      className={cn(
-        "inline-flex h-5 shrink-0 items-center gap-1 text-muted-foreground text-xs",
-        className,
-      )}
-    >
-      <Icon aria-hidden="true" className="size-3.5" style={{ color: colorValue(color) }} />
+    <span className="inline-flex h-5 shrink-0 items-center gap-1 text-muted-foreground text-xs">
+      <PullRequestIcon state={state} className="size-3.5" />
       {t(`extras.pr.${state}`)}
     </span>
   );
