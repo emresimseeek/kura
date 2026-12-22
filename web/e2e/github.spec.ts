@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { admin, password, slug, workspaceName } from "./env";
+import { admin, onPostgres, password, slug, workspaceName } from "./env";
 import { test as base, expect, loaded, signedOut } from "./test";
 
 /** The program has a GitHub of its own, see test/github. Nothing here reaches the real one. */
-const test = base.extend<object, { github: string }>({
+const test = base.extend<{ github: string }>({
   github: [
     // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names from here.
     async ({}, use) => {
@@ -43,11 +43,13 @@ const test = base.extend<object, { github: string }>({
         rmSync(folder, { recursive: true, force: true });
       }
     },
-    { scope: "worker", timeout: 120_000 },
+    { timeout: 120_000 },
   ],
   baseURL: ({ github }, use) => use(github),
   storageState: signedOut,
 });
+
+test.skip(onPostgres, "The program has a SQLite of its own");
 
 test("connects GitHub, takes over its releases and links a change without an issue", async ({
   page,
