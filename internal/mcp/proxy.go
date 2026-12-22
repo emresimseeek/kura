@@ -44,6 +44,10 @@ func Proxy(ctx context.Context, address, key, version string) error {
 	server := sdk.NewServer(&sdk.Implementation{Name: "kura", Version: version}, options)
 	forward := func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		params := &sdk.CallToolParams{Name: req.Params.Name}
+		if info := req.ClientInfo(); info != nil {
+			// The server should hear who really calls.
+			params.Meta = sdk.Meta{sdk.MetaKeyClientInfo: info}
+		}
 		if len(req.Params.Arguments) > 0 {
 			params.Arguments = req.Params.Arguments
 		}

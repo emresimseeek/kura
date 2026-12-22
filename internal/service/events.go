@@ -32,6 +32,8 @@ type Event struct {
 	OldValue    *string `db:"old_value" json:"old_value"`
 	NewValue    *string `db:"new_value" json:"new_value"`
 	CreatedAt   int64   `db:"created_at" json:"created_at"`
+	// APIKeyID is the key that made the change. Only the database tells it.
+	APIKeyID *string `db:"api_key_id" json:"-"`
 
 	// Mentions are the users newly named in the text this event is about.
 	Mentions []string `db:"-" json:"-"`
@@ -137,9 +139,12 @@ func (s *Service) publish(q *store.Q, m live.Message, audience map[string]bool) 
 }
 
 func insertEvent(ctx context.Context, q *store.Q, a Actor, e Event) (Event, error) {
-	e.ID, e.ActorID, e.Via, e.CreatedAt = store.NewID(), optional(a.UserID), a.Via, store.Now()
-	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, via, kind, field, old_value, new_value, created_at",
-		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.CreatedAt)
+	e.ID, e.ActorID, e.APIKeyID, e.Via, e.CreatedAt = store.NewID(), optional(a.UserID), optional(a.KeyID), a.Via, store.Now()
+	if about := subjectOf(ctx); about != nil {
+		about.note(true, e.WorkspaceID, deref(e.ProjectID), deref(e.IssueID), deref(e.PageID))
+	}
+	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, via, kind, field, old_value, new_value, created_at",
+		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.CreatedAt)
 }
 
 // Notifications

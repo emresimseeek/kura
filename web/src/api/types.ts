@@ -142,6 +142,12 @@ export interface ApiKey {
   limited: boolean;
   project_ids: string[];
   last_used_at: number | null;
+  last_used_ip: string;
+  last_used_via: "api" | "mcp" | null;
+  /** Name and version of the program, such as "curl 8.7.1". */
+  last_used_client: string;
+  /** Like the action of a call. Empty when the key only connected. */
+  last_action: string;
   expires_at: number | null;
   created_at: number;
 }
@@ -149,6 +155,31 @@ export interface ApiKey {
 export interface NewApiKey extends ApiKey {
   token: string;
 }
+
+/** One call with a key. The place is null when it is gone, not known or not visible to the reader. */
+export interface ApiKeyCall {
+  id: string;
+  via: "api" | "mcp";
+  /** The name of an MCP tool, "PATCH /issues/{issue}", or "(unknown)" at the end. */
+  action: string;
+  /** Whether the call was there to change something, also when it was refused. */
+  writes: boolean;
+  /** "ok" or the code of the error. */
+  status: string;
+  ip: string;
+  client: string;
+  workspace_id: string | null;
+  project_id: string | null;
+  issue_id: string | null;
+  page_id: string | null;
+  /** The key of the issue, or empty. */
+  key: string;
+  /** The title of the issue or page, or empty. */
+  title: string;
+  created_at: number;
+}
+
+export type ApiKeyCallFilter = "writes" | "errors";
 
 export interface TwoFactorSetup {
   secret: string;

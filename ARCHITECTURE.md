@@ -181,7 +181,9 @@ also on PostgreSQL when `KURA_TEST_POSTGRES_URL` is set.
 Reminders, emptying the trash after 30 days, recurring issues and webhook
 retries run inside the server process; there is no separate worker. Queued work
 is kept in the `jobs` and `webhook_deliveries` tables with its attempts and next
-run time, so it survives a restart. Kura supports one instance per database.
+run time, so it survives a restart. Calls made with API keys are recorded in
+memory first and written every few seconds, so that no call waits for its
+record. Kura supports one instance per database.
 
 ---
 

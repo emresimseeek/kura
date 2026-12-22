@@ -1157,6 +1157,9 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 		others := slices.DeleteFunc(slices.Clone(in.IDs), func(id string) bool { return slices.Contains(subtasks, id) })
 		in.IDs = append(others, subtasks...)
 	}
+	if len(in.IDs) > 1 {
+		aboutMany(ctx)
+	}
 	seen := map[string]bool{}
 	for _, id := range in.IDs {
 		if seen[id] {

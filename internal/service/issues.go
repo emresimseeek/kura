@@ -285,6 +285,10 @@ func (s *Service) anyIssue(ctx context.Context, q *store.Q, a Actor, ref string,
 		return Issue{}, projectAccess{}, err
 	}
 	acc, err := s.project(ctx, q, a, projectID, need)
+	if !errors.Is(err, errNotFound) {
+		// Also when it can be seen, but not changed.
+		looksAt(ctx, acc.Project.WorkspaceID, projectID, id, "")
+	}
 	if err != nil {
 		return Issue{}, projectAccess{}, err
 	}

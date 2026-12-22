@@ -42,7 +42,7 @@ at most 200, and fewer items than `limit` mean the end.
 | List | Order |
 |---|---|
 | Comments, time entries | Oldest first |
-| History, activity, notifications, audit log, deliveries, revisions, keys, sessions, invitations | Newest first |
+| History, activity, notifications, audit log, deliveries, revisions, keys, calls of a key, sessions, invitations | Newest first |
 | Projects, statuses, types, fields, sprints, releases, templates, pages | `rank` |
 | Workspaces, members, people, labels, filters, workspace standards | Name |
 | Search | Relevance, at most 50 |
@@ -148,13 +148,15 @@ session is over.
 | POST `/me/two-factor/disable` | `{password}` | 204 |
 | DELETE `/me/providers/{provider}` | | 204 |
 | GET, POST `/me/api-keys` | `{user_id?, name, scopes, project_ids, expires_at?}` | ApiKey[]; POST adds `token` once |
-| DELETE `/me/api-keys/{id}` | | 204 |
+| PATCH, DELETE `/me/api-keys/{id}` | `{name, limited, project_ids, expires_at}` | ApiKey |
+| GET `/me/api-keys/{id}/calls` | `?only=writes\|errors&limit=&before=` | ApiKeyCall[] |
 | GET, PATCH `/me/notification-settings` | `{email, kinds, due_reminder_minutes}` | same, with `workspaces: NotificationRule[]` |
 | PUT, DELETE `/me/notification-settings/workspaces/{id}` | `{enabled, email, project_ids}` | NotificationRule |
 | GET, POST, DELETE `/me/calendar-feed` | `{project_id?}` | `{active, project_id, url?}` |
 | GET `/me/timer` | | TimeEntry & `{issue_key, issue_title}`, or `null` |
 
-`GET /me/api-keys?user_id=` lists the keys of an agent the caller owns.
+`GET /me/api-keys?user_id=` lists the keys of an agent the caller owns, and `?agents=true` the
+caller's own keys together with those of all their agents.
 
 ```ts
 User = {id, kind: "human"|"agent", owner_id, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
@@ -163,7 +165,9 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline"}
 Person = {id, kind: "human"|"agent", name, avatar_file_id}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
-ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, last_used_at, expires_at, created_at}
+ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, last_used_at, last_used_ip,
+  last_used_via: "api"|"mcp"|null, last_used_client, last_action, expires_at, created_at}
+ApiKeyCall = {id, via: "api"|"mcp", action, writes, status, ip, client, workspace_id, project_id, issue_id, page_id, key, title, created_at}
 NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids: string[]|null}
 ```
 
@@ -205,6 +209,24 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 - `password` and `current` can be left out when `has_password` is false.
 - DELETE `/me/sessions` ends all sessions except the current one. In ApiKey, `limited` with
   empty `project_ids` means that the key's projects are gone, not that it sees all of them.
+- PATCH `/me/api-keys/{id}` changes a key without a new secret, for the person who manages it. Its
+  scopes stay as they were made. The rules are those of a new key: a time to expire lies in the
+  future, and a project that is added must be one the caller can read. `expires_at: 0` means never, also for
+  a key that has expired. `project_ids` replaces the projects of the key and limits it to them. An
+  empty list is refused on a limited key; `limited: false` lets it work in every project.
+- ApiKeyCall is one call with a key, newest first, written about two seconds after it. `action` is
+  the name of an MCP tool, or the method and pattern of a path here, such as `PATCH /issues/{issue}`;
+  `(unknown)` stands for a path or tool that does not exist. `status` is `ok` or the `code` of the error,
+  and `writes` is true for a call that was there to change something, also when it was refused.
+  What was sent, searched or answered is not kept. `client` is the name and version that an MCP
+  client gives, or the beginning of the `User-Agent`. `ip` is found as for a session.
+- The IDs, `key` and `title` say what a call was about, as it is now. They are `null` or empty when that is not known,
+  when it is gone, when the call changed several issues, or when the caller cannot see it, which an
+  agent may. Only the person who manages the key can list its calls, administrators cannot. The
+  calls of a revoked key can be listed until it is removed after 30 days. A key keeps
+  its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
+- `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
+  counts as a use, but not as an action.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
   of the person who sees it or is reminded.
 - `week_start` (`monday` by default) is the first day in calendars and date pickers and decides what "this

@@ -182,10 +182,8 @@ func registerSecurity(r *router) {
 		return r.s.UnlinkProvider(ctx, a, in.Provider)
 	})
 
-	route(r, "GET", "/me/api-keys", "List API keys", func(ctx context.Context, a service.Actor, in *struct {
-		UserID string `query:"user_id" doc:"An agent of the caller"`
-	}) ([]service.APIKey, error) {
-		return r.s.APIKeys(ctx, a, in.UserID)
+	route(r, "GET", "/me/api-keys", "List API keys", func(ctx context.Context, a service.Actor, in *service.APIKeyQuery) ([]service.APIKey, error) {
+		return r.s.APIKeys(ctx, a, *in)
 	})
 	type newKey struct {
 		service.APIKey
@@ -194,6 +192,18 @@ func registerSecurity(r *router) {
 	route(r, "POST", "/me/api-keys", "Create an API key", func(ctx context.Context, a service.Actor, in *struct{ Body service.APIKeyInput }) (newKey, error) {
 		key, token, err := r.s.CreateAPIKey(ctx, a, in.Body)
 		return newKey{key, token}, err
+	})
+	route(r, "PATCH", "/me/api-keys/{id}", "Update an API key", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.APIKeyChange
+	}) (service.APIKey, error) {
+		return r.s.UpdateAPIKey(ctx, a, in.ID, in.Body)
+	})
+	route(r, "GET", "/me/api-keys/{id}/calls", "List calls of an API key", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		service.APIKeyCallQuery
+	}) ([]service.APIKeyCall, error) {
+		return r.s.APIKeyCalls(ctx, a, in.ID, in.APIKeyCallQuery)
 	})
 	action(r, "DELETE", "/me/api-keys/{id}", "Revoke an API key", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.RevokeAPIKey(ctx, a, in.ID)

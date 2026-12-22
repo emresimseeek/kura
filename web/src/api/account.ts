@@ -1,6 +1,7 @@
 import {
   type QueryClient,
   queryOptions,
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -13,6 +14,8 @@ import { keys } from "./keys";
 import type {
   Account,
   ApiKey,
+  ApiKeyCall,
+  ApiKeyCallFilter,
   ApiKeyScope,
   CalendarFeed,
   NewApiKey,
@@ -184,6 +187,14 @@ export function useApiKeys(userId?: string) {
   });
 }
 
+/** The keys of the signed-in person and of all their agents. */
+export function useAllApiKeys() {
+  return useQuery({
+    queryKey: keys.allApiKeys,
+    queryFn: ({ signal }) => api.get<ApiKey[]>("/me/api-keys", { agents: true }, signal),
+  });
+}
+
 export interface ApiKeyInput {
   user_id?: string;
   name: string;
@@ -198,6 +209,42 @@ export function useCreateApiKey() {
     (input: ApiKeyInput) => api.post<NewApiKey>("/me/api-keys", input),
     [["account", "api-keys"]],
   );
+}
+
+export interface ApiKeyChange {
+  name?: string;
+  /** False lets the key work in every project. An empty list of projects is refused instead. */
+  limited?: boolean;
+  /** Limits the key to these projects. */
+  project_ids?: string[];
+  /** 0 means never. */
+  expires_at?: number;
+}
+
+/** Changes a key without a new token. Its scopes stay. */
+export function useUpdateApiKey() {
+  return useAction(
+    ({ id, ...change }: ApiKeyChange & { id: string }) =>
+      api.patch<ApiKey>(`/me/api-keys/${id}`, change),
+    [["account", "api-keys"]],
+  );
+}
+
+const callPage = 50;
+
+/** What a key did, newest first, one page at a time. A call is listed about two seconds later. */
+export function useApiKeyCalls(id: string, only?: ApiKeyCallFilter) {
+  return useInfiniteQuery({
+    queryKey: keys.apiKeyCalls(id, only),
+    queryFn: ({ signal, pageParam }) =>
+      api.get<ApiKeyCall[]>(
+        `/me/api-keys/${id}/calls`,
+        { only, limit: callPage, before: pageParam },
+        signal,
+      ),
+    initialPageParam: "",
+    getNextPageParam: (page) => (page.length < callPage ? undefined : page.at(-1)?.id),
+  });
 }
 
 export function useRevokeApiKey() {

@@ -179,6 +179,7 @@ func (s *Service) membership(ctx context.Context, q *store.Q, a Actor, workspace
 		m.Limited = m.Limited || owner.Limited
 	}
 	m.Limited = m.Limited || a.limited()
+	looksAt(ctx, workspaceID, "", "", "")
 	return m, nil
 }
 
@@ -286,6 +287,7 @@ func (s *Service) anyProject(ctx context.Context, q *store.Q, a Actor, projectID
 	if got == none || !a.reaches(projectID) {
 		return projectAccess{}, errNotFound
 	}
+	looksAt(ctx, row.WorkspaceID, projectID, "", "")
 	if err := a.permits(got, need); err != nil {
 		return projectAccess{}, err
 	}

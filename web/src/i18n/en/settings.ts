@@ -455,6 +455,7 @@ export const settings = {
   "audit.action.agent.created": "Agent created",
   "audit.action.api_key.created": "API key created",
   "audit.action.api_key.revoked": "API key revoked",
+  "audit.action.api_key.updated": "API key changed",
   "audit.action.invitation.created": "Invitation created",
   "audit.action.invitation.deleted": "Invitation deleted",
   "audit.action.invitation.renewed": "Invitation renewed",

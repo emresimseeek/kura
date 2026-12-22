@@ -19,7 +19,7 @@ full-text search differs.
 | Concurrent edits | `revision BIGINT`, raised only when the title or text changes; a text change with a stale revision is rejected. |
 | Deletion | Issues and pages get `deleted_at` and stay in the trash for 30 days. What goes together (a page and the pages below it, an issue and its subtasks) shares the same value. |
 | Secrets | Session tokens, API keys and invitation tokens are stored as hashes only. |
-| Foreign keys | Enforced on both databases. |
+| Foreign keys | Enforced on both databases. The few IDs without one are named below. |
 
 Rows that can belong to an issue or a page have two nullable foreign keys,
 `issue_id` and `page_id`, and a `CHECK` that exactly one is set. This keeps
@@ -37,8 +37,9 @@ real foreign keys instead of an untyped `target_id`.
 | `two_factor` | user_id (PK), secret (encrypted), confirmed_at, last_used_step |
 | `recovery_codes` | id, user_id, code_hash, used_at |
 | `sessions` | id, user_id, token_hash (unique), ip, user_agent, last_seen_at, expires_at, created_at |
-| `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, last_used_at, expires_at, revoked_at, created_at |
+| `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, last_used_at, last_used_ip, last_used_via (`api`, `mcp`), last_used_client, last_action, expires_at, revoked_at, created_at |
 | `api_key_projects` | (api_key_id, project_id) PK. Used when the key is `limited`; no rows then means no project |
+| `api_key_calls` | id, api_key_id, workspace_id, project_id, issue_id, page_id, via (`api`, `mcp`), action, writes, status (`ok` or the code of an error), ip, client, created_at. Kept for 30 days, and the newest 5000 of a key |
 | `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), standards_enabled (default false), created_at, updated_at |
 | `workspace_members` | (workspace_id, user_id) PK, role (`owner`, `admin`, `member`, `viewer`), limited (default false), joined_at |
 | `invitations` | id, workspace_id, email, role, project_ids (JSON, null = not limited), token_hash, invited_by, expires_at, accepted_at, created_at |
@@ -48,6 +49,11 @@ real foreign keys instead of an untyped `target_id`.
 role. Without a row, people see projects by their workspace role, but not
 `private` ones, and `limited` members see none. docs/api.md, "Access", has the rules.
 An agent is a user with its own API keys, so history shows who really acted.
+
+`api_key_calls` and the `last_used_` columns are written in the background, many calls in one short
+transaction. The four IDs of what a call was about have no foreign keys: a call can delete the very
+thing, and deleting must not search all calls. They can therefore point at nothing. `action` is the
+name of a tool or the pattern of a path, never a path itself, and no arguments or texts are kept.
 
 ## Projects and workflow
 
@@ -138,7 +144,7 @@ required sections are always the current ones of `template_id`.
 | `issue_labels` | (issue_id, label_id) PK |
 | `page_labels` | (page_id, label_id) PK |
 | `watchers` | id, user_id, issue_id / page_id, created_at |
-| `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, via (`web`, `api`, `mcp`, `import`, `system`), kind, field, old_value, new_value, created_at |
+| `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, api_key_id (no foreign key, so it outlives the key), via (`web`, `api`, `mcp`, `import`, `system`), kind, field, old_value, new_value, created_at |
 | `notifications` | id, user_id, event_id, topic (news of the same topic replaces an unread entry; null = never), mail_waits (not mailed yet), read_at, created_at |
 | `notification_mails` | (user_id, subject_id) PK, mail_at. When someone was last mailed about an issue or page, or will be next |
 | `notification_settings` | user_id (PK), email, kinds, due_reminder_minutes |

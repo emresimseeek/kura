@@ -459,6 +459,7 @@ export const settings: Translation<typeof english> = {
   "audit.action.agent.created": "Agent oluşturuldu",
   "audit.action.api_key.created": "API key oluşturuldu",
   "audit.action.api_key.revoked": "API key iptal edildi",
+  "audit.action.api_key.updated": "API key değişti",
   "audit.action.invitation.created": "Davet oluşturuldu",
   "audit.action.invitation.deleted": "Davet silindi",
   "audit.action.invitation.renewed": "Davet yenilendi",

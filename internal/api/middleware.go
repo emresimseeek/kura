@@ -5,7 +5,10 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -196,8 +199,76 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		// The MCP server records the tools that a request calls.
+		if x.actor.KeyID != "" && x.actor.Via == "api" {
+			srv.recorded(next, w, r)
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// recorded notes what a request did for the owner of its API key.
+func (srv *Server) recorded(next http.Handler, w http.ResponseWriter, r *http.Request) {
+	x := exchangeOf(r.Context())
+	r = r.WithContext(service.WithCall(r.Context()))
+	answer := &answerWriter{statusWriter: statusWriter{ResponseWriter: w}}
+	// Unless the handler comes back, it panicked.
+	status := "internal"
+	defer func() {
+		srv.s.RecordCall(r.Context(), x.actor, service.Call{Action: actionOf(r), Status: status, Client: programOf(x.agent),
+			Writes: r.Method != http.MethodGet && r.Method != http.MethodHead})
+	}()
+	next.ServeHTTP(answer, r)
+	status = answer.code()
+}
+
+// answerWriter keeps the beginning of an error, which has its code.
+type answerWriter struct {
+	statusWriter
+	head []byte
+}
+
+func (w *answerWriter) Write(b []byte) (int, error) {
+	if w.status >= 400 {
+		w.head = append(w.head, b[:min(len(b), 200-len(w.head))]...)
+	}
+	return w.statusWriter.Write(b)
+}
+
+var codeRe = regexp.MustCompile(`"code":"(\w+)"`)
+
+func (w *answerWriter) code() string {
+	if w.status < 400 {
+		return "ok"
+	}
+	if found := codeRe.FindSubmatch(w.head); found != nil {
+		return string(found[1])
+	}
+	return strconv.Itoa(w.status)
+}
+
+// actionOf names an endpoint by its pattern, because a path can hold secrets.
+// The multiplexer has set it when the request was served.
+func actionOf(r *http.Request) string {
+	if method, path, ok := strings.Cut(r.Pattern, " "); ok {
+		return method + " " + strings.TrimPrefix(path, prefix)
+	}
+	// The method is any word that the program chose.
+	if slices.Contains([]string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}, r.Method) {
+		return r.Method + " (unknown)"
+	}
+	return "(unknown)"
+}
+
+// programOf shortens a user agent to its first product, such as curl 8.7.1. All
+// browsers begin with the same one, so theirs stays as it is.
+func programOf(agent string) string {
+	first, _, _ := strings.Cut(agent, " ")
+	if strings.HasPrefix(first, "Mozilla/") {
+		return agent
+	}
+	return strings.Replace(first, "/", " ", 1)
 }
 
 // setSession signs the browser in, or out with an empty token. The server

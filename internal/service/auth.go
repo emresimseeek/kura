@@ -987,9 +987,14 @@ type APIKey struct {
 	Scopes     []string `db:"-" json:"scopes"`
 	ProjectIDs []string `db:"-" json:"project_ids"`
 	LastUsedAt *int64   `db:"last_used_at" json:"last_used_at"`
-	ExpiresAt  *int64   `db:"expires_at" json:"expires_at"`
-	RevokedAt  *int64   `db:"revoked_at" json:"-"`
-	CreatedAt  int64    `db:"created_at" json:"created_at"`
+	// What is known about the last use, a moment after it.
+	LastUsedIP     string  `db:"last_used_ip" json:"last_used_ip"`
+	LastUsedVia    *string `db:"last_used_via" json:"last_used_via" enum:"api,mcp"`
+	LastUsedClient string  `db:"last_used_client" json:"last_used_client"`
+	LastAction     string  `db:"last_action" json:"last_action"`
+	ExpiresAt      *int64  `db:"expires_at" json:"expires_at"`
+	RevokedAt      *int64  `db:"revoked_at" json:"-"`
+	CreatedAt      int64   `db:"created_at" json:"created_at"`
 }
 
 // managedUser checks that the caller may manage keys of userID: their own, or
@@ -1012,25 +1017,49 @@ func (s *Service) managedUser(ctx context.Context, q *store.Q, a Actor, userID s
 	return userID, nil
 }
 
-func (s *Service) APIKeys(ctx context.Context, a Actor, userID string) ([]APIKey, error) {
+type APIKeyQuery struct {
+	UserID string `query:"user_id" doc:"An agent of the caller"`
+	Agents bool   `query:"agents" doc:"Also the keys of all agents of the caller"`
+}
+
+func (s *Service) APIKeys(ctx context.Context, a Actor, in APIKeyQuery) ([]APIKey, error) {
 	q := s.DB.Q()
-	userID, err := s.managedUser(ctx, q, a, userID)
+	userID, err := s.managedUser(ctx, q, a, in.UserID)
 	if err != nil {
 		return nil, err
+	}
+	if in.Agents && userID == a.UserID {
+		return selectKeys(ctx, q, `user_id IN (SELECT id FROM users WHERE id = ? OR (kind = 'agent' AND owner_id = ?))`, userID, userID)
 	}
 	return keysOf(ctx, q, userID)
 }
 
 func keysOf(ctx context.Context, q *store.Q, userID string) ([]APIKey, error) {
+	return selectKeys(ctx, q, `user_id = ?`, userID)
+}
+
+// selectKeys loads keys that were not revoked, newest first.
+func selectKeys(ctx context.Context, q *store.Q, where string, args ...any) ([]APIKey, error) {
+	where += ` AND revoked_at IS NULL`
 	var keys []APIKey
-	if err := q.Select(ctx, &keys, `SELECT * FROM api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY id DESC`, userID); err != nil {
+	if err := q.Select(ctx, &keys, `SELECT * FROM api_keys WHERE `+where+` ORDER BY id DESC`, args...); err != nil {
 		return nil, err
 	}
-	for i := range keys {
-		keys[i].Scopes, keys[i].ProjectIDs = strings.Split(keys[i].ScopesRaw, ","), []string{}
-		if err := q.Select(ctx, &keys[i].ProjectIDs, `SELECT project_id FROM api_key_projects WHERE api_key_id = ?`, keys[i].ID); err != nil {
-			return nil, err
-		}
+	var places []struct {
+		KeyID     string `db:"api_key_id"`
+		ProjectID string `db:"project_id"`
+	}
+	if err := q.Select(ctx, &places, `SELECT api_key_id, project_id FROM api_key_projects
+		WHERE api_key_id IN (SELECT id FROM api_keys WHERE `+where+`)`, args...); err != nil {
+		return nil, err
+	}
+	projects := map[string][]string{}
+	for _, p := range places {
+		projects[p.KeyID] = append(projects[p.KeyID], p.ProjectID)
+	}
+	for i, k := range keys {
+		slices.Sort(projects[k.ID])
+		keys[i].Scopes, keys[i].ProjectIDs = strings.Split(k.ScopesRaw, ","), orEmpty(projects[k.ID])
 	}
 	return orEmpty(keys), nil
 }
@@ -1089,6 +1118,115 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 	return k, token, err
 }
 
+type APIKeyChange struct {
+	Name       *string   `json:"name,omitempty"`
+	Limited    *bool     `json:"limited,omitempty" doc:"false lets the key work in every project"`
+	ProjectIDs *[]string `json:"project_ids,omitempty" doc:"Limits the key to these projects"`
+	ExpiresAt  *int64    `json:"expires_at,omitempty" doc:"0 means never"`
+}
+
+// places returns the projects of a key after a change. A list that is empty by
+// mistake must not open every project, so that has to be said in words.
+func (in APIKeyChange) places(k APIKey) (limited bool, projects []string, err error) {
+	given := k.ProjectIDs
+	if in.ProjectIDs != nil {
+		given = slices.Compact(slices.Sorted(slices.Values(*in.ProjectIDs)))
+	}
+	switch {
+	case in.Limited != nil && !*in.Limited:
+		if in.ProjectIDs != nil && len(given) > 0 {
+			return false, nil, invalid("A key for every project cannot have a list of projects")
+		}
+		return false, []string{}, nil
+	case len(given) > 0:
+		return true, given, nil
+	case !k.Limited && in.Limited != nil:
+		return false, nil, invalid("Choose the projects of the key")
+	case k.Limited && len(k.ProjectIDs) > 0:
+		return false, nil, invalid("Choose at least one project, or send limited: false for every project")
+	}
+	return k.Limited, []string{}, nil
+}
+
+// UpdateAPIKey changes a key without a new secret, within what CreateAPIKey
+// allows. Its scopes stay, so nobody who holds the key can suddenly do more
+// kinds of things with it.
+func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKeyChange) (APIKey, error) {
+	if err := a.Person(); err != nil {
+		return APIKey{}, err
+	}
+	var k APIKey
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "api_keys", id); err != nil {
+			return err
+		}
+		found, err := selectKeys(ctx, q, `id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(found) == 0 {
+			return errNotFound
+		}
+		k = found[0]
+		if _, err := s.managedUser(ctx, q, a, k.UserID); err != nil {
+			return err
+		}
+		var changed []string
+		if in.Name != nil {
+			name, err := line("Name", *in.Name, 1, 60)
+			if err != nil {
+				return err
+			}
+			if name != k.Name {
+				k.Name, changed = name, append(changed, "name")
+			}
+		}
+		if in.ExpiresAt != nil && (k.ExpiresAt == nil && *in.ExpiresAt != 0 || k.ExpiresAt != nil && *in.ExpiresAt != *k.ExpiresAt) {
+			if *in.ExpiresAt != 0 && *in.ExpiresAt <= store.Now() {
+				return invalid("The key would already be expired")
+			}
+			k.ExpiresAt, changed = in.ExpiresAt, append(changed, "expires_at")
+			if *in.ExpiresAt == 0 {
+				k.ExpiresAt = nil
+			}
+		}
+		limited, projects, err := in.places(k)
+		if err != nil {
+			return err
+		}
+		if limited != k.Limited || !slices.Equal(projects, k.ProjectIDs) {
+			for _, p := range projects {
+				if slices.Contains(k.ProjectIDs, p) {
+					continue
+				}
+				if _, err := s.project(ctx, q, a, p, canRead); err != nil {
+					return err
+				}
+				if err := q.Insert(ctx, "api_key_projects", "api_key_id, project_id", id, p); err != nil {
+					return err
+				}
+			}
+			for _, p := range k.ProjectIDs {
+				if slices.Contains(projects, p) {
+					continue
+				}
+				if err := q.Exec(ctx, `DELETE FROM api_key_projects WHERE api_key_id = ? AND project_id = ?`, id, p); err != nil {
+					return err
+				}
+			}
+			k.Limited, k.ProjectIDs, changed = limited, projects, append(changed, "projects")
+		}
+		if len(changed) == 0 {
+			return nil
+		}
+		if err := q.Exec(ctx, `UPDATE api_keys SET name = ?, limited = ?, expires_at = ? WHERE id = ?`, k.Name, k.Limited, k.ExpiresAt, id); err != nil {
+			return err
+		}
+		return s.audit(ctx, q, a, "api_key.updated", "api_key", id, map[string]any{"changed": changed, "limited": k.Limited})
+	})
+	return k, err
+}
+
 func (s *Service) RevokeAPIKey(ctx context.Context, a Actor, id string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var userID string
@@ -1109,21 +1247,19 @@ func (s *Service) revokeKey(ctx context.Context, q *store.Q, a Actor, id string)
 	return s.audit(ctx, q, a, "api_key.revoked", "api_key", id, nil)
 }
 
-// KeyActor resolves a bearer API key.
+// KeyActor resolves a bearer API key. RecordCall or UseKey note that it was used.
 func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, error) {
 	var row struct {
 		User
 		KeyID   string `db:"key_id"`
 		Scopes  string `db:"scopes"`
 		Limited bool   `db:"limited"`
-		UsedAt  int64  `db:"used_at"`
 	}
-	now := store.Now()
 	q := s.DB.Q()
-	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited, COALESCE(k.last_used_at, 0) AS used_at FROM api_keys k JOIN users u ON u.id = k.user_id
+	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited FROM api_keys k JOIN users u ON u.id = k.user_id
 		LEFT JOIN users o ON o.id = u.owner_id
 		WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
-			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, hashToken(token), now)
+			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, hashToken(token), store.Now())
 	if store.NotFound(err) {
 		return Actor{}, fail(401, "bad_key", "The API key is not valid")
 	}
@@ -1134,8 +1270,5 @@ func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, e
 	if err := q.Select(ctx, &a.Projects, `SELECT project_id FROM api_key_projects WHERE api_key_id = ?`, row.KeyID); err != nil {
 		return Actor{}, err
 	}
-	if now-row.UsedAt > 60_000 {
-		err = q.Exec(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, now, row.KeyID)
-	}
-	return a, err
+	return a, nil
 }

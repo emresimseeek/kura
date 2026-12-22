@@ -532,6 +532,8 @@ var fieldTypes = map[string]string{
 	"delivered_at": "time|null", "last_backup_at": "time|null",
 	"start_date": "date|null", "due_date": "date|null", "end_date": "date|null", "release_date": "date|null",
 
+	"last_used_ip": "string", "last_used_client": "string", "last_action": "string", "client": "string", "status": "id", "writes": "boolean",
+
 	"name": "string", "email": "string", "locale": "string", "slug": "id", "description": "string", "key": "id",
 	"icon": "string", "rank": "id", "title": "string", "body": "string", "note": "string", "notes": "string",
 	"goal": "string", "prefix": "id", "ip": "string", "user_agent": "string", "mime_type": "id", "url": "id",
@@ -564,6 +566,8 @@ var fieldTypes = map[string]string{
 
 	"User.email":                 "string|null", // agents have none
 	"ApiKey.expires_at":          "time|null",
+	"ApiKeyCall.workspace_id":    "id|null",
+	"ApiKeyCall.key":             "string", // empty without an issue
 	"Label.color":                `"gray"|"red"|"orange"|"amber"|"green"|"teal"|"blue"|"indigo"|"purple"|"pink"`,
 	"ProjectDetail.members.role": `"lead"|"member"|"viewer"`,
 	"CustomField.type":           `"text"|"number"|"date"|"checkbox"|"select"|"multi_select"|"user"|"url"`,

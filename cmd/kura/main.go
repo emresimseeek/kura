@@ -164,6 +164,7 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer lastCalls(s)
 	// Background work must end before the database closes.
 	work, stopWork := context.WithCancel(ctx)
 	var running sync.WaitGroup
@@ -189,4 +190,13 @@ func serve(ctx context.Context) error {
 	}
 	handler.Goodbye()
 	return nil
+}
+
+// lastCalls writes the calls of API keys that still wait when the server stops.
+func lastCalls(s *service.Service) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.FlushCalls(ctx); err != nil {
+		s.Log.Warn("the last calls of API keys were not recorded", "err", err)
+	}
 }

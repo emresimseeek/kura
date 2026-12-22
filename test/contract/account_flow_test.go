@@ -444,6 +444,49 @@ func TestKeyCannotRaiseItself(t *testing.T) {
 	}
 }
 
+// TestCallsOfKeys: the owner of an agent sees what its key did and from where,
+// and can change the key without a new secret.
+func TestCallsOfKeys(t *testing.T) {
+	w := getWorld(t)
+	agent := w.callers[agentKey]
+	made := w.admin.object(t, "POST", "/me/api-keys", obj{"user_id": agent.id, "name": "Watched"}, "ApiKey & {token}")
+	path := "/me/api-keys/" + str(made, "id")
+	key := w.srv.client("watched")
+	key.token = str(made, "token")
+	issue := w.admin.issue(t, w.proj, nil)
+	key.send(t, "GET", "/issues/"+str(issue, "key"), nil).want(t, 200)
+	key.send(t, "DELETE", "/issues/"+str(issue, "id"), nil).refused(t, 403, "forbidden")
+	m := key.tools(t, "http")
+	m.use(t, "get_task", obj{"task_id": str(issue, "key")})
+
+	var calls []obj
+	eventually(t, "the calls of the key", 10*time.Second, func() bool {
+		calls = w.admin.list(t, path+"/calls", "ApiKeyCall[]")
+		return len(calls) == 3
+	})
+	same(t, "actions", pluck(calls, "action"), []string{"get_task", "DELETE /issues/{issue}", "GET /issues/{issue}"})
+	same(t, "results", pluck(calls, "status"), []string{"ok", "forbidden", "ok"})
+	same(t, "issues", pluck(calls, "issue_id"), []string{str(issue, "id"), str(issue, "id"), str(issue, "id")})
+	same(t, "client of a tool", calls[0]["client"], "contract 1")
+	same(t, "errors", pluck(w.admin.list(t, path+"/calls?only=errors", "ApiKeyCall[]"), "id"), []string{str(calls[1], "id")})
+	same(t, "changes", pluck(w.admin.list(t, path+"/calls?only=writes", "ApiKeyCall[]"), "id"), []string{str(calls[1], "id")})
+	same(t, "page", pluck(w.admin.list(t, path+"/calls?limit=1&before="+str(calls[0], "id"), "ApiKeyCall[]"), "id"), []string{str(calls[1], "id")})
+	k := find(w.admin.list(t, "/me/api-keys?agents=true", "ApiKey[]"), "id", str(made, "id"))
+	same(t, "last use", []any{k["last_used_via"], k["last_used_client"], k["last_action"]}, []any{"mcp", "contract 1", "get_task"})
+
+	key.send(t, "GET", path+"/calls", nil).refused(t, 403, "session_required")
+	key.send(t, "PATCH", path, obj{"name": "Stronger"}).refused(t, 403, "session_required")
+	w.callers[member].send(t, "GET", path+"/calls", nil).refused(t, 404, "not_found")
+	w.callers[member].send(t, "PATCH", path, obj{"name": "Not mine"}).refused(t, 404, "not_found")
+
+	out := w.admin.object(t, "PATCH", path, obj{"project_ids": []string{str(w.proj, "id")}, "expires_at": 9000000000000}, "ApiKey")
+	same(t, "limited key", []any{out["limited"], out["project_ids"], num(out["expires_at"])}, []any{true, []string{str(w.proj, "id")}, int64(9000000000000)})
+	w.admin.send(t, "PATCH", path, obj{"project_ids": []string{}}).refused(t, 422, "invalid")
+	out = w.admin.object(t, "PATCH", path, obj{"limited": false, "expires_at": 0}, "ApiKey")
+	same(t, "key for everything", []any{out["limited"], out["expires_at"]}, []any{false, nil})
+	w.admin.send(t, "DELETE", path, nil).want(t, 204)
+}
+
 func TestNotificationSettings(t *testing.T) {
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")

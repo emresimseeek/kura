@@ -112,21 +112,9 @@ var cases = map[string]func(x *env) request{
 	"POST /me/api-keys": func(x *env) request {
 		return request{path: "/me/api-keys", body: obj{"name": "Extra", "scopes": []string{"read"}, "project_ids": []string{}}}
 	},
-	"DELETE /me/api-keys/{id}": func(x *env) request {
-		body := obj{"name": "Short-lived", "scopes": []string{"read"}, "project_ids": []string{}}
-		maker := x.callers[x.p]
-		switch x.p {
-		case readKey, noDeleteKey, hereKey, otherKey:
-			maker = x.callers[owner]
-		case agentKey:
-			maker, body["user_id"] = x.admin, x.callers[agentKey].id
-		case weakAgent:
-			maker, body["user_id"] = x.callers[viewer], x.callers[weakAgent].id
-		case signedOut, adminKey:
-			maker = x.admin
-		}
-		return get("/me/api-keys/" + str(maker.object(x.t, "POST", "/me/api-keys", body, "ApiKey & {token}"), "id"))
-	},
+	"PATCH /me/api-keys/{id}":       func(x *env) request { return request{path: x.apiKey(), body: obj{"name": "Renamed"}} },
+	"DELETE /me/api-keys/{id}":      func(x *env) request { return get(x.apiKey()) },
+	"GET /me/api-keys/{id}/calls":   func(x *env) request { return get(x.apiKey() + "/calls") },
 	"GET /me/notification-settings": func(x *env) request { return get("/me/notification-settings") },
 	"PATCH /me/notification-settings": func(x *env) request {
 		return request{path: "/me/notification-settings", body: obj{"due_reminder_minutes": 60}}
@@ -646,6 +634,23 @@ func (x *env) file() (string, string) {
 func (x *env) issueURL() (string, string) {
 	issue := x.issuePath()
 	return str(x.by.object(x.t, "POST", issue+"/urls", obj{"url": "https://example.com/doc", "title": "Doc"}, "IssueUrl"), "id"), issue
+}
+
+// apiKey returns the path of a new key that the caller could manage.
+func (x *env) apiKey() string {
+	body := obj{"name": "Short-lived", "scopes": []string{"read"}, "project_ids": []string{}}
+	maker := x.callers[x.p]
+	switch x.p {
+	case readKey, noDeleteKey, hereKey, otherKey:
+		maker = x.callers[owner]
+	case agentKey:
+		maker, body["user_id"] = x.admin, x.callers[agentKey].id
+	case weakAgent:
+		maker, body["user_id"] = x.callers[viewer], x.callers[weakAgent].id
+	case signedOut, adminKey:
+		maker = x.admin
+	}
+	return "/me/api-keys/" + str(maker.object(x.t, "POST", "/me/api-keys", body, "ApiKey & {token}"), "id")
 }
 
 func (x *env) standard() string {

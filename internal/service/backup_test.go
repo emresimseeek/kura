@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -60,6 +61,8 @@ func (e *env) fill() {
 	question := must(e.AddComment(ctx, tina, first.ID, "", "A question about "+image(e.upload(tina, "picture")), ""))(t)
 	must(e.AddComment(ctx, e.owner, first.ID, "", "An answer", question.ID))(t)
 	must(e.AddComment(ctx, bot, first.ID, "", "From the agent", ""))(t)
+	e.call(bot, "get_task", false, func(ctx context.Context) error { return skip(e.Issue(ctx, bot, first.ID)) })
+	e.ok(e.FlushCalls(ctx))
 	// More rows than fit in one statement.
 	for i := range 130 {
 		e.sql(`INSERT INTO labels (id, workspace_id, name) VALUES (?, ?, ?)`, store.NewID(), e.ws.ID, "Label "+string(rune('一'+i)))

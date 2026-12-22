@@ -329,6 +329,9 @@ func (s *Service) CleanUp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.trimCalls(ctx); err != nil {
+		return err
+	}
 	return s.sweepFiles(ctx)
 }
 

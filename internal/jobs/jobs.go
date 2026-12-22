@@ -24,6 +24,7 @@ func Run(ctx context.Context, s *service.Service) {
 	var running sync.WaitGroup
 	running.Go(func() { deliver(ctx, s) })
 	running.Go(func() { upkeep(ctx, s) })
+	running.Go(func() { record(ctx, s) })
 	running.Wait()
 }
 
@@ -37,6 +38,24 @@ func deliver(ctx context.Context, s *service.Service) {
 		case <-tick.C:
 		case <-s.Wake:
 		}
+	}
+}
+
+// record writes what API keys did. It waits a moment after the first call, so
+// that many are written together, and sleeps while no key is used.
+func record(ctx context.Context, s *service.Service) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.WakeCalls:
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(service.CallPause):
+		}
+		try(ctx, s, "calls of API keys", s.FlushCalls)
 	}
 }
 

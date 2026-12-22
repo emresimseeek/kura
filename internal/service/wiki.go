@@ -160,6 +160,9 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 			err = errNotFound
 		}
 	}
+	if errors.Is(err, errForbidden) {
+		looksAt(ctx, "", "", "", id)
+	}
 	if err != nil {
 		return Page{}, Space{}, err
 	}
@@ -175,6 +178,7 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 	if p.State == "draft" && sp.access < canWrite {
 		return Page{}, Space{}, errNotFound
 	}
+	looksAt(ctx, sp.WorkspaceID, deref(sp.ProjectID), "", id)
 	return p, sp, nil
 }
 

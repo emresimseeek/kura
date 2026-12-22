@@ -43,6 +43,8 @@ type Service struct {
 	HTTP *http.Client
 	// Wake receives a value when there is new background work.
 	Wake chan struct{}
+	// WakeCalls receives one when calls of API keys wait to be written.
+	WakeCalls chan struct{}
 
 	aead  cipher.AEAD
 	hooks *http.Client
@@ -50,6 +52,7 @@ type Service struct {
 	limits, daily *limiter
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
+	calls              callLog
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -76,7 +79,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 	return &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
-		Wake: make(chan struct{}, 1),
+		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1),
 		aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1),
 	}, nil

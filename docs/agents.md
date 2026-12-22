@@ -14,7 +14,9 @@ its owner.
    better, only those it needs.
 3. Copy the key. It is shown once.
 
-The keys of your agents are also listed under your own API keys.
+The keys of your agents are also listed under your own API keys. Name, projects and
+expiry of a key can be changed later without a new secret. Its scopes cannot: make
+another key and revoke the old one.
 
 | Scope | Allows |
 |---|---|
@@ -26,6 +28,18 @@ A key limited to projects sees only those, and not the workspace wiki. Keys
 never reach administration or settings that need the manage level, such as
 members and workflow. Keys can expire and can be revoked at any time. Do not give an agent the `delete` scope unless it truly
 needs it. Never commit a key to a repository.
+
+### See what a key does
+
+Kura keeps a record for you of every call made with your keys and those of your agents:
+the time, the tool or endpoint, the issue or page it was about, whether it worked, the
+address it came from, and the name of the program. Arguments, texts and search words are not
+kept. The record goes back 30 days and holds the newest 5000 calls of a key. Nobody else can
+read it, and neither can the key itself.
+
+A call or an address you do not know is a reason to revoke the key. The record
+stays for 30 days after that. Behind a reverse proxy the address is only right when Kura
+trusts the proxy, see `KURA_TRUST_PROXY` in [configuration.md](configuration.md).
 
 ## MCP
 

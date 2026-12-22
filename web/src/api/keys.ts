@@ -1,4 +1,4 @@
-import type { IssueQuery, NotificationQuery, SearchKind } from "./types";
+import type { ApiKeyCallFilter, IssueQuery, NotificationQuery, SearchKind } from "./types";
 
 type SearchQuery = { q: string; project_id?: string; kind?: SearchKind };
 type AuditQuery = { action?: string; actor_id?: string; target_type?: string; target_id?: string };
@@ -17,6 +17,9 @@ export const keys = {
   timer: ["account", "timer"],
   /** Leave userId out for the signed-in person, or give the ID of an agent. */
   apiKeys: (userId = "me") => ["account", "api-keys", userId],
+  /** Also those of all agents of the signed-in person. */
+  allApiKeys: ["account", "api-keys", "all"],
+  apiKeyCalls: (id: string, only?: ApiKeyCallFilter) => ["account", "api-key-calls", id, { only }],
   notificationSettings: ["account", "notification-settings"],
   calendarFeed: ["account", "calendar-feed"],
 

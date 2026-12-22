@@ -919,6 +919,7 @@ func (s *Service) MayImport(ctx context.Context, a Actor, workspaceID string) er
 // file to a project. It notifies nobody and starts no agent.
 func (s *Service) Import(ctx context.Context, a Actor, workspaceID string, in ImportInput) (ImportResult, error) {
 	a.Via = "import"
+	aboutMany(ctx)
 	in.Data = bytes.TrimPrefix(in.Data, []byte("\ufeff"))
 	if in.ProjectID != "" {
 		return s.importCSV(ctx, a, workspaceID, in)
