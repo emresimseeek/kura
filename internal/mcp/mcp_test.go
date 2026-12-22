@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -194,6 +195,29 @@ func TestEveryTool(t *testing.T) {
 func last(name string) int {
 	return slices.Index([]string{"start_sprint", "close_sprint", "detach_label_from_task", "delete_label", "delete_task_comment", "delete_task_link",
 		"delete_task_relation", "delete_task"}, name)
+}
+
+func TestBatchLimit(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		_, token, err := w.CreateAPIKey(t.Context(), w.owner, service.APIKeyInput{Name: "Key"})
+		must(token, err)(t)
+		key := must(w.KeyActor(t.Context(), token, "mcp", ""))(t)
+		h := Handler(w.Service, func(context.Context) service.Actor { return key })
+		for n, want := range map[int]int{maxBatch: 200, maxBatch + 1: 400} {
+			calls := make([]string, n)
+			for i := range calls {
+				calls[i] = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"ping"}`, i+1)
+			}
+			r := httptest.NewRequest("POST", "/mcp", strings.NewReader(" ["+strings.Join(calls, ",")+"]"))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Accept", "application/json, text/event-stream")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != want {
+				t.Errorf("%d messages: got %d %.200s, want %d", n, rec.Code, rec.Body, want)
+			}
+		}
+	})
 }
 
 func TestStandardsThroughTools(t *testing.T) {

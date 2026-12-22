@@ -3,9 +3,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -45,8 +48,36 @@ func Handler(s *service.Service, actor func(context.Context) service.Actor) http
 				"detail": "Use Authorization: Bearer with an API key"})
 			return
 		}
+		if err := limitBatch(r); err != nil {
+			status := http.StatusBadRequest
+			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+				status = http.StatusRequestEntityTooLarge
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
 		stream.ServeHTTP(w, r)
 	})
+}
+
+const maxBatch = 50
+
+// limitBatch refuses long batches. Every call in one is answered from memory at
+// the same time, so a small request could ask for gigabytes.
+func limitBatch(r *http.Request) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("[")) {
+		return nil
+	}
+	var batch []json.RawMessage
+	if json.Unmarshal(body, &batch) == nil && len(batch) > maxBatch {
+		return fmt.Errorf("a batch can hold %d messages", maxBatch)
+	}
+	return nil
 }
 
 type toolset struct {
