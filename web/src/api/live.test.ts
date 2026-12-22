@@ -16,6 +16,13 @@ describe("reconnectDelay", () => {
 });
 
 describe("staleKeys", () => {
+  it("covers what waits from GitHub when a repository was read", () => {
+    const stale = staleKeys({ kind: "repository.read", workspace_id: "w", project_id: "p" });
+    expect(stale).toContainEqual(["github-box", "p"]);
+    expect(stale).toContainEqual(["github-text"]);
+    expect(stale).toContainEqual(["workspace", "w"]);
+  });
+
   it("covers lists and open issues when an issue changes", () => {
     const stale = staleKeys({
       kind: "issue.updated",
