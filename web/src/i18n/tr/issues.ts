@@ -204,7 +204,7 @@ export const issues: Translation<typeof english> = {
   // Actions
   "action.archive": "Arşivle",
   "action.unarchive": "Arşivden çıkar",
-  "action.trash": "Çöpe taşı",
+  "action.trash": "Çöp kutusuna taşı",
   "action.copyLink": "Bağlantıyı kopyala",
   "action.linkCopied": "Bağlantı kopyalandı",
   "action.sprint": "Sprint'i değiştir",
@@ -222,7 +222,7 @@ export const issues: Translation<typeof english> = {
   "action.undo": "Geri al",
   "trash.title": "{key} çöp kutusuna taşınsın mı?",
   "trash.description":
-    "Alt görevler de birlikte gider. 30 gün boyunca hepsini çöp kutusundan geri alabilirsin.",
+    "Alt görevler de birlikte gider. 30 gün boyunca hepsini çöp kutusundan geri yükleyebilirsin.",
   "trash.done": "{key} çöp kutusuna taşındı",
   "trash.notice": "Bu issue çöp kutusunda ve değiştirilemez.",
   "trash.restore": "Geri yükle",

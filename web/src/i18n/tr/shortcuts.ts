@@ -66,7 +66,7 @@ export const shortcuts: Translation<typeof english> = {
   nextNotification: "Sonraki bildirim",
   previousNotification: "Önceki bildirim",
   toggleRead: "Okundu ya da okunmadı olarak işaretle",
-  readAll: "Tümünü okundu olarak işaretle",
+  readAll: "Tümünü okundu işaretle",
   deleteNotification: "Bildirimi sil",
 
   save: "Metni kaydet",

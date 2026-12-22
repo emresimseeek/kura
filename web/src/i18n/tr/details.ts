@@ -16,7 +16,7 @@ export const details: Record<string, string> = {
   "{x} was not found among the people with access, so only the name was kept":
     "{x}, erişimi olanlar arasında bulunamadı; yalnızca adı saklandı",
   "Only someone who manages the workspace can import work in the name of others, so their names were kept as text":
-    "Yalnızca çalışma alanını yöneten biri başkalarının adına içe aktarabilir; adları metin olarak saklandı",
+    "Yalnızca workspace'i yöneten biri başkalarının adına içe aktarabilir; adları metin olarak saklandı",
   "The option {x} of {y} is not offered any more": "{y} alanının {x} seçeneği artık sunulmuyor",
   "The option {x} is listed twice": "{x} seçeneği iki kez yazılmış",
   "The default value uses the hidden option {x}":
@@ -77,7 +77,7 @@ export const details: Record<string, string> = {
   "invalid URL": "URL geçerli değil",
   "URL must use https": "URL https ile başlamalı",
   "URL has no host": "URL'de sunucu adı yok",
-  "URL must not contain credentials": "URL'de kullanıcı adı ya da şifre olamaz",
+  "URL must not contain credentials": "URL'de kullanıcı adı ya da parola olamaz",
   "URL must not contain a fragment": "URL'de # bölümü olamaz",
   "webhook address is not allowed": "Bu adrese izin verilmiyor",
 
@@ -141,8 +141,8 @@ export const details: Record<string, string> = {
   "Open issues can only move to a planned sprint of this project":
     "Açık issue'lar yalnızca bu projenin planlanan bir sprint'ine taşınabilir",
 
-  "Use a password with at least 10 characters": "En az 10 karakterli bir şifre seç",
-  "The password is too long": "Şifre çok uzun",
+  "Use a password with at least 10 characters": "En az 10 karakterli bir parola seç",
+  "The password is too long": "Parola çok uzun",
   "Enter a valid email address": "Geçerli bir e-posta adresi gir",
   "Upload an image first": "Önce bir görsel yükle",
   "The key would already be expired": "API key'in süresi şimdiden dolmuş olurdu",
@@ -167,7 +167,7 @@ export const details: Record<string, string> = {
   "An agent has no email address and cannot be an administrator":
     "Agent'ın e-posta adresi yoktur ve agent yönetici olamaz",
   "The picture of someone else can only be removed": "Başkasının görseli yalnızca kaldırılabilir",
-  "An agent has no password": "Agent'ın şifresi yoktur",
+  "An agent has no password": "Agent'ın parolası yoktur",
   "An agent can be a member or a viewer": "Agent üye ya da izleyici olabilir",
   "Registration is closed or open": "Kayıt ya açık ya kapalı olabilir",
   "Workspaces are created by everyone or by admins":

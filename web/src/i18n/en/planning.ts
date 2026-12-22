@@ -6,7 +6,6 @@ export const planning = {
   endDate: "End date",
   clearFilters: "Clear filters",
   progress: "{done} of {total} done",
-  editNamed: "Edit {name}",
   deleteNamed: "Delete {name}",
   "calendar.view": "Calendar view",
   "calendar.month": "Month",
@@ -133,10 +132,10 @@ export const planning = {
   "release.shipTitle": "Release {name}?",
   "release.shipDescription": "Do this when the version is out.",
   "release.shipPlanned":
-    "Press Release when this version is out. That fixes the date, writes the notes from the finished issues and tells webhooks.",
+    "Press Release when this version is out. That fixes the date, writes the notes from the finished issues if you wrote none, and tells webhooks.",
   "release.shipDone":
     "This version is out. Finished issues no longer join it by themselves. You can still correct its issues and notes.",
-  "release.shipArchived": "This release is put away. It can no longer be chosen on issues.",
+  "release.shipArchived": "This release is archived. It can no longer be chosen on issues.",
   "release.shipNotes": {
     one: "The notes are written from its {count} finished issue.",
     other: "The notes are written from its {count} finished issues.",

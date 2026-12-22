@@ -37,7 +37,7 @@ export const common: Translation<typeof english> = {
   "error.too_many_codes":
     "Bugün çok fazla yanlış kod girildi. Yeni bir parola seç ya da yarın tekrar dene.",
   "error.imported_work":
-    "Bu projede içe aktarma sırasında başkalarının adına yazılmış kayıtlar var. Projeyi yalnızca iki çalışma alanını da yöneten biri taşıyabilir.",
+    "Bu projede içe aktarma sırasında başkalarının adına yazılmış kayıtlar var. Projeyi yalnızca iki workspace'i de yöneten biri taşıyabilir.",
   "error.bad_credentials": "E-posta ya da parola yanlış.",
   "error.bad_code": "Kod yanlış.",
   "error.bad_password": "Mevcut parola yanlış.",
@@ -86,7 +86,7 @@ export const common: Translation<typeof english> = {
   "notFound.bar": "Bulunamadı",
   "notFound.title": "Sayfa bulunamadı",
   "notFound.description": "Adres yanlış ya da buradaki içeriğe erişim yetkin yok.",
-  "notFound.home": "Başlangıç sayfasına git",
+  "notFound.home": "Ana sayfaya git",
 
   "issueLink.title": "Issue seç",
   "issueLink.description": "Birden fazla workspace'te {key} key'li bir issue var.",

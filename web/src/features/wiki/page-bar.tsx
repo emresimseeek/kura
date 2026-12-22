@@ -48,7 +48,6 @@ export function PageBar({ page, treeButton, onHistory, onPublish, publishing }: 
           {treeButton}
           <IconButton
             label={t(page.watching ? "wiki.page.unwatch" : "wiki.page.watch")}
-            aria-pressed={page.watching}
             pending={watch.isPending}
             onClick={() => watch.mutate(!page.watching)}
           >

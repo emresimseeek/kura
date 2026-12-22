@@ -85,7 +85,7 @@ export const common = {
   "notFound.bar": "Not found",
   "notFound.title": "Page not found",
   "notFound.description": "The address is wrong, or you do not have access to what was here.",
-  "notFound.home": "Go to the start page",
+  "notFound.home": "Go to the home page",
 
   "issueLink.title": "Choose an issue",
   "issueLink.description": "Several workspaces have an issue with the key {key}.",

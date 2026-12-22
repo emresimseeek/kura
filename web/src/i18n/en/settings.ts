@@ -306,7 +306,7 @@ export const settings = {
 
   "releases.auto": "Finished issues join the next release by themselves",
   "releases.autoHint":
-    "An issue that is done and in no release joins the next planned one, the one with the earliest date. Reopening takes it out again. Issues that were done before stay out, add them on the page of a release.",
+    "An issue that is done and in no release joins the next planned one, the one with the earliest date. Reopening takes it out again. Issues that were done before stay out. Add them on the page of a release.",
   "releases.open": "Open releases",
   "admin.users": "Users",
   "admin.agents": "Agents",

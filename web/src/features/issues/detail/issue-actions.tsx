@@ -22,7 +22,6 @@ export function IssueActions({
     <>
       <IconButton
         label={t(issue.watching ? "issues.action.unwatch" : "issues.action.watch")}
-        aria-pressed={issue.watching}
         disabled={disabled || watch.isPending}
         // For so short a time it does not turn grey.
         className={disabled ? "disabled:opacity-100" : undefined}
