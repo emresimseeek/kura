@@ -15,9 +15,14 @@ All notable changes are listed here. The format follows
   or taken back because of GitHub.
 - Pull requests and commits find their issues by the key in the title, the branch or behind words such as `fixes`, and
   can be linked and removed by hand. An issue shows its pull requests with their state and build. An opened or merged
-  pull request can move its issues on, never back, and always within the rules of the project.
+  pull request can move its issues on, never back, and always within the rules of the project. When those keep it
+  where it is, the issue says so. A card on the board shows a build that failed.
 - A release lists the code that is in it, and the next one what was merged since. Finished issues of that code join the
   release that comes out. Kura also says which finished issue has no code there and which one goes out sooner than planned.
+  A change without an issue is linked to one right there. While no version is planned, the list stands on the releases
+  screen.
+- A release says whether GitHub has it, as a draft or a pre-release, or no longer. When GitHub has other notes, both
+  can be compared and taken over, and the menu opens the release form at GitHub, filled in.
 - Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
   build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
 - A JSON export says under which tag and address a release is public at GitHub.
