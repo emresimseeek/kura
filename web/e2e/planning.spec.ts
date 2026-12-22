@@ -18,7 +18,10 @@ const barsOf = (page: Page) =>
     ),
   ]);
 
-test("keeps the progress of every sprint at one place", async ({ page, api }) => {
+test("keeps the progress of every sprint at one place", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
   const project = await api.createProject({ sprints_enabled: true });
   const long = "with a name that is much longer than what the others have to say";
   const sprints = ["One", `Two ${long}`, "Three"];

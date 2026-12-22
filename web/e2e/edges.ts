@@ -32,6 +32,8 @@ export function findOffEdges(): string[] {
     name: string;
     /** Text or a field: it may end anywhere, unless something pushes it to the right. */
     ragged: boolean;
+    /** A line of a text with several. Where it ends is up to its words, whatever pushes it. */
+    wrapped: boolean;
     /** Buttons side by side are as wide as their labels and may end anywhere too. */
     button: boolean;
     /** Has no left or right side to compare: a scroll box cuts it off, or it is centered. */
@@ -64,7 +66,20 @@ export function findOffEdges(): string[] {
       cutRight ||= scrolls && box.scrollLeft + box.clientWidth < box.scrollWidth - 1;
     }
     if (right - left < 2 || bottom - top < 2) return [];
-    return [{ left, right, top, bottom, name, ragged, button: false, cutLeft, cutRight }];
+    const more = { wrapped: false, button: false, cutLeft, cutRight };
+    return [{ left, right, top, bottom, name, ragged, ...more }];
+  }
+
+  /** Whether the text around has more than one line, also when parts of it are marked. */
+  function wraps(element: Element): boolean {
+    let block = element;
+    while (block.parentElement && getComputedStyle(block).display === "inline") {
+      block = block.parentElement;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    const [first, ...rest] = range.getClientRects();
+    return first !== undefined && rest.some((rect) => rect.top > first.bottom - 4);
   }
 
   function collect(element: Element, into: Seen[]) {
@@ -77,8 +92,10 @@ export function findOffEdges(): string[] {
         range.setEnd(node, node.data.indexOf(text) + text.length);
         const centered =
           getComputedStyle(element).textAlign === "center" && !element.closest("a, button");
+        const wrapped = wraps(element);
         for (const rect of range.getClientRects()) {
-          for (const item of see(element, rect, text.slice(0, 40), true)) {
+          for (const seen of see(element, rect, text.slice(0, 40), true)) {
+            const item = { ...seen, wrapped };
             into.push(centered ? { ...item, cutLeft: true, cutRight: true } : item);
           }
         }
@@ -147,7 +164,8 @@ export function findOffEdges(): string[] {
       }
       const before = Math.max(left, ...line.filter((item) => item !== last).map((i) => i.right));
       const loose =
-        (last.ragged || line.every((item) => item.button)) && last.left - before < apart;
+        last.wrapped ||
+        ((last.ragged || line.every((item) => item.button)) && last.left - before < apart);
       const short = end < -tolerance && end > -near && !loose;
       if (!last.cutRight && (end > tolerance || short)) {
         problems.push(`right ${end.toFixed(1)}: ${last.name}`);
@@ -207,4 +225,17 @@ export function findOffFrame(): string[] {
     if (Math.abs(distance - free) > 0.5) problems.push(`a panel is ${distance} px from the window`);
   }
   return problems;
+}
+
+/**
+ * Runs in the page. Resolves when the window has this size and has drawn it, and what listens to
+ * the size has changed the page. Before that, the layout of the old size could be measured.
+ */
+export async function drawn(size: { width: number; height: number }) {
+  const frame = () => new Promise(requestAnimationFrame);
+  while (window.innerWidth !== size.width || window.innerHeight !== size.height) await frame();
+  // The first frame tells the listeners, the second shows what they changed.
+  await frame();
+  await frame();
+  await new Promise((resolve) => setTimeout(resolve));
 }

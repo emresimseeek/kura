@@ -38,6 +38,10 @@ Tests run on SQLite. To run them on PostgreSQL as well, point
 KURA_TEST_POSTGRES_URL='postgres://user:password@localhost:5432/postgres?sslmode=disable' make test
 ```
 
+The browser tests take an empty PostgreSQL database from `KURA_E2E_DATABASE_URL`.
+Tests with the tag `@layout` run on SQLite only, because a layout is the same on
+every database.
+
 ## Rules
 
 - `internal/api` and `internal/mcp` decode, call a service and encode. Rules and

@@ -1,16 +1,35 @@
-import { screens } from "./screens";
-import { expect, loaded, test } from "./test";
+import { forms, look } from "./look";
+import { guestScreens, screens } from "./screens";
+import { expect, loaded, signedOut, test } from "./test";
 
-for (const path of screens) {
-  test(`opens ${path}`, async ({ page }) => {
-    const refused: string[] = [];
-    page.on("response", (response) => {
-      if (response.status() >= 400) refused.push(`${response.status()} ${response.url()}`);
+for (const { name, tag, sizes } of forms) {
+  test.describe(name, { tag }, () => {
+    for (const path of screens) {
+      test(`opens ${path}`, async ({ page }) => {
+        const refused: string[] = [];
+        page.on("response", (response) => {
+          if (response.status() >= 400) refused.push(`${response.status()} ${response.url()}`);
+        });
+        await look(page, path, sizes);
+        expect(refused, `${path} asks for something that is refused`).toEqual([]);
+      });
+    }
+
+    test("opens a public project", async ({ page, api }) => {
+      const project = await api.createProject({ visibility: "public" });
+      for (let number = 1; number <= 12; number++) {
+        await api.createIssue(project, `Order cups ${number}`);
+      }
+      await look(page, `/public/${project.id}`, sizes);
+      await look(page, `/public/${project.id}?view=list`, sizes);
     });
-    await page.goto(path);
-    await expect(page.getByRole("heading", { level: 1 }).first()).toHaveText(/\S/);
-    await loaded(page);
-    expect(refused).toEqual([]);
+
+    test.describe("without a session", () => {
+      test.use({ storageState: signedOut });
+      for (const path of guestScreens) {
+        test(`opens ${path}`, ({ page }) => look(page, path, sizes));
+      }
+    });
   });
 }
 

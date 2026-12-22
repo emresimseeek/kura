@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { origin, port, session } from "./e2e/env";
+import { onPostgres, origin, port, session } from "./e2e/env";
 
 export default defineConfig({
   testDir: "e2e",
@@ -7,6 +7,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
+  // A layout does not depend on the database.
+  grepInvert: onPostgres ? /@layout/ : undefined,
   workers: process.env.CI ? 2 : 4,
   reporter: "list",
   use: {

@@ -4,6 +4,9 @@ import { join } from "node:path";
 export const port = Number(process.env.KURA_E2E_PORT ?? 18090);
 export const origin = `http://127.0.0.1:${port}`;
 
+/** Set KURA_E2E_DATABASE_URL to an empty PostgreSQL database to test on that instead of SQLite. */
+export const onPostgres = Boolean(process.env.KURA_E2E_DATABASE_URL);
+
 /** Cookies of the administrator, written by first-run.setup.ts. */
 export const session = join(import.meta.dirname, "..", "test-results", `session-${port}.json`);
 

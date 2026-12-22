@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { admin, origin, password, session, slug, workspaceName } from "./env";
 import { expect, test as setup } from "./test";
 
@@ -16,7 +16,10 @@ setup("set up and seed", async ({ page }) => {
   await expect(page).toHaveURL(`/w/${slug}`);
   await page.context().storageState({ path: session });
 
-  execFileSync("go", ["run", "./test/seed", "-url", origin], {
+  // KURA_E2E_SEEDER names a finished build of test/seed, for where there is no Go.
+  const seeder = process.env.KURA_E2E_SEEDER;
+  const [command, args] = seeder ? [resolve(seeder), []] : ["go", ["run", "./test/seed"]];
+  execFileSync(command, [...args, "-url", origin], {
     cwd: join(import.meta.dirname, "..", ".."),
     env: { ...process.env, KURA_SEED_PASSWORD: password },
     stdio: ["ignore", "ignore", "inherit"],
