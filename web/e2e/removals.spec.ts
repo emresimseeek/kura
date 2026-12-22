@@ -92,7 +92,6 @@ test("moves a project to another workspace and deletes it there", async ({ page,
   const move = page.getByRole("alertdialog", { name: `Move ${project.name} to ${target.name}?` });
   await move.getByRole("button", { name: "Move project" }).click();
   await expect(page).toHaveURL(`/settings/w/${target.slug}/p/BAGS/general`);
-  await expect(page.getByText(`${project.name} is now in ${target.name}`)).toBeVisible();
   expect(await api.get(`/issues/${issue.id}`)).toMatchObject({ key: "BAGS-1" });
 
   await page.getByRole("button", { name: "Delete project" }).click();

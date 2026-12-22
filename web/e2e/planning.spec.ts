@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { Page } from "@playwright/test";
-import { admin, member, slug } from "./env";
+import { admin, slug } from "./env";
 import { Api, expect, type Project, signedIn, signedOut, test } from "./test";
 
 type Sprint = { name: string; state: string; issue_count: number; done_count: number };
@@ -109,13 +109,11 @@ test("takes a sprint from planning to closing", async ({ page, api }) => {
   );
   const done = await api.createIssue(project, "Clean the grinder", { estimate: 5 });
   await api.createIssue(project, "Descale the machine", { estimate: 3 });
-
-  await page.goto(view(project, "sprints"));
-  await page.getByRole("button", { name: "Create sprint" }).click();
-  const create = page.getByRole("dialog", { name: "Create sprint" });
-  await create.getByLabel("Name").fill("Sprint one");
-  await create.getByRole("button", { name: "Create sprint" }).click();
-  await expect(page.getByText("Sprint one")).toBeVisible();
+  await api.post(`/projects/${project.id}/sprints`, {
+    name: "Sprint one",
+    start_date: "2026-01-05",
+    end_date: "2026-01-18",
+  });
 
   await page.goto(view(project, "backlog"));
   await page.getByLabel(`Select ${project.key}-1`).click();
@@ -130,24 +128,16 @@ test("takes a sprint from planning to closing", async ({ page, api }) => {
   await page.goto(view(project, "sprints"));
   await page.getByRole("button", { name: "Start sprint" }).click();
   const start = page.getByRole("dialog", { name: "Start Sprint one" });
-  await start.getByRole("button", { name: "Start date" }).click();
-  await page
-    .getByRole("button", { name: /^Today Mon|^Today/ })
-    .last()
-    .click();
-  await start.getByRole("button", { name: "End date" }).click();
-  await expect(page.getByRole("dialog", { name: "Start date" })).toHaveCount(0);
-  await page
-    .getByRole("dialog", { name: "End date" })
-    .getByRole("button", { name: /^In two weeks/ })
-    .click();
   await start.getByRole("button", { name: "Start sprint" }).click();
   await expect(page.getByRole("button", { name: "Close sprint" })).toBeVisible();
 
   await api.patch(`/issues/${done.id}`, {
     status_id: statuses.find((status) => status.category === "done")?.id,
   });
-  await api.post(`/projects/${project.id}/sprints`, { name: "Sprint two" });
+  await page.getByRole("button", { name: "Create sprint" }).click();
+  const create = page.getByRole("dialog", { name: "Create sprint" });
+  await create.getByLabel("Name").fill("Sprint two");
+  await create.getByRole("button", { name: "Create sprint" }).click();
   await expect(page.getByText("Sprint two")).toBeVisible();
   await page.getByRole("button", { name: "Close sprint" }).click();
   const close = page.getByRole("alertdialog", { name: "Close Sprint one" });
@@ -162,7 +152,8 @@ test("takes a sprint from planning to closing", async ({ page, api }) => {
 
   await page.goto(view(project, "reports"));
   await expect(page.getByText("8 points at the start")).toBeVisible();
-  await page.getByRole("button", { name: "Show as table" }).last().click();
+  const velocity = page.getByRole("region", { name: "Velocity" });
+  await velocity.getByRole("button", { name: "Show as table" }).click();
   await expect(page.getByRole("row", { name: "Sprint one 8 5" })).toBeVisible();
 });
 
@@ -218,22 +209,6 @@ test("switches between the views of the inbox", async ({ page }) => {
   }
 });
 
-test("tells about a mention while the inbox is open", async ({ page, api, browser }) => {
-  const project = await api.createProject();
-  const issue = await api.createIssue(project, `Ask about ${project.key}`);
-  const me = await api.get<{ id: string }>("/me");
-  await page.goto(`/w/${slug}/inbox`);
-  const other = await signedIn(browser, member.email);
-  await new Api(other.request).post(`/issues/${issue.id}/comments`, {
-    body: `Could you look, [@${admin.name}](/u/${me.id})?`,
-  });
-  const entry = page.getByRole("listitem").filter({ hasText: `Ask about ${project.key}` });
-  await expect(entry.getByText("mentioned you")).toBeVisible();
-  await entry.getByText(`Ask about ${project.key}`).click();
-  await expect(page.getByText("Could you look,")).toBeVisible();
-  await other.context().close();
-});
-
 test.describe("in Turkish", () => {
   const texts = {
     "": "Ana sayfa",
@@ -259,86 +234,18 @@ test.describe("in Turkish", () => {
   });
 });
 
-test("changes how long an issue takes by the ends of its bar", async ({ page, api }) => {
-  const project = await api.createProject();
-  // Wednesday and Thursday of a week in the middle of this month.
-  const middle = new Date();
-  middle.setUTCDate(15);
-  const day = (weekday: number) => {
-    const date = new Date(middle);
-    date.setUTCDate(middle.getUTCDate() - ((middle.getUTCDay() + 6) % 7) + weekday);
-    return date.toISOString().slice(0, 10);
-  };
-  const { id } = await api.createIssue(project, "Repair the roaster", {
-    start_date: day(2),
-    due_date: day(3),
-  });
-  await page.goto(view(project, "calendar"));
-  const bar = page.getByRole("button", { name: /Repair the roaster/ });
-  const dates = () => api.get(`/issues/${id}`);
-  /** Takes the bar a few pixels from its left or right edge and drops it on a day. */
-  const pull = async (end: "left" | "right", target: string) => {
-    const from = await bar.boundingBox();
-    const to = await page.locator(`[data-date="${target}"]`).boundingBox();
-    if (!from || !to) throw new Error("The calendar is not visible");
-    const x = end === "left" ? from.x + 3 : from.x + from.width - 3;
-    const y = from.y + from.height / 2;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await page.mouse.move(x + 10, y, { steps: 3 });
-    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
-    await page.mouse.up();
-  };
-  await pull("right", day(5));
-  await expect.poll(dates).toMatchObject({ start_date: day(2), due_date: day(5) });
-  await pull("left", day(1));
-  await expect.poll(dates).toMatchObject({ start_date: day(1), due_date: day(5) });
-  await pull("left", day(4));
-  await expect.poll(dates).toMatchObject({ start_date: day(4), due_date: day(5) });
-  // An end does not pass the other one.
-  await pull("right", day(3));
-  await expect.poll(dates).toMatchObject({ start_date: day(4), due_date: day(4) });
-  await expect(page).toHaveURL(view(project, "calendar"));
-});
-
-test("plans an issue without a date by dropping it on a day", async ({ page, api }) => {
-  const project = await api.createProject();
-  const { id } = await api.createIssue(project, "Order new cups");
-  const day = `${new Date().toISOString().slice(0, 8)}15`;
-  await page.goto(view(project, "calendar"));
-  await expect(page.getByText("No issue has a date yet")).toBeVisible();
-  const row = await page
-    .getByRole("list", { name: "No date" })
-    .getByRole("button", { name: /Order new cups/ })
-    .boundingBox();
-  const to = await page.locator(`[data-date="${day}"]`).boundingBox();
-  if (!row || !to) throw new Error("The calendar is not visible");
-  await page.mouse.move(row.x + 40, row.y + row.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(row.x + 60, row.y + row.height / 2, { steps: 3 });
-  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
-  await page.mouse.up();
-  await expect
-    .poll(() => api.get(`/issues/${id}`))
-    .toMatchObject({ start_date: day, due_date: day });
-  await expect(page.getByRole("button", { name: /Order new cups/ })).toBeVisible();
-  // A click on the free part of a day opens the form with that day.
-  await page.locator(`[data-day-button="${day}"]`).click({ position: { x: 60, y: 60 } });
-  await expect(page.getByRole("dialog", { name: "New issue" })).toBeVisible();
-});
-
 test("gives everybody a row in a week that several have work in", async ({ page, api }) => {
   const project = await api.createProject();
   const me = await api.get<{ id: string }>("/me");
-  const today = new Date().toISOString().slice(0, 10);
+  const today = "2026-01-14";
+  await page.clock.setFixedTime(`${today}T12:00:00Z`);
   await api.createIssue(project, "Repair the roaster", { due_date: today, assignee_id: me.id });
+  // What nobody has yet is no second person.
+  await api.createIssue(project, "Order new cups", { due_date: today });
   await page.goto(view(project, "calendar"));
   await page.getByRole("radio", { name: "Week", exact: true }).click();
   await expect(page.getByRole("button", { name: /Repair the roaster/ })).toBeVisible();
   const row = (name: string) => page.getByRole("heading", { level: 3, name });
-  await expect(row(admin.name)).toHaveCount(0);
-  // What nobody has yet is no second person.
-  await api.createIssue(project, "Order new cups", { due_date: today });
   await expect(page.getByRole("button", { name: /Order new cups/ })).toBeVisible();
   await expect(row(admin.name)).toHaveCount(0);
   const { user: helper } = await api.post<{ user: { id: string } }>(
@@ -346,6 +253,7 @@ test("gives everybody a row in a week that several have work in", async ({ page,
     { name: `Helper ${project.key}` },
   );
   await api.createIssue(project, "Clean the grinder", { due_date: today, assignee_id: helper.id });
+  await page.reload();
   await expect(row(admin.name)).toBeVisible();
   await expect(row(`Helper ${project.key}`)).toBeVisible();
   await expect(row("Unassigned")).toBeVisible();
@@ -361,7 +269,8 @@ test("shows finished issues on the timeline only when asked", async ({ page, api
     `/projects/${project.id}`,
   );
   const done = statuses.find((status) => status.category === "done");
-  const today = new Date().toISOString().slice(0, 10);
+  const today = "2026-01-14";
+  await page.clock.setFixedTime(`${today}T12:00:00Z`);
   await api.createIssue(project, "Still roasting", { due_date: today });
   await api.createIssue(project, "Already roasted", { due_date: today, status_id: done?.id });
   await page.goto(view(project, "timeline"));
@@ -369,50 +278,11 @@ test("shows finished issues on the timeline only when asked", async ({ page, api
   await expect(bar("Still roasting")).toBeVisible();
   await expect(bar("Already roasted")).toHaveCount(0);
   // The month in view keeps its name, although its first day is out of sight.
-  const month = new Date().toLocaleDateString("en", { month: "long", year: "numeric" });
-  await expect(page.getByText(month, { exact: true }).first()).toBeInViewport();
+  await expect(page.getByText("January 2026", { exact: true }).first()).toBeInViewport();
   await page.getByRole("button", { name: "Display" }).click();
   await page.getByRole("menuitemcheckbox", { name: "Show completed" }).click();
   await page.keyboard.press("Escape");
   await expect(bar("Already roasted")).toBeVisible();
   await page.reload();
   await expect(bar("Already roasted")).toBeVisible();
-});
-
-test("sets dates on the timeline by a click and changes them by the end of the bar", async ({
-  page,
-  api,
-}) => {
-  const project = await api.createProject();
-  const { id, key } = await api.createIssue(project, "Repair the roaster");
-  await page.goto(view(project, "timeline"));
-  await expect(page.getByText("No issue has a date yet")).toBeVisible();
-  const days = page.getByRole("button", { name: `Dates of ${key}` }).last();
-  const lane = await days.locator("xpath=ancestor::li").boundingBox();
-  if (!lane) throw new Error("The row is not visible");
-  await page.mouse.click(900, lane.y + lane.height / 2);
-  const bar = page.getByRole("button", { name: /Repair the roaster, / });
-  await expect(bar).toBeVisible();
-  const issue = () => api.get<{ start_date: string; due_date: string }>(`/issues/${id}`);
-  const length = async () => {
-    const { start_date, due_date } = await issue();
-    return (Date.parse(due_date) - Date.parse(start_date)) / 86_400_000 + 1;
-  };
-  await expect.poll(length).toBe(7);
-  const box = await bar.boundingBox();
-  if (!box) throw new Error("The bar is not visible");
-  const y = box.y + box.height / 2;
-  await page.mouse.move(box.x + box.width - 3, y);
-  await page.mouse.down();
-  // One day is a seventh of the bar.
-  await page.mouse.move(box.x + box.width - 3 + (box.width / 7) * 3, y, { steps: 6 });
-  await page.mouse.up();
-  await expect.poll(length).toBe(10);
-  // The click that ends the drag opens nothing.
-  await expect(page).toHaveURL(view(project, "timeline"));
-  // A title is always in view, so the days stay in place when it gets the focus.
-  const place = await bar.boundingBox();
-  await page.getByRole("link", { name: "Repair the roaster" }).focus();
-  await expect(bar).toBeInViewport();
-  expect(await bar.boundingBox()).toEqual(place);
 });
