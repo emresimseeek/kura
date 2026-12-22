@@ -1111,6 +1111,9 @@ type IssueInput struct {
 	// AsDuplicate finishes an issue whose work goes on in another one. What the project
 	// asks for before work begins or ends does not stand in the way.
 	AsDuplicate bool `json:"-"`
+	// TakesBack is for Undo: the issue was like that before, so no rule is asked again and
+	// nothing new follows from it.
+	TakesBack bool `json:"-"`
 	// Parts changes the description of an issue that exists.
 	Parts TextChange `json:"-"`
 }
@@ -1249,12 +1252,18 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		was := ""
 		if !isNew {
 			was = before.StatusID
-			if err := checkTransition(ctx, q, acc, was, is.StatusID); err != nil {
-				return err
+			if !in.TakesBack {
+				if err := checkTransition(ctx, q, acc, was, is.StatusID); err != nil {
+					return err
+				}
 			}
 		}
+		start := is.StartDate
 		if err := s.enterStatus(ctx, q, a, is, was, category); err != nil {
 			return err
+		}
+		if in.TakesBack {
+			is.StartDate, is.Started = start, false
 		}
 		if category == inProgress && !isNew && a.KeyID != "" && deref(in.DueDate) != "" {
 			if err := s.canBeKept(ctx, q, a, was, *in.DueDate); err != nil {
@@ -1739,11 +1748,16 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	}
 	resolved := before.ResolvedAt == nil && is.ResolvedAt != nil
 	rule, day := is.Recurrence, is.RecurrenceDay
-	if resolved {
+	if resolved && !in.TakesBack {
 		// The rule moves on to the next copy, so reopening does not make another.
 		is.Recurrence, is.RecurrenceDay = nil, nil
 	}
 	events := issueChanges(p, before, *is)
+	repeats := resolved && !in.TakesBack && rule != nil
+	if repeats && before.Recurrence == nil {
+		// It came with the same change and is gone again.
+		events = append(events, issueEvent(p, is.ID, "issue.updated").changed("recurrence", rule, nil))
+	}
 	parts, err := s.setIssueParts(ctx, q, p, *is, in, false)
 	if err != nil {
 		return err
@@ -1759,7 +1773,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if len(events) == 0 {
 		return s.agentWorked(ctx, q, a, is)
 	}
-	if in.AsDuplicate {
+	if in.AsDuplicate || in.TakesBack {
 		if _, err := issueGaps(ctx, q, is); err != nil {
 			return err
 		}
@@ -1775,7 +1789,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		is.Revision++
 		is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	}
-	if resolved && !in.AsDuplicate {
+	if resolved && !in.AsDuplicate && !in.TakesBack {
 		why, err := s.meetDone(ctx, q, a, p, before, *is, in.DoneReason, "")
 		if err != nil {
 			return err
@@ -1811,7 +1825,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 		events[0].Mentions = newMentions(before.Description, is.Description)
 	}
-	canUndo(events)
+	canUndo(events, repeats)
 	if err := s.record(ctx, q, a, events...); err != nil {
 		return err
 	}
@@ -1832,12 +1846,12 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 	}
-	if resolved && rule != nil {
+	if repeats {
 		if err := s.repeatIssue(ctx, q, a, p, *is, *rule, day); err != nil {
 			return err
 		}
 	}
-	if resolved && is.ParentID != nil {
+	if resolved && !in.TakesBack && is.ParentID != nil {
 		return s.childFinished(ctx, q, a, p, *is)
 	}
 	return nil

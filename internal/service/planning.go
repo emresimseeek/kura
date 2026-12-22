@@ -254,25 +254,30 @@ func (s *Service) StartSprint(ctx context.Context, a Actor, id string, startDate
 		if sp, p, err = s.sprint(ctx, q, a, id, canWrite); err != nil {
 			return err
 		}
-		if sp.State != "planned" {
-			return errSprintState
-		}
-		before := sp
-		if err := (SprintInput{StartDate: startDate, EndDate: endDate}).apply(&sp); err != nil {
-			return err
-		}
-		if sp.StartDate == nil || sp.EndDate == nil {
-			return invalid("A sprint needs a start and an end date")
-		}
-		now := store.Now()
-		sp.State, sp.StartedAt = "active", &now
-		if err := q.Exec(ctx, `UPDATE sprints SET state = 'active', start_date = ?, end_date = ?, started_at = ? WHERE id = ?`,
-			sp.StartDate, sp.EndDate, now, id); err != nil {
-			return orConflict(err, "Another sprint is already active")
-		}
-		return s.record(ctx, q, a, sprintChanges(p, before, sp, nil)...)
+		return s.startSprint(ctx, q, a, p, &sp, SprintInput{StartDate: startDate, EndDate: endDate})
 	})
 	return sp, err
+}
+
+// startSprint starts a sprint whose project is locked. It does not check access.
+func (s *Service) startSprint(ctx context.Context, q *store.Q, a Actor, p Project, sp *Sprint, in SprintInput) error {
+	if sp.State != "planned" {
+		return errSprintState
+	}
+	before := *sp
+	if err := in.apply(sp); err != nil {
+		return err
+	}
+	if sp.StartDate == nil || sp.EndDate == nil {
+		return invalid("A sprint needs a start and an end date")
+	}
+	now := store.Now()
+	sp.State, sp.StartedAt = "active", &now
+	if err := q.Exec(ctx, `UPDATE sprints SET state = 'active', start_date = ?, end_date = ?, started_at = ? WHERE id = ?`,
+		sp.StartDate, sp.EndDate, now, sp.ID); err != nil {
+		return orConflict(err, "Another sprint is already active")
+	}
+	return s.record(ctx, q, a, sprintChanges(p, before, *sp, nil)...)
 }
 
 // CloseSprint ends the active sprint. Issues that are not done move to the
@@ -296,26 +301,32 @@ func (s *Service) CloseSprint(ctx context.Context, a Actor, id, moveTo string) (
 				return invalid("Open issues can only move to a planned sprint of this project")
 			}
 		}
-		// One millisecond early, so that the reports see the moves below as
-		// made after the close.
-		closed := store.Now() - 1
-		events, err := moveSprintIssues(ctx, q, p, id, moveTo, " AND resolved_at IS NULL")
-		if err != nil {
-			return err
-		}
-		if err := q.Exec(ctx, `UPDATE sprints SET state = 'closed', closed_at = ? WHERE id = ?`, closed, id); err != nil {
-			return err
-		}
-		before, after := "active", "closed"
-		e := projectEvent(p, "sprint.updated").changed("state", &before, &after)
-		e.Ref = id
-		if err := s.record(ctx, q, a, append(events, e)...); err != nil {
+		if err := s.closeSprint(ctx, q, a, p, id, moveTo); err != nil {
 			return err
 		}
 		sp, err = loadSprint(ctx, q, id)
 		return err
 	})
 	return sp, err
+}
+
+// closeSprint closes the active sprint of a locked project. It does not check access or
+// moveTo.
+func (s *Service) closeSprint(ctx context.Context, q *store.Q, a Actor, p Project, id, moveTo string) error {
+	// One millisecond early, so that the reports see the moves below as
+	// made after the close.
+	closed := store.Now() - 1
+	events, err := moveSprintIssues(ctx, q, p, id, moveTo, " AND resolved_at IS NULL")
+	if err != nil {
+		return err
+	}
+	if err := q.Exec(ctx, `UPDATE sprints SET state = 'closed', closed_at = ? WHERE id = ?`, closed, id); err != nil {
+		return err
+	}
+	before, after := "active", "closed"
+	e := projectEvent(p, "sprint.updated").changed("state", &before, &after)
+	e.Ref = id
+	return s.record(ctx, q, a, append(events, e)...)
 }
 
 // Reports

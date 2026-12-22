@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -32,15 +34,171 @@ func (p *Project) followSprints(a Actor, was bool) {
 }
 
 // childFinished looks at the parent of an issue that was just finished, after everything
-// else that follows from that. The project is locked.
+// else that follows from that. The project is locked, so of two last children the second
+// one finds no open child. A parent that is finished here goes on with its own.
 func (s *Service) childFinished(ctx context.Context, q *store.Q, a Actor, p Project, child Issue) error {
-	return nil
+	// p can be from before the lock.
+	if err := q.Get(ctx, &p.ParentDone, `SELECT parent_done FROM projects WHERE id = ?`, p.ID); err != nil || p.ParentDone == parentOff {
+		return err
+	}
+	if err := q.Lock(ctx, "issues", *child.ParentID); err != nil {
+		return err
+	}
+	parent, err := loadIssue(ctx, q, *child.ParentID)
+	if err != nil {
+		return err
+	}
+	if parent.ResolvedAt != nil || parent.ArchivedAt != nil || parent.DeletedAt != nil || parent.ChildDoneCount < parent.ChildCount {
+		return nil
+	}
+	by := systemActor
+	by.Quiet = a.Quiet
+	if by.Zone, err = zoneOf(ctx, q, a); err != nil {
+		return err
+	}
+	why := ""
+	if p.ParentDone == parentFinish {
+		if why, err = s.finishParent(ctx, q, by, p, parent); err != nil || why == "" {
+			return err
+		}
+	}
+	tell, err := s.parentHears(ctx, q, p, parent)
+	if err != nil {
+		return err
+	}
+	e := issueEvent(p, parent.ID, "issue.children_done").changed("", nil, optional(why))
+	e.Tell = tell
+	return s.record(ctx, q, by, e)
+}
+
+// finishParent gives an issue the first status for finished work, or returns the error code
+// of what is against it.
+func (s *Service) finishParent(ctx context.Context, q *store.Q, by Actor, p Project, parent Issue) (string, error) {
+	if parent.ClaimedAt != nil {
+		return "held", nil
+	}
+	var done string
+	if err := q.Get(ctx, &done, `SELECT id FROM statuses WHERE project_id = ? AND category = 'done' ORDER BY rank, id LIMIT 1`, p.ID); err != nil {
+		return "", err
+	}
+	err := s.changeIssue(ctx, q, by, projectAccess{Project: p, Level: canWrite}, &parent, IssueInput{StatusID: &done})
+	// The rules refuse before anything is stored.
+	if no, ok := errors.AsType[*Error](err); ok && no.Status < 500 {
+		return no.Code, nil
+	}
+	return "", err
+}
+
+// parentHears returns who is told that all children of an issue are finished: its assignee,
+// or whoever is responsible for it when that is an agent or nobody.
+func (s *Service) parentHears(ctx context.Context, q *store.Q, p Project, parent Issue) ([]string, error) {
+	audience, err := s.audience(ctx, q, p.WorkspaceID, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	var person []string
+	if err := q.Select(ctx, &person, `SELECT id FROM users WHERE id = ? AND kind = 'human' AND disabled_at IS NULL`, parent.AssigneeID); err != nil {
+		return nil, err
+	}
+	if len(person) > 0 && audience[person[0]] {
+		return person, nil
+	}
+	return responsibleFor(ctx, q, parent.ID, audience)
+}
+
+// ripe finds finished issues that a project archives after some days, by the given time.
+// Those in the running sprint or a planned release, or with an open child, are still part
+// of the work. days is the number for the project, as SQL.
+func ripe(days string, now time.Time) filter {
+	var f filter
+	f.add("i.resolved_at IS NOT NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND i.resolved_at + "+days+" * ? <= ?", (24 * time.Hour).Milliseconds(), now.UnixMilli())
+	f.add("NOT EXISTS (SELECT 1 FROM sprints sp WHERE sp.id = i.sprint_id AND sp.state = 'active')")
+	f.add("NOT EXISTS (SELECT 1 FROM issue_releases ir JOIN releases r ON r.id = ir.release_id WHERE ir.issue_id = i.id AND ir.kind = 'fixes' AND r.state = 'planned')")
+	f.add("NOT EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = i.id AND c.resolved_at IS NULL AND c.deleted_at IS NULL)")
+	return f
 }
 
 // ArchiveFinished archives the issues that were finished long enough ago by the given
 // time, in the projects that want that.
-func (s *Service) ArchiveFinished(ctx context.Context, now time.Time) error { return nil }
+func (s *Service) ArchiveFinished(ctx context.Context, now time.Time) error {
+	f := ripe("p.archive_after_days", now)
+	f.add("p.archive_after_days > 0 AND p.archived_at IS NULL")
+	return s.eachSilent(ctx, f, func(q *store.Q, p Project, is *Issue) error {
+		return s.changeIssue(ctx, q, systemActor, projectAccess{Project: p, Level: canWrite}, is, IssueInput{Archived: new(true)})
+	})
+}
 
 // StartSprints begins the sprints whose first day has come by the given time, in the
 // projects that want that.
-func (s *Service) StartSprints(ctx context.Context, now time.Time) error { return nil }
+func (s *Service) StartSprints(ctx context.Context, now time.Time) error {
+	var projects []struct {
+		ID          string `db:"id"`
+		WorkspaceID string `db:"workspace_id"`
+	}
+	const wanted = `FROM projects p WHERE p.sprints_auto AND p.sprints_enabled AND p.archived_at IS NULL`
+	if err := s.DB.Q().Select(ctx, &projects, `SELECT p.id, p.workspace_id `+wanted+`
+		AND EXISTS (SELECT 1 FROM sprints sp WHERE sp.project_id = p.id AND sp.state = 'planned' AND sp.start_date IS NOT NULL AND sp.end_date IS NOT NULL) ORDER BY p.id`); err != nil {
+		return err
+	}
+	var all error
+	for _, pr := range projects {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := lockWork(ctx, q, pr.WorkspaceID, pr.ID); err != nil {
+				return err
+			}
+			var p Project
+			if err := q.Get(ctx, &p, `SELECT p.* `+wanted+` AND p.id = ? AND p.workspace_id = ?`, pr.ID, pr.WorkspaceID); err != nil {
+				return ignoreGone(err)
+			}
+			return s.startNext(ctx, q, p, now)
+		}); err != nil {
+			all = errors.Join(all, fmt.Errorf("project %s: %w", pr.ID, err))
+		}
+	}
+	return all
+}
+
+// startNext begins the sprint of a locked project that is due, after closing the one before
+// it when that is over.
+func (s *Service) startNext(ctx context.Context, q *store.Q, p Project, now time.Time) error {
+	by := systemActor
+	if err := q.Get(ctx, &by.Zone, `SELECT COALESCE((SELECT time_zone FROM users WHERE id = ?), 'UTC')`, p.SprintsAutoBy); err != nil {
+		return err
+	}
+	var sprints []Sprint
+	if err := q.Select(ctx, &sprints, sprintSelect+`WHERE sp.project_id = ? AND sp.state <> 'closed' ORDER BY sp.rank, sp.id`, p.ID); err != nil {
+		return err
+	}
+	over, next := nextSprint(sprints, dayIn(now, by.Zone))
+	if next == nil {
+		return nil
+	}
+	if over != nil {
+		if err := s.closeSprint(ctx, q, by, p, over.ID, next.ID); err != nil {
+			return err
+		}
+	}
+	return s.startSprint(ctx, q, by, p, next, SprintInput{})
+}
+
+// nextSprint finds the sprint that begins today and the running one that ends for it. None
+// begins while another goes on, or when it is over itself. sprints are in their order.
+func nextSprint(sprints []Sprint, today string) (over, next *Sprint) {
+	for i := range sprints {
+		sp := &sprints[i]
+		switch {
+		case sp.State == "active":
+			if sp.EndDate == nil || *sp.EndDate >= today {
+				return nil, nil
+			}
+			over = sp
+		case sp.State != "planned" || sp.StartDate == nil || sp.EndDate == nil || *sp.StartDate > today || *sp.EndDate < today:
+		case next == nil || *sp.StartDate < *next.StartDate:
+			next = sp
+		}
+	}
+	if next == nil {
+		return nil, nil
+	}
+	return over, next
+}
