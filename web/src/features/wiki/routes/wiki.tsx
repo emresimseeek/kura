@@ -89,8 +89,8 @@ export default function WikiRoute() {
         <div
           className={
             pageId
-              ? "flex w-60 shrink-0 flex-col border-r max-lg:hidden"
-              : "flex w-60 shrink-0 flex-col border-r max-lg:w-full max-lg:border-r-0"
+              ? "flex w-64 shrink-0 flex-col border-r max-lg:hidden"
+              : "flex w-64 shrink-0 flex-col border-r max-lg:w-full max-lg:border-r-0"
           }
         >
           <PageTree currentId={pageId} />
