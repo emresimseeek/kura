@@ -31,6 +31,8 @@ describe("belongs", () => {
     expect(check({ project_id: project.id, category: ["todo"] })).toBe(true);
     expect(check({ project_id: project.id, category: ["!todo"] })).toBe(false);
     expect(check({ project_id: "another" })).toBe(false);
+    expect(check({ project_id: ["another", project.id] })).toBe(true);
+    expect(check({ project_id: [`!${project.id}`] })).toBe(false);
     expect(check({ assignee_id: ["me"] }, issueIn("todo", { assignee_id: "me-id" }))).toBe(true);
     expect(check({ assignee_id: ["none"] }, issueIn("todo", { assignee_id: "me-id" }))).toBe(false);
     expect(check({}, issueIn("todo", { archived_at: 1 }))).toBe(false);
@@ -69,6 +71,7 @@ describe("placeInList", () => {
     const issue = issueIn("todo", { id: "3", rank: "b" });
     expect(placeInList({ ...list, total: 9 }, query, issue, true)).toBeUndefined();
     expect(placeInList(list, { ...query, sort: "title" }, issue, true)).toBeUndefined();
+    expect(placeInList(list, { project_id: [project.id] }, issue, true)).toBeUndefined();
   });
 
   it("keeps the other issues as they are", () => {

@@ -3,7 +3,7 @@ import { activityQuery } from "@/api/activity";
 import { commentsQuery } from "@/api/discussion";
 import { homeQuery, unreadHereQuery } from "@/api/home";
 import { timerQuery } from "@/api/issue-extras";
-import { filtersQuery, issueListQuery } from "@/api/issues";
+import { filtersQuery, issueListQuery, pinnedFiltersQuery } from "@/api/issues";
 import { labelsQuery } from "@/api/labels";
 import { membersQuery, peopleQuery } from "@/api/members";
 import { unreadQuery } from "@/api/notifications";
@@ -20,9 +20,13 @@ import {
   filtersIn,
   type IssueFilters,
   remembered,
+  withoutOf,
 } from "@/features/issues/filter-values";
 import { loadIssue } from "@/features/issues/issue-data";
 import {
+  allDone,
+  allQuery,
+  allSort,
   backlogWithout,
   boardQuery,
   boardSort,
@@ -104,10 +108,10 @@ function filtersFor(
   { account, filters, workspace }: InWorkspace,
   project: Project | null,
   without: readonly FilterName[],
+  view?: "all",
 ): IssueFilters {
-  const text = filters ?? remembered.get()[filterPlace(account.id, (project ?? workspace).id)];
-  const off = project?.standards_enabled === false;
-  return filtersIn(text, off ? [...without, "standard"] : without);
+  const place = filterPlace(account.id, (project ?? workspace).id, view);
+  return filtersIn(filters ?? remembered.get()[place], withoutOf(project, without));
 }
 
 const lists = (place: InWorkspace, ...queries: IssueQuery[]) =>
@@ -132,6 +136,7 @@ export const workspaceData = (place: Place) =>
       peopleQuery(id),
       labelsQuery(id),
       filtersQuery(id),
+      pinnedFiltersQuery(id),
       unreadQuery,
       timerQuery(),
     );
@@ -231,10 +236,18 @@ export const dataAhead = (place: Place, pause: () => Promise<void>) =>
     await pause();
     await workspaceViews.home(here);
     await workspaceViews.myIssues(here);
+    await workspaceViews.allIssues(here);
     await workspaceViews.inbox(here);
   });
 
 // Screens of a workspace
+
+/** The filter for standards makes no sense where no project has them. */
+async function withoutStandards(place: InWorkspace): Promise<readonly FilterName[]> {
+  const projects = await atHand(place.client, projectsQuery(place.workspace.id));
+  const used = projects.some((item) => !item.archived_at && item.standards_enabled);
+  return used ? [] : ["standard"];
+}
 
 const workspaceViews = {
   home: async (place) => {
@@ -244,13 +257,17 @@ const workspaceViews = {
     return unread;
   },
   myIssues: async (place) => {
-    const projects = await atHand(place.client, projectsQuery(place.workspace.id));
-    const withStandards = projects.some((item) => !item.archived_at && item.standards_enabled);
-    const without = withStandards ? ownWithout : ([...ownWithout, "standard"] as const);
+    const without = [...ownWithout, ...(await withoutStandards(place))];
     const sort = known(ownSort.get(), ownSorts);
     const query = ownQuery(filtersFor(place, null, without), { sort, done: ownDone.get() });
     const own = await atHand(place.client, issueListQuery(place.workspace.id, query));
     return projectsOf(place, own.items);
+  },
+  allIssues: async (place) => {
+    const filters = filtersFor(place, null, await withoutStandards(place), "all");
+    const query = allQuery(filters, { sort: known(allSort.get(), ownSorts), done: allDone.get() });
+    const found = await atHand(place.client, issueListQuery(place.workspace.id, query));
+    return projectsOf(place, found.items);
   },
   inbox: ({ client }) => client.prefetchInfiniteQuery(inboxQuery({ unread: false })),
   trash: (place) => all(place, trashQuery(place.workspace.id), spacesQuery(place.workspace.id)),

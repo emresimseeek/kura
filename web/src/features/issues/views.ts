@@ -20,6 +20,8 @@ export const listSort = persisted<string>("list-sort", "rank");
 export const listDone = persisted("list-done", true);
 export const ownSort = persisted<string>("my-issues-sort", "priority");
 export const ownDone = persisted("my-issues-done", false);
+export const allSort = persisted<string>("all-issues-sort", "priority");
+export const allDone = persisted("all-issues-done", false);
 export const timelineDone = persisted("timeline-done", false);
 
 type ProjectOf = Pick<Project, "id" | "sprints_enabled">;
@@ -99,18 +101,23 @@ export function timelineQuery(
   };
 }
 
-export const ownWithout = ["assignee_id"] as const;
-
-export function ownQuery(
+/** The issues of every project. */
+export function allQuery(
   filters: IssueFilters,
   { sort, done }: { sort: Sort; done: boolean },
 ): IssueQuery {
-  return {
-    ...filters,
-    assignee_id: ["me"],
-    sort,
-    ...(done || filters.category ? {} : { category: ["!done"] }),
-  };
+  return { ...filters, sort, ...(done || filters.category ? {} : { category: ["!done"] }) };
+}
+
+export const ownWithout = ["assignee_id"] as const;
+/** What "My issues" adds to the filters. */
+export const ownFilters: IssueFilters = { assignee_id: ["me"] };
+
+export function ownQuery(
+  filters: IssueFilters,
+  options: { sort: Sort; done: boolean },
+): IssueQuery {
+  return allQuery({ ...filters, ...ownFilters }, options);
 }
 
 const typesOf = (project: { types: IssueType[] } | undefined, level: IssueType["level"]) =>

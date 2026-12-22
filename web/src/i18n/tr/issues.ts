@@ -101,6 +101,9 @@ export const issues: Translation<typeof english> = {
   "saved.editDescription": "Adını ve kimlerin göreceğini değiştir. Bulduğu issue'lar aynı kalır.",
   "saved.delete": "Filtreyi sil",
   "saved.deleteDescription": "“{name}” onu kullanan herkes için silinir. Issue'lar kalır.",
+  "pinned.add": "Kenar çubuğuna sabitle",
+  "pinned.remove": "Kenar çubuğundan kaldır",
+  "pinned.full": "{count} sabit",
 
   // Display
   "display.menu": "Görünüm",
@@ -422,6 +425,9 @@ export const issues: Translation<typeof english> = {
   "empty.archivedDescription": "Arşivlenen issue'lar diğerlerinden ayrı olarak burada kalır.",
   "empty.mine": "Sana atanmış issue yok",
   "empty.mineDescription": "Herhangi bir projede sana atanan açık issue'lar burada görünür.",
+  "empty.all": "Açık issue yok",
+  "empty.allDescription":
+    "Kime atanmış olursa olsun, bütün projelerin açık issue'ları burada görünür.",
   "empty.board": "Board boş",
   "empty.boardDescription": "Bir issue oluştur ya da backlog'dan buraya taşı.",
   "empty.sprint": "Bu sprint'te issue yok",

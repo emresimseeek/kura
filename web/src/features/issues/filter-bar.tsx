@@ -10,6 +10,7 @@ import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
 import { ColorDot } from "@/components/label-badge";
 import { Actions, Toolbar } from "@/components/layout";
+import { ProjectIcon } from "@/components/project-icon";
 import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,6 +47,8 @@ interface IssueToolbarProps {
   projectId?: string;
   filters: IssueFilters;
   onChange: (next: IssueFilters) => void;
+  /** What the screen adds to the filters. It is saved along, so that they find the same elsewhere. */
+  added?: IssueFilters;
   /** Filters that make no sense on this screen, such as the sprint on a sprint board. */
   without?: readonly FilterName[];
   /** The DisplayMenu. */
@@ -60,6 +63,7 @@ interface IssueToolbarProps {
 }
 
 type ListName =
+  | "project_id"
   | "status_id"
   | "category"
   | "type_id"
@@ -133,6 +137,7 @@ export function IssueToolbar({
   projectId,
   filters,
   onChange,
+  added,
   without = [],
   display,
   lead,
@@ -187,7 +192,7 @@ export function IssueToolbar({
     onChange: (q: string | undefined) => onChange({ ...filters, q }),
   };
   const add = { dimensions: offered, filters, onChange };
-  const saved = { workspaceId, projectId, filters, onChange };
+  const saved = { workspaceId, projectId, filters, added, onChange };
 
   if (lead) {
     return (
@@ -266,6 +271,18 @@ function useDimensions(
     : !projectId && projects.some((item) => item.standards_enabled);
 
   const dimensions: Dimension[] = [
+    {
+      kind: "options",
+      name: "project_id",
+      label: t("issues.field.project"),
+      options: projectId
+        ? []
+        : projects.map((item) => ({
+            value: item.id,
+            label: item.name,
+            icon: <ProjectIcon project={item} />,
+          })),
+    },
     {
       kind: "options",
       name: "status_id",

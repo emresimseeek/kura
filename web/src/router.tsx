@@ -285,6 +285,13 @@ const myIssuesRoute = createRoute({
   component: screen(() => import("@/features/issues/routes/my-issues")),
 });
 
+const allIssuesRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/issues",
+  loader: (from) => workspaceView(from, "allIssues"),
+  component: screen(() => import("@/features/issues/routes/all-issues")),
+});
+
 const searchRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/search",
@@ -658,6 +665,7 @@ const routeTree = rootRoute.addChildren([
       projectsRoute,
       inboxRoute,
       myIssuesRoute,
+      allIssuesRoute,
       searchRoute,
       activityRoute,
       trashRoute,

@@ -20,6 +20,7 @@ export function GoToShortcuts() {
       <GoTo id="goProjects" to="/w/$slug/projects" params={params} />
       <GoTo id="goInbox" to="/w/$slug/inbox" params={params} />
       <GoTo id="goMyIssues" to="/w/$slug/my-issues" params={params} />
+      <GoTo id="goAllIssues" to="/w/$slug/issues" params={params} />
       <GoTo id="goActivity" to="/w/$slug/activity" params={params} />
       {!project && access.limited === false && (
         <GoTo id="goWiki" to="/w/$slug/wiki/{-$pageId}" params={params} />

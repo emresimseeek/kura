@@ -175,6 +175,41 @@ test("filters a list and saves the filter", async ({ page, api }) => {
   await expect(card(page, "Quiet corner")).toHaveCount(0);
 });
 
+test("pins a filter over all projects, with its count", async ({ page, api }) => {
+  const [one, two] = [await api.createProject(), await api.createProject()];
+  await api.createIssue(one, "Loud alarm", { priority: "urgent" });
+  await api.createIssue(two, "Loud bell", { priority: "urgent" });
+  await api.createIssue(two, "Quiet corner");
+  await page.goto(
+    `/w/${slug}/issues?filters=${encodeURIComponent(`project_id=${one.id},${two.id}`)}`,
+  );
+  await expect(card(page, "Quiet corner")).toBeVisible();
+  await page.getByRole("button", { name: "Filter", exact: true }).click();
+  await page.getByRole("option", { name: "Priority" }).click();
+  await page.getByRole("option", { name: "Urgent" }).click();
+  await page.keyboard.press("Escape");
+  await expect(card(page, "Quiet corner")).toHaveCount(0);
+
+  const name = `Loud in ${one.key} and ${two.key}`;
+  await page.getByRole("button", { name: "Saved filters" }).click();
+  await page.getByText("Save filter").click();
+  await page.getByRole("dialog").getByLabel("Name").fill(name);
+  await page.getByRole("dialog").getByRole("button", { name: /Save/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // The button names the filter that is in use.
+  await page.getByRole("button", { name }).click();
+  await page.getByRole("menuitem", { name: "Pin to the sidebar" }).click();
+
+  const pin = page.getByRole("region", { name: "Pinned" }).getByRole("link", { name });
+  await expect(pin).toHaveAccessibleName(`${name} 2 issues`);
+  await page.getByRole("link", { name: "All issues" }).click();
+  await api.createIssue(one, "Loud horn", { priority: "urgent" });
+  await expect(pin).toHaveAccessibleName(`${name} 3 issues`);
+  await pin.click();
+  await expect(card(page, "Loud horn")).toBeVisible();
+  await expect(card(page, "Quiet corner")).toHaveCount(0);
+});
+
 test("works on an issue: text, label, comment, file and history", async ({ page, api }) => {
   const project = await api.createProject();
   const { key } = await api.createIssue(project, "Old title", { description: "Before." });

@@ -1,7 +1,15 @@
-import { Bookmark, Pencil, Trash2 } from "lucide-react";
+import { Bookmark, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
 import { useAccount } from "@/api/account";
-import { useDeleteFilter, useSavedFilters, useSaveFilter } from "@/api/issues";
+import {
+  mostPinned,
+  useDeleteFilter,
+  usePinFilter,
+  usePinnedFilters,
+  useSavedFilters,
+  useSaveFilter,
+  useUnpinFilter,
+} from "@/api/issues";
 import { limits } from "@/api/limits";
 import { useWorkspaceAccess } from "@/api/members";
 import { canManageProject, useProjectDetail } from "@/api/projects";
@@ -35,12 +43,14 @@ import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { fold } from "@/lib/text";
-import { hasFilters, type IssueFilters, readFilters, sameFilters, writeFilters } from "./filters";
+import { hasFilters, type IssueFilters, isSaved, readFilters, writeFilters } from "./filters";
 
 interface SavedFiltersProps {
   workspaceId: string;
   projectId: string | undefined;
   filters: IssueFilters;
+  /** What the screen adds to them. */
+  added?: IssueFilters;
   onChange: (next: IssueFilters) => void;
   /** Only the icon. */
   quiet?: boolean;
@@ -50,22 +60,32 @@ export function SavedFilters({
   workspaceId,
   projectId,
   filters,
+  added = {},
   onChange,
   quiet = false,
 }: SavedFiltersProps) {
   const account = useAccount();
   const saved = useSavedFilters(workspaceId);
   const remove = useDeleteFilter(workspaceId);
+  const pins = usePinnedFilters(workspaceId).data ?? [];
+  const pin = usePinFilter(workspaceId);
+  const unpin = useUnpinFilter(workspaceId);
   const workspaceAccess = useWorkspaceAccess(useWorkspace());
   const project = useProjectDetail(projectId).data;
   const [saving, setSaving] = useState<"new" | SavedFilter | null>(null);
   const [deleting, setDeleting] = useState<SavedFilter | null>(null);
 
   // Statuses and types belong to a project, so a filter only fits where it was made.
-  const fitting = (saved.data ?? []).filter((item) => item.project_id === (projectId ?? null));
+  const whole = { ...filters, ...added };
+  const written = writeFilters(added);
+  const fits = (item: SavedFilter) =>
+    item.project_id === (projectId ?? null) &&
+    Object.entries(written).every(([name, value]) => (item.query[name] ?? value) === value);
+  const fitting = (saved.data ?? []).filter(fits);
   const current = hasFilters(filters)
-    ? fitting.find((item) => sameFilters(readFilters(item.query), filters))
+    ? fitting.find((item) => isSaved({ query: { ...item.query, ...written } }, whole))
     : undefined;
+  const pinned = pins.some((item) => item.id === current?.id);
   const own = current?.owner_id === account.id;
   // Whoever manages the place can also remove what others shared there.
   const manages = projectId ? project && canManageProject(project) : workspaceAccess.manage;
@@ -117,6 +137,20 @@ export function SavedFilters({
             <Bookmark aria-hidden="true" />
             {t("issues.saved.save")}
           </DropdownMenuItem>
+          {current && (
+            <DropdownMenuItem
+              disabled={!pinned && pins.length >= mostPinned}
+              onSelect={() => (pinned ? unpin.mutate(current.id) : pin.mutate({ id: current.id }))}
+            >
+              {pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+              {t(pinned ? "issues.pinned.remove" : "issues.pinned.add")}
+              {!pinned && pins.length >= mostPinned && (
+                <span className="ml-auto text-xs">
+                  {t("issues.pinned.full", { count: mostPinned })}
+                </span>
+              )}
+            </DropdownMenuItem>
+          )}
           {current && own && (
             <DropdownMenuItem onSelect={() => setSaving(current)}>
               <Pencil aria-hidden="true" />
@@ -136,7 +170,7 @@ export function SavedFilters({
           <SaveForm
             workspaceId={workspaceId}
             projectId={projectId}
-            filters={filters}
+            filters={whole}
             edited={saving === "new" ? null : saving}
             own={fitting.filter((item) => item.owner_id === account.id)}
             onDone={() => setSaving(null)}

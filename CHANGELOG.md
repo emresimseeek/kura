@@ -8,6 +8,11 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- A screen "All issues" with the issues of every project, grouped by project, status, assignee or due
+  date, with the filters, the bulk changes and the keys of the project list. Issues can be filtered by
+  project there and on "My issues".
+- Saved filters can be pinned to the sidebar, up to 8 in your own order, each with the number of issues
+  it finds right now.
 - Issues can be filtered by what is ready to start, what is blocked and what an agent does with them.
 - Agents can change a part of a page or description, by passages or by the section below a heading, and
   read only the outline or one section of a page. Nothing is changed when a passage or heading is not

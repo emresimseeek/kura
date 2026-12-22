@@ -31,6 +31,7 @@ const catalog = {
   goProjects: { keys: "g p", group: "go" },
   goInbox: { keys: "g i", group: "go" },
   goMyIssues: { keys: "g m", group: "go" },
+  goAllIssues: { keys: "g e", group: "go" },
   goActivity: { keys: "g a", group: "go" },
   goBoard: { keys: "g b", group: "go" },
   goList: { keys: "g l", group: "go" },

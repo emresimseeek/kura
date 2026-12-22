@@ -101,6 +101,9 @@ export const issues = {
   "saved.editDescription": "Change its name and who sees it. What it finds stays the same.",
   "saved.delete": "Delete filter",
   "saved.deleteDescription": "“{name}” is removed for everyone who uses it. The issues stay.",
+  "pinned.add": "Pin to the sidebar",
+  "pinned.remove": "Unpin from the sidebar",
+  "pinned.full": "{count} pinned",
 
   // Display
   "display.menu": "Display",
@@ -450,6 +453,8 @@ export const issues = {
   "empty.archivedDescription": "Archived issues stay here, out of the way of the others.",
   "empty.mine": "Nothing is assigned to you",
   "empty.mineDescription": "Open issues that are assigned to you in any project appear here.",
+  "empty.all": "No open issues",
+  "empty.allDescription": "Open issues of every project appear here, whoever they are assigned to.",
   "empty.board": "The board is empty",
   "empty.boardDescription": "Create an issue, or move one here from the backlog.",
   "empty.sprint": "This sprint has no issues",

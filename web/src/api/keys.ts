@@ -40,6 +40,7 @@ export const keys = {
   labels: (workspaceId: string) => ["workspace", workspaceId, "labels"],
   projects: (workspaceId: string) => ["workspace", workspaceId, "projects"],
   filters: (workspaceId: string) => ["workspace", workspaceId, "filters"],
+  pinnedFilters: (workspaceId: string) => ["workspace", workspaceId, "filters", "pinned"],
   spaces: (workspaceId: string) => ["workspace", workspaceId, "spaces"],
   templates: (workspaceId: string) => ["workspace", workspaceId, "templates"],
   /** The standards of the workspace. Those that hold in a project are projectStandards. */

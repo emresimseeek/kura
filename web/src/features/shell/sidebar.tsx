@@ -6,6 +6,7 @@ import {
   History,
   House,
   Inbox,
+  ListTodo,
   Lock,
   Plus,
   Search,
@@ -31,6 +32,7 @@ import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { CreateProjectDialog } from "./create-dialogs";
 import { navItem } from "./nav-item";
+import { besidePin, PinnedList, useIsPinOpen } from "./pinned";
 import { projectViews } from "./project-views";
 import { useWorkspace } from "./scope";
 import { SidebarNav } from "./sidebar-nav";
@@ -50,6 +52,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
   const access = useWorkspaceAccess(workspace);
   const params = { slug: workspace.slug };
   const unread = useUnreadCount();
+  const isPinOpen = useIsPinOpen();
 
   return (
     <>
@@ -112,6 +115,12 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
               {t("common.nav.myIssues")}
             </Link>
           </li>
+          <li>
+            <Link to="/w/$slug/issues" params={params} className={besidePin(isPinOpen)}>
+              <ListTodo aria-hidden="true" />
+              {t("common.nav.allIssues")}
+            </Link>
+          </li>
           {access.limited === false && (
             <li>
               <Link to="/w/$slug/wiki/{-$pageId}" params={params} className={navItem}>
@@ -127,6 +136,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
             </Link>
           </li>
         </ul>
+        <PinnedList />
         <ProjectList />
       </SidebarNav>
       <div className="mx-3 grid shrink-0 gap-0.5 border-t py-3">
@@ -199,6 +209,7 @@ function ProjectItem({ project }: { project: Project }) {
   const open = states[project.id] ?? current;
   const params = { slug: workspace.slug, projectKey: project.key };
   const listId = useId();
+  const isPinOpen = useIsPinOpen();
 
   return (
     <li>
@@ -239,7 +250,7 @@ function ProjectItem({ project }: { project: Project }) {
         <ul id={listId} className="mt-0.5 mb-1 ml-4 grid gap-0.5 border-l pl-2">
           {projectViews(project).map((view) => (
             <li key={view.to}>
-              <Link to={view.to} params={params} className={navItem}>
+              <Link to={view.to} params={params} className={besidePin(isPinOpen)}>
                 <view.icon aria-hidden="true" />
                 {t(view.label)}
               </Link>

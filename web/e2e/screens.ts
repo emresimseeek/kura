@@ -8,7 +8,10 @@ const under = (base: string, names: string) => names.split(" ").map((name) => `$
 /** The address of every screen for people who are signed in. */
 export const screens = [
   workspace,
-  ...under(workspace, "projects inbox my-issues search?q=order activity trash wiki issue/APP-1"),
+  ...under(
+    workspace,
+    "projects inbox my-issues issues search?q=order activity trash wiki issue/APP-1",
+  ),
   ...under(
     project,
     "board list backlog calendar timeline sprints releases reports wiki board?issue=APP-2",

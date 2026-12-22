@@ -14,7 +14,7 @@ import { GroupChoice, ListView, SortChoice } from "../list-view";
 import { useLookup, useProjectDetails } from "../lookup";
 import { IssueScreen, NoIssues } from "../screen";
 import { FieldsMenu, useShownFields } from "../shown-fields";
-import { known, ownDone, ownQuery, ownSort, ownSorts, ownWithout } from "../views";
+import { known, ownDone, ownFilters, ownQuery, ownSort, ownSorts, ownWithout } from "../views";
 
 const groupings = ["category", "project", "priority", "due", "none"] as const;
 
@@ -50,6 +50,7 @@ export default function MyIssuesRoute() {
           workspaceId={workspace.id}
           filters={filters}
           onChange={setFilters}
+          added={ownFilters}
           without={ownWithout}
           display={
             <DisplayMenu>

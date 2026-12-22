@@ -94,7 +94,7 @@ interface FieldChoice {
  * withStandards says whether any of them has standards.
  */
 export function useShownFields(
-  view: "board" | "list" | "backlog" | "my-issues",
+  view: "board" | "list" | "backlog" | "my-issues" | "all-issues",
   place: string,
   project?: ProjectDetail,
   withStandards = project?.standards_enabled ?? false,

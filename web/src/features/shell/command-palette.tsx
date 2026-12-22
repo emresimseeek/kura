@@ -8,6 +8,7 @@ import {
   House,
   Inbox,
   Keyboard,
+  ListTodo,
   LogOut,
   MessageSquare,
   Search,
@@ -274,6 +275,12 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
             <CircleUserRound aria-hidden="true" />,
             () => void navigate({ to: "/w/$slug/my-issues", params }),
             "goMyIssues",
+          )}
+          {item(
+            t("common.nav.allIssues"),
+            <ListTodo aria-hidden="true" />,
+            () => void navigate({ to: "/w/$slug/issues", params }),
+            "goAllIssues",
           )}
           {access.limited === false &&
             item(

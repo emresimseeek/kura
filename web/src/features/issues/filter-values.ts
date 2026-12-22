@@ -1,7 +1,15 @@
-import type { AgentState, IssueQuery, Negatable, Priority, StatusCategory } from "@/api/types";
+import type {
+  AgentState,
+  IssueQuery,
+  Negatable,
+  Priority,
+  Project,
+  SavedFilter,
+  StatusCategory,
+} from "@/api/types";
 import { persisted } from "@/lib/persisted";
 
-/** The part of an issue query that people choose. Add project_id and sort to load issues. */
+/** The part of an issue query that people choose. Add sort to load issues. */
 export type IssueFilters = Pick<
   IssueQuery,
   | "q"
@@ -28,7 +36,10 @@ export type IssueFilters = Pick<
   | `field_from.${string}`
   | `field_to.${string}`
   | `field_empty.${string}`
->;
+> & {
+  /** Only on screens that show several projects. */
+  project_id?: string[];
+};
 
 export type FilterName = keyof IssueFilters;
 
@@ -102,6 +113,7 @@ const fieldReaders: [prefix: string, read: (value: unknown) => unknown][] = [
 export function readFilters(source: Record<string, unknown>): IssueFilters {
   const filters: IssueFilters = {
     q: typeof source.q === "string" && source.q ? source.q : undefined,
+    project_id: list(source.project_id),
     status_id: list(source.status_id),
     category: known(source.category, categories),
     type_id: list(source.type_id),
@@ -160,6 +172,22 @@ export function sameFilters(a: IssueFilters, b: IssueFilters): boolean {
   return filterText(a) === filterText(b);
 }
 
+/**
+ * What a pinned filter opens with: exactly what the server counted, which leaves out finished
+ * issues unless the filter says otherwise.
+ */
+export function pinnedFilters({ query }: Pick<SavedFilter, "query">): IssueFilters {
+  const filters = readFilters(query);
+  return filters.category || filters.status_id ? filters : { ...filters, category: ["!done"] };
+}
+
+/** Whether these are the filters that were saved, as they are or as a pinned filter opens them. */
+export function isSaved(saved: Pick<SavedFilter, "query">, filters: IssueFilters): boolean {
+  return (
+    sameFilters(readFilters(saved.query), filters) || sameFilters(pinnedFilters(saved), filters)
+  );
+}
+
 /** What was filtered last, by account and project or workspace, in the form of the address. */
 export const remembered = persisted<Record<string, string>>("filters", {});
 
@@ -169,7 +197,19 @@ export function remember(place: string, text: string | undefined) {
 }
 
 /** Where filters are remembered: the project, or a screen of the whole workspace. */
-export const filterPlace = (accountId: string, scopeId: string) => `${accountId}/${scopeId}`;
+export const filterPlace = (accountId: string, scopeId: string, view?: "all") =>
+  [accountId, scopeId, ...(view ? [view] : [])].join("/");
+
+/** The filters that make no sense on a screen, with those that never do in its project. */
+export function withoutOf(
+  project: Pick<Project, "standards_enabled"> | null | undefined,
+  unwanted: readonly FilterName[],
+): readonly FilterName[] {
+  if (!project) return unwanted;
+  return project.standards_enabled
+    ? [...unwanted, "project_id"]
+    : [...unwanted, "project_id", "standard"];
+}
 
 /** The filters in a text, which comes from the address, without those that make no sense there. */
 export function filtersIn(text: string | undefined, without: readonly FilterName[]): IssueFilters {

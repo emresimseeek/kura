@@ -715,7 +715,8 @@ export type Negatable<Value extends string> = Value | `!${Value}`;
  * must match. Lists are sent comma separated, see withQuery.
  */
 export interface IssueQuery {
-  project_id?: string;
+  /** One project, or several and with "!" those to leave out. */
+  project_id?: string | string[];
   /** Words of the title and description, or a key. */
   q?: string;
   /** Up to 100 current or former keys. Finds archived issues too. */
@@ -938,6 +939,15 @@ export interface SavedFilter {
   /** Names and text values of the issue query, and "view" and "group_by". */
   query: Record<string, string>;
   is_shared: boolean;
+}
+
+/** A saved filter in the sidebar of the person. */
+export interface PinnedFilter extends SavedFilter {
+  /**
+   * How many issues it finds, without finished ones unless it names a status or category. Null when
+   * something it names is gone.
+   */
+  count: number | null;
 }
 
 // Wiki

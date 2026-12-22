@@ -108,6 +108,8 @@ export const details: Record<string, string> = {
 
   "Choose both statuses": "İki durumu da seç",
   "The status is not in this project": "Durum bu projede yok",
+  "You can pin at most 8 filters. Unpin another one first":
+    "En fazla 8 filtre sabitleyebilirsin. Önce birini kaldır",
   "Ask for at most 100 keys at once": "Bir seferde en fazla 100 key sorulabilir",
   "The estimate must be a positive number": "Tahmin pozitif bir sayı olmalı",
   "The start date must not be after the due date": "Başlangıç, bitişten sonra olamaz",

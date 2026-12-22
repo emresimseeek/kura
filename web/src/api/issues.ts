@@ -48,6 +48,7 @@ import type {
   IssueQuery,
   IssueTransfer,
   MoveAll,
+  PinnedFilter,
   ProjectDetail,
   ProjectLink,
   SavedFilter,
@@ -669,4 +670,39 @@ export function useDeleteFilter(workspaceId: string) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.filters(workspaceId) }),
     meta: { silent: true },
   });
+}
+
+/** The filters in the sidebar of the person, in their own order. */
+export function pinnedFiltersQuery(workspaceId: string) {
+  return queryOptions({
+    queryKey: keys.pinnedFilters(workspaceId),
+    queryFn: ({ signal }) =>
+      api.get<PinnedFilter[]>(`/workspaces/${workspaceId}/pinned-filters`, undefined, signal),
+  });
+}
+
+export function usePinnedFilters(workspaceId: string) {
+  return useQuery(pinnedFiltersQuery(workspaceId));
+}
+
+/** How many filters a person can pin in one workspace. */
+export const mostPinned = 8;
+
+function usePinChange<Input>(workspaceId: string, mutationFn: (input: Input) => Promise<unknown>) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: keys.pinnedFilters(workspaceId) }),
+  });
+}
+
+/** Pins a filter, or moves it behind another pinned one, with "" to the front. */
+export function usePinFilter(workspaceId: string) {
+  return usePinChange(workspaceId, ({ id, afterId }: { id: string; afterId?: string }) =>
+    api.put(`/filters/${id}/pin`, { after_id: afterId }),
+  );
+}
+
+export function useUnpinFilter(workspaceId: string) {
+  return usePinChange(workspaceId, (id: string) => api.delete(`/filters/${id}/pin`));
 }

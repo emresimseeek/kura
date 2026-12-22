@@ -273,7 +273,7 @@ export function belongs(
   };
 
   const answers: Answer[] = [
-    query.project_id === undefined || query.project_id === issue.project_id,
+    choice([query.project_id ?? []].flat(), (value) => value === issue.project_id),
     Boolean(query.archived) === (issue.archived_at !== null) || Boolean(query.deleted),
     Boolean(query.deleted) === (issue.deleted_at !== null),
     choice(query.status_id, is(issue.status_id)),
@@ -346,7 +346,7 @@ export function placeInList(
     if (same(current, issue)) return list;
     return { ...list, items: list.items.map((item) => (item === current ? issue : item)) };
   }
-  const ranked = sort === "rank" && query.order !== "desc" && query.project_id !== undefined;
+  const ranked = sort === "rank" && query.order !== "desc" && typeof query.project_id === "string";
   if (!ranked || !complete) return undefined;
   const items = list.items.filter((item) => item !== current);
   const before = items.findIndex((item) => compareRank(item, issue) > 0);
