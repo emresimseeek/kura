@@ -343,6 +343,22 @@ func latest(all []shipped, wanted func(o shipped, v version, ok bool) bool) stri
 	return best.Tag
 }
 
+// isSettled tells whether the commits that name no pull request really came without one.
+// GitHub learns that only some seconds after a merge, for the commits behind a merge commit
+// last of all. start is when the round began. A commit can be made while it goes on, but one
+// with a date far ahead must not keep it waiting.
+func isSettled(commits []github.Commit, branch string, start time.Time) bool {
+	alone, fresh := false, false
+	for _, c := range commits {
+		single := !c.Merge && pullOf(c, branch) == 0
+		alone = alone || single
+		if age := start.Sub(c.At); (single || c.Merge) && age < gitSettles && age > -gitRoundTime {
+			fresh = true
+		}
+	}
+	return !alone || !fresh
+}
+
 // How code finds its issue
 
 // foundKey is a key of an issue in a pull request or commit.
@@ -473,6 +489,12 @@ const (
 	gitRound = 5 * time.Minute
 	// gitPause is the least time between two rounds of a repository.
 	gitPause = 10 * time.Second
+	// gitLag is how long after a message the lists of GitHub may still not have what it is
+	// about. A new release takes up to 2 seconds.
+	gitLag = 5 * time.Second
+	// gitSettles is how long after a merge GitHub may still not name the pull request of a
+	// commit. It takes up to 6 seconds.
+	gitSettles = 30 * time.Second
 	// gitClosed is how long to wait when the way is barred, which only a person can change.
 	gitClosed = time.Hour
 )

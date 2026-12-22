@@ -342,7 +342,7 @@ func TestGitReleaseGone(t *testing.T) {
 		}
 
 		// Made anew under the same tag it is the same release here.
-		repo.Release(githubtest.Release{Tag: "v1.1.0", Notes: "Anew"})
+		again := repo.Release(githubtest.Release{Tag: "v1.1.0", Notes: "Anew"})
 		r.look()
 		if got := only(); got.ID != entry.ID || got.Git.Gone || got.Notes != "Anew" {
 			t.Errorf("made anew: %+v", got)
@@ -354,10 +354,15 @@ func TestGitReleaseGone(t *testing.T) {
 		if got := only(); got.ChangeCount != 2 || e.count(`SELECT COUNT(*) FROM events WHERE kind = 'release.updated' AND field = 'commit'`) != 1 {
 			t.Errorf("after moving the tag: %+v", got)
 		}
-		// Somebody deletes the tag first and makes it anew, with a round in between.
+		// Somebody deletes the tag first and makes it anew, with a round in between. The
+		// release is a draft until it is published again.
 		repo.Untag("v1.1.0")
 		r.look()
+		if got := only(); !got.Git.Gone || got.State != "released" {
+			t.Errorf("without its tag: %+v", got)
+		}
 		repo.Tag("v1.1.0", repo.Commit("main", "ada", "Forgotten too"))
+		repo.Publish(again)
 		r.look()
 		if got := only(); got.ChangeCount != 3 {
 			t.Errorf("after making the tag anew: %+v", got)
@@ -505,7 +510,26 @@ func TestGitArchivedMeanwhile(t *testing.T) {
 	})
 }
 
-// GitHub names the pull request of a commit a moment late, and the round that hears of the
+// A message can be quicker than the lists. So the look that it causes is made twice.
+func TestGitLooksAgainAfterAMessage(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		r.look()
+		fake.Pass(time.Hour)
+		e.ok(e.askGitRepo(t.Context(), e.DB.Q(), r.id, false))
+		for _, next := range []time.Duration{gitPause, gitRound} {
+			fake.Pass(gitLag / 2)
+			e.ok(e.ReadGitRepos(t.Context()))
+			if e.count(`SELECT COUNT(*) FROM git_repos WHERE next_read_at = ?`, fake.Now().Add(next).UnixMilli()) != 1 {
+				t.Errorf("the next look is not in %s", next)
+			}
+			fake.Pass(next)
+		}
+	})
+}
+
+// GitHub names the pull request of a commit much too late, and the round that hears of the
 // merge breaks off at the branch. The commit does not stay there alone.
 func TestGitMergeIsCountedAnew(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
@@ -520,6 +544,7 @@ func TestGitMergeIsCountedAnew(t *testing.T) {
 		}}}
 		n := repo.Open(githubtest.Pull{Title: "Lists", Branch: "lists"})
 		r.look()
+		e.clock = func() time.Time { return fake.Now().Add(2 * time.Minute) }
 		before = func() {
 			fake.LatePulls(true)
 			repo.Merge(n, "squash")
@@ -537,6 +562,41 @@ func TestGitMergeIsCountedAnew(t *testing.T) {
 		r.look()
 		if got := r.state(); !strings.HasSuffix(got, "not released: Lists merged") {
 			t.Errorf("after another round:\n%s", got)
+		}
+	})
+}
+
+// Some seconds after a merge GitHub says that the pull request is merged, and does not name
+// it yet for the commits. A look at that moment does not take them for commits without one,
+// neither on the branch nor in a release that came out at once.
+func TestGitLooksRightAfterAMerge(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		for _, how := range []string{"squash", "rebase", "merge"} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			is := e.issue("Lists by "+how, IssueInput{})
+			r.look()
+			n := repo.Open(githubtest.Pull{Title: "Lists", Text: "closes " + is.Key, Branch: "lists", Commits: []string{is.Key + " one", is.Key + " two"}})
+			fake.LatePulls(true)
+			repo.Merge(n, how)
+			repo.Release(githubtest.Release{Tag: "v1.1.0"})
+			merged := fake.Now()
+			e.clock = func() time.Time { return fake.Now().Add(-5 * time.Minute) }
+			r.look()
+			if got := e.count(`SELECT COUNT(*) FROM git_changes WHERE sha IS NOT NULL AND (title LIKE '%one' OR title LIKE '%two' OR title LIKE '%#1%')`); got != 0 {
+				t.Errorf("%s: %d commits are taken for ones without a pull request", how, got)
+			}
+			if got := e.count(`SELECT COUNT(*) FROM git_repos WHERE failures = 0 AND next_read_at <= ?`, merged.UnixMilli()); got != 1 {
+				t.Errorf("%s: the next look is not soon", how)
+			}
+			fake.LatePulls(false)
+			r.look()
+			if got := r.state(); !strings.Contains(got, `changes ["Lists"]`) || !strings.HasSuffix(got, "not released: ") {
+				t.Errorf("%s: after the next look:\n%s", how, got)
+			}
+			if got := e.load(is.ID).Code; len(got) != 1 || got[0].Number == nil {
+				t.Errorf("%s: the issue has %s", how, toJSON(got))
+			}
 		}
 	})
 }

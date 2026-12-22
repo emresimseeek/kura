@@ -215,7 +215,14 @@ func pullOf(c github.Commit, branch string) int64 {
 // storeRange saves what a range of commits is made of, which is the merged pull
 // requests and the commits that came without one, and returns the IDs. Commits that
 // only join branches are nothing of their own.
-func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.Commit) (ids []string, err error) {
+//
+// settled is false when some of the commits can still turn out to be part of a pull
+// request. Those that are new then stay out, because a wrong one would keep its issues,
+// and the next round comes soon.
+func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.Commit) (ids []string, settled bool, err error) {
+	if settled = isSettled(commits, v.repo.branch(), v.start); !settled {
+		v.unsettled = true
+	}
 	numbers, seen := []int64{}, map[int64]bool{}
 	var alone []github.Commit
 	for _, c := range commits {
@@ -229,7 +236,7 @@ func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.
 	}
 	var known []Change
 	if err := s.DB.Q().Select(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND state = 'merged'`, v.repo.ID); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	byNumber, bySHA := map[int64]string{}, map[string]string{}
 	for _, c := range known {
@@ -243,12 +250,12 @@ func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.
 	missing := slices.DeleteFunc(slices.Clone(numbers), func(n int64) bool { return byNumber[n] != "" && (!v.renewed || v.linked[n]) })
 	pulls, err := v.client.Pulls(ctx, v.repo.Name, missing)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for _, p := range pulls {
 		id, err := s.storePull(ctx, v, p)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		byNumber[p.Number] = id
 	}
@@ -259,14 +266,17 @@ func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.
 	}
 	for _, c := range alone {
 		id := bySHA[c.SHA]
+		if id == "" && !settled {
+			continue
+		}
 		if id == "" || v.renewed {
 			if id, err = s.storeCommit(ctx, v, c); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		ids = append(ids, id)
 	}
-	return ids, nil
+	return ids, settled, nil
 }
 
 func (s *Service) storeCommit(ctx context.Context, v *gitVisit, c github.Commit) (id string, err error) {
@@ -355,9 +365,13 @@ func (s *Service) listReleases(ctx context.Context, v *gitVisit, pr ProjectRepo)
 		case found.More:
 			code = "cut"
 		}
-		ids, err := s.storeRange(ctx, v, found.Commits)
+		ids, settled, err := s.storeRange(ctx, v, found.Commits)
 		if err != nil {
 			return err
+		}
+		if !settled {
+			// What is written down now stays. The later ones wait too, because of the order.
+			return nil
 		}
 		if err := s.moveIssues(ctx, v); err != nil {
 			return err
@@ -450,8 +464,12 @@ func (s *Service) readBranch(ctx context.Context, v *gitVisit) error {
 				// It moved in between. The next round looks again.
 				v.head, etag = found.Head, ""
 			}
-			if l.ids, err = s.storeRange(ctx, v, found.Commits); err != nil {
+			var settled bool
+			if l.ids, settled, err = s.storeRange(ctx, v, found.Commits); err != nil {
 				return err
+			}
+			if !settled {
+				etag = ""
 			}
 			switch l.code = "listed"; {
 			case found.Unrelated:

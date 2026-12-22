@@ -43,6 +43,8 @@ type gitVisit struct {
 	// known are the connections that the last round that worked read too. What is new in
 	// them came since, whatever date it has.
 	known []string
+	// unsettled says that GitHub may not know yet which pull request brought a commit.
+	unsettled bool
 	// relist says that the complete list has to be read again soon.
 	relist bool
 	// found says that the repository itself could be read.
@@ -289,8 +291,12 @@ func (s *Service) finishGitRound(ctx context.Context, v *gitVisit, failure error
 				is.PullsUntil = &v.pullsUntil
 			}
 			next := nextRound(nil, 0, now)
-			if is.AskedAt != nil && *is.AskedAt >= v.start.UnixMilli() {
-				// It may be about something that was read already.
+			if v.unsettled {
+				next = now.Add(gitSettles)
+			}
+			if is.AskedAt != nil && *is.AskedAt > v.start.Add(-gitLag).UnixMilli() {
+				// It may be about something that was read already, or that the lists did not
+				// have yet.
 				next = now.Add(gitPause)
 			}
 			is.NextReadAt = next.UnixMilli()
