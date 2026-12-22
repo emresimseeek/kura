@@ -254,7 +254,7 @@ function LoadedPage({ page }: { page: Page }) {
             )}
           </div>
 
-          <div className="grid gap-6 border-t pt-4">
+          <div className="grid grid-cols-1 gap-6 border-t pt-4">
             <LinkedIssues page={page} />
             <LinkedFrom page={page} />
             <PageFiles page={page} />

@@ -39,7 +39,7 @@ export function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className="grid gap-1.5">
+    <section className="grid grid-cols-1 gap-1.5">
       <div className="flex min-h-7 items-center justify-between gap-2">
         <h2 className="font-medium">{title}</h2>
         {action}

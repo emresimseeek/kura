@@ -91,7 +91,7 @@ export default function WorkspaceHome() {
               )}
               <span
                 className={cn(
-                  "w-40 shrink-0 text-right text-muted-foreground text-xs tabular-nums max-sm:hidden",
+                  "w-52 shrink-0 text-right text-muted-foreground text-xs tabular-nums max-sm:hidden",
                   !project.next_due_date && "ml-auto",
                 )}
               >

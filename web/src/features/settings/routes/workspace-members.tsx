@@ -262,12 +262,14 @@ function Invitations() {
                       .filter(Boolean)
                       .join(" · ")}
                   />
-                  <Button variant="ghost" size="sm" onClick={() => renew.mutate(invitation.id)}>
-                    {t("settings.members.renew")}
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setRemoving(invitation)}>
-                    {t("settings.members.withdraw")}
-                  </Button>
+                  <RowActions>
+                    <Button variant="ghost" size="sm" onClick={() => renew.mutate(invitation.id)}>
+                      {t("settings.members.renew")}
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setRemoving(invitation)}>
+                      {t("settings.members.withdraw")}
+                    </Button>
+                  </RowActions>
                 </>
               )}
             </Rows>
