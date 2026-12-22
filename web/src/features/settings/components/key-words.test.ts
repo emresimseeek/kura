@@ -88,6 +88,9 @@ describe("words", () => {
     expect(without).toEqual([
       "POST /issues/{issue}/agent/approve",
       "POST /issues/{issue}/agent/resend",
+      // Only people decide about texts of GitHub. A key is refused.
+      "POST /issues/{issue}/github/text",
+      "DELETE /issues/{issue}/github",
     ]);
   });
 });
