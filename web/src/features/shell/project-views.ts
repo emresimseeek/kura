@@ -63,7 +63,10 @@ const views = [
   },
 ] as const;
 
-/** The pages of a project in sidebar order. Sprints appear only when the project uses them. */
+/** Empty without sprints: the reports are about them. */
+const ofSprints: readonly string[] = ["common.nav.sprints", "common.nav.reports"];
+
+/** The pages of a project in sidebar order. Those of sprints appear only when it uses them. */
 export function projectViews(project: Pick<Project, "sprints_enabled">) {
-  return views.filter((view) => view.label !== "common.nav.sprints" || project.sprints_enabled);
+  return views.filter((view) => project.sprints_enabled || !ofSprints.includes(view.label));
 }
