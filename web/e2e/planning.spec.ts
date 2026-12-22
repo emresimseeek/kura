@@ -259,6 +259,9 @@ test("shows finished issues on the timeline only when asked", async ({ page, api
   const bar = (title: string) => page.getByRole("button", { name: `${title}, ` });
   await expect(bar("Still roasting")).toBeVisible();
   await expect(bar("Already roasted")).toHaveCount(0);
+  // The month in view keeps its name, although its first day is out of sight.
+  const month = new Date().toLocaleDateString("en", { month: "short", year: "numeric" });
+  await expect(page.getByText(month, { exact: true })).toBeInViewport();
   await page.getByRole("button", { name: "Display" }).click();
   await page.getByRole("menuitemcheckbox", { name: "Show completed" }).click();
   await page.keyboard.press("Escape");

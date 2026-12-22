@@ -347,6 +347,9 @@ test("finds Turkish text from the command menu of a board", async ({ page, api }
   await page.goto(`/w/${slug}/p/${project.key}/board`);
   await expect(page.getByText("Açılış")).toBeVisible();
   await page.keyboard.press("Control+k");
+  await page.keyboard.type("qxzvw");
+  await expect(page.getByRole("status").filter({ hasText: "No results" })).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("ışıklı");
   await expect(page.getByRole("option", { name: "Işıklı tabela" })).toHaveAttribute(
     "aria-selected",

@@ -59,10 +59,13 @@ test("keeps the rare fields of a new issue behind a button", async ({ page, api 
   await dialog.getByRole("button", { name: "Fewer fields" }).click();
   await expect(dialog.getByRole("button", { name: /^Due date/ })).toHaveCount(0);
   await expect(dialog.getByLabel("Estimate")).toHaveValue("3");
+  // Also while it is emptied to type another value.
+  await dialog.getByLabel("Estimate").fill("");
+  await dialog.getByLabel("Estimate").fill("5");
   await dialog.getByRole("button", { name: "Create issue" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(card(page, "Order filters")).toBeVisible();
-  expect(await read(api, `${project.key}-1`)).toMatchObject({ estimate: 3 });
+  expect(await read(api, `${project.key}-1`)).toMatchObject({ estimate: 5 });
 });
 
 test("moves cards with mouse and keyboard, and a second person sees it", async ({
