@@ -9,9 +9,10 @@ import (
 
 // claimed is a task that the caller took.
 type claimed struct {
-	Rules *rules `json:"for_agents,omitempty"`
-	Held  *held  `json:"already_held,omitempty"`
-	Task  any    `json:"task"`
+	Rules       *rules `json:"for_agents,omitempty"`
+	Held        *held  `json:"already_held,omitempty"`
+	LinkingCode string `json:"linking_code,omitempty"`
+	Task        any    `json:"task"`
 }
 
 type held struct {
@@ -71,7 +72,11 @@ func (t *toolset) claiming() {
 			if err != nil {
 				return nil, err
 			}
-			task, err := c.detail(ctx, got.Issue, []string{"handover", "comments", "blockers", "pages"})
-			return claimed{rulesOf(p.AgentText), heldView(got.AlreadyHeld), task}, err
+			linking, err := c.linkingCode(ctx, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			task, err := c.detail(ctx, got.Issue, included)
+			return claimed{rulesOf(p.AgentText), heldView(got.AlreadyHeld), linking, task}, err
 		})
 }

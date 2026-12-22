@@ -406,7 +406,7 @@ func (t *toolset) discussion() {
 		Before    string `json:"before,omitempty" jsonschema:"id of the last item you have"`
 		Limit     int    `json:"limit,omitempty" jsonschema:"50 when not given, at most 200"`
 	}
-	add(t, "list_notifications", reads, "Your inbox: what was assigned to you, mentions, and changes to what you watch. Use it to find out what is waiting for you.",
+	add(t, "list_notifications", reads, "Your inbox, what waits for you: assignments, mentions, and changes to what you watch.",
 		func(ctx context.Context, c *call, in inbox) (any, error) {
 			query := service.NotificationQuery{Unread: in.Unread, Kind: one(in.Kind), Before: in.Before, Limit: max(min(in.Limit, 200), 0)}
 			if in.Workspace != "" {

@@ -19,10 +19,13 @@ const (
 	// to include something.
 	maxBrief = 12_000
 	// notesRoom is what is kept free to name what was cut.
-	notesRoom = 980
+	notesRoom = 1040
 	// minText is the shortest start of a text that is still of use.
 	minText = 80
 )
+
+// included is what include can name.
+var included = []string{"handover", "comments", "blockers", "pages", "code"}
 
 type handover struct {
 	By       string `json:"by,omitempty"`
@@ -46,8 +49,8 @@ type blocker struct {
 // until it fits.
 func (c *call) include(ctx context.Context, d service.IssueDetail, workspaceID string, out *taskDetail, wanted []string) error {
 	for _, name := range wanted {
-		if !slices.Contains([]string{"handover", "comments", "blockers", "pages"}, name) {
-			return refuse("include can have handover, comments, blockers and pages")
+		if !slices.Contains(included, name) {
+			return refuse("include can have " + strings.Join(included, ", "))
 		}
 	}
 	people, err := c.people(ctx, workspaceID)
@@ -104,7 +107,7 @@ type part struct {
 // the rest share what is left. What was asked for alone gets most of it.
 func (t *taskDetail) fit(limit int, wanted []string) {
 	base, all := *t, *t
-	base.Description, base.Handover, base.Question, base.Comments, base.Blockers, base.Pages = "", nil, nil, nil, nil, nil
+	base.Description, base.Handover, base.Question, base.Comments, base.Blockers, base.Pages, base.Code = "", nil, nil, nil, nil, nil, nil
 	base.Children, base.Relations, base.URLs, base.Files, base.Fields = nil, nil, nil, nil, nil
 
 	const whole = "get_task without include has all"
@@ -126,6 +129,10 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 		"pages": {listSize(all.Pages), func(room int) string {
 			t.Pages = keep(t.Pages, room, func(p *pageRef) *string { return &p.Body })
 			return fmt.Sprintf("pages: %d of %d, long ones only begin here. get_page reads a whole one", len(t.Pages), len(all.Pages))
+		}},
+		"code": {listSize(all.Code), func(room int) string {
+			t.Code = keep(t.Code, room, nil)
+			return fmt.Sprintf("code: %d of %d. include code alone has more", len(t.Code), len(all.Code))
 		}},
 		"children": {listSize(all.Children), func(room int) string {
 			t.Children = keep(t.Children, room, nil)

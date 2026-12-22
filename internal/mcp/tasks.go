@@ -65,6 +65,7 @@ type taskDetail struct {
 	Question   *question `json:"question,omitempty"`
 	Blockers   []blocker `json:"blockers,omitempty"`
 	Comments   []comment `json:"comments,omitempty"`
+	Code       []change  `json:"code,omitempty"`
 	// Cut names what include left out, and how to read it.
 	Cut []string `json:"cut,omitempty"`
 }
@@ -98,10 +99,16 @@ type taskLink struct {
 	Title string `json:"title,omitempty"`
 	URL   string `json:"url"`
 	State string `json:"state,omitempty"`
+	// From is there when title and state are those of GitHub.
+	From string `json:"from,omitempty"`
 }
 
 func linkView(u service.IssueURL) taskLink {
-	return taskLink{u.ID, u.Kind, u.Title, u.URL, deref(u.State)}
+	v := taskLink{ID: u.ID, Kind: u.Kind, Title: u.Title, URL: u.URL, State: deref(u.State)}
+	if u.ChangeID != nil {
+		v.Title, v.From = shortTitle(u.Title), fromGitHub
+	}
+	return v
 }
 
 // view writes issues with names instead of IDs.
@@ -713,7 +720,7 @@ func (t *toolset) tasks() {
 
 	type getTask struct {
 		TaskRef
-		Include []string `json:"include,omitempty" jsonschema:"handover (newest note of whoever worked on it), comments, blockers, pages"`
+		Include []string `json:"include,omitempty" jsonschema:"handover (newest note of whoever worked on it), comments, blockers, pages, code (pull requests, commits, builds)"`
 	}
 	get := func(ctx context.Context, c *call, in getTask) (any, error) {
 		d, _, err := c.task(ctx, in.TaskRef)
@@ -853,7 +860,7 @@ func (t *toolset) tasks() {
 		Kind  string  `json:"kind,omitempty" jsonschema:"link or pull_request; link when not given"`
 		State *string `json:"state,omitempty" jsonschema:"of a pull request: open, draft, merged or closed"`
 	}
-	add(t, "add_task_link", adds, "Put a web address on a task. Do it with kind pull_request as soon as you open one.",
+	add(t, "add_task_link", adds, "Put a web address on a task. Do it with kind pull_request as soon as you open one. Those of a connected repository are recognized, commits too.",
 		func(ctx context.Context, c *call, in addLink) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {

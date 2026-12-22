@@ -23,18 +23,19 @@ func large() taskDetail {
 		t.Pages = append(t.Pages, pageRef{ID: id, Title: "Page", Body: long})
 		t.URLs = append(t.URLs, taskLink{ID: id, URL: "https://example.com"})
 		t.Files = append(t.Files, file{Title: id, URL: "https://example.com"})
+		t.Code = append(t.Code, change{From: fromGitHub, Title: "Faster lists", URL: "https://example.com"})
 	}
 	return t
 }
 
 func TestBriefFits(t *testing.T) {
-	for _, wanted := range [][]string{{"handover", "comments", "blockers", "pages"}, {"handover"}, {"comments"}, {"blockers"}, {"pages"}} {
+	for _, wanted := range [][]string{{"handover", "comments", "blockers", "pages", "code"}, {"handover"}, {"comments"}, {"blockers"}, {"pages"}, {"code"}} {
 		out := large()
 		out.fit(maxBrief, wanted)
 		if size := jsonSize(out); size > maxBrief || size < maxBrief/2 {
 			t.Errorf("%v: %d bytes", wanted, size)
 		}
-		if len(out.Cut) != 11 || !strings.Contains(strings.Join(out.Cut, "\n"), "list_task_comments has all") {
+		if len(out.Cut) != 12 || !strings.Contains(strings.Join(out.Cut, "\n"), "list_task_comments has all") {
 			t.Errorf("%v: %d notes on what was cut: %q", wanted, len(out.Cut), out.Cut)
 		}
 		if !utf8.ValidString(out.Description) || !strings.HasSuffix(out.Description, "…") {

@@ -63,6 +63,7 @@ type projectDetail struct {
 	Sprints     []sprint     `json:"sprints,omitempty"`
 	Releases    []release    `json:"planned_releases,omitempty"`
 	ReleaseAuto bool         `json:"release_auto,omitempty"`
+	LinkingCode string       `json:"linking_code,omitempty"`
 	SpaceID     string       `json:"wiki_space_id"`
 }
 
@@ -158,7 +159,8 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 			out.Releases = append(out.Releases, releaseView(r))
 		}
 	}
-	return out, nil
+	out.LinkingCode, err = c.linkingCode(ctx, d.ID)
+	return out, err
 }
 
 type workspace struct {

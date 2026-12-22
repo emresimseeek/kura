@@ -333,7 +333,7 @@ func (t *toolset) standards() {
 		inProject
 		Type string `json:"type,omitempty" jsonschema:"name or ID; all types when not given"`
 	}
-	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, and the page templates. Read it before you write a description or a page. When enabled is false, nothing is checked and it is only a suggestion. Tasks from before for_tasks_created_from are not checked; do not fill them in unasked.",
+	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, and the page templates. Read it before you write a description or a page. With enabled false it is only a suggestion. Tasks from before for_tasks_created_from are not checked; do not fill them in unasked.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

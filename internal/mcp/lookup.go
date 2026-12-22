@@ -21,6 +21,7 @@ type call struct {
 	labelList  map[string][]service.Label
 	sprintList map[string][]service.Sprint
 	shipList   map[string][]service.Release
+	repoList   map[string][]service.ProjectRepo
 	full       map[string]service.ProjectDetail
 }
 
@@ -305,6 +306,32 @@ func (c *call) releases(ctx context.Context, projectID string) ([]service.Releas
 	return out, nil
 }
 
+// repos are the connected repositories of a project.
+func (c *call) repos(ctx context.Context, projectID string) ([]service.ProjectRepo, error) {
+	if out, ok := c.repoList[projectID]; ok {
+		return out, nil
+	}
+	out, err := c.s.ProjectRepos(ctx, c.a, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if c.repoList == nil {
+		c.repoList = map[string][]service.ProjectRepo{}
+	}
+	c.repoList[projectID] = out
+	return out, nil
+}
+
+// linkingCode tells how code finds its tasks. It is empty for a project without a
+// repository.
+func (c *call) linkingCode(ctx context.Context, projectID string) (string, error) {
+	repos, err := c.repos(ctx, projectID)
+	if err != nil || len(repos) == 0 {
+		return "", err
+	}
+	return "Put the key into the branch or title, or give the address of the pull request or commit to add_task_link.", nil
+}
+
 // release finds a release of a project by ID or name.
 func (c *call) release(ctx context.Context, projectID, ref string) (service.Release, error) {
 	all, err := c.releases(ctx, projectID)
@@ -340,9 +367,10 @@ func typeID(p service.Project, ref string) (string, error) {
 	return t.ID, err
 }
 
-func deref(p *string) string {
+func deref[T any](p *T) T {
 	if p == nil {
-		return ""
+		var none T
+		return none
 	}
 	return *p
 }

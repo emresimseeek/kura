@@ -577,13 +577,34 @@ off again under Settings, Administration, Settings.
 
 ## Following GitHub repositories
 
-Whoever manages a workspace connects GitHub under Settings, GitHub. Kura then creates an app at GitHub that
-belongs to this account and can only read. There is nothing to configure on the server.
+A workspace can connect GitHub, so that its projects show the releases, pull requests, commits and build results
+of their repositories. Kura only reads there. This has nothing to do with signing in through GitHub, and there is
+nothing to configure on the server.
 
-With a `KURA_BASE_URL` that has https, GitHub sends a message when something happens. If a firewall or an access
-rule stands in front of Kura, let `POST` requests to `/api/v1/git/github/` through. Each one is checked by its
-signature. Without them everything works too, and Kura looks every 5 minutes. Kura itself has to reach
-`https://api.github.com`.
+1. Whoever manages the workspace opens Settings, GitHub and connects an account. GitHub creates an app that belongs
+   to this account and can only read. For an organization, one of its owners has to do it.
+2. Install the app at GitHub and choose the repositories that Kura may read.
+3. In the settings of a project, under Code, choose its repository. Kura shows first what it will take over.
+
+Where an organization allows no apps, connect a fine-grained token instead. It gives no build results.
+
+**What the server needs**
+
+- Kura has to reach `https://api.github.com`. It calls no other address for this.
+- With a `KURA_BASE_URL` that starts with `https://`, GitHub sends a message when something happens, and Kura looks at
+  once. The app gets this address when it is created. When you change `KURA_BASE_URL` later, change the
+  addresses in the settings of the app at GitHub too.
+- If a firewall, a proxy with a sign-in or a list of allowed addresses stands in front of Kura, let `POST` requests to
+  paths that start with `/api/v1/git/github/` through. GitHub lists the addresses it sends from as
+  `hooks` in <https://api.github.com/meta>; they can change. Kura checks the signature of every message before it
+  reads it.
+- **GitHub cannot reach the server**, because it runs at home or in a private network, or because the messages are
+  held back: everything works all the same. Kura looks every 5 minutes, with and without messages. The one thing that
+  only comes by message is a draft of a release, which otherwise appears once it is published.
+- A server that was off for a while finds everything at its next look.
+
+Under Settings, GitHub, stands when the last message came. The access is stored encrypted with
+`KURA_SECRET_KEY`. Disconnecting deletes it here; the app or token itself you delete at GitHub.
 
 ## Public projects
 
@@ -617,8 +638,10 @@ Export needs read access to the project.
 | JSON | A project: workflow, fields, labels, its own [standards](standards.md), sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates |
 | Markdown (ZIP) | The pages of a wiki as folders of `.md` files, with their attached files |
 
-JSON leaves out attached files, issue history, archived members and trashed
-items, so it is not a backup. Email addresses are left out for viewers and
+JSON leaves out attached files, issue history, archived members, trashed
+items, and GitHub accounts with their connected repositories, so it is not a backup. Releases say
+under which tag and address they are public, and issues keep the addresses of their pull requests. An import connects
+nothing. Email addresses are left out for viewers and
 limited members. Drafts are exported only for people who can write.
 
 Import under Settings, Workspace, Import and export:

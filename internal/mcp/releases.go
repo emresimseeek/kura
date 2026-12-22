@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -16,10 +17,35 @@ type release struct {
 	ReleasedAt  string `json:"released_at,omitempty"`
 	TaskCount   int    `json:"task_count"`
 	DoneCount   int    `json:"done_count"`
+	// GitHub is there when the release is.
+	GitHub *releaseAtGitHub `json:"github,omitempty"`
 }
 
 func releaseView(r service.Release) release {
-	return release{r.ID, r.ProjectID, r.Name, r.State, deref(r.ReleaseDate), atPtr(r.ReleasedAt), r.IssueCount, r.DoneCount}
+	return release{r.ID, r.ProjectID, r.Name, r.State, deref(r.ReleaseDate), atPtr(r.ReleasedAt), r.IssueCount, r.DoneCount, atGitHub(r.Git)}
+}
+
+type releaseAtGitHub struct {
+	From       string `json:"from"`
+	Tag        string `json:"tag,omitempty"`
+	Title      string `json:"title,omitempty"`
+	URL        string `json:"url"`
+	Draft      bool   `json:"draft,omitempty"`
+	Prerelease bool   `json:"prerelease,omitempty"`
+	// Gone is one that was taken away there.
+	Gone  bool   `json:"gone,omitempty"`
+	Build string `json:"build,omitempty"`
+}
+
+func atGitHub(g *service.ReleaseGit) *releaseAtGitHub {
+	if g == nil {
+		return nil
+	}
+	out := &releaseAtGitHub{fromGitHub, g.Tag, shortTitle(g.Title), g.URL, g.Draft, g.Prerelease, g.Gone, deref(g.BuildState)}
+	if g.Title == g.Tag {
+		out.Title = ""
+	}
+	return out
 }
 
 // changedRelease is the answer to a write. Skipped are tasks that are not in
@@ -28,6 +54,26 @@ type changedRelease struct {
 	release
 	Published *bool    `json:"published,omitempty"`
 	Skipped   []string `json:"skipped,omitempty"`
+	// OnGitHub is false when the project follows releases there and this one is not out.
+	OnGitHub *bool  `json:"on_github,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+// published is the answer to a release that came out here.
+func (c *call) published(ctx context.Context, r service.Release, first bool, skipped []string) (any, error) {
+	out := changedRelease{release: releaseView(r), Published: &first, Skipped: skipped}
+	if r.Git != nil && !r.Git.Draft && !r.Git.Gone {
+		return out, nil
+	}
+	repos, err := c.repos(ctx, r.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(repos, func(pr service.ProjectRepo) bool { return pr.FollowsReleases }) {
+		out.OnGitHub = new(false)
+		out.Note = "This version is not on GitHub, as far as Kura has seen. Kura looks there every 5 minutes and publishes nothing itself."
+	}
+	return out, nil
 }
 
 type releaseTask struct {
@@ -51,7 +97,7 @@ func (t *toolset) releases() {
 		inProject
 		State string `json:"state,omitempty" jsonschema:"planned, released or archived"`
 	}
-	add(t, "list_releases", reads, "Releases of a project with state, date and progress. Use it to see what ships next or what a version was.",
+	add(t, "list_releases", reads, "Releases of a project with state, date, tag and progress. Use it to see what ships next or what a version was.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -75,7 +121,7 @@ func (t *toolset) releases() {
 		Release string `json:"release" jsonschema:"name or ID"`
 		Draft   bool   `json:"draft_notes,omitempty" jsonschema:"also write notes from its finished tasks"`
 	}
-	add(t, "get_release", reads, "Read one release with its notes and tasks, for example to check before publishing what is still open.",
+	add(t, "get_release", reads, "Read one release with its notes, tasks and code, for example to check before publishing what is still open.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -102,11 +148,15 @@ func (t *toolset) releases() {
 			}
 			out := struct {
 				release
-				Notes string        `json:"notes"`
-				Draft string        `json:"draft_notes,omitempty"`
-				Tasks []releaseTask `json:"tasks"`
-				Total int           `json:"total"`
-			}{releaseView(r), r.Notes, "", []releaseTask{}, total}
+				Notes     string        `json:"notes"`
+				NotesFrom string        `json:"notes_from,omitempty"`
+				Draft     string        `json:"draft_notes,omitempty"`
+				Tasks     []releaseTask `json:"tasks"`
+				Total     int           `json:"total"`
+			}{release: releaseView(r), Notes: r.Notes, Tasks: []releaseTask{}, Total: total}
+			if r.NotesFrom == fromGitHub {
+				out.NotesFrom = fromGitHub
+			}
 			for _, t := range tasks {
 				out.Tasks = append(out.Tasks, releaseTask{t.Key, t.Title, t.Type, t.Status, t.Category})
 			}
@@ -178,7 +228,7 @@ func (t *toolset) releases() {
 		releaseTasks
 		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned release for unfinished tasks, or none; absent keeps them"`
 	}
-	add(t, "publish_release", changes, "Mark a version as released right after it shipped, in one call: finds or makes the release, adds tasks, writes notes, sets the date and tells webhooks. Calling it again changes nothing.",
+	add(t, "publish_release", changes, "Mark a version as released right after it shipped: finds or makes the release, adds tasks, writes notes, sets the date and tells webhooks. Calling it again changes nothing.",
 		func(ctx context.Context, c *call, in publish) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -209,7 +259,7 @@ func (t *toolset) releases() {
 			if err != nil {
 				return nil, err
 			}
-			return changedRelease{releaseView(out.Release), &out.Published, out.Skipped}, nil
+			return c.published(ctx, out.Release, out.Published, out.Skipped)
 		})
 }
 
@@ -257,6 +307,5 @@ func (c *call) shipAndMove(ctx context.Context, p service.Project, r *service.Re
 	if err != nil {
 		return nil, err
 	}
-	published := true
-	return changedRelease{releaseView(out), &published, skipped}, nil
+	return c.published(ctx, out, true, skipped)
 }
