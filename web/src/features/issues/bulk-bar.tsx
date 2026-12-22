@@ -48,29 +48,34 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
   return (
     <section
       aria-label={t("issues.bulk.label")}
-      className="absolute inset-x-4 bottom-4 z-30 mx-auto flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-popover p-1.5 shadow-lg"
+      // With little room the changes stand in a line of their own that scrolls.
+      className="absolute inset-x-4 bottom-4 z-30 mx-auto flex w-fit max-w-[calc(100%-2rem)] flex-wrap items-center gap-1 rounded-lg border bg-popover p-1.5 shadow-lg"
     >
-      <p role="status" className="px-2 font-medium tabular-nums">
+      <p role="status" className="px-2.75 font-medium tabular-nums">
         {t("issues.bulk.selected", { count })}
       </p>
       {issues.length > 0 && (
         <>
-          {shared && picker("status", t("issues.field.status"))}
-          {picker("priority", t("issues.field.priority"))}
-          {picker("assignee", t("issues.field.assignee"))}
-          {picker("labels", t("issues.field.labels"))}
-          <Button variant="ghost" onClick={() => setDating(true)}>
-            {t("issues.field.due")}
-          </Button>
-          {shared?.sprints_enabled && picker("sprint", t("issues.field.sprint"))}
+          <div className="no-scrollbar flex gap-1 @max-3xl:order-last @max-3xl:w-full @max-3xl:overflow-x-auto">
+            {shared && picker("status", t("issues.field.status"))}
+            {picker("priority", t("issues.field.priority"))}
+            {picker("assignee", t("issues.field.assignee"))}
+            {picker("labels", t("issues.field.labels"))}
+            <Button variant="ghost" onClick={() => setDating(true)}>
+              {t("issues.field.due")}
+            </Button>
+            {shared?.sprints_enabled && picker("sprint", t("issues.field.sprint"))}
+          </div>
           <IconButton
             size="icon"
+            className="@max-3xl:ml-auto"
             label={t("issues.action.archive")}
             disabled={bulk.isPending}
             onClick={() => void run({ ids, action: "archive" }).catch(() => {})}
           >
             <Archive aria-hidden="true" />
           </IconButton>
+          <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
           <IconButton
             size="icon"
             label={t("issues.action.trash")}
