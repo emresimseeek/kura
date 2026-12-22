@@ -53,17 +53,18 @@ func (s *Service) SimilarIssues(ctx context.Context, a Actor, projectID, title s
 		return out, nil
 	}
 	f := filter{args: []any{arg}}
-	f.parts = []string{match, "d.kind = 'issue'"}
+	f.add("m.kind = 'issue'")
 	f.add(openHere, projectID)
 	if except = slices.DeleteFunc(slices.Clone(except), func(id string) bool { return id == "" }); len(except) > 0 {
 		var left filter
 		left.in("i.id", except)
 		f.add("NOT ("+left.String()+")", left.args...)
 	}
+	// The index goes first. Otherwise a database may ask it once for each issue.
 	var found []similarCandidate
-	if err := q.Select(ctx, &found, `SELECT i.id, p.key || '-' || i.number AS key, i.title, i.status_id, i.number, d.title AS words
-		FROM search_documents d `+join+`
-		JOIN issues i ON i.id = d.issue_id
+	if err := q.Select(ctx, &found, `WITH m AS MATERIALIZED (SELECT d.kind, d.issue_id, d.title FROM search_documents d `+join+` WHERE `+match+`)
+		SELECT i.id, p.key || '-' || i.number AS key, i.title, i.status_id, i.number, m.title AS words
+		FROM m JOIN issues i ON i.id = m.issue_id
 		JOIN statuses st ON st.id = i.status_id
 		JOIN projects p ON p.id = i.project_id
 		WHERE `+f.String()+` ORDER BY i.number DESC LIMIT ?`, append(f.args, maxCompared)...); err != nil || len(found) == 0 {
