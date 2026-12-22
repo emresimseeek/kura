@@ -20,7 +20,8 @@ All notable changes are listed here. The format follows
   place in every row, and closed sprints begin with the newest.
 - Burndown and velocity stand side by side where there is room.
 - The timeline hides finished issues at first; "Show completed" under Display
-  brings them back. Its names have more room, and their keys stand in one column.
+  brings them back. Its names have more room, their keys stand in one column, and
+  the month in view is always named.
 - A new issue asks for the usual fields first. The others are behind "More
   fields", which stays open once it was opened.
 - On a phone the calendar starts with a week, and date pickers show their quick
@@ -44,6 +45,7 @@ All notable changes are listed here. The format follows
 
 - A key pressed right after picking a card up with the keyboard was lost.
 - Filters lay on top of each other on narrow screens.
+- The command palette says when it finds nothing.
 
 ## [1.0.0] - 2026-12-22
 

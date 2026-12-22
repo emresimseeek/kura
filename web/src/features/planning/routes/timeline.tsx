@@ -86,7 +86,9 @@ export default function TimelineRoute() {
     [item.start_date, item.due_date].filter((day) => day !== null).map(parseDay),
   );
   const from = addDays(min([today, ...dates]), -14);
-  const to = addDays(max([today, ...dates]), 90);
+  // Far enough that the rows reach the end of the frame at every zoom.
+  const reach = Math.max(90, Math.ceil(window.screen.width / dayWidth));
+  const to = addDays(max([today, ...dates]), reach);
   const offset = (day: Date) => differenceInCalendarDays(day, from) * dayWidth;
   const width = offset(to) + dayWidth;
   const todayLeft = offset(today) + dayWidth / 2;
@@ -222,7 +224,10 @@ export default function TimelineRoute() {
                 {months.map((month) => (
                   <span
                     key={month.getTime()}
-                    className="absolute top-0.5 border-l text-xs whitespace-nowrap"
+                    className={cn(
+                      "absolute border-l text-xs whitespace-nowrap",
+                      weeks.length > 0 ? "top-0.5" : "inset-y-0 content-center",
+                    )}
                     style={{ left: offset(month), width: getDaysInMonth(month) * dayWidth }}
                   >
                     {/* Stays in view until the next month pushes it out. */}
