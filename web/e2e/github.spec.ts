@@ -91,7 +91,7 @@ test("connects GitHub, takes over its releases and links a change without an iss
   await page.getByRole("option", { name: "nova-works/rocket" }).click();
   await expect(page.getByText("2 releases found.")).toBeVisible();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await expect(page.getByRole("dialog")).toBeHidden();
+  await expect(page.getByRole("dialog", { name: "Connect repository" })).toBeHidden();
 
   // They are read in the background and appear by themselves.
   await page.goto(`/w/${slug}/p/ROC/releases`);
