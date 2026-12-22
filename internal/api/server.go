@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -29,6 +30,8 @@ type Server struct {
 	origins *http.CrossOriginProtection
 	stop    context.CancelFunc
 	stopped context.Context
+	// lives counts the live connections.
+	lives sync.WaitGroup
 }
 
 // router is what the register functions add their endpoints to.
@@ -78,8 +81,23 @@ func New(s *service.Service, app fs.FS) *Server {
 
 func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { srv.handler.ServeHTTP(w, r) }
 
-// Shutdown ends live connections, which http.Server does not know about.
+// Shutdown ends live connections, which http.Server does not know about. Call
+// Goodbye when it takes no more requests.
 func (srv *Server) Shutdown() { srv.stop() }
+
+// Goodbye waits a moment until the browsers have been told, so that they do not
+// see a broken connection.
+func (srv *Server) Goodbye() {
+	done := make(chan struct{})
+	go func() {
+		srv.lives.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+}
 
 func (srv *Server) openAPI() http.HandlerFunc {
 	doc := sync.OnceValues(srv.API.OpenAPI().MarshalJSON)

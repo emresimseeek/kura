@@ -35,6 +35,8 @@ func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor)
 	if err := srv.origins.Check(handshake); err != nil {
 		return &service.Error{Status: http.StatusForbidden, Code: "bad_origin", Message: "This request came from another site"}
 	}
+	srv.lives.Add(1)
+	defer srv.lives.Done()
 	sub := srv.s.Live.Subscribe(a.UserID)
 	if sub != nil {
 		defer srv.s.Live.Unsubscribe(sub)

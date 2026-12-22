@@ -187,5 +187,6 @@ func serve(ctx context.Context) error {
 	if err := server.Shutdown(timeout); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	handler.Goodbye()
 	return nil
 }
