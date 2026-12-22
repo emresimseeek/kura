@@ -930,3 +930,53 @@ func TestGitBoxIsFull(t *testing.T) {
 		}
 	})
 }
+
+// Taking over needs whoever manages the project, and the box whoever may write to it.
+func TestGitIssueRights(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		r, repo := e.newTracks(false)
+		hidden := e.project("Moon", "MOON")
+		first, second := repo.OpenIssue(githubtest.Issue{Title: "A wish", Author: "sam"}), repo.OpenIssue(githubtest.Issue{Title: "Ours"})
+		repo.Comment(second, "sam", "Me too")
+		r.settle()
+		waits, taken := r.row(first), r.here(second)
+		none := GitIssueChoice{State: "none"}
+		for _, x := range []struct {
+			who            Actor
+			take, box, see string
+		}{
+			{e.join("Mia Member", "member"), "forbidden", "", ""},
+			{e.join("Vera Viewer", "viewer"), "forbidden", "forbidden", ""},
+			{e.join("Leo Limited", "member", hidden.ID), "not_found", "not_found", "not_found"},
+			{e.join("Lena Limited", "member", e.p.ID), "forbidden", "", ""},
+			{e.key(e.owner, "", []string{ScopeRead}), "forbidden", "session_required", ""},
+		} {
+			for name, got := range map[string]struct {
+				err  error
+				want string
+			}{
+				"preview":        {skip(e.PreviewGitIssues(ctx, x.who, r.link, none)), x.take},
+				"take":           {skip(e.TakeGitIssues(ctx, x.who, r.link, none)), x.take},
+				"switch off":     {skip(e.UpdateProjectRepo(ctx, x.who, r.link, ProjectRepoChange{FollowsIssues: ptr(false)})), x.take},
+				"box":            {skip(e.GitHubBox(ctx, x.who, e.p.ID, "", 0, 0)), x.box},
+				"accept a stale": {skip(e.AcceptGitIssue(ctx, x.who, waits.ID, GitAcceptInput{Revision: 99})), firstNonEmpty(x.box, "stale")},
+				"text":           {skip(e.IssueGitHubText(ctx, x.who, taken.ID)), x.box},
+				"issue":          {skip(e.Issue(ctx, x.who, taken.ID)), x.see},
+			} {
+				if codeOf(got.err) != got.want {
+					t.Errorf("%s, %s: %v, want %q", x.who.Name, name, got.err, got.want)
+				}
+			}
+			if x.see == "" {
+				want := 0
+				if x.box == "" {
+					want = 1
+				}
+				if g := must(e.Issue(ctx, x.who, taken.ID))(t).GitHub; g == nil || g.Waiting != want {
+					t.Errorf("%s sees %+v", x.who.Name, g)
+				}
+			}
+		}
+	})
+}
