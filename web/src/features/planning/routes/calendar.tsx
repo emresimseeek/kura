@@ -27,13 +27,14 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
+import { ViewLine } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   CutOffNotice,
   hasFilters,
-  IssueFilterBar,
+  IssueToolbar,
   openIssue,
   useIssueFilters,
 } from "@/features/issues";
@@ -177,39 +178,47 @@ export default function CalendarRoute() {
   return (
     <div className="flex min-h-full flex-col">
       <TopBar title={t("common.nav.calendar")} />
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-        <IconButton label={t("planning.calendar.previous")} onClick={() => shift(-1)}>
-          <ChevronLeft aria-hidden="true" />
-        </IconButton>
-        <IconButton label={t("planning.calendar.next")} onClick={() => shift(1)}>
-          <ChevronRight aria-hidden="true" />
-        </IconButton>
-        <Button variant="outline" size="sm" onClick={() => setCursor(parseDay(today))}>
-          {t("planning.today")}
-        </Button>
-        <h2 className="font-medium tabular-nums" aria-live="polite">
+      <IssueToolbar
+        workspaceId={workspace.id}
+        projectId={project.id}
+        filters={filters}
+        onChange={setFilters}
+      />
+      <ViewLine
+        end={
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            spacing={0}
+            value={view}
+            onValueChange={(next) => next && storedView.set(next)}
+            aria-label={t("planning.calendar.view")}
+          >
+            <ToggleGroupItem value="month">{t("planning.calendar.month")}</ToggleGroupItem>
+            <ToggleGroupItem value="week">{t("planning.calendar.week")}</ToggleGroupItem>
+          </ToggleGroup>
+        }
+      >
+        <div className="flex items-center gap-1">
+          <IconButton
+            edge="start"
+            label={t("planning.calendar.previous")}
+            onClick={() => shift(-1)}
+          >
+            <ChevronLeft aria-hidden="true" />
+          </IconButton>
+          <Button variant="ghost" size="sm" onClick={() => setCursor(parseDay(today))}>
+            {t("planning.today")}
+          </Button>
+          <IconButton label={t("planning.calendar.next")} onClick={() => shift(1)}>
+            <ChevronRight aria-hidden="true" />
+          </IconButton>
+        </div>
+        <h2 className="truncate font-medium tabular-nums" aria-live="polite">
           {heading}
         </h2>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          size="sm"
-          spacing={0}
-          value={view}
-          onValueChange={(next) => next && storedView.set(next)}
-          aria-label={t("planning.calendar.view")}
-          className="ml-auto"
-        >
-          <ToggleGroupItem value="month">{t("planning.calendar.month")}</ToggleGroupItem>
-          <ToggleGroupItem value="week">{t("planning.calendar.week")}</ToggleGroupItem>
-        </ToggleGroup>
-        <IssueFilterBar
-          workspaceId={workspace.id}
-          projectId={project.id}
-          filters={filters}
-          onChange={setFilters}
-        />
-      </div>
+      </ViewLine>
       <p className="sr-only" aria-live="polite">
         {announcement}
       </p>
@@ -252,7 +261,7 @@ export default function CalendarRoute() {
             />
           )}
           {/* Relative, so hidden texts scroll along and do not widen the page. */}
-          <div className="relative overflow-x-auto">
+          <div data-edges="own" className="relative overflow-x-auto">
             <div className="min-w-2xl">
               <div className="grid grid-cols-7">
                 {days.slice(0, 7).map((day) => (

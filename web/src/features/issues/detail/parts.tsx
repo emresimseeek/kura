@@ -12,6 +12,7 @@ import {
 import type { Issue } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
+import { innerRowClass, Section as PageSection } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { UserAvatar } from "@/components/user-avatar";
@@ -39,31 +40,9 @@ export function IssueLink({
   );
 }
 
-interface SectionProps {
-  title: string;
-  /** Shown next to the title, for example how many files there are. */
-  detail?: ReactNode;
-  action?: ReactNode;
-  children?: ReactNode;
-}
-
-export function Section({ title, detail, action, children }: SectionProps) {
-  const id = useId();
-  const Heading = use(SurfaceContext) === "page" ? "h2" : "h3";
-  return (
-    <section aria-labelledby={id} className="grid grid-cols-1 gap-1.5">
-      <div className="flex min-h-7 items-center gap-2">
-        <Heading id={id} className="font-medium">
-          {title}
-        </Heading>
-        {detail !== undefined && (
-          <span className="text-muted-foreground text-xs tabular-nums">{detail}</span>
-        )}
-        {action && <div className="ml-auto flex items-center gap-1">{action}</div>}
-      </div>
-      {children}
-    </section>
-  );
+/** A part of an issue. Beside another screen its heading ranks one lower. */
+export function Section(props: Omit<ComponentProps<typeof PageSection>, "level">) {
+  return <PageSection level={use(SurfaceContext) === "page" ? 2 : 3} {...props} />;
 }
 
 interface PropertyProps {
@@ -103,7 +82,7 @@ export function Value({ label, text, icon, editable, children, className, ...pro
   );
   if (!editable) {
     return (
-      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5 px-2.5">
+      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5">
         <span className="sr-only">{label}:</span>
         {content}
       </div>
@@ -113,8 +92,12 @@ export function Value({ label, text, icon, editable, children, className, ...pro
     <Button
       type="button"
       variant="ghost"
+      edge="start"
       aria-label={`${label}: ${shown}`}
-      className={cn("h-auto min-h-8 w-full min-w-0 justify-start py-1 font-normal", className)}
+      className={cn(
+        "h-auto min-h-8 w-[calc(100%+2*var(--pull))] min-w-0 justify-start py-1 font-normal",
+        className,
+      )}
       {...props}
     >
       {content}
@@ -169,7 +152,7 @@ export function InlineInput({
       aria-describedby={tried && invalid ? errorId : undefined}
       placeholder={placeholder ?? t("common.none")}
       value={text ?? value}
-      className="border-transparent hover:border-input dark:bg-transparent"
+      className="pull-start w-[calc(100%+2*var(--pull))] border-transparent [--pull:11px] hover:border-input dark:bg-transparent"
       onChange={(event) => setText(event.target.value)}
       onBlur={finish}
       onKeyDown={(event) => {
@@ -187,10 +170,10 @@ export function InlineInput({
   );
   const problem = !text?.trim() ? "empty" : numeric ? "number" : "url";
   return (
-    <div className="grid min-w-0 flex-1">
+    <div className="grid min-w-0 flex-1 grid-cols-1">
       {field}
       {tried && invalid && (
-        <p id={errorId} role="alert" className="px-2.5 py-1 text-destructive text-xs">
+        <p id={errorId} role="alert" className="py-1 text-destructive text-xs">
           {t(`issues.fields.invalid.${problem}`)}
         </p>
       )}
@@ -225,10 +208,12 @@ interface RelatedIssueProps {
 export function RelatedIssue({ issue, lookup, prefix, removeLabel, onRemove }: RelatedIssueProps) {
   const status = lookup.status(issue);
   return (
-    <li className="group/related relative flex h-8 items-center gap-2 rounded-md px-1.5 hover:bg-muted/60">
+    <li className={cn(innerRowClass, "relative")}>
       {prefix}
       {status && <StatusIcon status={status} />}
-      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{issue.key}</span>
+      <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+        {issue.key}
+      </span>
       <IssueLink
         issueKey={issue.key}
         className={cn(
@@ -242,6 +227,7 @@ export function RelatedIssue({ issue, lookup, prefix, removeLabel, onRemove }: R
       {onRemove && (
         <IconButton
           size="icon-xs"
+          edge="end"
           label={removeLabel ?? t("common.delete")}
           className="relative z-10 text-muted-foreground"
           onClick={onRemove}

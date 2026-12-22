@@ -60,16 +60,18 @@ export function FieldInput({ field, value = null, onChange, lookup, editable }: 
     }
     case "url":
       return (
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-4">
           {editable && (
-            <InlineInput
-              type="url"
-              label={label}
-              value={text ?? ""}
-              placeholder="https://"
-              required={field.required}
-              onSave={(next) => onChange(next || null)}
-            />
+            <div className="min-w-0 flex-1">
+              <InlineInput
+                type="url"
+                label={label}
+                value={text ?? ""}
+                placeholder="https://"
+                required={field.required}
+                onSave={(next) => onChange(next || null)}
+              />
+            </div>
           )}
           {!editable && !text && <Value label={label} text={null} editable={false} />}
           {text && /^https?:\/\//i.test(text) && (
@@ -78,7 +80,7 @@ export function FieldInput({ field, value = null, onChange, lookup, editable }: 
               target="_blank"
               rel="noreferrer noopener"
               aria-label={t("issues.fields.open", { name: label })}
-              className="flex min-w-0 items-center gap-1.5 p-1.5 text-primary underline decoration-primary/50 underline-offset-4 hover:decoration-primary"
+              className="flex min-w-0 items-center gap-1.5 text-primary underline decoration-primary/50 underline-offset-4 hover:decoration-primary"
             >
               {!editable && <span className="truncate">{text}</span>}
               <ExternalLink aria-hidden="true" className="size-4 shrink-0" />
@@ -101,7 +103,7 @@ export function FieldInput({ field, value = null, onChange, lookup, editable }: 
     }
     case "checkbox":
       return (
-        <div className="flex h-8 items-center px-2.5">
+        <div className="flex h-8 items-center">
           <Checkbox
             aria-label={label}
             checked={value === true}

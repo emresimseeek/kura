@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { useIssue } from "@/api/issues";
 import { useProjectDetail } from "@/api/projects";
 import { IconButton } from "@/components/icon-button";
+import { Actions } from "@/components/layout";
 import { ProjectIcon } from "@/components/project-icon";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/features/shell";
@@ -53,31 +54,34 @@ export default function IssuePanel({
         {...surfaceOf(issue?.id)}
         tabIndex={-1}
         aria-label={t("issues.panel.label", { key: issue?.key ?? issueRef })}
-        className="fixed inset-y-0 right-0 z-40 flex w-full max-w-2xl flex-col border-l bg-background shadow-lg focus-visible:ring-0"
+        // From 1400 px on it takes a place of its own beside the screen, below that it lies above it.
+        className="@container fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l bg-background shadow-lg focus-visible:ring-0 md:w-140 min-[1400px]:static min-[1400px]:z-auto min-[1400px]:shrink-0 min-[1400px]:shadow-none"
       >
-        <div className="flex h-11 shrink-0 items-center gap-1 border-b px-3">
+        <div data-edges="" className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
           {project && <ProjectIcon project={project} />}
-          <span className="mr-auto truncate pl-1 font-medium tabular-nums">
+          <span className="truncate font-medium tabular-nums">
             {issue?.key ?? t("common.nav.issue")}
           </span>
-          {issue && (
-            <>
-              <IssueActions issue={issue} />
-              <Button asChild variant="ghost" size="icon-sm">
-                <Link
-                  to="/w/$slug/issue/$key"
-                  params={{ slug: workspace.slug, key: issue.key }}
-                  aria-label={t("issues.panel.openPage")}
-                  title={t("issues.panel.openPage")}
-                >
-                  <Maximize2 aria-hidden="true" />
-                </Link>
-              </Button>
-            </>
-          )}
-          <IconButton label={t("common.close")} shortcut="close" onClick={onClose}>
-            <X aria-hidden="true" />
-          </IconButton>
+          <Actions>
+            {issue && (
+              <>
+                <IssueActions issue={issue} />
+                <Button asChild variant="ghost" size="icon-sm">
+                  <Link
+                    to="/w/$slug/issue/$key"
+                    params={{ slug: workspace.slug, key: issue.key }}
+                    aria-label={t("issues.panel.openPage")}
+                    title={t("issues.panel.openPage")}
+                  >
+                    <Maximize2 aria-hidden="true" />
+                  </Link>
+                </Button>
+              </>
+            )}
+            <IconButton label={t("common.close")} shortcut="close" onClick={onClose}>
+              <X aria-hidden="true" />
+            </IconButton>
+          </Actions>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <IssueView workspaceId={workspace.id} issueRef={issueRef} />

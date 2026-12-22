@@ -13,6 +13,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DatePicker } from "@/components/date-picker";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { Actions, innerRowClass } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -46,7 +47,7 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
     <Section
       title={t("issues.time.title")}
       detail={issue.seconds_spent > 0 ? formatDuration(issue.seconds_spent) : undefined}
-      action={
+      actions={
         editable && (
           <>
             {running ? (
@@ -91,7 +92,7 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
                 <TimeForm issueId={issue.id} entry={entry} onDone={() => setForm(null)} />
               </li>
             ) : (
-              <li key={entry.id} className="flex min-h-8 items-center gap-2 px-1.5">
+              <li key={entry.id} className={innerRowClass}>
                 <UserAvatar user={lookup.user(entry.user_id)} size="sm" />
                 <span className="min-w-0 flex-1 truncate" title={entry.note}>
                   {entry.note || (
@@ -107,7 +108,7 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
                   <span className="tabular-nums">{formatDuration(entry.seconds)}</span>
                 )}
                 {editable && (entry.user_id === account.id || manage) && (
-                  <span className="flex text-muted-foreground">
+                  <Actions className="gap-0 text-muted-foreground">
                     {entry.ended_at !== null && (
                       <IconButton
                         size="icon-xs"
@@ -124,7 +125,7 @@ export function TimeSection({ issue, lookup, editable }: TimeSectionProps) {
                     >
                       <Trash2 aria-hidden="true" />
                     </IconButton>
-                  </span>
+                  </Actions>
                 )}
               </li>
             ),

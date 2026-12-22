@@ -29,6 +29,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import type { Issue } from "@/api/types";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
@@ -344,18 +345,22 @@ export function DragArea({
       <p role="status" className="sr-only">
         {announcement}
       </p>
-      <DragOverlay dropAnimation={null}>
-        {active && (
-          <div className="relative cursor-grabbing">
-            {renderOverlay(active)}
-            {moving.length > 1 && (
-              <span className="absolute -top-2 -right-2 rounded-md bg-primary px-1.5 text-primary-foreground text-xs tabular-nums">
-                {moving.length}
-              </span>
-            )}
-          </div>
-        )}
-      </DragOverlay>
+      {/* In the body, because the content area is a container and would move what is fixed. */}
+      {createPortal(
+        <DragOverlay dropAnimation={null}>
+          {active && (
+            <div className="relative cursor-grabbing">
+              {renderOverlay(active)}
+              {moving.length > 1 && (
+                <span className="absolute -top-2 -right-2 rounded-md bg-primary px-1.5 text-primary-foreground text-xs tabular-nums">
+                  {moving.length}
+                </span>
+              )}
+            </div>
+          )}
+        </DragOverlay>,
+        document.body,
+      )}
     </DndContext>
   );
 }

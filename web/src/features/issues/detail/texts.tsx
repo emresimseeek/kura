@@ -96,7 +96,7 @@ export function TitleField({
         aria-keyshortcuts="E"
         aria-invalid={texts.titleMissing}
         value={texts.title}
-        className="-mx-2.5 min-h-9 w-[calc(100%+1.25rem)] resize-none border-transparent py-1 font-semibold text-lg tracking-tight hover:border-input md:text-lg dark:bg-transparent"
+        className="pull-start min-h-8 w-[calc(100%+2*var(--pull))] resize-none border-transparent py-px font-semibold text-lg tracking-tight [--pull:11px] hover:border-input md:text-lg dark:bg-transparent"
         onChange={(event) => texts.setTitle(event.target.value.replaceAll("\n", " "))}
         onBlur={() => {
           if (!cancelled.current) texts.saveTitle();

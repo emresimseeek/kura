@@ -15,7 +15,7 @@ export function IssueScreen({
   children,
 }: {
   title: string;
-  /** The filter bar and the display menu. */
+  /** The IssueToolbar and, below it, what belongs to this screen alone. */
   tools: ReactNode;
   /** What a new issue starts with. Null without write access. */
   create: NewIssueOptions | null;
@@ -23,21 +23,19 @@ export function IssueScreen({
 }) {
   useNewIssueDefaults(create);
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="relative flex h-full min-h-0 flex-col">
       <TopBar
         title={title}
         actions={
           create && (
-            <Button size="sm" aria-keyshortcuts="C" onClick={() => void openNewIssue(create)}>
+            <Button aria-keyshortcuts="C" onClick={() => void openNewIssue(create)}>
               <Plus aria-hidden="true" />
               {t("issues.create.title")}
             </Button>
           )
         }
       />
-      <div className="flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2">
-        {tools}
-      </div>
+      {tools}
       {children}
     </div>
   );

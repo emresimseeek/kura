@@ -62,7 +62,7 @@ export function CardFace({
     <div
       data-issue-item=""
       className={cn(
-        "group/card relative grid gap-1.5 rounded-lg border bg-card p-2.5 hover:border-foreground/20 active:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring",
+        "group/card relative grid gap-1.5 rounded-lg border bg-card p-3 hover:border-foreground/20 active:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring",
         open && "border-foreground/30 bg-muted/60",
         selected && "border-primary bg-primary/10 hover:border-primary",
       )}
@@ -98,6 +98,7 @@ export function CardFace({
                   trigger={
                     <IconButton
                       size="icon-xs"
+                      edge="end"
                       label={`${t("issues.field.assignee")}: ${assigneeName(issue, lookup)}`}
                       shortcut="assignee"
                     >

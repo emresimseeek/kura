@@ -36,12 +36,14 @@ function WorkspaceShell() {
 
   return (
     <>
-      <Frame sidebar={<Sidebar onSearch={() => setPaletteOpen(true)} onNewIssue={newIssue} />}>
+      <Frame
+        sidebar={<Sidebar onSearch={() => setPaletteOpen(true)} onNewIssue={newIssue} />}
+        aside={<IssuePanelHost />}
+      >
         {/* Another workspace starts with fresh screens. */}
         <Outlet key={workspace.id} />
       </Frame>
       <GoToShortcuts />
-      <IssuePanelHost />
       <CompletionHost />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNewIssue={newIssue} />
     </>

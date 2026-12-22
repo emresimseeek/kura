@@ -16,6 +16,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
+import { Actions, ViewLine } from "@/components/layout";
 import { BoardSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +33,7 @@ import { cn } from "@/lib/utils";
 import { BulkBar } from "../bulk-bar";
 import { DisplayChoice, DisplayMenu } from "../display-menu";
 import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag";
-import { IssueFilterBar, useEpics } from "../filter-bar";
+import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, priorities, useIssueFilters } from "../filters";
 import { type IssueGroup, useGroups } from "../groups";
 import { CardFace, cardHeight, IssueCard } from "../issue-card";
@@ -124,25 +125,25 @@ export default function BoardRoute() {
       title={t("common.nav.board")}
       create={create}
       tools={
-        <>
-          <IssueFilterBar
-            workspaceId={workspace.id}
-            projectId={project.id}
-            filters={filters}
-            onChange={setFilters}
-            without={without}
-          />
-          <DisplayMenu>
-            <DisplayChoice
-              label={t("issues.display.lanes")}
-              value={laneBy}
-              options={lanes.map((item) => ({ value: item, label: t(`issues.group.${item}`) }))}
-              onChange={storedLanes.set}
-            />
-            <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
-            <FieldsMenu label={t("issues.display.cardFields")} choice={fields} />
-          </DisplayMenu>
-        </>
+        <IssueToolbar
+          workspaceId={workspace.id}
+          projectId={project.id}
+          filters={filters}
+          onChange={setFilters}
+          without={without}
+          display={
+            <DisplayMenu>
+              <DisplayChoice
+                label={t("issues.display.lanes")}
+                value={laneBy}
+                options={lanes.map((item) => ({ value: item, label: t(`issues.group.${item}`) }))}
+                onChange={storedLanes.set}
+              />
+              <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
+              <FieldsMenu label={t("issues.display.cardFields")} choice={fields} />
+            </DisplayMenu>
+          }
+        />
       }
     >
       {active && <SprintBar sprint={active} today={lookup.today} />}
@@ -184,11 +185,11 @@ function SprintBar({ sprint, today }: { sprint: Sprint; today: string }) {
     ? Math.round((parseDay(sprint.end_date).getTime() - parseDay(today).getTime()) / dayLength)
     : null;
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-x-3 border-b px-4 py-1.5">
-      <h2 className="truncate font-medium">{sprint.name}</h2>
-      <p className="flex flex-wrap gap-x-3 text-muted-foreground text-xs tabular-nums">
+    <ViewLine>
+      <h2 className="min-w-0 truncate font-medium">{sprint.name}</h2>
+      <p className="flex shrink-0 gap-3 text-muted-foreground text-xs tabular-nums">
         {sprint.start_date && sprint.end_date && (
-          <span>
+          <span className="@max-xl:hidden">
             {formatDay(sprint.start_date)} – {formatDay(sprint.end_date)}
           </span>
         )}
@@ -203,8 +204,15 @@ function SprintBar({ sprint, today }: { sprint: Sprint; today: string }) {
           {t("issues.sprint.progress", { done: sprint.done_count, total: sprint.issue_count })}
         </span>
       </p>
-      {sprint.goal && <p className="w-full truncate text-muted-foreground">{sprint.goal}</p>}
-    </div>
+      {sprint.goal && (
+        <p
+          className="min-w-0 flex-1 truncate text-muted-foreground text-xs @max-xl:hidden"
+          title={sprint.goal}
+        >
+          {sprint.goal}
+        </p>
+      )}
+    </ViewLine>
   );
 }
 
@@ -319,6 +327,8 @@ function Board({
     setCollapsed(next);
   };
 
+  // Equal widths that fill the area, within the limits of a readable card.
+  const gridTemplateColumns = `repeat(${columns.length}, minmax(17.5rem, 25rem))`;
   const hidden = issues.length - shown.length;
   const [firstLane] = groups;
   const single = laneBy === "none";
@@ -346,8 +356,12 @@ function Board({
         cellName={cellName}
         renderOverlay={(issue) => <CardFace {...itemProps(issue)} />}
       >
-        <div className="flex min-h-full w-max min-w-full flex-col">
-          <div className="sticky top-0 z-20 flex gap-2 border-b bg-background px-3">
+        {/* As wide as the area, or as the narrowest columns when they need more. */}
+        <div className="flex min-h-full min-w-min flex-col">
+          <div
+            className="sticky top-0 z-20 grid gap-2 bg-background px-4 pt-4"
+            style={{ gridTemplateColumns }}
+          >
             {columns.map((status) => (
               <ColumnHeader
                 key={status.id}
@@ -355,6 +369,7 @@ function Board({
                 status={status}
                 count={shown.filter((issue) => issue.status_id === status.id).length}
                 cell={cellId(firstLane?.id ?? "", status.id)}
+                single={single}
                 create={create && { ...create, statusId: status.id }}
               />
             ))}
@@ -366,11 +381,14 @@ function Board({
                   group={lane}
                   open={!collapsed.has(lane.id)}
                   onToggle={() => toggle(lane.id)}
-                  className="sticky left-0 w-[min(100%,100vw)]"
+                  className={cn("sticky left-0 w-[min(100%,100cqw)]", row > 0 && "border-t")}
                 />
               )}
               {!collapsed.has(lane.id) && (
-                <div className="flex flex-1 gap-2 p-3 pt-2">
+                <div
+                  className={cn("grid flex-1 gap-2 px-4 pb-4", !single && "pt-2")}
+                  style={{ gridTemplateColumns }}
+                >
                   {columns.map((status, column) => (
                     <BoardCell
                       key={status.id}
@@ -378,6 +396,8 @@ function Board({
                       row={row}
                       column={column}
                       label={cellName(cellId(lane.id, status.id))}
+                      // Without lanes a column and its heading are one box.
+                      className={cn(single && "rounded-t-none")}
                       items={cellItems(lane, status)}
                       itemProps={itemProps}
                     />
@@ -423,18 +443,26 @@ function ColumnHeader({
   status,
   count,
   cell,
+  single,
   create,
 }: {
   project: ProjectDetail;
   status: Status;
   count: number;
+  /** The issues follow at once, not under the heading of a lane. */
+  single: boolean;
   /** Any cell of the column, because the rules are the same in every lane. */
   cell: string;
   create: NewIssueOptions | null;
 }) {
   const { dragging, allowed } = useDropState(cell);
   return (
-    <div className="flex h-10 w-72 shrink-0 items-center gap-2 px-1.5">
+    <div
+      className={cn(
+        "flex h-9 min-w-0 items-center gap-2 rounded-lg bg-muted/50 px-2",
+        single && "rounded-b-none",
+      )}
+    >
       <StatusIcon status={status} decorative />
       <h2 className="truncate font-medium">{status.name}</h2>
       <span className="text-muted-foreground text-xs tabular-nums">{formatNumber(count)}</span>
@@ -445,7 +473,7 @@ function ColumnHeader({
         </span>
       ) : (
         create && (
-          <span className="ml-auto flex text-muted-foreground">
+          <Actions className="text-muted-foreground">
             {status.category === "done" && <ColumnMenu project={project} status={status} />}
             <IconButton
               label={t("issues.board.add", { status: status.name })}
@@ -453,7 +481,7 @@ function ColumnHeader({
             >
               <Plus aria-hidden="true" />
             </IconButton>
-          </span>
+          </Actions>
         )
       )}
     </div>
@@ -490,6 +518,7 @@ function ColumnMenu({ project, status }: { project: ProjectDetail; status: Statu
 function BoardCell({
   id,
   itemProps,
+  className,
   ...cell
 }: {
   id: string;
@@ -498,6 +527,7 @@ function BoardCell({
   label: string;
   items: Issue[];
   itemProps: ReturnType<typeof useIssueItems>["itemProps"];
+  className?: string;
 }) {
   const { allowed } = useDropState(id);
   return (
@@ -505,11 +535,12 @@ function BoardCell({
       {...cell}
       id={id}
       estimate={cardHeight}
-      gap={6}
+      gap={8}
       render={(issue) => <IssueCard {...itemProps(issue)} />}
       className={cn(
-        "min-h-20 w-72 shrink-0 rounded-lg bg-muted/50 p-1.5 pb-10 data-over:ring-2 data-over:ring-ring",
+        "min-h-20 min-w-0 rounded-lg bg-muted/50 px-2 pb-10 data-over:ring-2 data-over:ring-ring",
         !allowed && "opacity-40",
+        className,
       )}
     />
   );

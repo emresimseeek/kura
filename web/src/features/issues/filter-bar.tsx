@@ -8,6 +8,7 @@ import { useProjectDetail, useProjects } from "@/api/projects";
 import type { CustomField, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { ColorDot } from "@/components/label-badge";
+import { Toolbar } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -29,7 +30,7 @@ import { type Option, OptionList } from "./picker";
 import { none, priorityOptions, statusOptions, typeOptions } from "./property-pickers";
 import { SavedFilters } from "./saved-filters";
 
-interface IssueFilterBarProps {
+interface IssueToolbarProps {
   workspaceId: string;
   /** Leave it out on screens that show several projects. */
   projectId?: string;
@@ -37,6 +38,8 @@ interface IssueFilterBarProps {
   onChange: (next: IssueFilters) => void;
   /** Filters that make no sense on this screen, such as the sprint on a sprint board. */
   without?: readonly FilterName[];
+  /** The DisplayMenu. */
+  display?: ReactNode;
 }
 
 type ListName =
@@ -90,13 +93,15 @@ const isActive = (dimension: Dimension, filters: IssueFilters) =>
 const cleared = (dimension: Dimension) =>
   Object.fromEntries(namesOf(dimension).map((name) => [name, undefined]));
 
-export function IssueFilterBar({
+/** The same bar on every view of issues. Which ones are shown stands left, how at the end. */
+export function IssueToolbar({
   workspaceId,
   projectId,
   filters,
   onChange,
   without = [],
-}: IssueFilterBarProps) {
+  display,
+}: IssueToolbarProps) {
   const { dimensions, loading } = useDimensions(workspaceId, projectId);
   const canChoose = (dimension: Dimension) => {
     // A project has its own statuses, and the categories only come with a link.
@@ -113,41 +118,55 @@ export function IssueFilterBar({
   const unknown = loading ? [] : Object.keys(filters).filter((name) => !known.has(name));
 
   return (
-    <search aria-label={t("issues.filter.label")} className="flex min-w-0 flex-wrap gap-1.5">
-      <SearchInput value={filters.q ?? ""} onChange={(q) => onChange({ ...filters, q })} />
-      <AddFilter dimensions={offered} filters={filters} onChange={onChange} />
-      {active.map((dimension) => (
-        <FilterChip
-          key={dimension.name}
-          dimension={dimension}
-          filters={filters}
-          onChange={onChange}
-        />
-      ))}
-      {unknown.length > 0 && (
-        <Chip
-          label={t("issues.filter.unknown")}
-          onRemove={() =>
-            onChange(
-              changeFilters(filters, Object.fromEntries(unknown.map((name) => [name, undefined]))),
-            )
-          }
-        >
-          <span className="pl-2 text-muted-foreground">{t("issues.filter.unknown")}</span>
-        </Chip>
-      )}
-      {hasFilters(filters) && (
-        <Button variant="ghost" onClick={() => onChange({})}>
-          {t("issues.filter.clear")}
-        </Button>
-      )}
-      <SavedFilters
-        workspaceId={workspaceId}
-        projectId={projectId}
-        filters={filters}
-        onChange={onChange}
-      />
-    </search>
+    <Toolbar
+      end={
+        <>
+          <SavedFilters
+            workspaceId={workspaceId}
+            projectId={projectId}
+            filters={filters}
+            onChange={onChange}
+          />
+          {display}
+        </>
+      }
+    >
+      <search aria-label={t("issues.filter.label")} className="contents">
+        <SearchInput value={filters.q ?? ""} onChange={(q) => onChange({ ...filters, q })} />
+        <AddFilter dimensions={offered} filters={filters} onChange={onChange} />
+        {hasFilters(filters) && (
+          // Below the rest where there is little room, and one line to scroll where there is least.
+          <div className="no-scrollbar @max-xl:-my-1 order-last flex w-full flex-wrap gap-2 @max-xl:flex-nowrap @max-xl:overflow-x-auto @max-xl:py-1 @4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:flex-1">
+            {active.map((dimension) => (
+              <FilterChip
+                key={dimension.name}
+                dimension={dimension}
+                filters={filters}
+                onChange={onChange}
+              />
+            ))}
+            {unknown.length > 0 && (
+              <Chip
+                label={t("issues.filter.unknown")}
+                onRemove={() =>
+                  onChange(
+                    changeFilters(
+                      filters,
+                      Object.fromEntries(unknown.map((name) => [name, undefined])),
+                    ),
+                  )
+                }
+              >
+                <span className="pl-2 text-muted-foreground">{t("issues.filter.unknown")}</span>
+              </Chip>
+            )}
+            <Button variant="ghost" onClick={() => onChange({})}>
+              {t("issues.filter.clear")}
+            </Button>
+          </div>
+        )}
+      </search>
+    </Toolbar>
   );
 }
 
@@ -387,7 +406,7 @@ interface TypedInputProps {
 function SearchInput({ value, onChange }: TypedInputProps) {
   const [text, setText] = useTypedText(value, onChange);
   return (
-    <InputGroup className="w-44">
+    <InputGroup className="@xl:w-60">
       <InputGroupAddon>
         <Search aria-hidden="true" />
       </InputGroupAddon>

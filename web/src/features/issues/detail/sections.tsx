@@ -16,6 +16,7 @@ import type { Issue, IssueDetail, IssueLinkKind, ProjectDetail, StoredFile } fro
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { Actions, innerRowClass } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -67,7 +68,7 @@ export function SubIssues({
     <Section
       title={t("issues.children.title")}
       detail={issue.child_count > 0 ? `${done}/${formatNumber(issue.child_count)}` : undefined}
-      action={
+      actions={
         editable && (
           <IconButton label={t("issues.children.add")} onClick={() => setAdding(true)}>
             <Plus aria-hidden="true" />
@@ -160,7 +161,7 @@ export function LinkedIssues({ issue, lookup, editable }: SectionProps) {
   return (
     <Section
       title={t("issues.links.title")}
-      action={
+      actions={
         editable && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -233,7 +234,7 @@ export function LinkedPages({ issue, lookup, editable }: SectionProps) {
   return (
     <Section
       title={t("issues.pages.title")}
-      action={
+      actions={
         editable && (
           <PagePicker
             workspaceId={lookup.workspaceId}
@@ -246,10 +247,7 @@ export function LinkedPages({ issue, lookup, editable }: SectionProps) {
       {issue.pages.length > 0 && (
         <ul>
           {issue.pages.map((page) => (
-            <li
-              key={page.id}
-              className="relative flex h-8 items-center gap-2 rounded-md px-1.5 hover:bg-muted/60"
-            >
+            <li key={page.id} className={cn(innerRowClass, "relative")}>
               <FileText aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
               <Link
                 to="/p/$id"
@@ -264,6 +262,7 @@ export function LinkedPages({ issue, lookup, editable }: SectionProps) {
               {editable && page.origin === "manual" && (
                 <IconButton
                   size="icon-xs"
+                  edge="end"
                   label={t("issues.pages.remove", { title: page.title })}
                   className="relative z-10 text-muted-foreground"
                   onClick={() => link.mutate({ pageId: page.id, issueId: issue.id, remove: true })}
@@ -381,7 +380,7 @@ export function Files({ issue, editable }: SectionProps) {
       <Section
         title={t("issues.files.title")}
         detail={issue.files.length > 0 ? formatNumber(issue.files.length) : undefined}
-        action={
+        actions={
           editable && (
             <>
               <input
@@ -408,11 +407,11 @@ export function Files({ issue, editable }: SectionProps) {
           )
         }
       >
-        {over && <p className="px-1.5 text-muted-foreground">{t("issues.files.drop")}</p>}
+        {over && <p className="text-muted-foreground">{t("issues.files.drop")}</p>}
         {issue.files.length > 0 && (
           <ul>
             {issue.files.map((file) => (
-              <li key={file.id} className="flex h-8 items-center gap-2 px-1.5">
+              <li key={file.id} className={innerRowClass}>
                 {file.mime_type.startsWith("image/") ? (
                   <img
                     src={fileUrl(file.id)}
@@ -434,25 +433,26 @@ export function Files({ issue, editable }: SectionProps) {
                 <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
                   {formatBytes(file.size)}
                 </span>
-                <Button asChild variant="ghost" size="icon-xs" className="text-muted-foreground">
-                  <a
-                    href={fileUrl(file.id, { download: true })}
-                    aria-label={t("issues.files.download", { name: file.name })}
-                    title={t("issues.files.download", { name: file.name })}
-                  >
-                    <Download aria-hidden="true" />
-                  </a>
-                </Button>
-                {editable && (
-                  <IconButton
-                    size="icon-xs"
-                    label={t("issues.files.delete")}
-                    className="text-muted-foreground"
-                    onClick={() => setDeleting(file)}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </IconButton>
-                )}
+                <Actions className="gap-0 text-muted-foreground">
+                  <Button asChild variant="ghost" size="icon-xs">
+                    <a
+                      href={fileUrl(file.id, { download: true })}
+                      aria-label={t("issues.files.download", { name: file.name })}
+                      title={t("issues.files.download", { name: file.name })}
+                    >
+                      <Download aria-hidden="true" />
+                    </a>
+                  </Button>
+                  {editable && (
+                    <IconButton
+                      size="icon-xs"
+                      label={t("issues.files.delete")}
+                      onClick={() => setDeleting(file)}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </IconButton>
+                  )}
+                </Actions>
               </li>
             ))}
           </ul>

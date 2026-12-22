@@ -2,6 +2,7 @@ import { useLocation } from "@tanstack/react-router";
 import { PanelLeft } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { IconButton } from "@/components/icon-button";
+import { Actions } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -19,8 +20,15 @@ import { TopBarContext } from "./top-bar";
 
 const sidebarOpen = persisted("sidebar", true);
 
+interface FrameProps {
+  sidebar: ReactNode;
+  /** Stands beside the content, such as the open issue. */
+  aside?: ReactNode;
+  children: ReactNode;
+}
+
 /** Sidebar, top bar and content. The workspace and the settings both use it. */
-export function Frame({ sidebar, children }: { sidebar: ReactNode; children: ReactNode }) {
+export function Frame({ sidebar, aside, children }: FrameProps) {
   const open = sidebarOpen.use();
   const path = useLocation({ select: (location) => location.pathname });
   // The drawer belongs to the path it was opened on, so following a link closes it.
@@ -62,11 +70,12 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
             {sidebar}
           </SheetContent>
         </Sheet>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <header className="flex h-11 shrink-0 items-center gap-2 border-b px-2">
+        <div className="@container flex min-w-0 flex-1 flex-col">
+          <header data-edges="" className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
             <Button
               variant="ghost"
               size="icon-sm"
+              edge="start"
               className="md:hidden"
               aria-label={t("common.nav.openSidebar")}
               onClick={() => setDrawerPath(path)}
@@ -74,6 +83,7 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
               <PanelLeft aria-hidden="true" />
             </Button>
             <IconButton
+              edge="start"
               className="max-md:hidden"
               label={t(open ? "common.nav.closeSidebar" : "common.nav.openSidebar")}
               shortcut="sidebar"
@@ -83,12 +93,13 @@ export function Frame({ sidebar, children }: { sidebar: ReactNode; children: Rea
             </IconButton>
             <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />
             <RunningTimer />
-            <div ref={setActions} className="flex shrink-0 items-center gap-1.5" />
+            <Actions ref={setActions} />
           </header>
           <main id="content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
             {children}
           </main>
         </div>
+        {aside}
       </div>
       <ShortcutList open={listing} onOpenChange={setListing} />
     </TopBarContext>

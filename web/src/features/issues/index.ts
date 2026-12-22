@@ -1,7 +1,8 @@
 export { currentIssues } from "./actions/current";
 export { useIssueActions } from "./actions/list";
 export { runIssueAction } from "./actions/request";
-export { IssueFilterBar } from "./filter-bar";
+export { DisplayMenu, DisplaySwitch } from "./display-menu";
+export { IssueToolbar } from "./filter-bar";
 export { hasFilters, type IssueFilters, useIssueFilters } from "./filters";
 export { type Lookup, useLookup, useProjectDetails } from "./lookup";
 export { PanelLink } from "./marks";

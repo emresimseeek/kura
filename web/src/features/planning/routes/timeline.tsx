@@ -16,15 +16,16 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { IssueTypeIcon } from "@/components/issue-icons";
+import { ViewLine } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   CutOffNotice,
+  DisplayMenu,
+  DisplaySwitch,
   hasFilters,
-  IssueFilterBar,
+  IssueToolbar,
   openIssue,
   useIssueFilters,
 } from "@/features/issues";
@@ -104,40 +105,49 @@ export default function TimelineRoute() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <TopBar title={t("common.nav.timeline")} />
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          size="sm"
-          spacing={0}
-          value={zoom}
-          onValueChange={(next) => next && storedZoom.set(next)}
-          aria-label={t("planning.timeline.zoom")}
-        >
-          <ToggleGroupItem value="week">{t("planning.timeline.week")}</ToggleGroupItem>
-          <ToggleGroupItem value="month">{t("planning.timeline.month")}</ToggleGroupItem>
-          <ToggleGroupItem value="quarter">{t("planning.timeline.quarter")}</ToggleGroupItem>
-        </ToggleGroup>
+      <IssueToolbar
+        workspaceId={workspace.id}
+        projectId={project.id}
+        filters={filters}
+        onChange={setFilters}
+        display={
+          <DisplayMenu>
+            <DisplaySwitch
+              label={t("planning.timeline.undated")}
+              checked={undated}
+              onChange={setUndated}
+            />
+          </DisplayMenu>
+        }
+      />
+      <ViewLine
+        end={
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            spacing={0}
+            value={zoom}
+            onValueChange={(next) => next && storedZoom.set(next)}
+            aria-label={t("planning.timeline.zoom")}
+          >
+            <ToggleGroupItem value="week">{t("planning.timeline.week")}</ToggleGroupItem>
+            <ToggleGroupItem value="month">{t("planning.timeline.month")}</ToggleGroupItem>
+            <ToggleGroupItem value="quarter">{t("planning.timeline.quarter")}</ToggleGroupItem>
+          </ToggleGroup>
+        }
+      >
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
+          edge="start"
           onClick={() =>
             scroller.current?.scrollTo({ left: Math.max(0, todayLeft - 7 * dayWidth) })
           }
         >
           {t("planning.today")}
         </Button>
-        <Label className="gap-2">
-          <Switch checked={undated} onCheckedChange={setUndated} />
-          {t("planning.timeline.undated")}
-        </Label>
-        <IssueFilterBar
-          workspaceId={workspace.id}
-          projectId={project.id}
-          filters={filters}
-          onChange={setFilters}
-        />
-      </div>
+      </ViewLine>
       <p className="sr-only" aria-live="polite">
         {announcement}
       </p>
@@ -169,7 +179,7 @@ export default function TimelineRoute() {
         />
       )}
       {rows.length > 0 && (
-        <div ref={scroller} className="min-h-64 flex-1 overflow-auto border-t">
+        <div ref={scroller} data-edges="own" className="min-h-64 flex-1 overflow-auto border-t">
           <div className="relative w-max [--names:9rem] sm:[--names:20rem]">
             <div className="sticky top-0 z-20 flex h-10 border-b bg-background">
               <div className="sticky left-0 z-10 w-(--names) shrink-0 border-r bg-background" />

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Ellipsis, Plus, SquareKanban } from "lucide-react";
+import { Ellipsis, Plus, SquareKanban } from "lucide-react";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { aboveFirst, compareRank, useBulkIssues, useIssues, useMoveIssue } from "@/api/issues";
 import { useSprints } from "@/api/planning";
@@ -7,6 +7,7 @@ import type { Issue, IssueQuery, ProjectDetail, Sprint } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { GroupHeader } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import {
   DropdownMenu,
@@ -21,7 +22,7 @@ import { BulkBar } from "../bulk-bar";
 import { reportFailed } from "../bulk-result";
 import { DisplayMenu } from "../display-menu";
 import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag";
-import { IssueFilterBar, useEpics } from "../filter-bar";
+import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
 import { CardFace } from "../issue-card";
 import { DraggableRow, rowHeight } from "../issue-row";
@@ -81,18 +82,18 @@ export default function BacklogRoute() {
       title={t("common.nav.backlog")}
       create={create && { ...create, statusId: backlogStatus(project)?.id }}
       tools={
-        <>
-          <IssueFilterBar
-            workspaceId={workspace.id}
-            projectId={project.id}
-            filters={filters}
-            onChange={setFilters}
-            without={without}
-          />
-          <DisplayMenu>
-            <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
-          </DisplayMenu>
-        </>
+        <IssueToolbar
+          workspaceId={workspace.id}
+          projectId={project.id}
+          filters={filters}
+          onChange={setFilters}
+          without={without}
+          display={
+            <DisplayMenu>
+              <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
+            </DisplayMenu>
+          }
+        />
       }
     >
       <CutOffNotice list={waiting.data} />
@@ -284,7 +285,7 @@ function Backlog({
                   items={section.items}
                   estimate={rowHeight}
                   render={(issue) => <DraggableRow {...itemProps(issue)} />}
-                  className="min-h-12 pb-3"
+                  className="min-h-12"
                 />
               </div>
             )}
@@ -359,49 +360,45 @@ function SectionHeading({
   create: NewIssueOptions | null;
   menu: ReactNode;
 }) {
-  const Chevron = open ? ChevronDown : ChevronRight;
   const { sprint, items } = section;
   const points = items.reduce((sum, issue) => sum + (issue.estimate ?? 0), 0);
   return (
-    <div className="sticky top-0 z-20 flex h-9 items-center gap-2 border-b bg-muted pr-3">
-      <h2 className="flex h-full min-w-0">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={onToggle}
-          className="flex min-w-0 items-center gap-2 px-3 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        >
-          <Chevron aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate">{name}</span>
-        </button>
-      </h2>
-      <p className="flex min-w-0 gap-3 truncate text-muted-foreground text-xs tabular-nums">
-        {sprint?.state === "active" && (
-          <span className="font-medium text-foreground">{t("issues.sprint.active")}</span>
-        )}
-        {sprint?.start_date && sprint.end_date && (
-          <span className="max-sm:hidden">
-            {formatDay(sprint.start_date)} – {formatDay(sprint.end_date)}
-          </span>
-        )}
-        <span>{t("issues.backlog.count", { count: items.length })}</span>
-        {points > 0 && (
-          <span className="max-sm:hidden">
-            {t("issues.backlog.points", { points: formatNumber(points) })}
-          </span>
-        )}
-      </p>
-      <span className="ml-auto flex shrink-0 text-muted-foreground">
-        {menu}
-        {create && (
-          <IconButton
-            label={t("issues.backlog.add", { name })}
-            onClick={() => void openNewIssue(create)}
-          >
-            <Plus aria-hidden="true" />
-          </IconButton>
-        )}
-      </span>
-    </div>
+    <GroupHeader
+      className="sticky top-0 z-20"
+      title={name}
+      open={open}
+      onToggle={onToggle}
+      facts={
+        <>
+          {sprint?.state === "active" && (
+            <span className="font-medium text-foreground">{t("issues.sprint.active")}</span>
+          )}
+          {sprint?.start_date && sprint.end_date && (
+            <span className="@max-xl:hidden">
+              {formatDay(sprint.start_date)} – {formatDay(sprint.end_date)}
+            </span>
+          )}
+          <span>{t("issues.backlog.count", { count: items.length })}</span>
+          {points > 0 && (
+            <span className="@max-xl:hidden">
+              {t("issues.backlog.points", { points: formatNumber(points) })}
+            </span>
+          )}
+        </>
+      }
+      actions={
+        <>
+          {menu}
+          {create && (
+            <IconButton
+              label={t("issues.backlog.add", { name })}
+              onClick={() => void openNewIssue(create)}
+            >
+              <Plus aria-hidden="true" />
+            </IconButton>
+          )}
+        </>
+      }
+    />
   );
 }

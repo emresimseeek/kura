@@ -7,7 +7,7 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
-import { IssueFilterBar, useEpics } from "../filter-bar";
+import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters, withNegation } from "../filters";
 import { useGroups } from "../groups";
 import { GroupChoice, known, ListView, SortChoice } from "../list-view";
@@ -62,38 +62,38 @@ export default function ListRoute() {
       title={t("common.nav.list")}
       create={create}
       tools={
-        <>
-          <IssueFilterBar
-            workspaceId={workspace.id}
-            projectId={project.id}
-            filters={filters}
-            onChange={setFilters}
-          />
-          <DisplayMenu>
-            <GroupChoice
-              value={groupBy}
-              options={groupings.filter((item) => item !== "sprint" || project.sprints_enabled)}
-              onChange={storedGroup.set}
-            />
-            <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
-            <DisplaySwitch
-              label={t("issues.display.nested")}
-              checked={nested}
-              onChange={nestSubtasks.set}
-            />
-            <DisplaySwitch
-              label={t("issues.display.done")}
-              checked={done}
-              onChange={showDone.set}
-            />
-            <DisplaySwitch
-              label={t("issues.display.archived")}
-              checked={archived}
-              onChange={setArchived}
-            />
-            <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
-          </DisplayMenu>
-        </>
+        <IssueToolbar
+          workspaceId={workspace.id}
+          projectId={project.id}
+          filters={filters}
+          onChange={setFilters}
+          display={
+            <DisplayMenu>
+              <GroupChoice
+                value={groupBy}
+                options={groupings.filter((item) => item !== "sprint" || project.sprints_enabled)}
+                onChange={storedGroup.set}
+              />
+              <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
+              <DisplaySwitch
+                label={t("issues.display.nested")}
+                checked={nested}
+                onChange={nestSubtasks.set}
+              />
+              <DisplaySwitch
+                label={t("issues.display.done")}
+                checked={done}
+                onChange={showDone.set}
+              />
+              <DisplaySwitch
+                label={t("issues.display.archived")}
+                checked={archived}
+                onChange={setArchived}
+              />
+              <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
+            </DisplayMenu>
+          }
+        />
       }
     >
       <ListView

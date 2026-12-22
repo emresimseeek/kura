@@ -19,14 +19,22 @@ interface TopBarProps {
   title: string;
   /** What lies between the project and the screen, usually links. */
   crumbs?: { id: string; node: ReactNode }[];
-  /** The title is the h1 of the screen. Off when the screen has its own, such as a PageHeader. */
+  /** Starts the path with the project in the address. */
+  inProject?: boolean;
+  /** The title is the h1 of the screen. Off when the screen has its own, such as an issue. */
   heading?: boolean;
   /** Buttons on the right. */
   actions?: ReactNode;
 }
 
 /** Fills the bar at the top of the window. Render it once, anywhere in a screen. */
-export function TopBar({ title, crumbs = [], heading = true, actions }: TopBarProps) {
+export function TopBar({
+  title,
+  crumbs = [],
+  inProject = true,
+  heading = true,
+  actions,
+}: TopBarProps) {
   const slots = use(TopBarContext);
   const project = useOptionalProject();
   const Title = heading ? "h1" : "span";
@@ -39,13 +47,13 @@ export function TopBar({ title, crumbs = [], heading = true, actions }: TopBarPr
         createPortal(
           <nav aria-label={t("common.nav.breadcrumb")} className="min-w-0">
             <ol className="flex min-w-0 items-center gap-1 text-muted-foreground">
-              {project && (
-                <Crumb className="max-sm:hidden">
+              {project && inProject && (
+                <Crumb className="@max-xl:hidden">
                   <ProjectCrumb />
                 </Crumb>
               )}
               {crumbs.map((crumb) => (
-                <Crumb key={crumb.id} className="max-sm:hidden">
+                <Crumb key={crumb.id} className="@max-xl:hidden">
                   {crumb.node}
                 </Crumb>
               ))}

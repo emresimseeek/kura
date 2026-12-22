@@ -72,7 +72,7 @@ export const IssueRow = memo(function IssueRow({
       data-issue-item={context ? undefined : ""}
       title={context ? t("issues.list.context") : undefined}
       className={cn(
-        "group/row relative flex h-9 items-center gap-2 border-b px-3 hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset",
+        "group/row relative flex h-9 items-center gap-2 border-b px-4 hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset",
         context && "text-muted-foreground",
         open && "bg-muted",
         selected && !context && "bg-primary/10 hover:bg-primary/15",
@@ -237,6 +237,7 @@ export const IssueRow = memo(function IssueRow({
               trigger={
                 <IconButton
                   size="icon-xs"
+                  edge="end"
                   label={`${t("issues.field.assignee")}: ${assigneeName(issue, lookup)}`}
                   shortcut="assignee"
                 >

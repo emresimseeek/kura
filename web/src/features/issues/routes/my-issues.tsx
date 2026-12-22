@@ -8,7 +8,7 @@ import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
-import { IssueFilterBar } from "../filter-bar";
+import { IssueToolbar } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
 import { useGroups } from "../groups";
 import { GroupChoice, known, ListView, SortChoice } from "../list-view";
@@ -56,24 +56,24 @@ export default function MyIssuesRoute() {
       title={t("common.nav.myIssues")}
       create={create}
       tools={
-        <>
-          <IssueFilterBar
-            workspaceId={workspace.id}
-            filters={filters}
-            onChange={setFilters}
-            without={without}
-          />
-          <DisplayMenu>
-            <GroupChoice value={groupBy} options={groupings} onChange={storedGroup.set} />
-            <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
-            <DisplaySwitch
-              label={t("issues.display.done")}
-              checked={done}
-              onChange={showDone.set}
-            />
-            <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
-          </DisplayMenu>
-        </>
+        <IssueToolbar
+          workspaceId={workspace.id}
+          filters={filters}
+          onChange={setFilters}
+          without={without}
+          display={
+            <DisplayMenu>
+              <GroupChoice value={groupBy} options={groupings} onChange={storedGroup.set} />
+              <SortChoice value={sort} options={sorts} onChange={storedSort.set} />
+              <DisplaySwitch
+                label={t("issues.display.done")}
+                checked={done}
+                onChange={showDone.set}
+              />
+              <FieldsMenu label={t("issues.display.rowFields")} choice={fields} />
+            </DisplayMenu>
+          }
+        />
       }
     >
       <ListView

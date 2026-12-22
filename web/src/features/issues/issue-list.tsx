@@ -1,9 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronDown, ChevronRight } from "lucide-react";
 import { type Ref, useImperativeHandle, useMemo, useState } from "react";
+import { GroupHeader } from "@/components/layout";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import type { DragAreaHandle } from "./drag";
 import type { IssueGroup } from "./groups";
 import { IssueRow, rowHeight } from "./issue-row";
@@ -99,41 +98,31 @@ export function IssueList({
 /** The heading of a group or swimlane. It folds the issues below it. */
 export function GroupHeading({
   group,
-  open,
-  onToggle,
-  className,
+  ...props
 }: {
   group: IssueGroup;
   open: boolean;
   onToggle: () => void;
   className?: string;
 }) {
-  const Chevron = open ? ChevronDown : ChevronRight;
   return (
-    <div className={cn("flex h-9 items-center border-b bg-muted/50", className)}>
-      <h2 className="h-full min-w-0">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={onToggle}
-          className="flex h-full w-full min-w-0 items-center gap-2 px-3 text-left font-medium outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        >
-          <Chevron aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          {group.icon}
-          <span className="truncate">{group.title}</span>
-          <span className="font-normal text-muted-foreground text-xs tabular-nums">
-            {formatNumber(group.items.length)}
-          </span>
-        </button>
-      </h2>
-      {group.epic && (
-        <PanelLink
-          issueKey={group.epic.key}
-          className="shrink-0 rounded-sm px-1.5 text-muted-foreground text-xs outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {t("issues.epic.open")}
-        </PanelLink>
-      )}
-    </div>
+    <GroupHeader
+      {...props}
+      title={group.title}
+      icon={group.icon}
+      facts={
+        <>
+          <span>{formatNumber(group.items.length)}</span>
+          {group.epic && (
+            <PanelLink
+              issueKey={group.epic.key}
+              className="rounded-sm underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("issues.epic.open")}
+            </PanelLink>
+          )}
+        </>
+      }
+    />
   );
 }

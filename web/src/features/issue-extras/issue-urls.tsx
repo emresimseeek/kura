@@ -1,5 +1,5 @@
 import { Link2, Pencil, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useState } from "react";
 import {
   useAddIssueUrl,
   useDeleteIssueUrl,
@@ -12,6 +12,7 @@ import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { Actions, innerRowClass, Section } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -30,31 +31,25 @@ export function IssueUrls({ issueId, editable }: { issueId: string; editable: bo
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<IssueUrl | null>(null);
-  const headingId = useId();
 
   return (
-    <section aria-labelledby={headingId} className="grid gap-1.5">
-      <div className="flex min-h-7 items-center gap-2">
-        <h2 id={headingId} className="font-medium">
-          {t("extras.urls.title")}
-        </h2>
-        {editable && (
-          <IconButton
-            className="ml-auto"
-            label={t("extras.urls.add")}
-            onClick={() => setAdding(true)}
-          >
+    <Section
+      title={t("extras.urls.title")}
+      actions={
+        editable && (
+          <IconButton label={t("extras.urls.add")} onClick={() => setAdding(true)}>
             <Plus aria-hidden="true" />
           </IconButton>
-        )}
-      </div>
+        )
+      }
+    >
       {adding && <AddForm issueId={issueId} onDone={() => setAdding(false)} />}
       {urls.isPending && <ListSkeleton rows={1} />}
       {urls.isError && (
         <ErrorState error={urls.error} onRetry={() => void urls.refetch()} className="py-4" />
       )}
       {urls.data?.length === 0 && !adding && (
-        <p className="px-1.5 text-muted-foreground">{t("extras.urls.empty")}</p>
+        <p className="text-muted-foreground">{t("extras.urls.empty")}</p>
       )}
       {urls.data && urls.data.length > 0 && (
         <ul>
@@ -83,7 +78,7 @@ export function IssueUrls({ issueId, editable }: { issueId: string; editable: bo
         confirmLabel={t("extras.urls.remove")}
         onConfirm={() => deleting && remove.mutateAsync(deleting.id)}
       />
-    </section>
+    </Section>
   );
 }
 
@@ -103,7 +98,7 @@ function Row({
 }) {
   const name = nameOf(item);
   return (
-    <li className="flex min-h-8 items-center gap-2 px-1.5">
+    <li className={innerRowClass}>
       {item.state ? (
         <PullRequestStateMark state={item.state} className="w-20" />
       ) : (
@@ -122,7 +117,7 @@ function Row({
         {name}
       </a>
       {editable && (
-        <span className="flex shrink-0 text-muted-foreground">
+        <Actions className="gap-0 text-muted-foreground">
           <IconButton size="icon-xs" label={t("extras.urls.edit", { name })} onClick={onEdit}>
             <Pencil aria-hidden="true" />
           </IconButton>
@@ -133,7 +128,7 @@ function Row({
           >
             <Trash2 aria-hidden="true" />
           </IconButton>
-        </span>
+        </Actions>
       )}
     </li>
   );

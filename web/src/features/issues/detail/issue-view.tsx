@@ -4,12 +4,12 @@ import { canWriteProject, useProjectDetail } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
 import { Comments } from "@/components/comments";
 import { ErrorState } from "@/components/error-state";
+import { SplitPage } from "@/components/layout";
 import { TextSkeleton } from "@/components/skeletons";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { IssueUrls } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { formatDateTime, formatNumber } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { surfaceOf } from "../actions/current";
 import { useLookup, useProjectDetails } from "../lookup";
 import { History } from "./history";
@@ -85,80 +85,70 @@ function Loaded({
   const page = use(SurfaceContext) === "page";
 
   return (
-    <div
+    <SplitPage
       ref={root}
       // The panel says so itself, around its bar too.
       {...surfaceOf(page ? issue.id : undefined)}
-      className={cn(
-        "mx-auto grid w-full grid-cols-1 gap-6 p-4",
-        page &&
-          "max-w-6xl sm:p-6 lg:grid-cols-[minmax(0,1fr)_18rem] lg:grid-rows-[auto_1fr] lg:gap-x-8",
-      )}
-    >
-      <div className="grid min-w-0 grid-cols-1 content-start gap-3">
-        <Notices issue={issue} project={project} lookup={lookup} />
-        <TitleField issue={issue} texts={texts} editable={editable} />
-        <StandardCheck
+      head={
+        <>
+          <Notices issue={issue} project={project} lookup={lookup} />
+          <TitleField issue={issue} texts={texts} editable={editable} />
+          <StandardCheck
+            issue={issue}
+            project={project}
+            texts={texts}
+            editable={editable}
+            root={root}
+          />
+        </>
+      }
+      side={
+        <Properties
           issue={issue}
           project={project}
-          texts={texts}
+          lookup={lookup}
           editable={editable}
-          root={root}
+          onUpdate={update.mutate}
         />
-      </div>
-      {/* On a page the properties stand beside the text, on small screens above it. */}
-      <Properties
-        issue={issue}
-        project={project}
-        lookup={lookup}
-        editable={editable}
-        onUpdate={update.mutate}
-        className={cn(page ? "lg:col-start-2 lg:row-span-2 lg:row-start-1" : "sm:grid-cols-2")}
-      />
-      <div className={cn("grid min-w-0 grid-cols-1 content-start gap-6", page && "lg:col-start-1")}>
-        <DescriptionField
-          issue={issue}
-          texts={texts}
-          editable={editable}
-          workspaceId={workspaceId}
-        />
-        <SubIssues {...section} project={project} />
-        <LinkedIssues {...section} />
-        <LinkedPages {...section} />
-        <IssueUrls issueId={issue.id} editable={editable} />
-        <Files {...section} />
-        <TimeSection {...section} />
-        <Tabs defaultValue="comments" className="gap-3">
-          <TabsList variant="line">
-            <TabsTrigger value="comments">
-              {t("issues.comments.title")}
-              {issue.comment_count > 0 && (
-                <span className="text-muted-foreground text-xs tabular-nums">
-                  {formatNumber(issue.comment_count)}
-                </span>
-              )}
-            </TabsTrigger>
-            <TabsTrigger value="history">{t("issues.history.title")}</TabsTrigger>
-          </TabsList>
-          <TabsContent value="comments">
-            <Comments
-              owner={{ kind: "issue", id: issue.id }}
-              workspaceId={workspaceId}
-              editable={editable}
-              canModerate={project.access === "manage"}
-            />
-          </TabsContent>
-          <TabsContent value="history">
-            <History issue={issue} project={project} lookup={lookup} />
-          </TabsContent>
-        </Tabs>
-        <p className="text-muted-foreground text-xs tabular-nums">
-          {t("issues.dates", {
-            created: formatDateTime(issue.created_at),
-            updated: formatDateTime(issue.updated_at),
-          })}
-        </p>
-      </div>
-    </div>
+      }
+    >
+      <DescriptionField issue={issue} texts={texts} editable={editable} workspaceId={workspaceId} />
+      <SubIssues {...section} project={project} />
+      <LinkedIssues {...section} />
+      <LinkedPages {...section} />
+      <IssueUrls issueId={issue.id} editable={editable} />
+      <Files {...section} />
+      <TimeSection {...section} />
+      <Tabs defaultValue="comments" className="gap-3">
+        <TabsList variant="line">
+          <TabsTrigger value="comments">
+            {t("issues.comments.title")}
+            {issue.comment_count > 0 && (
+              <span className="text-muted-foreground text-xs tabular-nums">
+                {formatNumber(issue.comment_count)}
+              </span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="history">{t("issues.history.title")}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="comments">
+          <Comments
+            owner={{ kind: "issue", id: issue.id }}
+            workspaceId={workspaceId}
+            editable={editable}
+            canModerate={project.access === "manage"}
+          />
+        </TabsContent>
+        <TabsContent value="history">
+          <History issue={issue} project={project} lookup={lookup} />
+        </TabsContent>
+      </Tabs>
+      <p className="text-muted-foreground text-xs tabular-nums">
+        {t("issues.dates", {
+          created: formatDateTime(issue.created_at),
+          updated: formatDateTime(issue.updated_at),
+        })}
+      </p>
+    </SplitPage>
   );
 }

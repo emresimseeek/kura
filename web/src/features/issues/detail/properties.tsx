@@ -29,17 +29,9 @@ interface PropertiesProps {
   lookup: Lookup;
   editable: boolean;
   onUpdate: (input: IssueUpdate) => void;
-  className?: string;
 }
 
-export function Properties({
-  issue,
-  project,
-  lookup,
-  editable,
-  onUpdate,
-  className,
-}: PropertiesProps) {
+export function Properties({ issue, project, lookup, editable, onUpdate }: PropertiesProps) {
   const change = (input: IssueInput) => onUpdate({ id: issue.id, ...input });
   const status = lookup.status(issue);
   const type = lookup.type(issue);
@@ -75,7 +67,7 @@ export function Properties({
     <Value
       label={t("issues.field.assignee")}
       text={person(issue.assignee_id) || t("common.userPicker.unassigned")}
-      icon={<UserAvatar user={lookup.user(issue.assignee_id)} size="sm" decorative />}
+      icon={<UserAvatar user={lookup.user(issue.assignee_id)} size="xs" decorative />}
       editable={editable}
     />
   );
@@ -93,7 +85,8 @@ export function Properties({
   );
 
   return (
-    <div className={cn("grid grid-cols-1 content-start gap-x-6 gap-y-0.5", className)}>
+    // Two columns where the facts stand above the text and there is room, one beside it.
+    <div className="grid grid-cols-1 content-start gap-x-8 gap-y-0.5 @lg:grid-cols-2 @4xl:grid-cols-1">
       <Property label={t("issues.field.status")} field="status_id">
         {editable ? (
           <StatusPicker
@@ -221,7 +214,7 @@ export function Properties({
         <Value
           label={t("issues.field.reporter")}
           text={person(issue.reporter_id) || t("common.unknownUser")}
-          icon={<UserAvatar user={lookup.user(issue.reporter_id)} size="sm" decorative />}
+          icon={<UserAvatar user={lookup.user(issue.reporter_id)} size="xs" decorative />}
           editable={false}
         />
       </Property>

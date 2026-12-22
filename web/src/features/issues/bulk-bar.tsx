@@ -48,7 +48,7 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
   return (
     <section
       aria-label={t("issues.bulk.label")}
-      className="fixed inset-x-2 bottom-4 z-30 mx-auto flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-popover p-1.5 shadow-lg"
+      className="absolute inset-x-4 bottom-4 z-30 mx-auto flex w-fit max-w-full flex-wrap items-center gap-1 rounded-lg border bg-popover p-1.5 shadow-lg"
     >
       <p role="status" className="px-2 font-medium tabular-nums">
         {t("issues.bulk.selected", { count })}
