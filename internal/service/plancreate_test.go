@@ -80,7 +80,7 @@ func TestCreateIssuePlan(t *testing.T) {
 		roboHook, _ := e.hook(nowhere, "", robo.UserID, "agent.assigned", "mentioned")
 		in := func() IssuePlanInput {
 			return IssuePlanInput{Issue: IssueInput{Title: ptr("Import"), TypeID: ptr(e.p.kind("Epic"))}, Plan: []PlannedIssue{
-				entry("The API", PlannedIssue{Ref: "api", IssueInput: IssueInput{AssigneeID: &mia.UserID, Description: ptr("For @[Mia](user:" + mia.UserID + ")")}, BlockedBy: []string{"page", old.Key}}),
+				entry("The API", PlannedIssue{Ref: "api", IssueInput: IssueInput{AssigneeID: &mia.UserID, Description: ptr("For [@Mia](/u/" + mia.UserID + ")")}, BlockedBy: []string{"page", old.Key}}),
 				entry("Its tests", PlannedIssue{Parent: ptr("api"), IssueInput: IssueInput{TypeID: ptr(e.p.kind("Subtask")), AssigneeID: &mia.UserID}}),
 				entry("The page", PlannedIssue{Ref: "page", IssueInput: IssueInput{AssigneeID: &robo.UserID}}),
 				entry("Alone", PlannedIssue{Parent: ptr("none"), BlockedBy: []string{old.ID}}),
@@ -116,7 +116,7 @@ func TestCreateIssuePlan(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'issue.planned' AND issue_id = ? AND new_value = '6'`, out.Issues[0].ID); n != 1 {
 			t.Errorf("%d events for the whole", n)
 		}
-		if got := kinds(e.queued(everywhere)); got != strings.Repeat("agent.assigned ", 1)+strings.TrimSpace(strings.Repeat("issue.created ", 6)) {
+		if got := kinds(e.queued(everywhere)); got != "agent.assigned "+strings.TrimSpace(strings.Repeat("issue.created ", 6)) {
 			t.Errorf("the webhook hears %s", got)
 		}
 		if got := kinds(e.queued(roboHook)); got != "agent.assigned" {
