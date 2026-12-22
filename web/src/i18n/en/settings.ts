@@ -24,6 +24,7 @@ export const settings = {
   "page.transitions": "Transitions",
   "page.fields": "Custom fields",
   "page.sprints": "Sprints",
+  "page.releases": "Releases",
   "page.overview": "Overview",
   "page.users": "Users",
   "page.workspaces": "Workspaces",
@@ -270,6 +271,11 @@ export const settings = {
   "fields.type.url": "URL",
   "sprints.enable": "Use sprints in this project",
   "sprints.hint": "The board shows the active sprint, and the backlog is grouped by sprint.",
+
+  "releases.auto": "Finished issues join the next release by themselves",
+  "releases.autoHint":
+    "An issue that is done and in no release joins the next planned one, the one with the earliest date. Reopening takes it out again. Issues that were done before stay out, add them on the page of a release.",
+  "releases.open": "Open releases",
   "admin.users": "Users",
   "admin.agents": "Agents",
   "admin.workspaces": "Workspaces",

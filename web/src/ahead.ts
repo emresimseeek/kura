@@ -32,6 +32,7 @@ const screens = [
   "/w/$slug/p/$projectKey/timeline",
   "/w/$slug/p/$projectKey/sprints",
   "/w/$slug/p/$projectKey/releases",
+  "/w/$slug/p/$projectKey/releases/$releaseId",
   "/w/$slug/p/$projectKey/reports",
   "/w/$slug/p/$projectKey/wiki/{-$pageId}",
 ] as const;

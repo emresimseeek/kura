@@ -29,6 +29,8 @@ interface OptionPickerProps extends PopupProps {
   onChange: (next: string[]) => void;
   /** Offers to create what was typed when nothing has that name. */
   onCreate?: (text: string) => void;
+  /** Says what to do while there is nothing to choose from. */
+  emptyText?: string;
   /** The button that opens the list. It must accept a ref and click props. */
   trigger: ReactElement;
 }
@@ -59,6 +61,7 @@ export function OptionList({
   multiple = false,
   onChange,
   onCreate,
+  emptyText,
   onDone,
 }: Omit<OptionPickerProps, "trigger" | keyof PopupProps> & { onDone: () => void }) {
   const [text, setText] = useState("");
@@ -78,7 +81,9 @@ export function OptionList({
     <Command filter={commandFilter} loop>
       <CommandInput value={text} onValueChange={setText} placeholder={label} aria-label={label} />
       <CommandList>
-        {!(onCreate && isNew) && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
+        {!(onCreate && isNew) && (
+          <CommandEmpty>{(!name && emptyText) || t("common.noResults")}</CommandEmpty>
+        )}
         <CommandGroup>
           {options.map((option) => {
             const checked = value.includes(option.value);

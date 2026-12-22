@@ -27,7 +27,13 @@ import {
   withNegation,
 } from "./filters";
 import { type Option, OptionList } from "./picker";
-import { none, priorityOptions, statusOptions, typeOptions } from "./property-pickers";
+import {
+  none,
+  priorityOptions,
+  releaseOptions,
+  statusOptions,
+  typeOptions,
+} from "./property-pickers";
 import { SavedFilters } from "./saved-filters";
 import { epicsQuery } from "./views";
 
@@ -276,7 +282,9 @@ function useDimensions(
       kind: "options",
       name: "release_id",
       label: t("issues.field.releases"),
-      options: releases.map((release) => ({ value: release.id, label: release.name })),
+      options: releases.length
+        ? [{ ...none(t("issues.none.release")), value: "none" }, ...releaseOptions(releases)]
+        : [],
     },
     {
       kind: "range",

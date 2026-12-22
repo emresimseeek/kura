@@ -13,6 +13,7 @@ import {
   ListChecks,
   ListTree,
   type LucideIcon,
+  Package,
   ScrollText,
   Settings,
   ShieldCheck,
@@ -72,6 +73,11 @@ export const projectPages = [
     to: "/settings/w/$slug/p/$projectKey/sprints",
     label: "settings.page.sprints",
     icon: IterationCw,
+  },
+  {
+    to: "/settings/w/$slug/p/$projectKey/releases",
+    label: "settings.page.releases",
+    icon: Package,
   },
 ] as const;
 

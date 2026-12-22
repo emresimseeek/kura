@@ -36,6 +36,7 @@ import {
   type ProjectView,
   pageData,
   projectData,
+  releaseData,
   viewData,
   type WorkspaceView,
   workspaceData,
@@ -70,6 +71,7 @@ interface Address extends IssueSearch {
   projectKey?: string;
   key?: string;
   pageId?: string;
+  releaseId?: string;
   project?: string;
 }
 
@@ -393,6 +395,13 @@ const releasesRoute = createRoute({
   component: screen(() => import("@/features/planning/routes/releases")),
 });
 
+const releaseRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/releases/$releaseId",
+  loader: (from) => first(from, (place, { releaseId = "" }) => releaseData(place, releaseId)),
+  component: screen(() => import("@/features/planning/routes/release")),
+});
+
 const reportsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/reports",
@@ -576,6 +585,12 @@ const projectSprintsRoute = createRoute({
   component: screen(() => import("@/features/settings/routes/project-sprints")),
 });
 
+const projectReleasesRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/releases",
+  component: screen(() => import("@/features/settings/routes/project-releases")),
+});
+
 const adminRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/admin",
@@ -657,6 +672,7 @@ const routeTree = rootRoute.addChildren([
         timelineRoute,
         sprintsRoute,
         releasesRoute,
+        releaseRoute,
         reportsRoute,
         projectWikiRoute,
       ]),
@@ -687,6 +703,7 @@ const routeTree = rootRoute.addChildren([
           projectFieldsRoute,
           projectStandardsRoute,
           projectSprintsRoute,
+          projectReleasesRoute,
         ]),
       ]),
       adminRoute.addChildren([

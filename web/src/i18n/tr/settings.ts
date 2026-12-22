@@ -27,6 +27,7 @@ export const settings: Translation<typeof english> = {
   "page.transitions": "Geçişler",
   "page.fields": "Özel alanlar",
   "page.sprints": "Sprint'ler",
+  "page.releases": "Release'ler",
   "page.overview": "Genel bakış",
   "page.users": "Kullanıcılar",
   "page.workspaces": "Workspace'ler",
@@ -275,6 +276,11 @@ export const settings: Translation<typeof english> = {
   "fields.type.url": "URL",
   "sprints.enable": "Bu projede sprint kullan",
   "sprints.hint": "Board aktif sprint'i gösterir, backlog sprint'lere göre gruplanır.",
+
+  "releases.auto": "Biten issue'lar sıradaki release'e kendiliğinden girsin",
+  "releases.autoHint":
+    "Biten ve hiçbir release'te olmayan bir issue sıradaki planlı release'e, yani tarihi en yakın olana girer. Yeniden açılınca çıkar. Daha önce bitenler girmez, onları release'in sayfasında ekle.",
+  "releases.open": "Release'leri aç",
   "admin.users": "Kullanıcılar",
   "admin.agents": "Agent'lar",
   "admin.workspaces": "Workspace'ler",

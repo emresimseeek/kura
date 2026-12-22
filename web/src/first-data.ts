@@ -46,6 +46,7 @@ import {
   timelineQuery,
   waitingQuery,
 } from "@/features/issues/views";
+import { finishedQuery, releaseIssuesQuery } from "@/features/planning/release-data";
 
 // What each screen shows first. The router asks for it together with the code of the screen, on
 // hover, focus or touch at the latest with the click. The screens ask with the same queries.
@@ -187,6 +188,18 @@ const views = {
     return all(place, spacesQuery(place.workspace.id), pagesQuery(space_id, true));
   },
 } satisfies Record<string, (place: InProject) => Load>;
+
+/** The page of one release: its issues, and how many finished ones are in none. */
+export const releaseData = (place: Place, id: string) =>
+  inProject(place, (here) =>
+    Promise.all([
+      all(here, releasesQuery(here.project.id)),
+      lists(here, releaseIssuesQuery(here.project.id, id), {
+        ...finishedQuery(here.project.id),
+        limit: 1,
+      }),
+    ]),
+  );
 
 export type ProjectView = keyof typeof views;
 

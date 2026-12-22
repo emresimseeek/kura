@@ -71,7 +71,6 @@ function usePlanningChange<Input, Output>(
   return useMutation({
     mutationFn,
     onSuccess: () => refreshPlanning(queryClient, workspaceId, projectId),
-    meta: { silent: true },
   });
 }
 
@@ -113,10 +112,12 @@ export function useCloseSprint(workspaceId: string, projectId: string) {
   );
 }
 
+/** What is left out stays as it is. A new release needs a name. */
 export interface ReleaseInput {
-  name: string;
-  notes: string;
-  release_date: string;
+  name?: string;
+  notes?: string;
+  /** "" removes the date. */
+  release_date?: string;
   state?: ReleaseState;
 }
 
@@ -125,7 +126,9 @@ export function useSaveRelease(workspaceId: string, projectId: string) {
     workspaceId,
     projectId,
     ({ id, input }: { id?: string; input: ReleaseInput }) =>
-      id ? api.patch(`/releases/${id}`, input) : api.post(`/projects/${projectId}/releases`, input),
+      id
+        ? api.patch<Release>(`/releases/${id}`, input)
+        : api.post<Release>(`/projects/${projectId}/releases`, input),
   );
 }
 

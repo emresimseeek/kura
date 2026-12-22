@@ -14,6 +14,8 @@ export const issues: Translation<typeof english> = {
   "field.epic": "Epic",
   "field.parent": "Üst issue",
   "field.releases": "Release'ler",
+  "release.open": "{name} release'ini aç",
+  "release.openAll": "Release'leri aç",
   "field.start": "Başlangıç",
   "field.due": "Bitiş",
   "field.repeat": "Tekrar",
@@ -30,6 +32,7 @@ export const issues: Translation<typeof english> = {
   "fields.showEmpty": "{count} boş alanı göster",
   "fields.hideEmpty": "Boş alanları gizle",
   "none.sprint": "Sprint yok",
+  "none.release": "Release yok",
   "none.epic": "Epic yok",
   "none.parent": "Üst issue yok",
   select: "{key} seç",
@@ -41,6 +44,7 @@ export const issues: Translation<typeof english> = {
   // Pickers
   "picker.chosen": "seçili",
   "picker.create": "“{name}” oluştur",
+  "picker.firstRelease": "İlk release'i oluşturmak için adını yaz.",
   "picker.searchIssues": "Key ya da kelimeyle ara…",
 
   // Filters

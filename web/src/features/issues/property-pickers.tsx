@@ -1,10 +1,10 @@
-import { CircleSlash } from "lucide-react";
+import { CircleSlash, Package, PackageCheck } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { useIssues } from "@/api/issues";
 import { useCreateLabel, useLabels } from "@/api/labels";
 import { useWorkspaceAccess } from "@/api/members";
-import { useReleases, useSprints } from "@/api/planning";
-import type { Issue, IssueQuery, Priority, ProjectDetail } from "@/api/types";
+import { useReleases, useSaveRelease, useSprints } from "@/api/planning";
+import type { Issue, IssueQuery, Priority, ProjectDetail, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { ColorDot } from "@/components/label-badge";
@@ -18,6 +18,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { sortReleases } from "@/features/planning/release-data";
 import { useWorkspace } from "@/features/shell";
 import { useActiveItem } from "@/hooks/use-active-item";
 import { useDebounced } from "@/hooks/use-debounced";
@@ -177,23 +178,50 @@ export function SprintPicker({ projectId, value, onChange, ...popup }: SprintPic
   );
 }
 
+/** Planned releases first. The icon says whether a version is out. */
+export const releaseOptions = (releases: Release[] | undefined): Option[] =>
+  sortReleases(releases ?? []).map((release) => {
+    const Icon = release.state === "planned" ? Package : PackageCheck;
+    return {
+      value: release.id,
+      label: release.name,
+      icon: (
+        <Icon
+          role="img"
+          aria-label={t(`planning.release.${release.state}`)}
+          className="text-muted-foreground"
+        />
+      ),
+    };
+  });
+
+/** A release that is missing can be created on the spot. */
 export function ReleasePicker(props: {
   projectId: string;
   value: string[];
   onChange: (releaseIds: string[]) => void;
   trigger: ReactElement;
 }) {
-  const releases = useReleases(props.projectId);
-  const options = (releases.data ?? [])
-    .filter((release) => release.state !== "archived" || props.value.includes(release.id))
-    .map((release) => ({ value: release.id, label: release.name }));
+  const workspace = useWorkspace();
+  const releases = useReleases(props.projectId).data;
+  const save = useSaveRelease(workspace.id, props.projectId);
+  const offered = releases?.filter(
+    (release) => release.state !== "archived" || props.value.includes(release.id),
+  );
   return (
     <OptionPicker
       multiple
       label={t("issues.field.releases")}
-      options={options}
+      options={releaseOptions(offered)}
       value={props.value}
       onChange={props.onChange}
+      onCreate={(name) =>
+        save.mutate(
+          { input: { name } },
+          { onSuccess: (release) => props.onChange([...props.value, release.id]) },
+        )
+      }
+      emptyText={releases?.length === 0 ? t("issues.picker.firstRelease") : undefined}
       trigger={props.trigger}
     />
   );

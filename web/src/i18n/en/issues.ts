@@ -11,6 +11,8 @@ export const issues = {
   "field.epic": "Epic",
   "field.parent": "Parent",
   "field.releases": "Releases",
+  "release.open": "Open the release {name}",
+  "release.openAll": "Open the releases",
   "field.start": "Start date",
   "field.due": "Due date",
   "field.repeat": "Repeat",
@@ -30,6 +32,7 @@ export const issues = {
   },
   "fields.hideEmpty": "Hide empty fields",
   "none.sprint": "No sprint",
+  "none.release": "No release",
   "none.epic": "No epic",
   "none.parent": "No parent",
   select: "Select {key}",
@@ -41,6 +44,7 @@ export const issues = {
   // Pickers
   "picker.chosen": "chosen",
   "picker.create": "Create “{name}”",
+  "picker.firstRelease": "Type a name to create the first release.",
   "picker.searchIssues": "Search by key or words…",
 
   // Filters

@@ -1,3 +1,5 @@
+import { Link } from "@tanstack/react-router";
+import { ArrowRight } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import type { IssueUpdate } from "@/api/issues";
 import { useReleases, useSprints } from "@/api/planning";
@@ -10,6 +12,7 @@ import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { UserPicker } from "@/components/user-picker";
+import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatDay, formatNumber } from "@/lib/format";
@@ -226,6 +229,16 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   }
   planning.push(
     {
+      name: "release_ids",
+      // Folded only in projects that have no releases.
+      empty: releases.length === 0,
+      content: (
+        <Property label={t("issues.field.releases")} field="release_ids">
+          <ReleaseValue issue={issue} project={project} editable={editable} onChange={change} />
+        </Property>
+      ),
+    },
+    {
       name: "start_date",
       empty: !issue.start_date,
       content: (
@@ -275,17 +288,6 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
       ),
     },
   );
-  if (releases.length > 0) {
-    planning.push({
-      name: "release_ids",
-      empty: issue.release_ids.length === 0,
-      content: (
-        <Property label={t("issues.field.releases")}>
-          <ReleaseValue issue={issue} editable={editable} onChange={change} />
-        </Property>
-      ),
-    });
-  }
   planning.push({
     name: "recurrence",
     empty: !issue.recurrence,
@@ -470,28 +472,65 @@ function SprintProperty({
 
 function ReleaseValue({
   issue,
+  project,
   editable,
   onChange,
 }: {
   issue: IssueDetail;
+  project: ProjectDetail;
   editable: boolean;
   onChange: (input: IssueInput) => void;
 }) {
+  const workspace = useWorkspace();
   const releases = useReleases(issue.project_id).data ?? [];
-  const names = releases
-    .filter((release) => issue.release_ids.includes(release.id))
-    .map((release) => release.name);
+  const chosen = releases.filter((release) => issue.release_ids.includes(release.id));
+  const [only] = chosen.length === 1 ? chosen : [];
   const value = (
-    <Value label={t("issues.field.releases")} text={names.join(", ") || null} editable={editable} />
-  );
-  if (!editable) return value;
-  return (
-    <ReleasePicker
-      projectId={issue.project_id}
-      value={issue.release_ids}
-      onChange={(release_ids) => onChange({ release_ids })}
-      trigger={value}
+    <Value
+      label={t("issues.field.releases")}
+      text={chosen.map((release) => release.name).join(", ") || null}
+      editable={editable}
     />
+  );
+  const params = { slug: workspace.slug, projectKey: project.key };
+  return (
+    <div className="flex items-start gap-2">
+      <div className="min-w-0 flex-1">
+        {editable ? (
+          <ReleasePicker
+            projectId={issue.project_id}
+            value={issue.release_ids}
+            onChange={(release_ids) => onChange({ release_ids })}
+            trigger={value}
+          />
+        ) : (
+          value
+        )}
+      </div>
+      {chosen.length > 0 && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          edge="end"
+          className="my-0.5 text-muted-foreground"
+          asChild
+        >
+          <Link
+            {...(only
+              ? {
+                  to: "/w/$slug/p/$projectKey/releases/$releaseId",
+                  params: { ...params, releaseId: only.id },
+                }
+              : { to: "/w/$slug/p/$projectKey/releases", params })}
+            aria-label={
+              only ? t("issues.release.open", { name: only.name }) : t("issues.release.openAll")
+            }
+          >
+            <ArrowRight aria-hidden="true" />
+          </Link>
+        </Button>
+      )}
+    </div>
   );
 }
 
