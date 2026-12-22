@@ -8,6 +8,7 @@ type Issue = {
   priority: string;
   label_ids: string[];
   description: string;
+  estimate: number | null;
 };
 type Status = { id: string; name: string };
 
@@ -29,6 +30,8 @@ test("writes an issue with the keyboard", async ({ page, api }) => {
   const dialog = page.getByRole("dialog", { name: "New issue" });
   await dialog.getByRole("button", { name: "Create issue" }).click();
   await expect(dialog.getByLabel("Title")).toBeFocused();
+  // Standards are off here, so nothing is offered.
+  await expect(dialog.getByRole("heading", { name: "What to do" })).toHaveCount(0);
   await dialog.getByLabel("Title").fill("Fix the grinder");
   await dialog.getByRole("button", { name: /^Priority/ }).click();
   await page.getByRole("option", { name: "High" }).click();
@@ -37,6 +40,7 @@ test("writes an issue with the keyboard", async ({ page, api }) => {
   await expect(card(page, "Fix the grinder")).toBeVisible();
   expect(await read(api, `${project.key}-1`)).toMatchObject({
     title: "Fix the grinder",
+    description: "",
     priority: "high",
   });
 });
@@ -187,4 +191,33 @@ test("adds a custom field and fills it in", async ({ page, api }) => {
   const fields = async () =>
     Object.values((await api.get<{ fields: object }>(`/issues/${key}`)).fields);
   await expect.poll(fields).toEqual(["Lever"]);
+});
+
+test("says what is wrong with a number", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { key } = await api.createIssue(project, "Count the cups");
+  await page.goto(`/w/${slug}/issue/${key}`);
+  const estimate = page.getByRole("textbox", { name: "Estimate" });
+  await estimate.fill("many");
+  await estimate.press("Enter");
+  await expect(page.getByText("Enter a number.")).toBeVisible();
+  await estimate.fill("2,5");
+  await estimate.press("Enter");
+  await expect(page.getByText("Enter a number.")).toHaveCount(0);
+  await expect.poll(async () => (await read(api, key)).estimate).toBe(2.5);
+});
+
+test("takes the # away from a key that was typed in full", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { key } = await api.createIssue(project, "Named elsewhere");
+  await page.goto(view(project, "board"));
+  await expect(card(page, "Named elsewhere")).toBeVisible();
+  await page.keyboard.press("c");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await dialog.getByLabel("Title").fill("Names it");
+  await dialog.getByRole("textbox", { name: "Description" }).click();
+  await page.keyboard.type(`See #${key} first`);
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await read(api, `${project.key}-2`)).description).toBe(`See ${key} first`);
 });

@@ -1,4 +1,4 @@
-import { Extension } from "@tiptap/core";
+import { Extension, InputRule } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
@@ -50,6 +50,16 @@ function decorate(doc: Node, issues: IssueRefs): Chips {
 /** Shows issue keys with the title and status of the issue. The text itself stays the key. */
 export const IssueChips = Extension.create({
   name: "issueChips",
+  // "#" opens the list of issues. Someone who types the whole key does not need it any more.
+  addInputRules: () => [
+    new InputRule({
+      find: /(?:^|\s)#[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*[\s.,;:!?)]$/,
+      handler: ({ state, range, match }) => {
+        const sign = range.from + match[0].indexOf("#");
+        state.tr.delete(sign, sign + 1);
+      },
+    }),
+  ],
   addProseMirrorPlugins: () => [
     new Plugin<Chips>({
       key: chipsKey,

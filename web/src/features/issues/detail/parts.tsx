@@ -146,16 +146,19 @@ export function InlineInput({
   id,
 }: InlineInputProps) {
   const [text, setText] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
+  const errorId = useId();
   const input = useRef<HTMLInputElement>(null);
   const invalid = text !== null && !isValid(text, { type, numeric, required });
 
   const finish = () => {
+    setTried(invalid);
     if (text === null || invalid) return;
     if (text.trim() !== value) onSave(text.trim());
     setText(null);
   };
 
-  return (
+  const field = (
     <Input
       ref={input}
       id={id}
@@ -163,6 +166,7 @@ export function InlineInput({
       inputMode={numeric ? "decimal" : undefined}
       aria-label={label}
       aria-invalid={invalid}
+      aria-describedby={tried && invalid ? errorId : undefined}
       placeholder={placeholder ?? t("common.none")}
       value={text ?? value}
       className="border-transparent hover:border-input dark:bg-transparent"
@@ -180,6 +184,17 @@ export function InlineInput({
         }
       }}
     />
+  );
+  const problem = !text?.trim() ? "empty" : numeric ? "number" : "url";
+  return (
+    <div className="grid min-w-0 flex-1">
+      {field}
+      {tried && invalid && (
+        <p id={errorId} role="alert" className="px-2.5 py-1 text-destructive text-xs">
+          {t(`issues.fields.invalid.${problem}`)}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -43,6 +43,7 @@ export const planning = {
   "sprint.startTitle": "Start {name}",
   "sprint.close": "Close sprint",
   "sprint.closeTitle": "Close {name}",
+  "sprint.closeDone": "No issue is open. A closed sprint cannot be changed.",
   "sprint.closeDescription": {
     one: "{count} issue is still open. A closed sprint cannot be changed.",
     other: "{count} issues are still open. A closed sprint cannot be changed.",

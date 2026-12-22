@@ -48,6 +48,7 @@ export const planning: Translation<typeof english> = {
   "sprint.startTitle": "{name} sprint'ini başlat",
   "sprint.close": "Sprint'i kapat",
   "sprint.closeTitle": "{name} sprint'ini kapat",
+  "sprint.closeDone": "Açık issue yok. Kapatılan sprint değiştirilemez.",
   "sprint.closeDescription": "{count} issue hâlâ açık. Kapatılan sprint değiştirilemez.",
   "sprint.moveOpen": "Açık issue'ları şuraya taşı",
   "sprint.noSprint": "Sprint yok",

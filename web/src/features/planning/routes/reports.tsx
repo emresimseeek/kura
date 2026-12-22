@@ -40,7 +40,9 @@ export default function ReportsRoute() {
         <EmptyState
           icon={ChartSpline}
           title={t("planning.report.emptyTitle")}
-          description={t("planning.report.emptyDescription")}
+          description={t(
+            project.sprints_enabled ? "planning.report.emptyDescription" : "planning.sprint.off",
+          )}
         />
       )}
       {sprint && (

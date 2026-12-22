@@ -156,7 +156,11 @@ export function CloseSprintDialog({
       open
       onOpenChange={(next) => !next && onClose()}
       title={t("planning.sprint.closeTitle", { name: sprint.name })}
-      description={t("planning.sprint.closeDescription", { count: open })}
+      description={
+        open > 0
+          ? t("planning.sprint.closeDescription", { count: open })
+          : t("planning.sprint.closeDone")
+      }
       confirmLabel={t("planning.sprint.close")}
       destructive={false}
       onConfirm={() =>

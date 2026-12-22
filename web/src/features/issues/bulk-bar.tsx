@@ -125,6 +125,8 @@ function DueDateDialog({
   const day = chosen === undefined ? (days.size === 1 ? first : null) : chosen;
   const dated = issues.filter((issue) => issue.due_date !== null).length;
   const count = day ? issues.length : dated;
+  /** Someone chose to have no date. Until then nothing is chosen. */
+  const removing = chosen === null && dated > 0;
 
   return (
     <ConfirmDialog
@@ -138,10 +140,12 @@ function DueDateDialog({
       description={
         day
           ? t("issues.bulk.dueSet", { count, date: formatDay(day) })
-          : t(dated > 0 ? "issues.bulk.dueClear" : "issues.bulk.dueChoose", { count })
+          : removing
+            ? t("issues.bulk.dueClear", { count })
+            : t("issues.bulk.dueChoose")
       }
-      confirmLabel={t(day || dated === 0 ? "issues.bulk.dueSubmit" : "issues.bulk.dueRemove")}
-      disabled={count === 0}
+      confirmLabel={t(removing ? "issues.bulk.dueRemove" : "issues.bulk.dueSubmit")}
+      disabled={!day && !removing}
       onConfirm={() => onConfirm(day ?? "")}
     >
       <DatePicker label={t("issues.field.due")} value={day} onChange={setChosen} />
