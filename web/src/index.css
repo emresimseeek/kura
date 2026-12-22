@@ -37,6 +37,23 @@
   }
 }
 
+/*
+ * The room at both edges of a screen: --gutter grows with the width of its content area, which is the
+ * content beside the sidebar or the open issue. The steps are those of @xl and @4xl. Whatever stands
+ * on an edge uses px-(--gutter), whatever reaches over it -mx-(--gutter).
+ */
+@utility content-area {
+  container-type: inline-size;
+  & > * {
+    @container (width >= 36rem) {
+      --gutter: 1.5rem;
+    }
+    @container (width >= 56rem) {
+      --gutter: 2rem;
+    }
+  }
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
 
@@ -48,6 +65,7 @@
 :root {
   color-scheme: light;
   --radius: 0.5rem;
+  --gutter: 1rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.191 0 0);
   --card: oklch(1 0 0);

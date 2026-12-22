@@ -9,6 +9,7 @@ import { Choice } from "@/components/choice";
 import { Frame } from "@/features/shell/frame";
 import { navItem } from "@/features/shell/nav-item";
 import { lastWorkspace } from "@/features/shell/scope";
+import { SidebarNav } from "@/features/shell/sidebar-nav";
 import { t } from "@/i18n";
 import { accountPages, adminPages, projectPages, type SettingsPage, workspacePages } from "./nav";
 
@@ -32,20 +33,17 @@ function SettingsMenu() {
 
   return (
     <>
-      <div className="flex h-11 shrink-0 items-center px-2">
+      <div className="flex h-11 shrink-0 items-center px-3">
         <Link to="/" className={navItem}>
           <ArrowLeft aria-hidden="true" />
           {t("settings.back")}
         </Link>
       </div>
-      <nav
-        aria-label={t("settings.menu")}
-        className="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto p-2"
-      >
+      <SidebarNav label={t("settings.menu")} className="grid grid-cols-1 gap-5">
         <Group title={t("settings.group.account")} pages={accountPages} />
         {workspace && <WorkspaceGroups workspace={workspace} workspaces={workspaces} />}
         {account.is_admin && <Group title={t("settings.group.admin")} pages={adminPages} />}
-      </nav>
+      </SidebarNav>
     </>
   );
 }
@@ -68,8 +66,8 @@ function WorkspaceGroups({
       <Group title={t("settings.group.workspace")} pages={workspacePages} params={params}>
         {workspaces.length > 1 && (
           <Choice
-            // The box stands on the edge of the icons above and below it.
-            className="mx-2 mb-1.5 w-[calc(100%-1rem)]"
+            // The box is as wide as the rows, its text stands on the edge of theirs.
+            className="mb-1.5 w-full px-[7px]"
             label={t("settings.chooseWorkspace")}
             value={workspace.slug}
             options={workspaces.map((item) => ({ value: item.slug, label: item.name }))}
@@ -86,8 +84,8 @@ function WorkspaceGroups({
           params={{ ...params, projectKey: project.key }}
         >
           <Choice
-            // The box stands on the edge of the icons above and below it.
-            className="mx-2 mb-1.5 w-[calc(100%-1rem)]"
+            // The box is as wide as the rows, its text stands on the edge of theirs.
+            className="mb-1.5 w-full px-[7px]"
             label={t("settings.chooseProject")}
             value={project.key}
             options={projects.map((item) => ({ value: item.key, label: item.name }))}

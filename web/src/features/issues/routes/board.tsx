@@ -336,7 +336,10 @@ function Board({
   return (
     <>
       {hidden > 0 && (
-        <p role="status" className="shrink-0 border-b px-4 py-1.5 text-muted-foreground text-xs">
+        <p
+          role="status"
+          className="shrink-0 border-b px-(--gutter) py-1.5 text-muted-foreground text-xs"
+        >
           {t("issues.board.inBacklog", { count: hidden })}{" "}
           <Link
             to="/w/$slug/p/$projectKey/backlog"
@@ -361,7 +364,7 @@ function Board({
         {/* As wide as the area, or as the narrowest columns when they need more. */}
         <div className="flex min-h-full min-w-min flex-col">
           <div
-            className="sticky top-0 z-20 grid gap-2 bg-background px-4 pt-4"
+            className="sticky top-0 z-20 grid gap-2 bg-background px-(--gutter) pt-4"
             style={{ gridTemplateColumns }}
           >
             {columns.map((status) => (
@@ -388,7 +391,7 @@ function Board({
               )}
               {!collapsed.has(lane.id) && (
                 <div
-                  className={cn("grid flex-1 gap-2 px-4 pb-4", !single && "pt-2")}
+                  className={cn("grid flex-1 gap-2 px-(--gutter) pb-(--gutter)", !single && "pt-2")}
                   style={{ gridTemplateColumns }}
                 >
                   {columns.map((status, column) => (

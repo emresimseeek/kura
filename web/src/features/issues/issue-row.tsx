@@ -71,7 +71,7 @@ export const IssueRow = memo(function IssueRow({
       data-issue-item={context ? undefined : ""}
       title={context ? t("issues.list.context") : undefined}
       className={cn(
-        "group/row relative flex h-9 items-center gap-4 border-b px-4 hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset pointer-coarse:h-11",
+        "group/row relative flex h-9 items-center gap-4 border-b px-(--gutter) hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset pointer-coarse:h-11",
         context && "text-muted-foreground",
         open && "bg-muted",
         selected && !context && "bg-primary/10 hover:bg-primary/15",

@@ -32,7 +32,7 @@ export function SettingsPage({ title, description, actions, wide, children }: Se
         ]}
         actions={actions}
       />
-      <Column className={wide ? "max-w-4xl" : undefined}>
+      <Column className={wide ? "max-w-[calc(54rem+2*var(--gutter))]" : undefined}>
         {description && <p className="max-w-prose text-muted-foreground">{description}</p>}
         {children}
       </Column>

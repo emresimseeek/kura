@@ -3,12 +3,13 @@ import { type ComponentProps, type ReactNode, useId } from "react";
 import { cn } from "@/lib/utils";
 
 /*
- * The edges of every screen. All content starts 16 px from the left edge of its area and ends 16 px
- * from the right one (px-4). What follows a leading icon starts at 40. Screens put these parts
- * together and set no side padding of their own.
+ * The edges of every screen. All content keeps the same distance from the left and the right edge of
+ * its area: px-(--gutter), which is 16, 24 or 32 px. What follows a leading icon starts 24 px further
+ * in. Screens put these parts together and set no side padding of their own.
  *
  * Widths belong to the content area, not to the window: narrow below @xl (576 px), wide from @4xl
- * (896 px). Frame and the issue panel are the containers.
+ * (896 px). Frame and the issue panel are such areas (content-area in index.css). Inside a page with
+ * a column of its own the gutter is used up and therefore 0.
  *
  * e2e/layout.spec.ts measures the edges. An element with data-edges sets them with its padding, and
  * data-edges="own" excepts something with edges of its own, such as the days of a calendar.
@@ -27,7 +28,7 @@ export function Actions({ className, ...props }: ComponentProps<"div">) {
 /** The bar below the header: on the left which items are shown, at the end how. */
 export function Toolbar({ children, end }: { children?: ReactNode; end?: ReactNode }) {
   return (
-    <div className="flex shrink-0 flex-wrap items-start gap-2 border-b px-4 py-2">
+    <div className="flex shrink-0 flex-wrap items-start gap-2 border-b px-(--gutter) py-2">
       {children}
       {end && <Actions>{end}</Actions>}
     </div>
@@ -37,7 +38,7 @@ export function Toolbar({ children, end }: { children?: ReactNode; end?: ReactNo
 /** One line below the toolbar for what belongs to this view alone, such as its month. */
 export function ViewLine({ children, end }: { children?: ReactNode; end?: ReactNode }) {
   return (
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-3 border-b px-(--gutter) py-0.5">
       {children}
       {end && <Actions>{end}</Actions>}
     </div>
@@ -74,7 +75,7 @@ export function GroupHeader({
     </>
   );
   return (
-    <div className={cn("flex h-9 items-center gap-3 border-b bg-muted px-4", className)}>
+    <div className={cn("flex h-9 items-center gap-3 border-b bg-muted px-(--gutter)", className)}>
       <h2 className="flex h-full min-w-0 font-medium">
         {onToggle ? (
           <button
@@ -104,7 +105,7 @@ const row =
   "flex min-h-9 min-w-0 items-center gap-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring active:bg-muted";
 
 /** A line of a list over the whole width of the screen. Give the list divide-y or the row border-b. */
-export const rowClass = `${row} w-full rounded-none px-4 focus-visible:ring-inset`;
+export const rowClass = `${row} w-full rounded-none px-(--gutter) focus-visible:ring-inset`;
 
 /** A line of a list inside a section. Its text stands on the edge, its fill 8 px outside. */
 export const innerRowClass = `${row} -mx-2 w-[calc(100%+1rem)] rounded-md px-2`;
@@ -159,7 +160,7 @@ export function Column({ className, ...props }: ComponentProps<"div">) {
     <div
       data-edges=""
       className={cn(
-        "mx-auto grid w-full max-w-[42rem] grid-cols-1 content-start gap-8 px-4 py-6 *:data-[slot=button]:justify-self-start",
+        "mx-auto grid w-full max-w-[calc(40rem+2*var(--gutter))] grid-cols-1 content-start gap-8 px-(--gutter) py-6 *:[--gutter:0px] *:data-[slot=button]:justify-self-start",
         className,
       )}
       {...props}
@@ -179,7 +180,7 @@ export function SplitPage({
 }: { head: ReactNode; side: ReactNode } & ComponentProps<"div">) {
   return (
     <div
-      className="mx-auto grid w-full max-w-[calc(72ch+2rem)] grid-cols-1 gap-x-8 gap-y-6 px-4 py-6 @4xl:max-w-[calc(72ch+22rem)] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]"
+      className="mx-auto grid w-full max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-x-8 gap-y-6 px-(--gutter) py-6 *:[--gutter:0px] @4xl:max-w-[calc(72ch+20rem+2*var(--gutter))] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]"
       {...props}
     >
       <div data-edges="" className="grid grid-cols-1 content-start gap-3">

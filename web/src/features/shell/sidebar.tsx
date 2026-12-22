@@ -33,6 +33,7 @@ import { CreateProjectDialog } from "./create-dialogs";
 import { navItem } from "./nav-item";
 import { projectViews } from "./project-views";
 import { useWorkspace } from "./scope";
+import { SidebarNav } from "./sidebar-nav";
 import { UserMenu } from "./user-menu";
 import { WorkspaceSwitcher } from "./workspace-switcher";
 
@@ -52,7 +53,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
 
   return (
     <>
-      <div className="flex h-11 shrink-0 items-center gap-1 px-4">
+      <div className="flex h-11 shrink-0 items-center gap-1 px-5">
         <LogoMark />
         <div className="min-w-0 flex-1">
           <WorkspaceSwitcher />
@@ -68,7 +69,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
           </IconButton>
         )}
       </div>
-      <nav aria-label={t("common.nav.main")} className="min-h-0 flex-1 overflow-y-auto p-2">
+      <SidebarNav label={t("common.nav.main")}>
         <ul className="grid gap-0.5">
           <li>
             <button
@@ -127,8 +128,8 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
           </li>
         </ul>
         <ProjectList />
-      </nav>
-      <div className="grid shrink-0 gap-0.5 border-t p-2">
+      </SidebarNav>
+      <div className="grid shrink-0 gap-0.5 border-t p-3">
         <Link to="/w/$slug/trash" params={params} className={navItem}>
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}

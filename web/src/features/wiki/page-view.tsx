@@ -47,7 +47,7 @@ export function PageView({ pageId }: { pageId: string }) {
   }
   if (page.isError) {
     return (
-      <div className="mx-auto max-w-[72ch] p-4">
+      <div className="mx-auto max-w-[calc(72ch+2*var(--gutter))] px-(--gutter) py-6 *:[--gutter:0px]">
         <ErrorState error={page.error} onRetry={() => void page.refetch()} />
         {lost && (
           <LostText
@@ -57,7 +57,7 @@ export function PageView({ pageId }: { pageId: string }) {
       </div>
     );
   }
-  return <TextSkeleton lines={10} className="mx-auto max-w-[72ch] p-6" />;
+  return <TextSkeleton lines={10} className="mx-auto max-w-[calc(72ch+2*var(--gutter))]" />;
 }
 
 /** Text that was typed here and cannot be saved, for copying it. */
@@ -122,7 +122,7 @@ function LoadedPage({ page }: { page: Page }) {
   };
 
   return (
-    <div className="flex flex-col gap-6 p-4 sm:p-6 xl:flex-row xl:items-start">
+    <div className="flex flex-col gap-6 px-(--gutter) py-6 xl:flex-row xl:items-start">
       <article className="grid min-w-0 flex-1 grid-cols-1 gap-4">
         <div className="mx-auto grid w-full max-w-[72ch] grid-cols-1 gap-4">
           {trashed && (
@@ -271,7 +271,7 @@ function LoadedPage({ page }: { page: Page }) {
       </article>
 
       {headings.length > 0 && (
-        <aside className="sticky top-4 w-48 shrink-0 max-xl:hidden">
+        <aside className="sticky top-6 w-48 shrink-0 max-xl:hidden">
           <Section title={t("wiki.outline.title")}>
             <ul>
               {headings.map((heading) => (

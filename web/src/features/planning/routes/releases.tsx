@@ -73,7 +73,7 @@ export default function ReleasesRoute() {
         disabled={!writable || (releases.data?.length ?? 0) < 2}
         onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
         className="divide-y"
-        rowClassName="px-4 py-2"
+        rowClassName="px-(--gutter) py-2"
       >
         {(release, handle) => {
           const shown = expanded === release.id;
@@ -148,7 +148,7 @@ function ReleaseDetail({ release }: { release: Release }) {
     release_id: [release.id],
   });
   return (
-    <div className="grid grid-cols-1 gap-3 py-3 pl-6">
+    <div className="grid grid-cols-1 gap-3 py-3 pl-6 [--gutter:0px]">
       {release.notes ? (
         <div className="max-w-prose">
           <Markdown value={release.notes} workspaceId={workspace.id} />

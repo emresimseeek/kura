@@ -91,7 +91,7 @@ export default function TrashRoute() {
               <GroupHeader title={heading} />
               <ul className="divide-y border-b">
                 {entries.map((entry) => (
-                  <li key={entry.id} className="flex min-h-9 items-center gap-2 px-4 py-1">
+                  <li key={entry.id} className="flex min-h-9 items-center gap-2 px-(--gutter) py-1">
                     <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                     {entry.key ? (
                       <button

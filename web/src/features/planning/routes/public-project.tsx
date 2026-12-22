@@ -25,7 +25,7 @@ export default function PublicProjectRoute() {
 
   if (project.data) return <Project project={project.data} />;
   return (
-    <main className="h-full">
+    <main className="content-area h-full">
       {project.isPending ? (
         <BoardSkeleton />
       ) : isApiError(project.error, "not_found") ? (
@@ -53,8 +53,8 @@ function Project({ project }: { project: PublicProject }) {
     void navigate({ to: route, params: { projectId: project.id }, search });
 
   return (
-    <main className="flex h-full flex-col">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-b px-4 py-3">
+    <main className="content-area flex h-full flex-col">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-b px-(--gutter) py-3">
         <Logo className="h-5" />
         <div className="min-w-0 max-w-prose flex-1">
           <h1 className="flex items-center gap-2 font-semibold text-lg tracking-tight">

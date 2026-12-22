@@ -130,7 +130,7 @@ export default function SearchRoute() {
                 <button
                   type="button"
                   onClick={() => open(hit)}
-                  className="flex h-9 w-full items-center gap-2 px-4 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  className="flex h-9 w-full items-center gap-2 px-(--gutter) text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
                   <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                   <span className="sr-only">{t(`planning.search.${hit.kind}`)}</span>

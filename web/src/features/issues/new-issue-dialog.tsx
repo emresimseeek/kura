@@ -376,7 +376,7 @@ function NewIssueForm({
       }}
       className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-4"
     >
-      <div className="-mx-4 grid content-start gap-3 overflow-y-auto px-4">
+      <div className="-mx-(--gutter) grid content-start gap-3 overflow-y-auto px-(--gutter)">
         <div className="flex min-w-0 gap-2">
           {picker}
           <TypePicker

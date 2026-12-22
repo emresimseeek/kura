@@ -226,7 +226,9 @@ export default function CalendarRoute() {
         {announcement}
       </p>
       {writable && (
-        <p className="px-4 pt-2 text-muted-foreground text-xs">{t("planning.calendar.hint")}</p>
+        <p className="px-(--gutter) pt-2 text-muted-foreground text-xs">
+          {t("planning.calendar.hint")}
+        </p>
       )}
       <CutOffNotice list={issues.data} />
       {issues.isPending && <ListSkeleton />}
@@ -264,7 +266,7 @@ export default function CalendarRoute() {
             />
           )}
           {/* Relative, so hidden texts scroll along and do not widen the page. */}
-          <div data-edges="own" className="relative overflow-x-auto">
+          <div className="relative mx-(--gutter) mt-3 overflow-x-auto rounded-lg border">
             <div className="min-w-2xl">
               <div className="grid grid-cols-7">
                 {days.slice(0, 7).map((day) => (
@@ -303,7 +305,7 @@ export default function CalendarRoute() {
             </div>
           </div>
           {undated.length > 0 && (
-            <section className="border-t px-4 py-3">
+            <section className="px-(--gutter) pt-6">
               <h2 className="mb-2 font-medium">
                 {t("planning.calendar.noDue", { count: undated.length })}
               </h2>
@@ -425,7 +427,8 @@ function Day({
       ref={setNodeRef}
       data-day={key}
       className={cn(
-        "border-r border-b px-2 pt-0.5",
+        "border-b px-2 pt-0.5",
+        column < 6 && "border-r",
         outside && "bg-muted/40",
         preview && "bg-accent",
       )}

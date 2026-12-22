@@ -103,7 +103,7 @@ function Overview({ data }: { data: NonNullable<ReturnType<typeof useHome>["data
   );
 
   return (
-    <div className="grid items-start gap-x-8 gap-y-6 py-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div className="grid items-start gap-x-8 gap-y-6 py-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div className="grid min-w-0 gap-6">
         <Section title={t("planning.home.next")} aside={myIssues}>
           {data.next.length === 0 ? (
@@ -147,7 +147,7 @@ function Overview({ data }: { data: NonNullable<ReturnType<typeof useHome>["data
                 <button
                   type="button"
                   onClick={() => open(item)}
-                  className="flex w-full min-w-0 items-center gap-3 px-4 py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted"
+                  className="flex w-full min-w-0 items-center gap-3 px-(--gutter) py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted"
                 >
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">
@@ -212,7 +212,7 @@ function Section({
   const id = useId();
   return (
     <section aria-labelledby={id} className="min-w-0">
-      <div className="flex items-baseline justify-between gap-3 border-b px-4 pb-1">
+      <div className="flex items-baseline justify-between gap-3 border-b px-(--gutter) pb-1">
         <h2 id={id} className="font-medium">
           {title}
         </h2>
@@ -224,7 +224,7 @@ function Section({
 }
 
 function Nothing({ children }: { children: ReactNode }) {
-  return <p className="px-4 py-2 text-muted-foreground">{children}</p>;
+  return <p className="px-(--gutter) py-2 text-muted-foreground">{children}</p>;
 }
 
 function IssueRows({ issues, lookup }: { issues: Issue[]; lookup: Lookup }) {
@@ -237,7 +237,7 @@ function IssueRows({ issues, lookup }: { issues: Issue[]; lookup: Lookup }) {
           <li key={issue.id}>
             <PanelLink
               issueKey={issue.key}
-              className="flex h-9 min-w-0 items-center gap-2 px-4 outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted"
+              className="flex h-9 min-w-0 items-center gap-2 px-(--gutter) outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted"
             >
               <PriorityIcon priority={issue.priority} className="size-4" />
               {status ? <StatusIcon status={status} /> : <span className="size-4 shrink-0" />}

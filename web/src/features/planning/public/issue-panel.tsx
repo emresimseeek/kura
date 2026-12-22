@@ -35,13 +35,13 @@ export function PublicIssuePanel({
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
       <SheetContent className="gap-0 overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
-        <div className="flex h-12 shrink-0 items-center px-4 text-muted-foreground text-xs">
+        <div className="flex h-12 shrink-0 items-center px-(--gutter) text-muted-foreground text-xs">
           <SheetDescription className="text-xs tabular-nums">
             {issue?.key ?? issueRef}
           </SheetDescription>
         </div>
         {issue ? (
-          <div className="grid grid-cols-1 gap-5 px-4 pb-8">
+          <div className="grid grid-cols-1 gap-5 px-(--gutter) pb-8">
             <SheetTitle className="break-words text-lg tracking-tight">{issue.title}</SheetTitle>
             <Properties project={project} issue={issue} issues={issues} lookup={lookup} />
             {detail.data?.description && <Markdown value={detail.data.description} />}

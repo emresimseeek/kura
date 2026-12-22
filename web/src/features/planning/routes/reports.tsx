@@ -46,7 +46,7 @@ export default function ReportsRoute() {
         />
       )}
       {sprint && (
-        <div className="grid max-w-4xl grid-cols-1 gap-8 p-4">
+        <div className="grid grid-cols-1 gap-8 px-(--gutter) py-6 *:[--gutter:0px]">
           <section className="grid min-w-0 grid-cols-1 gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-medium">{t("planning.report.burndown")}</h2>

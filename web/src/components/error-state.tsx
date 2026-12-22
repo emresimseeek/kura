@@ -19,7 +19,7 @@ export function ErrorState({ error, onRetry, title, messages, className }: Error
     <div
       role="alert"
       className={cn(
-        "flex flex-col items-center justify-center gap-1 px-4 py-12 text-center",
+        "flex flex-col items-center justify-center gap-1 px-(--gutter) py-12 text-center",
         className,
       )}
     >

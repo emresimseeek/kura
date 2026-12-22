@@ -20,7 +20,7 @@ export default function Start() {
   useDocumentTitle("");
 
   return (
-    <main className="mx-auto flex min-h-full max-w-lg flex-col justify-center px-4 py-12">
+    <main className="mx-auto flex min-h-full max-w-lg flex-col justify-center px-(--gutter) py-12">
       <EmptyState
         icon={Building2}
         title={t("common.workspace.emptyTitle")}

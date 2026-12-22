@@ -340,7 +340,7 @@ function SectionMenu({
 function EmptySection({ cell }: { cell: string }) {
   const { dragging } = useDropState(cell);
   return (
-    <p className="pointer-events-none absolute inset-0 flex items-center px-4 text-muted-foreground">
+    <p className="pointer-events-none absolute inset-0 flex items-center px-(--gutter) text-muted-foreground">
       {t(dragging ? "issues.backlog.dropHere" : "issues.backlog.emptySection")}
     </p>
   );

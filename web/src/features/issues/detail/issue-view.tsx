@@ -64,7 +64,7 @@ export function IssueView({ workspaceId, issueRef }: IssueViewProps) {
       />
     );
   }
-  return <TextSkeleton className="p-4" />;
+  return <TextSkeleton />;
 }
 
 function Loaded({

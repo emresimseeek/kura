@@ -6,7 +6,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { openIssue } from "@/features/issues";
 
 const rowClass =
-  "flex w-full min-w-0 items-center gap-3 rounded-none px-4 py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted";
+  "flex w-full min-w-0 items-center gap-3 rounded-none px-(--gutter) py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted";
 
 /** One thing that happened, which opens the issue or page. */
 export function EntryRow({

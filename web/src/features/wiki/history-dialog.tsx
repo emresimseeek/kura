@@ -41,7 +41,10 @@ export function HistoryDialog({ page, open, onOpenChange }: HistoryDialogProps) 
           <DialogDescription>{t("wiki.history.description")}</DialogDescription>
         </DialogHeader>
         {open && (
-          <Tabs defaultValue="versions" className="flex min-h-0 flex-1 flex-col gap-4">
+          <Tabs
+            defaultValue="versions"
+            className="flex min-h-0 flex-1 flex-col gap-4 [--gutter:0px]"
+          >
             <TabsList>
               <TabsTrigger value="versions">{t("wiki.history.versions")}</TabsTrigger>
               <TabsTrigger value="events">{t("wiki.history.events")}</TabsTrigger>

@@ -18,7 +18,7 @@ interface PublicViewProps {
 export function PublicBoard({ project, issues, lookup }: PublicViewProps) {
   const columns = groupBy(issues, (issue) => issue.status_id);
   return (
-    <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-4 pt-3">
+    <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto px-[calc(var(--gutter)-0.25rem)] pt-3">
       {project.statuses.map((status) => {
         const items = columns.get(status.id) ?? [];
         return (

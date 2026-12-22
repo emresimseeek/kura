@@ -81,13 +81,15 @@ export default function SprintsRoute() {
         if (group.length === 0) return null;
         return (
           <section key={state} className="mb-6">
-            <h2 className="border-b px-4 py-2 font-medium">{t(`planning.sprint.${state}`)}</h2>
+            <h2 className="border-b px-(--gutter) py-2 font-medium">
+              {t(`planning.sprint.${state}`)}
+            </h2>
             <SortableList
               items={group}
               disabled={!writable || state !== "planned" || group.length < 2}
               onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
               className="divide-y border-b"
-              rowClassName="flex flex-wrap items-center gap-3 px-4 py-2"
+              rowClassName="flex flex-wrap items-center gap-3 px-(--gutter) py-2"
             >
               {(sprint, handle) => (
                 <>

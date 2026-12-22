@@ -38,7 +38,7 @@ export function PublicList({
         "issue" in row ? (
           <IssueLine projectId={project.id} issue={row.issue} lookup={lookup} />
         ) : (
-          <h2 className="flex h-7 items-center gap-2 border-b bg-muted/40 px-4 font-medium text-xs">
+          <h2 className="flex h-7 items-center gap-2 border-b bg-muted/40 px-(--gutter) font-medium text-xs">
             <StatusIcon status={row.status} decorative className="size-3.5" />
             <span className="truncate">{row.status.name}</span>
             <span className="font-normal text-muted-foreground tabular-nums">
@@ -65,7 +65,7 @@ function IssueLine({
     <PublicIssueLink
       projectId={projectId}
       issueKey={issue.key}
-      className="flex h-9 items-center gap-2 rounded-none border-b px-4 hover:bg-muted/60 focus-visible:ring-inset active:bg-muted aria-[current]:bg-muted"
+      className="flex h-9 items-center gap-2 rounded-none border-b px-(--gutter) hover:bg-muted/60 focus-visible:ring-inset active:bg-muted aria-[current]:bg-muted"
     >
       <PriorityIcon priority={issue.priority} />
       <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums max-sm:hidden">

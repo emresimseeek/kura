@@ -74,7 +74,7 @@ export default function IssueLinkRoute() {
   }
 
   return (
-    <main className="mx-auto max-w-lg px-4 py-20">
+    <main className="mx-auto max-w-lg px-(--gutter) py-20">
       <h1 className="font-semibold text-lg tracking-tight">{t("common.issueLink.title")}</h1>
       <p className="mt-1 text-muted-foreground">
         {t("common.issueLink.description", { key: ref.toUpperCase() })}

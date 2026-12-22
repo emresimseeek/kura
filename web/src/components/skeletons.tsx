@@ -17,7 +17,7 @@ export function ListSkeleton({ rows = 8, className }: { rows?: number; className
   return (
     <Loading className={cn("divide-y", className)}>
       {range(rows).map((row) => (
-        <div key={row} className="flex h-9 items-center gap-3 px-4">
+        <div key={row} className="flex h-9 items-center gap-3 px-(--gutter)">
           <Skeleton className="size-4 rounded-full" />
           <Skeleton className="h-3" style={{ width: `${30 + ((row * 17) % 35)}%` }} />
           <Skeleton className="ml-auto h-3 w-16" />
@@ -29,7 +29,7 @@ export function ListSkeleton({ rows = 8, className }: { rows?: number; className
 
 export function BoardSkeleton({ columns = 4 }: { columns?: number }) {
   return (
-    <Loading className="flex h-full gap-2 overflow-hidden p-4">
+    <Loading className="flex h-full gap-2 overflow-hidden px-(--gutter) py-4">
       {range(columns).map((column) => (
         <div key={column} className="flex min-w-70 max-w-100 flex-1 flex-col gap-2">
           <Skeleton className="mb-1 h-4 w-24" />
@@ -57,7 +57,7 @@ export function FormSkeleton({ fields = 4 }: { fields?: number }) {
 
 export function TextSkeleton({ lines = 6, className }: { lines?: number; className?: string }) {
   return (
-    <Loading className={cn("flex flex-col gap-3 p-4", className)}>
+    <Loading className={cn("flex flex-col gap-3 px-(--gutter) py-6", className)}>
       <Skeleton className="mb-2 h-6 w-1/2" />
       {range(lines).map((line) => (
         <Skeleton key={line} className="h-3" style={{ width: `${70 + ((line * 13) % 30)}%` }} />

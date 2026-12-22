@@ -152,7 +152,9 @@ export default function TimelineRoute() {
         {announcement}
       </p>
       {writable && (
-        <p className="px-4 py-1 text-muted-foreground text-xs">{t("planning.timeline.hint")}</p>
+        <p className="px-(--gutter) pt-2 text-muted-foreground text-xs">
+          {t("planning.timeline.hint")}
+        </p>
       )}
       <CutOffNotice list={issues.data} />
       {issues.isPending && <ListSkeleton />}
@@ -179,7 +181,10 @@ export default function TimelineRoute() {
         />
       )}
       {rows.length > 0 && (
-        <div ref={scroller} data-edges="own" className="min-h-64 flex-1 overflow-auto border-t">
+        <div
+          ref={scroller}
+          className="mx-(--gutter) mt-3 mb-(--gutter) min-h-64 flex-1 overflow-auto rounded-lg border"
+        >
           <div className="relative w-max [--names:9rem] sm:[--names:20rem]">
             <div className="sticky top-0 z-20 flex h-10 border-b bg-background">
               <div className="sticky left-0 z-10 w-(--names) shrink-0 border-r bg-background" />

@@ -89,13 +89,17 @@ export default function WikiRoute() {
         <div
           className={
             pageId
-              ? "flex w-64 shrink-0 flex-col border-r max-lg:hidden"
-              : "flex w-64 shrink-0 flex-col border-r max-lg:w-full max-lg:border-r-0"
+              ? "flex w-[calc(14rem+2*var(--gutter))] shrink-0 flex-col border-r max-lg:hidden"
+              : "flex w-[calc(14rem+2*var(--gutter))] shrink-0 flex-col border-r max-lg:w-full max-lg:border-r-0"
           }
         >
           <PageTree currentId={pageId} />
         </div>
-        <div className={pageId ? "min-w-0 flex-1 overflow-y-auto" : "min-w-0 flex-1 max-lg:hidden"}>
+        <div
+          className={
+            pageId ? "min-w-0 flex-1 overflow-y-auto pb-8" : "min-w-0 flex-1 max-lg:hidden"
+          }
+        >
           {pageId ? (
             <PageView pageId={pageId} />
           ) : (

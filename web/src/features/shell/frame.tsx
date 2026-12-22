@@ -70,8 +70,11 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
             {sidebar}
           </SheetContent>
         </Sheet>
-        <div className="@container flex min-w-0 flex-1 flex-col">
-          <header data-edges="" className="flex h-11 shrink-0 items-center gap-2 border-b px-4">
+        <div className="content-area flex min-w-0 flex-1 flex-col">
+          <header
+            data-edges=""
+            className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter)"
+          >
             <Button
               variant="ghost"
               size="icon-sm"
@@ -95,7 +98,12 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
             <RunningTimer />
             <Actions ref={setActions} />
           </header>
-          <main id="content" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
+          <main
+            id="content"
+            tabIndex={-1}
+            // Room below the last line, except where a screen fills the height and scrolls by itself.
+            className="min-h-0 flex-1 overflow-y-auto outline-none not-has-[>.h-full]:pb-8"
+          >
             {children}
           </main>
         </div>

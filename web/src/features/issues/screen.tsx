@@ -89,7 +89,10 @@ export function NoIssues({
 export function CutOffNotice({ list }: { list: IssueList | undefined }) {
   if (!list || list.total <= list.items.length) return null;
   return (
-    <p role="status" className="shrink-0 border-b px-4 py-1.5 text-muted-foreground text-xs">
+    <p
+      role="status"
+      className="shrink-0 border-b px-(--gutter) py-1.5 text-muted-foreground text-xs"
+    >
       {t("issues.cutOff", { shown: list.items.length, total: list.total })}
     </p>
   );

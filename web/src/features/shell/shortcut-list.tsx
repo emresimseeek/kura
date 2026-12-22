@@ -92,7 +92,7 @@ function Content() {
         aria-label={t("shortcuts.title")}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs the keyboard
         tabIndex={0}
-        className="-mx-4 grid content-start gap-5 overflow-y-auto px-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="-mx-(--gutter) grid content-start gap-5 overflow-y-auto px-(--gutter) outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
         {groups.map(({ group, ids }) => (
           <div key={group}>
