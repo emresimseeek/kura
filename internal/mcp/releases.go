@@ -85,11 +85,18 @@ func (t *toolset) releases() {
 			if err != nil {
 				return nil, err
 			}
-			issues, err := c.s.Issues(ctx, c.a, p.WorkspaceID, service.IssueFilter{ProjectID: []string{p.ID}, ReleaseID: []string{r.ID}, Limit: maxReleaseTasks})
-			if err != nil {
-				return nil, err
+			// The counts of a release have the archived ones too.
+			var issues []service.Issue
+			total := 0
+			for _, archived := range []bool{false, true} {
+				found, err := c.s.Issues(ctx, c.a, p.WorkspaceID, service.IssueFilter{ProjectID: []string{p.ID}, ReleaseID: []string{r.ID},
+					Archived: archived, Limit: max(maxReleaseTasks-len(issues), 1)})
+				if err != nil {
+					return nil, err
+				}
+				issues, total = append(issues, found.Items...), total+found.Total
 			}
-			tasks, err := c.view(ctx, issues.Items)
+			tasks, err := c.view(ctx, issues[:min(len(issues), maxReleaseTasks)])
 			if err != nil {
 				return nil, err
 			}
@@ -99,7 +106,7 @@ func (t *toolset) releases() {
 				Draft string        `json:"draft_notes,omitempty"`
 				Tasks []releaseTask `json:"tasks"`
 				Total int           `json:"total"`
-			}{releaseView(r), r.Notes, "", []releaseTask{}, issues.Total}
+			}{releaseView(r), r.Notes, "", []releaseTask{}, total}
 			for _, t := range tasks {
 				out.Tasks = append(out.Tasks, releaseTask{t.Key, t.Title, t.Type, t.Status, t.Category})
 			}

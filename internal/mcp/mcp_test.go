@@ -267,7 +267,8 @@ func TestReleasesThroughTools(t *testing.T) {
 		use("list_tasks", map[string]any{"project": "NOVA", "release": "2.0"}, `"total":2`)
 		use("list_tasks", map[string]any{"project": "NOVA", "release": "none"}, `"total":0`)
 		use("update_task_status", map[string]any{"task_id": "NOVA-1", "status": "Done"})
-		use("get_release", map[string]any{"project": "NOVA", "release": "2.0", "draft_notes": true}, `"done_count":1`, "NOVA-1 One")
+		use("update_task", map[string]any{"task_id": "NOVA-1", "archived": true})
+		use("get_release", map[string]any{"project": "NOVA", "release": "2.0", "draft_notes": true}, `"done_count":1`, `"total":2`, `"key":"NOVA-1"`, "NOVA-1 One")
 
 		if text, ok := c.call("publish_release", map[string]any{"project": "NOVA", "release": "2.0", "move_open_to": "2.0"}); ok || !strings.Contains(text, "another planned release") {
 			t.Errorf("moving open tasks to the same release: %s", text)
