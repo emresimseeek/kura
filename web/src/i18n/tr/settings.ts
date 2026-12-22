@@ -367,6 +367,7 @@ export const settings: Translation<typeof english> = {
   "webhooks.events": "Olaylar",
   "webhooks.wakes":
     "Agent seçiliyken yalnızca bu agent'ın işe başlamasını gerektiren olaylar gönderilir.",
+  "webhooks.event.webhook.test": "Deneme",
   "webhooks.event.agent.assigned": "Agent atandı",
   "webhooks.event.agent.approval_needed": "Agent onay bekliyor",
   "webhooks.event.issue.created": "Issue oluşturuldu",

@@ -32,6 +32,7 @@ type Delivery struct {
 	ID            string  `db:"id" json:"id"`
 	WebhookID     string  `db:"webhook_id" json:"webhook_id"`
 	EventID       *string `db:"event_id" json:"event_id"`
+	Kind          string  `db:"-" json:"kind" doc:"The event it tells about"`
 	Payload       string  `db:"payload" json:"-"`
 	State         string  `db:"state" json:"state" enum:"pending,delivered,failed"`
 	Attempts      int     `db:"attempts" json:"attempts"`
@@ -245,6 +246,9 @@ func (s *Service) Deliveries(ctx context.Context, a Actor, webhookID string, in 
 	var out []Delivery
 	where := f.page(in.Before, in.Limit)
 	err := q.Select(ctx, &out, `SELECT * FROM webhook_deliveries WHERE `+where, f.args...)
+	for i := range out {
+		out[i].Kind = fromJSON[webhookPayload](out[i].Payload).Kind
+	}
 	return orEmpty(out), err
 }
 
@@ -291,6 +295,7 @@ func (s *Service) RetryDelivery(ctx context.Context, a Actor, id string) (Delive
 		q.AfterCommit(s.wakeJobs)
 		return q.Get(ctx, &d, `SELECT * FROM webhook_deliveries WHERE id = ?`, id)
 	})
+	d.Kind = fromJSON[webhookPayload](d.Payload).Kind
 	return d, err
 }
 
@@ -309,7 +314,7 @@ func (s *Service) TestWebhook(ctx context.Context, a Actor, id string) (Delivery
 	now := store.Now()
 	payload := webhookPayload{EventID: store.NewID(), Kind: "webhook.test", Actor: &a.UserID, SentAt: now,
 		WorkspaceID: w.WorkspaceID, ProjectID: w.ProjectID, Fields: []string{}}
-	d = Delivery{ID: store.NewID(), WebhookID: id, Payload: toJSON(payload), State: "failed", Attempts: 1, NextAttemptAt: now, CreatedAt: now,
+	d = Delivery{ID: store.NewID(), WebhookID: id, Kind: payload.Kind, Payload: toJSON(payload), State: "failed", Attempts: 1, NextAttemptAt: now, CreatedAt: now,
 		LastError: "The test was interrupted"}
 	// Stored as failed first, so that a crash does not send it again.
 	if err := q.Insert(ctx, "webhook_deliveries", "id, webhook_id, payload, state, attempts, next_attempt_at, last_error, created_at",

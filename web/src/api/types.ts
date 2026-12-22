@@ -1199,6 +1199,7 @@ export interface Delivery {
   webhook_id: string;
   /** null for a test. */
   event_id: string | null;
+  kind: WebhookKind | "webhook.test";
   state: "pending" | "delivered" | "failed";
   attempts: number;
   status_code: number | null;

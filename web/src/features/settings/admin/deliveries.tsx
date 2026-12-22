@@ -35,6 +35,7 @@ export function Deliveries({ webhookId }: { webhookId: string }) {
                 <RowText
                   title={`${t(`settings.webhooks.state.${delivery.state}`)}${delivery.status_code ? ` (${delivery.status_code})` : ""}`}
                   meta={[
+                    t(`settings.webhooks.event.${delivery.kind}`),
                     formatDateTime(delivery.created_at),
                     t("settings.webhooks.attempts", { count: delivery.attempts }),
                     delivery.last_error,

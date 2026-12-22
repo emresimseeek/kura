@@ -361,6 +361,7 @@ export const settings = {
   "webhooks.agent": "Agent",
   "webhooks.events": "Events",
   "webhooks.wakes": "With an agent chosen, only what gives this agent a reason to start is sent.",
+  "webhooks.event.webhook.test": "Test",
   "webhooks.event.agent.assigned": "Agent assigned",
   "webhooks.event.agent.approval_needed": "Agent needs approval",
   "webhooks.event.issue.created": "Issue created",
