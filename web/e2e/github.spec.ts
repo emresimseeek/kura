@@ -144,7 +144,8 @@ test("connects GitHub, takes over its releases and issues, and decides about tho
   await loaded(page);
   await page.getByRole("button", { name: "Take over issues" }).click();
   await page.getByRole("button", { name: "Take over 3 issues" }).click();
-  await expect(page.getByText(/^3 issues taken over/)).toBeVisible({ timeout: 30_000 });
+  // The other two wait for a look.
+  await expect(page.getByText(/^1 issue taken over/)).toBeVisible({ timeout: 30_000 });
 
   await page.goto(`/w/${slug}/p/ROC/list`);
   await expect(page.getByRole("link", { name: "Pay in two parts" })).toBeVisible();

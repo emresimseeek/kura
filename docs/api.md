@@ -1114,7 +1114,8 @@ written back to GitHub.
   its way. `wider_readers` warns that others will read the issues of a private repository, in a public project everybody. Another choice later only adds. Pull requests are never issues. A repository is read up to its first 10,000
   issues and pull requests; what changes or is opened from then on is always seen.
 - Taking over is quiet: no notification, no webhook, no agent is woken. Times stay those of GitHub, and an author is
-  `imported_name` unless a member signs in with the account. `issues_done` of `issues_total` says how far it is. What was declined
+  `imported_name` unless a member signs in with the account. `issues_done` of `issues_total` says how far it is; those that wait
+  for a look are not counted. What was declined
   or deleted here does not come back. Its end is one event `issue.taken_over` with their number in `/live`, not in the activity. A server that
   stops in between goes on where it was, and switching `follows_issues` off ends it.
 - Labels go by name. Those of `make_labels` are created, and others that the workspace lacks are left out. A milestone becomes the

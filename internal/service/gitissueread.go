@@ -535,6 +535,7 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 	// own says that a part which was changed here may have a later one at GitHub, also when
 	// that was so before. Then it stays offered until somebody decides.
 	own := !fresh && gi.differs()
+	counted := !fresh && gi.Place == "coming" && !gi.Outside
 	switch {
 	case fresh && (i == nil || unixMilli(i.CreatedAt) < h.From):
 		return false, nil
@@ -576,6 +577,9 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 		} else {
 			did = true
 			_, err = s.takeIssue(ctx, q, a, h, &gi, taking{Past: past})
+		}
+		if err == nil && counted && outside {
+			err = takesOneLess(ctx, q, h.Link)
 		}
 		if err != nil {
 			return false, err
@@ -806,6 +810,11 @@ func (r *issueRound) lookAt(ctx context.Context, id string, number int64) error 
 		}
 		q.AfterCommit(func() { r.v.touch(h.ID) })
 		if gi.Place == "waiting" || gi.Place == "coming" {
+			if gi.Place == "coming" && !gi.Outside {
+				if err := takesOneLess(ctx, q, h.Link); err != nil {
+					return err
+				}
+			}
 			return q.Exec(ctx, `DELETE FROM git_issues WHERE id = ?`, id)
 		}
 		if deref(gi.Gone) != string(fate) {
@@ -848,6 +857,12 @@ func (r *issueRound) takePast(ctx context.Context) error {
 		}
 	}
 	return r.DB.Q().Exec(ctx, `UPDATE project_repos SET issues_done = issues_total - (SELECT COUNT(*) FROM git_issues WHERE `+coming+`) WHERE id = ? AND issues_past = 'running'`, r.pr.ID, r.pr.ID)
+}
+
+// takesOneLess leaves an issue out of the number of a take-over: it waits for a look
+// because a stranger wrote it, or is gone at GitHub.
+func takesOneLess(ctx context.Context, q *store.Q, link string) error {
+	return q.Exec(ctx, `UPDATE project_repos SET issues_total = issues_total - 1 WHERE id = ? AND issues_past = 'running' AND issues_total > 0`, link)
 }
 
 // usePlaces puts issues below their parents, whichever of the two came first. A parent
