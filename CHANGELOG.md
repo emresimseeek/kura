@@ -6,6 +6,28 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
+  and date, with the numbers shown before. Labels, milestones, people and comments come along, nobody is notified, and
+  Kura writes nothing back. An issue says where it is from and when GitHub still has it open.
+- Titles and texts of such issues can be changed here; a later one from GitHub is then only offered, side by side. An
+  issue that is closed there is finished here by the rules of the project. "Take over completely" ends the connection
+  for one issue.
+- Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
+  somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there.
+  No list, search, export, key or agent sees them before, and later changes to them wait again.
+- A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
+  agents. Nothing is held back because of it.
+- "Duplicate of" in the menu of an issue links it to the one that goes on and finishes it in the same step, with the similar
+  ones on top of the list. Agents do the same with the relation `duplicates`.
+- The standard of an issue type can ask for proof before an issue is done, with four switches that are off at first: how it
+  was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
+  work. They hold for every way to done, also for agents, in bulk and when a pull request is merged. People can go
+  on with a reason, which stands in the history.
+- After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
+  button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
+
 ## [1.4.0] - 2026-12-23
 
 ### Added
@@ -26,32 +48,11 @@ All notable changes are listed here. The format follows
   screen.
 - A release says whether GitHub has it, as a draft or a pre-release, or no longer. When GitHub has other notes, both
   can be compared and taken over, and the menu opens the release form at GitHub, filled in.
-- A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
-  and date, with the numbers shown before. An issue says where it is from and when GitHub still has it open. Titles
-  and texts can be changed here; a later one from GitHub is then only offered, side by side. "Take over completely"
-  ends the connection for one issue.
-- Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
-  somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there.
 - Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
   build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
 - A JSON export says under which tag and address a release is public at GitHub.
-- A project can follow the issues of a GitHub repository, and take over those from before after a look at what will come. Labels,
-  milestones, people and comments come along, nobody is notified, and Kura writes nothing back. A title or text that you change
-  here stays, and an issue that is closed there is finished here by the rules of the project.
-- What people without write rights write on a public repository waits until somebody lets it in, declines it or names the issue
-  that says the same. No list, search, export, key or agent sees it before. Later changes to it wait again.
-- A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
-  agents. Nothing is held back because of it.
-- "Duplicate of" in the menu of an issue links it to the one that goes on and finishes it in the same step, with the similar
-  ones on top of the list. Agents do the same with the relation `duplicates`.
 - Search shows the sentence that was found, with the words marked, on its page and in the command menu.
   Agents get it too, so they can tell which result to open.
-- The standard of an issue type can ask for proof before an issue is done, with four switches that are off at first: how it
-  was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
-  work. They hold for every way to done, also for agents, in bulk and when a pull request is merged. People can go
-  on with a reason, which stands in the history.
-- After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
-  button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
 
 ### Changed
 
