@@ -226,7 +226,7 @@ func (t *toolset) discussion() {
 		Body    string `json:"body" jsonschema:"Markdown; [@Name](/u/USER_ID) mentions someone"`
 		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
 	}
-	add(t, "create_task_comment", adds, "Say what happened on a task: a result and how you checked it, a reason you stopped. Not for knowledge that others need later, that is a page.",
+	add(t, "create_task_comment", adds, "Say what happened on a task: a result and how you checked it, a reason you stopped.",
 		func(ctx context.Context, c *call, in add_) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
@@ -295,7 +295,7 @@ func (t *toolset) discussion() {
 		})
 
 	type feed struct {
-		Workspace string `json:"workspace,omitempty" jsonschema:"needed without a project or page when there are several"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project or page"`
 		Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
 		PageID    string `json:"page_id,omitempty" jsonschema:"only this wiki page"`
 		Before    string `json:"before,omitempty" jsonschema:"id of the last entry you have"`
@@ -446,11 +446,11 @@ func (t *toolset) discussion() {
 
 	type search struct {
 		Query     string `json:"query" jsonschema:"words, or a task key"`
-		Workspace string `json:"workspace,omitempty" jsonschema:"needed without a project when there are several"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
 		Project   string `json:"project,omitempty" jsonschema:"search only this project and its wiki"`
 		Kind      string `json:"kind,omitempty" jsonschema:"task, page or comment"`
 	}
-	add(t, "search", reads, "Find tasks, wiki pages and comments by words. Use it before you create a task or page.",
+	add(t, "search", reads, "Find tasks, wiki pages and comments by words.",
 		func(ctx context.Context, c *call, in search) (any, error) {
 			query := service.SearchInput{Q: in.Query, Kind: in.Kind}
 			switch in.Kind {

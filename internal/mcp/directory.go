@@ -177,7 +177,7 @@ func (c *call) workspaceViews(ctx context.Context) ([]workspace, error) {
 }
 
 type inWorkspace struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"needed when there are several"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"if there are several"`
 }
 
 func (t *toolset) directory() {

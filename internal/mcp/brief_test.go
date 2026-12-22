@@ -12,7 +12,8 @@ import (
 func large() taskDetail {
 	long := strings.Repeat("Çok \"uzun\"\n", 5000)
 	t := taskDetail{task: task{Title: strings.Repeat("t", 300)}, Description: long, Fields: map[string]any{"Notes": long, "Size": "S"},
-		Handover: &handover{By: "Ada", At: "now", Done: long, NotDone: "Little", Where: long, WatchOut: long}}
+		Handover: &handover{By: "Ada", At: "now", Done: long, NotDone: "Little", Where: long, WatchOut: long},
+		Question: &question{State: "answered", At: "now", Question: long, Answer: "Little"}}
 	for i := range 60 {
 		id := fmt.Sprint(i)
 		t.Children = append(t.Children, task{ID: id, Title: "Child"})
@@ -33,7 +34,7 @@ func TestBriefFits(t *testing.T) {
 		if size := jsonSize(out); size > maxBrief || size < maxBrief/2 {
 			t.Errorf("%v: %d bytes", wanted, size)
 		}
-		if len(out.Cut) != 10 || !strings.Contains(strings.Join(out.Cut, "\n"), "list_task_comments has all") {
+		if len(out.Cut) != 11 || !strings.Contains(strings.Join(out.Cut, "\n"), "list_task_comments has all") {
 			t.Errorf("%v: %d notes on what was cut: %q", wanted, len(out.Cut), out.Cut)
 		}
 		if !utf8.ValidString(out.Description) || !strings.HasSuffix(out.Description, "…") {
@@ -44,6 +45,9 @@ func TestBriefFits(t *testing.T) {
 		}
 		if h := out.Handover; h.NotDone != "Little" || h.Done == "" || h.Where == "" {
 			t.Errorf("%v: the handover note is %+v", wanted, h)
+		}
+		if x := out.Question; x.Answer != "Little" || x.Question == "" {
+			t.Errorf("%v: the question is %+v", wanted, x)
 		}
 	}
 	small := taskDetail{Description: "Short", Handover: &handover{Done: "All"}, Comments: []comment{{Body: "Good"}}}

@@ -59,7 +59,7 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim `held`, `none_ready`, `approval_needed` |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet` (with `missing`, see Standards) |
@@ -561,6 +561,9 @@ the whole request, so one PATCH can add what is missing and change the status.
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
 | POST `/issues/{issue}/claim`, `/projects/{id}/claim` | `{due_date?}` or none | Claim |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend`, `/issues/{issue}/agent/take-back` | | Issue |
+| POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` | Question |
+| POST `/questions/{id}/answer` | `{answer}` | Question |
+| POST `/questions/{id}/withdraw` | | Question |
 | GET, POST `/issues/{issue}/time` | `{note, started_at, seconds}` or `{note, start: true}` | TimeEntry[] |
 | POST `/time/{id}/stop`, PATCH, DELETE `/time/{id}` | `{note, started_at, seconds}` | TimeEntry |
 
@@ -606,8 +609,11 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   standard_missing: StandardMissing[]}
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
-  seconds_taken: number|null, handover: Handover|null, handover_count: number}
+  seconds_taken: number|null, handover: Handover|null, handover_count: number,
+  question: Question|null}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
+Question = {id, issue_id, asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
+  state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
 IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
 Claim = {issue: IssueDetail, already_held: null|{since, key: string|null, this_key: boolean, seen_at}}
@@ -689,7 +695,19 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   changes the issue, written at most once a minute. After `agent_quiet_minutes` without one, `working`
   becomes `quiet`, `agent.quiet` is written, and the reporter is told, or the people who manage the
   project when no person reported it. The next sign makes it `working` again without a word.
-  `waiting` stays until the question is answered or taken back.
+  `waiting` stays until the question is answered or taken back, and the time without a sign starts anew then.
+- An agent that needs a decision asks one question on the issue it has, with two to four ready answers
+  (`options`, 200 characters each), up to 1,000 characters for the question and 4,000 for the `explanation`, both in Markdown.
+  Its state becomes `waiting`, `agent.asked` is written, and those hear of it who are told about a quiet
+  agent, and whoever the question mentions.
+  - Only agents ask, and only the assignee; else 403 `forbidden`, 409 `held` or `wrong_state`. While a question is open
+    another one is 409 `question_open`.
+  - Only people with write access answer, with one of the `options` or any other text of up to 4,000 characters. The
+    answer becomes a comment below a quotation of the question (`comment_id`), the state goes back to `working`, `agent.answered`
+    is written, and the agent is woken as if it was assigned. Of two answers at once the second is 409 `wrong_state`.
+  - The agent that asked can take the question back (`withdraw`, writes `agent.withdrew`). When the issue is taken back,
+    finished or given to somebody else, its question is `closed` without an answer.
+  - `question` of an issue is the newest one, whatever became of it.
 - `resend` asks an agent again, from `queued`, `not_started` and `quiet`, and sets `queued`. `take-back`
   takes the issue from the agent in any state: no assignee, and back to the first `todo` status when it was in
   progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
@@ -749,7 +767,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 - Event kinds are `workspace`, `member`, `project`, `status`, `type`, `field`, `sprint`, `release`,
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
-  `agent.assigned`, `agent.approval_needed` and `agent.quiet`. In `.updated`, `field` is the name used in the
+  `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered` and `agent.withdrew`. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In
   `comment.created`, `new_value` is the comment ID.
@@ -1079,7 +1097,7 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 
 | Kind | Sent when |
 |---|---|
-| `agent.assigned` | An agent is to start: assigned, approved or resent |
+| `agent.assigned` | An agent is to start or go on: assigned, approved, resent, or its question was answered. Then `comment_id` is the answer |
 | `agent.approval_needed` | An agent was assigned and its owner has to approve |
 | `issue.created` | An issue was created, copies included |
 | `issue.assigned` | The assignee changed, also to nobody, or a new issue has one |
@@ -1100,7 +1118,7 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 - `project_id` limits a webhook to events of that project; without it the shared wiki is included.
 - `agent_id` makes the webhook a wake-up call for that agent. It can only have the kinds
   `agent.assigned`, `comment.created` and `mentioned` (422 `invalid`), and they then mean exactly this:
-  - `agent.assigned`: the agent was assigned to an issue, or its owner approved, or someone resent.
+  - `agent.assigned`: the agent was assigned to an issue, or its owner approved, or someone resent, or a person answered its question.
   - `comment.created`: a person commented on an issue assigned to the agent, done ones included. A
     comment by another agent does not count, so that two agents do not keep each other busy.
   - `mentioned`: a saved description, comment or published page newly names the agent, by a person or
@@ -1150,6 +1168,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `update_task_link` | `link_id, title?, state?` | write |
 | `delete_task_link` | `link_id` | delete |
 | `claim_task` | `task_id?, project?, workspace?, due_date?`; without `task_id` the next ready task of `project` | write |
+| `ask_question` | `task_id, workspace?, question, explanation?, options` or `task_id, workspace?, withdraw` | write |
 | `duplicate_task` | `task_id, workspace?, title?` | write |
 | `update_tasks` | `task_ids` (at most 100), `workspace?, status?, priority?, assignee?, sprint?, parent?, start_date?, due_date?, add_labels?, remove_labels?, archived?` | write |
 | `update_project` | `project, workspace?, name?, description?, icon?` | write |
@@ -1184,6 +1203,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` says that there is a note.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
+- `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
+  one of the task. `ask_question` answers `{question, next?}`; `next` says how to read the answer later.
 - `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.

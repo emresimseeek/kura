@@ -137,6 +137,13 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		write("ClaimNext", func(ctx context.Context, a Actor) error {
 			return ignore409(skip(s.ClaimNext(ctx, a, id, ClaimInput{})))
 		}),
+		write("AskQuestion", func(ctx context.Context, a Actor) error {
+			err := skip(s.AskQuestion(ctx, a, i, QuestionInput{Body: "Which?", Options: twoWays}))
+			if err != nil && strings.HasPrefix(err.Error(), "Only agents") {
+				err = nil
+			}
+			return ignore409(err)
+		}),
 		write("TakeBackAgent", func(ctx context.Context, a Actor) error { return ignore409(skip(s.TakeBackAgent(ctx, a, i))) }),
 		write("DuplicateIssue", func(ctx context.Context, a Actor) error { return skip(s.DuplicateIssue(ctx, a, i, nil)) }),
 		write("RestoreIssue", func(ctx context.Context, a Actor) error { return skip(s.RestoreIssue(ctx, a, f.trashed.ID)) }),

@@ -54,7 +54,7 @@ func (c *call) savedFilter(ctx context.Context, workspaceID, projectID, ref stri
 
 func (t *toolset) filters() {
 	type list struct {
-		Workspace string `json:"workspace,omitempty" jsonschema:"needed without a project when there are several"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
 		Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
 	}
 	// place turns the inputs into IDs. The project can be empty.
@@ -209,7 +209,7 @@ func (c *call) trash(ctx context.Context, workspace string) (any, error) {
 type either struct {
 	TaskID    string `json:"task_id,omitempty" jsonschema:"key or ID; or give page_id"`
 	PageID    string `json:"page_id,omitempty"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"only for an ambiguous key"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"for an ambiguous key"`
 }
 
 // taskOrPage settles which workspace a key means and that one of both is given.

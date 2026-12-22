@@ -188,6 +188,8 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.use(t, "update_task_status", obj{"task_id": ref, "status": "in progress"})
 	held := m.use(t, "claim_task", obj{"task_id": ref})
 	same(t, "a task that the agent has", held["already_held"].(obj)["this_key"], true)
+	// This is a key of a person. TestQuestion has what an agent can do.
+	m.refused(t, "forbidden", "ask_question", obj{"task_id": ref, "question": "Which one?", "options": []string{"Red", "Blue"}})
 	m.use(t, "update_task_assignee", obj{"task_id": ref, "assignee": w.callers[member].id})
 	m.refused(t, "held", "claim_task", obj{"task_id": ref})
 	m.use(t, "update_task_due_date", obj{"task_id": ref, "due_date": "2031-02-02"})

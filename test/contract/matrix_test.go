@@ -360,6 +360,17 @@ var cases = map[string]func(x *env) request{
 		path := x.issuePath()
 		return request{path: x.projectPath() + "/claim", watch: path}
 	},
+	"POST /issues/{issue}/questions": func(x *env) request {
+		return request{path: x.issuePath() + "/questions", body: whichOne}
+	},
+	"POST /questions/{id}/answer": func(x *env) request {
+		_, id := x.question(x.t)
+		return request{path: "/questions/" + id + "/answer", body: obj{"answer": "Red"}}
+	},
+	"POST /questions/{id}/withdraw": func(x *env) request {
+		_, id := x.question(x.t)
+		return get("/questions/" + id + "/withdraw")
+	},
 	"POST /issues/{issue}/agent/resend": func(x *env) request { return get(x.issuePath() + "/agent/resend") },
 	"GET /issues/{issue}/time": func(x *env) request {
 		path := x.issuePath() + "/time"
@@ -668,6 +679,17 @@ func (x *env) file() (string, string) {
 }
 
 // issueURL returns the ID of an address and the path of its issue.
+var whichOne = obj{"body": "Which one?", "explanation": "Both fit", "options": []string{"Red", "Blue"}}
+
+// question is one of the agent, on an issue that it has just taken.
+func (w *world) question(t *testing.T) (issuePath, id string) {
+	t.Helper()
+	issuePath = "/issues/" + str(w.admin.issue(t, w.proj, nil), "id")
+	agent := w.callers[agentKey]
+	agent.must(t, "POST", issuePath+"/claim", nil)
+	return issuePath, str(agent.object(t, "POST", issuePath+"/questions", whichOne, "Question"), "id")
+}
+
 func (x *env) issueURL() (string, string) {
 	issue := x.issuePath()
 	return str(x.by.object(x.t, "POST", issue+"/urls", obj{"url": "https://example.com/doc", "title": "Doc"}, "IssueUrl"), "id"), issue

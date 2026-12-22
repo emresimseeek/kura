@@ -195,6 +195,9 @@ func TestEveryTool(t *testing.T) {
 		// With every right, each tool does its work. What deletes comes last.
 		slices.SortStableFunc(all, func(a, b *sdk.Tool) int { return last(a.Name) - last(b.Name) })
 		for _, tool := range all {
+			if tool.Name == "ask_question" {
+				continue // For agents only, see TestAskQuestion.
+			}
 			if text, ok := full.call(tool.Name, w.argsFor(tool)); !ok {
 				t.Errorf("%s says %s", tool.Name, text)
 			}
@@ -493,5 +496,32 @@ func TestBriefThroughTools(t *testing.T) {
 		if text, ok := c.call("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"everything"}}); ok || !strings.Contains(text, "include can have") {
 			t.Errorf("an unknown part: %s", text)
 		}
+	})
+}
+
+func TestAskQuestion(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		bot := must(w.CreateAgent(ctx, w.owner, w.ws, "Bot"))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.User.ID, Scopes: []string{"read", "write"}})
+		use := func(name string, args map[string]any, good bool, want, not string) {
+			t.Helper()
+			text, ok := c.call(name, args)
+			text = strings.ReplaceAll(text, `\"`, `"`)
+			if ok != good || !strings.Contains(text, want) || not != "" && strings.Contains(text, not) {
+				t.Errorf("%s says %s, want %s and not %s", name, text, want, not)
+			}
+		}
+		ask := map[string]any{"task_id": "NOVA-1", "question": "Which one?", "explanation": "Both work", "options": []string{"Red", "Blue"}}
+		use("ask_question", ask, false, "Claim it first", "")
+		use("claim_task", map[string]any{"task_id": "NOVA-1"}, true, `"agent_state":"working"`, `"question"`)
+		use("ask_question", map[string]any{"task_id": "NOVA-1", "withdraw": true}, false, "has no question", "")
+		use("ask_question", ask, true, "Nobody wakes you", "")
+		use("ask_question", ask, false, "with withdraw takes it back", "")
+		use("ask_question", map[string]any{"task_id": "NOVA-1", "withdraw": true}, true, `"state":"withdrawn"`, "Nobody wakes you")
+		use("ask_question", ask, true, `"options":["Red","Blue"]`, "")
+		x := must(w.Issue(ctx, w.owner, "NOVA-1"))(t).Question
+		must(w.AnswerQuestion(ctx, w.owner, x.ID, "Green"))(t)
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"answer":"Green"`, "Both work")
 	})
 }

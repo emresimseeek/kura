@@ -277,8 +277,8 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 
 // TaskRef names a task in the input of a tool.
 type TaskRef struct {
-	TaskID    string `json:"task_id" jsonschema:"key such as NOVA-12, or ID"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"only for an ambiguous key"`
+	TaskID    string `json:"task_id" jsonschema:"key or ID"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"for an ambiguous key"`
 }
 
 // task loads the task that ref names and settles which workspace keys mean.
@@ -425,7 +425,7 @@ func (c *call) set(ctx context.Context, ref TaskRef, f taskFields) (any, error) 
 }
 
 type listTasks struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"needed without a project when there are several"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project"`
 	Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
 	Filter    string `json:"filter,omitempty" jsonschema:"saved filter to start from, name or ID; what you give here replaces its values"`
 	Query     string `json:"query,omitempty" jsonschema:"words from the title or description, or a key"`
@@ -708,7 +708,7 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 }
 
 func (t *toolset) tasks() {
-	add(t, "list_tasks", reads, "Find tasks by status, assignee, sprint, release, dates and more: your own work with assignee me, what to plan with category backlog. To look for words in comments and pages too, use search.",
+	add(t, "list_tasks", reads, "Find tasks by status, assignee, sprint, release, dates and more: your own work with assignee me, what to plan with category backlog.",
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
 	type getTask struct {
@@ -725,7 +725,7 @@ func (t *toolset) tasks() {
 	add(t, "get_task", reads, "Read one task with description, releases, subtasks, relations, linked pages, pull requests and files. With include the answer stays within 12 KB, and cut says what is shortened and how to read it.", get)
 	type byKey struct {
 		TicketID  string `json:"ticket_id" jsonschema:"key such as NOVA-12"`
-		Workspace string `json:"workspace,omitempty" jsonschema:"only for an ambiguous key"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"for an ambiguous key"`
 	}
 	add(t, "get_task_by_ticket_id", reads, "get_task without include, by key.",
 		func(ctx context.Context, c *call, in byKey) (any, error) {
@@ -775,7 +775,7 @@ func (t *toolset) tasks() {
 		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Change one task: any fields in one call, only those given change. Leave a handover when you stop before it is done, together with assignee none if you give it back. Send revision when you rewrite title or description; edits or section change a part of the description. For the same change on several tasks use update_tasks.",
+	add(t, "update_task", changes, "Change one task: any fields in one call, only those given change. Leave a handover when you stop before it is done, together with assignee none if you give it back. Send revision when you rewrite title or description; edits or section change a part of the description.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			return c.update(ctx, in.TaskRef, func(_ service.IssueDetail, p service.Project) (service.IssueInput, error) {
 				input, err := c.input(ctx, p, in.taskFields)
@@ -805,7 +805,7 @@ func (t *toolset) tasks() {
 
 	type updateMany struct {
 		TaskIDs   []string `json:"task_ids" jsonschema:"keys or IDs, at most 100"`
-		Workspace string   `json:"workspace,omitempty" jsonschema:"only for ambiguous keys"`
+		Workspace string   `json:"workspace,omitempty" jsonschema:"for ambiguous keys"`
 		Status    *string  `json:"status,omitempty"`
 		Priority  *string  `json:"priority,omitempty"`
 		Assignee  *string  `json:"assignee,omitempty"`

@@ -218,3 +218,21 @@ func TestAgentApproval(t *testing.T) {
 	_, path = assign(author)
 	same(t, "assignee after taking it back", author.object(t, "POST", path+"/agent/take-back", nil, "Issue")["assignee_id"], nil)
 }
+
+func TestQuestion(t *testing.T) {
+	w := getWorld(t)
+	agent, person := w.callers[agentKey], w.callers[member]
+	path, one := w.question(t)
+	same(t, "state of the issue", person.getIssue(t, path[len("/issues/"):])["agent_state"], "waiting")
+	person.send(t, "POST", path+"/questions", whichOne).refused(t, 403, "forbidden")
+	agent.send(t, "POST", path+"/questions", whichOne).refused(t, 409, "question_open")
+	agent.send(t, "POST", "/questions/"+one+"/answer", obj{"answer": "Red"}).refused(t, 403, "forbidden")
+	person.send(t, "POST", "/questions/"+one+"/withdraw", nil).refused(t, 403, "forbidden")
+	answered := person.object(t, "POST", "/questions/"+one+"/answer", obj{"answer": "Green"}, "Question")
+	same(t, "answer", []any{answered["state"], answered["answer"], answered["answered_by"]}, []any{"answered", "Green", person.id})
+	person.send(t, "POST", "/questions/"+one+"/answer", obj{"answer": "Red"}).refused(t, 409, "wrong_state")
+	issue := person.getIssue(t, path[len("/issues/"):])
+	same(t, "the issue", []any{issue["agent_state"], issue["question"].(obj)["id"], issue["comment_count"]}, []any{"working", one, 1})
+	two := agent.object(t, "POST", path+"/questions", whichOne, "Question")
+	same(t, "taken back", agent.object(t, "POST", "/questions/"+str(two, "id")+"/withdraw", nil, "Question")["state"], "withdrawn")
+}

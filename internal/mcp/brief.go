@@ -19,7 +19,7 @@ const (
 	// to include something.
 	maxBrief = 12_000
 	// notesRoom is what is kept free to name what was cut.
-	notesRoom = 900
+	notesRoom = 980
 	// minText is the shortest start of a text that is still of use.
 	minText = 80
 )

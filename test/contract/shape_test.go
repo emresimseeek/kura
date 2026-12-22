@@ -581,6 +581,7 @@ var fieldTypes = map[string]string{
 	"Sprint.started_at":          "time|null",
 	"Release.project_id":         "id",
 	"Handover.issue_id":          "id",
+	"Question.issue_id":          "id",
 	"Revision.page_id":           "id",
 	"Delivery.state":             `"pending"|"delivered"|"failed"`,
 	"AdminUser.last_seen_at":     "time|null",

@@ -51,7 +51,7 @@ func (t *toolset) releases() {
 		inProject
 		State string `json:"state,omitempty" jsonschema:"planned, released or archived"`
 	}
-	add(t, "list_releases", reads, "Releases of a project with state, date and progress. A release is a version you ship; use it to see what ships next or what a version was.",
+	add(t, "list_releases", reads, "Releases of a project with state, date and progress. Use it to see what ships next or what a version was.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -173,7 +173,7 @@ func (t *toolset) releases() {
 		releaseTasks
 		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned release for unfinished tasks, or none; absent keeps them"`
 	}
-	add(t, "publish_release", changes, "Mark a version as released right after it shipped, in one call: finds or makes the release, adds tasks, writes notes, sets the date and tells webhooks. Calling it again changes nothing. Do not use it to plan.",
+	add(t, "publish_release", changes, "Mark a version as released right after it shipped, in one call: finds or makes the release, adds tasks, writes notes, sets the date and tells webhooks. Calling it again changes nothing.",
 		func(ctx context.Context, c *call, in publish) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

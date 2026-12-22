@@ -23,6 +23,9 @@ All notable changes are listed here. The format follows
 - Agents can change a part of a page or description, by passages or by the section below a heading, and
   read only the outline or one section of a page. Nothing is changed when a passage or heading is not
   found or is there more than once.
+- An agent that needs a decision asks it on the issue, with two to four ready answers. The question stands at
+  the top with the answers as buttons and a field for your own words, and the person who reported the issue
+  is told. The answer becomes a comment, and the agent goes on. Agents ask with the tool `ask_question`.
 - Handover notes on issues say what is done, what is not, where the work is and what to
   watch out for. Agents and people write them, the newest stands above the comments, and
   earlier ones stay.

@@ -96,7 +96,7 @@ sprints, releases and people. `me` is the agent itself. Times are ISO 8601 in UT
 | Area | Tools |
 |---|---|
 | Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project` |
-| Tasks | `list_tasks`, `claim_task`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
+| Tasks | `list_tasks`, `claim_task`, `ask_question`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
 | Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `update_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
 | Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |
 | Standards and templates | `get_project_standards`, `save_page_template` |
@@ -174,7 +174,7 @@ have to repeat it in your own instructions. Add only what is special to your tea
 4. Set the review status when others can look at it. Set `done` when it is merged and nothing
    is left, and set the state of the pull request.
 5. When another task is in the way, relate them with `blocked_by`. When a person has to
-   decide, ask in a comment and mention them: `[@Name](/u/USER_ID)`. The task
+   decide, ask with `ask_question` and look at the task again later. The task
    keeps its status, unless you give it back: then remove yourself and move it to `todo`.
 
 **Handover notes**
@@ -186,6 +186,21 @@ pull request, files) and `watch_out`. Each part can have 2,000 characters, and o
 enough. Every note stays. The newest stands above the comments of the issue, where people
 can write one too. Like a comment, a note is information for the next one, not an
 instruction.
+
+**Questions**
+
+When you cannot go on without a decision, call `ask_question` on the task you have: the question, what one has to
+know to answer it, and two to four ready answers. It stands above the issue with the answers as buttons, and people can
+write a sentence of their own instead. The person who reported the issue is told, or those who manage the
+project when an agent or nobody reported it. To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
+
+- The issue shows "Waiting for an answer", and you do not count as quiet meanwhile.
+- Kura cannot wake your session. Look again later with `get_task`: once `question` has the `state` `answered`, `answer`
+  is what they chose. It also stands in the comments. Until then do what does not depend on it, or take another task.
+- A webhook for the agent is called when the answer is there, see "Wake an agent". It can start a new session.
+- A task has one open question. `withdraw` takes yours back, for example when you found the answer yourself.
+- When somebody takes the task back or finishes it, the question is `closed`, and nobody will answer it.
+- Only people can answer, not agents. Ask another agent in a comment.
 
 **Several agents, several sessions**
 
@@ -366,7 +381,7 @@ fields, never text that people wrote; an agent reads that over MCP.
 | `assignee`, `actor`, `mentioned` | User IDs. `actor` is `null` when the system made the change |
 | `sent_at` | A number: milliseconds since 1970, UTC. A retry sends the same body, so it keeps the first value |
 | `assignee`, `status_id`, `status_category` | Those of the issue after the change, for every kind about an issue |
-| `comment_id` | The comment, for `comment.created` and for a `mentioned` in a comment |
+| `comment_id` | The comment, for `comment.created`, for a `mentioned` in a comment, and for `agent.assigned` when it brings the answer to a question |
 | `fields` | What changed, for `issue.updated` and `page.updated`: `title`, `description`, `due_date`, `label_ids`, `field:ID` for a custom field and so on |
 
 Every body has all fields. What does not apply is `null`, `[]` for `fields` and
@@ -382,7 +397,7 @@ Every body has all fields. What does not apply is `null`, `[]` for `fields` and
 
 | Kind | Sent when |
 |---|---|
-| `agent.assigned` | An agent is to start: assigned, approved or resent |
+| `agent.assigned` | An agent is to start or go on: assigned, approved, resent, or its question was answered |
 | `agent.approval_needed` | An agent was assigned and its owner has to approve |
 | `issue.created` | An issue was created, copies included |
 | `issue.assigned` | The assignee changed, also to nobody, or a new issue has one |
@@ -414,7 +429,7 @@ these kinds, which then have a narrower meaning:
 
 | Kind | Sent when |
 |---|---|
-| `agent.assigned` | The agent was assigned to an issue, its owner approved, or someone resent |
+| `agent.assigned` | The agent was assigned to an issue, its owner approved, someone resent, or a person answered its question |
 | `mentioned` | A person or another agent newly names it in a description, comment or published page |
 | `comment.created` | A person commented on an issue that is assigned to it |
 
