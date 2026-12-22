@@ -277,7 +277,7 @@ export const planning: Translation<typeof english> = {
   "inbox.reopened": "yeniden açıldı",
   "inbox.assigned": "atama yaptı",
   "inbox.status": "durumu değiştirdi",
-  "inbox.moved": "pull request'ler {count} issue'nun durumunu değiştirdi",
+  "inbox.moved": "{count} issue pull request ile ilerledi",
   "inbox.approval": "onayını bekliyor",
   "inbox.quiet": "agent'ından ses çıkmıyor",
   "inbox.asked": "bir soru sordu",
