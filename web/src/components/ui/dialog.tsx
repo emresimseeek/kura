@@ -49,7 +49,6 @@ function DialogContent({
   children,
   showCloseButton = true,
   instant = false,
-  onOpenAutoFocus,
   onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
@@ -57,7 +56,7 @@ function DialogContent({
   /** Opens and closes without motion, for dialogs that a key press opens. */
   instant?: boolean;
 }) {
-  const focus = useReturnFocus({ onOpenAutoFocus, onCloseAutoFocus });
+  const focus = useReturnFocus(onCloseAutoFocus);
   return (
     <DialogPortal>
       <DialogOverlay className={cn(instant && "duration-0")} />

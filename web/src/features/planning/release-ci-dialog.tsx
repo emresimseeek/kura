@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { focusContent } from "@/components/ui/return-focus";
 import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { releaseWorkflow } from "./release-data";
@@ -20,7 +21,7 @@ export function ReleaseCiDialog({ onClose }: { onClose: () => void }) {
   const workflow = releaseWorkflow(address.href, project.key);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-3xl">
+      <DialogContent className="sm:max-w-3xl" onOpenAutoFocus={focusContent}>
         <DialogHeader>
           <DialogTitle>{t("planning.release.ciTitle", { project: project.key })}</DialogTitle>
           <DialogDescription>{t("planning.release.ciDescription")}</DialogDescription>

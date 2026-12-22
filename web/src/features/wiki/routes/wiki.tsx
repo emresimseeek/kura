@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import { focusContent } from "@/components/ui/return-focus";
 import {
   Sheet,
   SheetContent,
@@ -107,11 +108,7 @@ export default function WikiRoute() {
           side="left"
           showCloseButton={false}
           className="w-72 gap-0 p-0"
-          // Otherwise the first button is chosen and shows its tooltip.
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
-          }}
+          onOpenAutoFocus={focusContent}
         >
           <SheetHeader className="sr-only">
             <SheetTitle>{t("wiki.tree.title")}</SheetTitle>
