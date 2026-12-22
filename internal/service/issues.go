@@ -35,14 +35,17 @@ type Issue struct {
 	StartDate   *string  `db:"start_date" json:"start_date"`
 	DueDate     *string  `db:"due_date" json:"due_date"`
 	Recurrence  *string  `db:"recurrence" json:"recurrence"`
-	AgentState  *string  `db:"agent_state" json:"agent_state" enum:"needs_approval,queued,working,not_started"`
-	Rank        string   `db:"rank" json:"rank"`
-	Revision    int64    `db:"revision" json:"revision"`
-	ResolvedAt  *int64   `db:"resolved_at" json:"resolved_at"`
-	ArchivedAt  *int64   `db:"archived_at" json:"archived_at"`
-	DeletedAt   *int64   `db:"deleted_at" json:"deleted_at"`
-	CreatedAt   int64    `db:"created_at" json:"created_at"`
-	UpdatedAt   int64    `db:"updated_at" json:"updated_at"`
+	// RecurrenceDay is the day of the month that Recurrence is for, while the
+	// issue is due on the last day of a shorter month.
+	RecurrenceDay *int    `db:"recurrence_day" json:"-"`
+	AgentState    *string `db:"agent_state" json:"agent_state" enum:"needs_approval,queued,working,not_started"`
+	Rank          string  `db:"rank" json:"rank"`
+	Revision      int64   `db:"revision" json:"revision"`
+	ResolvedAt    *int64  `db:"resolved_at" json:"resolved_at"`
+	ArchivedAt    *int64  `db:"archived_at" json:"archived_at"`
+	DeletedAt     *int64  `db:"deleted_at" json:"deleted_at"`
+	CreatedAt     int64   `db:"created_at" json:"created_at"`
+	UpdatedAt     int64   `db:"updated_at" json:"updated_at"`
 
 	LabelsRaw        string         `db:"labels_raw" json:"-"`
 	LabelIDs         []string       `db:"-" json:"label_ids"`
@@ -95,7 +98,7 @@ const partColumns = `(SELECT COALESCE(string_agg(il.label_id, ','), '') FROM iss
 	(SELECT COALESCE(string_agg('"' || v.field_id || '":' || v.value, ','), '') FROM custom_field_values v WHERE v.issue_id = i.id) AS fields_raw`
 
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.title,
-	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.agent_state, i.rank, i.revision,
+	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,
@@ -997,6 +1000,9 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		}
 		is.Recurrence = optional(*in.Recurrence)
 	}
+	if deref(is.Recurrence) != deref(before.Recurrence) || is.repeatsFrom() != before.repeatsFrom() {
+		is.RecurrenceDay = nil
+	}
 	if in.Archived != nil && *in.Archived != (is.ArchivedAt != nil) {
 		is.ArchivedAt = nil
 		if *in.Archived {
@@ -1323,9 +1329,9 @@ func insertIssue(ctx context.Context, q *store.Q, p Project, is *Issue) error {
 	}
 	is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	return q.Insert(ctx, "issues", `id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id,
-		estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done`,
+		estimate, start_date, due_date, recurrence, recurrence_day, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done`,
 		is.ID, is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.SprintID, is.Title, is.Description, is.Priority, is.AssigneeID, is.ReporterID,
-		is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, is.Revision, is.ResolvedAt, is.ArchivedAt, now, now, is.ChecklistTotal, is.ChecklistDone)
+		is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.Rank, is.Revision, is.ResolvedAt, is.ArchivedAt, now, now, is.ChecklistTotal, is.ChecklistDone)
 }
 
 func indexIssue(ctx context.Context, q *store.Q, p Project, is Issue) error {
@@ -1458,10 +1464,10 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		return errStale
 	}
 	resolved := before.ResolvedAt == nil && is.ResolvedAt != nil
-	rule := is.Recurrence
+	rule, day := is.Recurrence, is.RecurrenceDay
 	if resolved {
 		// The rule moves on to the next copy, so reopening does not make another.
-		is.Recurrence = nil
+		is.Recurrence, is.RecurrenceDay = nil, nil
 	}
 	events := issueChanges(p, before, *is)
 	parts, err := s.setIssueParts(ctx, q, p, *is, in, false)
@@ -1480,9 +1486,9 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	}
 	is.UpdatedAt = store.Now()
 	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,
-		start_date = ?, due_date = ?, recurrence = ?, checklist_total = ?, checklist_done = ?, revision = ?, resolved_at = ?, archived_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
+		start_date = ?, due_date = ?, recurrence = ?, recurrence_day = ?, checklist_total = ?, checklist_done = ?, revision = ?, resolved_at = ?, archived_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
 		is.TypeID, is.StatusID, is.SprintID, is.Title, is.Description, is.Priority, is.AssigneeID, is.Estimate,
-		is.StartDate, is.DueDate, is.Recurrence, is.ChecklistTotal, is.ChecklistDone, is.Revision, is.ResolvedAt, is.ArchivedAt, is.StandardMissing, is.UpdatedAt, is.ID); err != nil {
+		is.StartDate, is.DueDate, is.Recurrence, is.RecurrenceDay, is.ChecklistTotal, is.ChecklistDone, is.Revision, is.ResolvedAt, is.ArchivedAt, is.StandardMissing, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
 	if before.ArchivedAt == nil && is.ArchivedAt != nil {
@@ -1523,16 +1529,23 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		return err
 	}
 	if resolved && rule != nil {
-		return s.repeatIssue(ctx, q, a, p, *is, *rule)
+		return s.repeatIssue(ctx, q, a, p, *is, *rule, day)
 	}
 	return nil
 }
 
+// repeatsFrom is the date a rule counts from, or empty when that is today.
+func (is Issue) repeatsFrom() string { return firstNonEmpty(deref(is.DueDate), deref(is.StartDate)) }
+
 // repeatIssue creates the next copy of a recurring issue that was just done.
-func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Project, done Issue, rule string) error {
+// day is its RecurrenceDay.
+func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Project, done Issue, rule string, day *int) error {
 	today := time.Now().Format(time.DateOnly)
-	from := firstNonEmpty(deref(done.DueDate), deref(done.StartDate), today)
-	next, err := recurrence.Next(rule, from, today)
+	from := firstNonEmpty(done.repeatsFrom(), today)
+	if day == nil {
+		day = new(int)
+	}
+	next, short, err := recurrence.Next(rule, from, *day, today)
 	if err != nil {
 		return nil // The series ends with the year 9999.
 	}
@@ -1547,6 +1560,9 @@ func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Projec
 		if done.DueDate == nil {
 			is.DueDate = nil
 		}
+	}
+	if short > 0 {
+		is.RecurrenceDay = &short
 	}
 	if is.StatusID, err = openStatus(ctx, q, p.ID); err != nil {
 		return err

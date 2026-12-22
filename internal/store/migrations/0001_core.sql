@@ -265,6 +265,9 @@ CREATE TABLE issues (
   start_date TEXT,
   due_date TEXT,
   recurrence TEXT,
+  -- The day of the month a rule in months or years is for, such as 31, while the
+  -- due date is the last day of a shorter month.
+  recurrence_day BIGINT,
   agent_state TEXT CHECK (agent_state IN ('needs_approval', 'queued', 'working', 'not_started')),
   agent_state_at BIGINT,
   checklist_total BIGINT NOT NULL DEFAULT 0,

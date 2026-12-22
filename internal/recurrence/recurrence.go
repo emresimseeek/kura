@@ -57,27 +57,33 @@ func Valid(text string) bool {
 // Next returns the first date of the series starting at from that is strictly
 // after both from and today. Dates are YYYY-MM-DD. With named days, weeks start
 // on Monday and are counted from the week of from.
-func Next(text, from, today string) (string, error) {
+//
+// The 31st becomes the last day of a shorter month. short is then 31, so that
+// the caller can pass it on as day, and the month after has the 31st again.
+// Otherwise both are 0.
+func Next(text, from string, day int, today string) (next string, short int, err error) {
 	r, ok := parse(text)
 	if !ok {
-		return "", fmt.Errorf("invalid recurrence rule %q", text)
+		return "", 0, fmt.Errorf("invalid recurrence rule %q", text)
 	}
 	n, unit := r.n, r.unit
 	start, err := time.Parse(time.DateOnly, from)
 	if err != nil {
-		return "", fmt.Errorf("invalid date %q", from)
+		return "", 0, fmt.Errorf("invalid date %q", from)
 	}
 	now, err := time.Parse(time.DateOnly, today)
 	if err != nil {
-		return "", fmt.Errorf("invalid date %q", today)
+		return "", 0, fmt.Errorf("invalid date %q", today)
 	}
+	day = max(day, start.Day())
 	after := start
 	if now.After(after) {
 		after = now
 	}
 
 	if r.named() {
-		return nextDay(r, start, after)
+		next, err = nextDay(r, start, after)
+		return next, 0, err
 	}
 
 	// at returns the i-th date, always computed from start so that a clamped
@@ -89,9 +95,9 @@ func Next(text, from, today string) (string, error) {
 		case 'w':
 			return start.AddDate(0, 0, i*n*7)
 		case 'm':
-			return addMonths(start, i*n)
+			return addMonths(start, i*n, day)
 		default:
-			return addMonths(start, i*n*12)
+			return addMonths(start, i*n*12, day)
 		}
 	}
 	// Estimate the step below the target, then walk forward.
@@ -114,11 +120,14 @@ func Next(text, from, today string) (string, error) {
 	for !at(i).After(after) {
 		i++
 	}
-	next := at(i)
-	if next.Year() > 9999 {
-		return "", fmt.Errorf("next date after %q is out of range", from)
+	date := at(i)
+	if date.Year() > 9999 {
+		return "", 0, fmt.Errorf("next date after %q is out of range", from)
 	}
-	return next.Format(time.DateOnly), nil
+	if (unit == 'm' || unit == 'y') && date.Day() < day {
+		short = day
+	}
+	return date.Format(time.DateOnly), short, nil
 }
 
 // nextDay returns the first named day after the given date, in a week that is a
@@ -141,8 +150,9 @@ func nextDay(r rule, start, after time.Time) (string, error) {
 	}
 }
 
-func addMonths(t time.Time, months int) time.Time {
+// addMonths returns a day of a later month, or its last one when it is shorter.
+func addMonths(t time.Time, months, day int) time.Time {
 	first := time.Date(t.Year(), t.Month()+time.Month(months), 1, 0, 0, 0, 0, time.UTC)
 	last := first.AddDate(0, 1, -1).Day()
-	return first.AddDate(0, 0, min(t.Day(), last)-1)
+	return first.AddDate(0, 0, min(day, last)-1)
 }
