@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Loader2Icon } from "lucide-react";
 import { useEffect } from "react";
 import { isApiError } from "@/api/client";
 import { NotFound } from "@/components/not-found";
@@ -11,6 +11,8 @@ interface ErrorStateProps {
   error: unknown;
   /** Not offered where asking again gives the same answer, such as for something that is gone. */
   onRetry?: () => void;
+  /** For where this stays while it is asked again. The button keeps the focus then. */
+  retrying?: boolean;
   title?: string;
   /** Title when this stands for a whole page and what it shows is not there. */
   missing?: string;
@@ -22,6 +24,7 @@ interface ErrorStateProps {
 export function ErrorState({
   error,
   onRetry,
+  retrying = false,
   title,
   missing,
   messages,
@@ -46,7 +49,14 @@ export function ErrorState({
       <p className="font-medium">{title ?? t("common.error.title")}</p>
       <p className="max-w-sm text-balance text-muted-foreground">{errorMessage(error, messages)}</p>
       {onRetry && !isApiError(error, "not_found") && !isApiError(error, "forbidden") && (
-        <Button variant="outline" size="sm" className="mt-3" onClick={onRetry}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-3 aria-disabled:opacity-50"
+          aria-disabled={retrying || undefined}
+          onClick={retrying ? undefined : onRetry}
+        >
+          {retrying && <Loader2Icon aria-hidden="true" className="animate-spin" />}
           {t("common.retry")}
         </Button>
       )}

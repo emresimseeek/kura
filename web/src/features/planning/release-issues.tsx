@@ -146,8 +146,8 @@ export function ReleaseIssues({
         />
       )}
       {!loading && known && <CodeFacts code={known.code} />}
-      {!loading && code.error !== undefined && (
-        <CodeError error={code.error} onRetry={code.retry} />
+      {!loading && code.error !== null && (
+        <CodeError error={code.error} retrying={code.retrying} onRetry={code.retry} />
       )}
       {adding && <AddIssuesDialog release={release} onClose={close} />}
     </div>

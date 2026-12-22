@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Link2 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useLinkChange, useReleaseCode, useReleaseRepo, useUnlinkChange } from "@/api/git";
 import type { CodeChange, CodeIssue, Issue, Release, ReleaseCode } from "@/api/types";
@@ -9,7 +9,7 @@ import { StatusIcon } from "@/components/issue-icons";
 import { BuildMark, ChangeIcon, changeName } from "@/features/issue-extras";
 import { IssuePicker, PanelLink } from "@/features/issues";
 import { useProject } from "@/features/shell";
-import { changeLink, issueGroup, useFocusNext } from "@/hooks/use-focus-next";
+import { changeLink, issueGroup, releaseHead, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -26,14 +26,17 @@ export interface KnownCode extends CodeParts {
 interface LoadedCode {
   known?: KnownCode;
   waiting: boolean;
+  /** Stays while it is asked for again, so that its button keeps its place and the focus. */
   error: unknown;
+  retrying: boolean;
   retry: () => void;
 }
 
 /**
  * The code of a release, or without one what came since the last. waiting is true until it is known
- * whether there is any, so that nothing comes in between what already stands there. A project
- * without a repository has none and is asked no further.
+ * whether there is any, so that nothing comes in between what already stands there. After that it
+ * stays false for this release, because what stands there must not go away again. A project without
+ * a repository has none and is asked no further.
  */
 export function useCode(
   release: Release | undefined,
@@ -52,11 +55,24 @@ export function useCode(
     () => code && code.state !== "none" && { code, ...codeParts(code, id, leftOut) },
     [code, id, leftOut],
   );
+  const focusNext = useFocusNext();
+  // Undefined until something stands there.
+  const [stands, setStands] = useState<string | null>();
+  const waiting =
+    !ready || (stands !== id && (wanted === undefined || (wanted && query.isPending)));
+  if (!waiting && stands !== id) setStands(id);
+  const [failure, setFailure] = useState<unknown>(null);
+  if (query.error && query.error !== failure) setFailure(query.error);
   return {
     known: known || undefined,
-    waiting: !ready || wanted === undefined || (wanted && query.isPending),
-    error: wanted && query.isError && !query.data ? query.error : undefined,
-    retry: () => void query.refetch(),
+    waiting,
+    error: wanted && !query.data ? (query.error ?? (query.isFetching ? failure : null)) : null,
+    retrying: query.isFetching,
+    retry: () => {
+      // The button goes away once the code is there.
+      focusNext(issueGroup, releaseHead);
+      void query.refetch();
+    },
   };
 }
 
@@ -405,7 +421,7 @@ export function CodeGroups({
 
 /** Everything since the last version, while none is planned that it could belong to. */
 export function CodeSince({
-  loaded: { known, error, retry },
+  loaded: { known, error, retrying, retry },
   first,
   writable,
 }: {
@@ -414,7 +430,7 @@ export function CodeSince({
   writable: boolean;
 }) {
   const project = useProject();
-  if (error) return <CodeError error={error} onRetry={retry} />;
+  if (error) return <CodeError error={error} retrying={retrying} onRetry={retry} />;
   if (!known) return null;
   const { code, updates } = known;
   const changes = code.changes.filter((change) => !updates.includes(change));
@@ -471,6 +487,6 @@ export function CodeFacts({ code, counted = true }: { code: ReleaseCode; counted
 }
 
 /** Stands in the place of the code when it cannot be loaded. The issues are there all the same. */
-export function CodeError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  return <ErrorState error={error} onRetry={onRetry} className="py-4" />;
+export function CodeError(props: { error: unknown; retrying: boolean; onRetry: () => void }) {
+  return <ErrorState {...props} className="py-4" />;
 }
