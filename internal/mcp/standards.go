@@ -322,8 +322,6 @@ func nextBeforeDone(tool string, missing []service.StandardMissing) string {
 		return "No task was made. Next: create it with a status that is not done, and finish it with update_task when nothing of this is missing." + person
 	case "move_task":
 		return "The task was not moved. Next: move it with a status that is not done. Before it can be done there: " + todo + "." + person
-	case "delete_task_relation", "delete_task":
-		return "Nothing was deleted. Next: link the duplicate to another task that says the same, or give it a status that is not done, and then delete this."
 	}
 	return "Next: " + todo + ". Until then the task keeps its status." + person
 }

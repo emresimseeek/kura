@@ -128,14 +128,19 @@ export function translateDetail(detail: string): string | undefined {
     const shape = pattern
       .split(/\{\w\}/)
       .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const found = new RegExp(`^${shape.join("(.+)")}$`, "s").exec(detail);
+    // The first name ends as soon as it can: "Done. 1 box is still open" is no status.
+    const found = new RegExp(`^${shape.join("(.+?)")}$`, "s").exec(detail);
     if (!found) continue;
     return (texts[pattern] ?? "").replace(/\{(\w)\}/g, (_, name: string) => {
       const value = found[names.indexOf(name) + 1] ?? "";
       return translateDetail(value) ?? value;
     });
   }
-  return undefined;
+  // Several reasons in a row. They are translated when all of them can be.
+  const parts = detail.split(". ");
+  if (parts.length === 1) return undefined;
+  const translated = parts.map(translateDetail);
+  return translated.includes(undefined) ? undefined : translated.join(". ");
 }
 
 export function useLocale(): Locale {

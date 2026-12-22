@@ -257,6 +257,12 @@ export const details: Record<string, string> = {
   "Merged, but the rules of the project do not allow {x} from {y}":
     "Merge edildi, ama projenin kuralları {y} durumundan {x} durumuna geçişe izin vermiyor",
   "Opened, but the issue could not go to {x}. {y}": "Açıldı, ama issue {x} durumuna geçemedi. {y}",
+  "Say how it was checked": "Nasıl kontrol edildiği yazmıyor",
+  "1 box is still open": "1 kutu hâlâ açık",
+  "{x} boxes are still open": "{x} kutu hâlâ açık",
+  "No merged code yet": "Henüz merge edilmiş kodu yok",
+  "The build of {x} failed": "{x} için build başarısız oldu",
+  "Somebody other than the agent has to finish it": "Agent'tan başka birinin bitirmesi gerekiyor",
   "Merged, but the issue could not go to {x}. {y}":
     "Merge edildi, ama issue {x} durumuna geçemedi. {y}",
   "The rules of the project do not allow {x} from {y}":
