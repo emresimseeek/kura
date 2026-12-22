@@ -69,6 +69,12 @@ export function TopBar({
   );
 }
 
+/** Buttons of the bar that belong to a part of the screen, which knows when to offer them. */
+export function TopBarActions({ children }: { children: ReactNode }) {
+  const { actions } = use(TopBarContext);
+  return actions && createPortal(children, actions);
+}
+
 function Crumb({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <li className={className}>

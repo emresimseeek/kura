@@ -9,6 +9,7 @@ export const common: Translation<typeof english> = {
   edit: "Düzenle",
   retry: "Tekrar dene",
   clear: "Temizle",
+  clearSearch: "Aramayı temizle",
   loading: "Yükleniyor",
   actions: "İşlemler",
   none: "Yok",

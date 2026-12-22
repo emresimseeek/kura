@@ -1,5 +1,6 @@
 import { CircleAlert } from "lucide-react";
 import { useEffect } from "react";
+import { isApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { type ErrorMessages, errorMessage, markErrorShown } from "@/lib/errors";
@@ -7,6 +8,7 @@ import { cn } from "@/lib/utils";
 
 interface ErrorStateProps {
   error: unknown;
+  /** Not offered where asking again gives the same answer, such as for something that is gone. */
   onRetry?: () => void;
   title?: string;
   /** Texts that fit this place better than the general ones, by code. */
@@ -26,7 +28,7 @@ export function ErrorState({ error, onRetry, title, messages, className }: Error
       <CircleAlert aria-hidden="true" className="mb-2 size-6 text-destructive" strokeWidth={1.5} />
       <p className="font-medium">{title ?? t("common.error.title")}</p>
       <p className="max-w-sm text-balance text-muted-foreground">{errorMessage(error, messages)}</p>
-      {onRetry && (
+      {onRetry && !isApiError(error, "not_found") && !isApiError(error, "forbidden") && (
         <Button variant="outline" size="sm" className="mt-3" onClick={onRetry}>
           {t("common.retry")}
         </Button>

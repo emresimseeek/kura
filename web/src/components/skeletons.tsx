@@ -13,11 +13,12 @@ function Loading({ className, children }: { className?: string; children: ReactN
   );
 }
 
+/** Rows over the whole width. In a column or a dialog they end where its other content ends. */
 export function ListSkeleton({ rows = 8, className }: { rows?: number; className?: string }) {
   return (
     <Loading className={cn("divide-y", className)}>
       {range(rows).map((row) => (
-        <div key={row} className="flex h-9 items-center gap-3 px-(--gutter)">
+        <div key={row} className="flex h-9 items-center gap-2 px-(--gutter)">
           <Skeleton className="size-4 rounded-full" />
           <Skeleton className="h-3" style={{ width: `${30 + ((row * 17) % 35)}%` }} />
           <Skeleton className="ml-auto h-3 w-16" />

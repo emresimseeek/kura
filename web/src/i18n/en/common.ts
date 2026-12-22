@@ -6,6 +6,7 @@ export const common = {
   edit: "Edit",
   retry: "Try again",
   clear: "Clear",
+  clearSearch: "Clear the search",
   loading: "Loading",
   actions: "Actions",
   none: "None",

@@ -5,4 +5,4 @@ export {
   useProject,
   useWorkspace,
 } from "./scope";
-export { TopBar } from "./top-bar";
+export { TopBar, TopBarActions } from "./top-bar";

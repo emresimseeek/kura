@@ -1,4 +1,4 @@
-import { ListFilter, Search, UserRound, X } from "lucide-react";
+import { ListFilter, UserRound, X } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 import { useIssues } from "@/api/issues";
 import { useLabels } from "@/api/labels";
@@ -9,9 +9,9 @@ import type { CustomField, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { ColorDot } from "@/components/label-badge";
 import { Toolbar } from "@/components/layout";
+import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
@@ -406,18 +406,12 @@ interface TypedInputProps {
 function SearchInput({ value, onChange }: TypedInputProps) {
   const [text, setText] = useTypedText(value, onChange);
   return (
-    <InputGroup className="@xl:w-60">
-      <InputGroupAddon>
-        <Search aria-hidden="true" />
-      </InputGroupAddon>
-      <InputGroupInput
-        type="search"
-        aria-label={t("issues.filter.search")}
-        placeholder={t("issues.filter.search")}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-      />
-    </InputGroup>
+    <SearchField
+      label={t("issues.filter.search")}
+      value={text}
+      onChange={setText}
+      className="@xl:w-60"
+    />
   );
 }
 
