@@ -226,6 +226,7 @@ export const common: Translation<typeof english> = {
   "comments.edit": "Yorumu düzenle",
   "comments.save": "Yorumu kaydet",
   "comments.edited": "düzenlendi",
+  "comments.more": "Bu yorum için seçenekler",
   "comments.resolve": "Çözüldü olarak işaretle",
   "comments.reopen": "Yeniden aç",
   "comments.resolved": "Çözülen konuşma, {count} yorum",

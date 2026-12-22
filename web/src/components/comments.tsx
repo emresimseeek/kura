@@ -1,5 +1,5 @@
-import { CheckCircle2 } from "lucide-react";
-import { useState } from "react";
+import { CheckCircle2, Ellipsis, Pencil, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
 import { useAccount } from "@/api/account";
 import {
   type Owner,
@@ -17,6 +17,12 @@ import { ErrorState, FormError } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/user-avatar";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
@@ -43,12 +49,12 @@ export function Comments(props: CommentsProps) {
     );
   }
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-6">
       {threads.length === 0 && (
         <p className="text-muted-foreground">{t("common.comments.empty")}</p>
       )}
       {threads.length > 0 && (
-        <ul className="grid gap-4">
+        <ul className="grid grid-cols-1 gap-6">
           {threads.map((first) => (
             <Thread
               key={first.id}
@@ -87,8 +93,10 @@ function Thread({
     return (
       <li>
         <Button
-          variant="outline"
-          className="w-full min-w-0 justify-start font-normal text-muted-foreground"
+          variant="ghost"
+          edge="start"
+          // The text stands where that of the other comments does.
+          className="gap-3 font-normal text-muted-foreground"
           onClick={() => setOpen(true)}
         >
           <CheckCircle2 aria-hidden="true" />
@@ -98,10 +106,10 @@ function Thread({
     );
   }
   return (
-    <li className="grid gap-3 rounded-lg border p-3">
+    <li className="grid grid-cols-1 gap-3">
       <CommentItem {...props} comment={first} />
       {(replies.length > 0 || replying) && (
-        <ul className="ml-3 grid gap-3 border-l pl-4">
+        <ul className="grid grid-cols-1 gap-4 pl-7">
           {replies.map((reply) => (
             <li key={reply.id}>
               <CommentItem {...props} comment={reply} />
@@ -120,8 +128,8 @@ function Thread({
         </ul>
       )}
       {props.editable && !replying && (
-        <div className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={() => setAnswering(true)}>
+        <div className="-mt-2 flex gap-1 pl-7 text-muted-foreground">
+          <Button variant="ghost" size="sm" edge="start" onClick={() => setAnswering(true)}>
             {t("common.comments.reply")}
           </Button>
           <Button variant="ghost" size="sm" pending={update.isPending} onClick={resolve}>
@@ -150,9 +158,11 @@ function CommentItem({
   const [started, setStarted] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const own = comment.author_id === account.id;
+  /** The editor or the question opens next and takes the focus from the menu. */
+  const opening = useRef(false);
 
   if (comment.author_id === null && comment.body === "") {
-    return <p className="text-muted-foreground">{t("common.comments.deleted")}</p>;
+    return <p className="pl-7 text-muted-foreground">{t("common.comments.deleted")}</p>;
   }
 
   const save = () => {
@@ -161,7 +171,7 @@ function CommentItem({
   };
 
   return (
-    <article className="grid gap-1.5">
+    <article className="grid grid-cols-1 gap-1">
       <div className="flex min-h-6 items-center gap-2">
         <UserAvatar user={author} size="sm" decorative />
         <span className="truncate font-medium">{author?.name ?? t("common.unknownUser")}</span>
@@ -175,29 +185,51 @@ function CommentItem({
           </span>
         )}
         {editable && editing === null && (own || canModerate) && (
-          <span className="ml-auto flex">
-            {own && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <Button
                 variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setStarted(true);
-                  setEditing(comment.body);
-                }}
+                size="icon-xs"
+                edge="end"
+                className="ml-auto text-muted-foreground"
+                aria-label={t("common.comments.more")}
               >
-                {t("common.edit")}
+                <Ellipsis aria-hidden="true" />
               </Button>
-            )}
-            <Button variant="ghost" size="xs" onClick={() => setDeleting(true)}>
-              {t("common.delete")}
-            </Button>
-          </span>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              onCloseAutoFocus={(event) => {
+                if (opening.current) event.preventDefault();
+                opening.current = false;
+              }}
+            >
+              {own && (
+                <DropdownMenuItem
+                  onSelect={() => {
+                    opening.current = true;
+                    setStarted(true);
+                    setEditing(comment.body);
+                  }}
+                >
+                  <Pencil aria-hidden="true" />
+                  {t("common.edit")}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
+                <Trash2 aria-hidden="true" />
+                {t("common.delete")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
       </div>
       {editing === null || !editable ? (
-        <Markdown value={comment.body} workspaceId={workspaceId} />
+        <div className="pl-7">
+          <Markdown value={comment.body} workspaceId={workspaceId} />
+        </div>
       ) : (
-        <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-2 pl-7">
           <Editor
             compact
             autoFocus={started}

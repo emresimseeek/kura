@@ -224,6 +224,7 @@ export const common = {
   "comments.edit": "Edit comment",
   "comments.save": "Save comment",
   "comments.edited": "edited",
+  "comments.more": "Options for this comment",
   "comments.resolve": "Resolve",
   "comments.reopen": "Reopen",
   "comments.resolved": {
