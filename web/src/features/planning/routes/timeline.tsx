@@ -4,6 +4,7 @@ import {
   differenceInCalendarDays,
   eachMonthOfInterval,
   eachWeekOfInterval,
+  getDaysInMonth,
   max,
   min,
   startOfWeek,
@@ -217,14 +218,17 @@ export default function TimelineRoute() {
           <div className="relative w-max [--names:min(20rem,40cqw-1rem)]">
             <div className="sticky top-0 z-20 flex h-10 border-b bg-background">
               <div className="sticky left-0 z-10 w-(--names) shrink-0 border-r bg-background" />
-              <div className="relative shrink-0 overflow-hidden" style={{ width }}>
+              <div className="relative shrink-0 overflow-clip" style={{ width }}>
                 {months.map((month) => (
                   <span
                     key={month.getTime()}
-                    className="absolute top-0.5 border-l pl-1 text-xs whitespace-nowrap"
-                    style={{ left: offset(month) }}
+                    className="absolute top-0.5 border-l text-xs whitespace-nowrap"
+                    style={{ left: offset(month), width: getDaysInMonth(month) * dayWidth }}
                   >
-                    {month.toLocaleDateString(getLocale(), { month: "short", year: "2-digit" })}
+                    {/* Stays in view until the next month pushes it out. */}
+                    <span className="sticky left-(--names) inline-block px-1">
+                      {month.toLocaleDateString(getLocale(), { month: "short", year: "numeric" })}
+                    </span>
                   </span>
                 ))}
                 {weeks.map((day) => (

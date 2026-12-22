@@ -81,9 +81,17 @@ Caddy gets a certificate, passes WebSocket connections and by default ignores an
 
 ```caddy
 kura.example.com {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8080 {
+        lb_try_duration 30s
+        fail_duration 1s
+        health_uri /api/v1/instance
+        health_interval 1s
+    }
 }
 ```
+
+With these four lines requests wait while Kura restarts during an update instead
+of failing; this needs Caddy 2.11.4 or newer.
 
 ### nginx
 
