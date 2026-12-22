@@ -505,6 +505,42 @@ func TestGitArchivedMeanwhile(t *testing.T) {
 	})
 }
 
+// GitHub names the pull request of a commit a moment late, and the round that hears of the
+// merge breaks off at the branch. The commit does not stay there alone.
+func TestGitMergeIsCountedAnew(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		var before func()
+		e.HTTP = &http.Client{Transport: &meddling{fake.Client().Transport, func(path string) {
+			if do := before; do != nil && strings.Contains(path, "/branches/") {
+				before = nil
+				do()
+			}
+		}}}
+		n := repo.Open(githubtest.Pull{Title: "Lists", Branch: "lists"})
+		r.look()
+		before = func() {
+			fake.LatePulls(true)
+			repo.Merge(n, "squash")
+		}
+		r.look()
+		if got := r.state(); !strings.HasSuffix(got, "not released: Lists open, Lists (#1) merged") {
+			t.Fatalf("GitHub was not late:\n%s", got)
+		}
+		fake.LatePulls(false)
+		before = func() { fake.Fail(500) }
+		r.look()
+		if e.count(`SELECT COUNT(*) FROM git_repos WHERE failures = 1`) != 1 {
+			t.Fatal("the round did not break off")
+		}
+		r.look()
+		if got := r.state(); !strings.HasSuffix(got, "not released: Lists merged") {
+			t.Errorf("after another round:\n%s", got)
+		}
+	})
+}
+
 // While a long list is read, a deletion can hide another release. So one that seems to be
 // gone from it has the list read again soon, and not a day later.
 func TestGitLongListIsReadAgain(t *testing.T) {

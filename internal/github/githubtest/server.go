@@ -648,6 +648,9 @@ func (r *Repo) commitGraph(c *commit) map[string]any {
 	}
 	pulls := []any{}
 	for _, n := range c.pulls {
+		if r.f.pullsLate {
+			break
+		}
 		p := r.pulls[n]
 		pulls = append(pulls, map[string]any{"number": n, "merged": p.state == github.Merged, "baseRefName": p.base})
 	}

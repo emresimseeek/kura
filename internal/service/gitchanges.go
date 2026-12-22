@@ -57,10 +57,21 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.moveIssues(ctx, v); err != nil {
 		return err
 	}
-	if err := s.DB.Tx(ctx, func(q *store.Q) error { return syncURLs(ctx, q, "repo_id = ?", v.repo.ID) }); err != nil {
+	if err := s.changeCode(ctx, v, func(q *store.Q) error { return syncURLs(ctx, q, "repo_id = ?", v.repo.ID) }); err != nil {
 		return err
 	}
 	return s.readBuilds(ctx, v)
+}
+
+// changeCode runs fn in a transaction that writes what was read. It has the workspace
+// first, like every change inside of one, so that whoever deletes that waits for it.
+func (s *Service) changeCode(ctx context.Context, v *gitVisit, fn func(q *store.Q) error) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Share(ctx, "workspaces", v.repo.WorkspaceID); err != nil {
+			return err
+		}
+		return fn(q)
+	})
 }
 
 // Pull requests
@@ -108,7 +119,7 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 	if p.State == github.Merged {
 		now.MergedAt = new(unixMilli(p.MergedAt))
 	}
-	err = s.DB.Tx(ctx, func(q *store.Q) error {
+	err = s.changeCode(ctx, v, func(q *store.Q) error {
 		var known Change
 		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, v.repo.ID, p.Number)
 		switch {
@@ -146,16 +157,37 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 			return err
 		}
 		id = now.ID
-		if p.State == github.Merged && now.Was != github.Merged {
-			v.recount = true
-		}
 		v.touchAll()
-		return s.linkChange(ctx, q, v, now)
+		if err := s.linkChange(ctx, q, v, now); err != nil || p.State != github.Merged || now.Was == github.Merged {
+			return err
+		}
+		// What is on the branch is counted anew, whatever GitHub says about its commit, and
+		// also when this round breaks off. This comes last, because those who have a project
+		// or an issue ask for a look.
+		v.etags.Head = ""
+		return forgetHead(ctx, q, v.repo.ID)
 	})
 	if err == nil {
 		v.linked[p.Number] = true
 	}
 	return id, err
+}
+
+// forgetHead has the next round count anew what is on the branch.
+func forgetHead(ctx context.Context, q *store.Q, repoID string) error {
+	if err := q.Lock(ctx, "git_repos", repoID); err != nil {
+		return err
+	}
+	var repo gitRepo
+	if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, repoID); err != nil {
+		return err
+	}
+	etags := repo.etags()
+	if etags.Head == "" {
+		return nil
+	}
+	etags.Head = ""
+	return q.Exec(ctx, `UPDATE git_repos SET etags = ? WHERE id = ?`, toJSON(etags), repoID)
 }
 
 func insertChange(ctx context.Context, q *store.Q, c Change) error {
@@ -241,7 +273,7 @@ func (s *Service) storeCommit(ctx context.Context, v *gitVisit, c github.Commit)
 	at := unixMilli(c.At)
 	now := seenChange{Text: c.Text, Change: Change{RepoID: v.repo.ID, SHA: &c.SHA, Title: gitLine(c.Title, 500), URL: c.URL, Author: gitLine(c.Author, 100), Bot: c.Bot,
 		State: github.Merged, MergedAt: &at, ChangedAt: at, CreatedAt: at}}
-	err = s.DB.Tx(ctx, func(q *store.Q) error {
+	err = s.changeCode(ctx, v, func(q *store.Q) error {
 		var known Change
 		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND sha = ?`, v.repo.ID, c.SHA)
 		if store.NotFound(err) {
@@ -387,7 +419,7 @@ func (s *Service) readBranch(ctx context.Context, v *gitVisit) error {
 		}
 	}
 	etag := v.etags.Head
-	if v.recount || base != v.etags.Since || len(following) > 0 && v.etags.Code == "" {
+	if base != v.etags.Since || len(following) > 0 && v.etags.Code == "" {
 		etag = ""
 	}
 	sha, etag, err := v.client.Head(ctx, v.repo.Name, v.repo.branch(), etag)
@@ -524,7 +556,7 @@ func (s *Service) readBuilds(ctx context.Context, v *gitVisit) error {
 	if err != nil {
 		return err
 	}
-	return s.DB.Tx(ctx, func(q *store.Q) error {
+	return s.changeCode(ctx, v, func(q *store.Q) error {
 		for _, t := range targets {
 			now := builds[t.revision]
 			if now.State == deref(t.state) && (now.URL == deref(t.url) || now.State == "") {

@@ -50,8 +50,6 @@ type gitVisit struct {
 
 	head       string
 	pullsUntil int64
-	// recount says that something was merged, whatever the etag of the branch says.
-	recount bool
 	// linked are the pull requests that this round looked at.
 	linked map[int64]bool
 	// remark is shown to people although the round worked.

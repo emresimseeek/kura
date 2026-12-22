@@ -35,6 +35,7 @@ type Fake struct {
 	tokens map[string]*grant
 
 	readersSeeDrafts bool
+	pullsLate        bool
 	pageSize         int
 	faults           []int
 	limitedUntil     time.Time
@@ -88,6 +89,14 @@ func (f *Fake) ShowDrafts(show bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.readersSeeDrafts = show
+}
+
+// LatePulls decides whether commits name their pull requests yet. GitHub can learn that a
+// moment after a merge.
+func (f *Fake) LatePulls(late bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pullsLate = late
 }
 
 // PageSize makes the pages of lists smaller than what is asked for.
