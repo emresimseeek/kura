@@ -69,6 +69,7 @@ import { PeriodTitle, periodButtonClass, type View, weeksOf } from "./calendar/p
 import { WeekDays } from "./calendar/week-days";
 import { WeekdayNames } from "./calendar/weekday-names";
 import { DateNav } from "./date-nav";
+import { nextRelease } from "./release-data";
 import {
   BlockHead,
   Head,
@@ -547,16 +548,26 @@ export function ReleasesSkeleton({ writable }: { writable: boolean | undefined }
 export function ReleasesScreenSkeleton() {
   const project = useKnownProject();
   const writable = project && canWriteProject(project);
+  const releases = useReleases(project?.id).data;
   return (
     <>
       <TopBar
         title={t("planning.release.title")}
         actions={
-          <Allowed when={writable}>
-            <Button variant="ghost" size="icon">
-              <Settings2 aria-hidden="true" />
-            </Button>
-          </Allowed>
+          <>
+            <Allowed when={writable}>
+              <Button variant="ghost" size="icon">
+                <Settings2 aria-hidden="true" />
+              </Button>
+            </Allowed>
+            {/* Without a planned version the screen starts with the form for one. */}
+            <Allowed when={writable && releases && nextRelease(releases) !== undefined}>
+              <Button variant="outline">
+                <Plus aria-hidden="true" />
+                {t("planning.release.new")}
+              </Button>
+            </Allowed>
+          </>
         }
       />
       <ScrollArea tabIndex={-1}>

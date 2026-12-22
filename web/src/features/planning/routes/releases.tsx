@@ -9,6 +9,7 @@ import type { Issue, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { Column, ScrollArea } from "@/components/layout";
+import { Allowed } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -111,12 +112,12 @@ function Releases() {
               >
                 <Settings2 aria-hidden="true" />
               </IconButton>
-              {next && (
+              <Allowed when={releases.isPending ? undefined : next !== undefined}>
                 <Button variant="outline" onClick={() => setCreating(true)}>
                   <Plus aria-hidden="true" />
                   {t("planning.release.new")}
                 </Button>
-              )}
+              </Allowed>
             </>
           )
         }
