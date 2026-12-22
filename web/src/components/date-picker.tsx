@@ -75,11 +75,17 @@ export function DatePicker({
       <PopoverContent
         align="start"
         instant={instant}
-        className="w-auto flex-col-reverse gap-0 p-0 sm:flex-row"
+        // On a phone the short ways stay in view above the calendar, which scrolls when it has to.
+        className="gap-0 p-0 max-sm:w-72 max-sm:scroll-pt-28 sm:w-auto sm:flex-row"
         aria-label={label}
       >
         <Calendar
           mode="single"
+          className="max-sm:order-last max-sm:w-full"
+          classNames={{
+            month: "flex w-full flex-col gap-4 max-sm:gap-2",
+            week: "mt-2 flex w-full max-sm:mt-1",
+          }}
           autoFocus
           weekStartsOn={weekStartsOn}
           locale={getLocale() === "tr" ? tr : enUS}
@@ -127,7 +133,7 @@ function QuickDates({
     { label: t("common.date.twoWeeks"), date: addDays(now, 14) },
   ];
   return (
-    <div className="flex min-w-44 flex-col gap-0.5 border-b p-2 sm:border-r sm:border-b-0">
+    <div className="sticky top-0 z-20 grid grid-cols-2 gap-0.5 border-b bg-popover p-2 sm:static sm:flex sm:min-w-44 sm:flex-col sm:border-b-0 sm:border-l">
       {options.map((option) => {
         const next = toDay(option.date);
         return (
@@ -137,7 +143,7 @@ function QuickDates({
             variant="ghost"
             size="sm"
             aria-pressed={next === value}
-            className="justify-between gap-4 font-normal aria-pressed:bg-muted aria-pressed:font-medium"
+            className="justify-between gap-2 font-normal aria-pressed:bg-muted aria-pressed:font-medium"
             onClick={() => onChoose(next)}
           >
             {option.label}
