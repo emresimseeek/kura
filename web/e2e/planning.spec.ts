@@ -78,7 +78,7 @@ test("fills a release and releases it", async ({ page, api }) => {
   const ship = page.getByRole("alertdialog", { name: "Release v1.0.0?" });
   await expect(ship.getByLabel("1 issue is still open. Where does it go?")).toBeVisible();
   await ship.getByRole("button", { name: "Release", exact: true }).click();
-  await expect(page.getByText("This version is out.")).toBeVisible();
+  await expect(page.getByText("Finished issues no longer join it")).toBeVisible();
   const releases = await api.get<object[]>(`/projects/${project.id}/releases`);
   expect(releases).toMatchObject([
     { state: "released", issue_count: 2, notes: expect.stringContaining("Clean the grinder") },

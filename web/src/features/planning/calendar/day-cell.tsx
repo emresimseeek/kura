@@ -199,8 +199,8 @@ export function ReleaseMark({ release, className }: { release: Release; classNam
   );
   return (
     <Link
-      to="/w/$slug/p/$projectKey/releases"
-      params={{ slug: workspace.slug, projectKey: project.key }}
+      to="/w/$slug/p/$projectKey/releases/$releaseId"
+      params={{ slug: workspace.slug, projectKey: project.key, releaseId: release.id }}
       title={label}
       aria-label={label}
       className={cn(markClass, release.state === "planned" && "text-foreground", className)}

@@ -178,17 +178,20 @@ function ReleaseFacts({ release, writable }: { release: Release; writable: boole
           <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{issues}</span>
         </Fact>
       </dl>
-      <div className="grid gap-2 text-muted-foreground">
+      <div className="grid gap-2 text-muted-foreground empty:hidden">
         {release.state === "planned" && <p>{t("planning.release.about")}</p>}
-        <p>
-          {t(
-            release.state === "planned"
-              ? "planning.release.shipPlanned"
-              : release.state === "released"
-                ? "planning.release.shipDone"
-                : "planning.release.shipArchived",
-          )}
-        </p>
+        {/* Says what one can do, so it is not for someone who may only read. */}
+        {writable && (
+          <p>
+            {t(
+              release.state === "planned"
+                ? "planning.release.shipPlanned"
+                : release.state === "released"
+                  ? "planning.release.shipDone"
+                  : "planning.release.shipArchived",
+            )}
+          </p>
+        )}
       </div>
     </div>
   );
