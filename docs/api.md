@@ -476,7 +476,8 @@ the whole request, so one PATCH can add what is missing and change the status.
 | Any other change of an issue outside the backlog, or assigned to an agent | The list of what is missing must not get a new entry. So an old incomplete issue can be repaired step by step |
 | Change of type | Like any other change, against the standard of the new type |
 | Any other change in the backlog | Free |
-| An API key gives a status of the category `in_progress`, where the standard or the workspace asks for `due_date` | Needs a due date, whatever `asks_from` and `dates_from` say. Subtasks are free. The same request can have it. People are not refused; the app asks them afterwards |
+| An API key gives a status of the category `in_progress`, where the standard or the workspace asks for `due_date` | Needs a due date, whatever `asks_from` and `dates_from` say. Subtasks are free. The same request can have it, and with or without a standard it is not before the start date that the change sets. People are not refused; the app asks them afterwards |
+| An API key clears that due date, or gives such an issue without one a type that needs it | Refused, unless the issue had none before |
 
 - The backlog is every status of the category `backlog`. Sprints do not count: adding issues to a
   sprint and starting it change no status and are free. Before a start, the app shows how many
@@ -643,8 +644,9 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   and leaving `in_progress` takes nothing away. An import leaves the start date empty.
 - `seconds_taken` is the time from when an issue was `in_progress` for the first time until `resolved_at`,
   by the clock and taken from the history. It is `null` for open issues, for those that were never in
-  progress, and where the history does not tell: after an import of finished work, through a status that is
-  deleted, or when a status of the project has come into or left the category `in_progress` since.
+  progress, and where the history does not tell: after an import of finished work, after a transfer before
+  the first change of status, through a status that is deleted, or when a status of the project has come
+  into or left the category `in_progress` since.
 - Transfer needs write access to both projects, in the same workspace. Without `status_id`
   and `type_id` the ones with the same name are used, then the first of the same category
   or level. Subtasks move along; an epic that has children is refused (409 `in_use`).
@@ -977,7 +979,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   another.
 - CSV header: `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
   labels separated by commas. Only `title` is required, `key` is ignored except to match
-  `parent_key`, and unknown names fall back to the default. Importing needs write access.
+  `parent_key`, and unknown names fall back to the default. Importing needs write access. With an API key, a
+  row in progress without a due date is in `failed` where the standard asks for one.
 - People are matched by email among those with access, also as assignees, in mentions and in fields.
   Others are left empty there and named in `failed`. Emails are exported only to callers who may see them. Imports are recorded as
   `import` by the importer, notify nobody and start no agent. CSV cells that start with `=`,

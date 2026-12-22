@@ -1185,6 +1185,10 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		if err := s.enterStatus(ctx, q, a, is, was, category); err != nil {
 			return err
 		}
+		// Work can begin late, but a key that names a due date for it means one that can be kept.
+		if is.Started && !isNew && a.KeyID != "" && deref(in.DueDate) != "" && *is.DueDate < *is.StartDate {
+			return invalid("Work starts today, " + *is.StartDate + ". The due date must not be before that")
+		}
 		// Work that an agent starts is its own, so that others see who has it.
 		if category == inProgress && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
 			is.AssigneeID = &a.UserID
@@ -1809,7 +1813,7 @@ func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project,
 			return err
 		}
 	}
-	if err := settleCopy(ctx, q, is); err != nil {
+	if err := settleCopy(ctx, q, a, is); err != nil {
 		return err
 	}
 	for _, userID := range []*string{is.ReporterID, is.AssigneeID} {

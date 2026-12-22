@@ -108,6 +108,22 @@ func (r *rule) needsDue(ctx context.Context, q *store.Q, a Actor, is *Issue, cat
 	return level != "subtask", err
 }
 
+// beginsUndated is needsDue for a stored issue in the status that it has.
+func beginsUndated(ctx context.Context, q *store.Q, a Actor, is *Issue) (bool, error) {
+	if a.KeyID == "" || is.DueDate != nil {
+		return false, nil
+	}
+	category, err := statusCategory(ctx, q, is.StatusID)
+	if err != nil {
+		return false, err
+	}
+	r, err := newRuleBook(q, false).issues(ctx, is.TypeID)
+	if err != nil {
+		return false, err
+	}
+	return r.needsDue(ctx, q, a, is, category)
+}
+
 // withDue adds the due date to what is missing.
 func (g StandardGaps) withDue() StandardGaps {
 	due := StandardMissing{Kind: "field", Name: "due_date", Label: standardFields["due_date"]}
@@ -151,11 +167,12 @@ func beganAt(steps []progressStep) *int64 {
 				since = &st.At
 			}
 		case st.Field == "project_id":
-			// It has a status of the other project from now on.
-			since = nil
-			if known {
-				since = &st.At
+			// It has a status of the other project from now on. Whether it was in
+			// progress before is known only from a change of status there.
+			if !known {
+				return nil
 			}
+			since = &st.At
 		case st.Old == inProgress:
 			return since
 		case st.Old == "":

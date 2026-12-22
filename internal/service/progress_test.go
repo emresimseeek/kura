@@ -80,6 +80,7 @@ func TestBeganAt(t *testing.T) {
 		{"from a status that is gone", []progressStep{created(1), step(3, "", inProgress)}, 0},
 		{"gone later", []progressStep{created(1), step(2, "todo", inProgress), step(3, inProgress, ""), step(4, "", "done")}, 2},
 		{"begun by moving to another project", []progressStep{created(1), step(2, "backlog", "todo"), moved(4), step(5, inProgress, "done")}, 4},
+		{"begun after it was moved, and perhaps before", []progressStep{created(1), moved(4), step(5, "todo", inProgress), step(6, inProgress, "done")}, 0},
 		{"unclear before it was moved", []progressStep{created(1), moved(4), step(5, inProgress, "done")}, 0},
 	} {
 		got := beganAt(tc.steps)
@@ -178,13 +179,30 @@ func TestKeysGiveDueDates(t *testing.T) {
 		if is := e.load(old.ID); deref(is.StartDate) != "2027-03-01" || deref(is.DueDate) != "2027-03-03" {
 			t.Errorf("starts %v, due %v", is.StartDate, is.DueDate)
 		}
+		// What it gave it cannot take away again, not even by way of a subtask.
+		e.lacks(skip(e.UpdateIssue(ctx, bot, old.ID, IssueInput{DueDate: ptr("")})), "due_date")
 		must(e.UpdateIssue(ctx, bot, part.ID, IssueInput{StatusID: progress}))(t)
+		e.lacks(skip(e.UpdateIssue(ctx, bot, part.ID, IssueInput{TypeID: ptr(e.p.kind("Task")), ParentID: ptr("")})), "due_date")
+		// Work that went on without a date before is not held back.
+		must(e.UpdateIssue(ctx, bot, free.ID, IssueInput{Title: ptr("Free, and clear")}))(t)
+		e.refused(skip(e.UpdateIssue(ctx, bot, bulk.ID, IssueInput{StatusID: progress, DueDate: ptr("2027-02-28")})), "invalid")
+		rows := must(e.Import(ctx, bot, e.ws.ID, ImportInput{ProjectID: e.p.ID, Data: []byte("title,status\nBegun,In Progress\nPlanned,Todo\n")}))(t)
+		if rows.Created != 1 || len(rows.Failed) != 1 || rows.Failed[0].Row != 2 {
+			t.Errorf("the import: %+v", rows)
+		}
 		res := must(e.BulkIssues(ctx, bot, BulkInput{IDs: []string{bulk.ID}, Change: &IssueInput{StatusID: progress}}))(t)
 		if len(res.Failed) != 1 || res.Failed[0].Code != "standard_unmet" {
 			t.Errorf("the bulk change: %+v", res)
 		}
 		// The browser asks people afterwards.
 		must(e.MoveIssue(ctx, e.owner, person.ID, MoveInput{StatusID: progress}))(t)
+
+		// Without a backlog the copy of undated work starts where new issues do.
+		e.ok(e.DeleteStatus(ctx, e.owner, e.p.status("Backlog"), e.p.status("Todo")))
+		twin := must(e.DuplicateIssue(ctx, bot, person.ID, nil))(t)
+		if twin.StatusID != e.p.status("Todo") {
+			t.Errorf("the copy is in %s", twin.StatusID)
+		}
 	})
 }
 

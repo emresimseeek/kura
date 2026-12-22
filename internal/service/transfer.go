@@ -2188,6 +2188,11 @@ func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t cs
 		if err != nil {
 			return err
 		}
+		if undated, err := beginsUndated(ctx, q, a, &is); err != nil {
+			return err
+		} else if undated {
+			return unmet(gaps.withDue(), "")
+		}
 		if incomplete = len(gaps) > 0; incomplete {
 			if err := q.Exec(ctx, `UPDATE issues SET standard_missing = ? WHERE id = ?`, gaps, is.ID); err != nil {
 				return err

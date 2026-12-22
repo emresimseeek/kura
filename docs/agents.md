@@ -250,7 +250,8 @@ tasks only; older ones are then not refused for what they lack, and
 
 One thing is asked for older tasks as well: where dates are required, a key cannot begin work
 on a task without a due date. Give `due_date` together with the status in
-`update_task_status`, `update_task` or `update_tasks`: today plus an honest estimate. Subtasks are left out. The
+`update_task_status`, `update_task` or `update_tasks`: today plus an honest estimate. It cannot be a day that
+has passed, and a key cannot clear it while the work goes on. Subtasks are left out. The
 start date needs no thought: in every project, a task without one starts on the day it is first in progress.
 
 1. `get_project` names what each type requires. Read `get_project_standards` before
