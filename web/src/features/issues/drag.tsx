@@ -11,6 +11,7 @@ import {
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
+  useDndContext,
   useDraggable,
   useSensor,
   useSensors,
@@ -23,6 +24,7 @@ import {
   type SyntheticEvent,
   use,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -94,6 +96,84 @@ interface DragAreaProps {
   children: ReactNode;
 }
 
+/** Keys that mean something while an issue is moved with the keyboard. */
+const dragKeys = new Set<string>([
+  KeyboardCode.Up,
+  KeyboardCode.Down,
+  KeyboardCode.Left,
+  KeyboardCode.Right,
+  KeyboardCode.Space,
+  KeyboardCode.Enter,
+  KeyboardCode.Esc,
+]);
+
+/**
+ * Lets the keys of a drag through one after the other. Picking an issue up and each move take a
+ * moment until everything is measured again, and a key pressed in between would be lost.
+ */
+function queueKeys() {
+  const waiting: KeyboardEvent[] = [];
+  // Nothing passes before ready is called, because the drag cannot answer yet.
+  let busy = true;
+  let sent: KeyboardEvent | undefined;
+  let frame = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const next = () => {
+    const event = waiting.shift();
+    if (!event) {
+      busy = false;
+      return;
+    }
+    sent = new KeyboardEvent("keydown", {
+      key: event.key,
+      code: event.code,
+      bubbles: true,
+      cancelable: true,
+    });
+    settle();
+    (event.target ?? document).dispatchEvent(sent);
+  };
+  /** A move is drawn in the first frame and measured, also after scrolling, by the second. */
+  const settle = () => {
+    busy = true;
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(next);
+    });
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event === sent || !dragKeys.has(event.code)) return;
+    if (!busy) return settle();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    waiting.push(event);
+  };
+
+  window.addEventListener("keydown", onKeyDown, { capture: true });
+  return {
+    // The keyboard sensor starts to listen in a timer of its own, which comes before this one.
+    ready: () => {
+      timer = setTimeout(settle);
+    },
+    stop: () => {
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      waiting.length = 0;
+    },
+  };
+}
+
+/** Tells when the picked up issue is measured, so that keys can move it. */
+function WhenMeasured({ run }: { run: () => void }) {
+  const measured = useDndContext().activeNodeRect !== null;
+  const ready = useEffectEvent(run);
+  useEffect(() => {
+    if (measured) ready();
+  }, [measured]);
+  return null;
+}
+
 const issueOf = (active: Active) => active.data.current?.issue as Issue | undefined;
 
 function contains(box: DOMRect | undefined, x: number, y: number): boolean {
@@ -124,8 +204,12 @@ export function DragArea({
   const [target, setTarget] = useState<Target | null>(null);
   // Drag events and announcements arrive before the next render, so they read the target here.
   const latest = useRef<Target | null>(null);
+  // The keyboard asks the functions of the render in which the drag began.
+  const taken = useRef<Issue[]>([]);
+  const keys = useRef<ReturnType<typeof queueKeys> | null>(null);
 
   useEffect(() => () => observer.disconnect(), [observer]);
+  useEffect(() => () => keys.current?.stop(), []);
 
   useImperativeHandle(ref, () => ({
     reveal: (id) => {
@@ -145,8 +229,10 @@ export function DragArea({
   const start = (event: DragStartEvent) => {
     const issue = issueOf(event.active);
     if (!issue) return;
+    taken.current = selection.has(issue.id) ? selection.issues : [issue];
     setActive(issue);
-    setMoving(selection.has(issue.id) ? selection.issues : [issue]);
+    setMoving(taken.current);
+    if (event.activatorEvent instanceof KeyboardEvent) keys.current = queueKeys();
     for (const [id, cell] of cells) {
       const slot = cell.items.findIndex((item) => item.id === issue.id);
       if (slot >= 0) aim({ cell: id, slot });
@@ -164,6 +250,8 @@ export function DragArea({
   };
 
   const stop = () => {
+    keys.current?.stop();
+    keys.current = null;
     setActive(null);
     setMoving([]);
     aim(null);
@@ -216,7 +304,7 @@ export function DragArea({
       if (cell.items[slot - 1]?.id === id) slot += step;
     }
     if (horizontal || !ordered || slot < 0 || slot > cell.items.length) {
-      const found = nextCell(cell, horizontal, step, moving)?.[1];
+      const found = nextCell(cell, horizontal, step, taken.current)?.[1];
       if (!found) return;
       next = found;
       if (!ordered) slot = 0;
@@ -335,6 +423,7 @@ export function DragArea({
       onDragEnd={drop}
       onDragCancel={stop}
     >
+      <WhenMeasured run={() => keys.current?.ready()} />
       <AreaContext value={area}>
         <MovingContext value={movingIds}>
           <div ref={setScroller} className={cn("relative min-h-0 flex-1 overflow-auto", className)}>
