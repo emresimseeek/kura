@@ -187,8 +187,12 @@ func (t *toolset) directory() {
 			if err != nil {
 				return nil, err
 			}
+			today, err := c.s.Today(ctx, c.a)
+			if err != nil {
+				return nil, err
+			}
 			out := map[string]any{"id": me.ID, "name": me.Name, "kind": me.Kind, "email": me.Email, "scopes": c.a.Scopes, "workspaces": spaces,
-				"today": today(me.TimeZone)}
+				"today": today}
 			if c.a.Limited {
 				out["limited_to_project_ids"] = c.a.Projects
 			}

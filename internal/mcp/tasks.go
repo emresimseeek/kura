@@ -52,6 +52,7 @@ type taskDetail struct {
 	Fields       map[string]any `json:"custom_fields,omitempty"`
 	CommentCount int            `json:"comment_count"`
 	SecondsSpent int64          `json:"seconds_spent"`
+	SecondsTaken *int64         `json:"seconds_taken,omitempty"`
 	Parent       *taskRef       `json:"parent,omitempty"`
 	Children     []task         `json:"children,omitempty"`
 	Relations    []relation     `json:"relations,omitempty"`
@@ -223,7 +224,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		return nil, err
 	}
 	out := taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
-		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent}
+		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}
@@ -608,7 +609,17 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"tasks": tasks, "total": list.Total}, nil
+	out := map[string]any{"tasks": tasks, "total": list.Total}
+	if slices.Equal(f.AssigneeID, []string{c.a.UserID}) {
+		note, err := c.undated(ctx, list.Items)
+		if err != nil {
+			return nil, err
+		}
+		if note != "" {
+			out["note"] = note
+		}
+	}
+	return out, nil
 }
 
 const maxUpdates = 100
@@ -850,11 +861,12 @@ func (t *toolset) tasks() {
 
 	type setStatus struct {
 		TaskRef
-		Status string `json:"status" jsonschema:"name or ID"`
+		Status  string  `json:"status" jsonschema:"name or ID"`
+		DueDate *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, when work begins and it has none"`
 	}
 	add(t, "update_task_status", changes, "Set only the status, as get_project names them: one in progress when you start, one for review when it can be checked, one for done when nothing is left.",
 		func(ctx context.Context, c *call, in setStatus) (any, error) {
-			return c.set(ctx, in.TaskRef, taskFields{Status: &in.Status})
+			return c.set(ctx, in.TaskRef, taskFields{Status: &in.Status, DueDate: in.DueDate})
 		})
 	type setAssignee struct {
 		TaskRef

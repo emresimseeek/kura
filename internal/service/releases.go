@@ -200,11 +200,8 @@ func saveRelease(ctx context.Context, q *store.Q, a Actor, p Project, r *Release
 
 // todayOf is the present day where the caller lives.
 func todayOf(ctx context.Context, q *store.Q, a Actor) (*string, error) {
-	var zone string
-	if err := q.Get(ctx, &zone, `SELECT time_zone FROM users WHERE id = ?`, a.UserID); err != nil {
-		return nil, orNotFound(err)
-	}
-	return optional(time.Now().In(location(zone)).Format(time.DateOnly)), nil
+	zone, err := zoneOf(ctx, q, a)
+	return optional(dayIn(time.Now(), zone)), err
 }
 
 func (s *Service) CreateRelease(ctx context.Context, a Actor, projectID string, in ReleaseInput) (Release, error) {

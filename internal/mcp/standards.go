@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -101,6 +102,30 @@ func nextStep(t task) string {
 	return out
 }
 
+// undated says how many of these open tasks lack dates that their project asks
+// for, or is empty. A subtask happens within the dates of its parent.
+func (c *call) undated(ctx context.Context, issues []service.Issue) (string, error) {
+	n := 0
+	for _, is := range issues {
+		if is.ResolvedAt != nil || (is.StartDate != nil && is.DueDate != nil) {
+			continue
+		}
+		p, err := c.fullProject(ctx, is.ProjectID)
+		if err != nil {
+			return "", err
+		}
+		asked := p.RequiredFields[is.TypeID]
+		lacks := (is.StartDate == nil && slices.Contains(asked, "start_date")) || (is.DueDate == nil && slices.Contains(asked, "due_date"))
+		if lacks && !slices.ContainsFunc(p.Types, func(t service.IssueType) bool { return t.ID == is.TypeID && t.Level == "subtask" }) {
+			n++
+		}
+	}
+	if n == 0 {
+		return "", nil
+	}
+	return strconv.Itoa(n) + " of these lack start_date or due_date. Their project asks for both: set them with update_task.", nil
+}
+
 // fieldName is the ID itself when the field is gone.
 func (c *call) fieldName(ctx context.Context, projectID, id string) (string, error) {
 	p, err := c.fullProject(ctx, projectID)
@@ -165,6 +190,9 @@ func oneLine(text string) string {
 // follow. message is that of the service, which starts with the key of the
 // issue when it is not the one that was asked for.
 func unmet(tool, message string, missing []service.StandardMissing) error {
+	if _, advice, ok := strings.Cut(message, ". Give due_date "); ok && len(missing) == 1 {
+		return errors.New("standard_unmet: The task has no due date. Give due_date " + advice + ".")
+	}
 	var sections, fields, custom []string
 	for _, m := range missing {
 		name := firstOf(m.Label, m.Name)

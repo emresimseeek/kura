@@ -1416,6 +1416,9 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		return err
 	}
 	is.ProjectID, is.TypeID, is.SprintID, is.UpdatedAt = t.to.ID, kind.ID, nil, store.Now()
+	if err := s.enterStatus(ctx, q, a, &is, before.StatusID, status.Category); err != nil {
+		return err
+	}
 	gaps, err := issueGaps(ctx, q, &is)
 	if err != nil {
 		return err
@@ -1428,20 +1431,29 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		}
 		if status.Category != "backlog" && t.waiting != nil {
 			status = *t.waiting
+			if gaps, err = sendBack(ctx, q, &is, status.ID); err != nil {
+				return err
+			}
 		}
 		if agent || status.Category != "backlog" {
 			return unmet(gaps, before.Key)
 		}
 	}
-	is.StatusID = status.ID
-	if status.Category != "done" {
-		is.ResolvedAt = nil
-	} else if is.ResolvedAt == nil {
-		is.ResolvedAt = &is.UpdatedAt
+	if is.DeletedAt == nil {
+		r, err := newRuleBook(q, false).issues(ctx, is.TypeID)
+		if err != nil {
+			return err
+		}
+		if undated, err := r.needsDue(ctx, q, a, &is, status.Category); err != nil {
+			return err
+		} else if undated {
+			return unmet(gaps.withDue(), before.Key)
+		}
 	}
+	is.StatusID = status.ID
 	if err := q.Exec(ctx, `UPDATE issues SET project_id = ?, number = ?, type_id = ?, parent_id = ?, status_id = ?, sprint_id = NULL, assignee_id = ?,
-		rank = ?, resolved_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
-		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.Rank, is.ResolvedAt, gaps, is.UpdatedAt, is.ID); err != nil {
+		start_date = ?, rank = ?, resolved_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
+		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.StartDate, is.Rank, is.ResolvedAt, gaps, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
 	left, err := changeReleases(ctx, q, t.to, []string{is.ID}, func() error {

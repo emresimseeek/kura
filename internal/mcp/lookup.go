@@ -357,15 +357,6 @@ func atPtr(ms *int64) string {
 	return at(*ms)
 }
 
-// today is the date where someone is, or in UTC when the zone is not known.
-func today(zone string) string {
-	at, err := time.LoadLocation(zone)
-	if err != nil {
-		at = time.UTC
-	}
-	return time.Now().In(at).Format(time.DateOnly)
-}
-
 // when reads an ISO 8601 time into milliseconds.
 func when(field, value string) (int64, error) {
 	t, err := time.Parse(time.RFC3339, value)

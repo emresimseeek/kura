@@ -650,7 +650,8 @@ func firstBacklog(ctx context.Context, q *store.Q, projectID string) (string, er
 // are stored already, and brings StandardMissing up to date. Leaving the
 // backlog and assigning an agent need a complete issue. Other changes outside
 // the backlog, or of an issue of an agent, may not add to what is missing.
-func meetStandard(ctx context.Context, q *store.Q, before Issue, is *Issue) error {
+// A key may not begin work without a due date, see needsDue.
+func meetStandard(ctx context.Context, q *store.Q, a Actor, before Issue, is *Issue) error {
 	if err := is.loadParts(ctx, q); err != nil {
 		return err
 	}
@@ -659,12 +660,23 @@ func meetStandard(ctx context.Context, q *store.Q, before Issue, is *Issue) erro
 	if err != nil {
 		return err
 	}
-	if is.StandardMissing = now.issue(is); len(is.StandardMissing) == 0 {
+	is.StandardMissing = now.issue(is)
+	if len(is.StandardMissing) == 0 && (a.KeyID == "" || is.StatusID == before.StatusID) {
 		return nil
 	}
 	category, err := statusCategory(ctx, q, is.StatusID)
 	if err != nil {
 		return err
+	}
+	if is.StatusID != before.StatusID {
+		if undated, err := now.needsDue(ctx, q, a, is, category); err != nil {
+			return err
+		} else if undated {
+			return giveDue(is.StandardMissing)
+		}
+	}
+	if len(is.StandardMissing) == 0 {
+		return nil
 	}
 	agent, err := isAgent(ctx, q, is.AssigneeID)
 	if err != nil {
@@ -716,8 +728,10 @@ func startIssue(ctx context.Context, q *store.Q, is *Issue, chosen bool) error {
 			return unmet(gaps, "")
 		}
 	}
-	is.ResolvedAt = nil
-	return q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = NULL, standard_missing = ? WHERE id = ?`, is.StatusID, gaps, is.ID)
+	if gaps, err = sendBack(ctx, q, is, is.StatusID); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE issues SET status_id = ?, start_date = ?, resolved_at = NULL, standard_missing = ? WHERE id = ?`, is.StatusID, is.StartDate, gaps, is.ID)
 }
 
 // issueGaps returns what a stored issue lacks and keeps it in is.
@@ -761,7 +775,9 @@ func settleCopy(ctx context.Context, q *store.Q, is *Issue) error {
 		return err
 	}
 	if backlog != "" {
-		is.StatusID, is.ResolvedAt = backlog, nil
+		if gaps, err = sendBack(ctx, q, is, backlog); err != nil {
+			return err
+		}
 	}
 	if agent, err := isAgent(ctx, q, is.AssigneeID); err != nil {
 		return err
@@ -771,8 +787,8 @@ func settleCopy(ctx context.Context, q *store.Q, is *Issue) error {
 			return err
 		}
 	}
-	return q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = ?, assignee_id = ?, standard_missing = ? WHERE id = ?`,
-		is.StatusID, is.ResolvedAt, is.AssigneeID, gaps, is.ID)
+	return q.Exec(ctx, `UPDATE issues SET status_id = ?, start_date = ?, resolved_at = ?, assignee_id = ?, standard_missing = ? WHERE id = ?`,
+		is.StatusID, is.StartDate, is.ResolvedAt, is.AssigneeID, gaps, is.ID)
 }
 
 // Marks

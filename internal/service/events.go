@@ -40,6 +40,9 @@ type Event struct {
 	// Quiet events notify nobody. They belong to a change of many issues, and
 	// open browsers hear of all of them in one message about the project.
 	Quiet bool `db:"-" json:"-"`
+	// BySystem events are what Kura did because of a change. The history does
+	// not name the person who made that.
+	BySystem bool `db:"-" json:"-"`
 	// Ref is the comment, sprint or release behind the event, and Texts are the
 	// texts it changed when Field does not say so. Only webhooks tell them.
 	Ref   string   `db:"-" json:"-"`
@@ -106,7 +109,11 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 			}
 			known[about] = audience
 		}
-		if e, err = insertEvent(ctx, q, a, e); err != nil {
+		by := a
+		if e.BySystem {
+			by = systemActor
+		}
+		if e, err = insertEvent(ctx, q, by, e); err != nil {
 			return err
 		}
 		if err := s.collect(ctx, q, a, e); err != nil {
@@ -115,7 +122,9 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 		if err := s.notify(ctx, q, a, e, audience); err != nil {
 			return err
 		}
-		if m := e.message(); !sent[m] {
+		m := e.message()
+		// The browser of whoever caused it knows already.
+		if m.ActorID = a.UserID; !sent[m] {
 			sent[m] = true
 			s.publish(q, m, audience)
 		}

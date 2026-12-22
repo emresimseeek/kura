@@ -46,6 +46,8 @@ type Service struct {
 	// WakeCalls receives one when calls of API keys wait to be written.
 	WakeCalls chan struct{}
 
+	// clock tells the time where a day follows from it. Tests set it.
+	clock func() time.Time
 	aead  cipher.AEAD
 	hooks *http.Client
 	// limits counts for 15 minutes, daily for a day.
@@ -80,7 +82,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
 		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1),
-		aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
+		clock: time.Now, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1),
 	}, nil
 }

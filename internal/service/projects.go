@@ -1038,7 +1038,7 @@ func (s *Service) UpdateStatus(ctx context.Context, a Actor, id string, in Statu
 			if err := openAndDone(ctx, q, projectID); err != nil {
 				return e, err
 			}
-			if err := s.refileIssues(ctx, q, a, p, id, st); err != nil {
+			if err := s.refileIssues(ctx, q, a, p, before, st); err != nil {
 				return e, err
 			}
 		}
@@ -1066,14 +1066,23 @@ func openAndDone(ctx context.Context, q *store.Q, projectID string) error {
 }
 
 // refileIssues puts every issue with status from into status to and brings
-// resolved_at in line with the category.
-func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Project, from string, to Status) error {
+// their dates in line with the category, as Issue.enter does for one of them.
+func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Project, from, to Status) error {
 	var issues []struct {
-		ID         string `db:"id"`
-		ResolvedAt *int64 `db:"resolved_at"`
+		ID         string  `db:"id"`
+		ResolvedAt *int64  `db:"resolved_at"`
+		StartDate  *string `db:"start_date"`
 	}
-	if err := q.Select(ctx, &issues, `SELECT id, resolved_at FROM issues WHERE project_id = ? AND status_id = ?`, p.ID, from); err != nil {
+	if err := q.Select(ctx, &issues, `SELECT id, resolved_at, start_date FROM issues WHERE project_id = ? AND status_id = ?`, p.ID, from.ID); err != nil {
 		return err
+	}
+	var today *string
+	if to.Category == inProgress && from.Category != inProgress {
+		zone, err := zoneOf(ctx, q, a)
+		if err != nil {
+			return err
+		}
+		today = optional(dayIn(s.clock(), zone))
 	}
 	now := store.Now()
 	var resolved any = now
@@ -1081,14 +1090,14 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 		resolved = nil
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET status_id = ?, resolved_at = CASE WHEN resolved_at IS NOT NULL AND ? = 'done' THEN resolved_at ELSE ? END,
-		agent_state = CASE WHEN ? = 'done' THEN NULL ELSE agent_state END,
-		updated_at = ? WHERE project_id = ? AND status_id = ?`, to.ID, to.Category, resolved, to.Category, now, p.ID, from); err != nil {
+		agent_state = CASE WHEN ? = 'done' THEN NULL ELSE agent_state END, start_date = COALESCE(start_date, ?),
+		updated_at = ? WHERE project_id = ? AND status_id = ?`, to.ID, to.Category, resolved, to.Category, today, now, p.ID, from.ID); err != nil {
 		return err
 	}
 	var events []Event
 	for _, is := range issues {
-		if from != to.ID {
-			e := issueEvent(p, is.ID, "issue.updated").changed("status_id", &from, &to.ID)
+		if from.ID != to.ID {
+			e := issueEvent(p, is.ID, "issue.updated").changed("status_id", &from.ID, &to.ID)
 			e.Quiet = true
 			events = append(events, e)
 		}
@@ -1096,6 +1105,17 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 			e := issueEvent(p, is.ID, kind)
 			e.Quiet = true
 			events = append(events, e)
+		}
+		if today != nil && is.StartDate == nil {
+			e := startedEvent(p, is.ID, nil, today)
+			e.Quiet = true
+			events = append(events, e)
+		}
+	}
+	if today != nil {
+		// Some of them lacked nothing but the start.
+		if err := markIssues(ctx, q, "i.project_id = ? AND i.status_id = ? AND i.standard_missing IS NOT NULL", p.ID, to.ID); err != nil {
+			return err
 		}
 	}
 	return s.record(ctx, q, a, events...)
@@ -1136,7 +1156,7 @@ func (s *Service) DeleteStatus(ctx context.Context, a Actor, id, moveTo string) 
 			if err != nil {
 				return e, err
 			}
-			if err := s.refileIssues(ctx, q, a, p, id, to); err != nil {
+			if err := s.refileIssues(ctx, q, a, p, st, to); err != nil {
 				return e, err
 			}
 		}

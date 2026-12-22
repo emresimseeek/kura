@@ -59,6 +59,8 @@ type Issue struct {
 	ChecklistDone    int            `db:"checklist_done" json:"checklist_done"`
 	PullRequestState *string        `db:"pull_request_state" json:"pull_request_state" enum:"open,draft,merged,closed"`
 	StandardMissing  StandardGaps   `db:"standard_missing" json:"standard_missing" doc:"What the standard of the type asks for and the issue lacks"`
+	// Started says that this change began the work, which set the start date.
+	Started bool `db:"-" json:"-"`
 }
 
 type IssueDetail struct {
@@ -74,6 +76,7 @@ type IssueDetail struct {
 	Files        []File      `json:"files"`
 	Watching     bool        `json:"watching"`
 	SecondsSpent int64       `json:"seconds_spent"`
+	SecondsTaken *int64      `json:"seconds_taken" doc:"From the first time in progress until it was resolved. Null while it is open and when the history does not tell"`
 	// Handover is the newest note, and HandoverCount counts it and the earlier ones.
 	Handover      *Handover `json:"handover"`
 	HandoverCount int       `json:"handover_count"`
@@ -380,7 +383,8 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		}
 		d.Handover = &newest
 	}
-	return d, nil
+	d.SecondsTaken, err = secondsTaken(ctx, q, d.Issue)
+	return d, err
 }
 
 // ProjectLink is a link between two issues of one project, as it is stored.
@@ -1171,19 +1175,18 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		if err != nil {
 			return err
 		}
+		was := ""
 		if !isNew {
-			if err := checkTransition(ctx, q, acc, before.StatusID, is.StatusID); err != nil {
+			was = before.StatusID
+			if err := checkTransition(ctx, q, acc, was, is.StatusID); err != nil {
 				return err
 			}
 		}
-		if category != "done" {
-			is.ResolvedAt = nil
-		} else if is.ResolvedAt == nil {
-			now := store.Now()
-			is.ResolvedAt = &now
+		if err := s.enterStatus(ctx, q, a, is, was, category); err != nil {
+			return err
 		}
 		// Work that an agent starts is its own, so that others see who has it.
-		if category == "in_progress" && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
+		if category == inProgress && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
 			is.AssigneeID = &a.UserID
 		}
 	}
@@ -1421,7 +1424,11 @@ func issueChanges(p Project, before, after Issue) []Event {
 	add("parent_id", before.ParentID, after.ParentID)
 	add("sprint_id", before.SprintID, after.SprintID)
 	add("estimate", number(before.Estimate), number(after.Estimate))
-	add("start_date", before.StartDate, after.StartDate)
+	if after.Started {
+		events = append(events, startedEvent(p, after.ID, before.StartDate, after.StartDate))
+	} else {
+		add("start_date", before.StartDate, after.StartDate)
+	}
 	add("due_date", before.DueDate, after.DueDate)
 	add("recurrence", before.Recurrence, after.Recurrence)
 	add("archived_at", since(before.ArchivedAt), since(after.ArchivedAt))
@@ -1535,9 +1542,8 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := s.linkPages(ctx, q, a, p.WorkspaceID, is.ID, "", is.Description); err != nil {
 		return err
 	}
-	created := issueEvent(p, is.ID, "issue.created")
-	created.Mentions = newMentions("", is.Description)
-	events := []Event{created}
+	events := createdEvents(p, *is)
+	events[0].Mentions = newMentions("", is.Description)
 	if is.AssigneeID != nil {
 		events = append(events, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", nil, is.AssigneeID))
 	}
@@ -1621,7 +1627,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if len(events) == 0 {
 		return s.agentWorked(ctx, q, a, is)
 	}
-	if err := meetStandard(ctx, q, before, is); err != nil {
+	if err := meetStandard(ctx, q, a, before, is); err != nil {
 		return err
 	}
 	if rewritten {
@@ -1719,7 +1725,7 @@ func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Projec
 	}
 	// An agent is not started for the copy: finishing it would create the next
 	// one at once, without end.
-	return s.record(ctx, q, a, issueEvent(p, is.ID, "issue.created"))
+	return s.record(ctx, q, a, createdEvents(p, is)...)
 }
 
 // DuplicateIssue makes a copy beside the original. The caller reports it.
@@ -1737,14 +1743,10 @@ func (s *Service) DuplicateIssue(ctx context.Context, a Actor, ref string, title
 				return err
 			}
 		}
-		if from.ResolvedAt != nil {
-			now := store.Now()
-			is.ResolvedAt = &now
-		}
 		if err := s.copyIssue(ctx, q, a, acc.Project, from.ID, &is); err != nil {
 			return err
 		}
-		events := []Event{issueEvent(acc.Project, is.ID, "issue.created")}
+		events := createdEvents(acc.Project, is)
 		if is.AssigneeID != nil {
 			events = append(events, issueEvent(acc.Project, is.ID, "issue.updated").changed("assignee_id", nil, is.AssigneeID))
 		}
@@ -1772,6 +1774,13 @@ func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project,
 		if !people[*is.AssigneeID] {
 			is.AssigneeID = nil
 		}
+	}
+	category, err := statusCategory(ctx, q, is.StatusID)
+	if err != nil {
+		return err
+	}
+	if err := s.enterStatus(ctx, q, a, is, "", category); err != nil {
+		return err
 	}
 	files, err := filesOf(ctx, q, "issue_id", from)
 	if err != nil {
