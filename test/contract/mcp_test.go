@@ -273,7 +273,10 @@ func (w *world) everyTool(t *testing.T, way string) {
 	same(t, "the first version", m.use(t, "list_page_versions", obj{"page_id": page["id"], "revision": versions[len(versions)-1]["revision"]})["body"], "About zebras")
 	template := m.use(t, "save_page_template", obj{"project": key, "name": "Meeting", "body": "## Decisions\n"})
 	m.use(t, "delete_item", obj{"kind": "page", "id": below["id"]})
-	same(t, "trash", pluck(objects(m.use(t, "list_trash", nil)["pages"]), "id"), []string{id(below)})
+	// Other tests of this workspace delete pages too. The last deleted one is first.
+	if trash := pluck(objects(m.use(t, "list_trash", nil)["pages"]), "id"); !slices.Contains(trash, id(below)) {
+		t.Errorf("the trash lacks the deleted page %s: %v", id(below), trash)
+	}
 	m.use(t, "restore_item", obj{"page_id": below["id"]})
 	for kind, item := range map[string]obj{"page_template": template, "time_entry": {"id": entry}, "release": shipped, "sprint": find(sprints, "name", "Two")} {
 		m.use(t, "delete_item", obj{"kind": kind, "id": item["id"]})

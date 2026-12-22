@@ -318,10 +318,11 @@ func TestStandardForNewIssues(t *testing.T) {
 		}
 
 		// The time stays until the standard asks for more.
+		e.sql(`UPDATE projects SET standards_from = standards_from - 1000`)
 		e.sql(`UPDATE issue_standards SET asks_from = asks_from - 1000 WHERE type_id = ?`, task)
 		same := must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, StandardInput{Fields: &[]string{"due_date", "start_date"}}))(t)
 		if same.AsksFrom == nil || *same.AsksFrom != *first.AsksFrom-1000 {
-			t.Errorf("the time moved from %d to %v", *first.AsksFrom-1000, same.AsksFrom)
+			t.Errorf("the time moved from %d to %s", *first.AsksFrom-1000, toJSON(same.AsksFrom))
 		}
 		more := must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, StandardInput{Fields: &[]string{"due_date", "start_date", "priority"}}))(t)
 		if more.AsksFrom == nil || *more.AsksFrom < *first.AsksFrom {
@@ -351,7 +352,7 @@ func TestRequireDates(t *testing.T) {
 		old := e.issue("Old", IssueInput{StatusID: ptr(e.p.status("In Progress"))})
 		daily := e.issue("Daily", IssueInput{DueDate: ptr(day(0)), Recurrence: ptr("1d")})
 		e.aged()
-		e.refused(skip(e.RequireDates(ctx, e.key(e.owner, "", nil), e.p.ID, true)), "forbidden")
+		e.refused(skip(e.RequireDates(ctx, e.key(e.owner, "", nil), e.p.ID, true)), "session_required")
 		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
 
 		p := must(e.Project(ctx, e.owner, e.p.ID))(t)
