@@ -128,7 +128,7 @@ async function updateIssue(
   refresh: Refresh,
   workspace: string,
   id: string,
-  isLatest: () => boolean,
+  isLatest: (id: string) => boolean,
 ): Promise<{ counts: string[]; releases: boolean }> {
   // Its comments, history, addresses and time. The issue itself is replaced by the answer.
   for (const { queryKey } of queryClient.getQueryCache().findAll({ queryKey: keys.issue(id) })) {
@@ -148,9 +148,14 @@ async function updateIssue(
   );
   for (const key of unsure) refresh(key, true);
   for (const other of others) {
-    const parent = await api.get<IssueDetail>(`/issues/${other}`);
-    for (const key of placeIssue(queryClient, workspace, parent, isLatest).unsure)
-      refresh(key, true);
+    try {
+      const parent = await api.get<IssueDetail>(`/issues/${other}`);
+      const { unsure } = placeIssue(queryClient, workspace, parent, isLatest);
+      for (const key of unsure) refresh(key, true);
+    } catch {
+      // It can be gone, which says nothing about the issue itself.
+      refresh(["issue"]);
+    }
   }
   return changed;
 }
@@ -158,13 +163,13 @@ async function updateIssue(
 /** Applies messages to the cache, with as little loading as possible. */
 function createUpdater(queryClient: QueryClient) {
   const { refresh, stop } = createRefresher(queryClient);
-  /** The number of the last change of an issue, so that an older answer does not undo it. */
-  const versions = new Map<string, number>();
+  /** Counts the changes. An answer that was asked for before the last one of an issue is old. */
+  let count = 0;
+  const lastChange = new Map<string, number>();
 
   const change = async (message: LiveMessage, kinds: Set<string>) => {
     const { workspace_id: workspace = "", issue_id: id = "", actor_id: actor } = message;
-    const version = (versions.get(id) ?? 0) + 1;
-    versions.set(id, version);
+    const asked = count;
     const gone = kinds.has("issue.deleted");
     // Starting a timer stops the one that runs elsewhere, and a deleted issue has none.
     const own = queryClient.getQueryData<Account>(keys.account)?.id === actor;
@@ -176,7 +181,8 @@ function createUpdater(queryClient: QueryClient) {
       return;
     }
     try {
-      const isLatest = () => versions.get(id) === version;
+      // Its answer also shows the issues around it, which may have changed since.
+      const isLatest = (other: string) => (lastChange.get(other) ?? 0) <= asked;
       const { counts, releases } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
       const counted = new Set(counts);
       if (message.project_id && countedKinds.some((kind) => kinds.has(kind))) {
@@ -185,8 +191,9 @@ function createUpdater(queryClient: QueryClient) {
       refreshAround(refresh, message, counted, releases);
     } catch (error) {
       // It is gone, or closed to this person.
-      if (isApiError(error) && error.status >= 400 && error.status < 500)
+      if (isApiError(error) && (error.status === 403 || error.status === 404)) {
         dropIssue(queryClient, id);
+      }
       for (const key of staleKeys(message)) refresh(key);
     }
   };
@@ -200,6 +207,8 @@ function createUpdater(queryClient: QueryClient) {
     for (const message of messages) {
       if (!message.issue_id || !message.workspace_id) mark(message);
       else {
+        count += 1;
+        lastChange.set(message.issue_id, count);
         const known = issues.get(message.issue_id);
         if (known) known.kinds.add(message.kind);
         else issues.set(message.issue_id, { message, kinds: new Set([message.kind]) });

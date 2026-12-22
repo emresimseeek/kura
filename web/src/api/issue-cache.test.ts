@@ -96,4 +96,19 @@ describe("placeIssue", () => {
     expect(client.getQueryData<IssueList>(todo)?.items).toEqual([]);
     expect(client.getQueryData<IssueList>(done)?.items.map((item) => item.id)).toEqual(["1"]);
   });
+
+  it("leaves alone what changed around an issue since the answer was asked for", () => {
+    const client = clientWithProject();
+    const key = keys.issueList("w", { project_id: project.id });
+    const child = issueIn("todo", { id: "child", title: "New" });
+    client.setQueryData<IssueList>(key, { items: [child], total: 1 });
+    const parent = makeDetail({
+      ...issueIn("todo", { id: "parent" }),
+      children: [{ ...child, title: "Old" }],
+    });
+    placeIssue(client, "w", parent, (id) => id !== "child");
+    const items = client.getQueryData<IssueList>(key)?.items;
+    expect(items?.find((item) => item.id === "child")?.title).toBe("New");
+    expect(items?.map((item) => item.id)).toContain("parent");
+  });
 });

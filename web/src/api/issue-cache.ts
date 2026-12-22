@@ -414,16 +414,16 @@ export interface Placed {
 const nothing: Placed = { unsure: [], counts: [], releases: false, others: [] };
 
 /**
- * Puts an issue with all that belongs to it into the cache, wherever it is shown. Without isLatest
- * it is the newest answer about this issue, otherwise an older one changes nothing.
+ * Puts an issue with all that belongs to it into the cache, wherever it is shown. isLatest says
+ * whether this is the newest answer about an issue. An older one changes nothing.
  */
 export function placeIssue(
   queryClient: QueryClient,
   workspaceId: string,
   issue: IssueDetail,
-  isLatest = () => true,
+  isLatest: (id: string) => boolean = () => true,
 ): Placed {
-  if (!isLatest()) return nothing;
+  if (!isLatest(issue.id)) return nothing;
   const before = cachedIssue(queryClient, issue.id);
   const releases =
     !before || !("release_ids" in before) || !same(before.release_ids, issue.release_ids);
@@ -436,7 +436,7 @@ export function placeIssue(
   const unsure = place(queryClient, workspaceId, issue);
   const around = [issue.parent, ...issue.children, ...issue.links.map((link) => link.issue)];
   for (const other of around) {
-    if (!other) continue;
+    if (!other || !isLatest(other.id)) continue;
     // It can be newer here than the cache. Its own message finds no difference any more.
     const known = cachedIssue(queryClient, other.id);
     unsure.push(...place(queryClient, workspaceId, other));
