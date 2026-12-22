@@ -207,6 +207,32 @@ func TestCloseDuplicate(t *testing.T) {
 	})
 }
 
+// A duplicate is finished because the work goes on elsewhere, so there has to be an elsewhere.
+func TestCloseDuplicateGoesOnSomewhere(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		a, b, c := e.issue("A", IssueInput{}), e.issue("B", IssueInput{}), e.issue("C", IssueInput{})
+		must(e.CloseDuplicate(ctx, e.owner, a.ID, "duplicates", b.ID))(t)
+		must(e.CloseDuplicate(ctx, e.owner, b.ID, "duplicates", c.ID))(t)
+		e.refused(skip(e.CloseDuplicate(ctx, e.owner, c.ID, "duplicates", a.ID)), "duplicate_circle")
+		if is := e.load(c.ID); is.ResolvedAt != nil || len(is.Links) != 1 {
+			t.Errorf("the last one is done %v, with %d links", is.ResolvedAt != nil, len(is.Links))
+		}
+		// Once one of them is open again, the work goes on there.
+		must(e.UpdateIssue(ctx, e.owner, b.ID, IssueInput{StatusID: ptr(e.p.status("Todo"))}))(t)
+		must(e.CloseDuplicate(ctx, e.owner, c.ID, "duplicates", a.ID))(t)
+		e.refused(skip(e.CloseDuplicate(ctx, e.owner, b.ID, "duplicates", c.ID)), "duplicate_circle")
+
+		x, y := e.issue("X", IssueInput{}), e.issue("Y", IssueInput{})
+		must(e.LinkIssue(ctx, e.owner, x.ID, "duplicates", y.ID))(t)
+		e.ok(e.DeleteIssue(ctx, e.owner, y.ID, false))
+		e.refused(skip(e.CloseDuplicate(ctx, e.owner, x.ID, "duplicates", y.ID)), "deleted")
+		if e.load(x.ID).ResolvedAt != nil {
+			t.Error("it is finished as a duplicate of one in the trash")
+		}
+	})
+}
+
 // What a project asks for before work ends belongs to the issue where it goes on.
 func TestDuplicateNeedsNoDates(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

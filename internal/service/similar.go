@@ -281,6 +281,13 @@ func (s *Service) CloseDuplicate(ctx context.Context, a Actor, ref, kind, target
 		if err != nil {
 			return err
 		}
+		other, _, err := s.issue(ctx, q, a, original, canRead)
+		if err != nil {
+			return err
+		}
+		if other.DeletedAt != nil {
+			return fail(409, "deleted", "The other issue is in the trash")
+		}
 		var linkID string
 		err = q.Get(ctx, &linkID, `SELECT id FROM issue_links WHERE kind = 'duplicates' AND source_id = ? AND target_id = ?`, is.ID, original)
 		if err != nil && !store.NotFound(err) {
@@ -294,6 +301,11 @@ func (s *Service) CloseDuplicate(ctx context.Context, a Actor, ref, kind, target
 			}
 		}
 		if open {
+			if circle, err := goesOnIn(ctx, q, other.ID, is.ID); err != nil {
+				return err
+			} else if circle {
+				return fail(409, "duplicate_circle", other.Key+" was itself finished as a duplicate, and its work goes on in "+is.Key)
+			}
 			status, err := firstStatus(ctx, q, acc, is.StatusID, "done")
 			if err != nil {
 				return err
@@ -315,4 +327,12 @@ func (s *Service) CloseDuplicate(ctx context.Context, a Actor, ref, kind, target
 		return err
 	})
 	return out, err
+}
+
+// goesOnIn tells whether the work of an issue goes on in another one, because it was
+// finished as a duplicate of that, or of one that was itself finished so.
+func goesOnIn(ctx context.Context, q *store.Q, issueID, other string) (goes bool, err error) {
+	return goes, q.Get(ctx, &goes, `WITH RECURSIVE later (id) AS (SELECT ? UNION SELECT l.target_id FROM later JOIN issue_links l ON l.source_id = later.id AND l.kind = 'duplicates'
+			JOIN issues i ON i.id = l.source_id AND i.resolved_at = l.resolved_at)
+		SELECT EXISTS (SELECT 1 FROM later WHERE id = ?)`, issueID, other)
 }
