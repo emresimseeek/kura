@@ -7,5 +7,5 @@ export function frameClass(compact: boolean | undefined): string {
 
 /** A small field keeps room for a few words, a text is as high as what is written. */
 export function contentClass(compact: boolean | undefined): string {
-  return compact ? "rich-text min-h-16 px-2.5 py-2" : "rich-text";
+  return compact ? "rich-text compact min-h-16 px-2.5 py-2" : "rich-text";
 }
