@@ -461,6 +461,8 @@ export const issues = {
   "history.urlRemoved": "{actor} removed the link {url}",
   "history.pullOpened": "{actor} acted on an opened pull request: {url}",
   "history.pullMerged": "{actor} acted on a merged pull request: {url}",
+  "history.githubClosed": "{actor} finished this because it was closed at GitHub",
+  "history.githubLeft": "{actor} took this over completely. Nothing comes from GitHub any more",
   "history.fileAdded": "{actor} added the file {name}",
   "history.fileDeleted": "{actor} deleted the file {name}",
   "history.handover": "{actor} wrote a handover note",

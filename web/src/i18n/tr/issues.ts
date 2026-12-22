@@ -430,6 +430,8 @@ export const issues: Translation<typeof english> = {
   "history.urlRemoved": "{actor} bağlantıyı kaldırdı: {url}",
   "history.pullOpened": "{actor} açılan pull request için işlem yaptı: {url}",
   "history.pullMerged": "{actor} merge edilen pull request için işlem yaptı: {url}",
+  "history.githubClosed": "{actor} bunu GitHub'da kapandığı için bitirdi",
+  "history.githubLeft": "{actor} bunu tamamen devraldı. GitHub'dan artık bir şey gelmez",
   "history.fileAdded": "{actor} dosya ekledi: {name}",
   "history.fileDeleted": "{actor} dosya sildi: {name}",
   "history.handover": "{actor} devir notu yazdı",

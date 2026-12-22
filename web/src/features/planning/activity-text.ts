@@ -66,6 +66,10 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
         return t("planning.activity.pullOpened", { actor });
       case "pull_merged":
         return t("planning.activity.pullMerged", { actor });
+      case "github_closed":
+        return t("planning.activity.githubClosed", { actor });
+      case "github_follows":
+        return t("planning.activity.githubLeft", { actor });
       case "files":
         return after
           ? t("planning.activity.fileAdded", { actor, name: after })
@@ -109,6 +113,8 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
       case "issue.updated":
       case "page.updated":
         return change(event, actor);
+      case "issue.taken_over":
+        return t("planning.activity.issuesTaken", { actor, number: event.new_value ?? "" });
       case "issue.resolved":
         return t("planning.activity.resolved", { actor });
       case "issue.reopened":

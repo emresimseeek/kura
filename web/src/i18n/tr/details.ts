@@ -257,6 +257,11 @@ export const details: Record<string, string> = {
   "Opened, but the issue could not go to {x}. {y}": "Açıldı, ama issue {x} durumuna geçemedi. {y}",
   "Merged, but the issue could not go to {x}. {y}":
     "Merge edildi, ama issue {x} durumuna geçemedi. {y}",
+  "The rules of the project do not allow {x} from {y}":
+    "Projenin kuralları {y} durumundan {x} durumuna geçişe izin vermiyor",
+  "The project has no status for finished work": "Projede bitmiş işler için bir durum yok",
+  "The other issue is in the trash": "Diğer issue çöp kutusunda",
+  "Name at most 100 labels": "En fazla 100 label seç",
   "GitHub does not show the branch {x}": "GitHub {x} branch'ini göstermiyor",
   "The name of the branch is too long": "Branch adı çok uzun",
   "Only a repository that gives the releases can take over the past":

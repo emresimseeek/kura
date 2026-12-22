@@ -190,24 +190,23 @@ function BoxIssue({
     onDecide();
     decline.reset();
     duplicate.reset();
-    accept.mutate(
-      {
-        id: issue.id,
-        revision: issue.revision,
-        ...(chosen.length > 0 && {
-          comments: chosen.map(({ id, revision }) => ({ id, revision })),
-        }),
-      },
-      { onSuccess: ({ key }) => toast.success(t("git.box.accepted", { key }), open(key)) },
+    const input = {
+      id: issue.id,
+      revision: issue.revision,
+      ...(chosen.length > 0 && {
+        comments: chosen.map(({ id, revision }) => ({ id, revision })),
+      }),
+    };
+    told(accept.mutateAsync(input), ({ key }) =>
+      toast.success(t("git.box.accepted", { key }), open(key)),
     );
   };
   const onDuplicate = (key: string) => {
     onDecide();
     accept.reset();
     decline.reset();
-    duplicate.mutate(
-      { id: issue.id, issue: key },
-      { onSuccess: () => toast.success(t("git.box.duplicated", { key }), open(key)) },
+    told(duplicate.mutateAsync({ id: issue.id, issue: key }), () =>
+      toast.success(t("git.box.duplicated", { key }), open(key)),
     );
   };
 
@@ -360,4 +359,12 @@ function Later({ items }: { items: GitBox["later"] | undefined }) {
       </ul>
     </ScrollArea>
   );
+}
+
+/**
+ * Says that something is done, also when its issue has left the screen by then, which ends the
+ * callbacks of a mutation. A failure is shown beside the buttons.
+ */
+function told<Result>(decision: Promise<Result>, tell: (result: Result) => void) {
+  decision.then(tell, () => undefined);
 }

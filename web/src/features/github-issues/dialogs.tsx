@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useDecideGitHubComment, useGitHubText, useTakeGitHubText } from "@/api/github-issues";
 import type { GitComment, GitHubText, IssueDetail, IssueGitHub } from "@/api/types";
 import { Markdown } from "@/components/editor";
@@ -175,6 +175,11 @@ function Comparison({
 export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose: () => void }) {
   const there = useGitHubText(issue.id);
   const waiting = there.data?.comments.filter((comment) => comment.place === "waiting");
+  // After the last one there is nothing left to read, whoever decided about it.
+  const isDone = waiting?.length === 0;
+  useEffect(() => {
+    if (isDone) onClose();
+  }, [isDone, onClose]);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-2xl">
@@ -186,12 +191,7 @@ export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose
           {waiting ? (
             <ul className="grid grid-cols-1 gap-6">
               {waiting.map((comment) => (
-                <Waiting
-                  key={comment.id}
-                  projectId={issue.project_id}
-                  comment={comment}
-                  onDone={waiting.length === 1 ? onClose : undefined}
-                />
+                <Waiting key={comment.id} projectId={issue.project_id} comment={comment} />
               ))}
             </ul>
           ) : there.isError ? (
@@ -205,19 +205,10 @@ export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose
   );
 }
 
-function Waiting({
-  projectId,
-  comment,
-  onDone,
-}: {
-  projectId: string;
-  comment: GitComment;
-  /** After the last one there is nothing left to read. */
-  onDone?: () => void;
-}) {
+function Waiting({ projectId, comment }: { projectId: string; comment: GitComment }) {
   const decide = useDecideGitHubComment(projectId);
   const send = (accept: boolean) =>
-    decide.mutate({ id: comment.id, revision: comment.revision, accept }, { onSuccess: onDone });
+    decide.mutate({ id: comment.id, revision: comment.revision, accept });
   const sent = decide.isPending ? decide.variables.accept : undefined;
   return (
     <OutsideComment comment={comment}>
