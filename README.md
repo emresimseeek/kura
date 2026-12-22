@@ -26,7 +26,7 @@
   <a href="#license">License</a>
 </p>
 
-![The Kura board](docs/images/board.png)
+![The board of a project in Kura, in the dark theme](docs/images/board.png)
 
 ## Overview
 
@@ -73,7 +73,7 @@ long-established trackers, and keep backups.
 - Small: one file of about 33 MB, and 18 MB of memory when idle with 1,000 issues
   ([measurements](docs/install.md#sizing)).
 
-![A wiki page in Kura with live links to issues](docs/images/wiki.png)
+![A wiki page in Kura with the page tree, live links to issues and a code block](docs/images/wiki.png)
 
 ## Quickstart
 
