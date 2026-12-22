@@ -185,3 +185,57 @@ func TestImportedWorkMoves(t *testing.T) {
 		e.ok(move(max, byIssue.ID, e.ws.ID))
 	})
 }
+
+// TestImportAgentWork covers what an export carries about the work of agents.
+func TestImportAgentWork(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is, other := e.issue("One", IssueInput{}), e.issue("Two", IssueInput{})
+		answer := must(e.AddComment(ctx, e.owner, is.ID, "", "Blue", ""))(t)
+		e.sql(`UPDATE projects SET agent_quiet_minutes = 120, agent_take_back = TRUE, agent_text = 'Run the checks' WHERE id = ?`, e.p.ID)
+		e.sql(`UPDATE statuses SET waits_for_person = TRUE WHERE id = ?`, e.p.status("In Review"))
+		by := &e.owner.UserID
+		q := e.DB.Q()
+		e.ok(insertHandover(ctx, q, Handover{ID: "h", IssueID: is.ID, AuthorID: by, Done: "Half, see " + other.Key, Location: "branch x", CreatedAt: 5}))
+		options := toJSON([]string{"Red", "Blue"})
+		e.ok(insertQuestion(ctx, q, Question{ID: "q1", IssueID: is.ID, AskedBy: by, Body: "Which color?", OptionsRaw: options, State: "answered",
+			Answer: ptr("Blue"), AnsweredBy: by, CommentID: &answer.ID, CreatedAt: 5, ClosedAt: ptr(int64(6))}))
+		e.ok(insertQuestion(ctx, q, Question{ID: "q2", IssueID: is.ID, AskedBy: by, Body: "And now?", OptionsRaw: options, State: "open", CreatedAt: 7}))
+		file := []byte(e.export(e.p.ID))
+
+		res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: file, Key: "COPY"}))(t)
+		p := must(e.Project(ctx, e.owner, res.ProjectID))(t)
+		if p.AgentQuietMinutes != 120 || !p.AgentTakeBack || p.AgentText != "Run the checks" || len(res.Failed) != 0 {
+			t.Errorf("project: %+v %+v", p.Project, res.Failed)
+		}
+		for _, st := range p.Statuses {
+			if st.WaitsForPerson != (st.Name == "In Review") {
+				t.Errorf("status %s: %v", st.Name, st.WaitsForPerson)
+			}
+		}
+		copied := must(e.Issue(ctx, e.owner, "COPY-1"))(t)
+		var notes []Handover
+		e.ok(q.Select(ctx, &notes, `SELECT `+handoverColumns+` FROM handovers WHERE issue_id = ?`, copied.ID))
+		if len(notes) != 1 || notes[0].Done != "Half, see COPY-2" || notes[0].Location != "branch x" || deref(notes[0].AuthorID) != *by || notes[0].CreatedAt != 5 {
+			t.Errorf("handover notes: %+v", notes)
+		}
+		asked := must(selectQuestions(ctx, q, `WHERE issue_id = ? ORDER BY id`, copied.ID))(t)
+		if len(asked) != 2 {
+			t.Fatalf("questions: %+v", asked)
+		}
+		if x := asked[0]; x.State != "answered" || deref(x.Answer) != "Blue" || len(x.Options) != 2 || deref(x.AnsweredBy) != *by ||
+			e.count(`SELECT COUNT(*) FROM comments WHERE id = ? AND issue_id = ?`, x.CommentID, copied.ID) != 1 {
+			t.Errorf("the answered question: %+v", x)
+		}
+		// Nobody waits for the answer in the copy.
+		if x := asked[1]; x.State != "closed" || x.Answer != nil || x.ClosedAt == nil {
+			t.Errorf("the open question: %+v", x)
+		}
+
+		// Agents follow the text, so no key writes it.
+		res = must(e.Import(ctx, e.agent(e.owner, "Bot"), e.ws.ID, ImportInput{Data: file, Key: "BOT"}))(t)
+		if e.count(`SELECT COUNT(*) FROM projects WHERE id = ? AND agent_text = '' AND agent_quiet_minutes = 120`, res.ProjectID) != 1 {
+			t.Error("a key wrote the text for agents")
+		}
+	})
+}

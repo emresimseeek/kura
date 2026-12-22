@@ -419,7 +419,7 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 			`DELETE FROM password_resets`,
 			`DELETE FROM email_verifications`,
 			// How the nightly backups of the old installation went.
-			`DELETE FROM settings WHERE key IN ('backup_disk', 'backup_s3')`,
+			`DELETE FROM settings WHERE key IN ('backup_disk', 'backup_s3', 'backup_check_disk', 'backup_check_s3', 'backup_alarm')`,
 		}
 		if otherKey {
 			statements = append(statements, `DELETE FROM recovery_codes`, `DELETE FROM two_factor`, `UPDATE webhooks SET enabled = FALSE`)

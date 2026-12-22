@@ -80,7 +80,7 @@ export function BlockedMark({ issue }: { issue: Issue }) {
 
 export function AgentMark({ state }: { state: AgentState | null }) {
   if (!state) return null;
-  const waiting = state === "needs_approval" || state === "not_started";
+  const waiting = state !== "queued" && state !== "working";
   return (
     <Mark className={cn(waiting && "font-medium text-foreground")}>
       <Bot aria-hidden="true" />

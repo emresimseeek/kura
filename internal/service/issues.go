@@ -38,7 +38,7 @@ type Issue struct {
 	// RecurrenceDay is the day of the month that Recurrence is for, while the
 	// issue is due on the last day of a shorter month.
 	RecurrenceDay *int    `db:"recurrence_day" json:"-"`
-	AgentState    *string `db:"agent_state" json:"agent_state" enum:"needs_approval,queued,working,not_started"`
+	AgentState    *string `db:"agent_state" json:"agent_state" enum:"needs_approval,queued,working,not_started,quiet,waiting"`
 	Rank          string  `db:"rank" json:"rank"`
 	Revision      int64   `db:"revision" json:"revision"`
 	ResolvedAt    *int64  `db:"resolved_at" json:"resolved_at"`

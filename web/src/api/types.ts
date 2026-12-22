@@ -367,6 +367,10 @@ export interface Project {
   agent_approval: boolean;
   /** Finished issues that are in no release join the next planned one. */
   release_auto: boolean;
+  /** How long an agent may work without a sign of life. 0 is off. */
+  agent_quiet_minutes: number;
+  /** Takes an issue back by itself after twice that time. */
+  agent_take_back: boolean;
   /** The project's own choice. */
   standards: ProjectStandardsSetting;
   /** What holds in the end. When false, nothing is checked or marked. */
@@ -390,6 +394,8 @@ export interface ProjectMember {
 }
 
 export interface ProjectDetail extends Project {
+  /** What people tell the agents of the project. */
+  agent_text: string;
   transitions: Transition[];
   fields: CustomField[];
   members: ProjectMember[];
@@ -414,6 +420,8 @@ export interface Status {
   category: StatusCategory;
   color: string;
   icon: string;
+  /** Issues in this status need a person. */
+  waits_for_person: boolean;
   rank: string;
 }
 
@@ -553,7 +561,13 @@ export interface WorkspaceIncompleteCount extends IncompleteCount {
 // Issues
 
 export type Priority = "none" | "low" | "medium" | "high" | "urgent";
-export type AgentState = "needs_approval" | "queued" | "working" | "not_started";
+export type AgentState =
+  | "needs_approval"
+  | "queued"
+  | "working"
+  | "not_started"
+  | "quiet"
+  | "waiting";
 
 export interface Issue {
   id: string;

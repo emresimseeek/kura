@@ -23,8 +23,14 @@ type Project struct {
 	SprintsEnabled  bool   `db:"sprints_enabled" json:"sprints_enabled"`
 	AgentApproval   bool   `db:"agent_approval" json:"agent_approval"`
 	// ReleaseAuto lets finished issues join the next planned release.
-	ReleaseAuto bool   `db:"release_auto" json:"release_auto"`
-	Standards   string `db:"standards" json:"standards" enum:"inherit,on,off"`
+	ReleaseAuto bool `db:"release_auto" json:"release_auto"`
+	// AgentQuietMinutes is how long an agent may work without a sign of life, 0 for ever.
+	AgentQuietMinutes int64 `db:"agent_quiet_minutes" json:"agent_quiet_minutes"`
+	// AgentTakeBack frees an issue after twice that time.
+	AgentTakeBack bool `db:"agent_take_back" json:"agent_take_back"`
+	// AgentText is what people tell the agents of the project, only in ProjectDetail.
+	AgentText string `db:"agent_text" json:"-"`
+	Standards string `db:"standards" json:"standards" enum:"inherit,on,off"`
 	// StandardsEnabled is what holds in the end, see standardsOnSQL.
 	StandardsEnabled bool `db:"standards_enabled" json:"standards_enabled"`
 	// StandardsFrom is when they began to hold the last time.
@@ -44,6 +50,7 @@ type Project struct {
 
 type ProjectDetail struct {
 	Project
+	AgentText   string          `json:"agent_text"`
 	Transitions []Transition    `json:"transitions"`
 	Fields      []CustomField   `json:"fields"`
 	Members     []ProjectMember `json:"members"`
@@ -60,7 +67,9 @@ type Status struct {
 	Category  string `db:"category" json:"category" enum:"backlog,todo,in_progress,done"`
 	Color     string `db:"color" json:"color"`
 	Icon      string `db:"icon" json:"icon"`
-	Rank      string `db:"rank" json:"rank"`
+	// WaitsForPerson marks a status whose issues need somebody to go on.
+	WaitsForPerson bool   `db:"waits_for_person" json:"waits_for_person"`
+	Rank           string `db:"rank" json:"rank"`
 }
 
 type IssueType struct {
@@ -178,7 +187,7 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 	if len(found) == 0 {
 		return ProjectDetail{}, errNotFound
 	}
-	d := ProjectDetail{Project: found[0], Transitions: []Transition{}, Members: []ProjectMember{}, RequiredFields: map[string][]string{}}
+	d := ProjectDetail{Project: found[0], AgentText: found[0].AgentText, Transitions: []Transition{}, Members: []ProjectMember{}, RequiredFields: map[string][]string{}}
 	if d.StandardsEnabled {
 		standards, err := projectStandards(ctx, q, d.Project)
 		if err != nil {
@@ -398,7 +407,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 			if rank, err = store.RankBetween(rank, ""); err != nil {
 				return err
 			}
-			if err := q.Insert(ctx, "statuses", statusColumns, store.NewID(), p.ID, st.Name, st.Slug, st.Category, st.Color, st.Icon, rank); err != nil {
+			if err := q.Insert(ctx, "statuses", statusColumns, store.NewID(), p.ID, st.Name, st.Slug, st.Category, st.Color, st.Icon, st.WaitsForPerson, rank); err != nil {
 				return err
 			}
 		}
@@ -909,7 +918,7 @@ func projectOf(ctx context.Context, q *store.Q, table, id string) (string, error
 
 // Statuses
 
-const statusColumns = "id, project_id, name, slug, category, color, icon, rank"
+const statusColumns = "id, project_id, name, slug, category, color, icon, waits_for_person, rank"
 
 type StatusInput struct {
 	Name     *string `json:"name,omitempty"`
@@ -979,7 +988,7 @@ func (s *Service) CreateStatus(ctx context.Context, a Actor, projectID string, i
 			return e, err
 		}
 		return changes{projectEvent(p, "status.created").changed("", nil, &st.Name)},
-			q.Insert(ctx, "statuses", statusColumns, st.ID, st.ProjectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, st.Rank)
+			q.Insert(ctx, "statuses", statusColumns, st.ID, st.ProjectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, st.WaitsForPerson, st.Rank)
 	})
 	return st, err
 }

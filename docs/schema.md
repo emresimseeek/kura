@@ -59,11 +59,11 @@ name of a tool or the pattern of a path, never a path itself, and no arguments o
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), agent_quiet_minutes (default 60, 0 is off), agent_take_back (default false), agent_text, standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
 | `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
 | `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), asks_from (null for all issues), created_at, updated_at; unique (workspace_id, type_key) |
-| `statuses` | id, project_id, name, slug, category (`backlog`, `todo`, `in_progress`, `done`), color, icon, rank; unique (project_id, slug) |
+| `statuses` | id, project_id, name, slug, category (`backlog`, `todo`, `in_progress`, `done`), color, icon, waits_for_person (default false), rank; unique (project_id, slug) |
 | `status_transitions` | id, project_id, from_status_id (null = any), to_status_id, min_role |
 
 New projects start with the types Epic, Story, Task, Bug and Subtask, and the
@@ -85,10 +85,12 @@ the later of the two counts, because issues made while standards were off are no
 
 | Table | Columns |
 |---|---|
-| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, recurrence_day (31 while a monthly rule for the 31st is in a shorter month, otherwise null), agent_state (`needs_approval`, `queued`, `working`, `not_started`), agent_state_at, checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
+| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, recurrence_day (31 while a monthly rule for the 31st is in a shorter month, otherwise null), agent_state (`needs_approval`, `queued`, `working`, `not_started`, `quiet`, `waiting`), agent_state_at, agent_seen_at, claimed_at, claimed_key_id (no foreign key, as in `events`), checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
 | `issue_keys` | (project_id, number) PK, issue_id. Keeps old keys working after an issue moves to another project |
 | `issue_links` | id, source_id, target_id, kind (`blocks`, `relates`, `duplicates`), created_by, created_at; unique (source_id, target_id, kind) |
 | `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), created_by, created_at |
+| `handovers` | id, issue_id, author_id, imported_name, done, not_done, location (branch, pull request, files), watch_out, created_at. Every note stays; the newest counts |
+| `questions` | id, issue_id, asked_by, imported_name, body, explanation, options (JSON list of ready answers), state (`open`, `answered`, `withdrawn`, `closed`), answer (only when answered), answered_by, answered_name (as imported_name, for who answered), comment_id (the answer in the thread), created_at, closed_at (null while open). At most one open question for each issue |
 | `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank, created_at |
 | `releases` | id, project_id, name, notes, state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
 | `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`; only `fixes` is used), automatic (default false). True when a finished issue joined by itself; reopening then takes it out again |
@@ -96,6 +98,7 @@ the later of the two counts, because issues made while standards were off are no
 | `custom_fields` | id, project_id, name, type (`text`, `number`, `date`, `checkbox`, `select`, `multi_select`, `user`, `url`), options, hidden_options (JSON, default `[]`), default_value, required, rank |
 | `custom_field_values` | (issue_id, field_id) PK, value (JSON) |
 | `saved_filters` | id, workspace_id, project_id (nullable), owner_id, name, query, is_shared, created_at, updated_at |
+| `pinned_filters` | (user_id, filter_id) PK, rank, created_at. The saved filters in the sidebar of a person |
 
 - Without sprints, the backlog is every issue whose status category is `backlog`.
   With sprints on, it is every open issue that is not in the active sprint.
@@ -104,13 +107,16 @@ the later of the two counts, because issues made while standards were off are no
 - `standard_missing` is the JSON list `[{kind, name}]` of docs/api.md, or null when nothing is
   missing or standards are off, so that a partial index finds incomplete issues. It is for
   showing and filtering; checks compute it again.
-- `imported_name`, here and in time entries, page revisions and comments, is the name of the person in
+- `agent_state_at` is when the state began, and `agent_seen_at` when the agent last did something with the
+  issue. Null there means unknown and never counts as quiet. `claimed_at` and `claimed_key_id` say since
+  when an agent holds the issue and with which key; the key can be gone.
+- `imported_name`, here and in handover notes, questions, time entries, page revisions and comments, is the name of the person in
   an imported file, when the import did not find them or was not allowed to credit them.
 - Type, status and sprint use composite foreign keys with `project_id`, so an
   issue cannot point at another project's status.
 - Parent rules (a subtask needs a parent, an epic cannot have one, no cycles)
   are checked in the application inside the same transaction.
-- One active sprint per project, enforced by a partial unique index.
+- One active sprint per project and one open question per issue, enforced by partial unique indexes.
 
 ## Wiki
 
@@ -164,11 +170,12 @@ burndown and velocity, so reports need no separate counters.
 
 | Table | Columns |
 |---|---|
-| `settings` | key (PK), value. Keys: `name`, `registration`, `google`, `github`, `workspace_creation`, `require_email_verification`, `last_backup_at` (written by every backup), `backup_disk` and `backup_s3` (JSON, how the nightly backup to the folder and to the bucket went), `reminded_until` (how far due reminders have been sent) |
+| `settings` | key (PK), value. Keys: `name`, `registration`, `google`, `github`, `workspace_creation`, `require_email_verification`, `last_backup_at` (written by every backup), `backup_disk` and `backup_s3` (JSON, how the nightly backup to the folder and to the bucket went), `backup_check_disk` and `backup_check_s3` (JSON, what reading it back found), `backup_alarm` (since when administrators know that something is wrong with the backups), `reminded_until` (how far due reminders have been sent) |
 | `calendar_feeds` | id, user_id (unique), token_hash (unique), project_id (null = all), created_at |
 | `jobs` | id, kind, payload, run_at, attempts, locked_until, last_error, created_at. A job that used up its attempts counts as failed and is kept for 30 days |
 | `webhooks` | id, workspace_id, project_id (nullable), agent_id (nullable), name, url, secret (encrypted), event_kinds, enabled, created_by, created_at |
 | `webhook_deliveries` | id, webhook_id, event_id (null for a test), payload, state (`pending`, `delivered`, `failed`), attempts, next_attempt_at, status_code, last_error, created_at, delivered_at |
+| `system_notices` | id, user_id, kind, details (JSON), read_at, created_at. What administrators hear about the installation. It belongs to no workspace, so it is no event |
 | `audit_log` | id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at. The names stay when the account or target is deleted |
 | `schema_migrations` | version (PK), applied_at |
 

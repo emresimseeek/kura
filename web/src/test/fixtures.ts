@@ -86,6 +86,8 @@ export function makeProject(values: Partial<Project> = {}): Project {
     sprints_enabled: false,
     agent_approval: false,
     release_auto: false,
+    agent_quiet_minutes: 60,
+    agent_take_back: false,
     standards: "inherit",
     standards_enabled: false,
     rank: "a",
@@ -110,12 +112,14 @@ const status = (slug: string, name: string, category: Status["category"], color:
   category,
   color,
   icon: "",
+  waits_for_person: false,
   rank: slug,
 });
 
 export function makeProjectDetail(values: Partial<ProjectDetail> = {}): ProjectDetail {
   return {
     ...makeProject(),
+    agent_text: "",
     statuses: [
       status("backlog", "Backlog", "backlog", "gray"),
       status("todo", "Todo", "todo", "gray"),

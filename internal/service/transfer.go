@@ -52,6 +52,8 @@ type dump struct {
 	Links       []dumpLink    `json:"links"`
 	Comments    []dumpComment `json:"comments"`
 	TimeEntries []dumpTime    `json:"time_entries"`
+	Handovers   []Handover    `json:"handovers"`
+	Questions   []Question    `json:"questions"`
 	Pages       []dumpPage    `json:"pages"`
 	Templates   []dumpTmpl    `json:"templates"`
 	// Standards are the project's own ones.
@@ -64,22 +66,26 @@ type dumpStandard struct {
 }
 
 type dumpProject struct {
-	ID              string `db:"id" json:"id"`
-	WorkspaceID     string `db:"workspace_id" json:"workspace_id"`
-	Key             string `db:"key" json:"key"`
-	Name            string `db:"name" json:"name"`
-	Description     string `db:"description" json:"description"`
-	Icon            string `db:"icon" json:"icon"`
-	Visibility      string `db:"visibility" json:"visibility"`
-	SprintsEnabled  bool   `db:"sprints_enabled" json:"sprints_enabled"`
-	AgentApproval   bool   `db:"agent_approval" json:"agent_approval"`
-	ReleaseAuto     bool   `db:"release_auto" json:"release_auto"`
-	Standards       string `db:"standards" json:"standards"`
-	Rank            string `db:"rank" json:"rank"`
-	NextIssueNumber int64  `db:"next_issue_number" json:"next_issue_number"`
-	ArchivedAt      *int64 `db:"archived_at" json:"archived_at"`
-	CreatedAt       int64  `db:"created_at" json:"created_at"`
-	UpdatedAt       int64  `db:"updated_at" json:"updated_at"`
+	ID             string `db:"id" json:"id"`
+	WorkspaceID    string `db:"workspace_id" json:"workspace_id"`
+	Key            string `db:"key" json:"key"`
+	Name           string `db:"name" json:"name"`
+	Description    string `db:"description" json:"description"`
+	Icon           string `db:"icon" json:"icon"`
+	Visibility     string `db:"visibility" json:"visibility"`
+	SprintsEnabled bool   `db:"sprints_enabled" json:"sprints_enabled"`
+	AgentApproval  bool   `db:"agent_approval" json:"agent_approval"`
+	ReleaseAuto    bool   `db:"release_auto" json:"release_auto"`
+	// AgentQuietMinutes is null in files from before there was such a time.
+	AgentQuietMinutes *int64 `db:"agent_quiet_minutes" json:"agent_quiet_minutes"`
+	AgentTakeBack     bool   `db:"agent_take_back" json:"agent_take_back"`
+	AgentText         string `db:"agent_text" json:"agent_text"`
+	Standards         string `db:"standards" json:"standards"`
+	Rank              string `db:"rank" json:"rank"`
+	NextIssueNumber   int64  `db:"next_issue_number" json:"next_issue_number"`
+	ArchivedAt        *int64 `db:"archived_at" json:"archived_at"`
+	CreatedAt         int64  `db:"created_at" json:"created_at"`
+	UpdatedAt         int64  `db:"updated_at" json:"updated_at"`
 }
 
 type dumpLabel struct {
@@ -306,9 +312,9 @@ func (s *Service) ExportSpace(ctx context.Context, a Actor, id string) (Download
 func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, drafts bool) (*dump, error) {
 	d := &dump{Format: "kura", Version: 1, Statuses: []Status{}, Types: []IssueType{}, Transitions: []Transition{}, Labels: []dumpLabel{},
 		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
-		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, Standards: []dumpStandard{}}
-	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, standards, rank,
-		next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
+		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Handovers: []Handover{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, Standards: []dumpStandard{}}
+	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto,
+		agent_quiet_minutes, agent_take_back, agent_text, standards, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
 	if err != nil {
 		return nil, orNotFound(err)
 	}
@@ -365,6 +371,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 			WHERE issue_id IN (` + liveIssues + `) OR page_id IN (` + livePages + `) ORDER BY id`, []any{id, id}},
 		{&d.TimeEntries, `SELECT id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at FROM time_entries
 			WHERE ended_at IS NOT NULL AND issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
+		{&d.Handovers, `SELECT ` + handoverColumns + ` FROM handovers WHERE issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
 		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, pg.created_by, pg.updated_by,
 			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
 			WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown + ` ORDER BY pg.rank, pg.id`, []any{id}},
@@ -379,6 +386,10 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		if err := q.Select(ctx, l.dest, l.query, l.args...); err != nil {
 			return nil, err
 		}
+	}
+
+	if d.Questions, err = selectQuestions(ctx, q, `WHERE issue_id IN (`+liveIssues+`) ORDER BY id`, id); err != nil {
+		return nil, err
 	}
 
 	at := Project{ID: id, WorkspaceID: d.Project.WorkspaceID}
@@ -524,6 +535,12 @@ func (s *Service) dumpPeople(ctx context.Context, q *store.Q, d *dump, emails bo
 	}
 	for _, t := range d.TimeEntries {
 		add(t.UserID)
+	}
+	for _, h := range d.Handovers {
+		add(h.AuthorID)
+	}
+	for _, x := range d.Questions {
+		add(x.AskedBy, x.AnsweredBy)
 	}
 	for _, p := range d.Pages {
 		add(p.CreatedBy, p.UpdatedBy)
@@ -847,7 +864,7 @@ func (d *dump) tooLarge() bool {
 		return true
 	}
 	records := len(d.Issues) + len(d.Pages) + len(d.Comments) + len(d.TimeEntries) + len(d.Links) + len(d.Labels) + len(d.Sprints) +
-		len(d.Releases) + len(d.People) + len(d.Transitions) + len(d.Templates)
+		len(d.Releases) + len(d.People) + len(d.Transitions) + len(d.Templates) + len(d.Handovers) + len(d.Questions)
 	// What only connects or fills records is small and quick to add.
 	entries := 0
 	for _, is := range d.Issues {
@@ -990,7 +1007,7 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 			credited: map[string]string{}, names: map[string]string{}, managed: workspaceLevel(role) == canManage && a.Person() == nil}
 		for _, step := range []func(context.Context) error{
 			func(ctx context.Context) error { return m.project(ctx, workspaceID, in.Key) },
-			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.pages, m.discussion, m.marks,
+			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.pages, m.discussion, m.agentWork, m.marks,
 		} {
 			if err := step(ctx); err != nil {
 				return err
@@ -1101,6 +1118,20 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		SprintsEnabled: &src.SprintsEnabled, AgentApproval: &src.AgentApproval, ReleaseAuto: &src.ReleaseAuto}).apply(&m.p); err != nil {
 		return err
 	}
+	m.p.AgentQuietMinutes, m.p.AgentTakeBack = defaultQuietMinutes, src.AgentTakeBack
+	if src.AgentQuietMinutes != nil {
+		if m.p.AgentQuietMinutes = *src.AgentQuietMinutes; !slices.Contains(agentQuietTimes, m.p.AgentQuietMinutes) {
+			return errBadExport
+		}
+	}
+	var err error
+	if m.p.AgentText, err = text("Text for agents", src.AgentText, 0, maxAgentText); err != nil {
+		return err
+	}
+	if m.a.KeyID != "" && m.p.AgentText != "" {
+		m.p.AgentText = ""
+		m.res.Failed = append(m.res.Failed, ImportFailure{ID: src.ID, Detail: "An API key cannot write the text for agents, so it was left out"})
+	}
 	m.p.Standards = "inherit"
 	if m.a.KeyID != "" {
 		m.leaveStandards()
@@ -1145,8 +1176,8 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		next = max(next, is.Number+1)
 	}
 	if err := m.q.Insert(ctx, "projects", `id, workspace_id, key, name, description, icon, visibility, next_issue_number, sprints_enabled,
-		agent_approval, release_auto, standards, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
-		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.ReleaseAuto, m.p.Standards, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
+		agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agent_text, standards, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
+		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.ReleaseAuto, m.p.AgentQuietMinutes, m.p.AgentTakeBack, m.p.AgentText, m.p.Standards, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
 		return orConflict(err, keyTaken)
 	}
 	if err := m.q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at",
@@ -1327,7 +1358,7 @@ func (m *importer) workflow(ctx context.Context) error {
 		if !validRank(src.Rank) {
 			return errBadExport
 		}
-		if err := m.q.Insert(ctx, "statuses", statusColumns, st.ID, st.ProjectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, src.Rank); err != nil {
+		if err := m.q.Insert(ctx, "statuses", statusColumns, st.ID, st.ProjectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, src.WaitsForPerson, src.Rank); err != nil {
 			return err
 		}
 	}
@@ -1839,6 +1870,78 @@ func (m *importer) discussion(ctx context.Context) error {
 		}
 		if err := m.q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: id, WorkspaceID: m.p.WorkspaceID, ProjectID: &m.p.ID,
 			IssueID: issueID, PageID: pageID, Body: content}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// agentWork adds handover notes and questions. An import starts no agent, so
+// nobody waits for the answer to an open question any more.
+func (m *importer) agentWork(ctx context.Context) error {
+	issues := map[string]bool{}
+	for _, is := range m.d.Issues {
+		issues[is.ID] = true
+	}
+	for _, h := range m.d.Handovers {
+		if !issues[h.IssueID] {
+			return errBadExport
+		}
+		err := h.check()
+		if err != nil {
+			return err
+		}
+		// After the check, because a longer key makes the text longer.
+		for _, part := range []*string{&h.Done, &h.NotDone, &h.Location, &h.WatchOut} {
+			if *part, err = m.text(*part); err != nil {
+				return err
+			}
+		}
+		h.ID, h.IssueID = store.NewID(), m.ids[h.IssueID]
+		if h.AuthorID, h.Imported, err = m.credit(h.AuthorID, h.Imported); err != nil {
+			return err
+		}
+		if err := insertHandover(ctx, m.q, h); err != nil {
+			return err
+		}
+	}
+	for _, x := range m.d.Questions {
+		if !issues[x.IssueID] || !oneOf(x.State, "open", "answered", "withdrawn", "closed") || (x.State == "answered") != (x.Answer != nil) {
+			return errBadExport
+		}
+		err := x.check()
+		if err != nil {
+			return err
+		}
+		parts := []*string{&x.Body, &x.Explanation}
+		if x.Answer != nil {
+			answer, err := text("Answer", *x.Answer, 1, maxAnswer)
+			if err != nil {
+				return err
+			}
+			x.Answer = &answer
+			parts = append(parts, x.Answer)
+		}
+		for _, part := range parts {
+			if *part, err = m.text(*part); err != nil {
+				return err
+			}
+		}
+		if x.State == "open" {
+			x.State = "closed"
+		}
+		if x.ClosedAt == nil {
+			now := store.Now()
+			x.ClosedAt = &now
+		}
+		x.ID, x.IssueID, x.CommentID = store.NewID(), m.ids[x.IssueID], m.ref(x.CommentID)
+		if x.AskedBy, x.Imported, err = m.credit(x.AskedBy, x.Imported); err != nil {
+			return err
+		}
+		if x.AnsweredBy, x.AnsweredName, err = m.credit(x.AnsweredBy, x.AnsweredName); err != nil {
+			return err
+		}
+		if err := insertQuestion(ctx, m.q, x); err != nil {
 			return err
 		}
 	}

@@ -331,11 +331,11 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  standards: "inherit"|"on"|"off", standards_enabled: boolean, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, standards: "inherit"|"on"|"off", standards_enabled: boolean, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   next_due_date, statuses: Status[], types: IssueType[]}
-ProjectDetail = Project & {transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
+ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
-Status = {id, project_id, name, slug, category: "backlog"|"todo"|"in_progress"|"done", color, icon, rank}
+Status = {id, project_id, name, slug, category: "backlog"|"todo"|"in_progress"|"done", color, icon, waits_for_person, rank}
 IssueType = {id, project_id, name, icon, level: "epic"|"standard"|"subtask", rank}
 Transition = {id, from_status_id, to_status_id, min_role: "member"|"admin"}
 CustomField = {id, project_id, name, type, options: string[], hidden_options: string[], default_value, required, rank}
@@ -347,6 +347,9 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   `due_date`, named as in Standards. It is `{}` while standards are off.
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
   date among open issues, or `null`.
+- `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
+  no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
+  people tell the agents of the project. `waits_for_person` marks a status whose issues need a person.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
 - Moving a project needs manage on it and write in the other workspace. When an import credited
   other people with work in it, or in something moved into it since, it needs manage there as well
@@ -575,7 +578,7 @@ IssueInput = {title, description, type_id, status_id, priority, assignee_id, par
   recurrence, label_ids: string[], add_label_ids: string[], remove_label_ids: string[], fields: {[field_id]: value},
   release_ids: string[], archived: boolean, revision, page_id}
 Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, title, priority: "none"|"low"|"medium"|"high"|"urgent",
-  assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started",
+  assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting",
   rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
@@ -894,7 +897,7 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   project. `limit` is at most 200, the order is `rank`, and other parameters are ignored. A
   project that is not `public`, or is archived, answers 404.
 - JSON: `{format: "kura", version: 1, project, statuses, types, transitions, fields, labels, sprints,
-  releases, people: [{id, name, email}], issues, links, comments, time_entries, pages, templates}`,
+  releases, people: [{id, name, email}], issues, links, comments, time_entries, handovers, questions, pages, templates}`,
   with the shapes in this document. Importing needs the right to create projects and always
   makes a new project with new IDs; IDs in the file only connect its rows. Issue numbers and
   dates are kept. A taken key answers 409 `exists`; send `key` as a form field to change it.
@@ -906,8 +909,14 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
   the switch, own standards and required sections in their file are left out, and `failed` says so.
+- `handovers: [{id, issue_id, author_id, imported_name, done, not_done, location, watch_out, created_at}]` are the
+  handover notes of the issues, and `questions: [{id, issue_id, asked_by, imported_name, body, explanation,
+  options: string[], state, answer, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
+  asked. `state` is `open`, `answered`, `withdrawn` or `closed`; an open question arrives as `closed`, because an
+  import starts no agent. `project` carries `agent_quiet_minutes`, `agent_take_back` and `agent_text`; the text
+  is left out when an API key imports, and `failed` says so. Who works on an issue right now is not included.
 - Anybody can write such a file, so it proves nothing about others. Issues, comments, time entries,
-  page versions and links in it count as the work of their people only when someone who manages the
+  handover notes, questions, page versions and links in it count as the work of their people only when someone who manages the
   workspace imports it in a browser session. Otherwise only the importer's own do. The rest belongs
   to nobody, with the name from the file as `imported_name`, and `failed` says so. The same goes for
   people who are not found. An export carries `imported_name` along.

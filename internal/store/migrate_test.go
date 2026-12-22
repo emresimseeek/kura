@@ -3,6 +3,7 @@ package store_test
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -117,5 +118,63 @@ func TestSQLiteOptions(t *testing.T) {
 		if err := db.Q().Get(t.Context(), &got, "PRAGMA "+name); err != nil || got != want {
 			t.Errorf("%s is %q, want %q (%v)", name, got, want, err)
 		}
+	}
+}
+
+// Changing the states of an agent takes a new column, which must lose neither
+// a state nor the rows that belong to an issue.
+func TestMigrateAgentStates(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0007_fonts"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			insert := func(table, columns string, args ...any) {
+				t.Helper()
+				if err := q.Insert(ctx, table, columns, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			insert("workspaces", "id, slug, name, created_at, updated_at", "w", "w", "W", 1, 1)
+			insert("projects", "id, workspace_id, key, name, rank, created_at, updated_at", "p", "w", "P", "P", "a", 1, 1)
+			insert("issue_types", "id, project_id, name, level, rank", "t", "p", "Task", "standard", "a")
+			insert("statuses", "id, project_id, name, slug, category, rank", "s", "p", "Todo", "todo", "todo", "a")
+			states := []string{"", "needs_approval", "queued", "working", "not_started"}
+			for i, state := range states {
+				var stored, parent any
+				if state != "" {
+					stored, parent = state, "i0"
+				}
+				id := "i" + strconv.Itoa(i)
+				insert("issues", "id, project_id, number, type_id, status_id, parent_id, title, agent_state, rank, created_at, updated_at", id, "p", i+1, "t", "s", parent, state, stored, "a", 1, 1)
+				insert("comments", "id, issue_id, body, created_at", "c"+id, id, "text", 1)
+			}
+			insert("issue_links", "id, source_id, target_id, kind, created_at", "l", "i1", "i2", "blocks", 1)
+
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for what, query := range map[string]string{
+				"issues with their state": `SELECT COUNT(*) FROM issues WHERE COALESCE(agent_state, '') = title AND agent_seen_at IS NULL`,
+				"comments":                `SELECT COUNT(*) FROM comments`,
+				"children, and the parent when the link is there": `SELECT COUNT(*) FROM issues WHERE parent_id = 'i0' OR id IN (SELECT 'i0' FROM issue_links)`,
+			} {
+				var n int
+				if err := q.Get(ctx, &n, query); err != nil || n != len(states) {
+					t.Errorf("%s: %d, %v", what, n, err)
+				}
+			}
+			for _, state := range []string{"quiet", "waiting"} {
+				if err := q.Exec(ctx, `UPDATE issues SET agent_state = ? WHERE id = 'i3'`, state); err != nil {
+					t.Error(err)
+				}
+			}
+			if err := q.Exec(ctx, `UPDATE issues SET agent_state = 'unknown' WHERE id = 'i3'`); !store.Broken(err) {
+				t.Errorf("an unknown state: %v", err)
+			}
+		})
 	}
 }
