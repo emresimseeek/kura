@@ -281,9 +281,10 @@ export function belongs(
       return state === undefined ? undefined : state === "active";
     }),
     choice(query.parent_id, is(issue.parent_id)),
-    choice(query.release_id, (value) =>
-      "release_ids" in issue ? issue.release_ids.includes(value) : undefined,
-    ),
+    choice(query.release_id, (value) => {
+      if (!("release_ids" in issue)) return undefined;
+      return value === "none" ? issue.release_ids.length === 0 : issue.release_ids.includes(value);
+    }),
     inRange(issue.due_date, query.due_from, query.due_to, query.due_date),
     inRange(issue.start_date, query.start_from, query.start_to, query.start_date),
     query.standard === undefined ||
@@ -404,13 +405,13 @@ export interface Placed {
   unsure: QueryKey[];
   /** The projects whose numbers may have changed. */
   counts: string[];
-  /** Nothing that lists hold has changed, so it was a text, a file, a link or a release. */
-  hidden: boolean;
+  /** Whether it may have joined or left a release, which counts its issues. Lists do not hold that. */
+  releases: boolean;
   /** An issue that shows less or more now, such as the parent it had before. */
   others: string[];
 }
 
-const nothing: Placed = { unsure: [], counts: [], hidden: false, others: [] };
+const nothing: Placed = { unsure: [], counts: [], releases: false, others: [] };
 
 /**
  * Puts an issue with all that belongs to it into the cache, wherever it is shown. Without isLatest
@@ -424,11 +425,8 @@ export function placeIssue(
 ): Placed {
   if (!isLatest()) return nothing;
   const before = cachedIssue(queryClient, issue.id);
-  const strip = (item: Issue) => ({ ...item, updated_at: 0, revision: 0 });
-  const base = issueNames(issue);
-  const hidden =
-    before !== undefined &&
-    same(strip("description" in before ? issueNames(before) : before), strip(base));
+  const releases =
+    !before || !("release_ids" in before) || !same(before.release_ids, issue.release_ids);
   const counts = new Set<string>();
   // When the cache has this change already, from a list or an answer, what else it did is unknown.
   if (changesCounts(before, issue) || before?.updated_at === issue.updated_at) {
@@ -449,7 +447,7 @@ export function placeIssue(
   return {
     unsure,
     counts: [...counts],
-    hidden,
+    releases,
     others: parent && parent !== issue.parent_id ? [parent] : [],
   };
 }

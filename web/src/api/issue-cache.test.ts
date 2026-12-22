@@ -36,6 +36,15 @@ describe("belongs", () => {
     expect(check({}, issueIn("todo", { archived_at: 1 }))).toBe(false);
   });
 
+  it("knows the releases of an issue only from the issue itself", () => {
+    const query: IssueQuery = { release_id: ["none"] };
+    const detail = (release_ids: string[]) =>
+      belongs(client, "w", query, makeDetail({ ...issueIn("todo"), release_ids }));
+    expect(detail([])).toBe(true);
+    expect(detail(["r"])).toBe(false);
+    expect(check(query)).toBeUndefined();
+  });
+
   it("leaves to the server what it cannot tell", () => {
     expect(check({ q: "text" })).toBeUndefined();
     expect(check({ "field.x": ["1"] })).toBeUndefined();

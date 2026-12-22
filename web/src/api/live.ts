@@ -127,7 +127,7 @@ async function updateIssue(
   workspace: string,
   id: string,
   isLatest: () => boolean,
-): Promise<{ counts: string[]; hidden: boolean }> {
+): Promise<{ counts: string[]; releases: boolean }> {
   // Its comments, history, addresses and time. The issue itself is replaced by the answer.
   for (const { queryKey } of queryClient.getQueryCache().findAll({ queryKey: keys.issue(id) })) {
     if (queryKey.length > 2) refresh(queryKey, true);
@@ -175,12 +175,12 @@ function createUpdater(queryClient: QueryClient) {
     }
     try {
       const isLatest = () => versions.get(id) === version;
-      const { counts, hidden } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
+      const { counts, releases } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
       const counted = new Set(counts);
       if (message.project_id && countedKinds.some((kind) => kinds.has(kind))) {
         counted.add(message.project_id);
       }
-      refreshAround(refresh, message, counted, hidden);
+      refreshAround(refresh, message, counted, releases);
     } catch (error) {
       // It is gone, or closed to this person.
       if (isApiError(error) && error.status >= 400 && error.status < 500)
