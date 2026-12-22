@@ -218,7 +218,7 @@ func TestGitIssueReadLate(t *testing.T) {
 		repo.CloseIssue(n, "completed")
 		r.settle()
 		want := r.issues()
-		e.ok(e.carryIssue(t.Context(), r.link, old.ID, &old, false, false, func(string) {}))
+		e.ok(e.carryIssue(t.Context(), r.link, old.ID, &old, false, false, r.fake.Now(), func(string) {}))
 		if got := r.issues(); got != want {
 			t.Errorf("an older state won:\n%s\nwant\n%s", got, want)
 		}
@@ -699,6 +699,7 @@ func TestGitIssueCloses(t *testing.T) {
 		repo.LabelIssue(n, "urgent")
 		repo.EditIssue(n, "Held here", "")
 		repo.CloseIssue(n, "completed")
+		r.fake.Pass(gitSettles)
 		r.settle()
 		is = r.here(n)
 		if is.ResolvedAt != nil || is.GitHub.Refused == nil || is.Title != "Held here" || len(is.LabelIDs) != 1 {
@@ -716,9 +717,107 @@ func TestGitIssueCloses(t *testing.T) {
 		r.settle()
 		must(e.UpdateIssue(ctx, e.owner, r.here(n).ID, IssueInput{TypeID: ptr(e.p.kind("Task"))}))(t)
 		repo.CloseIssue(n, "completed")
+		r.fake.Pass(gitSettles)
 		r.settle()
 		if is = r.here(n); is.ResolvedAt != nil || !strings.Contains(deref(is.GitHub.Refused), "1") {
 			t.Errorf("a box is open: %+v, refused %q", is.Issue, deref(is.GitHub.Refused))
+		}
+	})
+}
+
+// GitHub closes an issue by a commit before it says that the commit came without a pull
+// request. Until that is known nothing is refused because the code is missing.
+func TestGitIssueClosedByItsCode(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		r, repo := e.newTracks(false)
+		e.standards(true)
+		e.asks(e.p, DoneCode)
+		opened := func(title string) (number int64, is IssueDetail) {
+			number = repo.OpenIssue(githubtest.Issue{Title: title})
+			r.settle()
+			must(e.UpdateIssue(t.Context(), e.owner, r.here(number).ID, IssueInput{TypeID: ptr(e.p.kind("Task"))}))(t)
+			return number, r.here(number)
+		}
+		n, is := opened("With code")
+		without, _ := opened("Without code")
+		repo.Commit("main", "ada", is.Key+" Repair")
+		repo.CloseIssue(n, "completed")
+		repo.CloseIssue(without, "completed")
+		e.clock = func() time.Time { return r.fake.Now().Add(-3 * time.Minute) }
+		r.look()
+		for _, number := range []int64{n, without} {
+			if is := r.here(number); is.ResolvedAt != nil || is.GitHub.State != "closed" || is.GitHub.Refused != nil {
+				t.Errorf("right after it was closed: %+v %+v", is.Issue, is.GitHub)
+			}
+		}
+		if e.count(`SELECT COUNT(*) FROM git_repos WHERE failures = 0 AND next_read_at = ?`, e.clock().Add(gitSettles).UnixMilli()) != 1 {
+			t.Error("the next look is not soon")
+		}
+		e.clock = r.fake.Now
+		r.fake.Pass(gitSettles)
+		r.look()
+		if is := r.here(n); is.ResolvedAt == nil || is.GitHub.Refused != nil {
+			t.Errorf("with its code: %+v %+v", is.Issue, is.GitHub)
+		}
+		if is := r.here(without); is.ResolvedAt != nil || deref(is.GitHub.Refused) != "No merged code yet" {
+			t.Errorf("without code: %+v %+v", is.Issue, is.GitHub)
+		}
+	})
+}
+
+// What a round read of issues and could not save, because the project was archived just
+// then, comes with the next look after that.
+func TestGitIssuesArchivedMeanwhile(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		r, repo := e.newTracks(false)
+		archive := func(archived bool) {
+			must(e.UpdateProject(t.Context(), e.owner, e.p.ID, ProjectInput{Archived: &archived}))(t)
+		}
+		at := ""
+		e.HTTP = &http.Client{Transport: &meddling{r.fake.Client().Transport, func(path string) {
+			if at != "" && strings.HasSuffix(path, at) {
+				at = ""
+				archive(true)
+			}
+		}}}
+		n := repo.OpenIssue(githubtest.Issue{Title: "One"})
+		r.settle()
+		says := func(title string, comments int) {
+			t.Helper()
+			var got string
+			e.ok(e.DB.Q().Get(t.Context(), &got, `SELECT title FROM issues WHERE id = ?`, *r.row(n).IssueID))
+			if n := e.count(`SELECT COUNT(*) FROM comments`); at != "" || got != title || n != comments {
+				t.Errorf("%q with %d comments, not %q with %d; still to come: %q", got, n, title, comments, at)
+			}
+		}
+		repo.EditIssue(n, "Two", "")
+		at = "/issues"
+		r.look()
+		says("One", 0)
+		archive(false)
+		r.settle()
+		says("Two", 0)
+
+		repo.Comment(n, "ada", "Said")
+		at = "/issues/comments"
+		r.look()
+		says("Two", 0)
+		archive(false)
+		r.settle()
+		says("Two", 1)
+
+		// A choice is not lost either.
+		e.sql(`DELETE FROM git_issues`)
+		e.sql(`UPDATE project_repos SET issues_from = ?, issues_past = 'waiting', issues_choice = ?`, r.fake.Now().Add(time.Hour).UnixMilli(), toJSON(GitIssueChoice{State: "all"}))
+		at = "/issues"
+		r.look()
+		if at != "" || e.count(`SELECT COUNT(*) FROM project_repos WHERE issues_past = 'waiting'`) != 1 {
+			t.Error("the choice is over before anything came")
+		}
+		archive(false)
+		r.settle()
+		if e.count(`SELECT COUNT(*) FROM git_issues WHERE place = 'taken'`) != 1 {
+			t.Error("the chosen issue is missing")
 		}
 	})
 }

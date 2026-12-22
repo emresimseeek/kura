@@ -352,11 +352,18 @@ func isSettled(commits []github.Commit, branch string, start time.Time) bool {
 	for _, c := range commits {
 		single := !c.Merge && pullOf(c, branch) == 0
 		alone = alone || single
-		if age := start.Sub(c.At); (single || c.Merge) && age < gitSettles && age > -gitRoundTime {
+		if (single || c.Merge) && isFresh(c.At, start) {
 			fresh = true
 		}
 	}
 	return !alone || !fresh
+}
+
+// isFresh tells whether something happened so shortly before a round that GitHub may not
+// say everything about it yet.
+func isFresh(at, start time.Time) bool {
+	age := start.Sub(at)
+	return age < gitSettles && age > -gitRoundTime
 }
 
 // How code finds its issue

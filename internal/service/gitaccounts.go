@@ -1354,14 +1354,15 @@ func (s *Service) ReceiveGitMessage(ctx context.Context, ip, accountID, event, s
 		if err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE git_repos SET last_message_at = ? WHERE id = ?`, now, repoID); err != nil {
-			return err
-		}
 		if m.Issue != 0 && oneOf(m.Action, "deleted", "transferred") {
-			// No list names what is gone, so it is asked for alone.
+			// No list names what is gone, so it is asked for alone. This comes first, because
+			// those who have an issue ask for a look at the repository.
 			if err := q.Exec(ctx, `UPDATE git_issues SET look = TRUE WHERE number = ? AND project_repo_id IN (SELECT id FROM project_repos WHERE repo_id = ?)`, m.Issue, repoID); err != nil {
 				return err
 			}
+		}
+		if err := q.Exec(ctx, `UPDATE git_repos SET last_message_at = ? WHERE id = ?`, now, repoID); err != nil {
+			return err
 		}
 		return s.askGitRepo(ctx, q, repoID, false)
 	})

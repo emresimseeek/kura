@@ -296,3 +296,9 @@ func labelColor(hex string) string {
 func (p ProjectRepo) listDue(now time.Time) bool {
 	return p.IssuesPast == "waiting" || p.IssuesListedAt == nil || now.Sub(time.UnixMilli(*p.IssuesListedAt)) >= gitListTime
 }
+
+// closedLate tells whether an issue was closed so shortly before a round that the code
+// which finished it may not be known yet.
+func closedLate(at *int64, start time.Time) bool {
+	return at != nil && isFresh(time.UnixMilli(*at), start)
+}

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -286,7 +287,7 @@ func (s *Service) AcceptGitIssue(ctx context.Context, a Actor, id string, in Git
 	}
 	if link != "" {
 		// One that was closed meanwhile is finished by the rules, like any other.
-		if err := s.carryIssue(ctx, link, number, nil, true, false, func(string) {}); err != nil {
+		if err := s.carryIssue(ctx, link, number, nil, true, false, s.clock(), func(string) {}); err != nil && !errors.Is(err, errNoIssuesNow) {
 			// The reader does it in the next round.
 			s.Log.Warn("finishing an issue that was closed at GitHub failed", "issue", issueID, "err", err)
 			if err := s.DB.Q().Exec(context.WithoutCancel(ctx), `UPDATE git_issues SET look = TRUE WHERE id = ?`, id); err != nil {

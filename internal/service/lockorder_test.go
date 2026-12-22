@@ -115,6 +115,44 @@ func TestReaderWaitsForTheWorkspace(t *testing.T) {
 	})
 }
 
+// A message about an issue that is gone waits for whoever decides about it, without having
+// the repository, because that one asks for a look at it.
+func TestMessageWaitsForTheIssue(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		r, repo := e.newTracks(false)
+		n := repo.OpenIssue(githubtest.Issue{Title: "A wish", Author: "sam"})
+		r.settle()
+		r.fake.Messages()
+		repo.DeleteIssue(n)
+		var account string
+		e.ok(e.DB.Q().Get(ctx, &account, `SELECT id FROM git_accounts`))
+		m := r.fake.Messages()[0]
+		result := make(chan error, 1)
+		if err := e.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Lock(ctx, "git_issues", r.row(n).ID); err != nil {
+				return err
+			}
+			go func() {
+				_, err := e.ReceiveGitMessage(ctx, "192.0.2.7", account, m.Event, m.Signature, m.Body)
+				result <- err
+			}()
+			if err := e.someoneWaits(ctx, result); err != nil {
+				return err
+			}
+			return q.Exec(ctx, `SELECT 1 FROM git_repos WHERE id = ? FOR UPDATE NOWAIT`, r.id)
+		}); err != nil {
+			t.Errorf("whoever decides: %v", err)
+		}
+		if err := <-result; err != nil || !r.row(n).Look {
+			t.Errorf("the message: %v", err)
+		}
+	})
+}
+
 // someoneWaits returns when another transaction waits for a lock in the database of
 // this test. It fails when the one that gives result ends without having waited.
 func (e *env) someoneWaits(ctx context.Context, result <-chan error) error {

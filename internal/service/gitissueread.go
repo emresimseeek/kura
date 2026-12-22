@@ -61,6 +61,11 @@ func (s *Service) readIssues(ctx context.Context, v *gitVisit) (err error) {
 		}
 	}
 	err = r.read(ctx)
+	if errors.Is(err, errNoIssuesNow) {
+		// What was read could not be saved, so it does not count as read.
+		v.etags.Issues, v.etags.Comments, v.etags.IssuesOf, v.again = "", "", "", false
+		return nil
+	}
 	if kind := github.KindOf(err); kind == github.Gone || kind == github.NoAccess {
 		// The rest of the repository can be read, so this is no reason to stop.
 		v.etags.Issues, v.etags.Comments, v.again = "", "", false
@@ -70,12 +75,25 @@ func (s *Service) readIssues(ctx context.Context, v *gitVisit) (err error) {
 	return err
 }
 
+// errNoIssuesNow ends the part about issues when the project was archived or stopped
+// following them while the round went on. When it is back, the same is read again.
+var errNoIssuesNow = errors.New("the project does not follow issues now")
+
+// home is gitHome for a round, which ends when the project follows no longer.
+func (r *issueRound) home(ctx context.Context, q *store.Q) (gitHome, error) {
+	h, err := r.gitHome(ctx, q, r.pr.ID)
+	if err == nil && !h.Follows {
+		err = errNoIssuesNow
+	}
+	return h, err
+}
+
 func (r *issueRound) read(ctx context.Context) error {
 	asked := fmt.Sprintf("%s:%d:%d", r.pr.ID, orZeroTime(r.pr.IssuesUntil), orZeroTime(r.pr.CommentsUntil))
 	if r.v.etags.IssuesOf != asked {
 		r.v.etags.Issues, r.v.etags.Comments, r.v.etags.IssuesOf = "", "", asked
 	}
-	for _, step := range []func(context.Context) error{r.readList, r.lookAgain, r.askAgain, r.takePast, r.readNewComments, r.readChangedComments, r.usePlaces, r.finish} {
+	for _, step := range []func(context.Context) error{r.readList, r.lookAgain, r.askAgain, r.takePast, r.closeLate, r.readNewComments, r.readChangedComments, r.usePlaces, r.finish} {
 		if err := step(ctx); err != nil {
 			return err
 		}
@@ -214,8 +232,8 @@ func (r *issueRound) tidy(ctx context.Context) error {
 func (r *issueRound) choose(ctx context.Context, chosen []github.Issue) error {
 	for part := range slices.Chunk(chosen, issuesAtOnce) {
 		if err := r.DB.Tx(ctx, func(q *store.Q) error {
-			h, err := r.gitHome(ctx, q, r.pr.ID)
-			if err != nil || !h.Follows {
+			h, err := r.home(ctx, q)
+			if err != nil {
 				return err
 			}
 			for _, i := range part {
@@ -373,7 +391,7 @@ func (r *issueRound) meet(ctx context.Context, i github.Issue) error {
 }
 
 func (r *issueRound) carry(ctx context.Context, externalID int64, i *github.Issue, outside bool) error {
-	return r.carryIssue(ctx, r.pr.ID, externalID, i, outside, r.quiet, r.v.touch)
+	return r.carryIssue(ctx, r.pr.ID, externalID, i, outside, r.quiet, r.v.start, r.v.touch)
 }
 
 // refusedPart is a part of a change that the rules of the project do not allow. The rest
@@ -383,17 +401,21 @@ type refusedPart struct{ part, sentence string }
 func (r refusedPart) Error() string { return r.sentence }
 
 // carryIssue brings an issue here in line with the one at GitHub. i is what was read, or
-// nil to go on with what is known already. touch hears of the project when something was
-// done.
-func (s *Service) carryIssue(ctx context.Context, link string, externalID int64, i *github.Issue, outside, quiet bool, touch func(projectID string)) error {
+// nil to go on with what is known already. codeAt is when the code of the repository was
+// read. touch hears of the project when something was done. When the project follows no
+// issues now, errNoIssuesNow is returned.
+func (s *Service) carryIssue(ctx context.Context, link string, externalID int64, i *github.Issue, outside, quiet bool, codeAt time.Time, touch func(projectID string)) error {
 	refused := map[string]string{}
 	for {
 		err := s.DB.Tx(ctx, func(q *store.Q) error {
 			h, err := s.gitHome(ctx, q, link)
-			if err != nil || !h.Follows {
+			if err != nil {
 				return err
 			}
-			did, err := s.carryOnce(ctx, q, h, externalID, i, outside, quiet, refused)
+			if !h.Follows {
+				return errNoIssuesNow
+			}
+			did, err := s.carryOnce(ctx, q, h, externalID, i, outside, quiet, codeAt, refused)
 			if did {
 				q.AfterCommit(func() { touch(h.ID) })
 			}
@@ -408,7 +430,7 @@ func (s *Service) carryIssue(ctx context.Context, link string, externalID int64,
 }
 
 // carryOnce does it in one transaction. It returns whether there is something to show.
-func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, externalID int64, i *github.Issue, outside, quiet bool, refused map[string]string) (did bool, err error) {
+func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, externalID int64, i *github.Issue, outside, quiet bool, codeAt time.Time, refused map[string]string) (did bool, err error) {
 	var gi gitIssue
 	err = q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE project_repo_id = ? AND external_id = ?`, h.Link, externalID)
 	fresh := store.NotFound(err)
@@ -526,7 +548,12 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 		gi.LabelsRaw = toJSON(now)
 	}
 	if deref(gi.StateUsed) != gi.State {
-		if err := s.carryState(ctx, q, a, h, &gi, &is, refused["state"]); err != nil {
+		no := refused["state"]
+		if no != "" && closedLate(gi.ClosedAt, codeAt) {
+			// The code that finishes it may not be known yet. closeLate tries it again.
+			return true, gi.save(ctx, q)
+		}
+		if err := s.carryState(ctx, q, a, h, &gi, &is, no); err != nil {
 			return false, err
 		}
 	}
@@ -584,6 +611,29 @@ func (s *Service) carryState(ctx context.Context, q *store.Q, a Actor, h gitHome
 		return err
 	}
 	return s.changePart(ctx, q, a, h, is, "state", in)
+}
+
+// closeLate finishes the issues of which that was put off, once the code from before they
+// were closed is known. The next round comes soon while there are others.
+func (r *issueRound) closeLate(ctx context.Context) error {
+	var due []struct {
+		ID       int64  `db:"external_id"`
+		ClosedAt *int64 `db:"closed_at"`
+	}
+	if err := r.DB.Q().Select(ctx, &due, `SELECT gi.external_id, gi.closed_at FROM git_issues gi JOIN issues i ON i.id = gi.issue_id WHERE gi.project_repo_id = ? AND gi.place = 'taken' AND gi.follows
+		AND gi.state = 'closed' AND gi.state_used = 'open' AND i.project_id = ? AND i.deleted_at IS NULL ORDER BY gi.number`, r.pr.ID, r.pr.ProjectID); err != nil {
+		return err
+	}
+	for _, one := range due {
+		if closedLate(one.ClosedAt, r.v.start) {
+			r.v.unsettled = true
+			continue
+		}
+		if err := r.carry(ctx, one.ID, nil, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // keepWaiting puts an issue of a stranger into the box, if there is room. Of one that has
@@ -654,8 +704,8 @@ func (r *issueRound) lookAt(ctx context.Context, id string, number int64) error 
 		return r.DB.Q().Exec(ctx, `UPDATE git_issues SET comments_read_at = NULL WHERE id = ? AND (comments_read_at = 0 OR EXISTS (SELECT 1 FROM git_comments gc WHERE gc.git_issue_id = git_issues.id AND gc.waiting_body IS NOT NULL))`, id)
 	}
 	return r.DB.Tx(ctx, func(q *store.Q) error {
-		h, err := r.gitHome(ctx, q, r.pr.ID)
-		if err != nil || !h.Follows {
+		h, err := r.home(ctx, q)
+		if err != nil {
 			return err
 		}
 		var gi gitIssue
@@ -666,13 +716,14 @@ func (r *issueRound) lookAt(ctx context.Context, id string, number int64) error 
 		if gi.Place == "waiting" || gi.Place == "coming" {
 			return q.Exec(ctx, `DELETE FROM git_issues WHERE id = ?`, id)
 		}
-		if err := q.Exec(ctx, `DELETE FROM git_comments WHERE git_issue_id = ? AND place = 'waiting'`, id); err != nil {
-			return err
-		}
 		if deref(gi.Gone) != string(fate) {
 			gi.Gone, gi.GoneAt = new(string(fate)), new(r.clock().UnixMilli())
 		}
-		return gi.save(ctx, q)
+		// The issue goes first, as when somebody ends that it follows.
+		if err := gi.save(ctx, q); err != nil {
+			return err
+		}
+		return q.Exec(ctx, `DELETE FROM git_comments WHERE git_issue_id = ? AND place = 'waiting'`, id)
 	})
 }
 
@@ -717,8 +768,8 @@ func (r *issueRound) usePlaces(ctx context.Context) error {
 	}
 	for _, id := range due {
 		if err := r.DB.Tx(ctx, func(q *store.Q) error {
-			h, err := r.gitHome(ctx, q, r.pr.ID)
-			if err != nil || !h.Follows {
+			h, err := r.home(ctx, q)
+			if err != nil {
 				return err
 			}
 			var at struct {
@@ -773,8 +824,8 @@ func (r *issueRound) usePlaces(ctx context.Context) error {
 // the project.
 func (r *issueRound) finish(ctx context.Context) error {
 	return r.DB.Tx(ctx, func(q *store.Q) error {
-		h, err := r.gitHome(ctx, q, r.pr.ID)
-		if err != nil || !h.Follows {
+		h, err := r.home(ctx, q)
+		if err != nil {
 			return err
 		}
 		ended, err := q.ExecN(ctx, `UPDATE project_repos SET issues_past = 'done', issues_done = issues_total WHERE id = ? AND issues_past = 'running' AND NOT EXISTS (
@@ -939,8 +990,8 @@ func (r *issueRound) meetComments(ctx context.Context, issue string, list []gith
 // follows GitHub, so that comments can come in.
 func (r *issueRound) withIssue(ctx context.Context, id string, fn func(q *store.Q, h gitHome, gi gitIssue, live bool) error) error {
 	return r.DB.Tx(ctx, func(q *store.Q) error {
-		h, err := r.gitHome(ctx, q, r.pr.ID)
-		if err != nil || !h.Follows {
+		h, err := r.home(ctx, q)
+		if err != nil {
 			return err
 		}
 		var gi gitIssue
