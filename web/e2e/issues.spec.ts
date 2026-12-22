@@ -48,6 +48,7 @@ test("writes an issue with the keyboard", async ({ page, api }) => {
 test("keeps the rare fields of a new issue behind a button", async ({ page, api }) => {
   const project = await api.createProject();
   await page.goto(view(project, "board"));
+  await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
   await page.keyboard.press("c");
   const dialog = page.getByRole("dialog", { name: "New issue" });
   await dialog.getByLabel("Title").fill("Order filters");

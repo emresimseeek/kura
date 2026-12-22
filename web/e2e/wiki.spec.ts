@@ -217,7 +217,9 @@ test("lists what can be added in one line, and a section only once it has someth
   api,
 }) => {
   const project = await api.createProject();
-  const issue = await api.createIssue(project, "Order cups");
+  // Other tests have an issue of nearly this name, and the search looks in all projects.
+  const title = `Order cups ${project.key}`;
+  const issue = await api.createIssue(project, title);
   const wikiPage = await createPage(api, project, "Supplies");
   await page.goto(addressOf(project, wikiPage));
   await expect(page.getByRole("heading", { name: "Comments" })).toBeVisible();
@@ -225,8 +227,8 @@ test("lists what can be added in one line, and a section only once it has someth
   await expect(page.getByRole("heading", { name: "Files" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Link issue" }).click();
-  await page.getByPlaceholder("Search issues").fill("Order cups");
-  await page.getByRole("option", { name: "Order cups" }).click();
+  await page.getByPlaceholder("Search issues").fill(title);
+  await page.getByRole("option", { name: title }).click();
   await expect(page.getByRole("region", { name: "Linked issues" })).toContainText(issue.key);
   await page.getByRole("button", { name: `Unlink ${issue.key}` }).click();
   await expect(page.getByRole("heading", { name: "Linked issues" })).toHaveCount(0);
@@ -318,6 +320,8 @@ test("publishes a draft once its required sections are filled in", async ({ page
     await missing.getByRole("textbox", { name }).fill(`Our ${name.toLowerCase()}.`);
   }
   await missing.getByRole("button", { name: "Save and continue" }).click();
+  // The page behind the dialog has no buttons to find while it is open.
+  await expect(missing).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
   const published = await api.get<WikiPage>(`/pages/${id}`);
   expect(published.state).toBe("published");

@@ -61,7 +61,10 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
   const project = await api.createProject();
   const name = `Agent ${project.key}`;
   const workspace = await api.workspaceId();
-  const agent = await api.post<{ id: string }>(`/workspaces/${workspace}/agents`, { name });
+  const { user: agent } = await api.post<{ user: { id: string } }>(
+    `/workspaces/${workspace}/agents`,
+    { name },
+  );
   // People look for the keys of an agent beside their own.
   await page.goto("/settings/api-keys");
   await page.getByRole("button", { name: `API keys of ${name}` }).click();
