@@ -44,7 +44,7 @@ export default function MyIssuesRoute() {
   const items = issues.data?.items;
   const projectIds = useMemo(() => (items ?? []).map((issue) => issue.project_id), [items]);
   const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
-  const groups = useGroups(items ?? noItems, groupBy, lookup);
+  const groups = useGroups(items ?? noItems, groupBy, lookup, { projects });
   const fields = useShownFields("my-issues", workspace.id, undefined, withStandards);
   const create = canWriteWorkspace(workspace) ? { assigneeId: account.id } : null;
 

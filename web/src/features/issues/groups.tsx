@@ -31,6 +31,8 @@ export interface IssueGroup {
 }
 
 interface GroupSources {
+  /** Names the groups by project at once, before the details that the lookup waits for. */
+  projects?: Project[];
   /** Gives statuses and types their order. */
   project?: ProjectDetail;
   epics?: Issue[];
@@ -71,7 +73,7 @@ function plan(
   by: GroupBy,
   issues: Issue[],
   lookup: Lookup,
-  { project, epics = [], sprints = [], parents = [] }: GroupSources,
+  { projects, project, epics = [], sprints = [], parents = [] }: GroupSources,
 ): { keyOf: (issue: Issue) => string; heads: Head[] } {
   switch (by) {
     case "none":
@@ -149,15 +151,16 @@ function plan(
       };
     }
     case "project": {
-      const projects = new Map<string, Project>();
+      const known = new Map(projects?.map((item) => [item.id, item]));
+      const owners = new Map<string, Project>();
       for (const issue of issues) {
-        const owner = lookup.project(issue);
-        if (owner) projects.set(owner.id, owner);
+        const owner = known.get(issue.project_id) ?? lookup.project(issue);
+        if (owner) owners.set(owner.id, owner);
       }
       return {
-        keyOf: (issue) => (projects.has(issue.project_id) ? issue.project_id : ""),
+        keyOf: (issue) => (owners.has(issue.project_id) ? issue.project_id : ""),
         heads: [
-          ...[...projects.values()]
+          ...[...owners.values()]
             // As in the sidebar. Ranks are compared byte by byte.
             .sort((a, b) => (a.rank < b.rank ? -1 : 1))
             .map((item) => ({
@@ -177,10 +180,16 @@ export function useGroups(
   issues: Issue[],
   by: GroupBy,
   lookup: Lookup,
-  { project, epics, sprints, parents }: GroupSources = {},
+  { projects, project, epics, sprints, parents }: GroupSources = {},
 ): IssueGroup[] {
   return useMemo(() => {
-    const { keyOf, heads } = plan(by, issues, lookup, { project, epics, sprints, parents });
+    const { keyOf, heads } = plan(by, issues, lookup, {
+      projects,
+      project,
+      epics,
+      sprints,
+      parents,
+    });
     const shown = new Set(issues.map((issue) => issue.id));
     const headEpics = new Set(heads.map((head) => head.epic?.id));
     const items = new Map<string, Issue[]>();
@@ -197,5 +206,5 @@ export function useGroups(
         (group) =>
           by === "none" || group.items.length > 0 || (group.epic && shown.has(group.epic.id)),
       );
-  }, [issues, by, lookup, project, epics, sprints, parents]);
+  }, [issues, by, lookup, projects, project, epics, sprints, parents]);
 }

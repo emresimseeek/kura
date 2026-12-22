@@ -30,7 +30,7 @@ export default function AllIssuesRoute() {
   const items = issues.data?.items;
   const projectIds = useMemo(() => (items ?? []).map((issue) => issue.project_id), [items]);
   const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
-  const groups = useGroups(items ?? noItems, groupBy, lookup);
+  const groups = useGroups(items ?? noItems, groupBy, lookup, { projects });
   const fields = useShownFields("all-issues", workspace.id, undefined, withStandards);
   // With one project in view, a new issue most likely belongs there.
   const chosen = splitNegation(filters.project_id);
