@@ -143,7 +143,7 @@ function QuickDates({
             variant="ghost"
             size="sm"
             aria-pressed={next === value}
-            className="justify-between gap-2 font-normal aria-pressed:bg-muted aria-pressed:font-medium"
+            className="justify-between gap-2 font-normal aria-pressed:chosen"
             onClick={() => onChoose(next)}
           >
             {option.label}

@@ -51,7 +51,6 @@ import { useWidth } from "@/hooks/use-width";
 import { t } from "@/i18n";
 import { formatNumber, parseDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
-import { cn } from "@/lib/utils";
 import type { DayContext } from "../calendar/day-cell";
 import { MonthList, WeekList } from "../calendar/day-list";
 import { type DragData, DraggedEntry, focusName, rangeText } from "../calendar/entry";
@@ -73,9 +72,6 @@ const showPlans = persisted("calendar-plans", true);
 /** The widths of the content area from which there is a grid, and room for a column beside it. */
 const gridWidth = 576;
 const sideWidth = 896;
-
-/** The outline of the buttons beside it. */
-const buttonLike = "border-border dark:border-input";
 
 const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
@@ -332,7 +328,6 @@ export default function CalendarRoute() {
       <div className="flex items-center gap-2 @max-2xl:order-last @max-2xl:w-full @max-2xl:justify-between">
         <Toggle
           variant="outline"
-          className={buttonLike}
           pressed={sideFits ? sideOpen : sheet}
           title={t("planning.calendar.showUndated")}
           onPressedChange={(next) => (sideFits ? storedSide.set(next) : setSheet(next))}
@@ -353,10 +348,10 @@ export default function CalendarRoute() {
           onValueChange={(next) => next && setView(next as View)}
           aria-label={t("planning.calendar.view")}
         >
-          <ToggleGroupItem value="month" className={cn(buttonLike, "px-3!")}>
+          <ToggleGroupItem value="month" className="px-3!">
             {t("planning.calendar.month")}
           </ToggleGroupItem>
-          <ToggleGroupItem value="week" className={cn(buttonLike, "px-3!")}>
+          <ToggleGroupItem value="week" className="px-3!">
             {t("planning.calendar.week")}
           </ToggleGroupItem>
         </ToggleGroup>

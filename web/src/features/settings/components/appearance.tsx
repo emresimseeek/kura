@@ -176,7 +176,7 @@ function Tile({ value, label, className, children }: TileProps) {
     <RadioGroup.Item
       value={value}
       className={cn(
-        "grid min-w-0 grid-cols-1 gap-1 rounded-lg border p-1 outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:border-primary data-checked:bg-primary/10",
+        "grid min-w-0 grid-cols-1 gap-1 rounded-lg border p-1 outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:chosen",
         className,
       )}
     >

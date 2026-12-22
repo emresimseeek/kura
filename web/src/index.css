@@ -76,6 +76,16 @@
   margin-right: calc(100% - 100cqw);
 }
 
+/*
+ * The chosen one of several, such as toggles. The fill alone could hardly be seen on a dark ground, the
+ * line has at least 3:1 on every one. What takes this needs a border, transparent before.
+ */
+@utility chosen {
+  border-color: var(--primary);
+  background-color: --alpha(var(--primary) / 10%);
+  color: var(--foreground);
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
 

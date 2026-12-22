@@ -114,7 +114,7 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
       actions={
         <div className="flex items-center gap-2">
           {controls}
-          <Button variant="outline" aria-pressed={table} onClick={() => setTable(!table)}>
+          <Button variant="outline" onClick={() => setTable(!table)}>
             {table ? <ChartSpline aria-hidden="true" /> : <Table2 aria-hidden="true" />}
             <span className="@max-xl:sr-only">
               {t(table ? "planning.report.showChart" : "planning.report.showTable")}

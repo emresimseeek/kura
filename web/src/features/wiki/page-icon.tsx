@@ -99,7 +99,7 @@ export function IconPicker({ value, onChange, variant = "ghost", edge }: IconPic
               aria-label={t(label)}
               title={t(label)}
               aria-pressed={name === value}
-              className="aria-pressed:bg-muted"
+              className="aria-pressed:chosen"
               onClick={() => choose(name)}
             >
               <Icon aria-hidden="true" />

@@ -38,7 +38,7 @@ export function TimelineHead(props: TimelineHeadProps) {
         value={zoom}
         onValueChange={(next) => next && onZoom(zooms[next as Zoom])}
         aria-label={t("planning.timeline.zoom")}
-        className="*:border-border! dark:*:border-input! @max-2xl:order-last @max-2xl:w-full @max-2xl:*:flex-1"
+        className="@max-2xl:order-last @max-2xl:w-full @max-2xl:*:flex-1"
       >
         {zoomSteps.map((name) => (
           <ToggleGroupItem key={name} value={name} className="px-3!">

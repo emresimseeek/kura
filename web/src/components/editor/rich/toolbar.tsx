@@ -132,7 +132,7 @@ export function Toolbar(props: ToolbarProps) {
                 label={t(label)}
                 shortcut={name}
                 aria-pressed={state.active.includes(name)}
-                className="aria-pressed:bg-accent aria-pressed:text-foreground"
+                className="aria-pressed:chosen"
                 onClick={() => editor.chain().focus().toggleMark(name).run()}
               >
                 <Icon aria-hidden="true" />
@@ -143,7 +143,7 @@ export function Toolbar(props: ToolbarProps) {
               label={t("editor.link")}
               shortcut="link"
               aria-pressed={state.href !== null}
-              className="aria-pressed:bg-accent aria-pressed:text-foreground"
+              className="aria-pressed:chosen"
               onClick={() => setEditingLink(true)}
             >
               <Link aria-hidden="true" />
