@@ -564,11 +564,23 @@ CREATE TABLE notifications (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   event_id TEXT NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+  -- While unread, news of the same topic replaces the entry. Null stands alone.
+  topic TEXT,
+  mail_waits BOOLEAN NOT NULL DEFAULT FALSE,
   read_at BIGINT,
   created_at BIGINT NOT NULL,
   UNIQUE (event_id, user_id)
 );
 CREATE INDEX notifications_user ON notifications (user_id, id);
+CREATE INDEX notifications_topic ON notifications (user_id, topic) WHERE read_at IS NULL;
+
+-- When someone was last mailed about an issue or page, or will be next.
+CREATE TABLE notification_mails (
+  user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  subject_id TEXT NOT NULL,
+  mail_at BIGINT NOT NULL,
+  PRIMARY KEY (user_id, subject_id)
+);
 
 CREATE TABLE notification_settings (
   user_id TEXT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,

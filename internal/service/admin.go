@@ -734,8 +734,9 @@ func (s *Service) System(ctx context.Context, a Actor) (System, error) {
 		out.Storage.FreeBytes = int64(free)
 	}
 
-	if err := q.Get(ctx, &out.Jobs, `SELECT (SELECT COUNT(*) FROM jobs WHERE attempts < ?) AS waiting, (SELECT COUNT(*) FROM jobs WHERE attempts >= ?) AS failed`,
-		maxAttempts, maxAttempts); err != nil {
+	// Mails about notifications that are planned for later are no backlog.
+	if err := q.Get(ctx, &out.Jobs, `SELECT (SELECT COUNT(*) FROM jobs WHERE attempts < ? AND (kind <> 'notifications' OR attempts > 0 OR run_at <= ?)) AS waiting,
+		(SELECT COUNT(*) FROM jobs WHERE attempts >= ?) AS failed`, maxAttempts, store.Now(), maxAttempts); err != nil {
 		return out, err
 	}
 	err = q.Get(ctx, &out.Webhooks, `SELECT (SELECT COUNT(*) FROM webhook_deliveries WHERE state = 'pending') AS waiting,

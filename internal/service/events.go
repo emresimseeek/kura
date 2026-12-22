@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/store"
@@ -168,25 +170,17 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		}
 	}
 
-	var kind string
+	kind := e.notificationKind()
 	var users []string
 	var err error
 	switch {
-	case e.Field == "assignee_id" && e.NewValue != nil:
-		kind, users = "assigned", []string{*e.NewValue}
-	case e.Kind == "agent.approval_needed":
-		kind = "assigned"
-		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.NewValue)
-	case e.Kind == "comment.created":
-		kind = "commented"
-	case e.Field == "status_id":
-		kind = "status"
-	case e.Kind == "issue.due", e.Kind == "issue.overdue":
-		kind = "due"
-	default:
+	case kind == "" || kind == "mentioned":
 		return nil
-	}
-	if err == nil && kind != "assigned" {
+	case e.Kind == "agent.approval_needed":
+		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.NewValue)
+	case kind == "assigned":
+		users = []string{*e.NewValue}
+	default:
 		err = q.Select(ctx, &users, `SELECT user_id FROM watchers WHERE issue_id = ? OR page_id = ?
 			UNION SELECT assignee_id FROM issues WHERE id = ? AND assignee_id IS NOT NULL`, e.IssueID, e.PageID, e.IssueID)
 	}
@@ -197,48 +191,208 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 	return s.addNotifications(ctx, q, e, kind, users)
 }
 
+// notificationKind is the kind of notification that e gives, as people choose it
+// in their settings, or empty.
+func (e Event) notificationKind() string {
+	switch {
+	case e.Kind == "mentioned":
+		return "mentioned"
+	case e.Field == "assignee_id" && e.NewValue != nil, e.Kind == "agent.approval_needed":
+		return "assigned"
+	case e.Kind == "comment.created":
+		return "commented"
+	case e.Field == "status_id":
+		return "status"
+	case e.Kind == "issue.due", e.Kind == "issue.overdue":
+		return "due"
+	}
+	return ""
+}
+
+// topic is the same for changes that make an earlier notification of them out of
+// date: one person who changes the status, the assignee or the mentions in one
+// text again. Comments, approvals and reminders are news of their own.
+func (e Event) topic() *string {
+	kind := e.notificationKind()
+	if kind != "mentioned" && e.Field == "" || kind == "due" {
+		return nil
+	}
+	return optional(kind + ":" + e.subject() + ":" + e.Ref + ":" + deref(e.ActorID))
+}
+
+// subject is the ID of the issue or page that e is about.
+func (e Event) subject() string {
+	if e.IssueID != nil {
+		return *e.IssueID
+	}
+	return deref(e.PageID)
+}
+
+// recipient is someone with the settings that decide what reaches them.
+type recipient struct {
+	ID          string  `db:"id"`
+	Address     *string `db:"email"`
+	Locale      string  `db:"locale"`
+	ByEmail     bool    `db:"by_email"`
+	Kinds       *string `db:"kinds"`
+	RuleEnabled *bool   `db:"rule_enabled"`
+	RuleProject *string `db:"rule_projects"`
+}
+
+func (r recipient) wants(kind, projectID string) bool {
+	return wants(kind, projectID, r.Kinds, r.RuleEnabled, r.RuleProject)
+}
+
+func recipients(ctx context.Context, q *store.Q, workspaceID string, users []string) ([]recipient, error) {
+	var people []recipient
+	// A rule for the workspace goes before the personal settings. Mail goes only
+	// to addresses that are known to belong to the person.
+	return people, q.SelectIn(ctx, &people, `SELECT u.id, u.email, u.locale, n.kinds, r.enabled AS rule_enabled, r.project_ids AS rule_projects,
+			COALESCE(r.email, n.email, FALSE) AND u.email_verified_at IS NOT NULL AS by_email
+		FROM users u LEFT JOIN notification_settings n ON n.user_id = u.id
+		LEFT JOIN notification_rules r ON r.user_id = u.id AND r.workspace_id = ?
+		WHERE u.disabled_at IS NULL AND u.id IN (?) ORDER BY u.id`, workspaceID, users)
+}
+
 func (s *Service) addNotifications(ctx context.Context, q *store.Q, e Event, kind string, users []string) error {
 	if len(users) == 0 {
 		return nil
 	}
-	var people []struct {
-		ID          string  `db:"id"`
-		Address     *string `db:"email"`
-		Locale      string  `db:"locale"`
-		ByEmail     bool    `db:"by_email"`
-		Kinds       *string `db:"kinds"`
-		RuleEnabled *bool   `db:"rule_enabled"`
-		RuleProject *string `db:"rule_projects"`
-	}
-	// A rule for the workspace goes before the personal settings. Mail goes only
-	// to addresses that are known to belong to the person.
-	err := q.SelectIn(ctx, &people, `SELECT u.id, u.email, u.locale, n.kinds, r.enabled AS rule_enabled, r.project_ids AS rule_projects,
-			COALESCE(r.email, n.email, FALSE) AND u.email_verified_at IS NOT NULL AS by_email
-		FROM users u LEFT JOIN notification_settings n ON n.user_id = u.id
-		LEFT JOIN notification_rules r ON r.user_id = u.id AND r.workspace_id = ?
-		WHERE u.disabled_at IS NULL AND u.id IN (?)`, e.WorkspaceID, users)
+	people, err := recipients(ctx, q, e.WorkspaceID, users)
 	if err != nil {
 		return err
 	}
 	notified := map[string]bool{}
 	for _, p := range people {
-		if !wants(kind, deref(e.ProjectID), p.Kinds, p.RuleEnabled, p.RuleProject) {
+		if !p.wants(kind, deref(e.ProjectID)) {
 			continue
 		}
-		if err := q.Insert(ctx, "notifications", "id, user_id, event_id, created_at", store.NewID(), p.ID, e.ID, e.CreatedAt); err != nil {
-			return err
-		}
-		notified[p.ID] = true
-		if p.ByEmail && p.Address != nil && s.Cfg.SMTPURL != "" {
-			if err := s.mailNotification(ctx, q, e, kind, *p.Address, p.Locale); err != nil {
+		mail := p.ByEmail && p.Address != nil && s.Cfg.SMTPURL != ""
+		if mail {
+			// Before the entry, in the order of mailWaiting, or the two could wait for each other.
+			if err := s.planMail(ctx, q, p.ID, e.subject()); err != nil {
 				return err
 			}
 		}
+		if err := addNotification(ctx, q, e, p.ID, mail); err != nil {
+			return err
+		}
+		notified[p.ID] = true
 	}
 	m := e.message()
 	m.Kind = "notification"
 	s.publish(q, m, notified)
 	return nil
+}
+
+// skipLocked ends a selection of notifications to change. One that its receiver
+// is just reading or deleting is left alone, so nobody waits for them.
+func skipLocked(q *store.Q) string {
+	if q.Dialect == store.Postgres {
+		return " FOR UPDATE SKIP LOCKED"
+	}
+	return ""
+}
+
+// addNotification puts e into an inbox. It takes the place of an unread entry
+// on the same topic, with a new ID, because the inbox is in the order of IDs.
+func addNotification(ctx context.Context, q *store.Q, e Event, userID string, mail bool) error {
+	topic := e.topic()
+	if topic != nil {
+		n, err := q.ExecN(ctx, `UPDATE notifications SET id = ?, event_id = ?, mail_waits = ?, created_at = ?
+			WHERE id = (SELECT id FROM notifications WHERE user_id = ? AND topic = ? AND read_at IS NULL ORDER BY id DESC LIMIT 1`+skipLocked(q)+`)`,
+			store.NewID(), e.ID, mail, e.CreatedAt, userID, topic)
+		if err != nil || n > 0 {
+			return err
+		}
+	}
+	return q.Insert(ctx, "notifications", "id, user_id, event_id, topic, mail_waits, created_at", store.NewID(), userID, e.ID, topic, mail, e.CreatedAt)
+}
+
+// mailPause lies between two mails to one person about one issue or page.
+const mailPause = time.Hour
+
+// plannedMail is the payload of a job of kind "notifications": a mail to one
+// person about what waits for them on one issue or page.
+type plannedMail struct {
+	UserID    string `json:"user_id"`
+	SubjectID string `json:"subject_id"`
+}
+
+// planMail sees to it that a mail follows: right after the commit, or when the
+// pause after the last one is over. While one is planned there is nothing to do.
+func (s *Service) planMail(ctx context.Context, q *store.Q, userID, subjectID string) error {
+	now, pause := store.Now(), mailPause.Milliseconds()
+	var at int64
+	err := q.Get(ctx, &at, `INSERT INTO notification_mails (user_id, subject_id, mail_at) VALUES (?, ?, ?)
+		ON CONFLICT (user_id, subject_id) DO UPDATE
+		SET mail_at = CASE WHEN notification_mails.mail_at <= ? THEN excluded.mail_at ELSE notification_mails.mail_at + ? END
+		WHERE notification_mails.mail_at <= ? RETURNING mail_at`, userID, subjectID, now, now-pause, pause, now)
+	if store.NotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.enqueueAt(ctx, q, "notifications", plannedMail{userID, subjectID}, at)
+}
+
+// mailWaiting writes one mail about everything that still waits. What was read or
+// can no longer be seen in the meantime is left out.
+func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		// The row also makes changes wait that would plan the next mail.
+		if err := q.Exec(ctx, `UPDATE notification_mails SET mail_at = ? WHERE user_id = ? AND subject_id = ? AND mail_at < ?`,
+			store.Now(), n.UserID, n.SubjectID, store.Now()); err != nil {
+			return err
+		}
+		var waiting []struct {
+			Event
+			NotificationID string `db:"notification_id"`
+			Title          string `db:"title"`
+			Key            string `db:"issue_key"`
+		}
+		if err := q.Select(ctx, &waiting, `SELECT e.*, n.id AS notification_id, COALESCE(i.title, pg.title) AS title,
+				COALESCE(p.key || '-' || i.number, '') AS issue_key `+notificationJoins+`
+			WHERE n.user_id = ? AND n.mail_waits AND n.read_at IS NULL AND (e.issue_id = ? OR e.page_id = ?) AND (`+notificationVisible+`) ORDER BY n.id`,
+			n.UserID, n.SubjectID, n.SubjectID); err != nil {
+			return err
+		}
+		if err := q.Exec(ctx, `UPDATE notifications SET mail_waits = FALSE WHERE id IN (SELECT id FROM notifications WHERE user_id = ? AND mail_waits
+			AND event_id IN (SELECT id FROM events WHERE issue_id = ? OR page_id = ?)`+skipLocked(q)+`)`, n.UserID, n.SubjectID, n.SubjectID); err != nil {
+			return err
+		}
+		var to recipient
+		var reasons []string
+		if len(waiting) > 0 {
+			// The settings can have changed since.
+			people, err := recipients(ctx, q, waiting[0].WorkspaceID, []string{n.UserID})
+			if err != nil {
+				return err
+			}
+			if len(people) > 0 && people[0].ByEmail && people[0].Address != nil && s.Cfg.SMTPURL != "" {
+				to = people[0]
+			}
+		}
+		for _, w := range waiting {
+			if to.ID == "" || !to.wants(w.notificationKind(), deref(w.ProjectID)) {
+				continue
+			}
+			if reason := w.mailReason(to.Locale); !slices.Contains(reasons, reason) {
+				reasons = append(reasons, reason)
+			}
+		}
+		if len(reasons) == 0 {
+			// Nothing is sent, so the next news need not wait.
+			return q.Exec(ctx, `DELETE FROM notification_mails WHERE user_id = ? AND subject_id = ? AND mail_at <= ?`, n.UserID, n.SubjectID, store.Now())
+		}
+		title, path := strings.TrimSpace(waiting[0].Key+" "+waiting[0].Title), "/p/"
+		if waiting[0].IssueID != nil {
+			path = "/i/"
+		}
+		return s.enqueue(ctx, q, "mail", Mail{To: *to.Address, Subject: title,
+			Text: strings.Join(reasons, "\n") + "\n\n" + title + "\n" + s.Cfg.BaseURL + path + n.SubjectID + "\n"})
+	})
 }
 
 var mailReasons = map[string]map[string]string{
@@ -248,20 +402,9 @@ var mailReasons = map[string]map[string]string{
 		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti."},
 }
 
-func (s *Service) mailNotification(ctx context.Context, q *store.Q, e Event, kind, to, locale string) error {
-	var title, path string
-	if e.IssueID != nil {
-		is, err := loadIssue(ctx, q, *e.IssueID)
-		if err != nil {
-			return err
-		}
-		title, path = is.Key+" "+is.Title, "/i/"+is.ID
-	} else {
-		if err := q.Get(ctx, &title, `SELECT title FROM pages WHERE id = ?`, e.PageID); err != nil {
-			return err
-		}
-		path = "/p/" + *e.PageID
-	}
+// mailReason says in one sentence why someone is mailed about e.
+func (e Event) mailReason(locale string) string {
+	kind := e.notificationKind()
 	if e.Kind == "issue.overdue" {
 		kind = "overdue"
 	}
@@ -269,7 +412,7 @@ func (s *Service) mailNotification(ctx context.Context, q *store.Q, e Event, kin
 	if reasons == nil {
 		reasons = mailReasons["en"]
 	}
-	return s.enqueue(ctx, q, "mail", Mail{To: to, Subject: title, Text: reasons[kind] + "\n\n" + title + "\n" + s.Cfg.BaseURL + path + "\n"})
+	return reasons[kind]
 }
 
 // watch subscribes a user to an issue or page. Repeating it does nothing.

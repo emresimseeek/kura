@@ -412,6 +412,7 @@ func (s *Service) loadDatabase(ctx context.Context, name string, m manifest, oth
 		statements := []string{
 			// Whatever was waiting then has probably been sent since.
 			`DELETE FROM jobs`,
+			`DELETE FROM notification_mails`,
 			`UPDATE webhook_deliveries SET state = 'failed', last_error = 'Not sent before the backup was restored' WHERE state = 'pending'`,
 			// Sessions and links that ended after the backup must not come back.
 			`DELETE FROM sessions`,

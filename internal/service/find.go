@@ -381,6 +381,21 @@ var notificationEvents = map[string]string{
 	"due":       "e.kind IN ('issue.due', 'issue.overdue')",
 }
 
+const (
+	notificationJoins = `FROM notifications n
+		JOIN events e ON e.id = n.event_id
+		JOIN workspace_members wm ON wm.workspace_id = e.workspace_id AND wm.user_id = n.user_id
+		LEFT JOIN issues i ON i.id = e.issue_id
+		LEFT JOIN pages pg ON pg.id = e.page_id
+		LEFT JOIN spaces sp ON sp.id = pg.space_id
+		LEFT JOIN projects p ON p.id = COALESCE(i.project_id, sp.project_id)
+		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
+		LEFT JOIN users u ON u.id = e.actor_id`
+
+	// notificationVisible is true for what the receiver can read.
+	notificationVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))"
+)
+
 // Notifications lists the caller's inbox, newest first. What they can no longer
 // read is left out and not counted.
 func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQuery) (NotificationList, error) {
@@ -392,25 +407,16 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		return out, errForbidden
 	}
 	q := s.DB.Q()
-	from := `FROM notifications n
-		JOIN events e ON e.id = n.event_id
-		JOIN workspace_members wm ON wm.workspace_id = e.workspace_id AND wm.user_id = n.user_id
-		LEFT JOIN issues i ON i.id = e.issue_id
-		LEFT JOIN pages pg ON pg.id = e.page_id
-		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		LEFT JOIN projects p ON p.id = COALESCE(i.project_id, sp.project_id)
-		LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = wm.user_id
-		LEFT JOIN users u ON u.id = e.actor_id`
 	var f filter
 	f.add("n.user_id = ?", a.UserID)
-	f.add("(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))")
+	f.add(notificationVisible)
 	if a.limited() {
 		f.in("p.id", a.Projects)
 	}
 	if in.WorkspaceID != "" {
 		f.add("e.workspace_id = ?", in.WorkspaceID)
 	}
-	if err := q.Get(ctx, &out.Unread, `SELECT COUNT(*) `+from+` WHERE n.read_at IS NULL AND `+f.String(), f.args...); err != nil {
+	if err := q.Get(ctx, &out.Unread, `SELECT COUNT(*) `+notificationJoins+` WHERE n.read_at IS NULL AND `+f.String(), f.args...); err != nil {
 		return out, err
 	}
 	if in.Unread {
@@ -447,7 +453,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if err := q.Select(ctx, &rows, `SELECT e.id, e.workspace_id, e.project_id, e.issue_id, e.page_id, e.actor_id, e.via, e.kind, e.field,
 		e.old_value, e.new_value, e.created_at, n.id AS notification_id, n.read_at, n.created_at AS notified_at,
 		COALESCE(i.title, pg.title) AS title, COALESCE(p.key || '-' || i.number, '') AS issue_key,
-		u.kind AS actor_kind, u.name AS actor_name, u.avatar_file_id AS actor_avatar `+from+
+		u.kind AS actor_kind, u.name AS actor_name, u.avatar_file_id AS actor_avatar `+notificationJoins+
 		` WHERE `+f.String()+` ORDER BY n.id DESC LIMIT ?`, append(f.args, min(in.Limit, 200))...); err != nil {
 		return out, err
 	}

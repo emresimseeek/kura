@@ -99,6 +99,8 @@ func (s *Service) runJob(ctx context.Context, j job) error {
 	switch j.Kind {
 	case "mail":
 		return s.sendMail(ctx, fromJSON[Mail](raw))
+	case "notifications":
+		return s.mailWaiting(ctx, fromJSON[plannedMail](raw))
 	}
 	return fmt.Errorf("unknown kind of job %q", j.Kind)
 }
@@ -302,6 +304,7 @@ func (s *Service) CleanUp(ctx context.Context) error {
 			{`DELETE FROM invitations WHERE expires_at < ?`, ago(keepFinished)},
 			{`DELETE FROM api_keys WHERE revoked_at < ?`, ago(keepFinished)},
 			{`DELETE FROM jobs WHERE attempts >= ` + strconv.Itoa(maxAttempts) + ` AND run_at < ?`, ago(keepFinished)},
+			{`DELETE FROM notification_mails WHERE mail_at < ?`, ago(mailPause)},
 			{`DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < ?`, ago(keepFinished)},
 			// Uploads that no text took over, and avatars that were replaced.
 			{`DELETE FROM files WHERE workspace_id IS NOT NULL AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL AND created_at < ?`, ago(unusedFiles)},

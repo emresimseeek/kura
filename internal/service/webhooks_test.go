@@ -480,6 +480,158 @@ func TestNotifications(t *testing.T) {
 	})
 }
 
+// Repeated changes by one person are one unread entry, and one mail an hour.
+func TestNotificationsJoin(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		mia, ben := e.join("Mia Member", "member"), e.join("Ben Builder", "member")
+		must(e.SetNotificationSettings(ctx, mia, NotificationSettingsInput{Email: ptr(true)}))(t)
+		inbox := func(want ...string) []Notification {
+			t.Helper()
+			list := must(e.Notifications(ctx, mia, NotificationQuery{Unread: true}))(t)
+			var got []string
+			for _, n := range list.Items {
+				got = append(got, n.Event.notificationKind()+" by "+n.Actor.Name)
+			}
+			if !slices.Equal(got, want) || list.Unread != len(want) {
+				t.Errorf("inbox: %q (%d unread), want %q", got, list.Unread, want)
+			}
+			return list.Items
+		}
+		// mails checks the first line of each mail that is due.
+		mails := func(want ...string) {
+			t.Helper()
+			var got []string
+			for _, m := range e.mails() {
+				got = append(got, strings.Split(m.Text, "\n\n")[0])
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("mails: %q, want %q", got, want)
+			}
+		}
+		hourLater := func() {
+			e.sql(`UPDATE jobs SET run_at = run_at - 3600000`)
+			e.sql(`UPDATE notification_mails SET mail_at = mail_at - 3600000`)
+		}
+		const mentioned, commented, status = "You were mentioned.", "There is a new comment.", "The status changed."
+		named := ptr("[@x](/u/" + mia.UserID + ")")
+
+		pg := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Guide"}))(t)
+		e.ok(e.SetWatching(ctx, mia, "", pg.ID, true))
+		edit := func(a Actor) {
+			t.Helper()
+			must(e.UpdatePage(ctx, a, pg.ID, PageInput{Body: ptr("Nobody here")}))(t)
+			must(e.UpdatePage(ctx, a, pg.ID, PageInput{Body: named}))(t)
+		}
+		for i := range 5 {
+			must(e.UpdatePage(ctx, e.owner, pg.ID, PageInput{Body: ptr(fmt.Sprint("Text ", i))}))(t)
+		}
+		inbox()
+		for range 5 {
+			edit(e.owner)
+		}
+		first := inbox("mentioned by Olga Owner")
+		mails(mentioned)
+		edit(e.owner)
+		if again := inbox("mentioned by Olga Owner"); again[0].ID <= first[0].ID || again[0].Event.ID == first[0].Event.ID {
+			t.Error("the entry was not updated")
+		}
+		edit(ben)
+		must(e.AddComment(ctx, ben, "", pg.ID, "One", ""))(t)
+		must(e.AddComment(ctx, ben, "", pg.ID, "Two", ""))(t)
+		inbox("commented by Ben Builder", "commented by Ben Builder", "mentioned by Ben Builder", "mentioned by Olga Owner")
+		mails()
+		hourLater()
+		mails(mentioned + "\n" + commented)
+
+		// What was read is not mailed any more, and later news are entries of their own.
+		edit(e.owner)
+		e.ok(e.MarkNotifications(ctx, mia, nil, true, true))
+		hourLater()
+		mails()
+		edit(e.owner)
+		inbox("mentioned by Olga Owner")
+		mails(mentioned)
+
+		// Nobody is mailed about what they cannot see any more.
+		edit(e.owner)
+		must(e.UpdateMember(ctx, e.owner, e.ws.ID, mia.UserID, MemberInput{Limited: ptr(true), ProjectIDs: &[]string{}}))(t)
+		hourLater()
+		mails()
+		must(e.UpdateMember(ctx, e.owner, e.ws.ID, mia.UserID, MemberInput{Limited: ptr(false)}))(t)
+		e.ok(e.DeleteNotifications(ctx, mia, nil, false, true))
+
+		is := e.issue("One", IssueInput{AssigneeID: &mia.UserID, Description: named})
+		inbox("assigned by Olga Owner", "mentioned by Olga Owner")
+		mails("You were mentioned.\nThis was assigned to you.")
+		for range 3 {
+			for _, name := range []string{"In Progress", "Done"} {
+				must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: ptr(e.p.status(name))}))(t)
+			}
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: ptr("")}))(t)
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &mia.UserID}))(t)
+		}
+		must(e.MoveIssue(ctx, ben, is.ID, MoveInput{StatusID: ptr(e.p.status("Todo"))}))(t)
+		items := inbox("status by Ben Builder", "assigned by Olga Owner", "status by Olga Owner", "mentioned by Olga Owner")
+		if len(items) == 4 && deref(items[2].Event.NewValue) != e.p.status("Done") {
+			t.Error("the entry does not have the newest status")
+		}
+		// Another issue does not wait for this one.
+		must(e.UpdateIssue(ctx, e.owner, e.issue("Two", IssueInput{}).ID, IssueInput{AssigneeID: &mia.UserID}))(t)
+		mails("This was assigned to you.")
+		hourLater()
+		mails(status + "\nThis was assigned to you.")
+	})
+}
+
+// Changing, reading and mailing at the same time do not get in each other's way.
+func TestNotificationsAtOnce(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		mia, ben := e.join("Mia Member", "member"), e.join("Ben Builder", "member")
+		for _, a := range []Actor{mia, ben} {
+			must(e.SetNotificationSettings(ctx, a, NotificationSettingsInput{Email: ptr(true)}))(t)
+		}
+		one, two := e.issue("One", IssueInput{AssigneeID: &mia.UserID}), e.issue("Two", IssueInput{AssigneeID: &ben.UserID})
+		for _, id := range []string{one.ID, two.ID} {
+			e.ok(e.SetWatching(ctx, mia, id, "", true))
+			e.ok(e.SetWatching(ctx, ben, id, "", true))
+		}
+		rounds := 20
+		if e.DB.Dialect == store.Postgres {
+			rounds = 200 // only here do they run side by side
+		}
+		var all sync.WaitGroup
+		each := func(fn func(i int) error) {
+			all.Go(func() {
+				for i := range rounds {
+					if err := fn(i); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		for _, id := range []string{one.ID, two.ID} {
+			each(func(i int) error {
+				status, assignee := e.p.status("Done"), mia.UserID
+				if i%2 == 0 {
+					status, assignee = e.p.status("Todo"), ben.UserID
+				}
+				_, err := e.UpdateIssue(ctx, e.owner, id, IssueInput{StatusID: &status, AssigneeID: &assignee})
+				return err
+			})
+			each(func(int) error { return e.mailWaiting(ctx, plannedMail{mia.UserID, id}) })
+			each(func(int) error { return e.mailWaiting(ctx, plannedMail{ben.UserID, id}) })
+		}
+		each(func(i int) error { return e.MarkNotifications(ctx, mia, nil, true, i%2 == 0) })
+		each(func(int) error { return e.DeleteNotifications(ctx, ben, nil, true, false) })
+		all.Wait()
+	})
+}
+
 func TestIDAt(t *testing.T) {
 	before := store.IDAt(store.Now())
 	if id := store.NewID(); id < before || id > store.IDAt(store.Now()+1000) {

@@ -88,6 +88,7 @@ func (e *env) fill() {
 		{"recovery_codes", "id, user_id, code_hash", []any{store.NewID(), person.ID, "c"}},
 		{"page_links", "from_page_id, to_page_id", []any{child.ID, parent.ID}},
 		{"jobs", "id, kind, payload, run_at, created_at", []any{store.NewID(), "none", "{}", now, now}},
+		{"notification_mails", "user_id, subject_id, mail_at", []any{person.ID, first.ID, now}},
 		{"settings", "key, value", []any{"site_name", "Kura"}},
 	} {
 		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
@@ -229,7 +230,7 @@ func TestBackupAndRestore(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := tables(t, db)
-					for _, name := range []string{"jobs", "sessions", "password_resets", "email_verifications"} {
+					for _, name := range []string{"jobs", "sessions", "password_resets", "email_verifications", "notification_mails"} {
 						if len(got[name]) != 1 {
 							t.Errorf("%d rows of %s came back", len(got[name])-1, name)
 						}

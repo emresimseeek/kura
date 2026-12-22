@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 const password = "correct horse"
@@ -29,9 +30,16 @@ func (e *env) login(email, password, code string) (Actor, error) {
 // mails takes the waiting mails out of the queue.
 func (e *env) mails() []Mail {
 	e.t.Helper()
+	const planned = `SELECT COUNT(*) FROM jobs WHERE kind = 'notifications' AND run_at <= ?`
+	for range 100 { // A mail that cannot be sent ends a round.
+		if e.count(planned, store.Now()) == 0 {
+			break
+		}
+		e.ok(e.runJobs(e.t.Context()))
+	}
 	var payloads []string
 	e.ok(e.DB.Q().Select(e.t.Context(), &payloads, `SELECT payload FROM jobs WHERE kind = 'mail' ORDER BY id`))
-	e.sql(`DELETE FROM jobs`)
+	e.sql(`DELETE FROM jobs WHERE kind = 'mail'`)
 	out := make([]Mail, len(payloads))
 	for i, p := range payloads {
 		out[i] = fromJSON[Mail](must(e.unseal("job:mail", p))(e.t))

@@ -134,7 +134,8 @@ required sections are always the current ones of `template_id`.
 | `page_labels` | (page_id, label_id) PK |
 | `watchers` | id, user_id, issue_id / page_id, created_at |
 | `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, via (`web`, `api`, `mcp`, `import`, `system`), kind, field, old_value, new_value, created_at |
-| `notifications` | id, user_id, event_id, read_at, created_at |
+| `notifications` | id, user_id, event_id, topic (news of the same topic replaces an unread entry; null = never), mail_waits (not mailed yet), read_at, created_at |
+| `notification_mails` | (user_id, subject_id) PK, mail_at. When someone was last mailed about an issue or page, or will be next |
 | `notification_settings` | user_id (PK), email, kinds, due_reminder_minutes |
 | `notification_rules` | (user_id, workspace_id) PK, enabled, email, project_ids (JSON, null = all) |
 
