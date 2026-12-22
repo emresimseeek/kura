@@ -441,7 +441,6 @@ export const planning = {
   "activity.urls": "{actor} changed the web links",
   "activity.githubClosed": "{actor} finished this because it was closed at GitHub",
   "activity.githubLeft": "{actor} took this over completely. Nothing comes from GitHub any more",
-  "activity.issuesTaken": "{actor} took over {number} issues from GitHub",
   "activity.pullOpened": "{actor} acted on an opened pull request",
   "activity.pullMerged": "{actor} acted on a merged pull request",
   "activity.fileAdded": "{actor} attached {name}",

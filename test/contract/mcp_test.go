@@ -414,7 +414,7 @@ func TestToolsRepair(t *testing.T) {
 	p := w.newProject(t, obj{"standards": "on"})
 	kind := objects(p["types"])[slices.IndexFunc(objects(p["types"]), func(x obj) bool { return x["level"] == "standard" })]
 	w.admin.object(t, "PUT", "/projects/"+str(p, "id")+"/standards/"+str(kind, "id"), obj{"body": "## Steps\nName every click\n\n## Notes\n",
-		"fields": []string{"priority"}, "sections": []obj{{"heading": "Steps", "required": true}}}, "ProjectStandard")
+		"fields": []string{"priority"}, "sections": []obj{{"heading": "Steps", "required": true}}, "done": []string{"other"}}, "ProjectStandard")
 	for way := range ways {
 		t.Run(way, func(t *testing.T) {
 			m := w.callers[agentKey].tools(t, way)
@@ -442,6 +442,16 @@ func TestToolsRepair(t *testing.T) {
 			same(t, "the repaired task", []any{fixed["category"], fixed["missing"], fixed["assignee_id"]}, []any{"in_progress", nil, w.callers[agentKey].id})
 			same(t, "marks", w.admin.getIssue(t, str(ref))["standard_missing"], []any{})
 			same(t, "incomplete tasks", len(objects(m.use(t, "list_tasks", obj{"project": p["key"], "incomplete": true})["tasks"])), 0)
+
+			// What it did itself somebody else finishes. In bulk each refusal says the next step too.
+			if text := m.refused(t, "done_unmet", "update_task_status", obj{"task_id": ref, "status": "Done"}); !strings.Contains(text, "Next: ") {
+				t.Errorf("the refusal has no next step: %s", text)
+			}
+			failed := objects(m.use(t, "update_tasks", obj{"task_ids": []any{ref}, "status": "Done"})["failed"])[0]
+			same(t, "missing in bulk", []any{failed["code"], failed["missing"]}, []any{"done_unmet", []obj{{"kind": "done", "name": "other"}}})
+			if !strings.HasPrefix(str(failed, "next"), "Next: ") {
+				t.Errorf("no next step in bulk: %v", failed)
+			}
 		})
 	}
 }

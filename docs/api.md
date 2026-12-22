@@ -1111,7 +1111,7 @@ written back to GitHub.
   issues and pull requests; what changes or is opened from then on is always seen.
 - Taking over is quiet: no notification, no webhook, no agent is woken. Times stay those of GitHub, and an author is
   `imported_name` unless a member signs in with the account. `issues_done` of `issues_total` says how far it is. What was declined
-  or deleted here does not come back. The history of the project has one event `issue.taken_over` with their number. A server that
+  or deleted here does not come back. Its end is one event `issue.taken_over` with their number in `/live`, not in the activity. A server that
   stops in between goes on where it was, and switching `follows_issues` off ends it.
 - Labels go by name. Those of `make_labels` are created, and others that the workspace lacks are left out. A milestone becomes the
   release with that name or version, and the first assignee who is a member the assignee, never an agent. An issue below another one
@@ -1535,6 +1535,9 @@ follow the rules of this document and call the same services. `task_id` takes an
 - Releases in answers have `github: {from: "github", tag?, title?, url, draft?, prerelease?, gone?, build?}` when they are
   there. `get_release` has `notes_from: "github"` when the notes are from there.
 - An address in `urls` of a pull request or commit that Kura has read has `from: "github"`.
+- `get_task` and `claim_task` have `github: {from: "github", repo, number, url, state: "open"|"closed", note?}` for a task that is from an
+  issue there. `note` says what is special: it was closed there but is open here, it could not be finished here at that time and why, or it
+  was deleted, moved or can no longer be seen.
 - `get_task` with `include` `code`, and `claim_task`, have `code: ToolChange[]`, the newest first. `get_release` has `code: {since?,
   compare_url?, build?, build_url?, changes: ToolChange[], total, without_task, related?, note?}` when anything is known about it, with at
   most 100 `changes` and 100 `related`. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
@@ -1570,14 +1573,18 @@ follow the rules of this document and call the same services. `task_id` takes an
   each rule before done, while standards are on. `required_fields` and
   `missing` use the input names of the tools: `assignee`, `priority`, `due_date`, `start_date`, `estimate`,
   `labels`, or the name of a custom field, which is set through `custom_fields`. `missing` is
-  `[{kind: "section"|"field"|"custom_field", name}]`.
+  `[{kind: "section"|"field"|"custom_field"|"done", name, count?, change?}]`. The kind `done` comes only with `done_unmet`, for
+  a rule before done.
+- `update_tasks` answers `{changed, failed?: [{task, code, detail, missing?, next?}], taken_from?}`. `next` comes with `done_unmet`
+  and says what to do.
 - A refusal is a tool error that tells how to repair it, with the guidance of each section:
 
 ```text
 standard_unmet: The task is not complete. Missing sections: "Steps to reproduce" (Start where anyone can start. Name every click and input). Missing fields: priority. Write each section in description as a Markdown heading with your own text below it, set the fields, and send them together with this change. get_project_standards has the full standard.
 ```
 
-- `done_unmet` says what is missing and what to do about it. No tool takes `done_reason`:
+- `done_unmet` says what is missing and what to do about it with the tool that was called: `create_task` makes no task, and
+  `move_task` moves none. No tool takes `done_reason`:
 
 ```text
 done_unmet: 2 boxes are still open. Next: finish what the open boxes say and tick them with update_task. Tick nothing that is not true. Until then the task keeps its status. Only a person can finish it without this, in the web app and with a reason.
@@ -1603,6 +1610,8 @@ What has no tool, and why:
 | Approving an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
 | Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in `get_release` and `get_task` |
 | `/projects/{id}/code`, what was merged since the last release | `get_release` has it as soon as the next release is planned. Before that a key can use the API |
+| `/projects/{id}/github-issues`, `/github-issues/*`, `/github-comments/*`, `/issues/{issue}/github`, what waits from GitHub | What strangers wrote waits for the look of a person, and so does the choice between two texts. Keys get 403 `session_required` |
+| `/project-repos/{id}/issues`, taking over the issues of a repository | Needs manage, which keys never have. What came is in `list_tasks`, and `get_task` has `github` |
 | `/changes/{id}/issues/{issue}`, linking a change by hand | `add_task_link` with the address does it. To take a link away, a key can use the API |
 | `/releases/{id}/github-form` | Opens a form for a person. A key can use the API |
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |

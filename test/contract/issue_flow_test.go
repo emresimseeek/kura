@@ -389,6 +389,21 @@ func TestStandards(t *testing.T) {
 	w.admin.must(t, "PATCH", "/projects/"+str(p, "id"), obj{"standards": "off"})
 	c.must(t, "PATCH", issuePath(issue), obj{"priority": "none"})
 
+	// Before done. The rules have names and numbers of their own, alone and in bulk.
+	w.admin.must(t, "PATCH", "/projects/"+str(p, "id"), obj{"standards": "on"})
+	rules := w.admin.object(t, "PUT", path, obj{"done": []string{"other", "boxes", "checked"}}, "ProjectStandard")
+	same(t, "rules before done", rules["done"], []string{"checked", "boxes", "other"})
+	ready := c.issue(t, p, obj{"title": "Two boxes", "type_id": kind, "priority": "low", "description": "## Need\nCustomers wait\n\n- [ ] One\n- [ ] Two"})
+	lacks := []obj{{"kind": "done", "name": "checked"}, {"kind": "done", "name": "boxes", "count": 2}}
+	undone := c.send(t, "PATCH", issuePath(ready), obj{"status_id": status(p, "done")})
+	undone.refused(t, 422, "done_unmet")
+	same(t, "missing before done", undone.errorBody(t).(obj)["missing"], lacks)
+	out = c.object(t, "POST", "/issues/bulk", obj{"ids": []any{ready["id"]}, "change": obj{"status_id": status(p, "done")}}, bulkResult)
+	failed := objects(out["failed"])[0]
+	same(t, "bulk before done", []any{num(out, "changed"), failed["code"], failed["missing"]}, []any{0, "done_unmet", lacks})
+	w.callers[agentKey].send(t, "PATCH", issuePath(ready), obj{"status_id": status(p, "done"), "done_reason": "Fine"}).refused(t, 403, "session_required")
+	c.object(t, "PATCH", issuePath(ready), obj{"status_id": status(p, "done"), "done_reason": "Not needed any more"}, "IssueDetail")
+
 	// Dates of new issues, asked for in one step.
 	d := w.newProject(t, nil)
 	early := c.issue(t, d, obj{"title": "From before"})

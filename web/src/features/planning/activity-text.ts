@@ -113,8 +113,6 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
       case "issue.updated":
       case "page.updated":
         return change(event, actor);
-      case "issue.taken_over":
-        return t("planning.activity.issuesTaken", { actor, number: event.new_value ?? "" });
       case "issue.resolved":
         return t("planning.activity.resolved", { actor });
       case "issue.reopened":

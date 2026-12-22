@@ -407,7 +407,6 @@ export const planning: Translation<typeof english> = {
   "activity.urls": "{actor} web bağlantılarını değiştirdi",
   "activity.githubClosed": "{actor} bunu GitHub'da kapandığı için bitirdi",
   "activity.githubLeft": "{actor} bunu tamamen devraldı. GitHub'dan artık bir şey gelmez",
-  "activity.issuesTaken": "{actor} GitHub'dan {number} issue aldı",
   "activity.pullOpened": "{actor} açılan pull request için işlem yaptı",
   "activity.pullMerged": "{actor} merge edilen pull request için işlem yaptı",
   "activity.fileAdded": "{actor} dosya ekledi: {name}",
