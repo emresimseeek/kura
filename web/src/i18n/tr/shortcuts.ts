@@ -55,6 +55,7 @@ export const shortcuts: Translation<typeof english> = {
   moveDown: "Aşağı taşı",
   moveLeft: "Soldaki sütuna taşı",
   moveRight: "Sağdaki sütuna taşı",
+  showToday: "Bugünü göster",
   moveDates: "Çubuğun iki tarihini de kaydır",
   moveDue: "Bitiş tarihini kaydır",
   moveStart: "Başlangıç tarihini kaydır",

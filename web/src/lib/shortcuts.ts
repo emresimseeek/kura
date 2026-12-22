@@ -60,6 +60,7 @@ const catalog = {
   moveLeft: { keys: "shift+left", group: "issues" },
   moveRight: { keys: "shift+right", group: "issues" },
 
+  showToday: { keys: "t", group: "dates" },
   // The bars of the calendar and the timeline answer these.
   moveDates: { keys: "shift+arrows", group: "dates" },
   moveDue: { keys: "alt+shift+arrows", group: "dates" },

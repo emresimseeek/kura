@@ -52,6 +52,7 @@ export const shortcuts = {
   moveDown: "Move down",
   moveLeft: "Move to the column on the left",
   moveRight: "Move to the column on the right",
+  showToday: "Show today",
   moveDates: "Move both dates of a bar",
   moveDue: "Move the due date",
   moveStart: "Move the start date",
