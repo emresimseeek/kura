@@ -30,7 +30,7 @@ func (e *env) login(email, password, code string) (Actor, error) {
 // mails takes the waiting mails out of the queue.
 func (e *env) mails() []Mail {
 	e.t.Helper()
-	const planned = `SELECT COUNT(*) FROM jobs WHERE kind = 'notifications' AND run_at <= ?`
+	const planned = `SELECT COUNT(*) FROM jobs WHERE kind IN ('notifications', 'reset') AND run_at <= ?`
 	for range 100 { // A mail that cannot be sent ends a round.
 		if e.count(planned, store.Now()) == 0 {
 			break
@@ -172,7 +172,11 @@ func TestPasswordReset(t *testing.T) {
 		_, key, err := e.CreateAPIKey(ctx, me, APIKeyInput{Name: "Old"})
 		e.ok(err)
 		// Someone without an account gets the same answer and no mail.
+		// The account is looked up later, so the time to answer says nothing either.
 		e.ok(e.RequestPasswordReset(ctx, "nobody@example.com", ""))
+		if n := e.count(`SELECT COUNT(*) FROM jobs WHERE kind = 'reset'`); n != 1 {
+			t.Errorf("%d jobs for an unknown address", n)
+		}
 		e.ok(e.RequestPasswordReset(ctx, "tina@example.com", ""))
 		e.ok(e.RequestPasswordReset(ctx, "tina@example.com", ""))
 		mails := e.mails()

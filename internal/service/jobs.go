@@ -99,6 +99,8 @@ func (s *Service) runJob(ctx context.Context, j job) error {
 	switch j.Kind {
 	case "mail":
 		return s.sendMail(ctx, fromJSON[Mail](raw))
+	case "reset":
+		return s.mailReset(ctx, fromJSON[string](raw))
 	case "notifications":
 		return s.mailWaiting(ctx, fromJSON[plannedMail](raw))
 	}

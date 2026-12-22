@@ -747,6 +747,15 @@ type InvitationInput struct {
 // invitationLink replaces the token of an invitation. The link is not stored,
 // so it can be shown only once. It is mailed when the server sends email.
 func (s *Service) invitationLink(ctx context.Context, q *store.Q, a Actor, w Workspace, inv *Invitation) (string, error) {
+	// The mail holds names that anybody can choose, and the link says whether
+	// the address has an account. Administrators know all accounts anyway.
+	limits := []limit{{"invite-to:" + inv.Email, 5}}
+	if !a.IsAdmin {
+		limits = append(limits, limit{"invite:" + a.UserID, 50})
+	}
+	if _, err := s.limits.take(limits...); err != nil {
+		return "", err
+	}
 	token := randomToken("")
 	inv.TokenHash, inv.ExpiresAt = hashToken(token), store.Now()+invitationLifetime.Milliseconds()
 	if err := q.Exec(ctx, `UPDATE invitations SET token_hash = ?, expires_at = ? WHERE id = ?`, inv.TokenHash, inv.ExpiresAt, inv.ID); err != nil {

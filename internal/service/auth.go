@@ -297,9 +297,15 @@ func (s *Service) Login(ctx context.Context, in LoginInput, ip, agent string) (U
 			return fail(401, "two_factor_required", "Enter the code from your authenticator app")
 		}
 		if on {
+			// Someone with the password must not get many tries by changing addresses.
+			undoCode, err := s.limits.take(limit{"code:" + row.ID, 10})
+			if err != nil {
+				return err
+			}
 			if err := s.useCode(ctx, q, row.ID, in.Code); err != nil {
 				return err
 			}
+			undoCode()
 		}
 		token, err = s.signIn(ctx, q, row.User, ip, agent)
 		return err
@@ -585,7 +591,8 @@ func (s *Service) resetLink(ctx context.Context, q *store.Q, userID, kind string
 }
 
 // RequestPasswordReset sends a link when the account exists. The caller is
-// never told whether it does.
+// never told whether it does. The account is looked up later, because the time
+// to answer would tell.
 func (s *Service) RequestPasswordReset(ctx context.Context, email, ip string) error {
 	if s.Cfg.SMTPURL == "" {
 		return fail(409, "no_email", "This server does not send email. Ask an administrator to reset your password")
@@ -597,6 +604,10 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email, ip string) er
 	if _, err := s.limits.take(limit{"reset-ip:" + addressKey(ip), 10}, limit{"reset:" + email, 5}); err != nil {
 		return err
 	}
+	return s.enqueue(ctx, s.DB.Q(), "reset", email)
+}
+
+func (s *Service) mailReset(ctx context.Context, email string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var u User
 		err := q.Get(ctx, &u, `SELECT * FROM users WHERE email = ? AND kind = 'human' AND disabled_at IS NULL`, email)

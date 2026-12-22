@@ -167,6 +167,10 @@ func (s *Service) requestEmail(ctx context.Context, q *store.Q, a Actor, u User,
 	if email == deref(u.Email) {
 		return nil
 	}
+	// Counts before the lookup, whose answer says who has an account.
+	if _, err := s.limits.take(limit{"email:" + u.ID, 4}); err != nil {
+		return err
+	}
 	var n int
 	if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM users WHERE email = ?`, email); err != nil {
 		return err
@@ -176,9 +180,6 @@ func (s *Service) requestEmail(ctx context.Context, q *store.Q, a Actor, u User,
 	}
 	if s.Cfg.SMTPURL == "" {
 		return s.setEmail(ctx, q, a, u, email, nil)
-	}
-	if _, err := s.limits.take(limit{"email:" + u.ID, 4}); err != nil {
-		return err
 	}
 	return s.mailVerification(ctx, q, u, email)
 }
