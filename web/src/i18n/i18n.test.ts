@@ -99,7 +99,10 @@ describe("details of the server", () => {
     for (const source of Object.values(sources)) {
       for (const [, argument = ""] of source.matchAll(/ invalid\((.*"[^"\n]*".*)\)$/gm)) {
         // Whatever stands between the texts is a name or a value.
-        const detail = argument.replace(/"([^"]*)"|[^"]+/g, (_, text?: string) => text ?? "Xyz");
+        const format = /^fmt\.Sprintf\("([^"]*)"/.exec(argument)?.[1];
+        const detail =
+          format?.replace(/%[a-z]/g, "Xyz") ??
+          argument.replace(/"([^"]*)"|[^"]+/g, (_, text?: string) => text ?? "Xyz");
         count++;
         if (translateDetail(detail) === undefined) missing.push(detail);
       }

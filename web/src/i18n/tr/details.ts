@@ -59,6 +59,9 @@ export const details: Record<string, string> = {
   Note: "Not",
   Goal: "Hedef",
   Option: "Seçenek",
+  Question: "Soru",
+  Explanation: "Açıklama",
+  "Ready answer": "Hazır cevap",
   Description: "Açıklama",
   "Start date": "Başlangıç tarihi",
   "End date": "Bitiş tarihi",
@@ -215,8 +218,10 @@ export const details: Record<string, string> = {
   "Give the time spent, or start a timer": "Harcanan süreyi gir ya da sayaç başlat",
   "Choose between 1 and 500 issues": "1 ile 500 arasında issue seç",
   "Give either a change or an action": "Ya bir değişiklik ya da bir işlem gönderilmeli",
-  "The title, description, revision and page cannot be changed in bulk":
-    "Başlık, açıklama, sürüm ve sayfa toplu değiştirilemez",
+  "The title, description, revision, page and handover note cannot be changed in bulk":
+    "Başlık, açıklama, sürüm, sayfa ve devir notu toplu değiştirilemez",
+  "Work starts today, {x}. The due date must not be before that":
+    "İş bugün başlıyor: {x}. Bitiş tarihi bundan önce olamaz",
   "The issue is already in this project": "Issue zaten bu projede",
   "Both projects must be in the same workspace": "İki proje de aynı workspace'te olmalı",
 
@@ -244,4 +249,38 @@ export const details: Record<string, string> = {
   "Open issues can only move to another planned release of this project":
     "Açık issue'lar yalnızca bu projenin planlanan başka bir release'ine taşınabilir",
   "At most 500 issues at once": "Bir seferde en fazla 500 issue",
+
+  "Done can have 2000 characters": "Yapıldı bölümünde en fazla 2000 karakter olabilir",
+  "Not done can have 2000 characters": "Yapılmadı bölümünde en fazla 2000 karakter olabilir",
+  "Where can have 2000 characters": "Nerede bölümünde en fazla 2000 karakter olabilir",
+  "What to watch can have 2000 characters": "Dikkat bölümünde en fazla 2000 karakter olabilir",
+  "{x} can have 2000 characters": "{x} bölümünde en fazla 2000 karakter olabilir",
+  "The handover note is empty": "Devir notu boş",
+  "A question needs two to four ready answers":
+    "Bir soruda iki ile dört arasında hazır cevap olmalı",
+  "Two ready answers are the same": "Hazır cevaplardan ikisi aynı",
+  "An agent can be quiet for 30, 60, 120 or 240 minutes, or 0 for ever":
+    "Agent 30, 60, 120 ya da 240 dakika sonra sessiz sayılabilir. 0, hiçbir zaman demek",
+
+  // Changes to a passage or a section of a text. Where in the text it is stays out of the Turkish.
+  "Give only one of {x}, edits and section": "{x}, edits ve section'dan yalnızca biri gönderilmeli",
+  "Give at most {x} edits": "En fazla {x} değişiklik gönderilebilir",
+  "Edit {x} has no old passage. Nothing was changed":
+    "{x}. değişiklikte eski metin yok. Hiçbir şey değiştirilmedi",
+  "The old and the new passage of edit {x} are the same. Nothing was changed":
+    "{x}. değişiklikte eski ve yeni metin aynı. Hiçbir şey değiştirilmedi",
+  "The old passage of edit {x} is not in the text (0 matches). It must be the same to the letter, with marks and line breaks. {y}. Nothing was changed":
+    "{x}. değişikliğin eski metni bulunamadı. İşaretler ve satır sonlarıyla birlikte harfi harfine aynı olmalı. Hiçbir şey değiştirilmedi",
+  "The old passage of edit {x} has {n} matches, {y}. Take more of the text around the one you mean. Nothing was changed":
+    "{x}. değişikliğin eski metni birden fazla yerde var. Hangisi olduğu anlaşılsın diye çevresinden daha fazla metin al. Hiçbir şey değiştirilmedi",
+  "Edits {x} and {y} overlap. Put them together into one. Nothing was changed":
+    "{x}. ve {y}. değişiklik üst üste biniyor. İkisini birleştir. Hiçbir şey değiştirilmedi",
+  "Give the heading of the section": "Bölümün başlığını yaz",
+  "No section has the heading {x} (0 matches). {y}": "{x} başlıklı bir bölüm yok",
+  "{n} sections have the heading {x}: {y}. {z}":
+    "{x} başlığı {n} bölümde var. Hangisi olduğu anlaşılsın diye edits kullan ya da başlığın önüne seviyesinin işaretlerini koy",
+  "The new text has the heading {x}, which would end the section {y}. Use smaller headings in it, or edits to add another section. Nothing was changed":
+    "Yeni metindeki {x} başlığı {y} bölümünü bitirirdi. Daha küçük başlıklar kullan ya da yeni bir bölüm için edits kullan. Hiçbir şey değiştirilmedi",
+  "The new text leaves a code block open, which would swallow the sections after it. Nothing was changed":
+    "Yeni metinde kapanmamış bir kod bloğu var. Sonraki bölümleri içine alırdı. Hiçbir şey değiştirilmedi",
 };
