@@ -10,6 +10,8 @@ services:
     restart: unless-stopped
     # Longer than Kura waits for running requests.
     stop_grace_period: 20s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       # Reachable from this machine only. Put a reverse proxy in front for others.
       - "127.0.0.1:8080:8080"
