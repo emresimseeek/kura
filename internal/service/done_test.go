@@ -278,6 +278,10 @@ func TestFreeWaysToDone(t *testing.T) {
 		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: ptr(e.p.status("In Review")), AssigneeID: ptr("")}))(t)
 		e.refused(finish(bot, is.ID), "done_unmet")
 		e.ok(finish(second, is.ID))
+		is = e.issue("Two agents again", IssueInput{StatusID: progress, AssigneeID: &bot.UserID})
+
+		// The work of a duplicate goes on in the other issue.
+		must(e.CloseDuplicate(ctx, bot, is.ID, "duplicates", old.ID))(t)
 
 		// Everything that is missing is named at once, after what the standard misses.
 		e.asks(e.p, DoneOther, DoneBoxes, DoneChecked)
@@ -285,7 +289,7 @@ func TestFreeWaysToDone(t *testing.T) {
 		err := finish(bot, is.ID)
 		e.refused(err, "done_unmet")
 		e.gaps(MissingOf(err), DoneChecked, DoneBoxes, DoneOther)
-		if err.Error() != "Say how it was checked. 1 box is still open. Somebody else than the agent has to finish it" {
+		if err.Error() != "Say how it was checked. 1 box is still open. Somebody other than the agent has to finish it" {
 			t.Error(err)
 		}
 		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, e.p.kind("Task"), StandardInput{Done: &[]string{DoneBoxes}, Fields: &[]string{"estimate"}}))(t)
@@ -344,7 +348,7 @@ func TestMergeMeetsTheRules(t *testing.T) {
 		e.asks(e.p, DoneOther)
 		ofAgent, ofPerson := e.issue("Of an agent", IssueInput{AssigneeID: &bot.UserID}), e.issue("Of a person", IssueInput{AssigneeID: &e.owner.UserID})
 		merge(ofAgent, "")
-		sees(ofAgent, "In Progress", "Merged, but the issue could not go to Done. Somebody else than the agent has to finish it")
+		sees(ofAgent, "In Progress", "Merged, but the issue could not go to Done. Somebody other than the agent has to finish it")
 		merge(ofPerson, "")
 		sees(ofPerson, "Done", "")
 	})

@@ -528,8 +528,8 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, had it in progress or began it cannot do that itself, nor make an issue that is done at once. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
 
 - They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, `move-all`, for a new
-  issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies and an issue
-  that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, those of
+  issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies, an issue
+  that is closed as a duplicate and one that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, those of
   the former one hold for keys as well.
 - The answer is 422 `done_unmet` with all that is missing, after everything that `standard_unmet` has to say:
   `{"kind": "done", "name": "boxes", "count": 2}`. `count` is the number of open boxes, and `change` names the pull request

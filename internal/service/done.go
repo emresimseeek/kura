@@ -19,7 +19,7 @@ const (
 	DoneBoxes = "boxes"
 	// DoneCode wants merged code whose build did not fail, in a project with a repository.
 	DoneCode = "code"
-	// DoneOther wants somebody else than the agent that did the work.
+	// DoneOther wants somebody other than the agent that did the work.
 	DoneOther = "other"
 )
 
@@ -112,7 +112,7 @@ func doneGaps(ctx context.Context, q *store.Q, book *ruleBook, a Actor, p Projec
 			case DoneOther:
 				var own bool
 				if own, err = ownWork(ctx, q, a, before, is); own {
-					gap.Label = "Somebody else than the agent has to finish it"
+					gap.Label = "Somebody other than the agent has to finish it"
 				}
 			}
 			if err != nil {

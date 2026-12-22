@@ -32,9 +32,8 @@ All notable changes are listed here. The format follows
   ones on top of the list. Agents do the same with the relation `duplicates`.
 - Search shows the sentence that was found, with the words marked, on its page and in the command menu.
   Agents get it too, so they can tell which result to open.
-
 - The standard of an issue type can ask for proof before an issue is done, with four switches that are off at first: how it
-  was checked, all boxes ticked, merged code whose build did not fail, and somebody else than the agent that did the
+  was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
   work. They hold for every way to done, also for agents, in bulk and when a pull request is merged. People can go
   on with a reason, which stands in the history.
 
