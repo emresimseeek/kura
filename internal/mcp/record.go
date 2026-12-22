@@ -55,17 +55,23 @@ type programs struct {
 	names map[string]string
 }
 
-const maxPrograms = 1000
+const (
+	maxPrograms = 1000
+	// maxProgram is the length in bytes that is remembered. A record keeps less.
+	maxProgram = 400
+)
 
 // of returns the name and version of the program that sent req, or what its user
 // agent begins with.
 func (p *programs) of(a service.Actor, agent string, req sdk.Request) string {
+	agent = agent[:min(len(agent), maxProgram)]
 	key := a.KeyID + " " + a.IP + " " + agent
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if r, ok := req.(interface{ ClientInfo() *sdk.Implementation }); ok {
 		if info := r.ClientInfo(); info != nil && info.Name != "" {
 			name := strings.TrimSpace(info.Name + " " + info.Version)
+			name = name[:min(len(name), maxProgram)]
 			if p.names == nil || len(p.names) >= maxPrograms {
 				p.names = map[string]string{}
 			}
