@@ -323,6 +323,11 @@ var cases = map[string]func(x *env) request{
 		return request{path: x.projectPath() + "/issues/move-all", body: obj{"from_status_id": from, "to_status_id": status(x.proj, "todo")},
 			watch: x.wsPath() + "/issues?status_id=" + from}
 	},
+	"GET /issues/{issue}/handovers": func(x *env) request {
+		path := x.issuePath()
+		x.admin.must(x.t, "PATCH", path, obj{"handover": obj{"done": "Half", "location": "branch x"}})
+		return get(path + "/handovers")
+	},
 	"GET /issues/{issue}/urls": func(x *env) request { _, issue := x.issueURL(); return get(issue + "/urls") },
 	"POST /issues/{issue}/urls": func(x *env) request {
 		path := x.issuePath()

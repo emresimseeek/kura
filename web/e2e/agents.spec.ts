@@ -111,3 +111,23 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
   await page.getByRole("radio", { name: "Errors" }).click();
   await expect(page.getByText("No errors in the last 30 days")).toBeVisible();
 });
+
+test("a handover note stands on the issue, and a person writes the next one", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const { id, key } = await api.createIssue(project, "Tidy the shelf");
+  await api.patch(`/issues/${id}`, { handover: { done: "The lower shelf" } });
+  await page.goto(`/w/${slug}/issue/${key}`);
+  await expect(page.getByText("The lower shelf")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add handover note" }).click();
+  await page.getByRole("textbox", { name: "Not done", exact: true }).fill("The upper shelf");
+  await page.getByRole("button", { name: "Save note" }).click();
+  await expect(page.getByRole("definition").filter({ hasText: "The upper shelf" })).toBeVisible();
+  await expect(page.getByText("The lower shelf")).toHaveCount(0);
+
+  await page.getByRole("button", { name: /earlier/ }).click();
+  await expect(page.getByText("The lower shelf")).toBeVisible();
+});

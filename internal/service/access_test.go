@@ -97,6 +97,11 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 			return err
 		}),
 		read("IssueURLs", func(ctx context.Context, a Actor) error { return skip(s.IssueURLs(ctx, a, i)) }),
+		read("Handovers", func(ctx context.Context, a Actor) error { return skip(s.Handovers(ctx, a, i)) }),
+		read("Around", func(ctx context.Context, a Actor) error {
+			_, _, err := s.Around(ctx, a, i, 100)
+			return err
+		}),
 		read("TimeEntries", func(ctx context.Context, a Actor) error { return skip(s.TimeEntries(ctx, a, i)) }),
 		read("ProjectLinks", func(ctx context.Context, a Actor) error { return skip(s.ProjectLinks(ctx, a, id)) }),
 		read("Sprints", func(ctx context.Context, a Actor) error { return skip(s.Sprints(ctx, a, id)) }),

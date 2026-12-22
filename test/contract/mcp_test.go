@@ -191,6 +191,8 @@ func (w *world) everyTool(t *testing.T, way string) {
 	got := boss.getIssue(t, ref)
 	same(t, "the task", []any{got["title"], got["assignee_id"], got["due_date"], got["recurrence"], got["priority"]}, []any{"First again", w.callers[member].id, "2031-02-02", "2w", "high"})
 	same(t, "get_task", m.use(t, "get_task", obj{"task_id": id(one)})["key"], ref)
+	m.use(t, "update_task", obj{"task_id": ref, "handover": obj{"done": "Half", "where": "branch x"}})
+	same(t, "handover", m.use(t, "get_task", obj{"task_id": ref, "include": []string{"handover"}})["handover"].(obj)["where"], "branch x")
 	same(t, "get_task_by_ticket_id", m.use(t, "get_task_by_ticket_id", obj{"ticket_id": ref})["id"], one["id"])
 	copied := m.use(t, "duplicate_task", obj{"task_id": ref, "title": "Copy"})
 	m.use(t, "move_task", obj{"task_id": str(copied, "key"), "after_task_id": ""})

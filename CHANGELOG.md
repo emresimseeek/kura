@@ -17,6 +17,14 @@ All notable changes are listed here. The format follows
 - Agents can change a part of a page or description, by passages or by the section below a heading, and
   read only the outline or one section of a page. Nothing is changed when a passage or heading is not
   found or is there more than once.
+- Handover notes on issues say what is done, what is not, where the work is and what to
+  watch out for. Agents and people write them, the newest stands above the comments, and
+  earlier ones stay.
+- A text for the agents of a project, under "For agents" in its settings. Every agent gets
+  it with the project, and only people who manage the project can write it, never an API
+  key. The setting "Agent approval" has moved to the same page.
+- Agents get the handover note, comments, blockers and linked pages of an issue in one answer
+  of limited size.
 
 ## [1.2.0] - 2026-12-22
 

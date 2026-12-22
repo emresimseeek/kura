@@ -394,3 +394,30 @@ func TestStandardsThroughTools(t *testing.T) {
 		}
 	})
 }
+
+func TestBriefThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		must(w.UpdateProject(t.Context(), w.owner, w.p.ID, service.ProjectInput{AgentText: ptr("Ask before you delete")}))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		use := func(name string, args map[string]any, want, not string) {
+			t.Helper()
+			text, ok := c.call(name, args)
+			text = strings.ReplaceAll(text, `\"`, `"`)
+			if !ok || !strings.Contains(text, want) || not != "" && strings.Contains(text, not) {
+				t.Errorf("%s says %s, want %s and not %s", name, text, want, not)
+			}
+		}
+		use("get_project", map[string]any{"project": "NOVA"}, `"text":"Ask before you delete"`, "")
+		use("list_projects", map[string]any{}, "NOVA", "Ask before")
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, `"key":"NOVA-1"`, "handover")
+		use("update_task", map[string]any{"task_id": "NOVA-1", "handover": map[string]string{"not_done": "The tests", "where": "branch x"}}, `"key":"NOVA-1"`, "")
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, `"handover_at":`, "branch x")
+		use("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"handover", "comments"}}, `"where":"branch x"`, `"cut"`)
+		use("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"comments"}}, `"body":"A comment"`, "branch x")
+		// NOVA-1 blocks NOVA-2.
+		use("get_task", map[string]any{"task_id": "NOVA-2", "include": []string{"blockers"}}, `"blockers":[{`, `"relations"`)
+		if text, ok := c.call("get_task", map[string]any{"task_id": "NOVA-1", "include": []string{"everything"}}); ok || !strings.Contains(text, "include can have") {
+			t.Errorf("an unknown part: %s", text)
+		}
+	})
+}

@@ -76,6 +76,8 @@ session is over.
 | JSON request | 2 MiB as sent, otherwise 413 |
 | Options of a select field | 500 |
 | Import | A file of 64 MiB, 100,000 records, and 1,000 each of statuses, types, fields and standards; CSV 5,000 rows of 1,000 columns |
+| Handover note | 2,000 characters for each of its parts |
+| Text for agents | 4,000 characters |
 | MCP batch | 50 messages |
 | Password | 10 to 512 bytes |
 | Project key | `[A-Z][A-Z0-9]{1,9}`; upper-cased by the server, made from the name when empty |
@@ -320,7 +322,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 | Method and path | Body | Answer |
 |---|---|---|
 | GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon}` | Project[] (`?archived=true` includes archived) |
-| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, release_auto, standards, archived, after_id}` | ProjectDetail |
+| GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_text, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
 | POST `/projects/{id}/statuses` | `{name, category, color, icon}` | Status |
@@ -349,7 +351,9 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   date among open issues, or `null`.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
   no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
-  people tell the agents of the project. `waits_for_person` marks a status whose issues need a person.
+  people tell the agents of the project. Only somebody who manages the project and is signed in can write
+  it: with an API key it is 403 `session_required`, on creating a project too.
+- `waits_for_person` marks a status whose issues need a person.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
 - Moving a project needs manage on it and write in the other workspace. When an import credited
   other people with work in it, or in something moved into it since, it needs manage there as well
@@ -540,6 +544,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 | POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id}` | as bulk |
 | POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target}`, target an ID or key | IssueLink |
 | GET `/projects/{id}/issue-links` | | `{id, kind: "blocks"\|"relates"\|"duplicates", source_id, target_id}[]` |
+| GET `/issues/{issue}/handovers` | | Handover[], newest first |
 | GET, POST `/issues/{issue}/urls` | `{url, title?, kind?, state?}` | IssueUrl[] |
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend` | | Issue |
@@ -579,7 +584,7 @@ Multi-value filters are comma separated.
 ```ts
 IssueInput = {title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, estimate, start_date, due_date,
   recurrence, label_ids: string[], add_label_ids: string[], remove_label_ids: string[], fields: {[field_id]: value},
-  release_ids: string[], archived: boolean, revision, page_id}
+  release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}}
 Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, title, priority: "none"|"low"|"medium"|"high"|"urgent",
   assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting",
   rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
@@ -587,7 +592,9 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
   standard_missing: StandardMissing[]}
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
-  pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent}
+  pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
+  handover: Handover|null, handover_count: number}
+Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
 IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
 TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at, ended_at, seconds}
@@ -599,8 +606,11 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - Levels: an epic has no parent, a subtask needs one, and a parent is in the same project.
 - `label_ids` replaces the whole set. `add_label_ids` and `remove_label_ids` change only the
   labels they name and cannot be sent together with it.
+- `handover` in a request adds a note for whoever goes on with the issue: what is `done`, what is
+  `not_done`, the `location` (branch, pull request, files) and what to `watch_out` for, in Markdown. One part is enough.
+  Every note stays. `handover` in an answer is the newest one and `handover_count` counts all.
 - Bulk takes at most 500 IDs and changes each issue on its own. Issues the caller cannot
-  change are in `failed`. `title`, `description`, `revision` and `page_id` are refused. A due date for
+  change are in `failed`. `title`, `description`, `revision`, `page_id` and `handover` are refused. A due date for
   many issues is `change: {due_date}`, and `""` clears it.
 - `archive-done` archives every issue of the project whose status category is `done`, only those in
   `status_id` or resolved before a timestamp when given. `move-all` moves every issue of one status to
@@ -1110,6 +1120,13 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and
   `releases` (names or IDs, the whole set). Tasks in answers have `recurrence` and, when something is
   missing, `missing`. `urls` of `get_task` have `id` and `kind`, `files` have `url`, `type` and `size`.
+- `get_task` takes `include`, a list of `handover`, `comments`, `blockers` and `pages`. It adds the newest
+  handover note `{by, at, done, not_done, where, watch_out}`, the comments, the open tasks that block it with their
+  descriptions, which are then not in `relations`, and the `body` of the linked pages. The answer then has about
+  12 KB at most, its description included. `cut` says for each part that did not fit how much is there
+  and which tool reads the rest. Without `include` nothing is cut, and `handover_at` says that there is a note.
+- `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
+- `get_project` has `for_agents: {note, text}` when people wrote a text for agents.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,

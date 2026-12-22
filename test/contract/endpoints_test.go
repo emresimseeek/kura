@@ -178,6 +178,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/issues/{issue}/links", area: project, level: write, answer: "IssueLink"},
 	{method: "DELETE", path: "/issue-links/{id}", area: project, level: write},
 	{method: "GET", path: "/projects/{id}/issue-links", area: project, answer: `{id, kind: "blocks"|"relates"|"duplicates", source_id: id, target_id: id}[]`},
+	{method: "GET", path: "/issues/{issue}/handovers", area: project, answer: "Handover[]"},
 	{method: "GET", path: "/issues/{issue}/urls", area: project, answer: "IssueUrl[]"},
 	{method: "POST", path: "/issues/{issue}/urls", area: project, level: write, answer: "IssueUrl"},
 	{method: "PATCH", path: "/issue-urls/{id}", area: project, level: write, answer: "IssueUrl"},
