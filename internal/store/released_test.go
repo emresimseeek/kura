@@ -1,0 +1,225 @@
+package store_test
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/service/servicetest"
+	"github.com/emresimseeek/kura/internal/store"
+	"github.com/emresimseeek/kura/internal/store/storetest"
+)
+
+// Servers have run the released migrations, so an edited one gives new servers
+// other tables than old ones. A release adds the lines of its migrations:
+//
+//	cd internal/store/migrations && shasum -a 256 0010_git.sql >>../testdata/released_migrations.txt
+func TestReleasedMigrations(t *testing.T) {
+	list, err := os.ReadFile("testdata/released_migrations.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	released, last := map[string]bool{}, ""
+	for line := range strings.Lines(string(list)) {
+		want, name, _ := strings.Cut(strings.TrimSpace(line), "  ")
+		released[name], last = true, max(last, name)
+		sql, err := os.ReadFile(filepath.Join("migrations", name))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		sum := sha256.Sum256(bytes.ReplaceAll(sql, []byte("\r\n"), []byte("\n")))
+		if hex.EncodeToString(sum[:]) != want {
+			t.Errorf("%s is released and must stay as it was. Put the change into a new migration", name)
+		}
+	}
+	files, err := filepath.Glob("migrations/*.sql")
+	if err != nil || len(files) < len(released) {
+		t.Fatalf("%d migrations, %v", len(files), err)
+	}
+	for _, f := range files {
+		if name := filepath.Base(f); name < last && !released[name] {
+			t.Errorf("%s comes before the released %s, where old servers do not expect it", name, last)
+		}
+	}
+}
+
+// Data of released versions, written by scripts/release-dump.sh. Each has the
+// last migration of its version.
+var releases = []struct{ version, migration string }{
+	{"1.2", "0007_fonts"},
+	{"1.3", "0009_dates"},
+}
+
+// TestUpgrade brings a filled server of each release to the present version. No
+// table may lose or gain a row, and people find everything where it was.
+func TestUpgrade(t *testing.T) {
+	for _, r := range releases {
+		for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+			t.Run(r.version+"/"+string(d), func(t *testing.T) {
+				t.Parallel()
+				ctx, db := t.Context(), released(t, d, r.version, r.migration)
+				before, err := db.CountedDump(ctx, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+				after, err := db.CountedDump(ctx, io.Discard)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for table, n := range before {
+					if after[table] != n {
+						t.Errorf("%s had %d rows and has %d", table, n, after[table])
+					}
+				}
+				openLists(t, db, before)
+			})
+		}
+	}
+}
+
+// released is a database as a server of that version left it.
+func released(t *testing.T, d store.Dialect, version, migration string) *store.DB {
+	t.Helper()
+	name := "testdata/" + version + ".sqlite.db.gz"
+	if d == store.Postgres {
+		name = "testdata/" + version + ".postgres.jsonl.gz"
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	content, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if d == store.Postgres {
+		db := storetest.Empty(t, d)
+		if err := db.MigrateTo(ctx, migration); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Load(ctx, content, func(*store.Q) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	raw, err := io.ReadAll(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kura.db"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if v, err := db.Version(ctx); v != migration || err != nil {
+		t.Fatalf("the file has version %q, %v", v, err)
+	}
+	return db
+}
+
+// openLists looks at the main lists as the first account, which may see
+// everything. rows are those of the tables.
+func openLists(t *testing.T, db *store.DB, rows map[string]int64) {
+	t.Helper()
+	ctx := t.Context()
+	s, err := service.New(db, config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", SecretKey: bytes.Repeat([]byte{7}, 32)},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.HTTP = servicetest.LocalHTTP(t)
+	a := service.Actor{Kind: "human", IsAdmin: true, Via: "web", SessionID: "session"}
+	if err := db.Q().Get(ctx, &a.UserID, `SELECT id FROM users WHERE is_admin`); err != nil {
+		t.Fatal(err)
+	}
+	workspaces, err := s.Workspaces(ctx, a)
+	if err != nil || len(workspaces) != 1 {
+		t.Fatalf("%d workspaces, %v", len(workspaces), err)
+	}
+	ws := workspaces[0].ID
+
+	seen := map[string]int{}
+	saw := func(what string, n int, err error) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		seen[what] += n
+	}
+	list, err := s.Issues(ctx, a, ws, service.IssueFilter{Limit: 5000})
+	saw("issues", len(list.Items), err)
+	for _, is := range list.Items {
+		detail, err := s.Issue(ctx, a, is.ID)
+		saw("issue_releases", len(detail.ReleaseIDs), err)
+		comments, err := s.Comments(ctx, a, is.ID, "")
+		saw("comments", len(comments), err)
+	}
+	projects, err := s.Projects(ctx, a, ws, false)
+	saw("projects", len(projects), err)
+	for _, p := range projects {
+		detail, err := s.Project(ctx, a, p.ID)
+		saw("statuses", len(detail.Statuses), err)
+		saw("issue_types", len(detail.Types), nil)
+		sprints, err := s.Sprints(ctx, a, p.ID)
+		saw("sprints", len(sprints), err)
+		out, err := s.Releases(ctx, a, p.ID)
+		saw("releases", len(out), err)
+	}
+	spaces, err := s.Spaces(ctx, a, ws)
+	saw("spaces", len(spaces), err)
+	for _, sp := range spaces {
+		pages, err := s.Pages(ctx, a, sp.ID, false)
+		saw("pages", len(pages), err)
+		for _, p := range pages {
+			_, err := s.Page(ctx, a, p.ID)
+			saw("pages", 0, err)
+			comments, err := s.Comments(ctx, a, "", p.ID)
+			saw("comments", len(comments), err)
+		}
+	}
+	labels, err := s.Labels(ctx, a, ws)
+	saw("labels", len(labels), err)
+	members, err := s.Members(ctx, a, ws)
+	saw("workspace_members", len(members), err)
+	filters, err := s.Filters(ctx, a, ws)
+	saw("saved_filters", len(filters), err)
+	for table, n := range seen {
+		if n == 0 || int64(n) != rows[table] {
+			t.Errorf("the lists show %d of %d %s", n, rows[table], table)
+		}
+	}
+
+	_, err = s.Home(ctx, a, ws)
+	saw("home", 0, err)
+	_, err = s.NeedsYou(ctx, a, ws)
+	saw("needs you", 0, err)
+	_, err = s.Notifications(ctx, a, service.NotificationQuery{})
+	saw("notifications", 0, err)
+	activity, err := s.Activity(ctx, a, ws, service.ActivityQuery{})
+	if err != nil || len(activity) == 0 {
+		t.Errorf("%d activities, %v", len(activity), err)
+	}
+	hits, err := s.Search(ctx, a, ws, service.SearchInput{Q: list.Items[0].Title})
+	if err != nil || len(hits) == 0 {
+		t.Errorf("%d hits for the first title, %v", len(hits), err)
+	}
+}
