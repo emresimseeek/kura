@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -108,6 +109,10 @@ func (srv *Server) clientIP(r *http.Request) string {
 			last = strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])
 			if net.ParseIP(last) != nil {
 				return last
+			}
+			// Some proxies add the port.
+			if addr, err := netip.ParseAddrPort(last); err == nil {
+				return addr.Addr().String()
 			}
 		}
 	}
