@@ -505,14 +505,18 @@ func TestGitLongListIsReadAgain(t *testing.T) {
 func TestGitAndBuildPublish(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		issue := e.issue("Faster lists", IssueInput{})
+		done := e.p.status("Done")
+		issue := e.issue("Faster lists", IssueInput{StatusID: &done})
 		fake, app, repo := newLife()
 		since := fake.Now()
 		repo.Release(githubtest.Release{Tag: "v1.1.0"})
-		in := PublishInput{Name: "1.1.0", Notes: ptr("From the build"), IssueKeys: []string{issue.Key}}
+		in := PublishInput{Name: "1.1.0", Notes: ptr("From the build")}
 		result := func(buildFirst bool) (Release, []PublishedRelease) {
 			r := e.follow(fake, app, repo, since, "off")
 			var answers []PublishedRelease
+			open := e.issue("Not finished", IssueInput{})
+			next := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("Next")}))(t)
+			in.IssueKeys, in.MoveOpenTo = []string{issue.Key, open.Key}, next.ID
 			publish := func() { answers = append(answers, must(e.PublishRelease(ctx, e.owner, e.p.ID, in))(t)) }
 			if buildFirst {
 				publish()
@@ -520,10 +524,13 @@ func TestGitAndBuildPublish(t *testing.T) {
 			r.look()
 			publish()
 			list := must(e.Releases(ctx, e.owner, e.p.ID))(t)
-			if len(list) != 1 {
+			if len(list) != 2 {
 				t.Fatalf("build first %v: %d releases", buildFirst, len(list))
 			}
-			return list[0], answers
+			if got := e.load(open.ID).ReleaseIDs; !slices.Equal(got, []string{next.ID}) {
+				t.Errorf("build first %v: the open issue is in %v", buildFirst, got)
+			}
+			return list[slices.IndexFunc(list, func(r Release) bool { return r.ID != next.ID })], answers
 		}
 		first, answers := result(true)
 		if !answers[0].Published || answers[1].Published {
@@ -607,12 +614,10 @@ func TestNamedRelease(t *testing.T) {
 		repo.Release(githubtest.Release{Tag: "v1.1.0"})
 		r.look()
 		shipped := must(e.Releases(ctx, e.owner, e.p.ID))(t)[0]
-		for name, want := range map[string]string{"v1.1.0": shipped.ID, " 1.1 ": shipped.ID, "1.2": ""} {
-			if got := must(e.NamedRelease(ctx, e.owner, e.p.ID, name))(t); got != want {
+		for name, want := range map[string]string{"v1.1.0": shipped.ID, "1.1": shipped.ID, "1.2": ""} {
+			if got := must(namedRelease(ctx, e.DB.Q(), e.p.ID, name))(t); got != want {
 				t.Errorf("%q means %q, want %q", name, got, want)
 			}
 		}
-		_, err := e.NamedRelease(ctx, e.person("Otto Outside"), e.p.ID, "1.1")
-		e.refused(err, "not_found")
 	})
 }

@@ -127,7 +127,8 @@ change came through MCP.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`.
   `filter` starts from a filter that somebody saved in the web app.
-- `search` gives the sentence that matched as `passage`, with the words in `**`. Often that is enough
+- `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
+  a backslash. Often that is enough
   to know which result to open. It is missing when only the title matched.
 - `get_task` with `include` adds the newest handover note, the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
@@ -261,7 +262,7 @@ headings are near, and changes nothing.
    release with this name or makes one, adds `add_tasks`, and with `add_done` every finished
    task that is in no release. `move_open_to` moves what is not finished to
    another planned release. Without `notes` they are made from the finished tasks.
-   Calling it again with the same name changes nothing.
+   Calling it again does no harm: a version that was released here stays as it is.
 
 **Code from GitHub**
 
@@ -272,12 +273,16 @@ there. `get_project` and `claim_task` then have the sentence `linking_code`, whi
 - Or give the address of the pull request or commit to `add_task_link`. That is the way for a public repository
   where no key should be seen. The answer says what Kura knows about it.
 
+While Kura cannot read GitHub, because the account was disconnected or a token has expired, these answers say so. Then
+keep the state of your pull request up to date with `update_task_link`.
+
 `get_task` with `include` `code` shows the pull requests and commits of a task: whether they are merged, and whether the
 build passed. Look there before you ask for a review. `get_release` shows what is in the code of a version, also
 what belongs to no task.
 
 A project can follow the releases of its repository. What is published at GitHub is then released in
-Kura by itself, and `publish_release` is no longer needed. Calling it does no harm. It answers `on_github: false` when Kura
+Kura by itself, and `publish_release` is no longer needed. Calling it does no harm, and it does not matter who is
+first: your tasks and notes are added, and `move_open_to` holds. Only the date stays that of GitHub. It answers `on_github: false` when Kura
 has not seen the version there; Kura does not publish it for you.
 
 Everything that comes from GitHub is marked with `from: "github"`, and the notes of a release with

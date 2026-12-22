@@ -368,33 +368,44 @@ func (s *Service) ShipRelease(ctx context.Context, a Actor, id, openTo string) (
 		if r.State != "planned" {
 			return nil, errReleaseState
 		}
-		var events []Event
-		if openTo != "" {
-			if openTo == "none" {
-				openTo = ""
-			} else if next, err := loadRelease(ctx, q, openTo); err != nil && !errors.Is(err, errNotFound) {
-				return nil, err
-			} else if err != nil || next.ProjectID != p.ID || next.ID == id || next.State != "planned" {
-				return nil, invalid("Open issues can only move to another planned release of this project")
-			}
-			var open filter
-			open.add("i.id IN (SELECT issue_id FROM issue_releases WHERE release_id = ? AND kind = 'fixes')", id)
-			open.add("i.resolved_at IS NULL")
-			ids, err := lockIssues(ctx, q, p, open)
-			if err != nil {
-				return nil, err
-			}
-			if events, err = changeReleases(ctx, q, p, ids, func() error {
-				if err := leaveRelease(ctx, q, id, ids); err != nil || openTo == "" {
-					return err
-				}
-				return joinRelease(ctx, q, openTo, ids)
-			}); err != nil {
-				return nil, err
-			}
+		events, err := moveOpenIssues(ctx, q, p, id, openTo)
+		if err != nil {
+			return nil, err
 		}
 		released, err := saveRelease(ctx, q, a, p, r, ReleaseInput{State: new("released")})
 		return append(events, released...), err
+	})
+}
+
+// moveOpenIssues takes the open issues out of a release and puts them where ShipRelease
+// says.
+func moveOpenIssues(ctx context.Context, q *store.Q, p Project, id, openTo string) ([]Event, error) {
+	switch openTo {
+	case "":
+		return nil, nil
+	case "none":
+		openTo = ""
+	default:
+		next, err := loadRelease(ctx, q, openTo)
+		if err != nil && !errors.Is(err, errNotFound) {
+			return nil, err
+		}
+		if err != nil || next.ProjectID != p.ID || next.ID == id || next.State != "planned" {
+			return nil, invalid("Open issues can only move to another planned release of this project")
+		}
+	}
+	var open filter
+	open.add("i.id IN (SELECT issue_id FROM issue_releases WHERE release_id = ? AND kind = 'fixes')", id)
+	open.add("i.resolved_at IS NULL")
+	ids, err := lockIssues(ctx, q, p, open)
+	if err != nil {
+		return nil, err
+	}
+	return changeReleases(ctx, q, p, ids, func() error {
+		if err := leaveRelease(ctx, q, id, ids); err != nil || openTo == "" {
+			return err
+		}
+		return joinRelease(ctx, q, openTo, ids)
 	})
 }
 
@@ -404,6 +415,8 @@ type PublishInput struct {
 	IssueKeys   []string `json:"issue_keys,omitempty" doc:"Keys or IDs of issues to add, at most 500"`
 	ReleaseDate *string  `json:"release_date,omitempty" doc:"Today when absent and there is none yet"`
 	IncludeDone bool     `json:"include_done,omitempty" doc:"Also add every finished issue that is in no release"`
+	// MoveOpenTo is where open issues go, as in ShipRelease. Only the tools have it.
+	MoveOpenTo string `json:"-"`
 }
 
 type PublishedRelease struct {
@@ -462,11 +475,15 @@ func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string,
 		if err != nil {
 			return err
 		}
+		moved, err := moveOpenIssues(ctx, q, p, r.ID, in.MoveOpenTo)
+		if err != nil {
+			return err
+		}
 		released, err := saveRelease(ctx, q, a, p, &r, ReleaseInput{Notes: in.Notes, ReleaseDate: in.ReleaseDate, State: new("released")})
 		if err != nil {
 			return err
 		}
-		if err := s.record(ctx, q, a, slices.Concat(events, added, released)...); err != nil {
+		if err := s.record(ctx, q, a, slices.Concat(events, added, moved, released)...); err != nil {
 			return err
 		}
 		out.Published, out.Skipped = true, skipped
@@ -489,16 +506,6 @@ func namedRelease(ctx context.Context, q *store.Q, projectID, name string) (stri
 	err := q.Select(ctx, &tags, `SELECT DISTINCT r.id, g.tag AS name FROM git_releases g JOIN releases r ON r.id = g.release_id
 		WHERE r.project_id = ? AND g.gone_at IS NULL ORDER BY r.id, g.tag`, projectID)
 	return matchRelease(name, "", true, tags), err
-}
-
-// NamedRelease returns the ID of the release that PublishRelease would find by a name,
-// or nothing when it would make one.
-func (s *Service) NamedRelease(ctx context.Context, a Actor, projectID, name string) (string, error) {
-	q := s.DB.Q()
-	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
-		return "", err
-	}
-	return namedRelease(ctx, q, projectID, strings.TrimSpace(name))
 }
 
 // completeRelease adds what a build says to a release that GitHub shipped before the
@@ -540,7 +547,11 @@ func (s *Service) completeRelease(ctx context.Context, q *store.Q, a Actor, p Pr
 			return nil, err
 		}
 	}
-	return skipped, s.record(ctx, q, a, append(events, changed...)...)
+	moved, err := moveOpenIssues(ctx, q, p, r.ID, in.MoveOpenTo)
+	if err != nil {
+		return nil, err
+	}
+	return skipped, s.record(ctx, q, a, slices.Concat(events, changed, moved)...)
 }
 
 // ReleaseNotes drafts notes from the finished issues of a release.

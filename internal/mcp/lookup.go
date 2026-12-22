@@ -322,12 +322,19 @@ func (c *call) repos(ctx context.Context, projectID string) ([]service.ProjectRe
 	return out, nil
 }
 
+// beingRead tells whether Kura looks at a repository. It does not when the account was
+// disconnected or has lost its rights.
+func beingRead(r service.ProjectRepo) bool { return r.State == "ok" && deref(r.AccountState) == "ok" }
+
 // linkingCode tells how code finds its tasks. It is empty for a project without a
 // repository.
 func (c *call) linkingCode(ctx context.Context, projectID string) (string, error) {
 	repos, err := c.repos(ctx, projectID)
 	if err != nil || len(repos) == 0 {
 		return "", err
+	}
+	if !slices.ContainsFunc(repos, beingRead) {
+		return "Kura cannot read GitHub at the moment. Give the address of the pull request to add_task_link, and its state to update_task_link when it changes.", nil
 	}
 	return "Put the key into the branch or title, or give the address of the pull request or commit to add_task_link.", nil
 }
@@ -375,14 +382,15 @@ func deref[T any](p *T) T {
 	return *p
 }
 
-// marked writes a passage with the words that were found in **.
+// marked writes a passage with the words that were found in **. An asterisk of the text
+// itself gets a backslash, as in Markdown.
 func marked(parts []service.TextPart) string {
 	var b strings.Builder
 	for _, p := range parts {
 		if p.Match {
 			b.WriteString("**" + p.Text + "**")
 		} else {
-			b.WriteString(p.Text)
+			b.WriteString(strings.ReplaceAll(p.Text, "*", `\*`))
 		}
 	}
 	return b.String()

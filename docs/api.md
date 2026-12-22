@@ -892,7 +892,7 @@ Where a project follows the releases of a GitHub repository, they come by themse
   there are none.
 - One that was deleted here does not come back by itself.
 - `publish` also finds the release that GitHub has under a tag of the same version. When GitHub was first,
-  `published` is `false`, and the given issues and notes are still added.
+  `published` is `false`, and the given issues and notes are still added. The date stays that of GitHub.
 - `change_count` is the number of merged pull requests and commits in a release that came out.
 - `github-form` is the address of GitHub's own form with tag, title, branch and notes filled in, for a planned
   release (409 `wrong_state`, or `not_connected`). Notes that are too long for an address are left out.
@@ -1095,7 +1095,8 @@ TextPart = {text, match?: boolean}   // match: a word that was found
 
 A search hit says where its words stand. `title_parts` is the title in parts, when it has one of them.
 `passage` is the sentence of the description, page or comment with the most of them, at most about
-160 characters, without the signs of Markdown and with `…` where it was cut. Put the `text` of all
+160 characters, without the signs of Markdown and with `…` where it was cut. A word that is only in what is not
+shown, such as the address of a link, gives the sentence as it was written, signs included. Put the `text` of all
 parts together to get the whole. It is what people wrote, so show it as text and never as HTML.
 There is no `passage` when the title says it all, or when the issue was found by its key. The title
 of a comment is that of its issue or page and has no parts.
@@ -1378,7 +1379,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and
   `releases` (names or IDs, the whole set). Tasks in answers have `recurrence` and, when something is
   missing, `missing`. `urls` of `get_task` have `id` and `kind`, `files` have `url`, `type` and `size`.
-- `get_task` takes `include`, a list of `handover`, `comments`, `blockers` and `pages`. It adds the newest
+- `get_task` takes `include`, a list of `handover`, `comments`, `blockers`, `pages` and `code`. It adds the newest
   handover note `{by, at, done, not_done, where, watch_out}`, the comments, the open tasks that block it with their
   descriptions, which are then not in `relations`, and the `body` of the linked pages. The answer then has about
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
@@ -1387,7 +1388,8 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
   one of the task. `ask_question` answers `{question, next?}`; `next` says how to read the answer later.
 - `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents, and
-  `linking_code`, one sentence on how code finds its task, when the project has a connected repository.
+  `linking_code`, how code finds its task, when the project has a connected repository. It also says when Kura
+  cannot read GitHub, because the account was disconnected or lost its rights.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,
@@ -1408,22 +1410,23 @@ follow the rules of this document and call the same services. `task_id` takes an
 - An address in `urls` of a pull request or commit that Kura has read has `from: "github"`.
 - `get_task` with `include` `code`, and `claim_task`, have `code: ToolChange[]`, the newest first. `get_release` has `code: {since?,
   compare_url?, build?, build_url?, changes: ToolChange[], total, without_task, related?, note?}` when anything is known about it, with at
-  most 100 changes. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
+  most 100 `changes` and 100 `related`. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
   `no_code` and `comes_with` (a release) where that is so.
   `ToolChange = {from: "github", number? | commit?, title, url, state, build?, build_url?, refused?, release?, tasks?: string[], hidden_tasks?,
   planned_for?: {[key]: release}}`. Titles are cut at 200 characters, and `build_url` is there when the build failed.
 - `add_task_link` answers `code: ToolChange` for a pull request or commit of a connected repository that Kura
-  knows, and otherwise a `note` that it looks for it now.
+  knows, and otherwise a `note` that it looks for it now, or that it cannot read the repository.
 - `publish_release` answers `on_github: false` and a `note` when the project follows releases of GitHub and
   this one was not seen there.
-- `publish_release` answers `published: false` when the version was released before; then nothing
-  changed. `move_open_to` is a planned release or `none`. With it the release is
-  published in several steps, the last of which releases it, so a call that failed can be repeated.
+- `publish_release` answers `published: false` when the version was released before. Then nothing changed, unless
+  GitHub shipped it: such a one still gets the given tasks and notes, and `move_open_to` holds too. Its date
+  stays that of GitHub, and `note` says so when another was given. Notes that are given take the place of
+  those of GitHub and no longer follow them. `move_open_to` is a planned release or `none`.
   `skipped` lists tasks that are not in the project.
 - `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
   `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
 - `link_page_to_task` takes the link away with `unlink`.
-- `claim_task` answers `{task, already_held?, for_agents?}`, the task as `get_task` has it with every
+- `claim_task` answers `{task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
   `include`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - `get_page` takes `outline` and `section` (a heading). It then answers the page without its text, but with
@@ -1465,6 +1468,9 @@ What has no tool, and why:
 | Settings, members, invitations and standards of a workspace; settings, members, statuses, types, transitions, fields and standards of a project; moving and deleting a project; permanent deletion | Need manage, which keys never have. `get_project` and `get_project_standards` read them |
 | Approving an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
 | Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in `get_release` and `get_task` |
+| `/projects/{id}/code`, what was merged since the last release | `get_release` has it as soon as the next release is planned. Before that a key can use the API |
+| `/changes/{id}/issues/{issue}`, linking a change by hand | `add_task_link` with the address does it. To take a link away, a key can use the API |
+| `/releases/{id}/github-form` | Opens a form for a person. A key can use the API |
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
 | Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |
