@@ -343,6 +343,24 @@ func TestRequiredDates(t *testing.T) {
 		if text, ok := c.call("create_task", fresh); !ok || strings.Contains(text, "missing") || strings.Contains(text, "next") {
 			t.Errorf("create_task with dates says %s", text)
 		}
+		begin := map[string]any{"task_id": "NOVA-1", "status": "In Progress"}
+		if text, ok := c.call("update_task_status", begin); ok || !strings.Contains(text, "Give due_date in the same call: today plus an honest estimate.") {
+			t.Errorf("beginning without a due date says %s", text)
+		}
+		mine := map[string]any{"project": "NOVA", "assignee": "me"}
+		if text, ok := c.call("update_task", map[string]any{"task_id": "NOVA-1", "assignee": "me"}); !ok {
+			t.Errorf("taking it says %s", text)
+		}
+		if text, ok := c.call("list_tasks", mine); !ok || !strings.Contains(text, "1 of these lack") {
+			t.Errorf("the own tasks do not name what lacks dates: %s", text)
+		}
+		begin["due_date"] = "2031-01-03"
+		if text, ok := c.call("update_task_status", begin); !ok || !strings.Contains(text, "start_date") {
+			t.Errorf("beginning with a due date says %s", text)
+		}
+		if text, ok := c.call("list_tasks", mine); !ok || strings.Contains(text, "of these lack") {
+			t.Errorf("nothing lacks dates now: %s", text)
+		}
 	})
 }
 

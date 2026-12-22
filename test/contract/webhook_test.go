@@ -113,7 +113,7 @@ func TestWebhooks(t *testing.T) {
 	if both["issue.updated"] == nil || both["issue.status"] == nil {
 		t.Fatal("one change of fields and status must be one issue.updated and one issue.status")
 	}
-	sameSet(t, "fields", texts(both["issue.updated"]["fields"]), []string{"title", "due_date", "priority"})
+	sameSet(t, "fields", texts(both["issue.updated"]["fields"]), []string{"title", "start_date", "due_date", "priority"})
 	same(t, "category after the change", both["issue.status"]["status_category"], "in_progress")
 
 	comment := author.comment(t, issuePath, "Private words")

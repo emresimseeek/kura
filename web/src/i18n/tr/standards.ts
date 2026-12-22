@@ -25,6 +25,10 @@ export const standards: Translation<typeof english> = {
   "complete.fieldEmpty": "Bir değer seç.",
   "complete.submit": "Kaydet ve devam et",
   "complete.skip": "Atla",
+  "complete.due": "{key} ne zaman bitecek?",
+  "complete.forDue":
+    "Üzerinde çalışılmaya başlandı ve bu proje bitiş tarihi istiyor. Dürüst bir tahmin yeter.",
+  "complete.later": "Şimdi değil",
 
   // New issue
   "new.offer": "Yazdıkların duruyor. {type} bölümleri de eklensin mi?",
@@ -65,7 +69,7 @@ export const standards: Translation<typeof english> = {
   // Settings: dates of new issues
   "dates.label": "Yeni issue'ların başlangıç ve bitiş tarihi olsun",
   "dates.hint":
-    "Tarihi olmayan yeni issue backlog'da bekler. Var olan issue'lar olduğu gibi kalır, alt görevlerden tarih istenmez.",
+    "Tarihi olmayan yeni issue backlog'da bekler. Var olan issue'lar olduğu gibi kalır, ama bir agent birine başlarken bitiş tarihi vermek zorundadır. Alt görevlerden tarih istenmez.",
   "dates.confirmTitle": "Yeni issue'larda tarih istensin mi?",
   "dates.confirm": "Tarih iste",
   "dates.turnsOn":

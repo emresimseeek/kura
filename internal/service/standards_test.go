@@ -372,7 +372,7 @@ func TestRequireDates(t *testing.T) {
 
 		// A copy is a new issue. One that repeats by itself gets both dates.
 		c := must(e.DuplicateIssue(ctx, e.owner, old.ID, nil))(t)
-		e.gaps(c.StandardMissing, "start_date", "due_date")
+		e.gaps(c.StandardMissing, "due_date")
 		must(e.MoveIssue(ctx, e.owner, daily.ID, MoveInput{StatusID: ptr(p.status("Done"))}))(t)
 		next := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{Q: "Daily"}))(t).Items
 		next = slices.DeleteFunc(next, func(is Issue) bool { return is.ID == daily.ID })

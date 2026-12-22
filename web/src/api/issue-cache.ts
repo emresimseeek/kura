@@ -165,6 +165,7 @@ export function patchFromAnswer(answer: Issue | IssueDetail): Patch {
     files,
     watching,
     seconds_spent,
+    seconds_taken,
     handover,
     handover_count,
     ...issue
@@ -180,6 +181,7 @@ export function patchFromAnswer(answer: Issue | IssueDetail): Patch {
     files,
     watching,
     seconds_spent,
+    seconds_taken,
     handover,
     handover_count,
   };

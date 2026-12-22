@@ -656,6 +656,8 @@ export interface IssueDetail extends Issue {
   files: StoredFile[];
   watching: boolean;
   seconds_spent: number;
+  /** From the first time in progress until it was resolved. Null when that is not known. */
+  seconds_taken: number | null;
   /** The newest note. */
   handover: Handover | null;
   handover_count: number;

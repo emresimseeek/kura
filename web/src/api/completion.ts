@@ -1,6 +1,13 @@
 import { markErrorShown } from "@/lib/errors";
 import { ApiError, isApiError } from "./client";
-import type { BulkResult, IssueInput, PageInput, StandardMissing } from "./types";
+import type {
+  BulkResult,
+  Issue,
+  IssueInput,
+  PageInput,
+  ProjectDetail,
+  StandardMissing,
+} from "./types";
 
 // Every change that a standard can refuse with "standard_unmet" goes through this file. The person
 // is asked for what is missing, and the change is sent again with it. The dialog is in
@@ -28,6 +35,8 @@ export type Refused =
 export interface Completion {
   refused: Refused;
   missing: StandardMissing[];
+  /** The change is saved already, so this can also wait. */
+  later?: boolean;
   /** Runs when the person does not fill it in. */
   onCancel?: () => void;
 }
@@ -54,6 +63,31 @@ export function askToComplete(error: unknown, refused: Refused, onCancel?: () =>
 type Subject<Input> = { kind: Refused["kind"]; id: string; change?: Input };
 
 /**
+ * Whether work on an issue has just begun without a due date, in a project that wants one. was is
+ * the status it had before. A subtask happens within the dates of its parent.
+ */
+export function beganUndated(
+  project: Pick<ProjectDetail, "statuses" | "types" | "required_fields">,
+  issue: Pick<Issue, "status_id" | "type_id" | "due_date">,
+  was: string,
+): boolean {
+  const working = (id: string) =>
+    project.statuses.find((status) => status.id === id)?.category === "in_progress";
+  return (
+    issue.due_date === null &&
+    working(issue.status_id) &&
+    !working(was) &&
+    project.types.find((type) => type.id === issue.type_id)?.level !== "subtask" &&
+    Boolean(project.required_fields[issue.type_id]?.includes("due_date"))
+  );
+}
+
+/** Asks when an issue is due that somebody has just begun. Leaving it open changes nothing. */
+export function askWhenDue(refused: Refused) {
+  opener?.({ refused, missing: [{ kind: "field", name: "due_date" }], later: true });
+}
+
+/**
  * Sends a change and answers when it is done, also when something had to be filled in first. Fails
  * with the first error when the person gives up.
  */
@@ -77,18 +111,21 @@ export async function completed<Input extends IssueInput | PageInput, Answer>(
   }
 }
 
-/** Asks for the refused issues of a bulk change and takes them out of the failures. */
+/**
+ * Asks for the refused issues of a bulk change and takes them out of the failures. unchanged has
+ * all that the change did not reach, for either reason.
+ */
 export function completeBulk(
   result: BulkResult,
   refused: (issueId: string) => Refused | null,
-): BulkResult {
+): BulkResult & { unchanged: string[] } {
   const failed = result.failed.filter((item) => {
     if (item.code !== "standard_unmet") return true;
     const known = refused(item.id);
     const error = new ApiError(422, item.code, item.detail, item.missing);
     return !known || !askToComplete(error, known);
   });
-  return { ...result, failed };
+  return { ...result, failed, unchanged: result.failed.map((item) => item.id) };
 }
 
 /** What was filled in wins over the change it completes. Fields that were left alone are undefined. */

@@ -50,7 +50,7 @@ interface CompleteDialogProps {
 
 /** Says what a standard misses, takes it, and sends the refused change again. */
 export default function CompleteDialog({ completion, ...props }: CompleteDialogProps) {
-  const { refused, missing } = completion;
+  const { refused, missing, later } = completion;
   const [pending, setPending] = useState(false);
   const sending = { pending, setPending };
   return (
@@ -62,6 +62,7 @@ export default function CompleteDialog({ completion, ...props }: CompleteDialogP
             key={`${refused.id}/${props.step}`}
             refused={refused}
             missing={missing}
+            later={later}
             {...sending}
             {...props}
           />
@@ -90,6 +91,7 @@ interface PartProps<Kind extends Refused["kind"]>
     Sending {
   refused: Extract<Refused, { kind: Kind }>;
   missing: StandardMissing[];
+  later?: boolean;
 }
 
 /**
@@ -161,9 +163,11 @@ function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
       {...props}
       draftName={`complete.issue.${id}`}
       onStale={() => void query.refetch()}
-      title={t("standards.complete.issue", { key: issue.key })}
+      title={t(props.later ? "standards.complete.due" : "standards.complete.issue", {
+        key: issue.key,
+      })}
       subject={issue.title}
-      reason={reason}
+      reason={props.later ? t("standards.complete.forDue") : reason}
       standard={standards.data?.find((item) => item.type_id === typeId) ?? noStandard}
       base={base}
       upload={upload}
@@ -271,6 +275,8 @@ function Failed(props: { error: unknown; onRetry: () => void }) {
 
 interface CompleteFormProps extends Omit<CompleteDialogProps, "completion">, Sending {
   missing: StandardMissing[];
+  /** What was changed is saved already. */
+  later?: boolean;
   /** Keeps the sections that were written when the dialog is closed. */
   draftName: string;
   /** Someone else saved a newer version. */
@@ -292,6 +298,7 @@ interface CompleteFormProps extends Omit<CompleteDialogProps, "completion">, Sen
 
 function CompleteForm({
   missing: first,
+  later,
   draftName,
   onStale,
   pending,
@@ -420,7 +427,7 @@ function CompleteForm({
           </span>
         )}
         <Button type="button" variant="outline" disabled={pending} onClick={onCancel}>
-          {t("common.cancel")}
+          {t(later ? "standards.complete.later" : "common.cancel")}
         </Button>
         {count > step && (
           <Button type="button" variant="outline" disabled={pending} onClick={onSkip}>
@@ -428,7 +435,7 @@ function CompleteForm({
           </Button>
         )}
         <Button type="submit" pending={pending}>
-          {t("standards.complete.submit")}
+          {t(later ? "common.save" : "standards.complete.submit")}
         </Button>
       </DialogFooter>
     </form>

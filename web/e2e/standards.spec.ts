@@ -90,6 +90,17 @@ test("asks for dates on new issues and leaves older ones alone", async ({ page, 
   expect(await api.get<{ standard_missing: unknown[] }>(`/issues/${old.key}`)).toMatchObject({
     standard_missing: [],
   });
+
+  // Whoever begins an older one is asked when it is due, and may go on without an answer.
+  await page.goto(`/w/${slug}/issue/${old.key}`);
+  await page.getByRole("button", { name: "Status: Todo" }).click();
+  await page.getByRole("option", { name: "In Progress" }).click();
+  const asked = page.getByRole("dialog", { name: `When is ${old.key} due?` });
+  await asked.getByRole("button", { name: "Not now" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Status: In Progress" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Start date: \w+ \d+/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Due date: Set due date" })).toBeVisible();
 });
 
 test("asks for the dates of a sub-issue with the form", async ({ page, api }) => {

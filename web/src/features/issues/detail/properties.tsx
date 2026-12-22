@@ -19,6 +19,7 @@ import { creditName } from "@/lib/credit";
 import { formatDay, formatNumber } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
+import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
 import {
   IssuePicker,
@@ -235,6 +236,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   const setWhen = (next: When) => change(whenChange(when, next));
   // Work that is still to be done always shows when it happens, also when nobody has said so yet.
   const dated = editable && issue.resolved_at === null;
+  const working = status?.category === "in_progress";
   const durationValue = (
     <Value
       label={t("issues.when.duration")}
@@ -263,6 +265,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
           label={t("issues.field.start")}
           field="start_date"
           value={issue.start_date}
+          offer={working ? t("issues.when.setStart") : undefined}
           editable={editable}
           onChange={(day) => setWhen(withStart(when, day))}
         />
@@ -277,6 +280,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
           label={t("issues.field.due")}
           field="due_date"
           value={issue.due_date}
+          offer={working ? t("issues.when.setDue") : undefined}
           note={lookup.isOverdue(issue) ? t("issues.mark.overdue") : undefined}
           editable={editable}
           onChange={(day) => setWhen(withDue(when, day))}
@@ -297,6 +301,24 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
         </Property>
       ),
     },
+  );
+  if (issue.seconds_taken !== null) {
+    const label = t("issues.took.label");
+    planning.push({
+      name: "seconds_taken",
+      content: (
+        <Property label={label}>
+          <Value
+            label={label}
+            text={formatElapsed(issue.seconds_taken)}
+            editable={false}
+            className="tabular-nums"
+          />
+        </Property>
+      ),
+    });
+  }
+  planning.push(
     {
       name: "estimate",
       empty: issue.estimate === null,
@@ -319,18 +341,18 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
         </Property>
       ),
     },
+    {
+      name: "recurrence",
+      empty: !issue.recurrence,
+      content: (
+        <RepeatProperty
+          value={issue.recurrence}
+          editable={editable}
+          onChange={(recurrence) => change({ recurrence })}
+        />
+      ),
+    },
   );
-  planning.push({
-    name: "recurrence",
-    empty: !issue.recurrence,
-    content: (
-      <RepeatProperty
-        value={issue.recurrence}
-        editable={editable}
-        onChange={(recurrence) => change({ recurrence })}
-      />
-    ),
-  });
   const own = project.fields.map((field): Fact => {
     const value = issue.fields[field.id];
     return {
@@ -570,6 +592,7 @@ function DateProperty({
   label,
   field,
   value,
+  offer,
   note,
   editable,
   onChange,
@@ -577,6 +600,8 @@ function DateProperty({
   label: string;
   field: string;
   value: string | null;
+  /** What choosing a date is called where one is worth having. */
+  offer?: string;
   /** Follows a date that needs attention. */
   note?: string;
   editable: boolean;
@@ -587,6 +612,7 @@ function DateProperty({
     <Value
       label={label}
       text={text}
+      offer={editable ? offer : undefined}
       editable={editable}
       className={cn("tabular-nums", note && "text-destructive hover:text-destructive")}
     />

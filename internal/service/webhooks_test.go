@@ -83,7 +83,7 @@ func TestWebhookChoice(t *testing.T) {
 			}},
 			{"no change", "", func() error { return skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Title: ptr("New")})) }},
 			{"new place", "", func() error { return skip(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{AfterID: ptr("")})) }},
-			{"assign and move", "issue.assigned issue.status", func() error {
+			{"assign and move", "issue.assigned issue.status issue.updated", func() error {
 				return skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &member.UserID, StatusID: ptr(e.p.status("In Progress"))}))
 			}},
 			{"assign an agent", "agent.assigned issue.assigned", func() error {

@@ -13,6 +13,22 @@ export function formatDuration(seconds: number): string {
   return parts.filter(Boolean).join(" ");
 }
 
+/**
+ * "1 day 4 hours": how long something went on by the clock, nights included. Two units are enough,
+ * and what is left over is cut, not rounded.
+ */
+export function formatElapsed(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const parts = [
+    days > 0 && t("issues.when.days", { count: days }),
+    hours % 24 > 0 && t("issues.took.hours", { count: hours % 24 }),
+    days === 0 && minutes % 60 > 0 && t("issues.took.minutes", { count: minutes % 60 }),
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" ") : t("issues.took.moment");
+}
+
 /** A running clock such as "1:04:09". */
 export function formatClock(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));

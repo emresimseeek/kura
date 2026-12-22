@@ -22,6 +22,10 @@ export const standards = {
   "complete.fieldEmpty": "Choose a value.",
   "complete.submit": "Save and continue",
   "complete.skip": "Skip",
+  "complete.due": "When is {key} due?",
+  "complete.forDue":
+    "Work on it has begun, and this project wants a due date. An honest estimate is enough.",
+  "complete.later": "Not now",
 
   // New issue
   "new.offer": "Your text is kept. Do you want the sections for {type} as well?",
@@ -68,7 +72,7 @@ export const standards = {
   // Settings: dates of new issues
   "dates.label": "New issues need a start and a due date",
   "dates.hint":
-    "Without them a new issue waits in the backlog. Issues that are there already stay as they are, and subtasks are left out.",
+    "Without them a new issue waits in the backlog. Issues that are there already stay as they are, but an agent has to give a due date when it begins one. Subtasks are left out.",
   "dates.confirmTitle": "Ask for dates on new issues?",
   "dates.confirm": "Ask for dates",
   "dates.turnsOn":

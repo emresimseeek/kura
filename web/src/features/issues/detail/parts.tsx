@@ -75,14 +75,25 @@ interface ValueProps extends Omit<ComponentProps<typeof Button>, "value"> {
   label: string;
   /** Null shows that nothing is chosen. */
   text: string | null;
+  /** Stands there while nothing is chosen, instead of "None". */
+  offer?: string;
   icon?: ReactNode;
   editable: boolean;
 }
 
 /** The value of a property: a button that opens a picker, or plain text without write access. */
-export function Value({ label, text, icon, editable, children, className, ...props }: ValueProps) {
+export function Value({
+  label,
+  text,
+  offer,
+  icon,
+  editable,
+  children,
+  className,
+  ...props
+}: ValueProps) {
   const boxed = use(BoxedContext);
-  const shown = text ?? t("common.none");
+  const shown = text ?? offer ?? t("common.none");
   const content = children ?? (
     <>
       {icon}

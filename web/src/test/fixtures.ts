@@ -200,6 +200,7 @@ export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
     files: [],
     watching: false,
     seconds_spent: 0,
+    seconds_taken: null,
     handover: null,
     handover_count: 0,
     ...values,

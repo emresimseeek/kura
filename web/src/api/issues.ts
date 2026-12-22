@@ -10,6 +10,8 @@ import {
 import { api } from "./client";
 import {
   askToComplete,
+  askWhenDue,
+  beganUndated,
   completeBulk,
   completed,
   mergeIssueInput,
@@ -32,6 +34,7 @@ import {
 } from "./issue-cache";
 import { keys } from "./keys";
 import { limits } from "./limits";
+import { projectQuery } from "./projects";
 import type {
   ArchiveDone,
   BulkIssues,
@@ -126,6 +129,18 @@ function patchFrom(id: string, input: IssueInput, current?: Issue): Patch {
   };
 }
 
+/**
+ * Asks when an issue is due that a change of status has just begun. For issues from before its
+ * project wanted dates the server demands this only from keys. was is the status it had before.
+ */
+async function beginWork(queryClient: QueryClient, id: string, was: string) {
+  const issue = cachedIssue(queryClient, id);
+  if (!issue || issue.due_date !== null || issue.status_id === was) return;
+  const project = await queryClient.ensureQueryData(projectQuery(issue.project_id));
+  if (!beganUndated(project, issue, was)) return;
+  askWhenDue({ kind: "issue", id, send: (filled) => sendUpdate(id, filled) });
+}
+
 interface Written {
   patches: Patch[];
   undo: Patch[];
@@ -143,6 +158,8 @@ function useIssueWrite<Input, Answer>(options: {
   reload?: (answer: Answer) => boolean;
   /** How to send it again when a standard refuses it. The change is taken back until then. */
   refused?: (input: Input) => Refused;
+  /** The issues that stayed as they were although the request went through. */
+  unchanged?: (answer: Answer) => string[];
   silent?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -175,6 +192,12 @@ function useIssueWrite<Input, Answer>(options: {
     onSuccess: (answer, _input, written) => {
       const known = options.answer?.(answer);
       settle(written, known ?? []);
+      const unchanged = options.unchanged?.(answer) ?? [];
+      for (const { id, issue } of written.undo) {
+        if (!issue.status_id || unchanged.includes(id)) continue;
+        // Nothing depends on the question, so it is no problem when it cannot be asked.
+        beginWork(queryClient, id, issue.status_id).catch(() => undefined);
+      }
       // The answer is already in place, and a live message brings what else has changed.
       if (known && isLive()) return;
       void queryClient.invalidateQueries({
@@ -271,6 +294,7 @@ function fromLists(
     files: [],
     watching: false,
     seconds_spent: 0,
+    seconds_taken: null,
     handover: null,
     handover_count: 0,
     ...found,
@@ -447,6 +471,7 @@ export function useBulkIssues() {
       "change" in input
         ? input.ids.map((id) => patchFrom(id, input.change, cachedIssue(queryClient, id)))
         : [],
+    unchanged: (result) => result.unchanged,
   });
 }
 
