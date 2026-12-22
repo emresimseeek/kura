@@ -450,7 +450,7 @@ type NewPageInput struct {
 }
 
 func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in NewPageInput) (PageDetail, error) {
-	now := store.Now()
+	now := s.clock().UnixMilli()
 	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, State: "published", UpdatedAt: now},
 		Revision: 1, CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -499,7 +499,7 @@ func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in Ne
 			p.ID, p.SpaceID, p.ParentID, p.Title, p.Icon, p.Body, p.State, p.TemplateID, p.StandardMissing, p.CreatedBy, p.UpdatedBy, p.Rank, p.Revision, now, now); err != nil {
 			return err
 		}
-		if err := insertRevision(ctx, q, a, p, ""); err != nil {
+		if err := insertRevision(ctx, q, a, p, "", now); err != nil {
 			return err
 		}
 		if err := indexPage(ctx, q, sp, p); err != nil {
@@ -544,19 +544,39 @@ func indexPage(ctx context.Context, q *store.Q, sp Space, p Page) error {
 	return q.IndexDoc(ctx, store.SearchDoc{Kind: "page", ID: p.ID, WorkspaceID: sp.WorkspaceID, ProjectID: sp.ProjectID, PageID: &p.ID, Title: p.Title, Body: p.Body})
 }
 
-func insertRevision(ctx context.Context, q *store.Q, a Actor, p Page, note string) error {
+func insertRevision(ctx context.Context, q *store.Q, a Actor, p Page, note string, now int64) error {
 	return q.Insert(ctx, "page_revisions", "page_id, revision, title, body, author_id, note, created_at",
-		p.ID, p.Revision, p.Title, p.Body, optional(a.UserID), note, store.Now())
+		p.ID, p.Revision, p.Title, p.Body, optional(a.UserID), note, now)
 }
 
 // quietWindow is how long the saves of one person count as one change of the
 // text, so that saving often does not fill the history and the inboxes.
 const quietWindow = 10 * 60 * 1000
 
+// joinTicks takes the version before out of the history when the new one follows
+// it and both only tick or clear boxes. The number still goes up, so that
+// nobody can write over a tick unseen.
+func joinTicks(ctx context.Context, q *store.Q, before, p Page) error {
+	if p.Title != before.Title || !refs.OnlyBoxesDiffer(before.Body, p.Body) {
+		return nil
+	}
+	var older struct{ Title, Body string }
+	err := q.Get(ctx, &older, `SELECT title, body FROM page_revisions WHERE page_id = ? AND revision < ? ORDER BY revision DESC LIMIT 1`, p.ID, before.Revision)
+	if store.NotFound(err) {
+		return nil
+	}
+	// Ticks that take each other back leave the text as it was before them.
+	if err != nil || older.Title != before.Title || (older.Body != before.Body && !refs.OnlyBoxesDiffer(older.Body, before.Body)) {
+		return err
+	}
+	return q.Exec(ctx, `DELETE FROM page_revisions WHERE page_id = ? AND revision = ?`, p.ID, before.Revision)
+}
+
 // savePage stores a changed page. New text always becomes a new version. follows
 // says that it goes on with a version the caller saved a moment ago.
 func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, before Page, p *Page, note string) (follows bool, err error) {
-	p.UpdatedBy, p.UpdatedAt = optional(a.UserID), store.Now()
+	now := s.clock().UnixMilli()
+	p.UpdatedBy, p.UpdatedAt = optional(a.UserID), now
 	changed := p.Title != before.Title || p.Body != before.Body
 	if changed {
 		p.Revision++
@@ -575,12 +595,16 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM page_revisions
 			WHERE page_id = ? AND revision = ? AND author_id = ? AND note = '' AND created_at > ?`,
-			p.ID, before.Revision, a.UserID, store.Now()-quietWindow); err != nil {
+			p.ID, before.Revision, a.UserID, now-quietWindow); err != nil {
 			return false, err
 		}
-		follows = n > 0
+		if follows = n > 0; follows {
+			if err := joinTicks(ctx, q, before, *p); err != nil {
+				return false, err
+			}
+		}
 	}
-	if err := insertRevision(ctx, q, a, *p, note); err != nil {
+	if err := insertRevision(ctx, q, a, *p, note, now); err != nil {
 		return false, err
 	}
 	if err := indexPage(ctx, q, sp, *p); err != nil {
