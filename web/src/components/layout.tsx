@@ -1,0 +1,196 @@
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { type ComponentProps, type ReactNode, useId } from "react";
+import { cn } from "@/lib/utils";
+
+/*
+ * The edges of every screen. All content starts 16 px from the left edge of its area and ends 16 px
+ * from the right one (px-4). What follows a leading icon starts at 40. Screens put these parts
+ * together and set no side padding of their own.
+ *
+ * Widths belong to the content area, not to the window: narrow below @xl (576 px), wide from @4xl
+ * (896 px). Frame and the issue panel are the containers.
+ *
+ * e2e/layout.spec.ts measures the edges. An element with data-edges sets them with its padding, and
+ * data-edges="own" excepts something with edges of its own, such as the days of a calendar.
+ */
+
+/** Buttons at the right end of a line. The last one meets the edge with what is seen of it. */
+export function Actions({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      className={cn("ml-auto flex shrink-0 items-center gap-1 *:last:pull-end", className)}
+      {...props}
+    />
+  );
+}
+
+/** The bar below the header: on the left which items are shown, at the end how. */
+export function Toolbar({ children, end }: { children?: ReactNode; end?: ReactNode }) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-start gap-2 border-b px-4 py-2">
+      {children}
+      {end && <Actions>{end}</Actions>}
+    </div>
+  );
+}
+
+/** One line below the toolbar for what belongs to this view alone, such as its month. */
+export function ViewLine({ children, end }: { children?: ReactNode; end?: ReactNode }) {
+  return (
+    <div className="flex h-9 shrink-0 items-center gap-3 border-b px-4">
+      {children}
+      {end && <Actions>{end}</Actions>}
+    </div>
+  );
+}
+
+interface GroupHeaderProps {
+  title: ReactNode;
+  icon?: ReactNode;
+  /** Quiet facts behind the title, such as how many items there are. */
+  facts?: ReactNode;
+  actions?: ReactNode;
+  /** With onToggle the title folds what is below it. */
+  open?: boolean;
+  onToggle?: () => void;
+  className?: string;
+}
+
+/** The heading of a group in a list. Rows follow without a gap. */
+export function GroupHeader({
+  title,
+  icon,
+  facts,
+  actions,
+  open,
+  onToggle,
+  className,
+}: GroupHeaderProps) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const name = (
+    <>
+      {icon}
+      <span className="truncate">{title}</span>
+    </>
+  );
+  return (
+    <div className={cn("flex h-9 items-center gap-3 border-b bg-muted px-4", className)}>
+      <h2 className="flex h-full min-w-0 font-medium">
+        {onToggle ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={onToggle}
+            className="flex min-w-0 items-center gap-2 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            <Chevron aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+            {name}
+          </button>
+        ) : (
+          <span className="flex min-w-0 items-center gap-2">{name}</span>
+        )}
+      </h2>
+      {facts && (
+        <p className="flex min-w-0 gap-3 truncate text-muted-foreground text-xs tabular-nums">
+          {facts}
+        </p>
+      )}
+      {actions && <Actions className="text-muted-foreground">{actions}</Actions>}
+    </div>
+  );
+}
+
+const row =
+  "flex min-h-9 min-w-0 items-center gap-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring active:bg-muted";
+
+/** A line of a list over the whole width of the screen. Give the list divide-y or the row border-b. */
+export const rowClass = `${row} w-full rounded-none px-4 focus-visible:ring-inset`;
+
+/** A line of a list inside a section. Its text stands on the edge, its fill 8 px outside. */
+export const innerRowClass = `${row} -mx-2 w-[calc(100%+1rem)] rounded-md px-2`;
+
+interface SectionProps {
+  title: ReactNode;
+  /** Quiet text next to the title, such as how many files there are. */
+  detail?: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  /** The rank of the heading. */
+  level?: 2 | 3;
+  children?: ReactNode;
+}
+
+/** A titled part of a page. The page keeps the parts 32 px apart, without lines between them. */
+export function Section({
+  title,
+  detail,
+  description,
+  actions,
+  level = 2,
+  children,
+}: SectionProps) {
+  const id = useId();
+  const Heading = level === 2 ? "h2" : "h3";
+  return (
+    <section
+      aria-labelledby={id}
+      className="grid min-w-0 grid-cols-1 gap-2 *:data-[slot=button]:justify-self-start"
+    >
+      <div>
+        <div className="flex min-h-8 items-center gap-2">
+          <Heading id={id} className="min-w-0 truncate font-medium">
+            {title}
+          </Heading>
+          {detail !== undefined && (
+            <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{detail}</span>
+          )}
+          {actions && <Actions>{actions}</Actions>}
+        </div>
+        {description && <p className="max-w-prose text-muted-foreground">{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** A page to read or to fill in: one centered column whose parts share both edges. */
+export function Column({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-edges=""
+      className={cn(
+        "mx-auto grid w-full max-w-[42rem] grid-cols-1 content-start gap-8 px-4 py-6 *:data-[slot=button]:justify-self-start",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/**
+ * Text with a column of facts beside it. Where there is no room for both, the facts stand between
+ * the head and the text.
+ */
+export function SplitPage({
+  head,
+  side,
+  children,
+  ...props
+}: { head: ReactNode; side: ReactNode } & ComponentProps<"div">) {
+  return (
+    <div
+      className="mx-auto grid w-full max-w-[calc(72ch+2rem)] grid-cols-1 gap-x-8 gap-y-6 px-4 py-6 @4xl:max-w-[calc(72ch+22rem)] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]"
+      {...props}
+    >
+      <div data-edges="" className="grid grid-cols-1 content-start gap-3">
+        {head}
+      </div>
+      <div data-edges="" className="@4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1">
+        {side}
+      </div>
+      <div data-edges="" className="grid grid-cols-1 content-start gap-8 @4xl:col-start-1">
+        {children}
+      </div>
+    </div>
+  );
+}
