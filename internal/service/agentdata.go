@@ -25,7 +25,7 @@ var agentStates = []string{agentNeedsApproval, agentQueued, agentWorking, agentN
 const (
 	maxAgentText = 4000
 
-	maxHandoverPart = 4000
+	maxHandoverPart = 2000
 
 	maxQuestion       = 1000
 	maxExplanation    = 4000
@@ -63,7 +63,7 @@ func (h *Handover) check() (err error) {
 		value *string
 	}{{"Done", &h.Done}, {"Not done", &h.NotDone}, {"Where", &h.Location}, {"What to watch", &h.WatchOut}} {
 		if *part.value, err = text(part.name, *part.value, 0, maxHandoverPart); err != nil {
-			return err
+			return invalid(part.name + " can have 2000 characters")
 		}
 	}
 	if h.Done+h.NotDone+h.Location+h.WatchOut == "" {

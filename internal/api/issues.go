@@ -94,6 +94,9 @@ func registerIssues(r *router) {
 		return r.s.DuplicateIssue(ctx, a, in.Issue, in.Body.Title)
 	})
 
+	route(r, "GET", "/issues/{issue}/handovers", "List handover notes of an issue", func(ctx context.Context, a service.Actor, in *IssuePath) ([]service.Handover, error) {
+		return r.s.Handovers(ctx, a, in.Issue)
+	})
 	route(r, "GET", "/issues/{issue}/urls", "List addresses of an issue", func(ctx context.Context, a service.Actor, in *IssuePath) ([]service.IssueURL, error) {
 		return r.s.IssueURLs(ctx, a, in.Issue)
 	})

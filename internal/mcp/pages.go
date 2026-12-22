@@ -115,7 +115,7 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 		out.Tasks = append(out.Tasks, taskRef{is.ID, is.Key, is.Title})
 	}
 	for _, n := range p.LinkedFrom {
-		out.LinkedFrom = append(out.LinkedFrom, pageRef{n.ID, n.Title})
+		out.LinkedFrom = append(out.LinkedFrom, pageRef{ID: n.ID, Title: n.Title})
 	}
 	for _, f := range p.Files {
 		out.Files = append(out.Files, fileView(f))

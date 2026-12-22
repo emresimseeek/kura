@@ -1143,8 +1143,8 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 		return out, invalid("Unknown action")
 	default:
 		change = *in.Change
-		if change.Title != nil || change.Description != nil || change.Revision != nil || change.PageID != nil {
-			return out, invalid("The title, description, revision and page cannot be changed in bulk")
+		if change.Title != nil || change.Description != nil || change.Revision != nil || change.PageID != nil || change.Handover != nil {
+			return out, invalid("The title, description, revision, page and handover note cannot be changed in bulk")
 		}
 	}
 	if in.Action == "delete" {

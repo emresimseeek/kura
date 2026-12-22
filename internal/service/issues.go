@@ -74,6 +74,9 @@ type IssueDetail struct {
 	Files        []File      `json:"files"`
 	Watching     bool        `json:"watching"`
 	SecondsSpent int64       `json:"seconds_spent"`
+	// Handover is the newest note, and HandoverCount counts it and the earlier ones.
+	Handover      *Handover `json:"handover"`
+	HandoverCount int       `json:"handover_count"`
 }
 
 type IssueLink struct {
@@ -360,13 +363,24 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	var row struct {
-		Watching bool  `db:"watching"`
-		Seconds  int64 `db:"seconds"`
+		Watching  bool  `db:"watching"`
+		Seconds   int64 `db:"seconds"`
+		Handovers int   `db:"handovers"`
 	}
-	err = q.Get(ctx, &row, `SELECT EXISTS (SELECT 1 FROM watchers WHERE issue_id = ? AND user_id = ?) AS watching,
-		(SELECT COALESCE(SUM(seconds), 0) FROM time_entries WHERE issue_id = ?) AS seconds`, is.ID, a.UserID, is.ID)
-	d.Watching, d.SecondsSpent = row.Watching, row.Seconds
-	return d, err
+	if err := q.Get(ctx, &row, `SELECT EXISTS (SELECT 1 FROM watchers WHERE issue_id = ? AND user_id = ?) AS watching,
+		(SELECT COALESCE(SUM(seconds), 0) FROM time_entries WHERE issue_id = ?) AS seconds,
+		(SELECT COUNT(*) FROM handovers WHERE issue_id = ?) AS handovers`, is.ID, a.UserID, is.ID, is.ID); err != nil {
+		return d, err
+	}
+	d.Watching, d.SecondsSpent, d.HandoverCount = row.Watching, row.Seconds, row.Handovers
+	if d.HandoverCount > 0 {
+		var newest Handover
+		if err := q.Get(ctx, &newest, `SELECT `+handoverColumns+` FROM handovers WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); err != nil {
+			return d, err
+		}
+		d.Handover = &newest
+	}
+	return d, nil
 }
 
 // ProjectLink is a link between two issues of one project, as it is stored.
@@ -1024,6 +1038,7 @@ type IssueInput struct {
 	Archived    *bool          `json:"archived,omitempty"`
 	Revision    *int64         `json:"revision,omitempty" doc:"A change of the title or description is refused with 409 when this is not current"`
 	PageID      *string        `json:"page_id,omitempty" doc:"On create, the page this issue was made from"`
+	Handover    *HandoverInput `json:"handover,omitempty" doc:"Adds a handover note for whoever goes on. Earlier ones stay"`
 	// Parts changes the description of an issue that exists.
 	Parts TextChange `json:"-"`
 }
@@ -1494,6 +1509,11 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if _, err := s.setIssueParts(ctx, q, p, *is, in, true); err != nil {
 		return err
 	}
+	if in.Handover != nil {
+		if _, err := addHandover(ctx, q, a, p, is.ID, *in.Handover); err != nil {
+			return err
+		}
+	}
 	if err := startIssue(ctx, q, is, in.StatusID != nil); err != nil {
 		return err
 	}
@@ -1590,7 +1610,15 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if err != nil {
 		return err
 	}
-	if events = append(events, parts...); len(events) == 0 {
+	events = append(events, parts...)
+	if in.Handover != nil {
+		e, err := addHandover(ctx, q, a, p, is.ID, *in.Handover)
+		if err != nil {
+			return err
+		}
+		events = append(events, e)
+	}
+	if len(events) == 0 {
 		return s.agentWorked(ctx, q, a, is)
 	}
 	if err := meetStandard(ctx, q, before, is); err != nil {

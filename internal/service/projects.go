@@ -223,6 +223,7 @@ type ProjectInput struct {
 	ReleaseAuto    *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
 	Standards      *string `json:"standards,omitempty" enum:"inherit,on,off"`
 	Archived       *bool   `json:"archived,omitempty"`
+	AgentText      *string `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
 	AfterID        *string `json:"after_id,omitempty"`
 }
 
@@ -284,6 +285,11 @@ func (in ProjectInput) apply(p *Project) (err error) {
 			return invalid("Unknown choice for standards")
 		}
 		p.Standards = *in.Standards
+	}
+	if in.AgentText != nil {
+		if p.AgentText, err = text("Text for agents", *in.AgentText, 0, maxAgentText); err != nil {
+			return err
+		}
 	}
 	if in.Archived != nil && *in.Archived != (p.ArchivedAt != nil) {
 		p.ArchivedAt = nil
@@ -378,6 +384,12 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 		}
+		if in.AgentText != nil {
+			// Agents follow this text, so none of them may write it.
+			if err := a.Person(); err != nil {
+				return err
+			}
+		}
 		if in.Key == nil {
 			var taken []string
 			if err := q.Select(ctx, &taken, `SELECT key FROM projects WHERE workspace_id = ? UNION SELECT key FROM project_keys WHERE workspace_id = ?`, workspaceID, workspaceID); err != nil {
@@ -392,8 +404,8 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, standards, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_text, standards, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -505,6 +517,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.add(e, "sprints_enabled", strconv.FormatBool(before.SprintsEnabled), strconv.FormatBool(p.SprintsEnabled))
 		events.add(e, "agent_approval", strconv.FormatBool(before.AgentApproval), strconv.FormatBool(p.AgentApproval))
 		events.add(e, "release_auto", strconv.FormatBool(before.ReleaseAuto), strconv.FormatBool(p.ReleaseAuto))
+		events.addText(e, "agent_text", before.AgentText, p.AgentText)
 		events.add(e, "standards", before.Standards, p.Standards)
 		events.add(e, "archived_at", timeText(before.ArchivedAt), timeText(p.ArchivedAt))
 		if p.Rank != before.Rank {
@@ -530,8 +543,8 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			release_auto = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
+			release_auto = ?, agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {

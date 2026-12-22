@@ -1,0 +1,277 @@
+package mcp
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/emresimseeek/kura/internal/service"
+)
+
+const (
+	// maxBrief is how many bytes of JSON get_task answers with when it is asked
+	// to include something.
+	maxBrief = 12_000
+	// notesRoom is what is kept free to name what was cut.
+	notesRoom = 900
+	// minText is the shortest start of a text that is still of use.
+	minText = 80
+)
+
+type handover struct {
+	By       string `json:"by,omitempty"`
+	At       string `json:"at"`
+	Done     string `json:"done,omitempty"`
+	NotDone  string `json:"not_done,omitempty"`
+	Where    string `json:"where,omitempty"`
+	WatchOut string `json:"watch_out,omitempty"`
+}
+
+func (h *handover) texts() []*string {
+	return []*string{&h.Done, &h.NotDone, &h.Where, &h.WatchOut}
+}
+
+type blocker struct {
+	relation
+	Description string `json:"description,omitempty"`
+}
+
+// include adds to a task what the caller asked for and shortens the answer
+// until it fits.
+func (c *call) include(ctx context.Context, d service.IssueDetail, workspaceID string, out *taskDetail, wanted []string) error {
+	for _, name := range wanted {
+		if !slices.Contains([]string{"handover", "comments", "blockers", "pages"}, name) {
+			return refuse("include can have handover, comments, blockers and pages")
+		}
+	}
+	people, err := c.people(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	if h := d.Handover; h != nil && slices.Contains(wanted, "handover") {
+		out.HandoverAt = ""
+		out.Handover = &handover{credited(people, h.AuthorID, h.Imported), at(h.CreatedAt), h.Done, h.NotDone, h.Location, h.WatchOut}
+	}
+	if slices.Contains(wanted, "comments") {
+		list, err := c.s.Comments(ctx, c.a, d.ID, "")
+		if err != nil {
+			return err
+		}
+		for _, m := range list {
+			if m.Body != "" {
+				out.Comments = append(out.Comments, commentView(people, m))
+			}
+		}
+	}
+	if blockers := slices.Contains(wanted, "blockers"); blockers || slices.Contains(wanted, "pages") {
+		// Longer than this no text can stay, so fit says that it is cut.
+		around, pages, err := c.s.Around(ctx, c.a, d.ID, maxBrief)
+		if err != nil {
+			return err
+		}
+		if blockers {
+			for i := len(d.Links) - 1; i >= 0; i-- {
+				if l := d.Links[i]; l.Open() {
+					out.Blockers = slices.Insert(out.Blockers, 0, blocker{out.Relations[i], around[l.Issue.ID]})
+					out.Relations = slices.Delete(out.Relations, i, i+1)
+				}
+			}
+		}
+		if slices.Contains(wanted, "pages") {
+			for i, p := range out.Pages {
+				out.Pages[i].Body = pages[p.ID]
+			}
+		}
+	}
+	out.fit(maxBrief, wanted)
+	return nil
+}
+
+// part is something in an answer that can be made shorter. cut keeps what has
+// room and says how to read the rest.
+type part struct {
+	need int
+	cut  func(room int) string
+}
+
+// fit shortens t to about limit bytes of JSON. Everything small stays whole, and
+// the rest share what is left. What was asked for alone goes before all others.
+func (t *taskDetail) fit(limit int, wanted []string) {
+	base, all := *t, *t
+	base.Description, base.Handover, base.Comments, base.Blockers, base.Pages = "", nil, nil, nil, nil
+	base.Children, base.Relations, base.URLs, base.Files, base.Fields = nil, nil, nil, nil, nil
+
+	const whole = "get_task without include has all"
+	parts := map[string]part{
+		"description": {textSize(all.Description), func(room int) string {
+			t.Description = cutText(all.Description, room)
+			return fmt.Sprintf("description: %d of %d characters. %s", utf8.RuneCountInString(t.Description), utf8.RuneCountInString(all.Description), whole)
+		}},
+		"comments": {jsonSize(all.Comments), func(room int) string {
+			slices.Reverse(t.Comments)
+			t.Comments = keep(t.Comments, room, func(m *comment) *string { return &m.Body })
+			slices.Reverse(t.Comments)
+			return fmt.Sprintf("comments: the newest %d of %d, long ones only begin here. list_task_comments has all", len(t.Comments), len(all.Comments))
+		}},
+		"blockers": {jsonSize(all.Blockers), func(room int) string {
+			t.Blockers = keep(t.Blockers, room, func(b *blocker) *string { return &b.Description })
+			return fmt.Sprintf("blockers: %d of %d, long ones only begin here. get_task_relations has all, get_task reads one", len(t.Blockers), len(all.Blockers))
+		}},
+		"pages": {jsonSize(all.Pages), func(room int) string {
+			t.Pages = keep(t.Pages, room, func(p *pageRef) *string { return &p.Body })
+			return fmt.Sprintf("pages: %d of %d, long ones only begin here. get_page reads a whole one", len(t.Pages), len(all.Pages))
+		}},
+		"children": {jsonSize(all.Children), func(room int) string {
+			t.Children = keep(t.Children, room, nil)
+			return fmt.Sprintf("children: %d of %d. list_tasks with parent has all", len(t.Children), len(all.Children))
+		}},
+		"relations": {jsonSize(all.Relations), func(room int) string {
+			t.Relations = keep(t.Relations, room, nil)
+			return fmt.Sprintf("relations: %d of %d. get_task_relations has all", len(t.Relations), len(all.Relations))
+		}},
+		"urls": {jsonSize(all.URLs), func(room int) string {
+			t.URLs = keep(t.URLs, room, nil)
+			return fmt.Sprintf("urls: %d of %d. %s", len(t.URLs), len(all.URLs), whole)
+		}},
+		"files": {jsonSize(all.Files), func(room int) string {
+			t.Files = keep(t.Files, room, nil)
+			return fmt.Sprintf("files: %d of %d. %s", len(t.Files), len(all.Files), whole)
+		}},
+		"custom_fields": {jsonSize(all.Fields), func(room int) string {
+			t.Fields = map[string]any{}
+			for _, name := range slices.Sorted(maps.Keys(all.Fields)) {
+				size := jsonSize(name) + jsonSize(all.Fields[name]) + 2
+				if size <= room {
+					t.Fields[name], room = all.Fields[name], room-size
+				}
+			}
+			return fmt.Sprintf("custom_fields: %d of %d. %s", len(t.Fields), len(all.Fields), whole)
+		}},
+	}
+	if h := all.Handover; h != nil {
+		note := *h
+		t.Handover = &note
+		parts["handover"] = part{jsonSize(h), func(room int) string {
+			var needs []int
+			for _, s := range note.texts() {
+				needs = append(needs, textSize(*s))
+			}
+			empty := handover{By: h.By, At: h.At}
+			for i, n := range share(room-jsonSize(empty)-60, needs) {
+				*note.texts()[i] = cutText(*note.texts()[i], n)
+			}
+			return "handover: long parts only begin here. get_task with include handover alone has more"
+		}}
+	}
+
+	names := slices.Sorted(maps.Keys(parts))
+	room, total := limit-jsonSize(base), 0
+	for _, name := range names {
+		total += parts[name].need
+	}
+	// The names of the parts and their commas.
+	room -= 150
+	if total <= room {
+		return
+	}
+	room -= notesRoom
+	if len(wanted) == 1 {
+		first := parts[wanted[0]]
+		if n := min(first.need, room); n < first.need {
+			t.Cut = append(t.Cut, first.cut(n))
+			room = 0
+		} else {
+			room -= n
+		}
+		names = slices.DeleteFunc(names, func(name string) bool { return name == wanted[0] })
+	}
+	needs := make([]int, len(names))
+	for i, name := range names {
+		needs[i] = parts[name].need
+	}
+	for i, n := range share(room, needs) {
+		if n < needs[i] {
+			t.Cut = append(t.Cut, parts[names[i]].cut(n))
+		}
+	}
+}
+
+// share divides room so that small needs are met in full and the others get
+// equal parts of the rest.
+func share(room int, needs []int) []int {
+	order := make([]int, len(needs))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(needs[a], needs[b]) })
+	out := make([]int, len(needs))
+	for n, i := range order {
+		out[i] = min(needs[i], max(room, 0)/(len(order)-n))
+		room -= out[i]
+	}
+	return out
+}
+
+// keep returns the first items that have room. text is the part of an item that
+// can be cut: a long one takes at most half of what is left, unless it is the last.
+func keep[T any](items []T, room int, text func(*T) *string) []T {
+	var out []T
+	for i, item := range items {
+		size, most := jsonSize(item)+1, room
+		if i < len(items)-1 && text != nil && size > room/4 {
+			most = room / 2
+		}
+		if size > most {
+			if text == nil {
+				break
+			}
+			long := text(&item)
+			left := most - (size - textSize(*long))
+			if left < minText {
+				break
+			}
+			*long = cutText(*long, left)
+			size = jsonSize(item) + 1
+		}
+		out, room = append(out, item), room-size
+	}
+	return out
+}
+
+func jsonSize(v any) int {
+	raw, _ := json.Marshal(v)
+	return len(raw)
+}
+
+// textSize is the size of s within JSON, without the quotes.
+func textSize(s string) int { return jsonSize(s) - 2 }
+
+// cutText returns the start of s that takes up to size bytes in JSON, if
+// possible up to the end of a word.
+func cutText(s string, size int) string {
+	if textSize(s) <= size {
+		return s
+	}
+	const more = "…"
+	size -= len(more)
+	end, word := 0, 0
+	for i, r := range s {
+		if unicode.IsSpace(r) {
+			word = i
+		}
+		if size -= textSize(string(r)); size < 0 {
+			end = i
+			break
+		}
+	}
+	if word > end*3/4 {
+		end = word
+	}
+	return strings.TrimSpace(s[:end]) + more
+}

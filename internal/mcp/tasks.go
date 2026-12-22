@@ -58,6 +58,13 @@ type taskDetail struct {
 	Pages        []pageRef      `json:"pages,omitempty"`
 	URLs         []taskLink     `json:"urls,omitempty"`
 	Files        []file         `json:"files,omitempty"`
+	// HandoverAt says that there is a note where it was not asked for.
+	HandoverAt string    `json:"handover_at,omitempty"`
+	Handover   *handover `json:"handover,omitempty"`
+	Blockers   []blocker `json:"blockers,omitempty"`
+	Comments   []comment `json:"comments,omitempty"`
+	// Cut names what include left out, and how to read it.
+	Cut []string `json:"cut,omitempty"`
 }
 
 type relation struct {
@@ -69,6 +76,7 @@ type relation struct {
 type pageRef struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
+	Body  string `json:"body,omitempty"`
 }
 
 // file is an attachment. Its URL is also what get_file takes.
@@ -198,7 +206,7 @@ func (c *call) relations(ctx context.Context, links []service.IssueLink) ([]rela
 	return out, nil
 }
 
-func (c *call) detail(ctx context.Context, d service.IssueDetail) (any, error) {
+func (c *call) detail(ctx context.Context, d service.IssueDetail, include []string) (any, error) {
 	v, err := c.one(ctx, d.Issue)
 	if err != nil {
 		return nil, err
@@ -216,6 +224,9 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail) (any, error) {
 	}
 	out := taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
 		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent}
+	if d.Handover != nil {
+		out.HandoverAt = at(d.Handover.CreatedAt)
+	}
 	if d.Parent != nil {
 		out.Parent = &taskRef{d.Parent.ID, d.Parent.Key, d.Parent.Title}
 	}
@@ -226,7 +237,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail) (any, error) {
 		return nil, err
 	}
 	for _, pg := range d.Pages {
-		out.Pages = append(out.Pages, pageRef{pg.ID, pg.Title})
+		out.Pages = append(out.Pages, pageRef{ID: pg.ID, Title: pg.Title})
 	}
 	for _, u := range d.URLs {
 		out.URLs = append(out.URLs, linkView(u))
@@ -251,7 +262,10 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail) (any, error) {
 			out.Fields[f.Name] = value
 		}
 	}
-	return out, nil
+	if len(include) > 0 {
+		err = c.include(ctx, d, p.WorkspaceID, &out, include)
+	}
+	return out, err
 }
 
 // TaskRef names a task in the input of a tool.
@@ -662,21 +676,25 @@ func (t *toolset) tasks() {
 	add(t, "list_tasks", reads, "Find tasks by status, assignee, sprint, release, dates and more: your own work with assignee me, what to plan with category backlog. To look for words in comments and pages too, use search.",
 		func(ctx context.Context, c *call, in listTasks) (any, error) { return c.listTasks(ctx, in) })
 
-	get := func(ctx context.Context, c *call, ref TaskRef) (any, error) {
-		d, _, err := c.task(ctx, ref)
+	type getTask struct {
+		TaskRef
+		Include []string `json:"include,omitempty" jsonschema:"handover (newest note of whoever worked on it), comments, blockers, pages"`
+	}
+	get := func(ctx context.Context, c *call, in getTask) (any, error) {
+		d, _, err := c.task(ctx, in.TaskRef)
 		if err != nil {
 			return nil, err
 		}
-		return c.detail(ctx, d)
+		return c.detail(ctx, d, in.Include)
 	}
-	add(t, "get_task", reads, "Read one task with description, releases, subtasks, relations, linked pages, pull requests and files. Read it before you work on it or change it.", get)
+	add(t, "get_task", reads, "Read one task with description, releases, subtasks, relations, linked pages, pull requests and files. Read it before you work on it or change it. With include the answer stays within 12 KB, and cut says what is shortened and how to read it.", get)
 	type byKey struct {
 		TicketID  string `json:"ticket_id" jsonschema:"key such as NOVA-12"`
 		Workspace string `json:"workspace,omitempty" jsonschema:"only for an ambiguous key"`
 	}
-	add(t, "get_task_by_ticket_id", reads, "The same as get_task, by key.",
+	add(t, "get_task_by_ticket_id", reads, "get_task without include, by key.",
 		func(ctx context.Context, c *call, in byKey) (any, error) {
-			return get(ctx, c, TaskRef{in.TicketID, in.Workspace})
+			return get(ctx, c, getTask{TaskRef: TaskRef{in.TicketID, in.Workspace}})
 		})
 
 	type create struct {
@@ -710,14 +728,23 @@ func (t *toolset) tasks() {
 		Title    *string `json:"title,omitempty"`
 		Archived *bool   `json:"archived,omitempty"`
 		Revision *int64  `json:"revision,omitempty" jsonschema:"the one you read; protects changes of others to title and description"`
+		Handover *struct {
+			Done     string `json:"done,omitempty"`
+			NotDone  string `json:"not_done,omitempty"`
+			Where    string `json:"where,omitempty" jsonschema:"branch, pull request, files"`
+			WatchOut string `json:"watch_out,omitempty"`
+		} `json:"handover,omitempty" jsonschema:"new note for whoever goes on; earlier ones stay"`
 		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Change one task: any fields in one call, only those given change. Send revision when you rewrite title or description; edits or section change a part of the description. For the same change on several tasks use update_tasks.",
+	add(t, "update_task", changes, "Change one task: any fields in one call, only those given change. Leave a handover when you stop before it is done, together with assignee none if you give it back. Send revision when you rewrite title or description; edits or section change a part of the description. For the same change on several tasks use update_tasks.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			return c.update(ctx, in.TaskRef, func(_ service.IssueDetail, p service.Project) (service.IssueInput, error) {
 				input, err := c.input(ctx, p, in.taskFields)
 				input.Title, input.Archived, input.Revision, input.Parts = in.Title, in.Archived, in.Revision, in.change()
+				if h := in.Handover; h != nil {
+					input.Handover = &service.HandoverInput{Done: h.Done, NotDone: h.NotDone, Location: h.Where, WatchOut: h.WatchOut}
+				}
 				return input, err
 			})
 		})

@@ -1,0 +1,91 @@
+package service
+
+import (
+	"context"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+// HandoverInput is a new handover note.
+type HandoverInput struct {
+	Done     string `json:"done,omitempty" doc:"What is finished and how it was checked"`
+	NotDone  string `json:"not_done,omitempty"`
+	Location string `json:"location,omitempty" doc:"Branch, pull request and files"`
+	WatchOut string `json:"watch_out,omitempty"`
+}
+
+// addHandover stores a note of the caller. Earlier ones stay.
+func addHandover(ctx context.Context, q *store.Q, a Actor, p Project, issueID string, in HandoverInput) (Event, error) {
+	h := Handover{ID: store.NewID(), IssueID: issueID, AuthorID: &a.UserID, Done: in.Done, NotDone: in.NotDone, Location: in.Location,
+		WatchOut: in.WatchOut, CreatedAt: store.Now()}
+	if err := h.check(); err != nil {
+		return Event{}, err
+	}
+	return issueEvent(p, issueID, "issue.updated").changed("handover", nil, nil), insertHandover(ctx, q, h)
+}
+
+// Handovers lists the handover notes of an issue, newest first.
+func (s *Service) Handovers(ctx context.Context, a Actor, ref string) ([]Handover, error) {
+	q := s.DB.Q()
+	is, _, err := s.issue(ctx, q, a, ref, canRead)
+	if err != nil {
+		return nil, err
+	}
+	out := []Handover{}
+	err = q.Select(ctx, &out, `SELECT `+handoverColumns+` FROM handovers WHERE issue_id = ? ORDER BY id DESC`, is.ID)
+	return out, err
+}
+
+// Around returns how the texts around an issue begin, by ID: the descriptions
+// of the open issues that block it, and the pages linked to it. It has only
+// what the caller can read, and up to length characters of each.
+func (s *Service) Around(ctx context.Context, a Actor, ref string, length int) (blockers, pages map[string]string, err error) {
+	q := s.DB.Q()
+	is, _, err := s.issue(ctx, q, a, ref, canRead)
+	if err != nil {
+		return nil, nil, err
+	}
+	links, err := s.issueLinks(ctx, q, a, is.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	linked, err := s.issuePages(ctx, q, a, is.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var issueIDs, pageIDs []string
+	for _, l := range links {
+		if l.Open() {
+			issueIDs = append(issueIDs, l.Issue.ID)
+		}
+	}
+	for _, p := range linked {
+		pageIDs = append(pageIDs, p.ID)
+	}
+	if blockers, err = passages(ctx, q, "issues", "description", issueIDs, length); err != nil {
+		return nil, nil, err
+	}
+	pages, err = passages(ctx, q, "pages", "body", pageIDs, length)
+	return blockers, pages, err
+}
+
+// Open reports whether the link is to an issue that blocks and is not done.
+func (l IssueLink) Open() bool { return l.Kind == "blocked_by" && l.Issue.ResolvedAt == nil }
+
+func passages(ctx context.Context, q *store.Q, table, column string, ids []string, length int) (map[string]string, error) {
+	out := map[string]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	f := filter{args: []any{length}}
+	f.in("id", ids)
+	var found []struct {
+		ID   string `db:"id"`
+		Text string `db:"text"`
+	}
+	err := q.Select(ctx, &found, "SELECT id, substr("+column+", 1, CAST(? AS INTEGER)) AS text FROM "+table+" WHERE "+f.String(), f.args...)
+	for _, p := range found {
+		out[p.ID] = p.Text
+	}
+	return out, err
+}
