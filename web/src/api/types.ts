@@ -1537,7 +1537,7 @@ export interface IssueGitHub {
   text_from: "github" | "own";
   /** GitHub has a later title or text, which was not taken because of a change here. */
   differs: boolean;
-  /** Why the issue was not finished here when it was closed at GitHub. */
+  /** Why the issue was not finished here when it was closed at GitHub. It can be settled since. */
   refused: string | null;
   /** hidden is deleted, moved or no longer shown to Kura. */
   gone: "deleted" | "moved" | "hidden" | null;
@@ -1590,6 +1590,8 @@ export interface GitBoxIssue {
 export interface GitBox {
   issues: GitBoxIssue[];
   total: number;
+  /** Further ones that are only at GitHub, because 200 wait already. They come when there is room. */
+  more: number;
   /** Issues of the project where a comment or a later text waits. */
   later: { issue_id: string; key: string; title: string; text: boolean; comments: number }[];
 }

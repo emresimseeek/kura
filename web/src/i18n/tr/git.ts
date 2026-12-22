@@ -187,7 +187,7 @@ export const git: Translation<typeof english> = {
   "box.accepted": "{key} artık projede",
   "box.duplicated": "{key} issue'sunun kopyası olarak bağlandı",
   "box.stale": "Yazan bu arada metni değiştirdi. Bu yenisi.",
-  "box.full": "GitHub'da daha fazlası bekliyor olabilir. Bunlara karar verilince gelirler.",
+  "box.more": "GitHub'da {count} issue daha bekliyor. Bunlara karar verilince gelirler.",
   "box.empty": "Bekleyen bir şey yok",
   "box.emptyHint":
     "Repository'ye yazma yetkisi olmayanların issue ve yorumları, biri içeri alana kadar burada bekler.",
@@ -203,7 +203,7 @@ export const git: Translation<typeof english> = {
   "issue.moved": "GitHub'da taşındı",
   "issue.hidden": "GitHub'da artık görünmüyor",
   "issue.unfollowed": "GitHub'ı artık takip etmiyor",
-  "issue.refused": "GitHub'da kapandı ama burada bitirilemedi: {reason}",
+  "issue.refused": "GitHub'da kapandığı sırada burada bitirilemedi: {reason}",
   "issue.menu": "{name} için işlemler",
   "issue.newer": "GitHub'da daha yeni bir metin var",
   "issue.newerOutside": "Dışarıdan gelen yeni bir metin bekliyor",

@@ -191,7 +191,7 @@ func add[In any](t *toolset, name string, k kind, description string, fn func(ct
 			status, code, message := service.StatusOf(err)
 			service.CallFailed(ctx, code)
 			if code == "done_unmet" {
-				return nil, nil, notDone(message, service.MissingOf(err))
+				return nil, nil, notDone(name, message, service.MissingOf(err))
 			}
 			if missing := service.MissingOf(err); len(missing) > 0 {
 				return nil, nil, unmet(name, err.Error(), missing)

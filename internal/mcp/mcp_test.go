@@ -512,8 +512,13 @@ func TestStandardsThroughTools(t *testing.T) {
 		if want := "done_unmet: Say how it was checked. 2 boxes are still open. Next: write a section"; ok || !strings.Contains(strings.ReplaceAll(text, `\"`, `"`), want) || !strings.Contains(text, "Only a person") {
 			t.Errorf("finishing without proof: %s", text)
 		}
-		if text, _ := c.call("update_tasks", map[string]any{"task_ids": []string{key}, "status": "Done"}); !strings.Contains(text, "done_unmet") || !strings.Contains(text, "2 boxes are still open") {
+		if text, _ := c.call("update_tasks", map[string]any{"task_ids": []string{key}, "status": "Done"}); !strings.Contains(text, "done_unmet") || !strings.Contains(text, "2 boxes are still open") ||
+			!strings.Contains(strings.ReplaceAll(text, `\"`, `"`), `{"kind":"done","name":"boxes","count":2}`) || !strings.Contains(text, "Next: write a section") {
 			t.Errorf("many without proof: %s", text)
+		}
+		text, ok = c.call("create_task", map[string]any{"project": "NOVA", "title": "At once", "type": w.p.Types[1].Name, "status": "Done", "description": "- [ ] One"})
+		if ok || !strings.Contains(text, "1 box is still open. No task was made. Next: create it with a status that is not done") || strings.Contains(text, "keeps its status") {
+			t.Errorf("a new one without proof: %s", text)
 		}
 		if text, ok := c.call("update_task", map[string]any{"task_id": key, "status": "Done", "description": "- [x] One\n- [x] Two\n\n## How it was checked\n\nOpened it twice"}); !ok {
 			t.Errorf("finishing with proof: %s", text)

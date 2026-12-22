@@ -447,7 +447,7 @@ type IssueGitHub struct {
 	TitleFrom   string  `db:"title_from" json:"title_from" enum:"github,own" doc:"own once somebody changed the title here. It stays then"`
 	TextFrom    string  `db:"text_from" json:"text_from" enum:"github,own"`
 	Differs     bool    `db:"differs" json:"differs" doc:"GitHub has a later title or text, which was not taken because of a change here. false for who may not change the issue and for API keys"`
-	Refused     *string `db:"refused" json:"refused" doc:"Why the issue was not finished here when it was closed at GitHub"`
+	Refused     *string `db:"refused" json:"refused" doc:"Why the issue was not finished here when it was closed at GitHub. It can be settled since"`
 	Gone        *string `db:"gone" json:"gone" enum:"deleted,moved,hidden" doc:"What became of the issue at GitHub. hidden is deleted, moved or no longer shown to Kura"`
 	GoneAt      *int64  `db:"gone_at" json:"gone_at"`
 	Waiting     int     `db:"waiting" json:"waiting" doc:"Comments and a later text by people without write rights that wait for a look. 0 for who may not decide about them"`

@@ -215,7 +215,10 @@ export const git = {
   "box.accepted": "{key} is in the project now",
   "box.duplicated": "Linked as a duplicate of {key}",
   "box.stale": "The author changed the text in the meantime. This is the new one.",
-  "box.full": "More may wait at GitHub. They come when these are decided.",
+  "box.more": {
+    one: "{count} more waits at GitHub. It comes when these are decided.",
+    other: "{count} more wait at GitHub. They come when these are decided.",
+  },
   "box.empty": "Nothing waits",
   "box.emptyHint":
     "Issues and comments by people who may not write to the repository wait here until somebody lets them in.",
@@ -231,7 +234,7 @@ export const git = {
   "issue.moved": "Moved on GitHub",
   "issue.hidden": "No longer to be seen on GitHub",
   "issue.unfollowed": "Does not follow GitHub any more",
-  "issue.refused": "Closed on GitHub, but not finished here: {reason}",
+  "issue.refused": "When it was closed on GitHub, it could not be finished here: {reason}",
   "issue.menu": "Actions for {name}",
   "issue.newer": "GitHub has a newer text",
   "issue.newerOutside": "A newer text from outside waits",

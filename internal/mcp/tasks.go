@@ -95,7 +95,9 @@ func originView(g *service.IssueGitHub, done, outside bool) *taskAtGitHub {
 	case g.Gone != nil:
 		out.Note = "It was " + *g.Gone + " at GitHub"
 	case g.State == "closed" && !done && g.Refused != nil:
-		out.Note = "It was closed at GitHub, but could not be finished here: " + *g.Refused
+		// The reason is that of the moment in which it was closed.
+		out.Note = "It was closed at GitHub, but could not be finished here at that time: " + strings.TrimRight(*g.Refused, ".") +
+			". What is still missing is said when you finish it"
 	case g.State == "closed" && !done:
 		out.Note = "It was closed at GitHub, so ask whether there is still something to do"
 	}
@@ -713,6 +715,8 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 		Code    string `json:"code"`
 		Detail  string `json:"detail"`
 		Missing []gap  `json:"missing,omitempty"`
+		// Next says what to do about a task that cannot be finished yet.
+		Next string `json:"next,omitempty"`
 	}
 	out := struct {
 		Changed int       `json:"changed"`
@@ -765,7 +769,11 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 			if err != nil {
 				return nil, err
 			}
-			out.Failed = append(out.Failed, failure{names[f.ID], f.Code, f.Detail, missing})
+			one := failure{Task: names[f.ID], Code: f.Code, Detail: f.Detail, Missing: missing}
+			if f.Code == "done_unmet" {
+				one.Next = nextBeforeDone("update_tasks", f.Missing)
+			}
+			out.Failed = append(out.Failed, one)
 		}
 	}
 	return out, nil

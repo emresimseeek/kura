@@ -29,9 +29,6 @@ import { BoxIssueSkeleton, PagerSkeleton } from "../skeletons";
 
 type View = "waiting" | "later" | "declined";
 
-/** As many as the server takes from one repository before somebody decides about them. */
-const mostWaiting = 200;
-
 /** What strangers wrote on a public repository, one issue at a time, until somebody decides. */
 export default function FromGitHubRoute() {
   const project = useProject();
@@ -42,7 +39,7 @@ export default function FromGitHubRoute() {
   const waiting = useGitHubBox(project.id, "waiting").data?.pages[0];
   const later = waiting?.later ?? [];
   const issues = box.data?.pages.flatMap((page) => page.issues) ?? [];
-  const total = box.data?.pages.at(-1)?.total ?? 0;
+  const { total = 0, more = 0 } = box.data?.pages.at(-1) ?? {};
 
   const [shown, setShown] = useState<{ id: string; index: number }>();
   const found = issues.findIndex((issue) => issue.id === shown?.id);
@@ -135,7 +132,7 @@ export default function FromGitHubRoute() {
         <BoxIssue
           key={issue.id}
           issue={issue}
-          full={place === "waiting" && total >= mostWaiting}
+          more={place === "waiting" ? more : 0}
           onDecide={() => setShown({ id: issue.id, index })}
         />
       ) : (
@@ -153,12 +150,12 @@ export default function FromGitHubRoute() {
 
 function BoxIssue({
   issue,
-  full,
+  more,
   onDecide,
 }: {
   issue: GitBoxIssue;
-  /** Kura takes no more of them until some are decided. */
-  full: boolean;
+  /** How many are only at GitHub until some of these are decided. */
+  more: number;
   /** Remembers the place, so that the next one stands there afterwards. */
   onDecide: () => void;
 }) {
@@ -284,12 +281,15 @@ function BoxIssue({
             messages={{ stale: t("git.box.stale") }}
           />
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {(issue.comments.length > 0 || full) && (
-              <p className="mr-auto min-w-0 text-muted-foreground @max-xl:w-full">
-                {issue.comments.length > 0
-                  ? t("git.box.chosen", { chosen: chosen.length, count: issue.comments.length })
-                  : t("git.box.full")}
-              </p>
+            {(issue.comments.length > 0 || more > 0) && (
+              <div className="mr-auto min-w-0 text-muted-foreground @max-xl:w-full">
+                {issue.comments.length > 0 && (
+                  <p>
+                    {t("git.box.chosen", { chosen: chosen.length, count: issue.comments.length })}
+                  </p>
+                )}
+                {more > 0 && <p>{t("git.box.more", { count: more })}</p>}
+              </div>
             )}
             {!declined && (
               <Button
