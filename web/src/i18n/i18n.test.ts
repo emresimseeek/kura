@@ -1,5 +1,5 @@
 import { en } from "./en";
-import { getLocale, setLocale, t } from "./index";
+import { getLocale, setLocale, t, translateDetail } from "./index";
 import { tr } from "./tr";
 import type { Plural } from "./types";
 
@@ -42,4 +42,42 @@ describe("Turkish texts", () => {
       }
     });
   }
+});
+
+describe("details of the server", () => {
+  const sources = import.meta.glob<string>("../../../internal/service/*.go", {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  });
+
+  it("stay as they are in English", () => {
+    expect(translateDetail("Name is required")).toBe("Name is required");
+  });
+
+  it("are translated with the names in them", () => {
+    setLocale("tr");
+    expect(translateDetail("Sprint name is required")).toBe("Sprint adı gerekli");
+    expect(translateDetail("Severity is required")).toBe("Severity gerekli");
+    expect(translateDetail("This URL cannot be used: URL must use https")).toBe(
+      "Bu URL kullanılamaz: URL https ile başlamalı",
+    );
+    expect(translateDetail("body.title: expected string")).toBeUndefined();
+  });
+
+  it("all have a Turkish text", () => {
+    setLocale("tr");
+    const missing: string[] = [];
+    let count = 0;
+    for (const source of Object.values(sources)) {
+      for (const [, argument = ""] of source.matchAll(/ invalid\((.*"[^"\n]*".*)\)$/gm)) {
+        // Whatever stands between the texts is a name or a value.
+        const detail = argument.replace(/"([^"]*)"|[^"]+/g, (_, text?: string) => text ?? "Xyz");
+        count++;
+        if (translateDetail(detail) === undefined) missing.push(detail);
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(count).toBeGreaterThan(100);
+  });
 });

@@ -1,6 +1,6 @@
 import { ApiError } from "@/api/client";
 import type { ErrorCode } from "@/api/types";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { standardFieldName } from "./standard-fields";
 
 const shown = new WeakSet<object>();
@@ -23,9 +23,10 @@ export function codeMessage(code: ErrorCode, detail = ""): string {
     case "internal":
     case "bad_response":
       return t("common.error.unknown");
-    case "invalid":
-      // The detail names the field. It is English, but the only text that says what to change.
-      return detail ? t("common.error.invalid", { detail }) : t("common.error.invalidInput");
+    case "invalid": {
+      const known = translateDetail(detail);
+      return known ? t("common.error.invalid", { detail: known }) : t("common.error.invalidInput");
+    }
     case "mail_failed":
       // Only administrators see this, and need what the mail server said.
       return t("common.error.mail_failed", { detail });

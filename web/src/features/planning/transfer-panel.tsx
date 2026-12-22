@@ -13,7 +13,7 @@ import { ErrorState, FormError } from "@/components/error-state";
 import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
-import { t } from "@/i18n";
+import { t, translateDetail } from "@/i18n";
 import { formatBytes } from "@/lib/format";
 
 interface TransferPanelProps {
@@ -216,8 +216,7 @@ function Result({
               <li key={index}>
                 {failure.row !== undefined &&
                   `${t("planning.transfer.row", { row: failure.row })}: `}
-                {failure.id && `${failure.id}: `}
-                {failure.detail}
+                {translateDetail(failure.detail) ?? failure.detail}
               </li>
             ))}
           </ul>

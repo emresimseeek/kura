@@ -1,0 +1,209 @@
+/**
+ * What the server says about something that is not valid, as it says it, and in Turkish. {x} stands
+ * for a name or value. Those are translated too when they are in this list.
+ */
+export const details: Record<string, string> = {
+  "{x} is required": "{x} gerekli",
+  "{x} is too long": "{x} çok uzun",
+  "{x} must be a date like 2026-01-31": "{x}, 2026-01-31 gibi bir tarih olmalı",
+  "{x} must be someone with access to this project": "{x}, bu projeye erişimi olan biri olmalı",
+  "{x} has a value that does not fit its type": "{x} alanındaki değer türüne uymuyor",
+  "{x} has no range": "{x} alanında aralık aranamaz",
+  "{x} is compared with a number": "{x} bir sayıyla karşılaştırılır",
+  "{x} is true or false": "{x} evet ya da hayır olabilir",
+  "{x} has no access to this project; the assignee was left empty":
+    "{x} bu projeye erişemiyor; atanan boş bırakıldı",
+  "{x} was not found among the people with access and was left empty":
+    "{x}, erişimi olanlar arasında bulunamadı ve boş bırakıldı",
+  "The option {x} of {y} is not offered any more": "{y} alanının {x} seçeneği artık sunulmuyor",
+  "The option {x} is listed twice": "{x} seçeneği iki kez yazılmış",
+  "The default value uses the hidden option {x}":
+    "Varsayılan değer, gizli {x} seçeneğini kullanıyor",
+  "The text has no heading {x}": "Metinde {x} başlığı yok",
+  "The text has the required heading {x} twice": "Zorunlu {x} başlığı metinde iki kez var",
+  "Set the client ID and secret of {x} on the server first":
+    "Önce sunucuda {x} için client ID ve secret ayarla",
+  "This URL cannot be used: {x}": "Bu URL kullanılamaz: {x}",
+  "The file cannot be read as CSV: {x}": "Dosya CSV olarak okunamıyor: {x}",
+  "The file has more than {x} rows": "Dosyada {x} satırdan fazlası var",
+
+  Title: "Başlık",
+  Name: "Ad",
+  Note: "Not",
+  Goal: "Hedef",
+  Option: "Seçenek",
+  Description: "Açıklama",
+  "Start date": "Başlangıç tarihi",
+  "End date": "Bitiş tarihi",
+  "Due date": "Bitiş tarihi",
+  "Release date": "Yayın tarihi",
+  "Field name": "Alan adı",
+  "File name": "Dosya adı",
+  "Label name": "Label adı",
+  "Project name": "Proje adı",
+  "Release name": "Release adı",
+  "Sprint name": "Sprint adı",
+  "Status name": "Durum adı",
+  "Type name": "Tür adı",
+  "Workspace name": "Workspace adı",
+
+  "invalid URL": "URL geçerli değil",
+  "URL must use https": "URL https ile başlamalı",
+  "URL has no host": "URL'de sunucu adı yok",
+  "URL must not contain credentials": "URL'de kullanıcı adı ya da şifre olamaz",
+  "URL must not contain a fragment": "URL'de # bölümü olamaz",
+  "webhook address is not allowed": "Bu adrese izin verilmiyor",
+
+  "Unknown {x}": "Tanınmayan değer: {x}",
+  "Unknown category": "Tanınmayan kategori",
+  "Unknown choice for standards": "Standartlar için tanınmayan seçim",
+  "Unknown color": "Tanınmayan renk",
+  "Unknown event kind {x}": "Tanınmayan olay türü: {x}",
+  "Unknown field type": "Tanınmayan alan türü",
+  "Unknown field {x}": "Tanınmayan alan: {x}",
+  "Unknown first day of the week": "Haftanın ilk günü tanınmıyor",
+  "Unknown kind of address": "Tanınmayan adres türü",
+  "Unknown kind of link": "Tanınmayan bağlantı türü",
+  "Unknown language": "Tanınmayan dil",
+  "Unknown level": "Tanınmayan seviye",
+  "Unknown release state": "Tanınmayan release durumu",
+  "Unknown role": "Tanınmayan rol",
+  "Unknown scope {x}": "Tanınmayan yetki: {x}",
+  "Unknown state": "Tanınmayan durum",
+  "Unknown time zone": "Tanınmayan saat dilimi",
+  "Unknown view": "Tanınmayan görünüm",
+  "Unknown visibility": "Tanınmayan görünürlük",
+  "Unknown action": "Tanınmayan işlem",
+  "Unknown order": "Tanınmayan sıralama",
+  "Unknown sort order": "Tanınmayan sıralama",
+  "Unknown priority": "Tanınmayan öncelik",
+  "field_empty is true or false": "field_empty, true ya da false olabilir",
+
+  "Choose both statuses": "İki durumu da seç",
+  "The status is not in this project": "Durum bu projede yok",
+  "Ask for at most 100 keys at once": "Bir seferde en fazla 100 key sorulabilir",
+  "The estimate must be a positive number": "Tahmin pozitif bir sayı olmalı",
+  "The start date must not be after the due date": "Başlangıç, bitişten sonra olamaz",
+  "The start date must not be after the end date": "Başlangıç, bitişten sonra olamaz",
+  "Repeat must be a number and a unit, like 1d, 2w, 1m, 1y or 1w:mon,thu":
+    "Tekrar, 1d, 2w, 1m, 1y ya da 1w:mon,thu gibi bir sayı ve birim olmalı",
+  "The assignee does not have access to this project": "Atanan kişi bu projeye erişemiyor",
+  "The sprint is not in this project": "Sprint bu projede yok",
+  "The sprint is closed": "Sprint kapatılmış",
+  "The parent is not in this project": "Üst issue bu projede yok",
+  "The issue type is not in this project": "Issue türü bu projede yok",
+  "An epic cannot have a parent": "Epic'in üst issue'su olamaz",
+  "A subtask needs a parent": "Alt görevin bir üst issue'su olmalı",
+  "An issue with children cannot become a subtask":
+    "Alt issue'ları olan bir issue alt görev olamaz",
+  "A subtask cannot be a parent": "Alt görev, üst issue olamaz",
+  "An issue cannot be below itself": "Bir issue kendi altında olamaz",
+  "Send either label_ids or the labels to add and remove":
+    "Ya label_ids ya da eklenecek ve çıkarılacak label'lar gönderilmeli",
+  "A label is not in this workspace": "Bir label bu workspace'te yok",
+  "A release is not in this project": "Bir release bu projede yok",
+  "A custom field is not in this project": "Bir özel alan bu projede yok",
+  "Only pull requests have a state": "Yalnızca pull request'lerin durumu olur",
+  "The address must start with http:// or https://": "Adres http:// veya https:// ile başlamalı",
+  "The text is too long": "Metin çok uzun",
+  "The icon must be a name like circle-check": "Simge, circle-check gibi bir ad olmalı",
+  "Give either an issue or a page": "Ya bir issue ya da bir sayfa belirtilmeli",
+  "A sprint can be at most a year long": "Sprint en fazla bir yıl sürebilir",
+  "A running sprint needs a start and an end date": "Süren sprint'in başlangıcı ve bitişi olmalı",
+  "A sprint needs a start and an end date": "Sprint'in başlangıcı ve bitişi olmalı",
+  "Open issues can only move to a planned sprint of this project":
+    "Açık issue'lar yalnızca bu projenin planlanan bir sprint'ine taşınabilir",
+
+  "Use a password with at least 10 characters": "En az 10 karakterli bir şifre seç",
+  "The password is too long": "Şifre çok uzun",
+  "Enter a valid email address": "Geçerli bir e-posta adresi gir",
+  "Upload an image first": "Önce bir görsel yükle",
+  "The key would already be expired": "API key'in süresi şimdiden dolmuş olurdu",
+  "A key needs at least the read scope": "API key'in en az okuma yetkisi olmalı",
+
+  "The format must be csv, json or markdown": "Biçim csv, json ya da markdown olmalı",
+  "The file is not a complete Kura export": "Bu dosya eksiksiz bir Kura export'u değil",
+  "This export was made by another version of Kura":
+    "Bu export başka bir Kura sürümüyle oluşturulmuş",
+  "The file has too many records": "Dosyada çok fazla kayıt var",
+  "The file lists something twice that must be unique":
+    "Dosyada tek olması gereken bir şey iki kez var",
+  "The file must be UTF-8 text": "Dosya UTF-8 metin olmalı",
+  "The file is not a CSV file with a header row": "Dosya, başlık satırı olan bir CSV dosyası değil",
+  "The header row needs a title column": "Başlık satırında title sütunu olmalı",
+
+  "A standard can have at most 50 fields": "Bir standartta en fazla 50 alan olabilir",
+  "The text can have at most 50 headings": "Metinde en fazla 50 başlık olabilir",
+  "At most 50 sections can be sent": "En fazla 50 bölüm gönderilebilir",
+  "A required heading needs a letter or digit": "Zorunlu başlıkta bir harf ya da rakam olmalı",
+
+  "An agent has no email address and cannot be an administrator":
+    "Agent'ın e-posta adresi yoktur ve agent yönetici olamaz",
+  "The picture of someone else can only be removed": "Başkasının görseli yalnızca kaldırılabilir",
+  "An agent has no password": "Agent'ın şifresi yoktur",
+  "An agent can be a member or a viewer": "Agent üye ya da izleyici olabilir",
+  "Registration is closed or open": "Kayıt ya açık ya kapalı olabilir",
+  "Workspaces are created by everyone or by admins":
+    "Workspace'leri ya herkes ya da yöneticiler oluşturur",
+
+  "The URL is too long": "URL çok uzun",
+  "Choose at least one event": "En az bir olay seç",
+  "A webhook for an agent can only be about agent.assigned, comment.created and mentioned":
+    "Agent webhook'u yalnızca agent.assigned, comment.created ve mentioned olaylarını bildirebilir",
+  "A webhook needs a name and a URL": "Webhook'un adı ve URL'si olmalı",
+  "There is no such workspace": "Böyle bir workspace yok",
+  "The project is not in this workspace": "Proje bu workspace'te yok",
+  "The agent is not in this workspace": "Agent bu workspace'te yok",
+
+  "The filter is too large": "Filtre çok büyük",
+  "Unknown kind {x}": "Tanınmayan tür: {x}",
+  "Too many notifications at once": "Bir seferde çok fazla bildirim",
+  "Reminders come 5 minutes to 30 days before":
+    "Hatırlatma, bitişten 5 dakika ile 30 gün önce arasında gelebilir",
+
+  "The template belongs to another wiki": "Şablon başka bir wiki'ye ait",
+  "A page cannot move to another workspace": "Sayfa başka bir workspace'e taşınamaz",
+  "A page cannot be moved below itself": "Sayfa kendi altına taşınamaz",
+
+  "The address may contain only lowercase letters, digits and dashes":
+    "Adreste yalnızca küçük harf, rakam ve tire olabilir",
+  "Only members and viewers can be limited to projects":
+    "Yalnızca üyeler ve izleyiciler projelerle sınırlanabilir",
+  "Projects can be chosen only for limited members":
+    "Proje yalnızca sınırlı üyeler için seçilebilir",
+  "A project is not in this workspace": "Bir proje bu workspace'te yok",
+  "Choose at least one project": "En az bir proje seç",
+
+  "The comment is empty": "Yorum boş",
+  "The comment to reply to does not exist": "Yanıtlanacak yorum artık yok",
+  "Only the first comment of a thread can be resolved":
+    "Yalnızca bir konunun ilk yorumu çözüldü olarak işaretlenebilir",
+  "Use a PNG, JPEG, GIF, WebP or AVIF image": "PNG, JPEG, GIF, WebP ya da AVIF görseli kullan",
+  "An issue cannot be linked to itself": "Issue kendisine bağlanamaz",
+  "Both issues must be in the same workspace": "İki issue da aynı workspace'te olmalı",
+  "The time must be between one second and 31 days": "Süre bir saniye ile 31 gün arasında olmalı",
+  "The start time is not valid": "Başlangıç zamanı geçerli değil",
+  "Give the time spent, or start a timer": "Harcanan süreyi gir ya da sayaç başlat",
+  "Choose between 1 and 500 issues": "1 ile 500 arasında issue seç",
+  "Give either a change or an action": "Ya bir değişiklik ya da bir işlem gönderilmeli",
+  "The title, description, revision and page cannot be changed in bulk":
+    "Başlık, açıklama, sürüm ve sayfa toplu değiştirilemez",
+  "The issue is already in this project": "Issue zaten bu projede",
+  "Both projects must be in the same workspace": "İki proje de aynı workspace'te olmalı",
+
+  "The key must be 2 to 10 letters and digits and start with a letter":
+    "Key 2-10 harf ve rakamdan oluşmalı ve harfle başlamalı",
+  "The project is already in this workspace": "Proje zaten bu workspace'te",
+  "The replacement must be another status of this project":
+    "Yerine geçecek durum bu projenin başka bir durumu olmalı",
+  "The replacement must be another type of the same level in this project":
+    "Yerine geçecek tür bu projede aynı seviyede başka bir tür olmalı",
+  "A transition uses a status that is not in this project":
+    "Bir geçiş, bu projede olmayan bir durumu kullanıyor",
+  "The same transition is listed twice": "Aynı geçiş iki kez yazılmış",
+  "Add at least one option": "En az bir seçenek ekle",
+  "Only select fields have options": "Yalnızca seçim alanlarının seçenekleri olur",
+  "Only options of the field can be hidden": "Yalnızca alanın kendi seçenekleri gizlenebilir",
+  "The type of a field cannot change. Create a new field":
+    "Alanın türü değişmez. Yeni bir alan oluştur",
+};

@@ -32,8 +32,14 @@ type Texts = { [A in Area]: Translation<Messages[A]> };
 /** Each language is a file of its own, and only the one in use is loaded. */
 const load: Record<Locale, () => Promise<Texts>> = {
   en: () => import("./en").then((file) => file.en),
-  tr: () => import("./tr").then((file) => file.tr),
+  tr: async () => {
+    const [{ tr }, { details }] = await Promise.all([import("./tr"), import("./tr/details")]);
+    serverTexts.tr = details;
+    return tr;
+  },
 };
+/** What the server says in English, in the other languages. */
+const serverTexts: Partial<Record<Locale, Record<string, string>>> = {};
 const messages: Partial<Record<Locale, Texts>> = {};
 /** The last language that was loaded, for the time until another one is. */
 let loaded: Locale | undefined;
@@ -73,6 +79,36 @@ export function setLocale(locale: string) {
     () => stored.set(locale),
     () => {}, // The language stays, and the next visit tries again.
   );
+}
+
+/**
+ * A detail of the server in the current language, or undefined when it has no translation. "{x}"
+ * in the list of a language stands for a name or value.
+ */
+export function translateDetail(detail: string): string | undefined {
+  const locale = getLocale();
+  const texts = locale === "en" ? undefined : serverTexts[locale];
+  if (locale === "en") return detail;
+  if (!texts) return undefined;
+  const exact = Object.hasOwn(texts, detail) ? texts[detail] : undefined;
+  if (exact) return exact;
+  // The longest pattern says the most: "Unknown field {x}" comes before "Unknown {x}".
+  const patterns = Object.keys(texts)
+    .filter((text) => text.includes("{"))
+    .sort((a, b) => b.length - a.length);
+  for (const pattern of patterns) {
+    const names = [...pattern.matchAll(/\{(\w)\}/g)].map((match) => match[1] ?? "");
+    const shape = pattern
+      .split(/\{\w\}/)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const found = new RegExp(`^${shape.join("(.+)")}$`, "s").exec(detail);
+    if (!found) continue;
+    return (texts[pattern] ?? "").replace(/\{(\w)\}/g, (_, name: string) => {
+      const value = found[names.indexOf(name) + 1] ?? "";
+      return translateDetail(value) ?? value;
+    });
+  }
+  return undefined;
 }
 
 export function useLocale(): Locale {
