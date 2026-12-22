@@ -232,7 +232,7 @@ function IssueRows({
           <PanelLink issueKey={issue.key} className={innerRowClass}>
             <PriorityIcon priority={issue.priority} className="size-4" />
             {status ? <StatusIcon status={status} /> : <span className="size-4 shrink-0" />}
-            <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+            <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
               {issue.key}
             </span>
             <span className="min-w-0 flex-1 truncate">{issue.title}</span>

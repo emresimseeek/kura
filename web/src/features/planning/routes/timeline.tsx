@@ -359,7 +359,7 @@ function TimelineRow({
           title={`${issue.key} ${issue.title}`}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-2xl:hidden">
+          <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-2xl:hidden">
             {issue.key}
           </span>
           {/* Only the title is indented, so that the keys stay in one column. */}

@@ -114,7 +114,7 @@ export default function TrashRoute() {
                     >
                       <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                       {entry.key && (
-                        <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+                        <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
                           {entry.key}
                         </span>
                       )}

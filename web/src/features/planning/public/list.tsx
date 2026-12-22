@@ -69,7 +69,7 @@ function IssueLine({
       className={cn(rowClass, "border-b aria-[current]:bg-muted")}
     >
       <PriorityIcon priority={issue.priority} />
-      <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+      <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
         {issue.key}
       </span>
       {type && <IssueTypeIcon type={type} className="@max-xl:hidden" />}

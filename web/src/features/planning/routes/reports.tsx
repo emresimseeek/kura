@@ -28,7 +28,12 @@ export default function ReportsRoute() {
       label={t("planning.report.sprint")}
       value={sprint.id}
       onChange={setChosen}
-      options={started.map((item) => ({ value: item.id, label: item.name }))}
+      // Leaves room for the title and the button beside it, one or two charts in a line.
+      className="max-w-36 @xl:max-w-64 @4xl:max-w-36 @6xl:max-w-64"
+      options={started.map((item) => ({
+        value: item.id,
+        label: <span className="truncate">{item.name}</span>,
+      }))}
     />
   );
 

@@ -91,7 +91,7 @@ export function Value({ label, text, icon, editable, children, className, ...pro
   );
   if (!editable) {
     return (
-      <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-1.5">
+      <div className={cn("flex min-h-8 min-w-0 items-center gap-1.5", children && "flex-wrap")}>
         <span className="sr-only">{label}:</span>
         {content}
       </div>
@@ -230,7 +230,7 @@ export function RelatedIssue({ issue, lookup, kind, removeLabel, onRemove }: Rel
   const status = lookup.status(issue);
   const icon = status && <StatusIcon status={status} />;
   const key = (
-    <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+    <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
       {issue.key}
     </span>
   );

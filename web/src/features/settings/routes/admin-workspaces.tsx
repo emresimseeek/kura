@@ -174,7 +174,7 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
           <Rows items={workspace.projects} rowKey={(project) => project.id} empty={{ title: "" }}>
             {(project) => (
               <>
-                <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+                <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
                   {project.key}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{project.name}</span>

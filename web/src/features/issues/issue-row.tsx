@@ -112,7 +112,7 @@ export const IssueRow = memo(function IssueRow({
           </Controls>
         )}
         {shown.has("key") && (
-          <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+          <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
             {issue.key}
           </span>
         )}

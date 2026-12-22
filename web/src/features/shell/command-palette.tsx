@@ -177,7 +177,7 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                 >
                   <Icon aria-label={t(`common.palette.${result.kind}`)} />
                   {/* A page has no key and no status. Their places stay, so that titles line up. */}
-                  <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+                  <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
                     {result.key}
                   </span>
                   <span className="flex size-4 shrink-0">

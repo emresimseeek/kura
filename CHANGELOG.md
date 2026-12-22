@@ -46,6 +46,8 @@ All notable changes are listed here. The format follows
 - A key pressed right after picking a card up with the keyboard was lost.
 - Filters lay on top of each other on narrow screens.
 - The command palette says when it finds nothing.
+- Long names of projects, sprints and people no longer push other things out of
+  the sidebar, the reports and the issue page, and long issue keys are shown in full.
 - After an update, a page that was still open showed an error when an issue was
   opened there. From now on it loads itself again.
 

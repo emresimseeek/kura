@@ -42,3 +42,30 @@ for (const width of [1440, 1024, 375]) {
     });
   });
 }
+
+for (const width of [1440, 375]) {
+  test(`long names keep to their place, ${width} px wide`, async ({ page, api }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const name = "Vatandaş İletişim Merkezi ve Çağrı Yönetim Sisteminin Yenilenmesi";
+    const project = await api.createProject({ name, sprints_enabled: true });
+    const sprint = await api.post<{ id: string }>(`/projects/${project.id}/sprints`, {
+      name: `Sprint ${name}`,
+    });
+    const dates = { start_date: "2026-12-14", end_date: "2026-12-27" };
+    await api.post(`/sprints/${sprint.id}/start`, dates);
+    await page.goto(`/w/${slug}/p/${project.key}/reports`);
+    await expect(page.getByRole("heading", { name: "Burndown" })).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    const overflow = () =>
+      page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(await overflow(), "the page scrolls sideways").toBeLessThanOrEqual(1);
+    expect(await page.evaluate(findOffEdges)).toEqual([]);
+
+    if (width < 768) await page.getByRole("button", { name: "Open sidebar" }).click();
+    const nav = await page.getByRole("navigation", { name: "Main navigation" }).boundingBox();
+    const pages = { name: `Show the pages of ${name}`, expanded: true };
+    const fold = await page.getByRole("button", pages).boundingBox();
+    if (!nav || !fold) throw new Error("The sidebar is not there");
+    expect(fold.x + fold.width).toBeLessThanOrEqual(nav.x + nav.width);
+  });
+}

@@ -138,7 +138,7 @@ export default function SearchRoute() {
                   <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                   <span className="sr-only">{t(`planning.search.${hit.kind}`)}</span>
                   {/* A page has no key and no status. Their places stay, so that titles line up. */}
-                  <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+                  <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
                     {hit.key}
                   </span>
                   <span className="flex size-4 shrink-0">

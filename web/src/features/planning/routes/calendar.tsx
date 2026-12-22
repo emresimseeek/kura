@@ -482,8 +482,10 @@ function BarText({ issue, statuses }: { issue: Issue; statuses: Status[] }) {
   return (
     <>
       {status && <StatusIcon status={status} className="size-3.5" />}
-      <span className="shrink-0 text-muted-foreground tabular-nums">{issue.key}</span>
-      <span className={cn("truncate", issue.resolved_at && "line-through")}>{issue.title}</span>
+      <span className="truncate text-muted-foreground tabular-nums">{issue.key}</span>
+      <span className={cn("min-w-0 flex-1 truncate", issue.resolved_at && "line-through")}>
+        {issue.title}
+      </span>
     </>
   );
 }

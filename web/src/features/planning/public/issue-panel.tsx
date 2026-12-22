@@ -164,7 +164,7 @@ function Children({ project, issue, issues, lookup }: PartProps) {
                 className={innerRowClass}
               >
                 {status && <StatusIcon status={status} />}
-                <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+                <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
                   {child.key}
                 </span>
                 <span className="truncate">{child.title}</span>

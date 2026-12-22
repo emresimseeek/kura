@@ -154,7 +154,7 @@ function IssueRow({ pageId, issue, editable, removable }: IssueRowProps) {
         className={cn(innerRowClass, "w-auto flex-1")}
       >
         {status ? <StatusIcon status={status} decorative /> : <span className="size-4 shrink-0" />}
-        <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+        <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
           {issue.key}
         </span>
         <span className="min-w-0 flex-1 truncate">{issue.title}</span>
@@ -211,7 +211,7 @@ function LinkIssue({ page }: { page: Page }) {
                   setSearch("");
                 }}
               >
-                <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+                <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
                   {issue.key}
                 </span>
                 <span className="truncate">{issue.title}</span>
