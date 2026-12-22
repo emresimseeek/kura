@@ -12,6 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { type PopupProps, usePopup } from "@/hooks/use-popup";
 import { t } from "@/i18n";
 import { commandFilter, fold } from "@/lib/text";
+import { cn } from "@/lib/utils";
 
 export interface Option {
   value: string;
@@ -31,6 +32,8 @@ interface OptionPickerProps extends PopupProps {
   onCreate?: (text: string) => void;
   /** Says what to do while there is nothing to choose from. */
   emptyText?: string;
+  /** The list is as wide as the button, for long names. */
+  wide?: boolean;
   /** The button that opens the list. It must accept a ref and click props. */
   trigger: ReactElement;
 }
@@ -38,6 +41,7 @@ interface OptionPickerProps extends PopupProps {
 export function OptionPicker({
   trigger,
   label,
+  wide,
   defaultOpen,
   onOpenChange,
   ...content
@@ -46,7 +50,12 @@ export function OptionPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align="start" instant={instant} className="w-60 p-0" aria-label={label}>
+      <PopoverContent
+        align="start"
+        instant={instant}
+        className={cn("p-0", wide ? "w-(--radix-popover-trigger-width)" : "w-60")}
+        aria-label={label}
+      >
         <OptionList {...content} label={label} onDone={() => setOpen(false)} />
       </PopoverContent>
     </Popover>
@@ -63,7 +72,7 @@ export function OptionList({
   onCreate,
   emptyText,
   onDone,
-}: Omit<OptionPickerProps, "trigger" | keyof PopupProps> & { onDone: () => void }) {
+}: Omit<OptionPickerProps, "trigger" | "wide" | keyof PopupProps> & { onDone: () => void }) {
   const [text, setText] = useState("");
   const name = text.trim();
   const isNew = name !== "" && !options.some((option) => fold(option.label) === fold(name));

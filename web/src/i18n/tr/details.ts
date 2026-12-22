@@ -248,6 +248,13 @@ export const details: Record<string, string> = {
     "En az bir proje seç ya da bütün projeler için limited: false gönder",
   "Open issues can only move to another planned release of this project":
     "Açık issue'lar yalnızca bu projenin planlanan başka bir release'ine taşınabilir",
+  "This is not the name of an organization at GitHub":
+    "GitHub'da böyle bir organizasyon adı olamaz",
+  "GitHub does not show the branch {x}": "GitHub {x} branch'ini göstermiyor",
+  "The name of the branch is too long": "Branch adı çok uzun",
+  "Only a repository that gives the releases can take over the past":
+    "Geçmişi yalnızca release'leri veren repository alabilir",
+  "The message cannot be read": "Mesaj okunamıyor",
   "At most 500 issues at once": "Bir seferde en fazla 500 issue",
 
   "Done can have 2000 characters": "Yapıldı bölümünde en fazla 2000 karakter olabilir",

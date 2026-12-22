@@ -1,5 +1,6 @@
-import type { BackupNotice, HistoryEvent, Notification } from "@/api/types";
+import type { BackupNotice, GitNotice, HistoryEvent, Notification } from "@/api/types";
 import { type MessageKey, t } from "@/i18n";
+import { formatDay, toDay } from "@/lib/format";
 
 const byKind: Record<string, MessageKey> = {
   "comment.created": "planning.inbox.commented",
@@ -14,15 +15,40 @@ const byKind: Record<string, MessageKey> = {
   "agent.asked": "planning.inbox.asked",
 };
 
+const gitTitles: Record<string, MessageKey> = {
+  "git.expires": "planning.inbox.gitExpires",
+  "git.expired": "planning.inbox.gitExpired",
+  "git.no_access": "planning.inbox.gitNoAccess",
+  "git.paused": "planning.inbox.gitPaused",
+};
+
+/** The notice about a GitHub account, or undefined for one about backups. */
+export function gitNotice({ details }: Notification): GitNotice | undefined {
+  return details && "workspace_id" in details ? details : undefined;
+}
+
 /** The title of the issue or page, or of a notice about the installation. */
 export function notificationTitle(item: Notification): string {
   if (item.event.kind === "backup.failed") return t("planning.inbox.backupFailed");
   if (item.event.kind === "backup.good") return t("planning.inbox.backupGood");
+  const git = gitTitles[item.event.kind];
+  if (git) return t(git as "planning.inbox.gitExpired");
   return item.title;
 }
 
+/** What a notice of the server is about. */
+export function noticeText(details: BackupNotice | GitNotice): string {
+  if ("place" in details) return backupText(details);
+  const { name, workspace, expires_at: end } = details;
+  const when =
+    end &&
+    end > Date.now() &&
+    t("planning.inbox.gitEnds", { date: formatDay(toDay(new Date(end))) });
+  return [name, when, workspace].filter(Boolean).join(" · ");
+}
+
 /** What is wrong with the nightly backups of a place, if anything, and which place it is. */
-export function noticeText({ place, name, problem, error }: BackupNotice): string {
+function backupText({ place, name, problem, error }: BackupNotice): string {
   const where = t(place === "s3" ? "planning.inbox.backupBucket" : "planning.inbox.backupFolder", {
     name,
   });

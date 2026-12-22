@@ -758,6 +758,23 @@ export function WorkspaceLabelsScreenSkeleton() {
   );
 }
 
+export function WorkspaceGithubScreenSkeleton() {
+  const manages = useManagesWorkspace();
+  return (
+    <SettingsPage
+      title={t("settings.page.github")}
+      description={manages === false ? t("git.managersOnly") : undefined}
+      actions={
+        <Allowed when={manages}>
+          <Button>{t("git.connect")}</Button>
+        </Allowed>
+      }
+    >
+      {manages !== false && <RowsSkeleton two rows={2} icons={1} />}
+    </SettingsPage>
+  );
+}
+
 export const StandardsSkeleton = ({ picture, icons }: { picture?: string; icons?: number }) => (
   <RowsSkeleton two rows={4} picture={picture} icons={icons} />
 );
@@ -1112,6 +1129,21 @@ export function ProjectReleasesScreenSkeleton() {
           <span className="underline underline-offset-3">{t("settings.releases.agentLink")}</span>
         </p>
       </Section>
+    </SettingsPage>
+  );
+}
+
+/** One connected repository, see routes/project-code.tsx. */
+export const RepoSkeleton = () => (
+  <FactsSkeleton
+    labels={[t("git.repo.lastLook"), t("git.repo.news"), t("git.repo.branch"), t("git.repo.build")]}
+  />
+);
+
+export function ProjectCodeScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.code")} description={readOnly(useManagesProject())}>
+      <RepoSkeleton />
     </SettingsPage>
   );
 }

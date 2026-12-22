@@ -17,10 +17,10 @@ export const screens = [
     "board list backlog calendar timeline sprints releases reports wiki board?issue=APP-2",
   ),
   ...under("/settings", "profile preferences notifications security calendar api-keys"),
-  ...under(settings, "general members agents labels standards templates transfer"),
+  ...under(settings, "general members agents labels standards templates github transfer"),
   ...under(
     `${settings}/p/APP`,
-    "general access agents workflow transitions fields standards sprints releases",
+    "general access agents workflow transitions fields standards sprints releases code",
   ),
   ...under("/settings/admin", "overview users workspaces audit system settings webhooks"),
 ];

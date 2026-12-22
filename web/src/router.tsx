@@ -73,6 +73,7 @@ import {
   ProfileScreenSkeleton,
   ProjectAccessScreenSkeleton,
   ProjectAgentsScreenSkeleton,
+  ProjectCodeScreenSkeleton,
   ProjectFieldsScreenSkeleton,
   ProjectGeneralScreenSkeleton,
   ProjectReleasesScreenSkeleton,
@@ -84,6 +85,7 @@ import {
   SettingsSidebarSkeleton,
   WorkspaceAgentsScreenSkeleton,
   WorkspaceGeneralScreenSkeleton,
+  WorkspaceGithubScreenSkeleton,
   WorkspaceLabelsScreenSkeleton,
   WorkspaceMembersScreenSkeleton,
   WorkspaceStandardsScreenSkeleton,
@@ -648,6 +650,15 @@ const workspaceTemplatesRoute = createRoute({
   ),
 });
 
+const workspaceGithubRoute = createRoute({
+  getParentRoute: () => workspaceSettingsRoute,
+  path: "/github",
+  ...screen(
+    WorkspaceGithubScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-github"),
+  ),
+});
+
 const workspaceTransferRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/transfer",
@@ -734,6 +745,12 @@ const projectReleasesRoute = createRoute({
     ProjectReleasesScreenSkeleton,
     () => import("@/features/settings/routes/project-releases"),
   ),
+});
+
+const projectCodeRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/code",
+  ...screen(ProjectCodeScreenSkeleton, () => import("@/features/settings/routes/project-code")),
 });
 
 const adminRoute = createRoute({
@@ -844,6 +861,7 @@ const routeTree = rootRoute.addChildren([
         workspaceLabelsRoute,
         workspaceStandardsRoute,
         workspaceTemplatesRoute,
+        workspaceGithubRoute,
         workspaceTransferRoute,
         projectSettingsRoute.addChildren([
           projectGeneralRoute,
@@ -855,6 +873,7 @@ const routeTree = rootRoute.addChildren([
           projectStandardsRoute,
           projectSprintsRoute,
           projectReleasesRoute,
+          projectCodeRoute,
         ]),
       ]),
       adminRoute.addChildren([

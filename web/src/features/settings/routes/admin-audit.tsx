@@ -30,6 +30,7 @@ const groups = [
   "workspace",
   "project",
   "webhook",
+  "git",
   "settings",
 ] as const;
 

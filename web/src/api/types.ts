@@ -52,6 +52,20 @@ export type ErrorCode =
   | "too_many_codes"
   | "internal"
   | "oauth_failed"
+  | "git_sign_in"
+  | "git_no_access"
+  | "git_limited"
+  | "git_missing"
+  | "git_down"
+  | "git_connected"
+  | "git_expired"
+  | "git_token"
+  | "git_token_classic"
+  | "git_no_repos"
+  | "git_branch"
+  | "git_releases_taken"
+  | "git_account_gone"
+  | "busy"
   | "network"
   | "bad_response"
   | "unknown";
@@ -1154,8 +1168,16 @@ export interface Notification {
   key?: string;
   read_at: number | null;
   created_at: number;
-  /** Only in a notice about the installation, whose event has no workspace. */
-  details?: BackupNotice;
+  /** Only in a notice of the server itself, whose event has no workspace. */
+  details?: BackupNotice | GitNotice;
+}
+
+/** What a notice about a GitHub account says, such as git.expires. */
+export interface GitNotice {
+  name: string;
+  workspace_id: string;
+  workspace: string;
+  expires_at?: number | null;
 }
 
 /** What a notice of the kind backup.failed or backup.good is about. */
@@ -1177,6 +1199,119 @@ export interface NotificationQuery {
   kind?: NotificationKind[];
   before?: string;
   limit?: number;
+}
+
+export type GitState = "pending" | "ok" | "expired" | "no_access" | "paused";
+export type BuildState = "running" | "passed" | "failed";
+export type ReleaseSource = "releases" | "tags";
+
+/** A person or organization at GitHub whose repositories a workspace can use. */
+export interface GitAccount {
+  id: string;
+  workspace_id: string;
+  kind: "app" | "token";
+  name: string;
+  /** pending is an app that is not installed yet. */
+  state: GitState;
+  state_at: number;
+  /** When a token ends. null is never or unknown. */
+  expires_at: number | null;
+  /** Without messages from GitHub the server looks every 5 minutes. */
+  messages: boolean;
+  last_message_at: number | null;
+  repo_count: number;
+  /** The page of the app, where it can be removed. null for a token. */
+  url: string | null;
+  /** Where repositories are chosen for the app. null for a token. */
+  install_url: string | null;
+  created_by: string | null;
+  created_at: number;
+}
+
+/** A form that the browser sends to GitHub, which then creates the app. */
+export interface GitAppForm {
+  action: string;
+  manifest: string;
+}
+
+/** A repository that an account can read. */
+export interface GitRepoChoice {
+  external_id: number;
+  name: string;
+  private: boolean;
+  archived: boolean;
+  default_branch: string;
+}
+
+/** What connecting a repository would do. */
+export interface RepoPreview {
+  release_source: ReleaseSource;
+  releases: number;
+  /** Of them, those that the project has already. */
+  matched: number;
+  added: number;
+  drafts: number;
+  prereleases: number;
+  /** Titles of a private repository would be shown to more people. */
+  wider_readers: boolean;
+  /** What is offered for an opened pull request. */
+  opened_status_id: string | null;
+}
+
+/** A repository that is connected to a project. */
+export interface ProjectRepo {
+  id: string;
+  project_id: string;
+  repo_id: string;
+  connected_at: number;
+  name: string;
+  url: string;
+  private: boolean;
+  default_branch: string;
+  /** null follows the default branch. All projects of the repository share it. */
+  branch: string | null;
+  follows_releases: boolean;
+  release_source: ReleaseSource;
+  opened_status_id: string | null;
+  merged_status_id: string | null;
+  /** The status that was chosen has been deleted since. */
+  opened_status_gone: boolean;
+  merged_status_gone: boolean;
+  /** Taking over the releases from before. */
+  past: "off" | "waiting" | "running" | "done";
+  past_done: number;
+  past_total: number;
+  state: "ok" | "no_access";
+  /** null when the account is disconnected. */
+  account_state: GitState | null;
+  account_kind: "app" | "token" | null;
+  messages: boolean;
+  last_message_at: number | null;
+  /** The last time that everything was read. */
+  read_at: number | null;
+  failing_since: number | null;
+  last_error: string;
+  build_state: BuildState | null;
+  build_url: string | null;
+}
+
+export interface ConnectRepo {
+  account_id: string;
+  external_id: number;
+  follows_releases?: boolean;
+  take_past?: boolean;
+  opened_status_id?: string;
+  merged_status_id?: string;
+}
+
+/** An empty status leaves the issues where they are, an empty branch follows the default one. */
+export interface RepoChange {
+  branch?: string;
+  follows_releases?: boolean;
+  release_source?: ReleaseSource;
+  take_past?: boolean;
+  opened_status_id?: string;
+  merged_status_id?: string;
 }
 
 /** What the start page of a workspace shows. */

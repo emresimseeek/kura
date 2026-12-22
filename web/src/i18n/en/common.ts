@@ -78,6 +78,7 @@ export const common = {
   "error.too_large": "This is larger than the server accepts.",
   "error.oauth_expired": "The sign-in took too long. Try again.",
   "error.oauth_failed": "The provider did not confirm the sign-in. Try again.",
+  "error.busy": "The server is busy. Try again in a moment.",
 
   "conflict.title": "Someone else changed this while you were writing",
   "conflict.description": "Your text is not saved. Choose the version to keep.",

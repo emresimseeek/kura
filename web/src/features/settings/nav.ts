@@ -6,8 +6,10 @@ import {
   Building2,
   CalendarDays,
   FileText,
+  FolderGit2,
   FolderTree,
   Gauge,
+  GitBranch,
   IterationCw,
   KeyRound,
   ListChecks,
@@ -43,6 +45,7 @@ export const workspacePages = [
   { to: "/settings/w/$slug/labels", label: "settings.page.labels", icon: Tag },
   { to: "/settings/w/$slug/standards", label: "settings.page.standards", icon: ListChecks },
   { to: "/settings/w/$slug/templates", label: "settings.page.templates", icon: FileText },
+  { to: "/settings/w/$slug/github", label: "settings.page.github", icon: FolderGit2 },
   { to: "/settings/w/$slug/transfer", label: "settings.page.transfer", icon: ArrowLeftRight },
 ] as const;
 
@@ -80,6 +83,7 @@ export const projectPages = [
     label: "settings.page.releases",
     icon: Package,
   },
+  { to: "/settings/w/$slug/p/$projectKey/code", label: "settings.page.code", icon: GitBranch },
 ] as const;
 
 export const adminPages = [

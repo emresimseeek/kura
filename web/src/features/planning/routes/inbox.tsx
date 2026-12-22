@@ -1,4 +1,4 @@
-import { CheckCheck, Inbox, Mail, MailOpen, MailX, Server, Trash2 } from "lucide-react";
+import { CheckCheck, FolderGit2, Inbox, Mail, MailOpen, MailX, Server, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
 import { useDeleteNotifications, useInbox, useMarkRead } from "@/api/planning";
@@ -24,7 +24,7 @@ import { showFocusRing } from "@/lib/focus-ring";
 import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
-import { noticeText, notificationText, notificationTitle } from "../notification-text";
+import { gitNotice, noticeText, notificationText, notificationTitle } from "../notification-text";
 import { InboxRowsSkeleton, inboxChoiceClass, inboxRowClass, inboxViews } from "../skeletons";
 import { useOpenNotification } from "../use-open-notification";
 
@@ -236,7 +236,11 @@ export default function InboxRoute() {
                       aria-hidden="true"
                       className="flex size-5 shrink-0 items-center justify-center rounded-full border text-muted-foreground"
                     >
-                      <Server className="size-[65%]" />
+                      {gitNotice(item) ? (
+                        <FolderGit2 className="size-[65%]" />
+                      ) : (
+                        <Server className="size-[65%]" />
+                      )}
                     </span>
                   ) : (
                     <UserAvatar user={item.actor} size="sm" decorative />

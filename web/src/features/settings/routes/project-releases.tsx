@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { useProjectRepos } from "@/api/git";
 import { useUpdateProject } from "@/api/projects";
 import { Button } from "@/components/ui/button";
 import { useProject, useWorkspace } from "@/features/shell";
@@ -13,6 +14,7 @@ export default function ProjectReleasesRoute() {
   const project = useProject();
   const { manage, notice } = useManage();
   const update = useUpdateProject(project.id);
+  const giver = useProjectRepos(project.id).data?.find((repo) => repo.follows_releases);
   return (
     <SettingsPage
       title={t("settings.page.releases")}
@@ -35,6 +37,7 @@ export default function ProjectReleasesRoute() {
         disabled={!manage || update.isPending}
         onChange={(release_auto) => update.mutate({ release_auto })}
       />
+      {giver && <p>{t("settings.releases.fromGit", { name: giver.name })}</p>}
       <ReleaseWorkflow />
       <ReleaseByAgent />
     </SettingsPage>
