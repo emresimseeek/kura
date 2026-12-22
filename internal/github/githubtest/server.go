@@ -1,0 +1,657 @@
+package githubtest
+
+import (
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/github"
+)
+
+// Client reaches the fake without a network, and nothing else: a call to another
+// host fails.
+func (f *Fake) Client() *http.Client { return &http.Client{Transport: wire{f}} }
+
+// API is package github on top of the fake, with its clock.
+func (f *Fake) API() github.API { return github.API{HTTP: f.Client(), Now: f.Now} }
+
+type wire struct{ f *Fake }
+
+func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
+	if at := r.URL.Scheme + "://" + r.URL.Host; at != github.Host {
+		return nil, errors.New("a test tried to reach " + at)
+	}
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	in := r.Clone(r.Context())
+	if in.Body == nil {
+		in.Body = http.NoBody
+	}
+	rec := httptest.NewRecorder()
+	if !w.f.serve(rec, in) {
+		return nil, errors.New("the connection was closed")
+	}
+	res := rec.Result()
+	res.Request = r
+	return res, nil
+}
+
+// ServeHTTP answers calls that come over a network.
+func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !f.serve(w, r) {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// answer is what goes back: a status, a value and headers.
+type answer struct {
+	status int
+	value  any
+	header map[string]string
+}
+
+func ok(value any) answer { return answer{status: http.StatusOK, value: value} }
+
+func refuse(status int, message string) answer {
+	return answer{status: status, value: map[string]any{"message": message, "documentation_url": "https://docs.github.com/rest"}}
+}
+
+var notFound = refuse(http.StatusNotFound, "Not Found")
+
+func (f *Fake) serve(w http.ResponseWriter, r *http.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.faults) > 0 {
+		status := f.faults[0]
+		f.faults = f.faults[1:]
+		f.calls = append(f.calls, r.Method+" "+r.URL.Path+" "+strconv.Itoa(status))
+		if status == 0 {
+			return false
+		}
+		write(w, refuse(status, "Server Error"))
+		return true
+	}
+	h := w.Header()
+	reset := f.now.Truncate(time.Hour).Add(time.Hour)
+	h.Set("X-Ratelimit-Limit", "5000")
+	h.Set("X-Ratelimit-Remaining", "4999")
+	limited := f.limitedUntil.After(f.now)
+	if limited {
+		reset = f.limitedUntil
+		h.Set("X-Ratelimit-Remaining", "0")
+	}
+	h.Set("X-Ratelimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+	if r.URL.Path == "/graphql" && r.Method == http.MethodPost {
+		write(w, f.graph(r, limited))
+		return true
+	}
+	call := r.Method + " " + r.URL.Path
+	if limited {
+		f.calls = append(f.calls, call+" 403")
+		write(w, refuse(http.StatusForbidden, "API rate limit exceeded for installation."))
+		return true
+	}
+	out := f.rest(r)
+	if r.Method == http.MethodGet && out.status == http.StatusOK {
+		raw, err := json.Marshal(out.value)
+		if err != nil {
+			panic(err)
+		}
+		sum := sha256.Sum256(append(raw, out.header["Link"]...))
+		etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
+		h.Set("Etag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			f.calls = append(f.calls, call+" 304")
+			w.WriteHeader(http.StatusNotModified)
+			return true
+		}
+	}
+	f.calls = append(f.calls, call)
+	write(w, out)
+	return true
+}
+
+func write(w http.ResponseWriter, a answer) {
+	for name, value := range a.header {
+		w.Header().Set(name, value)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(a.status)
+	if err := json.NewEncoder(w).Encode(a.value); err != nil {
+		panic(err)
+	}
+}
+
+// Who is calling
+
+func (f *Fake) grantOf(r *http.Request) *grant {
+	token, there := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	g := f.tokens[token]
+	if !there || g == nil || g.ends && !g.expires.After(f.now) {
+		return nil
+	}
+	return g
+}
+
+// appOf checks the signature with which an app signs in for itself.
+func (f *Fake) appOf(r *http.Request) *App {
+	parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	var head struct {
+		Alg string `json:"alg"`
+	}
+	var claims struct {
+		Iat int64  `json:"iat"`
+		Exp int64  `json:"exp"`
+		Iss string `json:"iss"`
+	}
+	for i, into := range []any{&head, &claims} {
+		raw, err := base64.RawURLEncoding.DecodeString(parts[i])
+		if err != nil || json.Unmarshal(raw, into) != nil {
+			return nil
+		}
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	now := f.now.Unix()
+	if err != nil || head.Alg != "RS256" || claims.Iat > now || claims.Exp <= now || claims.Exp > now+600 {
+		return nil
+	}
+	i := slices.IndexFunc(f.apps, func(a *App) bool { return claims.Iss == a.ClientID() || claims.Iss == strconv.FormatInt(a.id, 10) })
+	if i < 0 {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if rsa.VerifyPKCS1v15(&f.apps[i].key.PublicKey, crypto.SHA256, sum[:], signature) != nil {
+		return nil
+	}
+	return f.apps[i]
+}
+
+// lists tells whether a sign-in was given a repository, and sees whether it can read it.
+func (g *grant) lists(r *Repo) bool {
+	if r.deleted {
+		return false
+	}
+	if g.app != nil {
+		return g.app.sees(r)
+	}
+	return slices.Contains(g.repos, r)
+}
+
+func (g *grant) sees(r *Repo) bool { return !r.deleted && (!r.private || g.lists(r)) }
+
+// REST
+
+func (f *Fake) rest(r *http.Request) answer {
+	parts := strings.Split(strings.Trim(r.URL.EscapedPath(), "/"), "/")
+	for i, p := range parts {
+		plain, err := url.PathUnescape(p)
+		if err != nil {
+			return refuse(http.StatusBadRequest, "Bad Request")
+		}
+		parts[i] = plain
+	}
+	if r.Header.Get("X-GitHub-Api-Version") != "2026-03-10" {
+		return refuse(http.StatusBadRequest, "The test expects another version of the API")
+	}
+	if parts[0] == "app-manifests" && len(parts) == 3 && parts[2] == "conversions" && r.Method == http.MethodPost {
+		return f.convert(parts[1])
+	}
+	if parts[0] == "app" {
+		a := f.appOf(r)
+		if a == nil {
+			return refuse(http.StatusUnauthorized, "A JSON web token could not be decoded")
+		}
+		return f.asApp(r, a, parts[1:])
+	}
+	g := f.grantOf(r)
+	if g == nil {
+		return refuse(http.StatusUnauthorized, "Bad credentials")
+	}
+	if g.app != nil && g.app.paused {
+		return refuse(http.StatusForbidden, "This installation has been suspended")
+	}
+	if r.Method != http.MethodGet {
+		return refuse(http.StatusForbidden, "Resource not accessible by integration")
+	}
+	switch strings.Join(parts, "/") {
+	case "user":
+		if g.app != nil {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		out := ok(ownerJSON(g.owner))
+		if g.ends {
+			out.header = map[string]string{"GitHub-Authentication-Token-Expiration": g.expires.UTC().Format("2006-01-02 15:04:05 MST")}
+		}
+		return out
+	case "user/repos", "installation/repositories":
+		if (g.app != nil) != (parts[0] == "installation") {
+			return refuse(http.StatusForbidden, "Resource not accessible by integration")
+		}
+		var list []map[string]any
+		for _, repo := range f.repos {
+			if g.lists(repo) {
+				list = append(list, repo.json())
+			}
+		}
+		slices.SortFunc(list, func(a, b map[string]any) int {
+			return strings.Compare(a["full_name"].(string), b["full_name"].(string))
+		})
+		page, header := paged(f, r, list)
+		if g.app == nil {
+			return answer{http.StatusOK, page, header}
+		}
+		return answer{http.StatusOK, map[string]any{"total_count": len(list), "repositories": page}, header}
+	}
+	var repo *Repo
+	var rest []string
+	switch {
+	case parts[0] == "repos" && len(parts) >= 3:
+		var former bool
+		if repo, former = f.find(parts[1] + "/" + parts[2]); repo == nil || !g.sees(repo) {
+			return notFound
+		}
+		rest = parts[3:]
+		if former {
+			_, tail, _ := strings.Cut(strings.TrimPrefix(r.URL.EscapedPath(), "/repos/"), "/")
+			_, tail, _ = strings.Cut(tail, "/")
+			target := strings.TrimSuffix(fmt.Sprintf("%s/repositories/%d/%s", github.Host, repo.id, tail), "/")
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			return answer{http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently", "url": target}, map[string]string{"Location": target}}
+		}
+	case parts[0] == "repositories" && len(parts) >= 2:
+		i := slices.IndexFunc(f.repos, func(repo *Repo) bool { return strconv.FormatInt(repo.id, 10) == parts[1] })
+		if i < 0 || !g.sees(f.repos[i]) {
+			return notFound
+		}
+		repo, rest = f.repos[i], parts[2:]
+	default:
+		return notFound
+	}
+	return f.asReader(r, g, repo, rest)
+}
+
+// find looks up a repository by its name. former tells that it has another one now.
+func (f *Fake) find(name string) (repo *Repo, former bool) {
+	for _, r := range f.repos {
+		if strings.EqualFold(r.name, name) && !r.deleted {
+			return r, false
+		}
+	}
+	for _, r := range f.repos {
+		if slices.ContainsFunc(r.former, func(old string) bool { return strings.EqualFold(old, name) }) && !r.deleted {
+			return r, true
+		}
+	}
+	return nil, false
+}
+
+func (f *Fake) convert(code string) answer {
+	a := f.codes[code]
+	if a == nil {
+		return notFound
+	}
+	delete(f.codes, code)
+	f.apps = append(f.apps, a)
+	var secret any
+	if !a.quiet {
+		secret = a.secret
+	}
+	return answer{status: http.StatusCreated, value: map[string]any{
+		"id": a.id, "slug": a.slug, "name": "Kura", "client_id": a.ClientID(), "client_secret": "client-secret", "webhook_secret": secret,
+		"pem": a.Key(), "owner": ownerJSON(a.owner), "html_url": github.AppURL(a.slug), "permissions": github.Permissions, "events": github.Events,
+	}}
+}
+
+func (f *Fake) asApp(r *http.Request, a *App, parts []string) answer {
+	installation := func() map[string]any {
+		out := map[string]any{"id": a.installation, "account": ownerJSON(a.owner), "app_id": a.id, "app_slug": a.slug, "repository_selection": "selected",
+			"html_url": fmt.Sprintf("%s/settings/installations/%d", github.Web, a.installation), "suspended_at": nil}
+		if a.all {
+			out["repository_selection"] = "all"
+		}
+		if a.paused {
+			out["suspended_at"] = f.now
+		}
+		return out
+	}
+	mine := len(parts) > 1 && a.installation != 0 && parts[1] == strconv.FormatInt(a.installation, 10)
+	switch {
+	case len(parts) == 1 && parts[0] == "installations" && r.Method == http.MethodGet:
+		list := []map[string]any{}
+		if a.installation != 0 {
+			list = append(list, installation())
+		}
+		page, header := paged(f, r, list)
+		return answer{http.StatusOK, page, header}
+	case len(parts) == 2 && parts[0] == "installations" && mine && r.Method == http.MethodGet:
+		return ok(installation())
+	case len(parts) == 3 && parts[0] == "installations" && mine && parts[2] == "access_tokens" && r.Method == http.MethodPost:
+		if a.paused {
+			return refuse(http.StatusForbidden, "This installation has been suspended")
+		}
+		token := fmt.Sprintf("installation-token-%d", f.id())
+		until := f.now.Add(time.Hour)
+		f.tokens[token] = &grant{owner: a.owner, app: a, expires: until, ends: true}
+		return answer{status: http.StatusCreated, value: map[string]any{"token": token, "expires_at": until, "permissions": github.Permissions}}
+	}
+	return notFound
+}
+
+func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) answer {
+	switch {
+	case len(rest) == 0:
+		return ok(repo.json())
+	case len(rest) == 1 && rest[0] == "releases":
+		list := []map[string]any{}
+		for _, rel := range slices.Backward(repo.releases) {
+			if !rel.draft || f.readersSeeDrafts {
+				list = append(list, repo.releaseJSON(rel))
+			}
+		}
+		page, header := paged(f, r, list)
+		return answer{http.StatusOK, page, header}
+	case len(rest) == 1 && rest[0] == "tags":
+		list := []map[string]any{}
+		for name, sha := range repo.tags {
+			list = append(list, map[string]any{"name": name, "commit": map[string]any{"sha": sha}})
+		}
+		slices.SortFunc(list, func(a, b map[string]any) int { return strings.Compare(b["name"].(string), a["name"].(string)) })
+		page, header := paged(f, r, list)
+		return answer{http.StatusOK, page, header}
+	case len(rest) == 2 && rest[0] == "branches":
+		sha := repo.branches[rest[1]]
+		if sha == "" {
+			return refuse(http.StatusNotFound, "Branch not found")
+		}
+		return ok(map[string]any{"name": rest[1], "commit": map[string]any{"sha": sha}, "protected": false})
+	case len(rest) == 1 && rest[0] == "pulls":
+		return f.pullList(r, repo)
+	}
+	return notFound
+}
+
+func (f *Fake) pullList(r *http.Request, repo *Repo) answer {
+	q := r.URL.Query()
+	var found []*pull
+	for _, p := range repo.pulls {
+		open := p.state == github.Open
+		if state := q.Get("state"); state == "all" || (state == "closed") != open {
+			found = append(found, p)
+		}
+	}
+	slices.SortFunc(found, func(a, b *pull) int {
+		n := a.created.Compare(b.created)
+		if q.Get("sort") == "updated" {
+			n = a.updated.Compare(b.updated)
+		}
+		if q.Get("direction") == "desc" {
+			n = -n
+		}
+		return n
+	})
+	list := make([]map[string]any, len(found))
+	for i, p := range found {
+		list[i] = repo.pullJSON(p)
+	}
+	page, header := paged(f, r, list)
+	return answer{http.StatusOK, page, header}
+}
+
+// paged cuts a list and says where the next part is.
+func paged(f *Fake, r *http.Request, list []map[string]any) ([]map[string]any, map[string]string) {
+	q := r.URL.Query()
+	size, err := strconv.Atoi(q.Get("per_page"))
+	if err != nil || size < 1 {
+		size = 30
+	}
+	if size = min(size, 100); f.pageSize > 0 {
+		size = min(size, f.pageSize)
+	}
+	page, err := strconv.Atoi(q.Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+	from := min((page-1)*size, len(list))
+	to := min(from+size, len(list))
+	var links []string
+	link := func(rel string, page int) {
+		q.Set("page", strconv.Itoa(page))
+		links = append(links, fmt.Sprintf(`<%s%s?%s>; rel="%s"`, github.Host, r.URL.EscapedPath(), q.Encode(), rel))
+	}
+	if page > 1 {
+		link("prev", page-1)
+	}
+	if to < len(list) {
+		link("next", page+1)
+		link("last", (len(list)+size-1)/size)
+	}
+	out := append([]map[string]any{}, list[from:to]...)
+	if len(links) == 0 {
+		return out, nil
+	}
+	return out, map[string]string{"Link": strings.Join(links, ", ")}
+}
+
+func ownerJSON(login string) map[string]any {
+	// The same name always has the same number.
+	sum := sha256.Sum256([]byte(strings.ToLower(login)))
+	kind := "User"
+	if strings.Contains(login, "-") {
+		kind = "Organization"
+	}
+	return map[string]any{"login": login, "id": int64(sum[0])<<16 | int64(sum[1])<<8 | int64(sum[2]) + 1, "type": kind}
+}
+
+func (r *Repo) json() map[string]any {
+	return map[string]any{"id": r.id, "name": r.name[strings.IndexByte(r.name, '/')+1:], "full_name": r.name, "private": r.private, "archived": false,
+		"default_branch": "main", "html_url": github.RepoURL(r.name), "owner": ownerJSON(r.owner())}
+}
+
+func moment(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func (r *Repo) releaseJSON(rel *release) map[string]any {
+	at := "tag/" + url.PathEscape(rel.tag)
+	if rel.draft {
+		at = fmt.Sprintf("tag/untagged-%d", rel.id)
+	}
+	return map[string]any{"id": rel.id, "tag_name": rel.tag, "target_commitish": rel.target, "name": rel.title, "body": rel.notes, "draft": rel.draft,
+		"prerelease": rel.prerelease, "created_at": moment(rel.created), "published_at": moment(rel.published), "updated_at": moment(rel.updated),
+		"html_url": github.RepoURL(r.name) + "/releases/" + at, "author": ownerJSON("ada")}
+}
+
+func (r *Repo) pullJSON(p *pull) map[string]any {
+	state := github.Closed
+	if p.state == github.Open {
+		state = github.Open
+	}
+	user := ownerJSON(p.author)
+	if p.bot {
+		user["login"], user["type"] = p.author+"[bot]", "Bot"
+	}
+	from := r.id
+	if p.fork {
+		from = p.forkID
+	}
+	return map[string]any{"number": p.number, "title": p.title, "body": p.text, "html_url": r.pullURL(p), "state": state, "draft": p.draft, "user": user,
+		"head":               map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"id": from}},
+		"base":               map[string]any{"ref": p.base, "sha": r.branches[p.base], "repo": map[string]any{"id": r.id}},
+		"author_association": p.association, "created_at": moment(p.created), "updated_at": moment(p.updated), "merged_at": moment(p.merged)}
+}
+
+func (r *Repo) pullURL(p *pull) string {
+	return fmt.Sprintf("%s/pull/%d", github.RepoURL(r.name), p.number)
+}
+
+// GraphQL. Queries are known by their names, and an answer has more than was asked for.
+
+var operation = regexp.MustCompile(`^query (\w+)`)
+
+type graphAnswer struct {
+	Data   any              `json:"data"`
+	Errors []map[string]any `json:"errors,omitempty"`
+}
+
+func (f *Fake) graph(r *http.Request, limited bool) answer {
+	var in struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		return refuse(http.StatusBadRequest, "Problems parsing JSON")
+	}
+	m := operation.FindStringSubmatch(in.Query)
+	if m == nil {
+		return refuse(http.StatusBadRequest, "A query was not specified")
+	}
+	f.calls = append(f.calls, m[1])
+	g := f.grantOf(r)
+	if g == nil {
+		return refuse(http.StatusUnauthorized, "Bad credentials")
+	}
+	if g.app != nil && g.app.paused {
+		return refuse(http.StatusForbidden, "This installation has been suspended")
+	}
+	if limited {
+		return ok(graphAnswer{Errors: []map[string]any{{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}}})
+	}
+	text := func(name string) string { s, _ := in.Variables[name].(string); return s }
+	repo, _ := f.find(text("owner") + "/" + text("name"))
+	if repo == nil || !g.sees(repo) {
+		return ok(graphAnswer{map[string]any{"repository": nil}, []map[string]any{{"type": "NOT_FOUND", "path": []any{"repository"},
+			"message": "Could not resolve to a Repository with that name."}}})
+	}
+	size := 100
+	if f.pageSize > 0 {
+		size = f.pageSize
+	}
+	after, _ := strconv.Atoi(text("after"))
+	commits := func(list []*commit) map[string]any {
+		from := min(after, len(list))
+		to := min(from+size, len(list))
+		nodes := []any{}
+		for _, c := range list[from:to] {
+			nodes = append(nodes, repo.commitGraph(c))
+		}
+		return map[string]any{"totalCount": len(list), "nodes": nodes, "pageInfo": map[string]any{"hasNextPage": to < len(list), "endCursor": strconv.Itoa(to)}}
+	}
+	inside := map[string]any{}
+	out := graphAnswer{Data: map[string]any{"repository": inside}}
+	switch m[1] {
+	case "Compare":
+		base, head := repo.resolve(text("base")), repo.resolve(text("head"))
+		inside["ref"] = nil
+		if base == "" {
+			break
+		}
+		inside["ref"] = map[string]any{"compare": nil}
+		if list, related := repo.between(base, head); head != "" && related {
+			inside["ref"] = map[string]any{"compare": map[string]any{"headTarget": map[string]any{"oid": head}, "commits": commits(list)}}
+		}
+	case "History":
+		inside["object"] = nil
+		if head := repo.resolve(text("head")); head != "" {
+			list := repo.upTo(head)
+			slices.Reverse(list)
+			inside["object"] = map[string]any{"oid": head, "history": commits(list)}
+		}
+	case "Pulls", "Builds", "Commits", "TagTimes":
+		for i := 0; ; i++ {
+			v, there := in.Variables[fmt.Sprintf("v%d", i)]
+			if !there {
+				break
+			}
+			name := fmt.Sprintf("a%d", i)
+			found := repo.one(m[1], v)
+			inside[name] = found
+			if m[1] == "Pulls" && found == nil {
+				out.Errors = append(out.Errors, map[string]any{"type": "NOT_FOUND", "path": []any{"repository", name},
+					"message": "Could not resolve to a PullRequest with that number."})
+			}
+			// Build results are for apps only.
+			if found, _ := found.(map[string]any); found["statusCheckRollup"] != nil && g.app == nil {
+				found["statusCheckRollup"] = nil
+				if strings.Contains(in.Query, "statusCheckRollup") {
+					out.Errors = append(out.Errors, map[string]any{"type": "FORBIDDEN", "path": []any{"repository", name, "statusCheckRollup"},
+						"message": "Resource not accessible by personal access token"})
+				}
+			}
+		}
+	default:
+		return refuse(http.StatusBadRequest, "The test does not know the query "+m[1])
+	}
+	return ok(out)
+}
+
+// one answers one of several parts of the same kind. nil is not there.
+func (r *Repo) one(kind string, v any) any {
+	if kind == "Pulls" {
+		n, _ := v.(float64)
+		p := r.pulls[int64(n)]
+		if p == nil {
+			return nil
+		}
+		author := map[string]any{"__typename": "User", "login": p.author}
+		if p.bot {
+			author["__typename"] = "Bot"
+		}
+		return map[string]any{"number": p.number, "title": p.title, "body": p.text, "url": r.pullURL(p), "state": strings.ToUpper(p.state), "isDraft": p.draft,
+			"headRefName": p.branch, "baseRefName": p.base, "headRefOid": p.head, "isCrossRepository": p.fork, "authorAssociation": p.association,
+			"createdAt": moment(p.created), "updatedAt": moment(p.updated), "mergedAt": moment(p.merged), "checksUrl": r.pullURL(p) + "/checks",
+			"author": author, "statusCheckRollup": rollup(r.commits[p.head])}
+	}
+	name, _ := v.(string)
+	c := r.commits[r.resolve(name)]
+	if c == nil {
+		return nil
+	}
+	if kind == "TagTimes" {
+		return map[string]any{"target": map[string]any{"committedDate": moment(c.at)}}
+	}
+	return r.commitGraph(c)
+}
+
+func rollup(c *commit) any {
+	if c == nil || c.build == "" {
+		return nil
+	}
+	return map[string]any{"state": c.build}
+}
+
+func (r *Repo) commitGraph(c *commit) map[string]any {
+	author := map[string]any{"name": c.author, "user": map[string]any{"login": c.author}}
+	if c.bot {
+		author = map[string]any{"name": c.author + "[bot]", "user": nil}
+	}
+	pulls := []any{}
+	for _, n := range c.pulls {
+		p := r.pulls[n]
+		pulls = append(pulls, map[string]any{"number": n, "merged": p.state == github.Merged, "baseRefName": p.base})
+	}
+	return map[string]any{"oid": c.sha, "message": c.message, "url": github.RepoURL(r.name) + "/commit/" + c.sha, "committedDate": moment(c.at),
+		"parents": map[string]any{"totalCount": len(c.parents)}, "author": author, "associatedPullRequests": map[string]any{"nodes": pulls},
+		"statusCheckRollup": rollup(c)}
+}

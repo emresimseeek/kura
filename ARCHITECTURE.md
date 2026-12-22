@@ -35,6 +35,8 @@ CLI ──────┘             ▲              │
 | `internal/jobs` | Scheduled work |
 | `internal/config` | Settings from the environment |
 | `internal/files` | Content-addressed file storage, on disk or in an S3-compatible bucket, and the bucket for backups |
+| `internal/github` | Reads GitHub: signing in as an app or with a token, REST and GraphQL, signatures of messages |
+| `internal/github/githubtest` | A GitHub for tests, with releases, pull requests, limits and faults |
 | `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
 | `internal/mailer` | Plain-text mail over SMTP |
 | `internal/refs` | Finds issue, person and page references, headings and their sections in Markdown |
@@ -48,8 +50,8 @@ Dependencies point one way:
 - `service` uses `store`, `live`, `config` and the small packages. It knows
   nothing about handlers or requests.
 - `store` does not decide who may do what, and does not import `service`.
-- `live`, `config`, `files`, `webhook`, `mailer`, `refs`, `recurrence` and `ics`
-  import no other Kura package.
+- `live`, `config`, `files`, `github`, `webhook`, `mailer`, `refs`, `recurrence`
+  and `ics` import no other Kura package.
 
 ---
 

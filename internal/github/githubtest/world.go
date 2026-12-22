@@ -1,0 +1,770 @@
+// Package githubtest is a GitHub in memory for tests. All names in it are
+// invented. It answers the calls of package github and signs messages like the
+// real one, without a network and with a clock that only moves when it is told to.
+package githubtest
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"iter"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/github"
+)
+
+// Fake is a GitHub. Its methods can be used while it answers calls. Every change
+// moves the clock on by a minute, so that no two have the same time.
+type Fake struct {
+	mu     sync.Mutex
+	now    time.Time
+	lastID int64
+	repos  []*Repo
+	apps   []*App
+	codes  map[string]*App
+	tokens map[string]*grant
+
+	readersSeeDrafts bool
+	pageSize         int
+	faults           []int
+	limitedUntil     time.Time
+	calls            []string
+	messages         []Message
+}
+
+// New makes an empty GitHub in the year 2026.
+func New() *Fake {
+	return &Fake{now: time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC), lastID: 1000, codes: map[string]*App{}, tokens: map[string]*grant{}}
+}
+
+// grant is what a token may see.
+type grant struct {
+	owner string
+	repos []*Repo
+	// app is set for the token of an installation.
+	app     *App
+	expires time.Time
+	ends    bool
+}
+
+func (f *Fake) id() int64 {
+	f.lastID++
+	return f.lastID
+}
+
+// tick moves the clock and returns the new time.
+func (f *Fake) tick() time.Time {
+	f.now = f.now.Add(time.Minute)
+	return f.now
+}
+
+// Now is the time here.
+func (f *Fake) Now() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+// Pass lets time go by.
+func (f *Fake) Pass(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = f.now.Add(d)
+}
+
+// ShowDrafts decides whether somebody who may only read sees drafts in lists. The
+// documentation says no, so that is how it starts.
+func (f *Fake) ShowDrafts(show bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.readersSeeDrafts = show
+}
+
+// PageSize makes the pages of lists smaller than what is asked for.
+func (f *Fake) PageSize(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pageSize = n
+}
+
+// Fail answers the next calls with these statuses. 0 breaks the connection off.
+func (f *Fake) Fail(statuses ...int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.faults = append(f.faults, statuses...)
+}
+
+// Limit answers every call that there were too many, for as long as d.
+func (f *Fake) Limit(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.limitedUntil = f.now.Add(d)
+}
+
+// Calls returns what was asked for since the last time, such as "GET /user" and
+// "Compare" for a query. An answer that nothing changed has " 304" behind it.
+func (f *Fake) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.calls
+	f.calls = nil
+	return out
+}
+
+// Signing in
+
+var key = sync.OnceValue(func() *rsa.PrivateKey {
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return k
+})
+
+// App is an app of an account.
+type App struct {
+	f     *Fake
+	id    int64
+	slug  string
+	owner string
+	key   *rsa.PrivateKey
+	// secret signs messages. A quiet app sends none.
+	secret string
+	quiet  bool
+
+	installation int64
+	paused       bool
+	repos        []*Repo
+	all          bool
+}
+
+// Code plays that somebody created an app from a manifest. The result is what
+// GitHub sends the browser back with.
+func (f *Fake) Code(owner, manifest string) (string, *App) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var in struct {
+		Name string `json:"name"`
+		Hook struct {
+			Active bool `json:"active"`
+		} `json:"hook_attributes"`
+	}
+	if err := json.Unmarshal([]byte(manifest), &in); err != nil {
+		panic(err)
+	}
+	a := &App{f: f, id: f.id(), owner: owner, key: key(), quiet: !in.Hook.Active}
+	a.slug = strings.ToLower(strings.ReplaceAll(in.Name, " ", "-"))
+	a.secret = fmt.Sprintf("message-secret-%d", a.id)
+	code := fmt.Sprintf("code-%d", a.id)
+	f.codes[code] = a
+	return code, a
+}
+
+// NewApp is an app that sends messages and reads all repositories of its owner.
+func (f *Fake) NewApp(owner string) *App {
+	code, a := f.Code(owner, `{"name":"Kura","hook_attributes":{"active":true}}`)
+	f.mu.Lock()
+	delete(f.codes, code)
+	f.apps = append(f.apps, a)
+	f.mu.Unlock()
+	a.Install()
+	return a
+}
+
+// ID is the number of the app.
+func (a *App) ID() int64 { return a.id }
+
+// ClientID is its other ID, with which it signs in.
+func (a *App) ClientID() string { return "Iv1." + strconv.FormatInt(a.id, 16) }
+
+// Slug is its name in addresses.
+func (a *App) Slug() string { return a.slug }
+
+// Secret is what its messages are signed with.
+func (a *App) Secret() string { return a.secret }
+
+// Key is its private key.
+func (a *App) Key() string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(a.key)}))
+}
+
+// Install lets the app read repositories, or all of its owner when none is given.
+// A second time changes the choice.
+func (a *App) Install(repos ...*Repo) int64 {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	action := "added"
+	if a.installation == 0 {
+		a.installation, action = a.f.id(), "created"
+	}
+	a.repos, a.all = repos, len(repos) == 0
+	event := "installation_repositories"
+	if action == "created" {
+		event = "installation"
+	}
+	a.tell(event, map[string]any{"action": action})
+	return a.installation
+}
+
+// Uninstall takes the app away from the account.
+func (a *App) Uninstall() {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	a.tell("installation", map[string]any{"action": "deleted"})
+	a.installation, a.repos, a.all = 0, nil, false
+}
+
+// Pause suspends the app, or lets it go on.
+func (a *App) Pause(paused bool) {
+	a.f.mu.Lock()
+	defer a.f.mu.Unlock()
+	a.paused = paused
+	action := "unsuspend"
+	if paused {
+		action = "suspend"
+	}
+	a.tell("installation", map[string]any{"action": action})
+}
+
+// Token gives the token of a person for repositories.
+func (f *Fake) Token(owner string, repos ...*Repo) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := fmt.Sprintf("person-token-%d", f.id())
+	f.tokens[t] = &grant{owner: owner, repos: repos}
+	return t
+}
+
+// Expire lets the token of a person end at a time.
+func (f *Fake) Expire(token string, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokens[token].expires, f.tokens[token].ends = at, true
+}
+
+// Revoke ends a token at once.
+func (f *Fake) Revoke(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.tokens, token)
+}
+
+// RevokeInstalled ends all tokens of installations, so that new ones are needed.
+func (f *Fake) RevokeInstalled() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for t, g := range f.tokens {
+		if g.app != nil {
+			delete(f.tokens, t)
+		}
+	}
+}
+
+// Repositories
+
+type commit struct {
+	sha     string
+	order   int64
+	parents []string
+	message string
+	author  string
+	bot     bool
+	at      time.Time
+	pulls   []int64
+	build   string
+}
+
+type pull struct {
+	number                   int64
+	title, text, author      string
+	bot, draft, fork         bool
+	association              string
+	branch, base, head       string
+	state                    string
+	created, updated, merged time.Time
+	// forkID is the repository of a fork, and from the commit where the work began.
+	forkID int64
+	from   string
+}
+
+type release struct {
+	id                          int64
+	tag, title, notes, target   string
+	draft, prerelease           bool
+	created, published, updated time.Time
+}
+
+// Repo is a repository with one branch, main, and one commit to begin with.
+type Repo struct {
+	f        *Fake
+	id       int64
+	name     string
+	former   []string
+	private  bool
+	deleted  bool
+	number   int64
+	branches map[string]string
+	tags     map[string]string
+	commits  map[string]*commit
+	pulls    map[int64]*pull
+	releases []*release
+}
+
+// NewRepo makes a repository such as nova-works/rocket.
+func (f *Fake) NewRepo(name string, private bool) *Repo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r := &Repo{f: f, id: f.id(), name: name, private: private, branches: map[string]string{}, tags: map[string]string{},
+		commits: map[string]*commit{}, pulls: map[int64]*pull{}}
+	r.branches["main"] = r.commit("First commit", "ada", nil).sha
+	f.repos = append(f.repos, r)
+	return r
+}
+
+func (r *Repo) owner() string {
+	owner, _, _ := strings.Cut(r.name, "/")
+	return owner
+}
+
+// ID is the number that stays.
+func (r *Repo) ID() int64 { return r.id }
+
+// Name is the present name, with the owner in front.
+func (r *Repo) Name() string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.name
+}
+
+// Rename gives another name, also one of another owner. The old one leads on.
+func (r *Repo) Rename(name string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.former = append(r.former, r.name)
+	r.name = name
+}
+
+// Delete removes the repository.
+func (r *Repo) Delete() {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.deleted = true
+}
+
+func (r *Repo) commit(message, author string, parents []string) *commit {
+	name, bot := strings.CutSuffix(author, "[bot]")
+	c := &commit{order: r.f.id(), parents: parents, message: message, author: name, bot: bot, at: r.f.tick()}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s %d", r.name, c.order))
+	c.sha = hex.EncodeToString(sum[:20])
+	r.commits[c.sha] = c
+	return c
+}
+
+// Commit adds a commit to a branch and returns its ID. An author that ends with
+// [bot] is a bot.
+func (r *Repo) Commit(branch, author, message string) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	c := r.commit(message, author, []string{r.branches[branch]})
+	r.branches[branch] = c.sha
+	r.tell("push", map[string]any{"ref": "refs/heads/" + branch, "after": c.sha})
+	return c.sha
+}
+
+// Branch starts a branch at a branch, tag or commit. For one that is there already
+// it plays a force push.
+func (r *Repo) Branch(name, at string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.branches[name] = r.resolve(at)
+	r.f.tick()
+	r.tell("push", map[string]any{"ref": "refs/heads/" + name, "after": r.branches[name], "forced": true})
+}
+
+// Orphan starts a branch that has nothing in common with the others.
+func (r *Repo) Orphan(name string) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	c := r.commit("Begin anew", "ada", nil)
+	r.branches[name] = c.sha
+	return c.sha
+}
+
+// Tag sets a tag, or moves it, and returns the commit it stands at.
+func (r *Repo) Tag(name, at string) string {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	return r.tag(name, at)
+}
+
+func (r *Repo) tag(name, at string) string {
+	r.tags[name] = r.resolve(at)
+	r.f.tick()
+	r.tell("create", map[string]any{"ref": name, "ref_type": "tag"})
+	return r.tags[name]
+}
+
+// Untag removes a tag.
+func (r *Repo) Untag(name string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	delete(r.tags, name)
+}
+
+// Build sets the combined result of the checks: SUCCESS, FAILURE, ERROR, PENDING
+// or EXPECTED.
+func (r *Repo) Build(at, state string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.commits[r.resolve(at)].build = state
+	r.f.tick()
+	r.tell("check_suite", map[string]any{"action": "completed"})
+}
+
+// resolve finds the commit of a revision, as git does for the forms used here.
+func (r *Repo) resolve(at string) string {
+	at = strings.TrimSuffix(at, "^{commit}")
+	if name, ok := strings.CutPrefix(at, "refs/tags/"); ok {
+		return r.tags[name]
+	}
+	if name, ok := strings.CutPrefix(at, "refs/heads/"); ok {
+		return r.branches[name]
+	}
+	if sha := r.branches[at]; sha != "" {
+		return sha
+	}
+	if sha := r.tags[at]; sha != "" {
+		return sha
+	}
+	if github.CommitID.MatchString(at) {
+		for sha := range r.commits {
+			if strings.HasPrefix(sha, at) {
+				return sha
+			}
+		}
+	}
+	return ""
+}
+
+// upTo returns the commits that can be reached from one, the oldest first.
+func (r *Repo) upTo(sha string) []*commit {
+	seen := map[string]bool{}
+	var out []*commit
+	next := []string{sha}
+	for len(next) > 0 {
+		sha, next = next[0], next[1:]
+		c := r.commits[sha]
+		if c == nil || seen[sha] {
+			continue
+		}
+		seen[sha] = true
+		out = append(out, c)
+		next = append(next, c.parents...)
+	}
+	slices.SortFunc(out, func(a, b *commit) int { return int(a.order - b.order) })
+	return out
+}
+
+// between returns what head has and base has not. related is false without a common
+// commit.
+func (r *Repo) between(base, head string) (out []*commit, related bool) {
+	there := map[string]bool{}
+	for _, c := range r.upTo(base) {
+		there[c.sha] = true
+	}
+	for _, c := range r.upTo(head) {
+		if there[c.sha] {
+			related = true
+		} else {
+			out = append(out, c)
+		}
+	}
+	return out, related
+}
+
+// Releases
+
+// Release describes a release. Tag is needed, the rest is not.
+type Release struct {
+	Tag, Title, Notes string
+	// Target is where a tag is made that is not there yet: main when empty.
+	Target     string
+	Draft      bool
+	Prerelease bool
+}
+
+// Release publishes a release, or saves a draft, and returns its number.
+func (r *Repo) Release(in Release) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if in.Target == "" {
+		in.Target = "main"
+	}
+	rel := &release{id: r.f.id(), tag: in.Tag, title: in.Title, notes: in.Notes, target: in.Target, draft: in.Draft, prerelease: in.Prerelease, created: r.f.tick()}
+	rel.updated = rel.created
+	r.releases = append(r.releases, rel)
+	r.tellRelease("created", rel)
+	if !in.Draft {
+		r.publish(rel)
+	}
+	return rel.id
+}
+
+func (r *Repo) publish(rel *release) {
+	if r.tags[rel.tag] == "" {
+		r.tag(rel.tag, rel.target)
+	}
+	rel.draft, rel.published = false, r.f.tick()
+	rel.updated = rel.published
+	r.tellRelease("published", rel)
+}
+
+func (r *Repo) release(id int64) *release {
+	i := slices.IndexFunc(r.releases, func(rel *release) bool { return rel.id == id })
+	if i < 0 {
+		panic(fmt.Sprintf("there is no release %d", id))
+	}
+	return r.releases[i]
+}
+
+// Publish publishes a draft.
+func (r *Repo) Publish(id int64) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.publish(r.release(id))
+}
+
+// Edit replaces title, notes and the mark of a release.
+func (r *Repo) Edit(id int64, title, notes string, prerelease bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	rel := r.release(id)
+	rel.title, rel.notes, rel.prerelease, rel.updated = title, notes, prerelease, r.f.tick()
+	r.tellRelease("edited", rel)
+}
+
+// TakeBack makes a draft of a published release again.
+func (r *Repo) TakeBack(id int64) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	rel := r.release(id)
+	rel.draft, rel.updated = true, r.f.tick()
+	r.tellRelease("unpublished", rel)
+}
+
+// Unrelease deletes a release or draft. Its tag stays.
+func (r *Repo) Unrelease(id int64) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	rel := r.release(id)
+	r.f.tick()
+	r.releases = slices.DeleteFunc(r.releases, func(other *release) bool { return other == rel })
+	r.tellRelease("deleted", rel)
+}
+
+// Pull requests
+
+// Pull describes a pull request. Base is main when empty.
+type Pull struct {
+	Title, Text, Author string
+	Branch, Base        string
+	Draft               bool
+	// Fork says that it comes from another repository, by somebody who is
+	// Association here, such as MEMBER or NONE.
+	Fork        bool
+	Association string
+	// Commits are the messages of its commits. Without any it has one with its title.
+	Commits []string
+}
+
+// Open opens a pull request and returns its number.
+func (r *Repo) Open(in Pull) int64 {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	if in.Base == "" {
+		in.Base = "main"
+	}
+	if in.Author == "" {
+		in.Author = "ada"
+	}
+	if in.Association == "" {
+		in.Association = "MEMBER"
+	}
+	if len(in.Commits) == 0 {
+		in.Commits = []string{in.Title}
+	}
+	r.number++
+	p := &pull{number: r.number, title: in.Title, text: in.Text, draft: in.Draft, fork: in.Fork, association: in.Association,
+		branch: in.Branch, base: in.Base, state: github.Open}
+	p.author, p.bot = strings.CutSuffix(in.Author, "[bot]")
+	if p.fork {
+		p.forkID = r.f.id()
+	}
+	p.from = r.branches[in.Base]
+	p.head = p.from
+	for _, message := range in.Commits {
+		c := r.commit(message, in.Author, []string{p.head})
+		c.pulls = []int64{p.number}
+		p.head = c.sha
+	}
+	if !p.fork {
+		r.branches[in.Branch] = p.head
+	}
+	p.created = r.f.tick()
+	p.updated = p.created
+	r.pulls[p.number] = p
+	r.tellPull("opened", p)
+	return p.number
+}
+
+func (r *Repo) pull(number int64) *pull {
+	p := r.pulls[number]
+	if p == nil {
+		panic(fmt.Sprintf("there is no pull request %d", number))
+	}
+	return p
+}
+
+// EditPull replaces title and text, and whether it is a draft.
+func (r *Repo) EditPull(number int64, title, text string, draft bool) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p := r.pull(number)
+	p.title, p.text, p.draft, p.updated = title, text, draft, r.f.tick()
+	r.tellPull("edited", p)
+}
+
+// Close closes a pull request without a merge.
+func (r *Repo) Close(number int64) { r.setPull(number, github.Closed, "closed") }
+
+// Reopen opens a closed pull request again.
+func (r *Repo) Reopen(number int64) { r.setPull(number, github.Open, "reopened") }
+
+func (r *Repo) setPull(number int64, state, action string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p := r.pull(number)
+	p.state, p.updated = state, r.f.tick()
+	r.tellPull(action, p)
+}
+
+// Merge merges a pull request in one of the ways of GitHub: merge, squash or rebase.
+func (r *Repo) Merge(number int64, how string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	p := r.pull(number)
+	at := r.branches[p.base]
+	mine, _ := r.between(p.from, p.head)
+	switch how {
+	case "merge":
+		at = r.commit(fmt.Sprintf("Merge pull request #%d from %s/%s\n\n%s", p.number, r.owner(), p.branch, p.title), p.author, []string{at, p.head}).sha
+	case "squash":
+		at = r.commit(fmt.Sprintf("%s (#%d)\n\n%s", p.title, p.number, p.text), p.author, []string{at}).sha
+	case "rebase":
+		for _, c := range mine {
+			at = r.commit(c.message, c.author, []string{at}).sha
+			r.commits[at].pulls = []int64{p.number}
+		}
+	default:
+		panic("there is no such way to merge: " + how)
+	}
+	r.commits[at].pulls = []int64{p.number}
+	r.branches[p.base] = at
+	p.state, p.merged = github.Merged, r.f.tick()
+	p.updated = p.merged
+	r.tellPull("closed", p)
+	r.tell("push", map[string]any{"ref": "refs/heads/" + p.base, "after": at})
+}
+
+// Messages
+
+// Message is a signed message, ready to be sent as often and in whatever order a
+// test wants.
+type Message struct {
+	Event     string
+	Body      []byte
+	Signature string
+}
+
+// Request makes the request with which GitHub would bring the message.
+func (m Message) Request(address string) *http.Request {
+	r, err := http.NewRequest(http.MethodPost, address, strings.NewReader(string(m.Body)))
+	if err != nil {
+		panic(err)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("User-Agent", "GitHub-Hookshot/test")
+	r.Header.Set(github.EventHeader, m.Event)
+	r.Header.Set(github.SignatureHeader, m.Signature)
+	return r
+}
+
+// Messages returns what was sent since the last time, in the order it happened.
+func (f *Fake) Messages() []Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.messages
+	f.messages = nil
+	return out
+}
+
+func (a *App) tell(event string, body map[string]any) {
+	if a.quiet {
+		return
+	}
+	body["installation"] = map[string]any{"id": a.installation}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		panic(err)
+	}
+	a.f.messages = append(a.f.messages, Message{event, raw, github.Sign(a.secret, raw)})
+}
+
+func (a *App) sees(r *Repo) bool {
+	return a.installation != 0 && (slices.Contains(a.repos, r) || a.all && strings.EqualFold(a.owner, r.owner()))
+}
+
+func (r *Repo) tell(event string, body map[string]any) {
+	for _, a := range r.f.apps {
+		if a.sees(r) && !a.paused {
+			body["repository"] = r.json()
+			a.tell(event, body)
+		}
+	}
+}
+
+func (r *Repo) tellRelease(action string, rel *release) {
+	r.tell("release", map[string]any{"action": action, "release": r.releaseJSON(rel)})
+}
+
+func (r *Repo) tellPull(action string, p *pull) {
+	r.tell("pull_request", map[string]any{"action": action, "number": p.number, "pull_request": r.pullJSON(p)})
+}
+
+// Orders returns a list in every order there is. Each result is a slice of its own.
+// Seven things have 5040 orders, so keep lists short.
+func Orders[T any](list []T) iter.Seq[[]T] {
+	return func(yield func([]T) bool) { orders(nil, list, yield) }
+}
+
+func orders[T any](begun, rest []T, yield func([]T) bool) bool {
+	if len(rest) == 0 {
+		return yield(slices.Clone(begun))
+	}
+	for i := range rest {
+		if !orders(append(slices.Clone(begun), rest[i]), slices.Delete(slices.Clone(rest), i, i+1), yield) {
+			return false
+		}
+	}
+	return true
+}
