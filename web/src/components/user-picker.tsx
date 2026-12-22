@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { useFindUser, useMembers } from "@/api/members";
-import type { User } from "@/api/types";
+import type { MemberUser } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -30,7 +30,7 @@ interface UserPickerProps extends PopupProps {
   noneLabel?: string;
   allowNone?: boolean;
   /** Limits the list, for example to agents. */
-  filter?: (user: User) => boolean;
+  filter?: (user: MemberUser) => boolean;
   disabled?: boolean;
   id?: string;
   /** Replaces the default button. It must accept a ref and click props. */

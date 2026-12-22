@@ -115,7 +115,8 @@ session is over.
   these projects. The shared wiki, workspace templates and filters without a project do not
   exist for them, and they cannot create projects.
 - An agent never has more access than its owner: its level is the lower of the two.
-- `User.email` of someone else is `null` for viewers and for limited keys and members.
+- `MemberUser.email` of someone else is `null` for viewers and for limited keys and members. Who
+  administers the server is told to nobody else, nor are the language and time zone of a person.
 
 ## Session and account
 
@@ -156,6 +157,7 @@ session is over.
 
 ```ts
 User = {id, kind: "human"|"agent", owner_id, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
+MemberUser = {id, kind: "human"|"agent", owner_id, email: string|null, name, avatar_file_id, disabled_at, created_at, updated_at}
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline"}
 Person = {id, kind: "human"|"agent", name, avatar_file_id}
@@ -236,7 +238,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 
 ```ts
 Workspace = {id, slug, name, description, standards_enabled: boolean, role: "owner"|"admin"|"member"|"viewer", created_at, updated_at}
-Member = {user: User, role, limited: boolean, project_ids: string[], joined_at}
+Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at}
 Invitation = {id, email, role, limited: boolean, project_ids: string[], invited_by, expires_at, created_at}
 Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: {event, title, key?}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
@@ -248,6 +250,8 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 - `limited: true` with `project_ids` gives a `member` or `viewer` only these projects; other
   roles cannot be limited. An invitation with `project_ids` does the same on accepting.
   Only people who manage the workspace see `limited` and `project_ids` of others.
+- `disabled_at` is there for everybody, because disabled accounts are not offered as assignees or
+  for mentions.
 - `people` has the current members and everyone else who appears there as an author,
   assignee, reporter or actor, so that names of former members can be shown. An ID that is
   `null` belongs to a deleted account.

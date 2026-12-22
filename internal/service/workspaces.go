@@ -25,12 +25,28 @@ type Workspace struct {
 	UpdatedAt        int64  `db:"updated_at" json:"updated_at"`
 }
 
+// MemberUser is what members of a workspace see of each other's accounts. Who
+// administers the server, and the language and time zone of a person, are not
+// theirs to know.
+type MemberUser struct {
+	ID           string  `db:"id" json:"id"`
+	Kind         string  `db:"kind" json:"kind"`
+	OwnerID      *string `db:"owner_id" json:"owner_id"`
+	Email        *string `db:"email" json:"email"`
+	Name         string  `db:"name" json:"name"`
+	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
+	// DisabledAt keeps such accounts out of the lists to choose people from.
+	DisabledAt *int64 `db:"disabled_at" json:"disabled_at"`
+	CreatedAt  int64  `db:"created_at" json:"created_at"`
+	UpdatedAt  int64  `db:"updated_at" json:"updated_at"`
+}
+
 type Member struct {
-	User       User     `db:"user" json:"user"`
-	Role       string   `db:"role" json:"role" enum:"owner,admin,member,viewer"`
-	Limited    bool     `db:"limited" json:"limited"`
-	ProjectIDs []string `db:"-" json:"project_ids"`
-	JoinedAt   int64    `db:"joined_at" json:"joined_at"`
+	User       MemberUser `db:"user" json:"user"`
+	Role       string     `db:"role" json:"role" enum:"owner,admin,member,viewer"`
+	Limited    bool       `db:"limited" json:"limited"`
+	ProjectIDs []string   `db:"-" json:"project_ids"`
+	JoinedAt   int64      `db:"joined_at" json:"joined_at"`
 }
 
 type Invitation struct {
@@ -282,7 +298,7 @@ func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id st
 // Members and agents
 
 const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.email AS "user.email", u.name AS "user.name",
-	u.avatar_file_id AS "user.avatar_file_id", u.locale AS "user.locale", u.time_zone AS "user.time_zone", u.is_admin AS "user.is_admin", u.disabled_at AS "user.disabled_at",
+	u.avatar_file_id AS "user.avatar_file_id", u.disabled_at AS "user.disabled_at",
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
 	FROM workspace_members wm JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ?`
 

@@ -82,6 +82,9 @@ export interface User {
   updated_at: number;
 }
 
+/** What members of a workspace see of each other's accounts. */
+export type MemberUser = Omit<User, "locale" | "time_zone" | "is_admin">;
+
 export type Provider = "google" | "github";
 
 export interface Account extends User {
@@ -199,7 +202,7 @@ export interface Workspace {
 }
 
 export interface Member {
-  user: User;
+  user: MemberUser;
   role: WorkspaceRole;
   /** Sees only project_ids. Filled in for people who manage the workspace. */
   limited: boolean;

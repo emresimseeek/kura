@@ -235,7 +235,7 @@ func (s *Service) writesSomewhere(ctx context.Context, q *store.Q, a Actor, work
 func (m membership) seesEmails() bool { return !m.Limited && workspaceLevel(m.Role) > canRead }
 
 // hideEmail removes the address of someone else unless the caller may see it.
-func (m membership) hideEmail(a Actor, u *User) {
+func (m membership) hideEmail(a Actor, u *MemberUser) {
 	if u.ID != a.UserID && !m.seesEmails() {
 		u.Email = nil
 	}
