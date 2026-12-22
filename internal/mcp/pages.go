@@ -31,7 +31,7 @@ type pageDetail struct {
 	Labels     []string  `json:"labels,omitempty"`
 	Tasks      []taskRef `json:"tasks,omitempty"`
 	LinkedFrom []pageRef `json:"linked_from,omitempty"`
-	Files      []link    `json:"files,omitempty"`
+	Files      []file    `json:"files,omitempty"`
 }
 
 // space finds a wiki by its ID.
@@ -85,8 +85,8 @@ func (c *call) wiki(ctx context.Context, in inWiki) (service.Space, error) {
 
 type inWiki struct {
 	SpaceID   string `json:"space_id,omitempty"`
-	Project   string `json:"project,omitempty" jsonschema:"the wiki of this project (key, name or ID)"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"without space_id and project, the shared wiki of this workspace"`
+	Project   string `json:"project,omitempty" jsonschema:"key, name or ID, for its wiki"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"alone, for the wiki all projects share"`
 }
 
 func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
@@ -118,7 +118,7 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 		out.LinkedFrom = append(out.LinkedFrom, pageRef{n.ID, n.Title})
 	}
 	for _, f := range p.Files {
-		out.Files = append(out.Files, link{Title: f.Name, URL: f.URL})
+		out.Files = append(out.Files, fileView(f))
 	}
 	return out, nil
 }
@@ -132,6 +132,15 @@ func written(p service.PageDetail) any {
 	}{nodeView(p.PageNode), p.SpaceID, p.Revision}
 }
 
+type version struct {
+	Revision  int64  `json:"revision"`
+	Title     string `json:"title"`
+	Author    string `json:"author,omitempty"`
+	Note      string `json:"note,omitempty"`
+	CreatedAt string `json:"created_at"`
+	Body      string `json:"body,omitempty"`
+}
+
 type onePage struct {
 	PageID string `json:"page_id"`
 }
@@ -141,7 +150,7 @@ func (t *toolset) pages() {
 		inWiki
 		Archived bool `json:"include_archived,omitempty"`
 	}
-	add(t, "list_pages", reads, "List wiki page trees. Without space_id or project, lists every wiki of the workspace.",
+	add(t, "list_pages", reads, "The tree of a wiki, to see what is written down and where a new page belongs. Without space_id or project, every wiki of the workspace. To find a page by words use search.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			var spaces []service.Space
 			if in.SpaceID != "" || in.Project != "" {
@@ -179,7 +188,7 @@ func (t *toolset) pages() {
 			}
 			return map[string]any{"wikis": out}, nil
 		})
-	add(t, "get_page", reads, "Read a wiki page as Markdown, with its linked tasks.",
+	add(t, "get_page", reads, "Read a wiki page as Markdown, with linked tasks, files and its revision.",
 		func(ctx context.Context, c *call, in onePage) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
@@ -192,11 +201,11 @@ func (t *toolset) pages() {
 		inWiki
 		Title    string  `json:"title"`
 		Body     *string `json:"body,omitempty" jsonschema:"Markdown"`
-		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"page to put it below"`
+		ParentID *string `json:"parent_page_id,omitempty" jsonschema:"page it goes below"`
 		State    *string `json:"state,omitempty" jsonschema:"draft or published"`
-		Template *string `json:"template,omitempty" jsonschema:"name or ID of a page template; get_project_standards lists them. It gives the text when there is no body"`
+		Template *string `json:"template,omitempty" jsonschema:"name or ID from get_project_standards; gives the text when there is no body"`
 	}
-	add(t, "create_page", adds, "Write a new wiki page. Goes below parent_page_id, or in the named wiki. Without state, a page that lacks a section its template requires starts as a draft, and missing in the answer names the sections.",
+	add(t, "create_page", adds, "Write down knowledge that stays useful: a decision with its reason, how something works or is done. First look for a page to update; what happened on a task is a comment there. Without state, a page that lacks a section its template requires starts as a draft, and missing names the sections.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			if deref(in.ParentID) != "" && in.SpaceID == "" && in.Project == "" {
 				parent, err := c.s.Page(ctx, c.a, *in.ParentID)
@@ -230,11 +239,11 @@ func (t *toolset) pages() {
 		Body     *string   `json:"body,omitempty" jsonschema:"the whole new text in Markdown"`
 		State    *string   `json:"state,omitempty" jsonschema:"draft or published"`
 		Archived *bool     `json:"archived,omitempty"`
-		Labels   *[]string `json:"labels,omitempty" jsonschema:"label names or IDs; replaces the whole set"`
-		Revision *int64    `json:"revision,omitempty" jsonschema:"revision you read; a title or body change is refused if it is out of date"`
+		Labels   *[]string `json:"labels,omitempty" jsonschema:"names or IDs; replaces the whole set"`
+		Revision *int64    `json:"revision,omitempty" jsonschema:"the one you read; protects changes of others to title and body"`
 		Note     *string   `json:"note,omitempty" jsonschema:"what changed in this version"`
 	}
-	add(t, "update_page", changes, "Change a wiki page. Read it first and send its revision when rewriting the text.",
+	add(t, "update_page", changes, "Change a wiki page, also to keep it true after your work. Read it first and send its revision with the whole new text.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note}
 			if in.Labels != nil {
@@ -277,14 +286,57 @@ func (t *toolset) pages() {
 	type linkPage struct {
 		TaskRef
 		PageID string `json:"page_id"`
+		Unlink bool   `json:"unlink,omitempty" jsonschema:"take the link away"`
 	}
-	add(t, "link_page_to_task", adds, "Link a wiki page and a task, so each shows the other.",
+	add(t, "link_page_to_task", changes, "Link a wiki page and a task, so each shows the other. A page or description that mentions the other is linked by itself.",
 		func(ctx context.Context, c *call, in linkPage) (any, error) {
 			d, _, err := c.task(ctx, in.TaskRef)
 			if err != nil {
 				return nil, err
 			}
+			if in.Unlink {
+				return done, c.s.UnlinkPageIssue(ctx, c.a, in.PageID, d.ID)
+			}
 			return done, c.s.LinkPageIssue(ctx, c.a, in.PageID, d.ID)
+		})
+
+	type versions struct {
+		PageID   string `json:"page_id"`
+		Revision *int64 `json:"revision,omitempty" jsonschema:"read the text of this version"`
+	}
+	add(t, "list_page_versions", reads, "Earlier versions of a wiki page: who changed it, when and why. With revision, the text of that one. restore_item brings one back.",
+		func(ctx context.Context, c *call, in versions) (any, error) {
+			p, err := c.s.Page(ctx, c.a, in.PageID)
+			if err != nil {
+				return nil, err
+			}
+			sp, err := c.space(ctx, p.SpaceID)
+			if err != nil {
+				return nil, err
+			}
+			people, err := c.people(ctx, sp.WorkspaceID)
+			if err != nil {
+				return nil, err
+			}
+			view := func(r service.Revision) version {
+				return version{r.Revision, r.Title, credited(people, r.AuthorID, r.Imported), r.Note, at(r.CreatedAt), deref(r.Body)}
+			}
+			if in.Revision != nil {
+				r, err := c.s.PageRevision(ctx, c.a, p.ID, *in.Revision)
+				if err != nil {
+					return nil, err
+				}
+				return view(r), nil
+			}
+			all, err := c.s.PageRevisions(ctx, c.a, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			out := []version{}
+			for _, r := range all {
+				out = append(out, view(r))
+			}
+			return map[string]any{"versions": out}, nil
 		})
 
 	// comments need the workspace of the page for the names of their authors.
@@ -302,10 +354,10 @@ func (t *toolset) pages() {
 		})
 	type pageComment struct {
 		PageID  string `json:"page_id"`
-		Body    string `json:"body" jsonschema:"Markdown"`
-		ReplyTo string `json:"reply_to,omitempty" jsonschema:"ID of the comment to answer"`
+		Body    string `json:"body" jsonschema:"Markdown; [@Name](/u/USER_ID) mentions someone"`
+		ReplyTo string `json:"reply_to,omitempty" jsonschema:"comment to answer"`
 	}
-	add(t, "create_page_comment", adds, "Comment on a wiki page.",
+	add(t, "create_page_comment", adds, "Ask or say something about a wiki page without changing it.",
 		func(ctx context.Context, c *call, in pageComment) (any, error) {
 			return c.addComment(ctx, "", in.PageID, in.Body, in.ReplyTo)
 		})

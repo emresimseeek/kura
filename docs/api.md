@@ -1018,17 +1018,51 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `update_task_link` | `link_id, title?, state?` | write |
 | `delete_task_link` | `link_id` | delete |
 | `duplicate_task` | `task_id, workspace?, title?` | write |
+| `update_tasks` | `task_ids` (at most 100), `workspace?, status?, priority?, assignee?, sprint?, parent?, start_date?, due_date?, add_labels?, remove_labels?, archived?` | write |
 | `update_project` | `project, workspace?, name?, description?, icon?` | write |
 | `update_time_entry` | `time_entry_id, minutes?, started_at?, note?` | write |
 | `delete_task_comment` | `comment_id` | delete |
+| `update_label` | `label` (name or ID), `workspace?, name?, color?` | write |
 | `delete_label` | `label` (name or ID), `workspace?` | delete |
 | `get_project_standards` | `project, workspace?, type?` | read |
+| `save_page_template` | `project?, workspace?, space_id?, template?, name?, body?` | write |
+| `update_sprint` | `sprint, project?, workspace?, name?, goal?, start_date?, end_date?` | write |
+| `get_sprint_report` | `project, workspace?, sprint?` | read |
+| `list_releases` | `project, workspace?, state?: planned\|released\|archived` | read |
+| `get_release` | `project, workspace?, release, draft_notes?` | read |
+| `save_release` | `project, workspace?, release?, name?, notes?, release_date?, state?: planned\|archived, add_tasks?, add_done?, remove_tasks?` | write |
+| `publish_release` | `project, workspace?, release, notes?, release_date?, add_tasks?, add_done?, move_open_to?` | write |
+| `list_page_versions` | `page_id, revision?` | read |
+| `list_filters` | `project?, workspace?` | read |
+| `save_filter` | `project?, workspace?, filter?, name?, shared?, query?` | write |
+| `list_activity` | `project?, workspace?, page_id?, before?, limit?` | read |
+| `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
+| `get_file` | `file` (address or ID), `offset?` | read |
+| `list_trash` | `workspace?` | read |
+| `restore_item` | `task_id?` or `page_id?`, `workspace?, revision?` | write |
+| `delete_item` | `kind: page\|sprint\|release\|filter\|page_template\|time_entry\|file, id` | delete |
 
-- `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears).
-  Tasks in answers have `recurrence` and, when something is missing, `missing`. `urls` of `get_task` have
-  `id` and `kind`.
-- `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from` and `start_to`.
+- `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and
+  `releases` (names or IDs, the whole set). Tasks in answers have `recurrence` and, when something is
+  missing, `missing`. `urls` of `get_task` have `id` and `kind`, `files` have `url`, `type` and `size`.
+- An answer to a write of one task has `next` when something is missing: a sentence that says which
+  inputs of `update_task` to fill, and for dates how to choose them.
+- `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,
+  `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
   `list_notifications` takes `kind`: assigned, mentioned, commented, status or due.
+- `get_project` has `transitions` when the project does not allow every change of status, each
+  `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while standards are on
+  `required_sections` and `required_fields` for each type.
+- `whoami` has `today`, the date in the time zone of the user.
+- `save_release`, `save_filter` and `save_page_template` change what `release`, `filter` or
+  `template` names, and make a new one without it.
+- `publish_release` answers `published: false` when the version was released before; then nothing
+  changed. `move_open_to` is a planned release or `none`. With it the release is
+  published in several steps, the last of which releases it, so a call that failed can be repeated.
+  `skipped` lists tasks that are not in the project.
+- `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
+  `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
+- `link_page_to_task` takes the link away with `unlink`.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - `get_project_standards` answers `{enabled, standards: [{type, body, sections: [{heading, required,
   guidance}], required_fields}], page_templates: [{id, name, body, sections}]}`. `required_fields` and
@@ -1043,6 +1077,21 @@ standard_unmet: The task is not complete. Missing sections: "Steps to reproduce"
 
 - A new task without `status` that is incomplete is created in the backlog, and `missing` tells what to
   add before it can move on.
+- Other refusals start with the code from the table of errors and say what to do next.
+
+What has no tool, and why:
+
+| Endpoints | Reason |
+|---|---|
+| `/admin/*`, `/auth/*`, `/setup`, `/invitations/*`, `/live`, everything of `/me/*` but the account and the inbox, making workspaces and agents | Need a browser session |
+| Settings, members, invitations and standards of a workspace; settings, members, statuses, types, transitions, fields and standards of a project; moving and deleting a project; permanent deletion | Need manage, which keys never have. `get_project` and `get_project_standards` read them |
+| Approving an agent or asking it again | The decision of a person |
+| Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
+| Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
+| Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |
+| Uploading files, import, export | Large contents do not belong into a tool call. A key can use the API |
+| Start page, counts of incomplete work, addresses of an issue, wiki spaces | Other tools say the same: `list_tasks` with `total`, `list_activity`, `get_task`, `list_pages` |
+| `/public/*`, calendar feed, `/instance` | Made for browsers and calendars |
 
 ## Web addresses
 

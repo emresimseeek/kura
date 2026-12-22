@@ -32,28 +32,75 @@ type named struct {
 	Type     string `json:"type,omitempty"`
 	Role     string `json:"role,omitempty"`
 	Options  any    `json:"options,omitempty"`
+	Required bool   `json:"required,omitempty"`
+	// What the standard of a type asks for, only while standards are on.
+	Sections []string `json:"required_sections,omitempty"`
+	Fields   []string `json:"required_fields,omitempty"`
+}
+
+// transition is an allowed change of status. Without From it is one from
+// everywhere.
+type transition struct {
+	From string `json:"from,omitempty"`
+	To   string `json:"to"`
+	Only string `json:"only,omitempty"`
 }
 
 type projectDetail struct {
 	project
-	Statuses []named  `json:"statuses"`
-	Types    []named  `json:"types"`
-	Fields   []named  `json:"custom_fields,omitempty"`
-	Members  []named  `json:"members,omitempty"`
-	Sprints  []sprint `json:"sprints,omitempty"`
-	SpaceID  string   `json:"wiki_space_id"`
+	Statuses []named `json:"statuses"`
+	// Transitions are there when the project does not allow every change.
+	Transitions []transition `json:"transitions,omitempty"`
+	Types       []named      `json:"types"`
+	Fields      []named      `json:"custom_fields,omitempty"`
+	Members     []named      `json:"members,omitempty"`
+	Sprints     []sprint     `json:"sprints,omitempty"`
+	Releases    []release    `json:"planned_releases,omitempty"`
+	ReleaseAuto bool         `json:"release_auto,omitempty"`
+	SpaceID     string       `json:"wiki_space_id"`
 }
 
 func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any, error) {
-	out := projectDetail{project: projectView(d.Project), Statuses: []named{}, Types: []named{}, SpaceID: d.SpaceID}
+	out := projectDetail{project: projectView(d.Project), Statuses: []named{}, Types: []named{}, SpaceID: d.SpaceID, ReleaseAuto: d.ReleaseAuto}
+	names := map[string]string{}
 	for _, s := range d.Statuses {
+		names[s.ID] = s.Name
 		out.Statuses = append(out.Statuses, named{ID: s.ID, Name: s.Name, Category: s.Category})
 	}
+	for _, t := range d.Transitions {
+		v := transition{From: names[deref(t.FromStatusID)], To: names[t.ToStatusID]}
+		if t.MinRole == "admin" {
+			v.Only = "people who manage the project"
+		}
+		out.Transitions = append(out.Transitions, v)
+	}
+	var standards []service.ProjectStandard
+	if d.StandardsEnabled {
+		var err error
+		if standards, err = c.s.ProjectStandards(ctx, c.a, d.ID); err != nil {
+			return nil, err
+		}
+	}
 	for _, t := range d.Types {
-		out.Types = append(out.Types, named{ID: t.ID, Name: t.Name, Level: t.Level})
+		v := named{ID: t.ID, Name: t.Name, Level: t.Level}
+		for _, one := range standards {
+			if one.TypeID != t.ID {
+				continue
+			}
+			for _, s := range one.Sections {
+				if s.Required {
+					v.Sections = append(v.Sections, s.Heading)
+				}
+			}
+			var err error
+			if v.Fields, err = c.inputNames(ctx, d.ID, one.Fields); err != nil {
+				return nil, err
+			}
+		}
+		out.Types = append(out.Types, v)
 	}
 	for _, f := range d.Fields {
-		v := named{ID: f.ID, Name: f.Name, Type: f.Type}
+		v := named{ID: f.ID, Name: f.Name, Type: f.Type, Required: f.Required}
 		if len(f.Options) > 0 {
 			v.Options = f.Options
 		}
@@ -77,6 +124,15 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 			out.Sprints = append(out.Sprints, sprintView(s))
 		}
 	}
+	releases, err := c.releases(ctx, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range releases {
+		if r.State == "planned" {
+			out.Releases = append(out.Releases, releaseView(r))
+		}
+	}
 	return out, nil
 }
 
@@ -97,11 +153,11 @@ func (c *call) workspaceViews(ctx context.Context) ([]workspace, error) {
 }
 
 type inWorkspace struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"workspace name or ID; needed when there are several"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"needed when there are several"`
 }
 
 func (t *toolset) directory() {
-	add(t, "whoami", reads, "Who the API key acts as, what it may do, and the workspaces it reaches.",
+	add(t, "whoami", reads, "Who you are in Kura, what your key may do, the workspaces it reaches and the date of today. Call it once when you do not know where to work.",
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			me, err := c.s.Me(ctx, c.a)
 			if err != nil {
@@ -111,7 +167,8 @@ func (t *toolset) directory() {
 			if err != nil {
 				return nil, err
 			}
-			out := map[string]any{"id": me.ID, "name": me.Name, "kind": me.Kind, "email": me.Email, "scopes": c.a.Scopes, "workspaces": spaces}
+			out := map[string]any{"id": me.ID, "name": me.Name, "kind": me.Kind, "email": me.Email, "scopes": c.a.Scopes, "workspaces": spaces,
+				"today": today(me.TimeZone)}
 			if c.a.Limited {
 				out["limited_to_project_ids"] = c.a.Projects
 			}
@@ -122,7 +179,7 @@ func (t *toolset) directory() {
 			spaces, err := c.workspaceViews(ctx)
 			return map[string]any{"workspaces": spaces}, err
 		})
-	add(t, "list_workspace_members", reads, "List people and agents of a workspace, for example to find an assignee.",
+	add(t, "list_workspace_members", reads, "People and agents of a workspace, to find an assignee or the user_id for a mention.",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -147,10 +204,10 @@ func (t *toolset) directory() {
 		})
 
 	type list struct {
-		Workspace string `json:"workspace,omitempty" jsonschema:"workspace name or ID; all workspaces when not given"`
+		Workspace string `json:"workspace,omitempty" jsonschema:"all when not given"`
 		Archived  bool   `json:"include_archived,omitempty"`
 	}
-	add(t, "list_projects", reads, "List projects with their keys and task counts.",
+	add(t, "list_projects", reads, "Projects with their keys, task counts and your access.",
 		func(ctx context.Context, c *call, in list) (any, error) {
 			all, err := c.allProjects(ctx, in.Workspace)
 			if err != nil {
@@ -165,10 +222,10 @@ func (t *toolset) directory() {
 			return map[string]any{"projects": out}, nil
 		})
 	type get struct {
-		Project   string `json:"project" jsonschema:"project key, name or ID"`
+		Project   string `json:"project" jsonschema:"key, name or ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Read a project's statuses, issue types, custom fields, members and open sprints.",
+	add(t, "get_project", reads, "Read how a project works before you write to it: statuses and allowed transitions, issue types with what a new task must have, custom fields, members, open sprints and planned releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -187,7 +244,7 @@ func (t *toolset) directory() {
 		Description *string `json:"description,omitempty"`
 		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon name"`
 	}
-	add(t, "create_project", adds, "Create a project in a workspace.",
+	add(t, "create_project", adds, "Create a project, only when asked to. Work inside an existing product belongs into its project.",
 		func(ctx context.Context, c *call, in create) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -200,13 +257,13 @@ func (t *toolset) directory() {
 			return c.projectDetail(ctx, d)
 		})
 	type edit struct {
-		Project     string  `json:"project" jsonschema:"project key, name or ID"`
+		Project     string  `json:"project" jsonschema:"key, name or ID"`
 		Workspace   string  `json:"workspace,omitempty"`
 		Name        *string `json:"name,omitempty"`
 		Description *string `json:"description,omitempty"`
 		Icon        *string `json:"icon,omitempty" jsonschema:"Lucide icon name"`
 	}
-	add(t, "update_project", changes, "Change the name, description or icon of a project you manage.",
+	add(t, "update_project", changes, "Change the name, description or icon of a project you manage. Everything else about a project is set in the web app.",
 		func(ctx context.Context, c *call, in edit) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -219,7 +276,7 @@ func (t *toolset) directory() {
 			return projectView(d.Project), nil
 		})
 
-	add(t, "list_workspace_labels", reads, "List the labels of a workspace.",
+	add(t, "list_workspace_labels", reads, "Labels of a workspace, shared by all its projects.",
 		func(ctx context.Context, c *call, in inWorkspace) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -233,7 +290,7 @@ func (t *toolset) directory() {
 		Name  string  `json:"name"`
 		Color *string `json:"color,omitempty" jsonschema:"gray, red, orange, amber, green, teal, blue, indigo, purple or pink"`
 	}
-	add(t, "create_label", adds, "Create a label in a workspace.",
+	add(t, "create_label", adds, "Create a label for the whole workspace, after list_workspace_labels shows none that fits.",
 		func(ctx context.Context, c *call, in label) (any, error) {
 			w, err := c.workspace(ctx, in.Workspace)
 			if err != nil {
@@ -241,9 +298,27 @@ func (t *toolset) directory() {
 			}
 			return c.s.CreateLabel(ctx, c.a, w.ID, service.LabelInput{Name: &in.Name, Color: in.Color})
 		})
+	type editLabel struct {
+		inWorkspace
+		Label string  `json:"label" jsonschema:"name or ID"`
+		Name  *string `json:"name,omitempty"`
+		Color *string `json:"color,omitempty"`
+	}
+	add(t, "update_label", changes, "Rename or recolor a label everywhere it is used.",
+		func(ctx context.Context, c *call, in editLabel) (any, error) {
+			w, err := c.workspace(ctx, in.Workspace)
+			if err != nil {
+				return nil, err
+			}
+			ids, err := c.labelIDs(ctx, w.ID, []string{in.Label})
+			if err != nil {
+				return nil, err
+			}
+			return c.s.UpdateLabel(ctx, c.a, ids[0], service.LabelInput{Name: in.Name, Color: in.Color})
+		})
 	type dropLabel struct {
 		inWorkspace
-		Label string `json:"label" jsonschema:"label name or ID"`
+		Label string `json:"label" jsonschema:"name or ID"`
 	}
 	add(t, "delete_label", deletes, "Delete a label from a workspace you manage, and so from every task and page. To take it off one task use detach_label_from_task.",
 		func(ctx context.Context, c *call, in dropLabel) (any, error) {

@@ -88,34 +88,112 @@ agent's name.
 
 Tasks are Kura's issues. Tools take a task ID or a key such as `NOVA-12`, and
 accept names as well as IDs for workspaces, projects, statuses, types, labels,
-sprints and people. `me` is the agent itself. Times are ISO 8601 in UTC.
+sprints, releases and people. `me` is the agent itself. Times are ISO 8601 in UTC.
 
 | Area | Tools |
 |---|---|
 | Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project` |
-| Tasks | `list_tasks`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
-| Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
+| Tasks | `list_tasks`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
+| Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `update_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
 | Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |
-| Standards | `get_project_standards` |
-| Sprints | `list_sprints`, `create_sprint`, `start_sprint`, `close_sprint` |
-| Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
-| Finding | `search`, `list_notifications` |
+| Standards and templates | `get_project_standards`, `save_page_template` |
+| Sprints | `list_sprints`, `create_sprint`, `update_sprint`, `start_sprint`, `close_sprint`, `get_sprint_report` |
+| Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
+| Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
+| Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `watch` |
+| Files, trash, deleting | `get_file`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
 change came through MCP.
 
 - Tools whose name starts with `delete_` are only listed for keys with the
-  `delete` scope. Deleting a task moves it to the trash; comments, labels, links and
-  relations are gone at once.
+  `delete` scope. Tasks and pages go to the trash, where `restore_item` finds them;
+  everything else is gone at once. `delete_item` deletes pages, sprints, releases, filters, page
+  templates, time entries and files.
 - `update_project` changes the name, description and icon, and `delete_label`
   removes a label from the whole workspace. Both need a key whose user manages the
   project or workspace.
 - `add_task_link` with `kind` `pull_request` shows the pull request on the issue
   and its card. Set its `state` with `update_task_link` when it is merged.
+- `update_tasks` makes one change to up to 100 tasks. Those that are refused are in
+  `failed` with the reason, and the others change.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`.
+  `filter` starts from a filter that somebody saved in the web app.
 - `recurrence` of `create_task` and `update_task` repeats a task after it is
   done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.
+- `get_file` shows pictures up to 2 MiB and text. It takes the address that stands in
+  a description, comment or page.
+
+Settings, members, workflow, custom fields, standards and administration have no
+tools: they are for people. [api.md](api.md) lists what else has none, and why.
+
+### How to work in Kura
+
+The server tells every agent the short form of this when it connects, so you do not
+have to repeat it in your own instructions. Add only what is special to your team.
+
+**Where things belong**
+
+| Thing | What it is for |
+|---|---|
+| Backlog | Agreed, but nobody has planned it yet. Not on the board. Every status of the category `backlog` counts |
+| Todo | Planned: somebody will take it next |
+| In progress | Somebody works on it or reviews it. "In Review" is such a status too |
+| Done | Finished and checked, with nothing left to do |
+| Epic | A goal that needs several tasks. They stand below it |
+| Task | One result that one person or agent brings |
+| Subtask | A step of a task that has its own assignee or status. For smaller steps write a checklist in the description |
+| Sprint | The tasks a team plans for fixed dates, in projects that use sprints |
+| Release | A version that you ship, and the tasks in it |
+| Wiki page | Knowledge that stays true after the task: decisions with their reasons, how something works, how something is done |
+| Comment | What happened on one task: a result, a question, why it stopped |
+
+**From start to end**
+
+1. Read the task, its comments and the pages linked to it. Read the project once: its
+   statuses, the changes of status it allows, what a new task must have, open sprints
+   and planned releases.
+2. Assign the task to yourself and set a status of the category `in_progress` before
+   you start, so that nobody else does.
+3. Put the pull request on the task as soon as it is open. When you stop, comment what you did,
+   how you checked it and what is still open.
+4. Set the review status when others can look at it. Set `done` when it is merged and nothing
+   is left, and set the state of the pull request.
+5. When another task is in the way, relate them with `blocked_by`. When a person has to
+   decide, ask in a comment and mention them: `[@Name](/u/USER_ID)`. The task
+   keeps its status, unless you give it back: then remove yourself and move it to `todo`.
+
+**New tasks**
+
+- Search first. Two tasks for one thing cost more than one that is a little too large.
+- The title says the result, and the description is clear to somebody who was not there.
+- What nobody has planned belongs in the backlog. Name that status: without one, a complete
+  task counts as planned.
+- Give a start and a due date. A project can require both; `get_project` then has
+  `start_date` and `due_date` in `required_fields` of the type. Choose them honestly: the
+  start is the day work can begin, the due date is that day plus a real
+  estimate. Both days count. When the plan changes, move the dates instead of letting them pass.
+- `missing` in an answer names what the project still asks for, and `next` says how to add it.
+
+**Pages or comments**
+
+Write a page when somebody will need it after the task is closed, and ask first whether a page
+already covers it. A page that is no longer true does harm, so correct it as part of
+the work that changed the facts. `update_page` takes the whole text and the `revision` you read, so that
+you do not write over the changes of others; `list_page_versions` has the earlier ones.
+
+**Releases**
+
+1. Plan a version with `save_release` and its `add_tasks`, or put its name into `releases`
+   of a task afterwards. Where
+   `release_auto` is on, finished tasks that are in no release join the next planned one by themselves.
+2. `get_release` shows what is in it and what is still open.
+3. Call `publish_release` when the version is out, not before. It finds the planned
+   release with this name or makes one, adds `add_tasks`, and with `add_done` every finished
+   task that is in no release. `move_open_to` moves what is not finished to
+   another planned release. Without `notes` they are made from the finished tasks.
+   Calling it again with the same name changes nothing.
 
 ### Work with standards
 
@@ -126,15 +204,16 @@ does. When it is `false`, nothing below is refused or marked, and `body` in
 `get_project_standards` is only a text to start from. When it is `true`, the
 server holds everyone to it, people and agents, in the web app, the API and MCP.
 
-1. Read `get_project_standards` before you write a task or page. For each type
-   it has the text to start from (`body`), the sections with their guidance, and
+1. `get_project` names what each type requires. Read `get_project_standards` before
+   you write a description or page. For each type it has the text to start from (`body`), the sections with their guidance, and
    `required_fields` with the names of the inputs. `page_templates` has the same
    for pages.
 2. Write each required section in `description` as a Markdown heading with your
    own text below it. A copy of the guidance does not count. Set the required
    fields in the same call.
 3. Look at `missing` in the answer. When it is absent, nothing is missing.
-   Otherwise it lists each `section`, `field` or `custom_field` by name.
+   Otherwise it lists each `section`, `field` or `custom_field` by name, and `next`
+   says how to add them.
 
 | What you do | What the server does with an incomplete one |
 |---|---|

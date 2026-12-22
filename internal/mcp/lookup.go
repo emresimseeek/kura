@@ -20,6 +20,7 @@ type call struct {
 	names      map[string]map[string]string
 	labelList  map[string][]service.Label
 	sprintList map[string][]service.Sprint
+	shipList   map[string][]service.Release
 	full       map[string]service.ProjectDetail
 }
 
@@ -289,6 +290,42 @@ func (c *call) sprintID(ctx context.Context, projectID, ref string) (string, err
 	return s.ID, err
 }
 
+func (c *call) releases(ctx context.Context, projectID string) ([]service.Release, error) {
+	if out, ok := c.shipList[projectID]; ok {
+		return out, nil
+	}
+	out, err := c.s.Releases(ctx, c.a, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if c.shipList == nil {
+		c.shipList = map[string][]service.Release{}
+	}
+	c.shipList[projectID] = out
+	return out, nil
+}
+
+// release finds a release of a project by ID or name.
+func (c *call) release(ctx context.Context, projectID, ref string) (service.Release, error) {
+	all, err := c.releases(ctx, projectID)
+	if err != nil {
+		return service.Release{}, err
+	}
+	return pick("release", ref, all, func(r service.Release) (string, []string) { return r.ID, []string{r.Name} })
+}
+
+func (c *call) releaseIDs(ctx context.Context, projectID string, refs []string) ([]string, error) {
+	out := []string{}
+	for _, ref := range refs {
+		r, err := c.release(ctx, projectID, ref)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r.ID)
+	}
+	return out, nil
+}
+
 func statusKeys(s service.Status) (string, []string) { return s.ID, []string{s.Name, s.Slug} }
 
 func typeKeys(t service.IssueType) (string, []string) { return t.ID, []string{t.Name} }
@@ -318,6 +355,15 @@ func atPtr(ms *int64) string {
 		return ""
 	}
 	return at(*ms)
+}
+
+// today is the date where someone is, or in UTC when the zone is not known.
+func today(zone string) string {
+	at, err := time.LoadLocation(zone)
+	if err != nil {
+		at = time.UTC
+	}
+	return time.Now().In(at).Format(time.DateOnly)
 }
 
 // when reads an ISO 8601 time into milliseconds.

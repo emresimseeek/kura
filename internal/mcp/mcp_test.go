@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"log/slog"
 	"maps"
@@ -113,6 +115,11 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 			"link_id":       must(s.AddIssueURL(ctx, a, one.ID, service.IssueURLInput{URL: "https://example.com/one"}))(t).ID,
 			"relation_id":   must(s.LinkIssue(ctx, a, one.ID, "blocks", two.ID))(t).ID,
 			"time_entry_id": must(s.AddTime(ctx, a, one.ID, service.TimeInput{Seconds: ptr(int64(60))}))(t).ID,
+			"release":       must(s.CreateRelease(ctx, a, w.p.ID, service.ReleaseInput{Name: ptr("1.0")}))(t).Name,
+			"task_ids":      []string{"NOVA-1", two.ID},
+			"file":          must(s.AddFile(ctx, a, one.ID, "", "log.txt", strings.NewReader("All is well")))(t).URL,
+			"kind":          "time_entry",
+			"id":            must(s.AddTime(ctx, a, one.ID, service.TimeInput{Seconds: ptr(int64(60))}))(t).ID,
 		}
 		fn(t, w)
 	})
@@ -123,6 +130,9 @@ var extra = map[string]map[string]any{
 	"create_time_entry": {"minutes": 5}, "update_time_entry": {"note": "changed"}, "update_task": {"title": "Changed"}, "update_page": {"body": "Changed"},
 	"update_task_comment": {"body": "Changed"}, "update_task_link": {"title": "Changed"}, "update_project": {"description": "Changed"},
 	"move_task": {"after_task_id": ""}, "create_page": {"project": "NOVA"},
+	"update_tasks": {"priority": "high"}, "update_label": {"color": "red"}, "update_sprint": {"goal": "Changed"}, "save_release": {"name": "2.0"},
+	"save_filter": {"project": "NOVA", "name": "Mine"}, "save_page_template": {"project": "NOVA", "name": "Meeting"},
+	"watch": {"task_id": "NOVA-1"}, "restore_item": {"task_id": "NOVA-1"},
 }
 
 func (w *world) argsFor(tool *sdk.Tool) map[string]any {
@@ -167,7 +177,8 @@ func TestEveryTool(t *testing.T) {
 			}
 			if len(args) > 0 && tool.Name != "search" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
 				text, ok := limited.call(tool.Name, args)
-				if ok || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
+				// A change of several tasks says for each what is wrong with it.
+				if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
 					t.Errorf("a key for another project: %s says %s", tool.Name, text)
 				}
 			}
@@ -194,7 +205,7 @@ func TestEveryTool(t *testing.T) {
 // last orders the tools so that everything is still there when it is needed.
 func last(name string) int {
 	return slices.Index([]string{"start_sprint", "close_sprint", "detach_label_from_task", "delete_label", "delete_task_comment", "delete_task_link",
-		"delete_task_relation", "delete_task"}, name)
+		"delete_task_relation", "delete_item", "delete_task"}, name)
 }
 
 func TestBatchLimit(t *testing.T) {
@@ -203,10 +214,16 @@ func TestBatchLimit(t *testing.T) {
 		must(token, err)(t)
 		key := must(w.KeyActor(t.Context(), token, "mcp", ""))(t)
 		h := Handler(w.Service, func(context.Context) service.Actor { return key })
-		for n, want := range map[int]int{maxBatch: 200, maxBatch + 1: 400} {
+		const ping, read = `"method":"ping"`, `"method":"tools/call","params":{"name":"get_file","arguments":{"file":"none"}}`
+		for _, tc := range []struct {
+			n      int
+			method string
+			want   int
+		}{{maxBatch, ping, 200}, {maxBatch + 1, ping, 400}, {maxBatchFiles, read, 200}, {maxBatchFiles + 1, read, 400}} {
+			n, want := tc.n, tc.want
 			calls := make([]string, n)
 			for i := range calls {
-				calls[i] = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"ping"}`, i+1)
+				calls[i] = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, i+1, tc.method)
 			}
 			r := httptest.NewRequest("POST", "/mcp", strings.NewReader(" ["+strings.Join(calls, ",")+"]"))
 			r.Header.Set("Content-Type", "application/json")
@@ -216,6 +233,133 @@ func TestBatchLimit(t *testing.T) {
 			if rec.Code != want {
 				t.Errorf("%d messages: got %d %.200s, want %d", n, rec.Code, rec.Body, want)
 			}
+		}
+	})
+}
+
+// Every agent pays for the definitions in every session.
+func TestDefinitionsStaySmall(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write", "delete"}})
+		size := len(must(json.Marshal(c.tools()))(t))
+		if t.Logf("%d bytes of tools, %d of instructions", size, len(instructions)); size > 48_000 || len(instructions) > 3_000 {
+			t.Error("the definitions have become too large. Make texts shorter or put tools together")
+		}
+	})
+}
+
+func TestReleasesThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		use := func(name string, args map[string]any, want ...string) {
+			t.Helper()
+			text, ok := c.call(name, args)
+			text = strings.ReplaceAll(text, `\"`, `"`)
+			for _, part := range want {
+				ok = ok && strings.Contains(text, part)
+			}
+			if !ok {
+				t.Errorf("%s says %s, want %v", name, text, want)
+			}
+		}
+		use("save_release", map[string]any{"project": "NOVA", "name": "2.0", "add_tasks": []string{"NOVA-1", "NOVA-2", "NOVA-99"}}, `"task_count":2`, `"skipped":["NOVA-99"]`)
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, `"releases":["2.0"]`)
+		use("list_tasks", map[string]any{"project": "NOVA", "release": "2.0"}, `"total":2`)
+		use("list_tasks", map[string]any{"project": "NOVA", "release": "none"}, `"total":0`)
+		use("update_task_status", map[string]any{"task_id": "NOVA-1", "status": "Done"})
+		use("get_release", map[string]any{"project": "NOVA", "release": "2.0", "draft_notes": true}, `"done_count":1`, "NOVA-1 One")
+
+		if text, ok := c.call("publish_release", map[string]any{"project": "NOVA", "release": "2.0", "move_open_to": "2.0"}); ok || !strings.Contains(text, "another planned release") {
+			t.Errorf("moving open tasks to the same release: %s", text)
+		}
+		publish := map[string]any{"project": "NOVA", "release": "2.0", "move_open_to": "1.0"}
+		use("publish_release", publish, `"state":"released"`, `"published":true`, `"task_count":1`)
+		use("publish_release", publish, `"published":false`, `"task_count":1`)
+		use("get_release", map[string]any{"project": "NOVA", "release": "1.0"}, "NOVA-2")
+		use("publish_release", map[string]any{"project": "NOVA", "release": "3.0"}, `"published":true`)
+		use("update_task", map[string]any{"task_id": "NOVA-2", "releases": []string{}})
+		use("list_tasks", map[string]any{"project": "NOVA", "release": "1.0"}, `"total":0`)
+	})
+}
+
+func TestSavedFilterThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		if text, ok := c.call("save_filter", map[string]any{"project": "NOVA", "name": "Urgent work", "query": map[string]string{"priority": "urgent,high", "view": "list"}}); !ok {
+			t.Fatal(text)
+		}
+		must(w.UpdateIssue(t.Context(), w.owner, "NOVA-2", service.IssueInput{Priority: ptr("high")}))(t)
+		for _, tc := range []struct {
+			args map[string]any
+			want string
+		}{{map[string]any{}, "NOVA-2"}, {map[string]any{"priority": "none"}, "NOVA-1"}} {
+			tc.args["filter"] = "urgent work"
+			if text, ok := c.call("list_tasks", tc.args); !ok || !strings.Contains(text, tc.want) || !strings.Contains(text, `total\":1`) {
+				t.Errorf("list_tasks with %v says %s", tc.args, text)
+			}
+		}
+	})
+}
+
+func TestUpdateTasks(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		text, ok := c.call("update_tasks", map[string]any{"task_ids": []string{"NOVA-1", "NOVA-2", "NOVA-99"}, "due_date": "2031-01-01", "add_labels": []string{"Urgent"}})
+		if !ok || !strings.Contains(text, `changed\":2`) || !strings.Contains(text, "NOVA-99") {
+			t.Errorf("update_tasks says %s", text)
+		}
+		is := must(w.Issue(t.Context(), w.owner, "NOVA-2"))(t)
+		if is.DueDate == nil || *is.DueDate != "2031-01-01" || len(is.LabelIDs) != 1 {
+			t.Errorf("the task is %+v", is.Issue)
+		}
+		if text, ok := c.call("update_tasks", map[string]any{"task_ids": []string{"NOVA-1"}}); ok || !strings.Contains(text, "Say what to change") {
+			t.Errorf("nothing to change: %s", text)
+		}
+	})
+}
+
+// A new task without the dates its project requires gets a request for them,
+// and the project says so before.
+func TestRequiredDates(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx, on := t.Context(), true
+		must(w.UpdateWorkspace(ctx, w.owner, w.ws, service.WorkspaceInput{StandardsEnabled: &on}))(t)
+		must(w.SetProjectStandard(ctx, w.owner, w.p.ID, w.p.Types[1].ID, service.StandardInput{Fields: &[]string{"start_date", "due_date"}}))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
+		if text, ok := c.call("get_project", map[string]any{"project": "NOVA"}); !ok || !strings.Contains(text, `required_fields\":[\"start_date\",\"due_date\"]`) {
+			t.Errorf("get_project says %s", text)
+		}
+		fresh := map[string]any{"project": "NOVA", "title": "New"}
+		if text, ok := c.call("create_task", fresh); !ok || !strings.Contains(text, "set start_date, due_date") || !strings.Contains(text, "real estimate") {
+			t.Errorf("create_task without dates says %s", text)
+		}
+		fresh["start_date"], fresh["due_date"] = "2031-01-01", "2031-01-03"
+		if text, ok := c.call("create_task", fresh); !ok || strings.Contains(text, "missing") || strings.Contains(text, "next") {
+			t.Errorf("create_task with dates says %s", text)
+		}
+	})
+}
+
+func TestGetFile(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read"}})
+		text, ok := c.call("get_file", map[string]any{"file": w.args["file"]})
+		if !ok || !strings.Contains(text, "All is well") {
+			t.Errorf("a text: %s", text)
+		}
+		var picture bytes.Buffer
+		must(0, png.Encode(&picture, image.NewGray(image.Rect(0, 0, 2, 2))))(t)
+		shot := must(w.AddFile(t.Context(), w.owner, "NOVA-1", "", "shot.png", &picture))(t)
+		res := must(c.CallTool(t.Context(), &sdk.CallToolParams{Name: "get_file", Arguments: map[string]any{"file": shot.URL + "#width=320"}}))(t)
+		if img, ok := res.Content[0].(*sdk.ImageContent); !ok || img.MIMEType != "image/png" || len(img.Data) == 0 {
+			t.Errorf("a picture: %+v", res.Content[0])
+		}
+		large := must(w.AddFile(t.Context(), w.owner, "NOVA-1", "", "large.txt", strings.NewReader(strings.Repeat("a", maxFileText)+"end")))(t)
+		if text, _ := c.call("get_file", map[string]any{"file": large.ID}); !strings.Contains(text, fmt.Sprintf(`next_offset\":%d`, maxFileText)) {
+			t.Errorf("the first part ends with %s", text[len(text)-100:])
+		}
+		if text, _ := c.call("get_file", map[string]any{"file": large.ID, "offset": maxFileText}); !strings.Contains(text, `text\":\"end`) || strings.Contains(text, "next_offset") {
+			t.Errorf("the last part is %s", text)
 		}
 	})
 }

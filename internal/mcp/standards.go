@@ -44,6 +44,63 @@ func (c *call) gaps(ctx context.Context, projectID string, missing []service.Sta
 	return out, nil
 }
 
+// inputNames turns the fields of a standard into names of inputs, and custom
+// fields into their own names.
+func (c *call) inputNames(ctx context.Context, projectID string, fields []string) ([]string, error) {
+	out := []string{}
+	for _, name := range fields {
+		if id, custom := strings.CutPrefix(name, customField); custom {
+			var err error
+			if name, err = c.fieldName(ctx, projectID, id); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, firstOf(inputs[name], name))
+	}
+	return out, nil
+}
+
+// aboutDates says how to choose dates, where one of them is missing.
+const aboutDates = " Choose dates you believe in: start_date is the day work can begin, due_date that day plus a real estimate."
+
+// nextStep tells how to add what a task lacks, or is empty.
+func nextStep(t task) string {
+	var fields, custom, sections []string
+	dates := false
+	for _, m := range t.Missing {
+		switch m.Kind {
+		case "section":
+			sections = append(sections, `"`+m.Name+`"`)
+		case "custom_field":
+			custom = append(custom, `"`+m.Name+`"`)
+		default:
+			fields = append(fields, m.Name)
+			dates = dates || strings.HasSuffix(m.Name, "_date")
+		}
+	}
+	var todo []string
+	if len(fields) > 0 {
+		todo = append(todo, "set "+strings.Join(fields, ", "))
+	}
+	if len(custom) > 0 {
+		todo = append(todo, "set custom_fields "+strings.Join(custom, ", "))
+	}
+	if len(sections) > 0 {
+		todo = append(todo, "write "+strings.Join(sections, ", ")+" in description, each as a Markdown heading with your own text below it")
+	}
+	if len(todo) == 0 {
+		return ""
+	}
+	out := "This task is not complete. Use update_task on " + t.Key + " now: " + strings.Join(todo, "; ") + "."
+	if dates {
+		out += aboutDates
+	}
+	if t.Category == "backlog" {
+		out += " Until then it has to stay in the backlog. If it is planned, set the status in the same call."
+	}
+	return out
+}
+
 // fieldName is the ID itself when the field is gone.
 func (c *call) fieldName(ctx context.Context, projectID, id string) (string, error) {
 	p, err := c.fullProject(ctx, projectID)
@@ -165,6 +222,9 @@ func unmet(tool, message string, missing []service.StandardMissing) error {
 	default:
 		b.WriteString(" with update_task, which can also make this change in the same call.")
 	}
+	if slices.Contains(fields, "start_date") || slices.Contains(fields, "due_date") {
+		b.WriteString(aboutDates)
+	}
 	b.WriteString(" get_project_standards has the full standard.")
 	return errors.New(b.String())
 }
@@ -208,12 +268,21 @@ func sectionViews(sections []service.StandardSection) []sectionView {
 	return out
 }
 
+type pageTemplate struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// ProjectID is empty for a template of the whole workspace.
+	ProjectID string        `json:"project_id,omitempty"`
+	Body      string        `json:"body"`
+	Sections  []sectionView `json:"sections"`
+}
+
 func (t *toolset) standards() {
 	type ask struct {
 		inProject
-		Type string `json:"type,omitempty" jsonschema:"issue type name or ID; all types when not given"`
+		Type string `json:"type,omitempty" jsonschema:"name or ID; all types when not given"`
 	}
-	add(t, "get_project_standards", reads, "Read what a complete task or page of a project has: the text to start from, its sections with their guidance, and the required fields. Read it before you write a task or page. When enabled is false, nothing is checked and it is only a suggestion.",
+	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, and the page templates. Read it before you write a description or a page. When enabled is false, nothing is checked and it is only a suggestion.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -241,31 +310,52 @@ func (t *toolset) standards() {
 				if i < 0 || (only != "" && only != one.TypeID) {
 					continue
 				}
-				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), []string{}}
-				for _, name := range one.Fields {
-					if id, custom := strings.CutPrefix(name, customField); custom {
-						if name, err = c.fieldName(ctx, p.ID, id); err != nil {
-							return nil, err
-						}
-					}
-					v.Fields = append(v.Fields, firstOf(inputs[name], name))
+				fields, err := c.inputNames(ctx, p.ID, one.Fields)
+				if err != nil {
+					return nil, err
 				}
+				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), fields}
 				standards = append(standards, v)
 			}
 			templates, err := c.templates(ctx, p.WorkspaceID, p.ID)
 			if err != nil {
 				return nil, err
 			}
-			type template struct {
-				ID       string        `json:"id"`
-				Name     string        `json:"name"`
-				Body     string        `json:"body"`
-				Sections []sectionView `json:"sections"`
-			}
-			pages := []template{}
+			pages := []pageTemplate{}
 			for _, t := range templates {
-				pages = append(pages, template{t.ID, t.Name, t.Body, sectionViews(t.Sections)})
+				pages = append(pages, pageTemplate{t.ID, t.Name, deref(t.ProjectID), t.Body, sectionViews(t.Sections)})
 			}
 			return map[string]any{"enabled": p.StandardsEnabled, "standards": standards, "page_templates": pages}, nil
+		})
+
+	type save struct {
+		inWiki
+		Template *string `json:"template,omitempty" jsonschema:"name or ID of the one to change; absent makes a new one"`
+		Name     *string `json:"name,omitempty"`
+		Body     *string `json:"body,omitempty" jsonschema:"Markdown with headings; the text below a heading says what to write there"`
+	}
+	add(t, "save_page_template", changes, "Make or change a page template, when pages of one kind keep getting the same headings. Only people can make headings required.",
+		func(ctx context.Context, c *call, in save) (any, error) {
+			sp, err := c.wiki(ctx, in.inWiki)
+			if err != nil {
+				return nil, err
+			}
+			input := service.TemplateInput{Name: in.Name, Body: in.Body}
+			var out service.Template
+			if deref(in.Template) == "" {
+				if in.Name == nil {
+					return nil, refuse("Give name for a new template, or template to change one")
+				}
+				input.ProjectID = sp.ProjectID
+				out, err = c.s.CreateTemplate(ctx, c.a, sp.WorkspaceID, input)
+			} else {
+				if out, err = c.template(ctx, sp, *in.Template); err == nil {
+					out, err = c.s.UpdateTemplate(ctx, c.a, out.ID, input, nil)
+				}
+			}
+			if err != nil {
+				return nil, err
+			}
+			return pageTemplate{out.ID, out.Name, deref(out.ProjectID), out.Body, sectionViews(out.Sections)}, nil
 		})
 }

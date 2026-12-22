@@ -243,6 +243,18 @@ func (w *world) everyTool(t *testing.T, way string) {
 	sprints := objects(m.use(t, "list_sprints", obj{"project": key})["sprints"])
 	same(t, "sprints", []any{str(find(sprints, "name", "One"), "state"), num(find(sprints, "name", "Two"), "task_count")}, []any{"closed", 1})
 
+	m.use(t, "update_sprint", obj{"project": key, "sprint": "Two", "goal": "Ship it"})
+	same(t, "burndown", m.use(t, "get_sprint_report", obj{"project": key, "sprint": "Two"})["sprint"].(obj)["goal"], "Ship it")
+	same(t, "velocity", len(objects(m.use(t, "get_sprint_report", obj{"project": key})["velocity"])), 1)
+
+	// Releases.
+	m.use(t, "save_release", obj{"project": key, "name": "1.0", "add_tasks": []string{ref}})
+	same(t, "releases", pluck(objects(m.use(t, "list_releases", obj{"project": key})["releases"]), "name"), []string{"1.0"})
+	same(t, "tasks of the release", pluck(objects(m.use(t, "get_release", obj{"project": key, "release": "1.0"})["tasks"]), "key"), []string{ref})
+	shipped := m.use(t, "publish_release", obj{"project": key, "release": "1.0", "add_tasks": []string{str(two, "key")}})
+	same(t, "a published release", []any{shipped["state"], shipped["published"], num(shipped, "task_count")}, []any{"released", true, 2})
+	same(t, "publishing again", m.use(t, "publish_release", obj{"project": key, "release": "1.0"})["published"], false)
+
 	// Wiki.
 	page := m.use(t, "create_page", obj{"project": key, "title": "Handbook", "body": "About zebras"})
 	below := m.use(t, "create_page", obj{"title": "Below", "parent_page_id": page["id"]})
@@ -257,7 +269,29 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.use(t, "create_page_comment", obj{"page_id": page["id"], "body": "Good"})
 	same(t, "comments of a page", len(objects(m.use(t, "list_page_comments", obj{"page_id": page["id"]})["comments"])), 1)
 
+	versions := objects(m.use(t, "list_page_versions", obj{"page_id": page["id"]})["versions"])
+	same(t, "the first version", m.use(t, "list_page_versions", obj{"page_id": page["id"], "revision": versions[len(versions)-1]["revision"]})["body"], "About zebras")
+	template := m.use(t, "save_page_template", obj{"project": key, "name": "Meeting", "body": "## Decisions\n"})
+	m.use(t, "delete_item", obj{"kind": "page", "id": below["id"]})
+	same(t, "trash", pluck(objects(m.use(t, "list_trash", nil)["pages"]), "id"), []string{id(below)})
+	m.use(t, "restore_item", obj{"page_id": below["id"]})
+	for kind, item := range map[string]obj{"page_template": template, "time_entry": {"id": entry}, "release": shipped, "sprint": find(sprints, "name", "Two")} {
+		m.use(t, "delete_item", obj{"kind": kind, "id": item["id"]})
+	}
+
 	// The rest.
+	same(t, "update_tasks", num(m.use(t, "update_tasks", obj{"task_ids": []any{ref, two["key"]}, "priority": "low"}), "changed"), 2)
+	m.use(t, "create_label", obj{"name": label})
+	m.use(t, "update_label", obj{"label": label, "color": "red"})
+	m.use(t, "save_filter", obj{"project": key, "name": "Low", "query": obj{"priority": "low"}})
+	same(t, "filters", pluck(objects(m.use(t, "list_filters", obj{"project": key})["filters"]), "name"), []string{"Low"})
+	same(t, "tasks of the filter", num(m.use(t, "list_tasks", obj{"filter": "Low"}), "total"), 2)
+	if len(objects(m.use(t, "list_activity", obj{"project": key, "limit": 5})["activity"])) != 5 {
+		t.Error("list_activity does not have five entries")
+	}
+	m.use(t, "watch", obj{"page_id": page["id"], "stop": true})
+	same(t, "watching", boss.getPage(t, id(page))["watching"], false)
+	m.refused(t, "not_found", "get_file", obj{"file": "/api/v1/files/none"})
 	same(t, "search", str(objects(m.use(t, "search", obj{"query": "giraffes", "project": key})["results"])[0], "id"), page["id"])
 	w.callers[wsAdmin].must(t, "PATCH", issuePath(two), obj{"assignee_id": boss.id})
 	news := objects(m.use(t, "list_notifications", obj{"kind": "assigned"})["notifications"])

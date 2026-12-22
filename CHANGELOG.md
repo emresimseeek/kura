@@ -18,6 +18,11 @@ All notable changes are listed here. The format follows
   issue or page, with what result, from which address and program. Only the person the key belongs to
   can read it, and nothing that was sent or answered is kept. It is in the API for now.
 - Name, projects and expiry of an API key can be changed without a new secret, in the API.
+- MCP tools for releases, several tasks at once, saved filters, sprint reports, page versions,
+  page templates, activity, watching, files, the trash and restoring. Tasks take `releases`, and
+  `list_tasks` finds them by release, saved filter and time of change.
+- The MCP server tells agents how to work in Kura: what backlog, sprint, release, wiki and
+  comments are for, what to do when work starts, ends or is blocked, and to plan new tasks with honest dates.
 
 ### Changed
 
@@ -27,6 +32,8 @@ All notable changes are listed here. The format follows
   on it. It opens with what the list knows, and nothing moves when the rest arrives.
 - A change by somebody else updates that one issue instead of loading every list again, and
   boards with many cards scroll without stutter.
+- `get_project` shows agents what a new task must have, the changes of status it allows and the
+  planned releases. Answers and refusals of tools say what to do next.
 - A release gets the day as its date and a list of its finished issues as its notes when it is
   released without them.
 - The content stands as a panel beside the sidebar. The window itself never scrolls: toolbars, tabs

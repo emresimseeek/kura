@@ -41,6 +41,10 @@ func Proxy(ctx context.Context, address, key, version string) error {
 	defer session.Close()
 
 	options := &sdk.ServerOptions{Instructions: instructions}
+	if hello := session.InitializeResult(); hello != nil && hello.Instructions != "" {
+		// They go with the tools of the server, which can be of another version.
+		options.Instructions = hello.Instructions
+	}
 	server := sdk.NewServer(&sdk.Implementation{Name: "kura", Version: version}, options)
 	forward := func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		params := &sdk.CallToolParams{Name: req.Params.Name}
