@@ -163,6 +163,7 @@ export const common = {
   "palette.actions": "Actions",
   "palette.go": "Go to",
   "palette.newIssue": "New issue",
+  "palette.newIssueTitled": "New issue “{title}”",
   "palette.issue": "Issue",
   "palette.page": "Page",
   "palette.comment": "Comment",

@@ -51,7 +51,7 @@ import { themeIcons } from "./user-menu";
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onNewIssue: () => void;
+  onNewIssue: (title?: string) => void;
 }
 
 export function CommandPalette({ open, onOpenChange, onNewIssue }: CommandPaletteProps) {
@@ -87,7 +87,7 @@ interface PaletteContentProps {
   onClose: () => void;
   /** For actions that go on where the focus was before. */
   onCloseThen: (run: () => void) => void;
-  onNewIssue: () => void;
+  onNewIssue: (title?: string) => void;
 }
 
 function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProps) {
@@ -96,6 +96,10 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const issueActions = useIssueActions(issues).flat();
   const [text, setText] = useState("");
   const query = useDebounced(text.trim());
+  // What is typed can be the title of a new issue, unless it only looks for the command.
+  const typed = text.trim();
+  const isCommand = commandFilter(t("common.palette.newIssue"), typed) > 0;
+  const title = isCommand || typed.length < 2 ? "" : typed;
   const workspace = useWorkspace();
   const access = useWorkspaceAccess(workspace);
   const { projectKey } = useParams({ strict: false });
@@ -231,12 +235,26 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
           </CommandGroup>
         )}
         {access.write && (
-          <CommandGroup heading={t("common.palette.actions")}>
-            {item(
-              t("common.palette.newIssue"),
-              <SquarePen aria-hidden="true" />,
-              onNewIssue,
-              "newIssue",
+          <CommandGroup heading={t("common.palette.actions")} forceMount={title !== ""}>
+            {title ? (
+              <CommandItem
+                value="new-issue-with-title"
+                forceMount
+                onSelect={() => {
+                  onClose();
+                  onNewIssue(title);
+                }}
+              >
+                <SquarePen aria-hidden="true" />
+                <span className="truncate">{t("common.palette.newIssueTitled", { title })}</span>
+              </CommandItem>
+            ) : (
+              item(
+                t("common.palette.newIssue"),
+                <SquarePen aria-hidden="true" />,
+                () => onNewIssue(),
+                "newIssue",
+              )
             )}
           </CommandGroup>
         )}

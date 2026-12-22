@@ -26,18 +26,18 @@ function WorkspaceShell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const canWrite = canWriteWorkspace(workspace);
 
-  const newIssue = () => {
+  const newIssue = (title?: string) => {
     const project = projects.data?.find((item) => item.key === projectKey);
-    void openNewIssue({ projectId: project?.id });
+    void openNewIssue({ projectId: project?.id, title });
   };
 
   useShortcut("palette", () => setPaletteOpen((open) => !open));
-  useShortcut("newIssue", newIssue, { enabled: canWrite });
+  useShortcut("newIssue", () => newIssue(), { enabled: canWrite });
 
   return (
     <>
       <Frame
-        sidebar={<Sidebar onSearch={() => setPaletteOpen(true)} onNewIssue={newIssue} />}
+        sidebar={<Sidebar onSearch={() => setPaletteOpen(true)} onNewIssue={() => newIssue()} />}
         aside={<IssuePanelHost />}
       >
         {/* Another workspace starts with fresh screens. */}

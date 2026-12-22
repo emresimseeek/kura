@@ -33,7 +33,8 @@ let defaults: NewIssueOptions | null = null;
 
 /**
  * What new issues start with on the current screen, for example the active sprint on its board.
- * Used when the dialog is opened for the same project and with nothing else, as the key C does.
+ * Used when the dialog is opened for the same project and with nothing but a title, as the key C
+ * and the command menu do.
  */
 export function useNewIssueDefaults(next: NewIssueOptions | null) {
   useEffect(() => {
@@ -46,9 +47,9 @@ export function useNewIssueDefaults(next: NewIssueOptions | null) {
 
 /** Opens the "new issue" dialog. Resolves with the issue, or null when it was cancelled. */
 export function openNewIssue(options: NewIssueOptions = {}): Promise<Issue | null> {
-  const { projectId, ...rest } = options;
+  const { projectId, title, ...rest } = options;
   const plain = Object.values(rest).every((value) => value === undefined);
-  const start = plain && defaults?.projectId === projectId ? { ...defaults } : options;
+  const start = plain && defaults?.projectId === projectId ? { ...defaults, title } : options;
   return new Promise((resolve) => opener({ options: start, resolve }));
 }
 

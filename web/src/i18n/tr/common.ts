@@ -165,6 +165,7 @@ export const common: Translation<typeof english> = {
   "palette.actions": "İşlemler",
   "palette.go": "Git",
   "palette.newIssue": "Yeni issue",
+  "palette.newIssueTitled": "Yeni issue: “{title}”",
   "palette.issue": "Issue",
   "palette.page": "Sayfa",
   "palette.comment": "Yorum",
