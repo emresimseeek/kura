@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { GitBoxIssue, GitComment } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { RelativeTime } from "@/components/relative-time";
+import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -72,4 +73,26 @@ export function OutsideComment({
 /** Below the comments that wait, when a stranger wrote more than there is room for. */
 export function MoreComments() {
   return <li className="text-muted-foreground">{t("git.box.moreComments")}</li>;
+}
+
+/** Above the buttons, when what is read is not what GitHub or the box has now. */
+export function Notice({
+  text,
+  action,
+  onAction,
+}: {
+  text: string;
+  action: string;
+  onAction: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <p role="status" className="min-w-0">
+        {text}
+      </p>
+      <Button type="button" variant="outline" size="sm" onClick={onAction}>
+        {action}
+      </Button>
+    </div>
+  );
 }

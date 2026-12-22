@@ -18,7 +18,8 @@ All notable changes are listed here. The format follows
 - Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
   somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there.
   No list, search, export, key or agent sees them before, and later changes to them wait again. At most 50 comments
-  wait for each issue; the next ones come when these are decided.
+  wait for each issue; the next ones come when these are decided. What you read there stays in place when something new
+  arrives, and a newer text is only shown when you ask for it.
 - An agent does not choose an accepted issue of a stranger as its next task by itself. `claim_task` with its key answers
   `approval_needed` until a person assigns it to the agent or approves.
 - A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to

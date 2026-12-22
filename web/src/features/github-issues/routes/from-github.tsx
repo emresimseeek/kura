@@ -24,7 +24,17 @@ import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { boxColumn } from "../measures";
-import { IssueAddress, MoreComments, OutsideComment, OutsideText } from "../parts";
+import { IssueAddress, MoreComments, Notice, OutsideComment, OutsideText } from "../parts";
+import {
+  follow,
+  placeOf,
+  type Reading,
+  read,
+  sameComment,
+  sameTexts,
+  useSeen,
+  useSettled,
+} from "../reading";
 import { BoxIssueSkeleton, PagerSkeleton } from "../skeletons";
 
 type View = "waiting" | "later" | "declined";
@@ -33,24 +43,27 @@ type View = "waiting" | "later" | "declined";
 export default function FromGitHubRoute() {
   const project = useProject();
   const navigate = useNavigate();
-  const show: View = useSearch({ strict: false }).show ?? "waiting";
-  const place = show === "declined" ? "declined" : "waiting";
+  const shown: View = useSearch({ strict: false }).show ?? "waiting";
+  const place = shown === "declined" ? "declined" : "waiting";
   const box = useGitHubBox(project.id, place);
   const waiting = useGitHubBox(project.id, "waiting").data?.pages[0];
   const later = waiting?.later ?? [];
   const issues = box.data?.pages.flatMap((page) => page.issues) ?? [];
   const { total = 0, more = 0 } = box.data?.pages.at(-1) ?? {};
 
-  const [shown, setShown] = useState<{ id: string; index: number }>();
-  const found = issues.findIndex((issue) => issue.id === shown?.id);
-  // When one is decided, the one after it takes its place.
-  const index = found >= 0 ? found : Math.min(shown?.index ?? 0, Math.max(0, issues.length - 1));
-  const issue = issues[index];
-  const step = (by: number) => {
-    const next = issues[index + by];
-    if (next) setShown({ id: next.id, index: index + by });
-  };
+  const view = `${project.id} ${place}`;
+  const [before, setBefore] = useState<Reading>();
+  const reading = follow(before, view, issues);
+  if (reading !== before) setBefore(reading);
+  const issue = reading?.issue;
+  const index = reading ? placeOf(reading, issues) : 0;
+  const there = issues[index]?.id === issue?.id;
+  const previous = issues[index - 1];
+  const next = issues[there ? index + 1 : index];
+  const show = (other: GitBoxIssue | undefined) => other && setBefore(read(view, other, issues));
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = box;
+  // It can also have moved on to a page that is not loaded yet.
+  const gone = !there && (next !== undefined || !hasNextPage);
   const nearEnd = index >= issues.length - 5;
   useEffect(() => {
     if (nearEnd && hasNextPage && !isFetchingNextPage) void fetchNextPage();
@@ -59,7 +72,7 @@ export default function FromGitHubRoute() {
   const views: View[] = [
     "waiting",
     // Only there while it holds something.
-    ...(later.length > 0 || show === "later" ? (["later"] as const) : []),
+    ...(later.length > 0 || shown === "later" ? (["later"] as const) : []),
     "declined",
   ];
 
@@ -68,28 +81,28 @@ export default function FromGitHubRoute() {
       <TopBar title={t("git.box.title")} />
       <Toolbar
         end={
-          show !== "later" &&
+          shown !== "later" &&
           (box.isPending ? (
             <PagerSkeleton />
           ) : (
             issue && (
               <>
                 <span className="mr-2 text-muted-foreground tabular-nums @max-xl:sr-only">
-                  {t("git.box.position", { index: index + 1, total })}
+                  {total > 0 && t("git.box.position", { index: Math.min(index + 1, total), total })}
                 </span>
                 <IconButton
                   size="icon"
                   label={t("git.box.previous")}
-                  disabled={index === 0}
-                  onClick={() => step(-1)}
+                  disabled={!previous}
+                  onClick={() => show(previous)}
                 >
                   <ChevronLeft aria-hidden="true" />
                 </IconButton>
                 <IconButton
                   size="icon"
                   label={t("git.box.next")}
-                  disabled={index >= issues.length - 1}
-                  onClick={() => step(1)}
+                  disabled={!next}
+                  onClick={() => show(next)}
                 >
                   <ChevronRight aria-hidden="true" />
                 </IconButton>
@@ -102,29 +115,28 @@ export default function FromGitHubRoute() {
           type="single"
           variant="outline"
           spacing={0}
-          value={show}
+          value={shown}
           onValueChange={(value) => {
-            const next = views.find((view) => view === value);
-            if (!next) return;
-            setShown(undefined);
+            const chosen = views.find((item) => item === value);
+            if (!chosen) return;
             void navigate({
               to: ".",
-              search: (before) => ({ ...before, show: next === "waiting" ? undefined : next }),
+              search: (all) => ({ ...all, show: chosen === "waiting" ? undefined : chosen }),
               replace: true,
             });
           }}
           aria-label={t("git.box.views")}
         >
-          {views.map((view) => (
-            <ToggleGroupItem key={view} value={view}>
-              {t(`git.box.${view}`)}
+          {views.map((item) => (
+            <ToggleGroupItem key={item} value={item}>
+              {t(`git.box.${item}`)}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
       </Toolbar>
       {box.isError && !box.data ? (
         <ErrorState error={box.error} onRetry={() => void box.refetch()} />
-      ) : show === "later" ? (
+      ) : shown === "later" ? (
         <Later items={waiting?.later} />
       ) : box.isPending ? (
         <BoxIssueSkeleton />
@@ -132,8 +144,9 @@ export default function FromGitHubRoute() {
         <BoxIssue
           key={issue.id}
           issue={issue}
+          gone={gone}
           more={place === "waiting" ? more : 0}
-          onDecide={() => setShown({ id: issue.id, index })}
+          onDone={() => setBefore((now) => now && { ...now, done: true })}
         />
       ) : (
         <ScrollArea>
@@ -149,15 +162,18 @@ export default function FromGitHubRoute() {
 }
 
 function BoxIssue({
-  issue,
+  issue: live,
+  gone,
   more,
-  onDecide,
+  onDone,
 }: {
   issue: GitBoxIssue;
+  /** It left the list while it was read. */
+  gone: boolean;
   /** How many are only at GitHub until some of these are decided. */
   more: number;
-  /** Remembers the place, so that the next one stands there afterwards. */
-  onDecide: () => void;
+  /** The next one follows. */
+  onDone: () => void;
 }) {
   const workspace = useWorkspace();
   const project = useProject();
@@ -166,6 +182,8 @@ function BoxIssue({
   const decline = useDeclineGitHubIssue(project.id);
   const duplicate = useDuplicateGitHubIssue(project.id);
   const busy = accept.isPending || decline.isPending || duplicate.isPending;
+  const { seen: issue, newer, show } = useSeen(live, sameTexts);
+  const settled = useSettled(live.id);
   const declined = issue.place === "declined";
   // Comments that were declined on their own stay out unless somebody ticks them.
   const [changed, setChanged] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -177,6 +195,16 @@ function BoxIssue({
   useEffect(() => {
     if (document.activeElement === document.body) heading.current?.focus({ preventScroll: true });
   }, []);
+  // What came while the rest was read is not taken along before somebody ticks it.
+  const onShow = () => {
+    const unread = live.comments.filter(
+      (comment) => !issue.comments.some((other) => sameComment(other, comment)),
+    );
+    setChanged((all) => new Map([...all, ...unread.map(({ id }) => [id, false] as const)]));
+    show();
+    accept.reset();
+    heading.current?.focus();
+  };
   const decidedBy = findUser(issue.decided_by)?.name;
   const opened = formatRelative(issue.created_at);
 
@@ -186,7 +214,6 @@ function BoxIssue({
     action: { label: t("issues.create.open"), onClick: () => openIssue(key) },
   });
   const onAccept = () => {
-    onDecide();
     decline.reset();
     duplicate.reset();
     const input = {
@@ -196,18 +223,25 @@ function BoxIssue({
         comments: chosen.map(({ id, revision }) => ({ id, revision })),
       }),
     };
-    told(accept.mutateAsync(input), ({ key }) =>
-      toast.success(t("git.box.accepted", { key }), open(key)),
-    );
+    told(accept.mutateAsync(input), ({ key }) => {
+      onDone();
+      toast.success(t("git.box.accepted", { key }), open(key));
+    });
   };
   const onDuplicate = (key: string) => {
-    onDecide();
     accept.reset();
     decline.reset();
-    told(duplicate.mutateAsync({ id: issue.id, issue: key }), () =>
-      toast.success(t("git.box.duplicated", { key }), open(key)),
-    );
+    told(duplicate.mutateAsync({ id: issue.id, issue: key }), () => {
+      onDone();
+      toast.success(t("git.box.duplicated", { key }), open(key));
+    });
   };
+  const onDecline = () => {
+    accept.reset();
+    duplicate.reset();
+    told(decline.mutateAsync(issue.id), onDone);
+  };
+  const error = accept.error ?? decline.error ?? duplicate.error;
 
   return (
     <>
@@ -276,11 +310,20 @@ function BoxIssue({
       </ScrollArea>
       <div className="shrink-0 border-t">
         <div className={cn(boxColumn, "grid grid-cols-1 gap-2 py-2")}>
-          <FormError
-            error={accept.error ?? decline.error ?? duplicate.error}
-            messages={{ stale: t("git.box.stale") }}
-          />
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          {/* While a decision is on its way, it is what takes the issue out of the list. */}
+          {busy ? null : gone ? (
+            <Notice text={t("git.box.gone")} action={t("git.box.goOn")} onAction={onDone} />
+          ) : newer ? (
+            <Notice text={t("git.box.newer")} action={t("git.box.show")} onAction={onShow} />
+          ) : (
+            <FormError error={error} messages={{ stale: t("git.box.newer") }} />
+          )}
+          <div
+            className={cn(
+              "flex flex-wrap items-center justify-end gap-2",
+              !settled && "pointer-events-none",
+            )}
+          >
             {(issue.comments.length > 0 || more > 0) && (
               <div className="mr-auto min-w-0 text-muted-foreground @max-xl:w-full">
                 {issue.comments.length > 0 && (
@@ -295,13 +338,8 @@ function BoxIssue({
               <Button
                 variant="outline"
                 pending={decline.isPending}
-                disabled={busy}
-                onClick={() => {
-                  onDecide();
-                  accept.reset();
-                  duplicate.reset();
-                  decline.mutate(issue.id);
-                }}
+                disabled={busy || gone}
+                onClick={onDecline}
               >
                 {t("git.box.decline")}
               </Button>
@@ -312,12 +350,12 @@ function BoxIssue({
               query={{ project_id: project.id }}
               onSelect={(picked) => picked && onDuplicate(picked.key)}
               trigger={
-                <Button variant="outline" pending={duplicate.isPending} disabled={busy}>
+                <Button variant="outline" pending={duplicate.isPending} disabled={busy || gone}>
                   {t("git.box.duplicate")}
                 </Button>
               }
             />
-            <Button pending={accept.isPending} disabled={busy} onClick={onAccept}>
+            <Button pending={accept.isPending} disabled={busy || gone || newer} onClick={onAccept}>
               {t("git.box.accept")}
             </Button>
           </div>
