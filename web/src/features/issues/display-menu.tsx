@@ -47,7 +47,7 @@ export function DisplayChoice<T extends string>({
   const current = options.find((option) => option.value === value);
   return (
     <DropdownMenuSub>
-      <DropdownMenuSubTrigger>
+      <DropdownMenuSubTrigger className="[&>svg]:ml-0">
         {label}
         <span className="ml-auto truncate text-muted-foreground">{current?.label}</span>
       </DropdownMenuSubTrigger>

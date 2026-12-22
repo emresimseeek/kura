@@ -66,7 +66,7 @@ export function SavedFilters({ workspaceId, projectId, filters, onChange }: Save
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" className="text-muted-foreground">
             <Bookmark aria-hidden="true" />
-            <span className="max-w-40 truncate @max-xl:sr-only">
+            <span className="max-w-40 truncate @max-2xl:sr-only">
               {current?.name ?? t("issues.saved.menu")}
             </span>
           </Button>
