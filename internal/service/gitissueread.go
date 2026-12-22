@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/store"
@@ -31,6 +32,10 @@ const (
 	maxWaiting = 200
 	// commentsAtOnce is how many comments one transaction saves.
 	commentsAtOnce = 100
+	// maxWaitingComments and maxWaitingText are for the comments that wait at one issue,
+	// however many somebody writes. More are only at GitHub, until there is room.
+	maxWaitingComments = 50
+	maxWaitingText     = 200_000
 )
 
 // issueRound is the part of a round that is about issues.
@@ -441,6 +446,16 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 		// Something newer was here in the meantime.
 		return false, nil
 	}
+	if away, err := gi.away(ctx, q, h); err != nil {
+		return false, err
+	} else if away {
+		// It catches up when it is back. Only a mark that is wrong now goes.
+		if i != nil && gi.Gone != nil {
+			gi.Gone, gi.GoneAt = nil, nil
+			return true, gi.save(ctx, q)
+		}
+		return false, nil
+	}
 	now := []string{}
 	own := false
 	switch {
@@ -508,7 +523,7 @@ func (s *Service) carryOnce(ctx context.Context, q *store.Q, h gitHome, external
 	if err != nil {
 		return false, err
 	}
-	if is.DeletedAt != nil || is.ProjectID != h.ID {
+	if is.DeletedAt != nil {
 		// It catches up when it is back.
 		return true, gi.save(ctx, q)
 	}
@@ -829,7 +844,8 @@ func (r *issueRound) finish(ctx context.Context) error {
 			return err
 		}
 		ended, err := q.ExecN(ctx, `UPDATE project_repos SET issues_past = 'done', issues_done = issues_total WHERE id = ? AND issues_past = 'running' AND NOT EXISTS (
-			SELECT 1 FROM git_issues gi WHERE gi.project_repo_id = project_repos.id AND (gi.place = 'coming' AND NOT gi.outside OR gi.comments_read_at IS NULL AND gi.gone IS NULL AND gi.place = 'taken' AND gi.issue_id IS NOT NULL AND gi.follows))`, r.pr.ID)
+			SELECT 1 FROM git_issues gi WHERE gi.project_repo_id = project_repos.id AND (gi.place = 'coming' AND NOT gi.outside OR gi.comments_read_at IS NULL AND gi.gone IS NULL AND gi.place = 'taken' AND gi.follows
+				AND EXISTS (SELECT 1 FROM issues i WHERE i.id = gi.issue_id AND i.project_id = project_repos.project_id)))`, r.pr.ID)
 		if err != nil || ended == 0 {
 			return err
 		}
@@ -847,14 +863,18 @@ func (r *issueRound) finish(ctx context.Context) error {
 
 // Comments
 
+// readsComments is a condition on git_issues gi: its comments are read. Those of an issue
+// that was declined or is in another project are not, however many come. All are read when
+// it is accepted, or back.
+const readsComments = `(gi.place = 'waiting' OR gi.place = 'taken' AND gi.follows AND EXISTS (SELECT 1 FROM issues i JOIN project_repos pr ON pr.project_id = i.project_id WHERE i.id = gi.issue_id AND pr.id = gi.project_repo_id))`
+
 // readNewComments reads all comments of the issues for which that was not done yet.
 func (r *issueRound) readNewComments(ctx context.Context) error {
 	var due []struct {
 		ID     string `db:"id"`
 		Number int64  `db:"number"`
 	}
-	if err := r.DB.Q().Select(ctx, &due, `SELECT id, number FROM git_issues WHERE project_repo_id = ? AND comments_read_at IS NULL AND gone IS NULL AND follows
-		AND (place IN ('waiting', 'declined') OR place = 'taken' AND issue_id IS NOT NULL) ORDER BY number LIMIT ?`, r.pr.ID, 2*issuesAtOnce); err != nil {
+	if err := r.DB.Q().Select(ctx, &due, `SELECT gi.id, gi.number FROM git_issues gi WHERE gi.project_repo_id = ? AND gi.comments_read_at IS NULL AND gi.gone IS NULL AND `+readsComments+` ORDER BY gi.number LIMIT ?`, r.pr.ID, 2*issuesAtOnce); err != nil {
 		return err
 	}
 	r.v.again = r.v.again || len(due) == 2*issuesAtOnce
@@ -906,7 +926,7 @@ func (r *issueRound) readChangedComments(ctx context.Context) error {
 			Number int64  `db:"number"`
 			Read   bool   `db:"was_read"`
 		}
-		if err := q.SelectIn(ctx, &rows, `SELECT id, number, (comments_read_at IS NOT NULL AND place <> 'coming') AS was_read FROM git_issues WHERE project_repo_id = ? AND place <> 'duplicate' AND number IN (?) ORDER BY number`, r.pr.ID, part); err != nil {
+		if err := q.SelectIn(ctx, &rows, `SELECT gi.id, gi.number, (gi.comments_read_at IS NOT NULL AND `+readsComments+`) AS was_read FROM git_issues gi WHERE gi.project_repo_id = ? AND gi.place <> 'duplicate' AND gi.number IN (?) ORDER BY gi.number`, r.pr.ID, part); err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -947,12 +967,18 @@ func (r *issueRound) meetComments(ctx context.Context, issue string, list []gith
 		}
 		outside[c.ID] = no
 	}
+	more := false
 	for part := range slices.Chunk(list, commentsAtOnce) {
 		if err := r.withIssue(ctx, issue, func(q *store.Q, h gitHome, gi gitIssue, live bool) error {
 			for _, c := range part {
-				if err := r.meetComment(ctx, q, h, gi, c, outside[c.ID], live); err != nil {
+				left, err := r.meetComment(ctx, q, h, gi, c, outside[c.ID], live)
+				if err != nil {
 					return err
 				}
+				more = more || left
+			}
+			if more && !gi.CommentsMore {
+				return q.Exec(ctx, `UPDATE git_issues SET comments_more = TRUE WHERE id = ?`, gi.ID)
 			}
 			return nil
 		}); err != nil {
@@ -982,12 +1008,13 @@ func (r *issueRound) meetComments(ctx context.Context, issue string, list []gith
 				q.AfterCommit(func() { r.v.touch(h.ID) })
 			}
 		}
-		return q.Exec(ctx, `UPDATE git_issues SET comments_read_at = ? WHERE id = ?`, r.clock().UnixMilli(), gi.ID)
+		return q.Exec(ctx, `UPDATE git_issues SET comments_read_at = ?, comments_more = ? WHERE id = ?`, r.clock().UnixMilli(), more, gi.ID)
 	})
 }
 
 // withIssue runs fn with the project locked. live tells whether the issue is one here that
-// follows GitHub, so that comments can come in.
+// follows GitHub, so that comments can come in. Where none are read now, fn is left out and
+// all of them are still to come.
 func (r *issueRound) withIssue(ctx context.Context, id string, fn func(q *store.Q, h gitHome, gi gitIssue, live bool) error) error {
 	return r.DB.Tx(ctx, func(q *store.Q) error {
 		h, err := r.home(ctx, q)
@@ -997,6 +1024,11 @@ func (r *issueRound) withIssue(ctx context.Context, id string, fn func(q *store.
 		var gi gitIssue
 		if err := q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE id = ?`, id); err != nil {
 			return orMissing(err)
+		}
+		if away, err := gi.away(ctx, q, h); err != nil {
+			return err
+		} else if away || gi.Place == "declined" {
+			return q.Exec(ctx, `UPDATE git_issues SET comments_read_at = NULL WHERE id = ?`, gi.ID)
 		}
 		live, err := liveIssue(ctx, q, h, gi)
 		if err != nil {
@@ -1016,20 +1048,21 @@ func liveIssue(ctx context.Context, q *store.Q, h gitHome, gi gitIssue) (live bo
 	return live, q.Get(ctx, &live, `SELECT EXISTS (SELECT 1 FROM issues WHERE id = ? AND project_id = ? AND deleted_at IS NULL)`, *gi.IssueID, h.ID)
 }
 
-func (r *issueRound) meetComment(ctx context.Context, q *store.Q, h gitHome, gi gitIssue, c github.IssueComment, outside, live bool) error {
+// meetComment brings one comment in line. left says that there was no room for it.
+func (r *issueRound) meetComment(ctx context.Context, q *store.Q, h gitHome, gi gitIssue, c github.IssueComment, outside, live bool) (left bool, err error) {
 	if gi.Place == "duplicate" || gi.Place == "taken" && gi.IssueID == nil || !gi.Follows {
-		return nil
+		return false, nil
 	}
 	address := fmt.Sprintf("%s#issuecomment-%d", github.IssueURL(h.Repo, gi.Number), c.ID)
 	text := gitText(c.Text, address)
 	if strings.TrimSpace(text) == "" {
-		return nil
+		return false, nil
 	}
 	var gc gitComment
-	err := q.Get(ctx, &gc, `SELECT * FROM git_comments WHERE git_issue_id = ? AND external_id = ?`, gi.ID, c.ID)
+	err = q.Get(ctx, &gc, `SELECT * FROM git_comments WHERE git_issue_id = ? AND external_id = ?`, gi.ID, c.ID)
 	fresh := store.NotFound(err)
 	if err != nil && !fresh {
-		return err
+		return false, err
 	}
 	digest := digestOf(text)
 	if fresh {
@@ -1038,13 +1071,13 @@ func (r *issueRound) meetComment(ctx context.Context, q *store.Q, h gitHome, gi 
 			gc.AuthorExternalID = &c.Author.ID
 		}
 	} else if unixMilli(c.UpdatedAt) < gc.ChangedAt {
-		return nil
+		return false, nil
 	}
 	// Somebody of whom GitHub said nothing before may write after all.
 	welcome := !fresh && gc.Place == "waiting" && gc.Outside && !outside
 	missed := !fresh && gc.Place == "waiting" && !outside && !gc.Outside && live && gi.DecidedBy == nil
 	if gc.Digest == digest && !welcome && !missed {
-		return q.Exec(ctx, `UPDATE git_comments SET changed_at = ? WHERE id = ?`, unixMilli(c.UpdatedAt), gc.ID)
+		return false, q.Exec(ctx, `UPDATE git_comments SET changed_at = ? WHERE id = ?`, unixMilli(c.UpdatedAt), gc.ID)
 	}
 	if gc.Digest != digest {
 		gc.Revision++
@@ -1056,16 +1089,35 @@ func (r *issueRound) meetComment(ctx context.Context, q *store.Q, h gitHome, gi 
 	case !outside && live && gc.Place != "declined":
 		past := gi.CreatedAt < h.From && unixMilli(c.CreatedAt) < h.From
 		if err := r.takeComment(ctx, q, h.actor(r.quiet), h, *gi.IssueID, &gc, text, past); err != nil {
-			return err
+			return false, err
 		}
 	default:
+		if gc.Place == "waiting" {
+			room, err := roomFor(ctx, q, gc, text)
+			if err != nil {
+				return false, err
+			}
+			if !room {
+				return true, q.Exec(ctx, `DELETE FROM git_comments WHERE id = ?`, gc.ID)
+			}
+		}
 		gc.WaitingBody = &text
 	}
 	q.AfterCommit(func() { r.v.touch(h.ID) })
 	if fresh {
-		return gc.insert(ctx, q)
+		return false, gc.insert(ctx, q)
 	}
-	return gc.save(ctx, q)
+	return false, gc.save(ctx, q)
+}
+
+// roomFor tells whether a comment can wait with this text beside the others of its issue.
+func roomFor(ctx context.Context, q *store.Q, gc gitComment, text string) (bool, error) {
+	var others struct {
+		Count int `db:"n"`
+		Text  int `db:"length"`
+	}
+	err := q.Get(ctx, &others, `SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(waiting_body)), 0) AS length FROM git_comments WHERE git_issue_id = ? AND place = 'waiting' AND id <> ?`, gc.GitIssueID, gc.ID)
+	return others.Count < maxWaitingComments && others.Text+utf8.RuneCountInString(text) <= maxWaitingText, err
 }
 
 // takeWaitingComments lets in what people with write rights wrote while an issue waited

@@ -948,6 +948,135 @@ func TestGitIssueAway(t *testing.T) {
 	})
 }
 
+// Who reads an issue in another project may not know the repository. So nothing that is only
+// at GitHub is shown there, or once the project left the workspace, and nothing new is kept.
+func TestGitIssueShowsNothingElsewhere(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		r, repo := e.newTracks(false)
+		moon := e.project("Moon", "MOON")
+		lena := e.join("Lena Limited", "member", moon.ID)
+		n := repo.OpenIssue(githubtest.Issue{Title: "One"})
+		repo.Comment(n, "sam", "Waits already")
+		r.settle()
+		id := r.here(n).ID
+		waiting := must(e.IssueGitHubText(ctx, e.owner, id))(t).Comments[0]
+		nothing := func(when string, who Actor, workspace, project string) {
+			t.Helper()
+			for name, err := range map[string]error{
+				"text":    skip(e.IssueGitHubText(ctx, who, id)),
+				"use":     skip(e.UseGitHubText(ctx, who, id, GitHubTextInput{Revision: 2})),
+				"accept":  e.AcceptGitComment(ctx, who, waiting.ID, waiting.Revision),
+				"decline": e.DeclineGitComment(ctx, who, waiting.ID),
+			} {
+				if codeOf(err) != "not_found" {
+					t.Errorf("%s, %s: %v", when, name, err)
+				}
+			}
+			if box := must(e.GitHubBox(ctx, who, project, "", 0, 0))(t); box.Total+box.More+len(box.Issues)+len(box.Later) != 0 {
+				t.Errorf("%s: %+v", when, box)
+			}
+			if needs := must(e.NeedsYou(ctx, who, workspace))(t); len(needs.GitHub) != 0 {
+				t.Errorf("%s: needs you %+v", when, needs.GitHub)
+			}
+			if g := must(e.Issue(ctx, who, id))(t).GitHub; g.Waiting != 0 || g.Differs || g.Follows {
+				t.Errorf("%s: %+v", when, g)
+			}
+		}
+
+		must(e.TransferIssue(ctx, e.owner, id, TransferInput{ProjectID: moon.ID}))(t)
+		repo.EditIssue(n, "Secret", "Written after the move")
+		for _, who := range []string{"ada", "sam"} {
+			repo.Comment(n, who, "Secret comment")
+		}
+		r.settle()
+		e.sql(`UPDATE git_repos SET etags = '{}', listed_at = NULL`)
+		e.sql(`UPDATE project_repos SET issues_listed_at = NULL`)
+		r.settle()
+		if gi := r.row(n); gi.Title != "One" || gi.Body != "" || e.count(`SELECT COUNT(*) FROM git_comments WHERE waiting_body LIKE 'Secret%'`) != 0 {
+			t.Errorf("it is kept: %+v", gi)
+		}
+		nothing("elsewhere", lena, e.ws.ID, moon.ID)
+		must(e.TransferIssue(ctx, e.owner, id, TransferInput{ProjectID: e.p.ID}))(t)
+		r.settle()
+		if is := e.load(id); is.Title != "Secret" || is.CommentCount != 1 || is.GitHub.Waiting != 2 {
+			t.Errorf("back again: %+v %+v", is.Issue, is.GitHub)
+		}
+
+		there := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Elsewhere"), Slug: ptr("elsewhere")}))(t)
+		must(e.MoveProject(ctx, e.owner, e.p.ID, MoveProjectInput{WorkspaceID: there.ID}))(t)
+		nothing("in another workspace", e.owner, there.ID, e.p.ID)
+	})
+}
+
+// Whoever writes without end fills neither the database nor the box.
+func TestGitCommentsHaveAnEnd(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		r, repo := e.newTracks(false)
+		waits := func(where string, args ...any) int {
+			return e.count(`SELECT COUNT(*) FROM git_comments WHERE place = 'waiting'`+where, args...)
+		}
+		box := func(state string) GitBoxIssue {
+			t.Helper()
+			return must(e.GitHubBox(ctx, e.owner, e.p.ID, state, 0, 0))(t).Issues[0]
+		}
+		n := repo.OpenIssue(githubtest.Issue{Title: "A wish", Author: "sam"})
+		for i := range maxWaitingComments + 2 {
+			repo.Comment(n, "sam", fmt.Sprintf("Please %d", i))
+		}
+		r.settle()
+		one := box("")
+		if len(one.Comments) != maxWaitingComments || !one.More || one.Comments[0].Body != "Please 0" {
+			t.Fatalf("%d wait, more %v", len(one.Comments), one.More)
+		}
+		repo.Comment(n, "sam", "And please")
+		repo.Comment(n, "ada", "We will see")
+		r.settle()
+		if waits("") != maxWaitingComments {
+			t.Errorf("then %d wait", waits(""))
+		}
+		// With room the next ones come.
+		e.ok(e.DeclineGitComment(ctx, e.owner, one.Comments[0].ID))
+		r.settle()
+		if waits("") != maxWaitingComments || waits(` AND waiting_body = ?`, fmt.Sprintf("Please %d", maxWaitingComments)) != 1 {
+			t.Errorf("after one was declined %d wait", waits(""))
+		}
+
+		// Of a declined issue nothing more is read, and all is once it is accepted.
+		e.ok(e.DeclineGitIssue(ctx, e.owner, one.ID))
+		e.sql(`DELETE FROM git_comments`)
+		repo.Comment(n, "sam", "Why not?")
+		r.settle()
+		if e.count(`SELECT COUNT(*) FROM git_comments`) != 0 {
+			t.Error("the comments of a declined issue are read")
+		}
+		one = box("declined")
+		is := must(e.AcceptGitIssue(ctx, e.owner, one.ID, GitAcceptInput{Revision: one.Revision}))(t)
+		r.settle()
+		if list := must(e.Comments(ctx, e.owner, is.ID, ""))(t); len(list) != 1 || list[0].Body != "We will see" || waits("") != maxWaitingComments {
+			t.Errorf("%d comments came along, %d wait", len(list), waits(""))
+		}
+
+		// Few long ones are as much as many short ones. One that grew has to go.
+		long := strings.Repeat("Word ", 12_000)
+		n = repo.OpenIssue(githubtest.Issue{Title: "A long wish", Author: "sam"})
+		short := repo.Comment(n, "sam", "Short")
+		for range 5 {
+			repo.Comment(n, "sam", long)
+		}
+		r.settle()
+		if one = box(""); len(one.Comments) != 4 || !one.More {
+			t.Errorf("%d long ones, more %v", len(one.Comments), one.More)
+		}
+		repo.EditComment(short, long)
+		r.settle()
+		if one = box(""); len(one.Comments) != 3 || !one.More {
+			t.Errorf("%d after one grew, more %v", len(one.Comments), one.More)
+		}
+	})
+}
+
 // Nobody passes for somebody who may write while GitHub does not say who may.
 func TestGitIssueRightsUnknown(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

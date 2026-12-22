@@ -90,6 +90,8 @@ CREATE TABLE git_issues (
   look BOOLEAN NOT NULL DEFAULT FALSE,
   -- When all its comments were read. Null while they are still to come.
   comments_read_at BIGINT,
+  -- There was no room for all its comments, so some are only at GitHub.
+  comments_more BOOLEAN NOT NULL DEFAULT FALSE,
   decided_by TEXT REFERENCES users (id) ON DELETE SET NULL,
   decided_at BIGINT,
   changed_at BIGINT NOT NULL,
