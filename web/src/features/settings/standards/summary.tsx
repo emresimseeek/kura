@@ -16,6 +16,7 @@ export function standardSummary(standard: Standard, customFields?: CustomField[]
     ...(sections > 0 ? [t("standards.list.sections", { count: sections })] : []),
     ...(names ? [t("standards.list.fields", { names })] : []),
   ];
+  if (parts.length > 0 && standard.asks_from !== null) parts.push(t("standards.list.newOnly"));
   return parts.join(" · ") || t("standards.list.nothing");
 }
 

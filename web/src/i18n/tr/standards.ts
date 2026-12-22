@@ -32,7 +32,6 @@ export const standards: Translation<typeof english> = {
   "new.keep": "Böyle kalsın",
   "new.adopted": "{type} bölümleri metne eklendi.",
   "new.putBack": "Geri al",
-  "new.toBacklog": "Her şey dolana kadar şu durumda başlar: {status}",
   "new.createInBacklog": "Şu durumda oluştur: {status}",
   "new.pageDraft": "Sayfa, zorunlu bölümleri dolana kadar taslak olarak başlar.",
   "transfer.toBacklog": "Şu duruma taşı: {status}",
@@ -63,6 +62,20 @@ export const standards: Translation<typeof english> = {
   "switch.keeps":
     "Durumları değişmez, yalnızca işaretlenirler. Her birini bir sonraki durum değişikliğinde tamamlamak gerekir.",
 
+  // Settings: dates of new issues
+  "dates.label": "Yeni issue'ların başlangıç ve bitiş tarihi olsun",
+  "dates.hint":
+    "Tarihi olmayan yeni issue backlog'da bekler. Var olan issue'lar olduğu gibi kalır, alt görevlerden tarih istenmez.",
+  "dates.confirmTitle": "Yeni issue'larda tarih istensin mi?",
+  "dates.confirm": "Tarih iste",
+  "dates.turnsOn":
+    "Bu projede standartlar açılır. Yalnızca iki tarih istenir ve yalnızca bundan sonra oluşturulan issue'larda.",
+  "dates.pages":
+    "{count} wiki sayfasında şablonunun zorunlu bölümleri eksik. İşaretlenir, başka bir şey değişmez.",
+  "dates.ownToo": "Projenin kendi standartlarında zorunlu olanlar da yeni issue'larda istenir.",
+  "dates.narrows":
+    "Bu projenin standartları yalnızca bundan sonra oluşturulan issue'lar için geçerli olur. Eskilerin işaretleri kalkar.",
+
   // Settings: the list
   "list.title": "Issue standartları",
   "list.workspaceHint":
@@ -71,10 +84,12 @@ export const standards: Translation<typeof english> = {
   "list.templates": "Sayfa şablonlarının zorunlu bölümleri ayrıdır.",
   "list.openTemplates": "Sayfa şablonlarını aç",
   "list.empty": "Henüz standart yok",
-  "list.emptyHint": "Standart, bir türdeki yeni issue'lara bölümlerini verir.",
+  "list.emptyHint":
+    "Standart, bir türdeki yeni issue'ların neye ihtiyacı olduğunu söyler: bölümler, alanlar ya da ikisi.",
   "list.add": "Yeni standart",
   "list.sections": "{count} zorunlu bölüm",
   "list.fields": "Zorunlu alanlar: {names}",
+  "list.newOnly": "Yalnızca yeni issue'lar",
   "list.nothing": "Zorunlu bir şey yok",
   "source.workspace": "Workspace standardı",
   "source.project": "Kendi standardı",
@@ -103,6 +118,10 @@ export const standards: Translation<typeof english> = {
   "form.noSections": "Bölüm oluşturmak için metne bir başlık ekle.",
   "form.twice": "Bu başlık metinde iki kez var.",
   "form.fields": "Zorunlu alanlar",
+  "form.newOnly": "Yalnızca bundan sonra oluşturulan issue'lar",
+  "form.newOnlyHint": "Eski issue'lar hiç işaretlenmez ve durdurulmaz.",
+  "form.newOnlySince":
+    "{date} tarihinden beri oluşturulan issue'lar için geçerli. Daha fazlasını zorunlu yaparsan o andan itibaren yeniden başlar.",
   "form.save": "Standardı kaydet",
   "form.manage": "Zorunlu bölümü olan şablonu yalnızca yönetme yetkisi olanlar değiştirebilir.",
 };

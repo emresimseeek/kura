@@ -3,7 +3,6 @@ import { useState } from "react";
 import { useBulkIssues } from "@/api/issues";
 import type { BulkIssues, Issue } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { DatePicker } from "@/components/date-picker";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
@@ -13,6 +12,8 @@ import { type ChangeAction, sharedProject } from "./actions/list";
 import { reportFailed } from "./bulk-result";
 import type { Lookup } from "./lookup";
 import type { Selection } from "./selection";
+import { type When, whenOf } from "./when";
+import { WhenField } from "./when-field";
 
 /** Changes every selected issue at once. Shown while anything is selected. */
 export function BulkBar({ selection, lookup }: { selection: Selection; lookup: Lookup }) {
@@ -62,7 +63,7 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
             {picker("assignee", t("issues.field.assignee"))}
             {picker("labels", t("issues.field.labels"))}
             <Button variant="ghost" onClick={() => setDating(true)}>
-              {t("issues.field.due")}
+              {t("issues.when.dates")}
             </Button>
             {shared?.sprints_enabled && picker("sprint", t("issues.field.sprint"))}
           </div>
@@ -101,18 +102,18 @@ export function BulkBar({ selection, lookup }: { selection: Selection; lookup: L
         confirmLabel={t("issues.action.trash")}
         onConfirm={() => run({ ids, action: "delete" })}
       />
-      <DueDateDialog
+      <DatesDialog
         issues={issues}
         open={dating}
         onOpenChange={setDating}
-        onConfirm={(due_date) => run({ ids, change: { due_date } })}
+        onConfirm={(change) => run({ ids, change })}
       />
     </section>
   );
 }
 
-/** One due date for all, or none. Starts with the one they share. */
-function DueDateDialog({
+/** The same dates for all. Starts with those they share, and sends only what was chosen here. */
+function DatesDialog({
   issues,
   open,
   onOpenChange,
@@ -121,39 +122,59 @@ function DueDateDialog({
   issues: Issue[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** "" takes the dates away. */
-  onConfirm: (day: string) => Promise<void>;
+  onConfirm: (change: IssueChange) => Promise<void>;
 }) {
-  const [chosen, setChosen] = useState<string | null>();
-  const days = new Set(issues.map((issue) => issue.due_date));
-  const [first = null] = days;
-  const day = chosen === undefined ? (days.size === 1 ? first : null) : chosen;
-  const dated = issues.filter((issue) => issue.due_date !== null).length;
-  const count = day ? issues.length : dated;
-  /** Someone chose to have no date. Until then nothing is chosen. */
-  const removing = chosen === null && dated > 0;
+  const [chosen, setChosen] = useState<Partial<When>>({});
+  const all = issues.map(whenOf);
+  const shared = (name: keyof When) => {
+    const days = new Set(all.map((when) => when[name]));
+    return days.size === 1 ? (all[0]?.[name] ?? null) : null;
+  };
+  const value = { start: shared("start"), due: shared("due"), ...chosen };
+  const count = issues.length;
+  const dated = (name: keyof When) => all.filter((when) => when[name] !== null).length;
+  const change: IssueChange = {};
+  const says: string[] = [];
+  if (chosen.start) {
+    change.start_date = chosen.start;
+    says.push(t("issues.bulk.startSet", { count, date: formatDay(chosen.start) }));
+  } else if (chosen.start === null && dated("start") > 0) {
+    change.start_date = "";
+    says.push(t("issues.bulk.startClear", { count: dated("start") }));
+  }
+  if (chosen.due) {
+    change.due_date = chosen.due;
+    says.push(t("issues.bulk.dueSet", { count, date: formatDay(chosen.due) }));
+  } else if (chosen.due === null && dated("due") > 0) {
+    change.due_date = "";
+    says.push(t("issues.bulk.dueClear", { count: dated("due") }));
+  }
 
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={(next) => {
         onOpenChange(next);
-        setChosen(undefined);
+        setChosen({});
       }}
       destructive={false}
-      title={t("issues.bulk.dueTitle", { count: issues.length })}
+      title={t("issues.bulk.datesTitle", { count })}
+      // As high with one line as with two, so that the fields stay in their place.
       description={
-        day
-          ? t("issues.bulk.dueSet", { count, date: formatDay(day) })
-          : removing
-            ? t("issues.bulk.dueClear", { count })
-            : t("issues.bulk.dueChoose")
+        <div className="min-h-10">
+          {says.length > 0
+            ? says.map((line) => <p key={line}>{line}</p>)
+            : t("issues.bulk.datesChoose")}
+        </div>
       }
-      confirmLabel={t(removing ? "issues.bulk.dueRemove" : "issues.bulk.dueSubmit")}
-      disabled={!day && !removing}
-      onConfirm={() => onConfirm(day ?? "")}
+      confirmLabel={t("issues.bulk.datesSubmit")}
+      disabled={says.length === 0}
+      onConfirm={() => onConfirm(change)}
     >
-      <DatePicker label={t("issues.field.due")} value={day} onChange={setChosen} />
+      <WhenField
+        value={value}
+        onChange={(_, changed) => setChosen((before) => ({ ...before, ...changed }))}
+      />
     </ConfirmDialog>
   );
 }

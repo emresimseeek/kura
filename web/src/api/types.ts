@@ -352,6 +352,8 @@ export interface ProjectDetail extends Project {
   fields: CustomField[];
   members: ProjectMember[];
   space_id: string;
+  /** What a new issue needs, by the ID of its type. Types that need nothing are left out. */
+  required_fields: Record<string, StandardField[]>;
 }
 
 export interface ProjectMoveResult {
@@ -455,6 +457,8 @@ export interface Standard {
   sections: StandardSection[];
   /** Required fields. */
   fields: StandardField[];
+  /** Only issues created from this time on are checked. Null for all. */
+  asks_from: number | null;
 }
 
 /** Holds in every project that has a type of this name and no standard of its own for it. */
@@ -477,6 +481,8 @@ export interface StandardInput {
   body?: string;
   sections?: StandardSectionInput[];
   fields?: StandardField[];
+  /** Check only issues that are created from now on. Left out, nothing changes. */
+  new_only?: boolean;
 }
 
 export interface WorkspaceStandardInput extends StandardInput {

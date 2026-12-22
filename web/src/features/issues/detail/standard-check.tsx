@@ -7,7 +7,7 @@ import {
   jumpSoon,
   jumpTo,
   missingSections,
-  noStandard,
+  standardOf,
 } from "@/features/standards";
 import type { TextDraft } from "@/hooks/use-draft";
 
@@ -30,7 +30,7 @@ export function StandardCheck({
   const standards = useProjectStandards(on ? project.id : undefined).data;
   if (!on) return null;
 
-  const standard = standards?.find((item) => item.type_id === issue.type_id) ?? noStandard;
+  const standard = standardOf(issue, standards);
   const missing = texts.dirty
     ? [
         ...missingSections(texts.text, standard.sections),

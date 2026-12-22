@@ -1,4 +1,21 @@
-import type { FieldValue, IssueInput, Standard, StandardMissing } from "@/api/types";
+import type {
+  FieldValue,
+  Issue,
+  IssueInput,
+  ProjectStandard,
+  Standard,
+  StandardMissing,
+} from "@/api/types";
+import { noStandard } from "./sections";
+
+/** What holds for an issue that exists. A standard for new issues leaves older ones alone. */
+export function standardOf(
+  issue: Pick<Issue, "type_id" | "created_at">,
+  standards: ProjectStandard[] = [],
+): Standard {
+  const standard = standards.find((item) => item.type_id === issue.type_id);
+  return standard && issue.created_at >= (standard.asks_from ?? 0) ? standard : noStandard;
+}
 
 const hasValue = (value: FieldValue | undefined) =>
   Array.isArray(value)

@@ -48,6 +48,7 @@ import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatNumber } from "@/lib/format";
 import type { Lookup } from "../lookup";
+import { openNewIssue } from "../new-issue";
 import { IssuePicker } from "../property-pickers";
 import { RelatedIssue, Section } from "./parts";
 
@@ -95,29 +96,51 @@ export function useSubIssuesPart(
         </ul>
       )}
       {adding && childType && (
-        <NewChild parent={issue} typeId={childType.id} onDone={() => setAdding(false)} />
+        <NewChild
+          parent={issue}
+          typeId={childType.id}
+          needsMore={(project.required_fields[childType.id] ?? []).length > 0}
+          onDone={() => setAdding(false)}
+        />
       )}
     </Section>
   );
   return { add: null, section };
 }
 
-/** Stays open after each new sub-issue, so several can be typed in a row. */
+/**
+ * Stays open after each new sub-issue, so several can be typed in a row. When a title is not enough,
+ * the whole form asks for the rest.
+ */
 function NewChild({
   parent,
   typeId,
+  needsMore,
   onDone,
 }: {
   parent: Issue;
   typeId: string;
+  /** New issues of the type need fields, such as dates. */
+  needsMore: boolean;
   onDone: () => void;
 }) {
   const create = useCreateIssue();
   const [title, setTitle] = useState("");
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!title.trim()) return;
+    if (needsMore) {
+      const created = await openNewIssue({
+        projectId: parent.project_id,
+        typeId,
+        title: title.trim(),
+        parentId: parent.id,
+        sprintId: parent.sprint_id ?? undefined,
+      });
+      if (created) setTitle("");
+      return;
+    }
     create.mutate(
       {
         projectId: parent.project_id,

@@ -131,6 +131,7 @@ export function makeProjectDetail(values: Partial<ProjectDetail> = {}): ProjectD
     fields: [],
     members: [],
     space_id: "space-1",
+    required_fields: {},
     ...values,
   };
 }

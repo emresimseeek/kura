@@ -9,6 +9,8 @@ type Issue = {
   label_ids: string[];
   description: string;
   estimate: number | null;
+  start_date: string | null;
+  due_date: string | null;
 };
 type Status = { id: string; name: string };
 
@@ -53,12 +55,12 @@ test("keeps the rare fields of a new issue behind a button", async ({ page, api 
   const dialog = page.getByRole("dialog", { name: "New issue" });
   await dialog.getByLabel("Title").fill("Order filters");
   await expect(dialog.getByRole("button", { name: /^Assignee/ })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: /^Due date/ })).toHaveCount(0);
+  await expect(dialog.getByLabel("Estimate")).toHaveCount(0);
   await dialog.getByRole("button", { name: "More fields" }).click();
   await dialog.getByLabel("Estimate").fill("3");
   // A field with a value stays.
   await dialog.getByRole("button", { name: "Fewer fields" }).click();
-  await expect(dialog.getByRole("button", { name: /^Due date/ })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /^Repeat/ })).toHaveCount(0);
   await expect(dialog.getByLabel("Estimate")).toHaveValue("3");
   // Also while it is emptied to type another value.
   await dialog.getByLabel("Estimate").fill("");
@@ -67,6 +69,31 @@ test("keeps the rare fields of a new issue behind a button", async ({ page, api 
   await expect(dialog).toHaveCount(0);
   await expect(card(page, "Order filters")).toBeVisible();
   expect(await read(api, `${project.key}-1`)).toMatchObject({ estimate: 5 });
+});
+
+test("a duration fills the dates of a new issue, and of one that is there", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  await page.goto(view(project, "board"));
+  await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
+  await page.keyboard.press("c");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await dialog.getByLabel("Title").fill("Clean the machine");
+  await dialog.getByRole("radio", { name: "3 days" }).click();
+  await expect(dialog.getByLabel("Duration in days")).toHaveValue("3");
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+  const key = `${project.key}-1`;
+  const { start_date: start, due_date: due } = await read(api, key);
+  expect(Date.parse(String(due)) - Date.parse(String(start))).toBe(2 * 86_400_000);
+
+  await page.goto(`/w/${slug}/issue/${key}`);
+  await page.getByRole("button", { name: "Duration: 3 days" }).click();
+  await page.getByRole("radio", { name: "1 week" }).click();
+  await expect(page.getByRole("button", { name: "Duration: 1 week" })).toBeVisible();
+  await expect.poll(async () => (await read(api, key)).start_date).toBe(start);
 });
 
 test("moves cards with mouse and keyboard, and a second person sees it", async ({

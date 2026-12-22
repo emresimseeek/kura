@@ -34,6 +34,7 @@ asked for.
   the same day.
 - Subtasks are left out, because they happen within the dates of their parent.
   The form offers those dates. To ask for them there too, give the type a standard.
+- A sub-issue typed on the page of an epic opens the form when it needs dates.
 - A copy counts as new, and so does an issue from a CSV file, which is marked but
   keeps its status. An issue that repeats gets its next dates by itself.
 - Issues made while standards were off do not count as new when you turn them on

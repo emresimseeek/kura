@@ -4,6 +4,7 @@ import type { Issue } from "@/api/types";
 export interface NewIssueOptions {
   /** Without it the person picks a project. */
   projectId?: string;
+  typeId?: string;
   title?: string;
   description?: string;
   /** Links the issue to the page it was made from. */

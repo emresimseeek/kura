@@ -24,6 +24,7 @@ import { Modal, SelectField } from "../components/form";
 import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
+import { DatesSwitch } from "../standards/dates-switch";
 import { StandardForm } from "../standards/standard-form";
 import { PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
 import { TurnOnDialog } from "../standards/turn-on-dialog";
@@ -76,6 +77,7 @@ export default function ProjectStandardsRoute() {
         />
         {!asking && <FormError error={change.error} />}
       </div>
+      <DatesSwitch standards={standards.data} manage={manage} />
       <Section
         title={t("standards.list.title")}
         description={
@@ -193,8 +195,8 @@ function EditStandard({ item, onDone }: { item: TypeStandard; onDone: () => void
         label: field.name,
       }))}
       save={save}
-      onSave={({ body, sections, fields }, onSuccess) =>
-        save.mutate({ typeId: item.type.id, body, sections, fields }, { onSuccess })
+      onSave={({ body, sections, fields, new_only }, onSuccess) =>
+        save.mutate({ typeId: item.type.id, body, sections, fields, new_only }, { onSuccess })
       }
       onDone={onDone}
     />

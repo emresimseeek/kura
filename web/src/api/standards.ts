@@ -114,6 +114,13 @@ export function useDeleteProjectStandard(projectId: string) {
   );
 }
 
+/** Whether new issues of a project need a start and a due date. */
+export function useRequireDates(projectId: string) {
+  return useStandardChange((required: boolean) =>
+    api.put<ProjectStandard[]>(`/projects/${projectId}/standards/dates`, { required }),
+  );
+}
+
 export function useSwitchWorkspaceStandards(workspaceId: string) {
   return useStandardChange((standards_enabled: boolean) =>
     api.patch<Workspace>(`/workspaces/${workspaceId}`, { standards_enabled }),

@@ -8,7 +8,6 @@ import { useProjectDetail } from "@/api/projects";
 import { useProjectStandards } from "@/api/standards";
 import type { IssueInput, PageInput, ProjectDetail, Standard, StandardMissing } from "@/api/types";
 import { pageQuery, useTemplates } from "@/api/wiki";
-import { DatePicker } from "@/components/date-picker";
 import { Editor, Markdown } from "@/components/editor";
 import { ErrorState, FormError } from "@/components/error-state";
 import { PriorityIcon } from "@/components/issue-icons";
@@ -30,10 +29,11 @@ import { FieldInput } from "@/features/issues/detail/field-input";
 import { BoxedContext, readNumber } from "@/features/issues/detail/parts";
 import { type Lookup, useLookup } from "@/features/issues/lookup";
 import { LabelPicker, PriorityPicker } from "@/features/issues/property-pickers";
+import { type When, whenChange, whenOf } from "@/features/issues/when";
+import { WhenField } from "@/features/issues/when-field";
 import { useWorkspace } from "@/features/shell";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
-import { formatDay } from "@/lib/format";
 import { missingName } from "./checklist";
 import { isFilled } from "./fields";
 import { fillSection, missingSections, noStandard, sectionKey } from "./sections";
@@ -174,6 +174,7 @@ function CompleteIssue({ refused, ...props }: PartProps<"issue">) {
           name={name}
           project={project.data}
           lookup={lookup}
+          saved={whenOf({ ...issue, ...change })}
           values={values}
           onChange={(next) => setValues((now) => ({ ...now, ...next }))}
         />
@@ -229,7 +230,7 @@ function CompletePage({ refused, ...props }: PartProps<"page">) {
           ? "standards.complete.forPublish"
           : "standards.complete.forText",
       )}
-      standard={template ? { ...template, fields: [] } : noStandard}
+      standard={template ? { ...noStandard, ...template, fields: [] } : noStandard}
       base={base}
       upload={upload}
       isFilled={() => true}
@@ -323,6 +324,8 @@ function CompleteForm({
   const gaps = missing.filter(
     (item) => item.kind === "field" || !base.fromDraft || open.has(item.name),
   );
+  // Both dates stand in one control, at the place of the first one that is missing.
+  const shown = gaps.filter((item, index) => !isDate(item) || gaps.findIndex(isDate) === index);
   const isEmpty = (item: StandardMissing) =>
     item.kind === "section" ? !/[\p{L}\p{Nd}]/u.test(texts[item.name] ?? "") : !isFilled(item.name);
 
@@ -367,10 +370,11 @@ function CompleteForm({
         {base.fromDraft && <p>{t("standards.complete.fromDraft")}</p>}
       </Head>
       <DialogBody>
-        {gaps.map((item, index) => (
+        {shown.map((item, index) => (
           <Gap
-            key={`${item.kind}:${item.name}`}
-            name={missingName(item, project?.fields)}
+            key={isDate(item) ? "dates" : `${item.kind}:${item.name}`}
+            name={isDate(item) ? t("issues.when.dates") : missingName(item, project?.fields)}
+            hideName={isDate(item)}
             guidance={
               item.kind === "section"
                 ? standard.sections.find(
@@ -379,7 +383,7 @@ function CompleteForm({
                 : undefined
             }
             problem={
-              tried && isEmpty(item)
+              tried && (isDate(item) ? gaps.filter(isDate).some(isEmpty) : isEmpty(item))
                 ? t(
                     item.kind === "section"
                       ? "standards.complete.sectionEmpty"
@@ -409,7 +413,7 @@ function CompleteForm({
         ))}
       </DialogBody>
       <FormError error={error} />
-      <DialogFooter className="items-center">
+      <DialogFooter className="sm:items-center">
         {count > 1 && (
           <span className="mr-auto text-muted-foreground tabular-nums">
             {t("standards.complete.step", { step, count })}
@@ -431,6 +435,9 @@ function CompleteForm({
   );
 }
 
+const isDate = (item: StandardMissing) =>
+  item.kind === "field" && (item.name === "start_date" || item.name === "due_date");
+
 /** The dialog opens before its form is loaded. An editor that comes first takes the focus itself. */
 function focusFirstField(form: HTMLFormElement | null) {
   form?.querySelector("fieldset")?.querySelector<HTMLElement>("button, input")?.focus();
@@ -439,11 +446,14 @@ function focusFirstField(form: HTMLFormElement | null) {
 /** One missing section or field, with its guidance. */
 function Gap({
   name,
+  hideName,
   guidance,
   problem,
   children,
 }: {
   name: string;
+  /** For controls that show names of their own. */
+  hideName?: boolean;
   guidance: string | undefined;
   problem: string | undefined;
   children: ReactNode;
@@ -451,7 +461,7 @@ function Gap({
   const id = useId();
   return (
     <fieldset aria-labelledby={id} className="grid min-w-0 gap-1.5">
-      <span id={id} className="font-medium">
+      <span id={id} className={hideName ? "sr-only" : "font-medium"}>
         {name}
       </span>
       {guidance && (
@@ -473,12 +483,15 @@ function GapField({
   name,
   project,
   lookup,
+  saved,
   values,
   onChange,
 }: {
   name: string;
   project: ProjectDetail;
   lookup: Lookup;
+  /** The dates without this dialog. */
+  saved: When;
   values: IssueInput;
   onChange: (values: IssueInput) => void;
 }) {
@@ -512,13 +525,15 @@ function GapField({
     }
     case "due_date":
     case "start_date": {
-      const day = values[name];
       return (
-        <DatePicker
-          label={label}
-          value={day ?? null}
-          onChange={(next) => onChange({ [name]: next ?? undefined })}
-          trigger={<ChoiceButton label={label} text={day && formatDay(day)} />}
+        <WhenField
+          value={whenOf({
+            start_date: values.start_date ?? saved.start,
+            due_date: values.due_date ?? saved.due,
+          })}
+          onChange={(next) =>
+            onChange({ start_date: undefined, due_date: undefined, ...whenChange(saved, next) })
+          }
         />
       );
     }

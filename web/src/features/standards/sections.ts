@@ -6,7 +6,12 @@ import { fold } from "@/lib/text";
 // What a standard asks for, worked out in the browser while someone types. The rules are those of
 // docs/api.md, and the server has the last word.
 
-export const noStandard: Standard = { body: "", sections: [], fields: [] };
+export const noStandard: Standard = {
+  body: "",
+  sections: [],
+  fields: [],
+  asks_from: null,
+};
 
 /** Headings are compared without case, accents and punctuation. */
 export function sectionKey(heading: string): string {

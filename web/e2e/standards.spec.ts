@@ -56,9 +56,63 @@ test("offers the text of the standard and does not save it untouched", async ({ 
   await expect(dialog.getByRole("heading", { name: "What to do" })).toBeVisible();
   await dialog.getByLabel("Title").fill("Only an idea");
   await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Still missing:");
+  await dialog.getByRole("button", { name: "Create in Backlog" }).click();
   await expect(dialog).toHaveCount(0);
   const issue = await api.get<{ description: string; checklist_total: number }>(
     `/issues/${project.key}-1`,
   );
   expect(issue).toMatchObject({ description: "", checklist_total: 0 });
+});
+
+test("asks for dates on new issues and leaves older ones alone", async ({ page, api }) => {
+  const project = await api.createProject();
+  const old = await api.createIssue(project, "From before");
+  await page.goto(`/settings/w/${slug}/p/${project.key}/standards`);
+  const dates = page.getByRole("switch", { name: /^New issues need a start and a due date/ });
+  await dates.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Ask for dates" }).click();
+  await expect(dates).toBeChecked();
+
+  await page.goto(`/w/${slug}/p/${project.key}/board`);
+  await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
+  await page.keyboard.press("c");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await dialog.getByLabel("Title").fill("With dates");
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Still missing:");
+  await expect(dialog.getByRole("button", { name: /^Start date/ })).toBeFocused();
+  await dialog.getByRole("radio", { name: "1 week" }).click();
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await api.get<{ standard_missing: unknown[] }>(`/issues/${old.key}`)).toMatchObject({
+    standard_missing: [],
+  });
+});
+
+test("asks for the dates of a sub-issue with the form", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { types } = await api.get<{ types: { id: string; level: string }[] }>(
+    `/projects/${project.id}`,
+  );
+  const epic = await api.createIssue(project, "The whole", {
+    type_id: types.find((type) => type.level === "epic")?.id,
+    start_date: "2027-03-01",
+    due_date: "2027-03-12",
+  });
+  await api.send("PUT", `/projects/${project.id}/standards/dates`, { required: true });
+  await page.goto(`/w/${slug}/issue/${epic.key}`);
+  await page.getByRole("button", { name: "Add sub-issue" }).click();
+  await page.getByLabel("Title of the sub-issue").fill("A part");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await dialog.getByRole("button", { name: /^Dates of / }).click();
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await api.get(`/issues/${project.key}-2`)).toMatchObject({
+    title: "A part",
+    parent_id: epic.id,
+    start_date: "2027-03-01",
+    due_date: "2027-03-12",
+  });
 });

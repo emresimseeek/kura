@@ -29,7 +29,6 @@ export const standards = {
   "new.keep": "Keep my text",
   "new.adopted": "The sections for {type} are in the text.",
   "new.putBack": "Undo",
-  "new.toBacklog": "It starts in {status} until everything is filled in.",
   "new.createInBacklog": "Create in {status}",
   "new.pageDraft": "The page starts as a draft until its required sections are filled in.",
   "transfer.toBacklog": "Move to {status}",
@@ -66,6 +65,23 @@ export const standards = {
   "switch.keeps":
     "They keep their status and are marked. Each one needs completing at its next status change.",
 
+  // Settings: dates of new issues
+  "dates.label": "New issues need a start and a due date",
+  "dates.hint":
+    "Without them a new issue waits in the backlog. Issues that are there already stay as they are, and subtasks are left out.",
+  "dates.confirmTitle": "Ask for dates on new issues?",
+  "dates.confirm": "Ask for dates",
+  "dates.turnsOn":
+    "This turns on standards in this project. They ask only for the two dates, and only on issues created from now on.",
+  "dates.pages": {
+    one: "{count} wiki page lacks a section that its template requires. It is marked and stays as it is.",
+    other:
+      "{count} wiki pages lack sections that their templates require. They are marked and stay as they are.",
+  },
+  "dates.ownToo": "What the project's own standards require is asked for on new issues as well.",
+  "dates.narrows":
+    "The standards of this project then hold only for issues created from now on. Older ones lose their marks.",
+
   // Settings: the list
   "list.title": "Issue standards",
   "list.workspaceHint":
@@ -74,10 +90,11 @@ export const standards = {
   "list.templates": "Page templates have required sections of their own.",
   "list.openTemplates": "Open page templates",
   "list.empty": "No standards yet",
-  "list.emptyHint": "A standard gives new issues of one type their sections.",
+  "list.emptyHint": "A standard says what new issues of one type need: sections, fields or both.",
   "list.add": "New standard",
   "list.sections": { one: "{count} required section", other: "{count} required sections" },
   "list.fields": "Required fields: {names}",
+  "list.newOnly": "New issues only",
   "list.nothing": "Nothing required",
   "source.workspace": "Workspace standard",
   "source.project": "Own standard",
@@ -106,6 +123,10 @@ export const standards = {
   "form.noSections": "Add a heading to the text to make it a section.",
   "form.twice": "This heading is in the text twice.",
   "form.fields": "Required fields",
+  "form.newOnly": "Only issues created from now on",
+  "form.newOnlyHint": "Older issues are never marked or held back.",
+  "form.newOnlySince":
+    "It holds for issues created since {date}. When you require more, it starts again from now.",
   "form.save": "Save standard",
   "form.manage": "Only people who manage it can change a template with required sections.",
 } as const;

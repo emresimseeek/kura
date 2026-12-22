@@ -5,8 +5,8 @@ import { t } from "@/i18n";
 export const standardFields = [
   "assignee_id",
   "priority",
-  "due_date",
   "start_date",
+  "due_date",
   "estimate",
   "label_ids",
 ] as const;

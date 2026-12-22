@@ -15,7 +15,9 @@ import {
 } from "@/features/standards";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
+import { formatDateTime } from "@/lib/format";
 import { standardFieldName, standardFields } from "@/lib/standard-fields";
+import { CheckRow } from "../components/form";
 
 /** A custom field of the workspace is known by its name. */
 export function fieldLabel(name: string, customFields?: CustomField[]): string {
@@ -51,6 +53,7 @@ export function StandardForm({
   const [name, setName] = useState(typeName?.value ?? "");
   const [required, setRequired] = useState(() => requiredKeys(standard.sections));
   const [fields, setFields] = useState(standard.fields);
+  const [newOnly, setNewOnly] = useState(standard.asks_from !== null);
   const knownId = useId();
   const body = draft ?? standard.body;
 
@@ -77,6 +80,7 @@ export function StandardForm({
         body,
         sections: requiredSections(body, required),
         fields,
+        new_only: newOnly,
       },
       discard,
     );
@@ -122,6 +126,16 @@ export function StandardForm({
                 .filter((item) => (item === value ? on : fields.includes(item))),
             )
           }
+        />
+        <CheckRow
+          label={t("standards.form.newOnly")}
+          description={
+            newOnly && standard.asks_from !== null
+              ? t("standards.form.newOnlySince", { date: formatDateTime(standard.asks_from) })
+              : t("standards.form.newOnlyHint")
+          }
+          checked={newOnly}
+          onChange={setNewOnly}
         />
       </DialogBody>
       <FormError error={save.error} />

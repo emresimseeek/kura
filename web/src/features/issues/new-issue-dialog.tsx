@@ -16,7 +16,6 @@ import type {
   StandardField,
   StandardMissing,
 } from "@/api/types";
-import { DatePicker } from "@/components/date-picker";
 import { Editor } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
@@ -47,8 +46,8 @@ import {
 } from "@/features/standards";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
-import { formatDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
+import { cn } from "@/lib/utils";
 import { ChoiceButton } from "./choice-button";
 import { FieldInput } from "./detail/field-input";
 import { BoxedContext, calmFieldClass, Property, readNumber } from "./detail/parts";
@@ -66,6 +65,8 @@ import {
   TypePicker,
 } from "./property-pickers";
 import { StandardOffer, useStartingText } from "./starting-text";
+import { whenOf } from "./when";
+import { WhenField } from "./when-field";
 
 interface NewIssueDialogProps {
   options: NewIssueOptions;
@@ -237,7 +238,7 @@ function NewIssueForm({
   const text = given ? own : (typed ?? emptyText);
 
   const [chosen, setValues] = useState(() =>
-    startValues(options, project, given ? undefined : typed?.type_id),
+    startValues(options, project, options.typeId ?? (given ? undefined : typed?.type_id)),
   );
   const [fields, setFields] = useState<Record<string, FieldValue>>({});
   const [estimate, setEstimate] = useState("");
@@ -245,6 +246,8 @@ function NewIssueForm({
   const [more, setMore] = useState(false);
   const [round, setRound] = useState(0);
   const [tried, setTried] = useState(false);
+  /** Someone wanted to create it while the standard still missed something. */
+  const [asked, setAsked] = useState(false);
   // What had a value when the other fields were folded stays, also while it is emptied to be written anew.
   const [kept, setKept] = useState<ReadonlySet<StandardField>>(new Set());
   let values = chosen;
@@ -255,10 +258,13 @@ function NewIssueForm({
       ...startValues(options, project),
       priority: chosen.priority,
       assignee_id: chosen.assignee_id,
+      start_date: chosen.start_date,
+      due_date: chosen.due_date,
       label_ids: chosen.label_ids,
     };
     setValuesOf(project.id);
     setValues(values);
+    setAsked(false);
     setFields({});
   }
   // A refusal is about what was sent.
@@ -284,30 +290,24 @@ function NewIssueForm({
   });
 
   const type = project.types.find((item) => item.id === values.type_id);
+  const parent = useIssue(workspace.id, values.parent_id).data;
   const labels = lookup.labels({ label_ids: values.label_ids ?? [] });
   const required = project.fields.filter((field) => field.required);
-  const asked = body.standard;
+  const { standard } = body;
   const shownFields = project.fields.filter(
-    (field) => field.required || asked.fields.includes(`field:${field.id}`),
+    (field) => field.required || standard.fields.includes(`field:${field.id}`),
   );
   const fieldValue = (id: string, fallback: FieldValue) => fields[id] ?? fallback;
   const missing = required.filter((field) => isEmpty(fieldValue(field.id, field.default_value)));
   const points = readNumber(estimate);
   const estimateInvalid = estimate.trim() !== "" && !(points >= 0);
   const needsParent = type?.level === "subtask" && !values.parent_id;
-  const datesInvalid = Boolean(
-    values.start_date && values.due_date && values.start_date > values.due_date,
-  );
   const ready =
-    text.title.trim() !== "" &&
-    missing.length === 0 &&
-    !needsParent &&
-    !estimateInvalid &&
-    !datesInvalid;
+    text.title.trim() !== "" && missing.length === 0 && !needsParent && !estimateInvalid;
 
   const gaps = [
-    ...missingSections(body.text, asked.sections),
-    ...missingFields(asked, {
+    ...missingSections(body.text, standard.sections),
+    ...missingFields(standard, {
       ...values,
       estimate: points,
       fields: Object.fromEntries(
@@ -316,19 +316,21 @@ function NewIssueForm({
     }),
   ];
   const refused = isApiError(create.error, "standard_unmet");
-  const backlog = project.statuses.find((item) => item.category === "backlog");
   const forAgent = lookup.user(values.assignee_id ?? null)?.kind === "agent";
-  // Without a choice the server takes the first one to do, and the backlog when something misses.
-  const waits = !values.status_id && gaps.length > 0 && !forAgent ? backlog : undefined;
+  /** The other way out, once it was refused or asked for more. */
+  const toBacklog =
+    (refused || asked) && gaps.length > 0 && !forAgent
+      ? project.statuses.find((item) => item.category === "backlog")
+      : undefined;
+  // Without a choice the server takes the first one to do.
   const status =
     project.statuses.find((item) => item.id === values.status_id) ??
-    waits ??
     project.statuses.find((item) => item.category === "todo") ??
     project.statuses.find((item) => item.category !== "done");
 
   const jump = (item: StandardMissing) => {
     if (jumpTo(form.current, item) || item.kind === "field") return;
-    body.setText(addSection(body.text, asked, item.name));
+    body.setText(addSection(body.text, standard, item.name));
     jumpSoon(() => form.current, item);
   };
 
@@ -336,6 +338,15 @@ function NewIssueForm({
     setTried(true);
     if (!text.title.trim()) title.current?.focus();
     if (!ready || loading || create.isPending) return;
+    // Only the backlog takes it as it is, and nothing incomplete goes to an agent.
+    const waits = project.statuses.some(
+      (item) => item.id === statusId && item.category === "backlog",
+    );
+    if (gaps[0] && (forAgent || !waits)) {
+      setAsked(true);
+      jumpTo(form.current, gaps[0]);
+      return;
+    }
     create.mutate(
       {
         ...values,
@@ -358,6 +369,7 @@ function NewIssueForm({
           if (typed) typedSent(typed);
           body.startAgain();
           setTried(false);
+          setAsked(false);
           setRound((count) => count + 1);
           onCreated(issue, more);
         },
@@ -368,7 +380,7 @@ function NewIssueForm({
   const all = moreFields.use();
   /** Fields that few issues need appear when they are asked for or have a value. */
   const shows = (name: StandardField, value: string | undefined) =>
-    all || asked.fields.includes(name) || kept.has(name) || Boolean(value);
+    all || standard.fields.includes(name) || kept.has(name) || Boolean(value);
 
   /** Files wait in the workspace until the issue that shows them is saved. */
   const { upload } = useDraftUpload(workspace.id);
@@ -398,6 +410,7 @@ function NewIssueForm({
             value={values.type_id ?? ""}
             onChange={(type_id) => {
               body.changeType(type_id);
+              setAsked(false);
               change({ type_id });
             }}
             trigger={
@@ -443,19 +456,16 @@ function NewIssueForm({
           placeholder={t("issues.description.placeholder")}
         />
         <StandardOffer body={body} typeName={type?.name ?? ""} />
-        {(asked.fields.length > 0 || asked.sections.some((section) => section.required)) && (
-          <div className="grid gap-1 text-muted-foreground text-xs">
-            <Checklist
-              showComplete
-              missing={gaps}
-              fields={project.fields}
-              urgent={refused}
-              onJump={jump}
-            />
-            {waits && <p>{t("standards.new.toBacklog", { status: waits.name })}</p>}
-          </div>
+        {(standard.fields.length > 0 || standard.sections.some((section) => section.required)) && (
+          <Checklist
+            showComplete
+            missing={gaps}
+            fields={project.fields}
+            urgent={refused || asked}
+            onJump={jump}
+          />
         )}
-        <div className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
           <Property label={t("issues.field.status")}>
             <StatusPicker
               free
@@ -504,6 +514,19 @@ function NewIssueForm({
               }
             />
           </Property>
+          <WhenField
+            names="beside"
+            value={whenOf(values)}
+            onChange={({ start, due }) =>
+              change({ start_date: start ?? undefined, due_date: due ?? undefined })
+            }
+            offer={
+              parent && {
+                label: t("planning.dates.title", { key: parent.key }),
+                value: whenOf(parent),
+              }
+            }
+          />
           {project.sprints_enabled && (
             <Property label={t("issues.field.sprint")}>
               <SprintChoice
@@ -519,37 +542,6 @@ function NewIssueForm({
                 project={project}
                 value={values.parent_id}
                 onChange={(parent_id) => change({ parent_id })}
-              />
-            </Property>
-          )}
-          {shows("start_date", values.start_date) && (
-            <Property label={t("issues.field.start")} field="start_date">
-              <DatePicker
-                label={t("issues.field.start")}
-                value={values.start_date ?? null}
-                onChange={(day) => change({ start_date: day ?? undefined })}
-                trigger={
-                  <ChoiceButton
-                    label={t("issues.field.start")}
-                    text={values.start_date && formatDay(values.start_date)}
-                  />
-                }
-              />
-            </Property>
-          )}
-          {shows("due_date", values.due_date) && (
-            <Property label={t("issues.field.due")} field="due_date">
-              <DatePicker
-                label={t("issues.field.due")}
-                placeholder={t("common.none")}
-                value={values.due_date ?? null}
-                onChange={(day) => change({ due_date: day ?? undefined })}
-                trigger={
-                  <ChoiceButton
-                    label={t("issues.field.due")}
-                    text={values.due_date && formatDay(values.due_date)}
-                  />
-                }
               />
             </Property>
           )}
@@ -602,8 +594,6 @@ function NewIssueForm({
             className="self-center justify-self-start text-muted-foreground"
             onClick={() => {
               const filled = new Set<StandardField>();
-              if (values.start_date) filled.add("start_date");
-              if (values.due_date) filled.add("due_date");
               if (estimate) filled.add("estimate");
               setKept(filled);
               moreFields.set(!all);
@@ -627,11 +617,6 @@ function NewIssueForm({
             {`${t("issues.field.estimate")}: ${t("issues.fields.invalid.number")}`}
           </p>
         )}
-        {datesInvalid && (
-          <p role="alert" className="text-destructive">
-            {t("planning.dates.order")}
-          </p>
-        )}
         {/* The checklist says what a standard misses. */}
         {!(refused && gaps.length > 0) && <FormError error={create.error} />}
       </DialogBody>
@@ -644,18 +629,21 @@ function NewIssueForm({
           />
           <Label htmlFor={moreId}>{t("issues.create.more")}</Label>
         </div>
-        {refused && backlog && !forAgent && (
-          <Button type="button" variant="outline" onClick={() => submit(backlog.id)}>
-            {t("standards.new.createInBacklog", { status: backlog.name })}
+        {/* Two buttons fill a line of their own on a phone. */}
+        <div className={cn("flex flex-wrap gap-3", toBacklog && "max-sm:w-full max-sm:*:grow")}>
+          {toBacklog && (
+            <Button type="button" variant="outline" onClick={() => submit(toBacklog.id)}>
+              {t("standards.new.createInBacklog", { status: toBacklog.name })}
+            </Button>
+          )}
+          <Button
+            type="submit"
+            pending={create.isPending || loading}
+            aria-keyshortcuts="Meta+Enter Control+Enter"
+          >
+            {t("issues.create.submit")}
           </Button>
-        )}
-        <Button
-          type="submit"
-          pending={create.isPending || loading}
-          aria-keyshortcuts="Meta+Enter Control+Enter"
-        >
-          {t("issues.create.submit")}
-        </Button>
+        </div>
       </div>
     </form>
   );

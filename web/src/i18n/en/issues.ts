@@ -15,6 +15,14 @@ export const issues = {
   "release.openAll": "Open the releases",
   "field.start": "Start date",
   "field.due": "Due date",
+  "when.dates": "Dates",
+  "when.duration": "Duration",
+  "when.inDays": "Duration in days",
+  "when.unit": "days",
+  "when.days": { one: "{count} day", other: "{count} days" },
+  "when.weeks": { one: "{count} week", other: "{count} weeks" },
+  "when.both": "The first and the last day both count.",
+  "when.fromToday": "It starts today.",
   "field.repeat": "Repeat",
   "field.estimate": "Estimate",
   "field.project": "Project",
@@ -172,7 +180,16 @@ export const issues = {
     other: "Move {count} issues to the trash?",
   },
 
-  "bulk.dueTitle": { one: "Due date of {count} issue", other: "Due date of {count} issues" },
+  "bulk.datesTitle": { one: "Dates of {count} issue", other: "Dates of {count} issues" },
+  "bulk.datesChoose": "What you choose here holds for all of them.",
+  "bulk.startSet": {
+    one: "{count} issue starts on {date}.",
+    other: "{count} issues start on {date}.",
+  },
+  "bulk.startClear": {
+    one: "The start date of {count} issue is removed.",
+    other: "The start dates of {count} issues are removed.",
+  },
   "bulk.dueSet": {
     one: "{count} issue gets the due date {date}.",
     other: "{count} issues get the due date {date}.",
@@ -181,9 +198,7 @@ export const issues = {
     one: "The due date of {count} issue is removed.",
     other: "The due dates of {count} issues are removed.",
   },
-  "bulk.dueChoose": "Choose a date for all of them.",
-  "bulk.dueSubmit": "Set due date",
-  "bulk.dueRemove": "Remove due date",
+  "bulk.datesSubmit": "Set dates",
   "archiveAll.action": "Archive all issues here",
   "archiveAll.title": "Archive everything in {status}?",
   "archiveAll.description": {

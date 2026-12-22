@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { UserPicker } from "@/components/user-picker";
 import { useWorkspace } from "@/features/shell";
+import { standardOf } from "@/features/standards";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { formatDay, formatNumber } from "@/lib/format";
@@ -28,6 +29,8 @@ import {
   StatusPicker,
   TypePicker,
 } from "../property-pickers";
+import { daysOf, daysText, type When, whenChange, whenOf, withDue, withStart } from "../when";
+import { DurationPicker } from "../when-field";
 import { FieldInput } from "./field-input";
 import { InlineInput, Property, readNumber, Value } from "./parts";
 import { RepeatProperty } from "./repeat";
@@ -48,7 +51,7 @@ interface Fact {
   name: string;
   /** Has no value. Such facts are folded away. */
   empty?: boolean;
-  /** Has to be filled in, so it stays in sight without a value. */
+  /** Has to be filled in or is worth asking for, so it stays in sight without a value. */
   required?: boolean;
   content: ReactNode;
 }
@@ -64,7 +67,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
     onUpdate({ id: issue.id, ...input });
   };
   const standards = useProjectStandards(project.standards_enabled ? project.id : undefined).data;
-  const asked = standards?.find((item) => item.type_id === issue.type_id)?.fields ?? [];
+  const asked = standardOf(issue, standards).fields;
   const status = lookup.status(issue);
   const type = lookup.type(issue);
   const labels = lookup.labels(issue);
@@ -227,6 +230,19 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
       content: <SprintProperty issue={issue} editable={editable} onChange={change} />,
     });
   }
+  const when = whenOf(issue);
+  const days = daysOf(when);
+  const setWhen = (next: When) => change(whenChange(when, next));
+  // Work that is still to be done always shows when it happens, also when nobody has said so yet.
+  const dated = editable && issue.resolved_at === null;
+  const durationValue = (
+    <Value
+      label={t("issues.when.duration")}
+      text={days === null ? null : daysText(days)}
+      editable={editable}
+      className="tabular-nums"
+    />
+  );
   planning.push(
     {
       name: "release_ids",
@@ -241,19 +257,21 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
     {
       name: "start_date",
       empty: !issue.start_date,
+      required: dated,
       content: (
         <DateProperty
           label={t("issues.field.start")}
           field="start_date"
           value={issue.start_date}
           editable={editable}
-          onChange={(start_date) => change({ start_date })}
+          onChange={(day) => setWhen(withStart(when, day))}
         />
       ),
     },
     {
       name: "due_date",
       empty: !issue.due_date,
+      required: dated,
       content: (
         <DateProperty
           label={t("issues.field.due")}
@@ -261,8 +279,22 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
           value={issue.due_date}
           note={lookup.isOverdue(issue) ? t("issues.mark.overdue") : undefined}
           editable={editable}
-          onChange={(due_date) => change({ due_date })}
+          onChange={(day) => setWhen(withDue(when, day))}
         />
+      ),
+    },
+    {
+      name: "duration",
+      empty: days === null,
+      required: dated,
+      content: (
+        <Property label={t("issues.when.duration")}>
+          {editable ? (
+            <DurationPicker value={when} onChange={setWhen} trigger={durationValue} />
+          ) : (
+            durationValue
+          )}
+        </Property>
       ),
     },
     {
@@ -548,7 +580,7 @@ function DateProperty({
   /** Follows a date that needs attention. */
   note?: string;
   editable: boolean;
-  onChange: (day: string) => void;
+  onChange: (day: string | null) => void;
 }) {
   const text = value && (note ? `${formatDay(value)}, ${note}` : formatDay(value));
   const button = (
@@ -562,12 +594,7 @@ function DateProperty({
   return (
     <Property label={label} field={field}>
       {editable ? (
-        <DatePicker
-          label={label}
-          value={value}
-          onChange={(day) => onChange(day ?? "")}
-          trigger={button}
-        />
+        <DatePicker label={label} value={value} onChange={onChange} trigger={button} />
       ) : (
         button
       )}

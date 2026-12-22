@@ -10,3 +10,14 @@ export { type NewIssueOptions, openNewIssue } from "./new-issue";
 export { openIssue } from "./open-issue";
 export { IssuePanelHost } from "./panel";
 export { CutOffNotice } from "./screen";
+export {
+  daysOf,
+  daysText,
+  isSameWhen,
+  noDates,
+  type When,
+  whenChange,
+  whenOf,
+  whenText,
+} from "./when";
+export { DurationPicker, WhenField } from "./when-field";
