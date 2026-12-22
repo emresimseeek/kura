@@ -40,8 +40,8 @@ function Shown({
 
   return (
     <div className="grid grid-cols-1 gap-1 text-muted-foreground">
-      <div className="flex min-h-7 items-center gap-2">
-        <div className="flex min-w-0 flex-wrap gap-x-4">
+      <div className="flex items-start gap-2">
+        <div className="flex min-w-0 flex-wrap gap-x-4 py-1">
           <IssueAddress issue={github} />
           {github.author && <span>{t("git.issue.openedBy", { name: github.author })}</span>}
           {state && <span>{t(`git.issue.${state}`)}</span>}

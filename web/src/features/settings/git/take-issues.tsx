@@ -161,7 +161,7 @@ function LabelsField({
           <Button
             type="button"
             variant="outline"
-            className="w-full justify-between font-normal"
+            className="w-full justify-between border-input font-normal"
             aria-label={`${label}: ${chosen || t("git.take.anyLabel")}`}
           >
             <span className="truncate">{chosen || t("git.take.anyLabel")}</span>

@@ -23,6 +23,12 @@ All notable changes are listed here. The format follows
   screen.
 - A release says whether GitHub has it, as a draft or a pre-release, or no longer. When GitHub has other notes, both
   can be compared and taken over, and the menu opens the release form at GitHub, filled in.
+- A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
+  and date, with the numbers shown before. An issue says where it is from and when GitHub still has it open. Titles
+  and texts can be changed here; a later one from GitHub is then only offered, side by side. "Take over completely"
+  ends the connection for one issue.
+- Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
+  somebody accepts them, declines them or marks them as a duplicate.
 - Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
   build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
 - A JSON export says under which tag and address a release is public at GitHub.

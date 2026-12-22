@@ -23,7 +23,7 @@ export function GitHubWaiting() {
           ? t("git.wait.issues", { count: issues })
           : t("git.wait.later", { count: later })}
       </span>
-      <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+      <ChevronRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground" />
     </Link>
   );
 }
