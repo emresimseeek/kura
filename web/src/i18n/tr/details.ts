@@ -264,6 +264,12 @@ export const details: Record<string, string> = {
   "The project has no status for finished work": "Projede bitmiş işler için bir durum yok",
   "The other issue is in the trash": "Diğer issue çöp kutusunda",
   "Name at most 100 labels": "En fazla 100 label seç",
+  "state is none, open or all": "state yalnızca none, open ya da all olabilir",
+  "state is waiting or declined": "state yalnızca waiting ya da declined olabilir",
+  "The issue type is not in this project, or needs a parent":
+    "Issue türü bu projede yok ya da bir üst issue gerektiriyor",
+  "Only a duplicate can be closed with its link":
+    "Yalnızca bir kopya, bağlantısıyla birlikte kapatılabilir",
   "GitHub does not show the issues of this repository. They may be switched off there":
     "GitHub bu repository'nin issue'larını göstermiyor. Orada kapatılmış olabilirler",
   "GitHub does not show the branch {x}": "GitHub {x} branch'ini göstermiyor",

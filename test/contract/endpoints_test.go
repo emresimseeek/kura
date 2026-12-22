@@ -42,7 +42,7 @@ func (e endpoint) status() int {
 const (
 	file = "file"
 
-	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github")[], email: boolean, max_upload_bytes: int, version: id}`
+	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github")[], email: boolean, max_upload_bytes: int, version: id, build: string}`
 	issueList    = "{items: Issue[], total: int}"
 	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
