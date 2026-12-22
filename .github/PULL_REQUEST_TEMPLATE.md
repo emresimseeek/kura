@@ -21,6 +21,8 @@ binary, so install and build it before the Go checks.
 
 If the change calls for it:
 
+- [ ] `make contract` for changes to the API or MCP tools
+- [ ] `make e2e` for changes to the interface
 - [ ] A new or changed endpoint matches [`docs/api.md`](../docs/api.md) and has tests for success,
       invalid input and denied access
 - [ ] A schema change is a new migration, not an edit to a released one

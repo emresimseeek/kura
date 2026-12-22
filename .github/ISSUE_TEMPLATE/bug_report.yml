@@ -49,8 +49,8 @@ body:
     id: version
     attributes:
       label: Kura Version / Commit
-      description: The version shown under Administration > System, a release tag, or a git commit SHA.
-      placeholder: "v0.1.0"
+      description: The version shown under Settings, Administration, System, by `kura version`, a release tag, or a git commit SHA.
+      placeholder: "1.0.0"
     validations:
       required: true
 
