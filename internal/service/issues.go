@@ -1587,32 +1587,39 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in
 		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
 			return err
 		}
-		if in.Title == nil {
-			return invalid("Title is required")
-		}
-		is := Issue{ID: store.NewID(), ProjectID: projectID, Priority: "none", ReporterID: &a.UserID}
-		if in.StatusID == nil || *in.StatusID == "" {
-			in.StatusID = nil
-			if is.StatusID, err = openStatus(ctx, q, projectID); err != nil {
-				return err
-			}
-		}
-		if in.TypeID == nil || *in.TypeID == "" {
-			in.TypeID = nil
-			if err := q.Get(ctx, &is.TypeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard' ORDER BY rank LIMIT 1`, projectID); err != nil {
-				return err
-			}
-		}
-		if err := s.editIssue(ctx, q, a, acc, &is, in, true); err != nil {
-			return err
-		}
+		is, err := s.newIssue(ctx, q, a, acc, in)
 		id = is.ID
-		return s.addIssue(ctx, q, a, acc.Project, &is, in)
+		return err
 	})
 	if err != nil {
 		return IssueDetail{}, err
 	}
 	return s.Issue(ctx, a, id)
+}
+
+// newIssue makes an issue in a project loaded with canWrite, whose workspace is shared.
+func (s *Service) newIssue(ctx context.Context, q *store.Q, a Actor, acc projectAccess, in IssueInput) (Issue, error) {
+	is := Issue{ID: store.NewID(), ProjectID: acc.Project.ID, Priority: "none", ReporterID: &a.UserID}
+	if in.Title == nil {
+		return is, invalid("Title is required")
+	}
+	var err error
+	if in.StatusID == nil || *in.StatusID == "" {
+		in.StatusID = nil
+		if is.StatusID, err = openStatus(ctx, q, is.ProjectID); err != nil {
+			return is, err
+		}
+	}
+	if in.TypeID == nil || *in.TypeID == "" {
+		in.TypeID = nil
+		if err := q.Get(ctx, &is.TypeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard' ORDER BY rank LIMIT 1`, is.ProjectID); err != nil {
+			return is, err
+		}
+	}
+	if err := s.editIssue(ctx, q, a, acc, &is, in, true); err != nil {
+		return is, err
+	}
+	return is, s.addIssue(ctx, q, a, acc.Project, &is, in)
 }
 
 // addIssue stores a checked new issue with everything that follows from it.

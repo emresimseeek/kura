@@ -25,10 +25,10 @@ ALTER TABLE issues DROP COLUMN agent_state;
 ALTER TABLE issues RENAME COLUMN agent_state_new TO agent_state;
 CREATE INDEX issues_agent ON issues (agent_state) WHERE agent_state IS NOT NULL;
 
--- What a whole plan of issues was made from, on its main one, so that the same call
--- makes them only once.
+-- Issues that one call made. The main one has what the call was, project and account
+-- included, so that it makes them only once. The others have its ID and their place.
 ALTER TABLE issues ADD COLUMN plan_hash TEXT;
-CREATE INDEX issues_plan ON issues (project_id, plan_hash) WHERE plan_hash IS NOT NULL;
+CREATE INDEX issues_plan ON issues (plan_hash) WHERE plan_hash IS NOT NULL;
 
 -- A plan waits for a person like a question. Its text is the body, and what the person
 -- wrote is the answer, which is empty when they only approved.
