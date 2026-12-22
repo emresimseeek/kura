@@ -11,11 +11,12 @@ import (
 	"time"
 )
 
-// Why an issue was closed. An old one has no reason.
+// Why an issue was closed. An old one has no reason. Reopened is for an open one.
 const (
 	Completed  = "completed"
 	NotPlanned = "not_planned"
 	Duplicate  = "duplicate"
+	Reopened   = "reopened"
 )
 
 // User is a person or bot. The ID stays when the name changes. An account that was
@@ -57,7 +58,7 @@ type Issue struct {
 	Parent int64
 	// Children and Comments count what Children and IssueComments read.
 	Children, Comments int
-	// State is Open or Closed, and Reason why it was closed.
+	// State is Open or Closed, and Reason why it was closed, or that it was opened again.
 	State, Reason string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -112,8 +113,7 @@ func at(address string) (repo string, number int64) {
 func (r restIssue) issue() Issue {
 	out := Issue{ID: r.ID, Number: r.Number, Title: r.Title, Text: r.Body, URL: r.URL, Author: r.User.user(), Labels: []string{},
 		Children: r.Children.Total, Comments: r.Comments, State: r.State, Reason: r.Reason, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ClosedAt: r.ClosedAt}
-	if r.State == Open {
-		// One that was opened again still says so.
+	if r.State == Open && r.Reason != Reopened {
 		out.Reason = ""
 	}
 	for i := range r.Assignees {

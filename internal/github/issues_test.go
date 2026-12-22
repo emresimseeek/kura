@@ -68,8 +68,8 @@ func TestIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	same(t, "changed later", numbers(list), []int64{parent, third})
-	if list[1].Reason != "" {
-		t.Errorf("an open one has the reason %q", list[1].Reason)
+	if list[1].Reason != github.Reopened {
+		t.Errorf("one that was opened again has the reason %q", list[1].Reason)
 	}
 
 	if labels := must(c.Labels(t.Context(), r.Name()))(t); len(labels) != 1 || labels[0].Name != "big" {
