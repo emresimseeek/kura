@@ -45,6 +45,7 @@ export type ErrorCode =
   | "invalid"
   | "standard_unmet"
   | "rate_limited"
+  | "too_many_codes"
   | "internal"
   | "oauth_failed"
   | "network"

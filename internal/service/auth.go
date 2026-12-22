@@ -297,20 +297,17 @@ func (s *Service) Login(ctx context.Context, in LoginInput, ip, agent string) (U
 			return fail(401, "two_factor_required", "Enter the code from your authenticator app")
 		}
 		if on {
-			// Someone with the password must not get many tries by changing addresses.
-			undoCode, err := s.limits.take(limit{"code:" + row.ID, 10})
-			if err != nil {
+			if err := s.tryCode(ctx, q, row.ID, row.Hash, in.Code); err != nil {
 				return err
 			}
-			if err := s.useCode(ctx, q, row.ID, in.Code); err != nil {
-				return err
-			}
-			undoCode()
 		}
 		token, err = s.signIn(ctx, q, row.User, ip, agent)
 		return err
 	})
 	if err != nil {
+		if _, code, _ := StatusOf(err); code == "bad_code" {
+			s.warnOfCodes(ctx, row.User, checked)
+		}
 		return User{}, "", err
 	}
 	undo()
@@ -318,6 +315,48 @@ func (s *Service) Login(ctx context.Context, in LoginInput, ip, agent string) (U
 		return User{}, "", errUnverified
 	}
 	return row.User, token, nil
+}
+
+// codesPerDay are the limits for wrong codes after a right password. The first
+// starts again with a new password, so that somebody who knew the old one does
+// not keep the owner out. The second also stops those who can reset it.
+func codesPerDay(userID, hash string) []limit {
+	return []limit{{"code:" + userID + " " + hash, 20}, {"code:" + userID, 60}}
+}
+
+// tryCode is useCode with limits for the account, because whoever has the
+// password can change addresses. It must be called after the password was
+// checked: nobody else may use up these tries.
+func (s *Service) tryCode(ctx context.Context, q *store.Q, userID, hash, code string) error {
+	undoDay, err := s.daily.take(codesPerDay(userID, hash)...)
+	if err != nil {
+		return fail(429, "too_many_codes", "Too many wrong codes today. Choose a new password, or try again tomorrow")
+	}
+	undo, err := s.limits.take(limit{"code:" + userID + " " + hash, 10})
+	if err != nil {
+		undoDay()
+		return err
+	}
+	if err := s.useCode(ctx, q, userID, code); err != nil {
+		return err
+	}
+	undoDay()
+	undo()
+	return nil
+}
+
+// warnOfCodes mails the owner of an account once a day when somebody with the
+// password used up the tries for the code.
+func (s *Service) warnOfCodes(ctx context.Context, u User, hash string) {
+	if s.Cfg.SMTPURL == "" || !s.daily.full(codesPerDay(u.ID, hash)...) {
+		return
+	}
+	if _, err := s.daily.take(limit{"code-mail:" + u.ID + " " + hash, 1}); err != nil {
+		return
+	}
+	if err := s.mailLink(ctx, s.DB.Q(), "codes", deref(u.Email), u.Locale, s.Cfg.BaseURL+"/forgot-password"); err != nil {
+		s.Log.Error("the mail about wrong codes was not sent", "user", u.ID, "err", err)
+	}
 }
 
 // SessionActor resolves a session cookie.

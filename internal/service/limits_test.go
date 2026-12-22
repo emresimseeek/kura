@@ -31,6 +31,72 @@ func TestSecondFactorLimit(t *testing.T) {
 	})
 }
 
+// TestSecondFactorDay covers the limit that a patient guesser meets.
+func TestSecondFactorDay(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		me := must(e.login("tina@example.com", password, ""))(t)
+		setup := must(e.StartTwoFactor(ctx, me, password))(t)
+		secret := must(base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup.Secret))(t)
+		codes := must(e.ConfirmTwoFactor(ctx, me, totp(secret, time.Now().Unix()/30)))(t)
+		// guess tries n codes, as if a quarter of an hour passed after every five.
+		guess := func(n int, secret, want string) {
+			t.Helper()
+			for i := range n {
+				if i%5 == 0 {
+					e.limits = newLimiter(15 * time.Minute)
+				}
+				_, err := e.login("tina@example.com", secret, "00000x")
+				e.refused(err, want)
+			}
+			e.limits = newLimiter(15 * time.Minute)
+		}
+
+		// Without the password nobody uses up the tries of the owner.
+		guess(25, "not the password", "bad_credentials")
+		must(e.login("tina@example.com", password, codes[0]))(t)
+
+		guess(19, password, "bad_code")
+		if m := e.mails(); len(m) != 0 {
+			t.Errorf("a mail too early: %+v", m)
+		}
+		// A right code does not count, and does not start the day again.
+		must(e.login("tina@example.com", password, codes[1]))(t)
+		guess(1, password, "bad_code")
+		guess(20, password, "too_many_codes")
+		_, err := e.login("tina@example.com", password, codes[2])
+		e.refused(err, "too_many_codes")
+		m := e.mails()
+		if len(m) != 1 || m[0].To != "tina@example.com" || !strings.Contains(m[0].Subject, "knows your password") || !strings.Contains(m[0].Text, "http://kura.test/forgot-password") {
+			t.Fatalf("mails: %+v", m)
+		}
+
+		// A new password lets the owner in at once, also while others go on with the old one.
+		e.ok(e.SetPasswordByEmail(ctx, "tina@example.com", "another password"))
+		guess(20, password, "bad_credentials")
+		must(e.login("tina@example.com", "another password", codes[2]))(t)
+
+		// Whoever can reset the password has no endless tries either.
+		tries := 20
+		for i := range 5 {
+			next := fmt.Sprint("password number ", i)
+			e.ok(e.SetPasswordByEmail(ctx, "tina@example.com", next))
+			for ; ; tries++ {
+				e.limits = newLimiter(15 * time.Minute)
+				if _, err := e.login("tina@example.com", next, "00000x"); codeOf(err) != "bad_code" {
+					e.refused(err, "too_many_codes")
+					break
+				}
+			}
+		}
+		if tries != 60 {
+			t.Errorf("%d wrong codes in a day", tries)
+		}
+	})
+}
+
 func TestEmailLookupLimit(t *testing.T) {
 	for _, smtp := range []string{"", "smtp://127.0.0.1:1"} {
 		each(t, func(t *testing.T, e *env) {

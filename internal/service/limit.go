@@ -8,18 +8,19 @@ import (
 
 // limiter counts attempts in a sliding window.
 type limiter struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
+	window time.Duration
+	mu     sync.Mutex
+	hits   map[string][]time.Time
 }
 
-func newLimiter() *limiter { return &limiter{hits: map[string][]time.Time{}} }
-
-const limitWindow = 15 * time.Minute
+func newLimiter(window time.Duration) *limiter {
+	return &limiter{window: window, hits: map[string][]time.Time{}}
+}
 
 func (l *limiter) recent(key string, now time.Time) []time.Time {
 	kept := l.hits[key][:0]
 	for _, t := range l.hits[key] {
-		if now.Sub(t) < limitWindow {
+		if now.Sub(t) < l.window {
 			kept = append(kept, t)
 		}
 	}
@@ -65,6 +66,18 @@ func (l *limiter) take(limits ...limit) (undo func(), err error) {
 			}
 		}
 	}, nil
+}
+
+// full reports whether one of the limits is reached.
+func (l *limiter) full(limits ...limit) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, x := range limits {
+		if len(l.recent(x.key, time.Now())) >= x.max {
+			return true
+		}
+	}
+	return false
 }
 
 // addressKey names a client. One IPv6 customer usually has a whole /64.

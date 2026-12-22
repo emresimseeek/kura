@@ -63,7 +63,7 @@ session is over.
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet` (with `missing`, see Standards) |
-| 429 | `rate_limited` |
+| 429 | `rate_limited`, `too_many_codes` |
 | 500, 502 | `internal`, `oauth_failed`, `mail_failed` |
 
 ### Limits
@@ -168,7 +168,10 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   together, 50 per address and 100 per account. In the same time an address can register 20
   times and ask for 10 password resets, 5 for one email, and an account can enter its password 10
   times, ask for 5 verification mails and ask to change its email 4 times, also to one that is
-  taken. A right password with a wrong code counts for the account alone, 10 times. One person can
+  taken. A right password with a wrong code counts for the account alone, 10 times in 15 minutes
+  and 20 times in a day; then the owner gets a mail and signing in with this password answers
+  `too_many_codes`. A new password starts again, with 60 wrong codes in a day for all of them. Only
+  who knows the password can use up these tries. One person can
   make 50 invitation links (administrators more), and all together 5 for one email. A disabled account is refused
   with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked Google or GitHub account is a sign-in of its own and does not ask for the code.

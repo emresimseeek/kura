@@ -90,6 +90,7 @@ const texts: Record<
   expired: () => t("common.error.expired"),
   too_large: () => t("common.error.too_large"),
   rate_limited: () => t("common.error.rate_limited"),
+  too_many_codes: () => t("common.error.too_many_codes"),
   oauth_expired: () => t("common.error.oauth_expired"),
   oauth_failed: () => t("common.error.oauth_failed"),
 };
