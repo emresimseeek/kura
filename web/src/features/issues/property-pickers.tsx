@@ -237,16 +237,24 @@ interface IssuePickerProps extends PopupProps {
   noneLabel?: string;
   onSelect: (issue: Issue | null) => void;
   trigger: ReactElement;
+  /** The side of the trigger that the list is in line with. */
+  align?: "start" | "end";
 }
 
 /** Finds an issue by key or words. Shows the latest ones before anything is typed. */
-export function IssuePicker({ trigger, defaultOpen, onOpenChange, ...content }: IssuePickerProps) {
+export function IssuePicker({
+  trigger,
+  align = "start",
+  defaultOpen,
+  onOpenChange,
+  ...content
+}: IssuePickerProps) {
   const { open, setOpen, instant } = usePopup({ defaultOpen, onOpenChange });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
-        align="start"
+        align={align}
         instant={instant}
         className="w-96 max-w-[calc(100vw-2rem)] p-0"
         aria-label={content.label}

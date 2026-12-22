@@ -25,10 +25,13 @@ const builds = {
 export function BuildMark({
   state,
   url,
+  compact,
   className,
 }: {
   state: BuildState | null;
   url?: string | null;
+  /** Where there is little room only the icon is seen. */
+  compact?: boolean;
   className?: string;
 }) {
   if (!state) return null;
@@ -36,7 +39,7 @@ export function BuildMark({
   const content = (
     <>
       <Icon aria-hidden="true" className="size-3.5 shrink-0" />
-      {t(`extras.build.${state}`)}
+      <span className={cn(compact && "@max-xl:sr-only")}>{t(`extras.build.${state}`)}</span>
     </>
   );
   const shared = cn(

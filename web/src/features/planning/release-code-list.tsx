@@ -74,8 +74,8 @@ function ChangeRefs({ changes }: { changes: CodeChange[] }) {
     ({ state, build_state }) => state !== "merged" && build_state === "failed",
   );
   return (
-    <span className={cn(quiet, "flex items-center gap-2 @max-xl:hidden")}>
-      {failed && <BuildMark state="failed" />}
+    <span className={cn(quiet, "flex items-center gap-2", !failed && "@max-xl:hidden")}>
+      {failed && <BuildMark state="failed" compact />}
       {changes.slice(0, firstRefs).map((change) => (
         <a
           key={change.id}
@@ -83,7 +83,7 @@ function ChangeRefs({ changes }: { changes: CodeChange[] }) {
           target="_blank"
           rel="noreferrer"
           title={change.title}
-          className={cn(link, "inline-flex items-center gap-1 [&_svg]:size-3.5")}
+          className={cn(link, "inline-flex items-center gap-1 @max-xl:hidden [&_svg]:size-3.5")}
         >
           {change.state !== "merged" && <ChangeIcon change={change} />}
           {change.state !== "merged" && (
@@ -93,7 +93,9 @@ function ChangeRefs({ changes }: { changes: CodeChange[] }) {
         </a>
       ))}
       {more > 0 && (
-        <span title={t("extras.code.more", { count: more })}>+{formatNumber(more)}</span>
+        <span className="@max-xl:hidden" title={t("extras.code.more", { count: more })}>
+          +{formatNumber(more)}
+        </span>
       )}
     </span>
   );
@@ -182,6 +184,7 @@ function ChangeRow({
               label={t("planning.release.linkChange", { name })}
               query={{ project_id: project.id }}
               onSelect={choose}
+              align="end"
               trigger={
                 <IconButton
                   size="icon-xs"

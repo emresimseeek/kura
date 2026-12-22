@@ -69,6 +69,7 @@ import { PeriodTitle, periodButtonClass, type View, weeksOf } from "./calendar/p
 import { WeekDays } from "./calendar/week-days";
 import { WeekdayNames } from "./calendar/weekday-names";
 import { DateNav } from "./date-nav";
+import { ownTitle } from "./release-code";
 import { nextRelease } from "./release-data";
 import {
   BlockHead,
@@ -456,6 +457,7 @@ function ReleaseHeadSkeleton({
   canWrite: boolean | undefined;
 }) {
   const planned = !release || release.state === "planned";
+  const title = release && ownTitle(release);
   const menu = (
     <Blank className={cn("[--pull:6px]", planned && "@max-xl:pull-end")}>
       <Button size="icon-sm" />
@@ -466,7 +468,10 @@ function ReleaseHeadSkeleton({
       stacked={planned && canWrite !== false}
       name={
         release ? (
-          <span className="min-w-0 break-words font-semibold text-lg">{release.name}</span>
+          <span className="min-w-0">
+            <span className="block break-words font-semibold text-lg">{release.name}</span>
+            {title && <span className="block break-words text-muted-foreground">{title}</span>}
+          </span>
         ) : (
           <Waiting>
             <Line width={56} className="h-7" />
@@ -474,9 +479,10 @@ function ReleaseHeadSkeleton({
         )
       }
       facts={
-        <Waiting className="flex gap-x-6">
+        <Waiting className="flex flex-wrap gap-x-6">
           <Line width={planned ? 178 : 108} />
           <Line width={planned ? 168 : 56} className={cn(planned && "@max-xl:*:max-w-20")} />
+          {release?.git && <Line width={84} />}
         </Waiting>
       }
       actions={
