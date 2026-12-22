@@ -1,3 +1,4 @@
+import { Hand } from "lucide-react";
 import { useState } from "react";
 import {
   useDeleteIssueType,
@@ -65,9 +66,14 @@ function Statuses() {
           <>
             <StatusIcon status={status} decorative />
             <span className="truncate">{status.name}</span>
-            <span className="ml-auto shrink-0 text-muted-foreground text-xs">
+            <span className="ml-auto inline-flex shrink-0 items-center text-muted-foreground text-xs">
               {status.waits_for_person && (
-                <span className="@max-xl:hidden">{`${t("settings.workflow.waits")} · `}</span>
+                <>
+                  <span className="whitespace-pre @max-xl:sr-only">
+                    {`${t("settings.workflow.waits")} · `}
+                  </span>
+                  <Hand aria-hidden="true" className="mr-1.5 size-3.5 @xl:hidden" />
+                </>
               )}
               {t(`common.category.${status.category}`)}
             </span>
