@@ -130,6 +130,8 @@ export const details: Record<string, string> = {
     "Alt issue'ları olan bir issue alt görev olamaz",
   "A subtask cannot be a parent": "Alt görev, üst issue olamaz",
   "An issue cannot be below itself": "Bir issue kendi altında olamaz",
+  "Send either notes or notes_from with the value github":
+    "Ya notes gönder ya da github değeriyle notes_from",
   "Send either label_ids or the labels to add and remove":
     "Ya label_ids ya da eklenecek ve çıkarılacak label'lar gönderilmeli",
   "A label is not in this workspace": "Bir label bu workspace'te yok",
