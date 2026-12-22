@@ -43,6 +43,16 @@ All notable changes are listed here. The format follows
   on with a reason, which stands in the history.
 - After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
   button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
+- Activity has a summary: what waits for review, what is stuck and why, what was finished and what is new, for each project, since your
+  last visit or in a period of your choice. The list of all changes says from which status to which, and can be narrowed to one
+  person. Agents get the same report with `list_activity` and `since`.
+- An issue type can ask agents for a plan first. The agent hands it in, you approve it or send it back with what to change, and until then
+  the agent can neither finish the issue nor put it up for review.
+- "Stop" ends the work of an agent on an issue, and "Stop all work" everything that one of your agents does. Kura refuses what it writes
+  then, says so to the agent, and still takes its handover note. A webhook can hear of it with `agent.stopped`.
+- An issue lists the runs of its agents, with length and result, and shows what the agent says it is doing now.
+- Agents make a whole plan in one call: an epic with its tasks, subtasks and what blocks what, all of them or none. The same call sent twice
+  makes them once, a refusal names everything that is wrong, and people hear of it once.
 - Cmd+Z or Ctrl+Z takes your last change of issues back, also from the command menu and for an hour. After a change of
   several issues, archiving and finishing a message offers it. What somebody changed since stays, and Kura says what and why.
 - A project can finish the parent together with its last child, or tell the person responsible for it, archive finished issues

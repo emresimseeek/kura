@@ -848,8 +848,10 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   back in the same way, and `agent.removed` is written before that with the agent as `old_value`.
 - `/projects/{id}/issues/plan` makes an `issue` and up to 50 more of its `plan`, all of them or none, under the same rules as one alone. `parent` is
   the `ref` of an entry above, an ID or a key; without it the main issue, and `none` for no parent. `blocked_by` takes refs in any order, IDs and
-  keys. All that is wrong comes in one answer, which names each entry. The same call by the same account again makes nothing and answers with the same issues and
-  `already_created: true`, while the main one is neither finished nor in the trash. Whoever got one of the issues is told once (`issue.planned`),
+  keys. `parent_id` is refused in an entry. All that is wrong comes in one 422 `invalid`, whose `detail` has a line for each entry; what stands below
+  a refused one is not checked, and the last line says so. The same call by the same account again makes nothing and answers with the same issues and
+  `already_created: true`, while the main one is neither finished nor in the trash. Those that are in the trash meanwhile are left out. Whoever got one of
+  the issues, and the owner of an agent that needs approval first, is told once (`issue.planned`),
   agents are asked to start as always, and mentions in the texts tell nobody.
 - `/undo` takes back what the caller changed within the last hour, by up to 20 values of the header `Kura-Change`: status, priority, assignee, sprint, dates,
   labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. A field is skipped with a `reason`: `changed`
@@ -1540,7 +1542,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `update_task_link` | `link_id, title?, state?` | write |
 | `delete_task_link` | `link_id` | delete |
 | `claim_task` | `task_id?, project?, workspace?, due_date?`; without `task_id` the next ready task of `project` | write |
-| `ask_question` | `task_id, workspace?, question, explanation?, options` or `task_id, workspace?, withdraw` | write |
+| `ask_question` | `task_id, workspace?, question, explanation?, options`, `task_id, workspace?, plan` or `task_id, workspace?, withdraw` | write |
 | `duplicate_task` | `task_id, workspace?, title?` | write |
 | `update_tasks` | `task_ids` (at most 100), `workspace?, status?, priority?, assignee?, sprint?, parent?, start_date?, due_date?, add_labels?, remove_labels?, archived?` | write |
 | `update_project` | `project, workspace?, name?, description?, icon?` | write |
@@ -1559,7 +1561,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_page_versions` | `page_id, revision?` | read |
 | `list_filters` | `project?, workspace?` | read |
 | `save_filter` | `project?, workspace?, filter?, name?, shared?, query?` | write |
-| `list_activity` | `project?, workspace?, page_id?, before?, limit?` | read |
+| `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
 | `get_file` | `file` (address or ID), `offset?` | read |
 | `list_trash` | `workspace?` | read |
@@ -1576,7 +1578,18 @@ follow the rules of this document and call the same services. `task_id` takes an
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` says that there is a note.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
 - `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
-  one of the task. `ask_question` answers `{question, next?}`; `next` says how to read the answer later.
+  one of the task. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
+- `get_task` and `claim_task` have `plan: {state: "needed"|"waiting"|"approved"|"sent_back", by?, at?, plan?, answer?, answered_by?, answered_at?,
+  next?}` when there is one or an agent has to hand one in, and `stopped: {by?, at, note}` when a person stopped the agent.
+- `update_task` takes `doing`, the `line` of the run. Alone it answers `{key, doing}`. When it could not be kept beside another change, `next` says why.
+- `create_task` takes `plan`, a list of up to 50 more tasks: the inputs of `create_task` without `project` and `workspace`, and `ref`, `parent` and `blocked_by` as in
+  `/projects/{id}/issues/plan`. An input that does not exist is refused too. It then answers `{already_created?, tasks: [{ref?, key, title,
+  status, missing?}], next?}`, the main one first and without `similar`.
+- `list_activity` with `since`, a date (from its beginning where the user lives, for an agent its owner) or a time, answers with the report of the workspace: `{since, until, projects:
+  [{project, released?: string[], counts, groups: {review?, stuck?, finished?, new?}}], cut?}`, each task as `{key, title, status, assignee?, reason?,
+  by?, at, from?, last_comment?: {by?, at, text, from?}}`. `limit` counts the tasks of all groups, and `cut` says when some are left out.
+- `get_task_by_ticket_id` (`ticket_id, workspace?`) and `update_task_due_date` (`task_id, workspace?, due_date`) are old names of `get_task` and `update_task`.
+  They are not listed and work all the same.
 - `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents, and
   `linking_code`, one sentence on how code finds its task, when the project has a connected repository.
 - `create_task` answers `similar: [{id, key, title, status}]`, up to three open tasks of the project that may say the same. The new
@@ -1663,7 +1676,10 @@ What has no tool, and why:
 |---|---|
 | `/admin/*`, `/auth/*`, `/setup`, `/invitations/*`, `/live`, everything of `/me/*` but the account and the inbox, making workspaces and agents | Need a browser session |
 | Settings, members, invitations and standards of a workspace; settings, members, statuses, types, transitions, fields and standards of a project; moving and deleting a project; permanent deletion | Need manage, which keys never have. `get_project` and `get_project_standards` read them |
-| Approving an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
+| Approving an agent or its plan, sending a plan back, stopping an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
+| Undo | It is for the last change in the browser. A tool can set the value itself |
+| Runs, the address of a session | People look at them. A program that starts agents can use the API |
+| What a project does by itself: finishing a parent, archiving, starting the next sprint | Settings of the project, so they need manage |
 | Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in `get_release` and `get_task` |
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |

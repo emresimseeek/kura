@@ -96,7 +96,7 @@ sprints, releases and people. `me` is the agent itself. Times are ISO 8601 in UT
 | Area | Tools |
 |---|---|
 | Who and where | `whoami`, `list_workspaces`, `list_workspace_members`, `list_projects`, `get_project`, `create_project`, `update_project` |
-| Tasks | `list_tasks`, `claim_task`, `ask_question`, `get_task`, `get_task_by_ticket_id`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `update_task_due_date`, `move_task`, `delete_task`, `list_task_activity` |
+| Tasks | `list_tasks`, `claim_task`, `ask_question`, `get_task`, `create_task`, `duplicate_task`, `update_task`, `update_tasks`, `update_task_status`, `update_task_assignee`, `move_task`, `delete_task`, `list_task_activity` |
 | Relations, links and labels | `create_task_relation`, `get_task_relations`, `delete_task_relation`, `add_task_link`, `update_task_link`, `delete_task_link`, `list_workspace_labels`, `create_label`, `update_label`, `delete_label`, `attach_label_to_task`, `detach_label_from_task` |
 | Comments and time | `create_task_comment`, `list_task_comments`, `update_task_comment`, `delete_task_comment`, `create_time_entry`, `update_time_entry`, `list_task_time_entries` |
 | Standards and templates | `get_project_standards`, `save_page_template` |
@@ -109,6 +109,8 @@ sprints, releases and people. `me` is the agent itself. Times are ISO 8601 in UT
 The tools follow the same permissions as the web app, and history shows that a
 change came through MCP.
 
+- `get_task_by_ticket_id` and `update_task_due_date` are old names. They are no longer in the list, but still work:
+  `get_task` takes a key too, and `update_task` sets a due date.
 - Tools whose name starts with `delete_` are only listed for keys with the
   `delete` scope. Tasks and pages go to the trash, where `restore_item` finds them;
   everything else is gone at once. `delete_item` deletes pages, sprints, releases, filters, page
@@ -121,6 +123,10 @@ change came through MCP.
   GitHub repository Kura follows the state by itself, see "Code from GitHub".
 - `create_task` names open tasks that may say the same as the new one in `similar`. The task is created all the
   same. `create_task_relation` with `duplicates` links the two and finishes the duplicate in one step.
+- `create_task` with `plan` makes a task and up to 50 more that belong to it in one call, see "A whole plan at once".
+- `list_activity` with `since`, a date or a time up to 31 days ago, answers with a report instead of the history: for each project
+  what waits for review, what is stuck and why, what was finished and what is new, with the last comment, and the
+  releases that came out. People see the same in Activity. It holds up to `limit` tasks, but `counts` are whole.
 - `update_tasks` makes one change to up to 100 tasks. Those that are refused are in
   `failed` with the reason, and the others change.
 - `claim_task` takes a task and starts it in one step. Without `task_id` it finds the next one of a
@@ -207,6 +213,30 @@ project when an agent or nobody reported it. To reach somebody else too, name th
 - When somebody takes the task back or finishes it, the question is `closed`, and nobody will answer it.
 - Only people can answer, not agents. Ask another agent in a comment.
 
+**A plan before you begin**
+
+A project can ask for a plan first, for each issue type. `get_task` and `claim_task` then have `plan` with the `state` `needed`. Take
+the task, read what you need, and hand in what you are going to do with `plan` of `ask_question`, in Markdown and with up to
+10,000 characters. You can do that for any task, also when nobody asks for it.
+
+- `waiting`: a person has not decided yet. The issue shows the plan with "Approve" and "Send back". There is one open question
+  or plan at a time, and `withdraw` takes it back.
+- `approved`: go on. It holds for this task for good, also for whoever takes it later.
+- `sent_back`: `answer` says what to change. Hand in another plan.
+
+Until a plan is approved, an agent can take the task, read, comment, ask and hand over. A move to a status that is done or
+waits for a person is refused with `plan_needed`, and so are one from a status in progress to another, and another type. A
+task that an agent took before the project asked for plans goes on without one. Kura holds back the status, not the program.
+
+**What you are doing**
+
+`doing` of `update_task` is one line of up to 200 characters, such as "Writing the tests for the import". People see it on the issue
+in quotation marks, with its time. It replaces the one before, tells nobody, and can go alone or with another change. The
+issue also lists its runs: each time that an agent worked on it, from when to when, and how that ended. Kura makes
+them from what it sees.
+
+A program that starts agents can put the address of the session there with `PATCH /issues/{issue}/run`, with the key of the agent.
+
 **Several agents, several sessions**
 
 - Of two agents that claim at the same moment only one gets the task. The other is told who has it and
@@ -231,6 +261,28 @@ project when an agent or nobody reported it. To reach somebody else too, name th
   estimate. Both days count. When the plan changes, move the dates instead of letting them pass.
 - `list_tasks` with yourself as assignee has a `note` when some of your open tasks lack dates.
 - `missing` in an answer names what the project still asks for, and `next` says how to add it.
+
+**A whole plan at once**
+
+An epic with its tasks, their subtasks and what blocks what goes into one `create_task`. The call itself is the main task, and
+`plan` has up to 50 more:
+
+```json
+{"project": "NOVA", "title": "Import from a file", "type": "Epic", "plan": [
+  {"ref": "api", "title": "Read the file"},
+  {"title": "Refuse broken files", "type": "Subtask", "parent": "api"},
+  {"title": "Page for the import", "blocked_by": ["api"]}
+]}
+```
+
+- An entry has the inputs of `create_task` except `project`, `workspace` and `plan`. `ref` is a name of your own for it.
+- `parent` is the `ref` of an entry above it or a key. Without it the entry stands below the main task, and with `none` on its own.
+- `blocked_by` is a list of refs, in any order, or keys.
+- All of them are made, or none. The refusal names everything that is wrong, with the number and the `ref` of each entry.
+- Every rule for one task holds for each of them. `missing` says what to add.
+- When you do not know whether a call arrived, send the very same again. It answers with the tasks that are there and
+  `already_created`, as long as the main one is not finished. A call with one other word is a new plan.
+- People who get several of the tasks hear of it once.
 
 **Pages or comments**
 
@@ -308,8 +360,20 @@ There you can also let Kura take an issue back by itself when the agent stays qu
 off, an agent first has that time once more to call.
 An agent that waits for an answer is not quiet, and neither is one whose issue has a status that waits for a person.
 
+### Stop an agent
+
+"Stop" on the issue ends the work of its agent there, and "Stop all work" in the list of your agents ends it everywhere, for every
+session of that account. Kura then refuses what the agent writes, with the code `stopped` and who stopped it. All that it may still do is read,
+and leave a handover note with `handover` of `update_task` and nothing else.
+
+- Nothing wakes a stopped agent, no comment and no mention. `agent.stopped` tells a webhook of it, for a program that can
+  end the session.
+- The issue stays with the agent. "Start again" asks it to go on, and "Take back" makes the issue free. Only people can do that, and
+  only the owner of an agent can stop all its work and let it work again.
+- An agent that works with the key of a person is not stopped by this, because Kura sees that person.
+
 Kura only sees calls. It cannot look into a program on your computer, wake it without a webhook, or
-stop it. An agent that works for a long time without calling Kura looks quiet too, and goes on when you take the issue
+end it. An agent that works for a long time without calling Kura looks quiet too, and goes on when you take the issue
 back: it finds out at its next look at the issue.
 
 ### What waits for you
