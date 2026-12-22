@@ -59,12 +59,12 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
-| 422 | `invalid`, `standard_unmet` (with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
+| 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
 | 429 | `rate_limited`, `too_many_codes` |
-| 500, 502, 503 | `internal`, `oauth_failed`, `mail_failed`, `git_down`, `git_limited`, `busy` |
+| 500, 501, 502, 503 | `internal`, `not_ready` (part of a version that is still being made), `oauth_failed`, `mail_failed`, `git_down`, `git_limited`, `busy` |
 
 ### Limits
 
@@ -396,19 +396,19 @@ They are optional and off in a new workspace.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET, POST `/workspaces/{id}/standards` | `{type_name, body, sections, fields, new_only}` | WorkspaceStandard[], by name |
+| GET, POST `/workspaces/{id}/standards` | `{type_name, body, sections, fields, done, new_only}` | WorkspaceStandard[], by name |
 | PATCH, DELETE `/standards/{id}` | same | WorkspaceStandard |
 | GET `/projects/{id}/standards` | | ProjectStandard[], one for each type of the project |
-| PUT, DELETE `/projects/{id}/standards/{type_id}` | `{body, sections, fields, new_only}` | ProjectStandard; DELETE 204, the workspace's holds again |
+| PUT, DELETE `/projects/{id}/standards/{type_id}` | `{body, sections, fields, done, new_only}` | ProjectStandard; DELETE 204, the workspace's holds again |
 | PUT `/projects/{id}/standards/dates` | `{required: boolean}` | ProjectStandard[] |
 | GET `/workspaces/{id}/standards/incomplete` | | `{issues, pages, projects: [{project_id, issues, pages}]}` |
 | GET `/projects/{id}/standards/incomplete` | | `{issues, pages}` |
 
 ```ts
-Standard = {body, sections: {heading, required: boolean, guidance}[], fields: string[], asks_from}
+Standard = {body, sections: {heading, required: boolean, guidance}[], fields: string[], done: ("checked"|"boxes"|"code"|"other")[], asks_from}
 WorkspaceStandard = Standard & {id, workspace_id, type_name, created_at, updated_at}
 ProjectStandard = Standard & {type_id, source: "project"|"workspace"|null, dates_from: number|null}
-StandardMissing = {kind: "section"|"field", name}
+StandardMissing = {kind: "section"|"field"|"done", name}
 ```
 
 **Reading and changing**
@@ -515,6 +515,27 @@ the whole request, so one PATCH can add what is missing and change the status.
   "missing": [{"kind": "section", "name": "Steps to reproduce"}, {"kind": "field", "name": "priority"}]}
 ```
 
+**Before done**
+
+`done` of a standard has what is asked for before an issue is finished. It is empty in a new standard, holds only
+while standards are on, and leaves out the same older issues as the rest (`asks_from`).
+
+| Rule | The issue needs |
+|---|---|
+| `checked` | A section `How it was checked` in its description that is complete as above. When the standard has it as a section, the text counts that is not guidance |
+| `boxes` | No unticked box in its description |
+| `code` | A pull request or commit in `code` or `urls`. Asked for only while a repository is connected to the project |
+| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, holds it or had it in progress cannot do that itself. A person always can |
+
+- They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, for a new issue, in
+  another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies and an issue that is
+  already done are free.
+- The answer is 422 `done_unmet` with all that is missing, `{"kind": "done", "name": "boxes"}`, after everything that
+  `standard_unmet` has to say.
+- A person can finish the issue all the same and sends `done_reason`, a text of 1 to 500 characters. It is kept in the history
+  as `issue.updated` with the field `done_reason`. A key gets 403 `session_required` for it. Without need it is left out.
+- What a merge or GitHub could not finish stays where it is and says why, in `refused` of `code` or `github`.
+
 **Pages**
 
 - A page keeps the `template_id` it was made with; it cannot be changed. The required sections of
@@ -561,14 +582,15 @@ the whole request, so one PATCH can add what is missing and change the status.
 | GET `/workspaces/{id}/issues` | query below | `{items: Issue[], total}` |
 | POST `/projects/{id}/issues` | IssueInput with `title` | IssueDetail |
 | GET, PATCH, DELETE `/issues/{issue}` | IssueInput | IssueDetail |
-| POST `/issues/{issue}/move` | `{status_id?, after_id?, sprint_id?}` | Issue |
+| GET `/projects/{id}/similar?title=` | | `{id, key, title, status_id}[]` |
+| POST `/issues/{issue}/move` | `{status_id?, after_id?, sprint_id?, done_reason?}` | Issue |
 | POST `/issues/{issue}/restore` | | Issue |
 | POST `/issues/{issue}/transfer` | `{project_id, status_id?, type_id?}` | Issue |
 | POST `/issues/{issue}/duplicate` | `{title?}` | IssueDetail |
 | POST `/issues/bulk` | `{ids, change: IssueInput}` or `{ids, action: "delete"\|"restore"\|"archive"}` | `{changed, failed: [{id, code, detail, missing?}]}` |
 | POST `/projects/{id}/issues/archive-done` | `{status_id?, resolved_before?}` | as bulk |
 | POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id}` | as bulk |
-| POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target}`, target an ID or key | IssueLink |
+| POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target, close?}`, target an ID or key | IssueLink |
 | GET `/projects/{id}/issue-links` | | `{id, kind: "blocks"\|"relates"\|"duplicates", source_id, target_id}[]` |
 | GET `/issues/{issue}/handovers` | | Handover[], newest first |
 | GET, POST `/issues/{issue}/urls` | `{url, title?, kind?, state?}` | IssueUrl[] |
@@ -614,7 +636,7 @@ Multi-value filters are comma separated.
 ```ts
 IssueInput = {title, description, type_id, status_id, priority, assignee_id, parent_id, sprint_id, estimate, start_date, due_date,
   recurrence, label_ids: string[], add_label_ids: string[], remove_label_ids: string[], fields: {[field_id]: value},
-  release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}}
+  release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}, done_reason}
 Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, title, priority: "none"|"low"|"medium"|"high"|"urgent",
   assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting",
   agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
@@ -624,7 +646,7 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
-  question: Question|null}
+  question: Question|null, github: IssueGitHub|null}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
@@ -650,6 +672,11 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   `status_id` or resolved before a timestamp when given. `move-all` moves every issue of one status to
   another, in their order. Both leave out archived and trashed issues, have no limit of 500,
   need write, and otherwise work like bulk: each issue on its own, with transitions, standards and history.
+- `similar` has up to three open issues of the project whose title is close to a new one, the closest first. It is a hint
+  while somebody writes, and nothing is refused because of it.
+- `close: true` with the kind `duplicates` or `duplicated_by` also finishes the duplicate, in the same step: with the first `done`
+  status that the caller may give it. It needs write for that issue. Missing dates and the rules before done do not stand in the
+  way, because the work goes on in the other issue. When it is done already, only the link is made.
 - `rank` is one order for the whole project; columns and lanes show slices of it. Without
   `after_id` the place stays, `""` is the front of the project, and an ID means directly
   after that issue, whatever its status. If that issue is gone, the rest of the move is
@@ -919,8 +946,18 @@ A workspace connects GitHub accounts, and a project then follows repositories of
 | GET `/git-accounts/{id}/repos` | | GitRepoChoice[] |
 | POST `/projects/{id}/repos/preview` | `{account_id, external_id}` | RepoPreview |
 | GET, POST `/projects/{id}/repos` | `{account_id, external_id, branch?, follows_releases?, release_source?, take_past?, opened_status_id?, merged_status_id?}` | ProjectRepo[] |
-| PATCH, DELETE `/project-repos/{id}` | `{branch, follows_releases, release_source, take_past, opened_status_id, merged_status_id}` | ProjectRepo |
+| PATCH, DELETE `/project-repos/{id}` | `{branch, follows_releases, release_source, take_past, follows_issues, opened_status_id, merged_status_id}` | ProjectRepo |
 | POST `/project-repos/{id}/read` | | ProjectRepo |
+| POST `/project-repos/{id}/issues/preview` | `{state: "none"\|"open"\|"all", labels?, since?, make_labels?}` | GitIssuePreview |
+| POST `/project-repos/{id}/issues` | same | ProjectRepo |
+| GET `/projects/{id}/github-issues?state=&limit=&offset=` | `state` is `waiting` or `declined` | GitBox |
+| POST `/github-issues/{id}/accept` | `{revision, comments?: {id, revision}[], type_id?}` | IssueDetail |
+| POST `/github-issues/{id}/decline` | | 204 |
+| POST `/github-issues/{id}/duplicate` | `{issue}`, an ID or key | 204 |
+| POST `/github-comments/{id}/accept` | `{revision}` | 204 |
+| POST `/github-comments/{id}/decline` | | 204 |
+| GET, DELETE `/issues/{issue}/github` | | GitHubText |
+| POST `/issues/{issue}/github/text` | `{title?: boolean, body?: boolean, revision}` | IssueDetail |
 | GET `/projects/{id}/code`, `/releases/{id}/code` | | Code |
 | POST `/changes/{id}/issues/{issue}` | | CodeChange |
 | DELETE `/changes/{id}/issues/{issue}` | | 204 |
@@ -936,9 +973,21 @@ RepoPreview = {release_source: "releases"|"tags", releases: number, matched: num
 ProjectRepo = {id, project_id, repo_id: string, connected_at: number, name, url, private: boolean, default_branch: string, branch: string|null,
   follows_releases: boolean, release_source: "releases"|"tags", opened_status_id: string|null, merged_status_id: string|null,
   opened_status_gone: boolean, merged_status_gone: boolean, past: "off"|"waiting"|"running"|"done", past_done: number, past_total: number,
+  follows_issues: boolean, issues_past: "off"|"waiting"|"running"|"done", issues_done: number, issues_total: number,
   state: "ok"|"no_access", account_state: "pending"|"ok"|"expired"|"no_access"|"paused"|null, account_kind: "app"|"token"|null,
   messages: boolean, last_message_at: number|null, read_at, failing_since: number|null, last_error: string,
   build_state: "running"|"passed"|"failed"|null, build_url: string|null}
+GitIssuePreview = {issues: number, open: number, closed: number, known: number, comments: number, outside: number,
+  labels: {name, color, issues: number, label_id: string|null}[], people: {login: string, issues: number, user_id}[],
+  milestones: {title, issues: number, release_id: string|null}[], wider_readers: boolean}
+IssueGitHub = {repo: string, number: number, url: string, author: string, follows: boolean, state: "open"|"closed", state_reason: string,
+  closed_at: number|null, title_from: "github"|"own", text_from: "github"|"own", differs: boolean, refused: string|null,
+  gone: "deleted"|"moved"|"hidden"|null, gone_at: number|null, waiting: number}
+GitBox = {issues: GitBoxIssue[], total: number, later: {issue_id, key, title, text: boolean, comments: number}[]}
+GitBoxIssue = {id, repo: string, number: number, url: string, title, body, revision, author: string, bot: boolean, labels: string[],
+  state: "open"|"closed", place: "waiting"|"declined", comments: GitComment[], decided_by: string|null, decided_at: number|null, created_at, changed_at: number}
+GitComment = {id, url: string, body, revision, author: string, bot: boolean, place: "waiting"|"declined", comment_id: string|null, created_at, changed_at: number}
+GitHubText = {title, body, revision, waits: boolean, comments: GitComment[]}
 Code = {release_id: string|null, state: "none"|"waiting"|"listed"|"cut"|"unrelated"|"later", since: string|null, until: string|null, compare_url: string|null,
   build_state: "running"|"passed"|"failed"|null, build_url: string|null, changes: CodeChange[], related: CodeChange[],
   no_code: string[], comes_with: ComesWith[]}
@@ -1025,6 +1074,34 @@ Pull requests and commits are linked to the issues that they are about.
   another repository. It is empty while no issue of the release has code, and for a list that is `cut`.
 - `build_state` is the last result of all checks of a commit together. For an issue it is that of the pull request in
   `pull_request_state`, while that is open. A repository that is read with a token has none.
+
+Issues of a repository become issues of one project (409 `git_issues_taken`), and people work on them there. Nothing is
+written back to GitHub.
+
+- `follows_issues` takes the issues that are opened from then on. POST `/project-repos/{id}/issues` switches it on and also takes over
+  those from before that fit: `state`, any of `labels`, opened at or after `since`. The preview counts the same choice and
+  changes nothing. 409 `git_issues_off` when the repository has no issues, `git_issues_running` while the last choice is still on
+  its way. Another choice later only adds. Pull requests are never issues.
+- Taking over is quiet: no notification, no webhook, no agent is woken. Times stay those of GitHub, and an author is
+  `imported_name` unless a member signs in with the account. `issues_done` of `issues_total` says how far it is. What was declined
+  or deleted here does not come back.
+- Labels go by name. Those of `make_labels` are created, and others that the workspace lacks are left out. A milestone becomes the
+  release with that name or version, and the first assignee who is a member the assignee, never an agent.
+- Title and text follow GitHub until somebody changes them here (`title_from`, `text_from`). After that a later one from there is only
+  offered: `differs`, GET `/issues/{issue}/github`, and `text` with what to take, or with neither to keep what is here. A
+  part that was taken follows again. Labels that are added or taken away there change here too. Status, priority, dates,
+  sprint and release belong to Kura.
+- An issue that is closed at GitHub is finished here, in the first `done` status that the rules for a member allow. `refused` says
+  why not, and there is no second try. One that is opened again there stays as it is here; `state` tells.
+- An issue that is deleted, moved or hidden at GitHub stays here (`gone`). DELETE `/issues/{issue}/github` ends following for one
+  issue, and so does moving it to another project while it is there.
+- On a public repository, issues, comments and later texts of people without write rights wait for a look, those of bots
+  too. They are in no list, search, export, history, webhook or tool. GitBox has them, for signed-in people who can write to the
+  project; a key gets 403 `session_required`.
+- `accept` takes the `revision` that was shown and answers 409 `stale` when the author changed the text since. `comments`
+  names the ones that come along. A declined one can still be accepted. `duplicate` keeps the issue out and adds its
+  address to the one named. GitHub learns of none of this.
+- `later` lists the issues of the project where a comment or a later text waits. They are decided about at the issue.
 
 ## Wiki
 

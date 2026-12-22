@@ -80,7 +80,7 @@ func (e *env) fill() {
 	must(e.UpdateProject(ctx, e.owner, other.ID, ProjectInput{Key: ptr("STAR")}))(t)
 
 	now := store.Now()
-	account, repo, link, change := store.NewID(), store.NewID(), store.NewID(), store.NewID()
+	account, repo, link, gitIssue, change := store.NewID(), store.NewID(), store.NewID(), store.NewID(), store.NewID()
 	for _, x := range []struct {
 		table, columns string
 		values         []any
@@ -100,6 +100,9 @@ func (e *env) fill() {
 		{"git_accounts", "id, workspace_id, kind, external_id, name, secret, state_at, created_at", []any{account, e.ws.ID, "token", 1, "nova-works", "sealed", now, now}},
 		{"git_repos", "id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at", []any{repo, e.ws.ID, account, 2, "nova-works/rocket", "main", now, now}},
 		{"project_repos", "id, project_id, repo_id, enabled_at, merged_status_id, created_at", []any{link, e.p.ID, repo, now, "deleted", now}},
+		{"git_people", "repo_id, external_id, login, writes, checked_at", []any{repo, 5, "ada", true, now}},
+		{"git_issues", "id, project_repo_id, external_id, number, url, place, issue_id, title, body, author, outside, state, changed_at, created_at", []any{gitIssue, link, 6, 7, "https://github.com/nova-works/rocket/issues/7", "taken", first.ID, odd, odd, "ada", false, "open", now, now}},
+		{"git_comments", "id, git_issue_id, external_id, url, place, waiting_body, author, outside, changed_at, created_at", []any{store.NewID(), gitIssue, 8, "https://github.com/nova-works/rocket/issues/7#issuecomment-8", "waiting", odd, "visitor", true, now, now}},
 		{"git_releases", "id, project_repo_id, release_id, external_id, tag, notes, url, changed_at, created_at", []any{store.NewID(), link, release.ID, 3, "v1.0.0", odd, "https://github.com/nova-works/rocket", now, now}},
 		{"git_changes", "id, repo_id, number, title, url, state, changed_at, created_at", []any{change, repo, 4, odd, "https://github.com/nova-works/rocket/pull/4", "merged", now, now}},
 		{"git_change_issues", "change_id, issue_id, found_in, created_at", []any{change, first.ID, "title", now}},

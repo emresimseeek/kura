@@ -1354,8 +1354,8 @@ func (m *importer) standards(ctx context.Context) error {
 			}
 			asked[i] = f
 		}
-		r := standardRow{ID: store.NewID(), TypeID: &typeID, SectionsRaw: "[]", FieldsRaw: "[]", CreatedAt: now, UpdatedAt: now}
-		if err := (StandardInput{Body: &content, Sections: sections, Fields: &asked}).apply(&r, projectField(fields)); err != nil {
+		r := standardRow{ID: store.NewID(), TypeID: &typeID, SectionsRaw: "[]", FieldsRaw: "[]", DoneRaw: "[]", CreatedAt: now, UpdatedAt: now}
+		if err := (StandardInput{Body: &content, Sections: sections, Fields: &asked, Done: &src.Done}).apply(&r, projectField(fields)); err != nil {
 			return err
 		}
 		if src.AsksFrom != nil {

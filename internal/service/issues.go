@@ -90,6 +90,8 @@ type IssueDetail struct {
 	HandoverCount int       `json:"handover_count"`
 	// Question is the newest one, whatever became of it.
 	Question *Question `json:"question"`
+	// GitHub is where the issue came from.
+	GitHub *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
 	// TakenFrom is who had the issue until this change took it from them.
 	TakenFrom string `json:"-"`
 }
@@ -341,7 +343,7 @@ func (s *Service) issue(ctx context.Context, q *store.Q, a Actor, ref string, ne
 
 func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, error) {
 	q := s.DB.Q()
-	is, _, err := s.issue(ctx, q, a, ref, canRead)
+	is, acc, err := s.issue(ctx, q, a, ref, canRead)
 	if err != nil {
 		return IssueDetail{}, err
 	}
@@ -350,6 +352,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	if d.Code, err = changesOf(ctx, q, is.ID); err != nil {
+		return d, err
+	}
+	if d.GitHub, err = issueGitHub(ctx, q, is.ID, a.Person() == nil && acc.Level >= canWrite); err != nil {
 		return d, err
 	}
 	if err := q.Select(ctx, &d.ReleaseIDs, `SELECT release_id FROM issue_releases WHERE issue_id = ? AND kind = 'fixes' ORDER BY release_id`, is.ID); err != nil {
@@ -1073,6 +1078,10 @@ type IssueInput struct {
 	Revision    *int64         `json:"revision,omitempty" doc:"A change of the title or description is refused with 409 when this is not current"`
 	PageID      *string        `json:"page_id,omitempty" doc:"On create, the page this issue was made from"`
 	Handover    *HandoverInput `json:"handover,omitempty" doc:"Adds a handover note for whoever goes on. Earlier ones stay"`
+	// DoneReason goes on without what the standard asks for before done.
+	DoneReason *string `json:"done_reason,omitempty" doc:"Why the issue is finished although done_unmet refused it. It is kept in the history. Not with an API key"`
+	// FromGitHub is for the reader, whose text is that of GitHub.
+	FromGitHub bool `json:"-"`
 	// Parts changes the description of an issue that exists.
 	Parts TextChange `json:"-"`
 }
@@ -1701,8 +1710,18 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		return err
 	}
 	if rewritten {
+		if !in.FromGitHub {
+			if err := ownText(ctx, q, before, *is); err != nil {
+				return err
+			}
+		}
 		is.Revision++
 		is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
+	}
+	if resolved {
+		if err := s.meetDone(ctx, q, a, p, before, *is, in.DoneReason); err != nil {
+			return err
+		}
 	}
 	is.UpdatedAt = store.Now()
 	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,
@@ -2093,6 +2112,8 @@ type MoveInput struct {
 	StatusID *string `json:"status_id,omitempty"`
 	AfterID  *string `json:"after_id,omitempty" doc:"The issue to follow, or an empty text for the front. Absent keeps the place"`
 	SprintID *string `json:"sprint_id,omitempty"`
+	// DoneReason is that of IssueInput.
+	DoneReason *string `json:"done_reason,omitempty"`
 }
 
 // MoveIssue changes status, sprint and place in one step. The order is one list
@@ -2132,7 +2153,7 @@ func (s *Service) MoveIssue(ctx context.Context, a Actor, ref string, in MoveInp
 				return err
 			}
 		}
-		if err := s.changeIssue(ctx, q, a, acc, &is, IssueInput{StatusID: in.StatusID, SprintID: in.SprintID}); err != nil {
+		if err := s.changeIssue(ctx, q, a, acc, &is, IssueInput{StatusID: in.StatusID, SprintID: in.SprintID, DoneReason: in.DoneReason}); err != nil {
 			return err
 		}
 		is, err = s.shownIssue(ctx, q, a, is.ID)

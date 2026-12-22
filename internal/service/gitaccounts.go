@@ -57,6 +57,7 @@ type ProjectRepoChange struct {
 	Branch          *string `json:"branch,omitempty"`
 	FollowsReleases *bool   `json:"follows_releases,omitempty"`
 	ReleaseSource   *string `json:"release_source,omitempty" enum:"releases,tags"`
+	FollowsIssues   *bool   `json:"follows_issues,omitempty" doc:"true follows only issues that are opened from now on. POST /project-repos/{id}/issues also takes over those from before"`
 	TakePast        *bool   `json:"take_past,omitempty" doc:"Take over the releases from before again, also those that were deleted here"`
 	OpenedStatusID  *string `json:"opened_status_id,omitempty"`
 	MergedStatusID  *string `json:"merged_status_id,omitempty"`
@@ -1148,6 +1149,9 @@ func (s *Service) UpdateProjectRepo(ctx context.Context, a Actor, id string, in 
 		if err != nil {
 			return err
 		}
+		if in.FollowsIssues != nil && *in.FollowsIssues != now.FollowsIssues {
+			return errNotReady
+		}
 		if in.OpenedStatusID != nil {
 			if now.OpenedStatusID, err = repoStatus(ctx, q, now.ProjectID, *in.OpenedStatusID); err != nil {
 				return err
@@ -1336,6 +1340,12 @@ func (s *Service) ReceiveGitMessage(ctx context.Context, ip, accountID, event, s
 		}
 		if err := q.Exec(ctx, `UPDATE git_repos SET last_message_at = ? WHERE id = ?`, now, repoID); err != nil {
 			return err
+		}
+		if m.Issue != 0 && oneOf(m.Action, "deleted", "transferred") {
+			// No list names what is gone, so it is asked for alone.
+			if err := q.Exec(ctx, `UPDATE git_issues SET look = TRUE WHERE number = ? AND project_repo_id IN (SELECT id FROM project_repos WHERE repo_id = ?)`, m.Issue, repoID); err != nil {
+				return err
+			}
 		}
 		return s.askGitRepo(ctx, q, repoID, false)
 	})

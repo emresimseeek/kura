@@ -230,6 +230,9 @@ type gitEtags struct {
 	// Code says how the list since the last release ended: listed, cut or unrelated.
 	// It is empty while there is none.
 	Code string `json:"code,omitempty"`
+	// Issues and Comments are for the first page of what changed there.
+	Issues   string `json:"issues,omitempty"`
+	Comments string `json:"comments,omitempty"`
 }
 
 func (r gitRepo) etags() gitEtags { return fromJSON[gitEtags](r.EtagsRaw) }
@@ -261,6 +264,17 @@ type ProjectRepo struct {
 	PastDone  int    `db:"past_done" json:"past_done"`
 	PastTotal int    `db:"past_total" json:"past_total"`
 
+	FollowsIssues bool   `db:"follows_issues" json:"follows_issues" doc:"Issues of GitHub become issues of the project. Only one project of a repository can"`
+	IssuesPast    string `db:"issues_past" json:"issues_past" enum:"off,waiting,running,done" doc:"Taking over the issues from before"`
+	IssuesDone    int    `db:"issues_done" json:"issues_done"`
+	IssuesTotal   int    `db:"issues_total" json:"issues_total"`
+	// IssuesFrom is when it began to follow. Issues opened before come only when they were chosen.
+	IssuesFrom      *int64 `db:"issues_from" json:"-"`
+	IssuesChoiceRaw string `db:"issues_choice" json:"-"`
+	IssuesUntil     *int64 `db:"issues_until" json:"-"`
+	CommentsUntil   *int64 `db:"comments_until" json:"-"`
+	IssuesListedAt  *int64 `db:"issues_listed_at" json:"-"`
+
 	State        string  `db:"state" json:"state" enum:"ok,no_access" doc:"no_access is also a deleted repository"`
 	AccountState *string `db:"account_state" json:"account_state" enum:"pending,ok,expired,no_access,paused" doc:"null when the account is disconnected"`
 	AccountKind  *string `db:"account_kind" json:"account_kind" enum:"app,token" doc:"Only apps get build results"`
@@ -276,6 +290,7 @@ type ProjectRepo struct {
 
 const projectRepoSelect = `SELECT pr.id, pr.project_id, pr.repo_id, pr.enabled, pr.enabled_at, pr.follows_releases, pr.release_source,
 	pr.opened_status_id, pr.merged_status_id, pr.past, pr.past_done, pr.past_total,
+	pr.follows_issues, pr.issues_past, pr.issues_done, pr.issues_total, pr.issues_from, pr.issues_choice, pr.issues_until, pr.comments_until, pr.issues_listed_at,
 	pr.opened_status_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = pr.opened_status_id AND st.project_id = pr.project_id) AS opened_status_gone,
 	pr.merged_status_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = pr.merged_status_id AND st.project_id = pr.project_id) AS merged_status_gone,
 	gr.name, gr.private, gr.default_branch, gr.branch, gr.state, gr.read_at, gr.failing_since, gr.last_error, gr.build_state, gr.build_url,

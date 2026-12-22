@@ -17,7 +17,7 @@ import (
 // lacks. Name is the heading of a section, or a field as requests name it:
 // assignee_id, or field:ID for a custom field.
 type StandardMissing struct {
-	Kind string `json:"kind" enum:"section,field"`
+	Kind string `json:"kind" enum:"section,field,done" doc:"done comes only with done_unmet, and its name is one of done in the standard"`
 	Name string `json:"name"`
 	// Label is the name in words, and Guidance the text of the standard below the
 	// heading. Both are for messages and only known where something is refused.
@@ -88,6 +88,7 @@ type Standard struct {
 	Body     string            `json:"body" doc:"Markdown that a new issue starts with"`
 	Sections []StandardSection `json:"sections" doc:"All headings of the body, in their order"`
 	Fields   []string          `json:"fields" doc:"assignee_id, priority, due_date, start_date, estimate, label_ids, or field:ID in a project and field:NAME in a workspace"`
+	Done     []string          `json:"done" enum:"checked,boxes,code,other" doc:"What is asked for before an issue is finished: its description says how it was checked, every box is ticked, it has a pull request or commit, somebody else than the agent that did the work finishes it"`
 	// AsksFrom leaves out issues that were created before it.
 	AsksFrom *int64 `json:"asks_from" doc:"Only issues created from this time on are checked. Null for all"`
 }
@@ -128,13 +129,13 @@ func (st ProjectStandard) Holding(on bool) ProjectStandard {
 		for i := range sections {
 			sections[i].Required = false
 		}
-		st.Sections, st.Fields, st.AsksFrom = sections, []string{}, nil
+		st.Sections, st.Fields, st.Done, st.AsksFrom = sections, []string{}, []string{}, nil
 	}
 	if st.DatesFrom == nil {
 		return st
 	}
 	switch asks := func(name string) bool { return slices.Contains(st.Fields, name) }; {
-	case len(st.Fields) == 0 && !slices.ContainsFunc(st.Sections, func(s StandardSection) bool { return s.Required }):
+	case len(st.Fields) == 0 && len(st.Done) == 0 && !slices.ContainsFunc(st.Sections, func(s StandardSection) bool { return s.Required }):
 		st.AsksFrom = st.DatesFrom
 	case asks("start_date") && asks("due_date") && (st.AsksFrom == nil || *st.AsksFrom <= *st.DatesFrom):
 		// The standard asked for them before.
@@ -159,6 +160,7 @@ type StandardInput struct {
 	Body     *string         `json:"body,omitempty"`
 	Sections *[]SectionInput `json:"sections,omitempty" doc:"Headings of the body. Those left out are not required"`
 	Fields   *[]string       `json:"fields,omitempty"`
+	Done     *[]string       `json:"done,omitempty" enum:"checked,boxes,code,other"`
 	NewOnly  *bool           `json:"new_only,omitempty" doc:"Check only issues created from now on. Left out, it stays as it was"`
 }
 
@@ -178,13 +180,15 @@ type standardRow struct {
 	Body        string  `db:"body"`
 	SectionsRaw string  `db:"required_sections"`
 	FieldsRaw   string  `db:"required_fields"`
+	DoneRaw     string  `db:"done_rules"`
 	AsksFrom    *int64  `db:"asks_from"`
 	CreatedAt   int64   `db:"created_at"`
 	UpdatedAt   int64   `db:"updated_at"`
 }
 
 func (r standardRow) standard() Standard {
-	return Standard{r.Body, sectionsOf(r.Body, fromJSON[[]string](r.SectionsRaw)), orEmpty(fromJSON[[]string](r.FieldsRaw)), r.AsksFrom}
+	return Standard{Body: r.Body, Sections: sectionsOf(r.Body, fromJSON[[]string](r.SectionsRaw)), Fields: orEmpty(fromJSON[[]string](r.FieldsRaw)),
+		Done: orEmpty(fromJSON[[]string](r.DoneRaw)), AsksFrom: r.AsksFrom}
 }
 
 func (r standardRow) forWorkspace() WorkspaceStandard {
@@ -204,6 +208,13 @@ func (in StandardInput) apply(r *standardRow, knownField func(string) (string, e
 		return err
 	}
 	r.SectionsRaw = toJSON(required)
+	if in.Done != nil {
+		done, err := doneRules(*in.Done)
+		if err != nil {
+			return err
+		}
+		r.DoneRaw = toJSON(done)
+	}
 	if in.Fields == nil {
 		return nil
 	}
@@ -251,7 +262,7 @@ func (r standardRow) asksMore(old standardRow) bool {
 		}
 		return slices.ContainsFunc(fromJSON[[]string](now), func(name string) bool { return !had[typeKey(name)] })
 	}
-	return more(r.SectionsRaw, old.SectionsRaw) || more(r.FieldsRaw, old.FieldsRaw)
+	return more(r.SectionsRaw, old.SectionsRaw) || more(r.FieldsRaw, old.FieldsRaw) || more(r.DoneRaw, old.DoneRaw)
 }
 
 // sectionsOf lists the headings of a standard or template.
@@ -350,7 +361,7 @@ func projectField(fields []CustomField) func(string) (string, error) {
 // standardFor picks what holds for a type: the standard of its project, or else
 // that of the workspace for its name. Fields that the project lacks are left out.
 func standardFor(t IssueType, own, shared []standardRow, fields []CustomField) ProjectStandard {
-	out := ProjectStandard{Standard: Standard{Sections: []StandardSection{}, Fields: []string{}}, TypeID: t.ID}
+	out := ProjectStandard{Standard: Standard{Sections: []StandardSection{}, Fields: []string{}, Done: []string{}}, TypeID: t.ID}
 	pick := func(rows []standardRow, source string, fits func(standardRow) bool) bool {
 		i := slices.IndexFunc(rows, fits)
 		if i >= 0 {
@@ -1172,18 +1183,18 @@ func (in WorkspaceStandardInput) apply(r *standardRow) error {
 }
 
 func insertStandard(ctx context.Context, q *store.Q, r standardRow) error {
-	return q.Insert(ctx, "issue_standards", "id, workspace_id, type_name, type_key, type_id, body, required_sections, required_fields, asks_from, created_at, updated_at",
-		r.ID, r.WorkspaceID, r.TypeName, r.TypeKey, r.TypeID, r.Body, r.SectionsRaw, r.FieldsRaw, r.AsksFrom, r.CreatedAt, r.UpdatedAt)
+	return q.Insert(ctx, "issue_standards", "id, workspace_id, type_name, type_key, type_id, body, required_sections, required_fields, done_rules, asks_from, created_at, updated_at",
+		r.ID, r.WorkspaceID, r.TypeName, r.TypeKey, r.TypeID, r.Body, r.SectionsRaw, r.FieldsRaw, r.DoneRaw, r.AsksFrom, r.CreatedAt, r.UpdatedAt)
 }
 
 func saveStandard(ctx context.Context, q *store.Q, r standardRow) error {
-	return q.Exec(ctx, `UPDATE issue_standards SET type_name = ?, type_key = ?, body = ?, required_sections = ?, required_fields = ?, asks_from = ?, updated_at = ? WHERE id = ?`,
-		r.TypeName, r.TypeKey, r.Body, r.SectionsRaw, r.FieldsRaw, r.AsksFrom, r.UpdatedAt, r.ID)
+	return q.Exec(ctx, `UPDATE issue_standards SET type_name = ?, type_key = ?, body = ?, required_sections = ?, required_fields = ?, done_rules = ?, asks_from = ?, updated_at = ? WHERE id = ?`,
+		r.TypeName, r.TypeKey, r.Body, r.SectionsRaw, r.FieldsRaw, r.DoneRaw, r.AsksFrom, r.UpdatedAt, r.ID)
 }
 
 func (s *Service) CreateStandard(ctx context.Context, a Actor, workspaceID string, in WorkspaceStandardInput) (WorkspaceStandard, error) {
 	now := store.Now()
-	r := standardRow{ID: store.NewID(), WorkspaceID: &workspaceID, SectionsRaw: "[]", FieldsRaw: "[]", CreatedAt: now, UpdatedAt: now}
+	r := standardRow{ID: store.NewID(), WorkspaceID: &workspaceID, SectionsRaw: "[]", FieldsRaw: "[]", DoneRaw: "[]", CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canManage); err != nil {
 			return err
@@ -1268,7 +1279,7 @@ func (s *Service) UpdateStandard(ctx context.Context, a Actor, id string, in Wor
 }
 
 func (r standardRow) same(o standardRow) bool {
-	return deref(r.TypeName) == deref(o.TypeName) && r.Body == o.Body && r.SectionsRaw == o.SectionsRaw && r.FieldsRaw == o.FieldsRaw &&
+	return deref(r.TypeName) == deref(o.TypeName) && r.Body == o.Body && r.SectionsRaw == o.SectionsRaw && r.FieldsRaw == o.FieldsRaw && r.DoneRaw == o.DoneRaw &&
 		(r.AsksFrom == nil) == (o.AsksFrom == nil) && (r.AsksFrom == nil || *r.AsksFrom == *o.AsksFrom)
 }
 
@@ -1363,7 +1374,7 @@ func (s *Service) setOwnStandard(ctx context.Context, q *store.Q, a Actor, p Pro
 		return out, false, err
 	}
 	now := store.Now()
-	r := standardRow{ID: store.NewID(), TypeID: &typeID, SectionsRaw: "[]", FieldsRaw: "[]", CreatedAt: now, UpdatedAt: now}
+	r := standardRow{ID: store.NewID(), TypeID: &typeID, SectionsRaw: "[]", FieldsRaw: "[]", DoneRaw: "[]", CreatedAt: now, UpdatedAt: now}
 	if found {
 		// The files of the old text stay with it.
 		r.ID, r.CreatedAt = old.ID, old.CreatedAt
@@ -1477,7 +1488,7 @@ func (st ProjectStandard) withoutDates() (StandardInput, bool) {
 	}
 	fields := slices.DeleteFunc(slices.Clone(st.Fields), func(name string) bool { return slices.Contains(dateFields, name) })
 	newOnly := st.AsksFrom != nil
-	return StandardInput{Body: &st.Body, Sections: &sections, Fields: &fields, NewOnly: &newOnly}, len(fields) < len(st.Fields)
+	return StandardInput{Body: &st.Body, Sections: &sections, Fields: &fields, Done: &st.Done, NewOnly: &newOnly}, len(fields) < len(st.Fields)
 }
 
 // DeleteProjectStandard lets the standard of the workspace hold again.

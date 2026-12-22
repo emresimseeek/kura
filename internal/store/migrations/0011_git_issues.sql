@@ -49,8 +49,9 @@ CREATE TABLE git_issues (
   -- As they are at GitHub now, whoever wrote them.
   title TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
-  -- Raised when one of the two changes, and which one was let in. A higher revision
-  -- of a stranger's issue waits.
+  -- Raised when one of the two changes, and the one that the issue here has or that a
+  -- person decided about. A higher one of a stranger waits, and one of anybody else is
+  -- only offered, because somebody changed the text here.
   revision BIGINT NOT NULL DEFAULT 1,
   accepted_revision BIGINT,
   -- Whose title and text the issue here has. Once somebody changed them here they stay.

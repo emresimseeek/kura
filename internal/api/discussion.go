@@ -227,8 +227,12 @@ func registerIssueActions(r *router) {
 		Body struct {
 			Kind   string `json:"kind" enum:"blocks,blocked_by,relates,duplicates,duplicated_by"`
 			Target string `json:"target" doc:"An ID or key"`
+			Close  bool   `json:"close,omitempty" doc:"Also finishes the duplicate. Only with duplicates and duplicated_by"`
 		}
 	}) (service.IssueLink, error) {
+		if in.Body.Close {
+			return r.s.CloseDuplicate(ctx, a, in.Issue, in.Body.Kind, in.Body.Target)
+		}
 		return r.s.LinkIssue(ctx, a, in.Issue, in.Body.Kind, in.Body.Target)
 	})
 	route(r, "GET", "/projects/{id}/issue-links", "List the links between the issues of a project", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ProjectLink, error) {

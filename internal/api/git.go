@@ -92,6 +92,64 @@ func registerGit(r *router) {
 		return r.s.ReadProjectRepo(ctx, a, in.ID)
 	})
 
+	type issues struct {
+		IDPath
+		Body service.GitIssueChoice
+	}
+	route(r, "POST", "/project-repos/{id}/issues/preview", "Preview the issues of a repository", func(ctx context.Context, a service.Actor, in *issues) (service.GitIssuePreview, error) {
+		return r.s.PreviewGitIssues(ctx, a, in.ID, in.Body)
+	})
+	route(r, "POST", "/project-repos/{id}/issues", "Take over the issues of a repository", func(ctx context.Context, a service.Actor, in *issues) (service.ProjectRepo, error) {
+		return r.s.TakeGitIssues(ctx, a, in.ID, in.Body)
+	})
+
+	route(r, "GET", "/projects/{id}/github-issues", "List GitHub issues that wait for a look", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		State  string `query:"state" enum:"waiting,declined" default:"waiting"`
+		Limit  int    `query:"limit" minimum:"1" maximum:"100" default:"50"`
+		Offset int    `query:"offset" minimum:"0"`
+	}) (service.GitBox, error) {
+		return r.s.GitHubBox(ctx, a, in.ID, in.State, in.Limit, in.Offset)
+	})
+	route(r, "POST", "/github-issues/{id}/accept", "Accept a GitHub issue", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.GitAcceptInput
+	}) (service.IssueDetail, error) {
+		return r.s.AcceptGitIssue(ctx, a, in.ID, in.Body)
+	})
+	action(r, "POST", "/github-issues/{id}/decline", "Decline a GitHub issue", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeclineGitIssue(ctx, a, in.ID)
+	})
+	action(r, "POST", "/github-issues/{id}/duplicate", "Mark a GitHub issue as a duplicate", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.GitDuplicateInput
+	}) error {
+		return r.s.DuplicateGitIssue(ctx, a, in.ID, in.Body)
+	})
+	action(r, "POST", "/github-comments/{id}/accept", "Accept a GitHub comment", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Revision int64 `json:"revision"`
+		}
+	}) error {
+		return r.s.AcceptGitComment(ctx, a, in.ID, in.Body.Revision)
+	})
+	action(r, "POST", "/github-comments/{id}/decline", "Decline a GitHub comment", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.DeclineGitComment(ctx, a, in.ID)
+	})
+	route(r, "GET", "/issues/{issue}/github", "Get what GitHub has for an issue", func(ctx context.Context, a service.Actor, in *IssuePath) (service.GitHubText, error) {
+		return r.s.IssueGitHubText(ctx, a, in.Issue)
+	})
+	route(r, "POST", "/issues/{issue}/github/text", "Use the text of GitHub", func(ctx context.Context, a service.Actor, in *struct {
+		IssuePath
+		Body service.GitHubTextInput
+	}) (service.IssueDetail, error) {
+		return r.s.UseGitHubText(ctx, a, in.Issue, in.Body)
+	})
+	action(r, "DELETE", "/issues/{issue}/github", "Stop following a GitHub issue", func(ctx context.Context, a service.Actor, in *IssuePath) error {
+		return r.s.UnfollowGitHub(ctx, a, in.Issue)
+	})
+
 	route(r, "GET", "/projects/{id}/code", "Get the code since the last release", func(ctx context.Context, a service.Actor, in *IDPath) (service.Code, error) {
 		return r.s.ProjectCode(ctx, a, in.ID)
 	})
