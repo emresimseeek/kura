@@ -99,6 +99,7 @@ func (e *env) fill() {
 		{"system_notices", "id, user_id, kind, details, created_at", []any{store.NewID(), e.owner.UserID, noticeBackupGood, `{"place":"disk"}`, now}},
 		{"git_accounts", "id, workspace_id, kind, external_id, name, secret, state_at, created_at", []any{account, e.ws.ID, "token", 1, "nova-works", "sealed", now, now}},
 		{"git_repos", "id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at", []any{repo, e.ws.ID, account, 2, "nova-works/rocket", "main", now, now}},
+		{"git_repo_names", "workspace_id, name, repo_id", []any{e.ws.ID, "nova-works/old", repo}},
 		{"project_repos", "id, project_id, repo_id, enabled_at, merged_status_id, created_at", []any{link, e.p.ID, repo, now, "deleted", now}},
 		{"git_releases", "id, project_repo_id, release_id, external_id, tag, notes, url, changed_at, created_at", []any{store.NewID(), link, release.ID, 3, "v1.0.0", odd, "https://github.com/nova-works/rocket", now, now}},
 		{"git_changes", "id, repo_id, number, title, url, state, changed_at, created_at", []any{change, repo, 4, odd, "https://github.com/nova-works/rocket/pull/4", "merged", now, now}},

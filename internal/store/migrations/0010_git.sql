@@ -76,6 +76,16 @@ CREATE TABLE git_repos (
 CREATE INDEX git_repos_account ON git_repos (account_id);
 CREATE INDEX git_repos_due ON git_repos (next_read_at);
 
+-- Former names, in lower case. GitHub leads on from them until another repository gets
+-- such a name.
+CREATE TABLE git_repo_names (
+  workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
+  PRIMARY KEY (workspace_id, name)
+);
+CREATE INDEX git_repo_names_repo ON git_repo_names (repo_id);
+
 CREATE TABLE project_repos (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,

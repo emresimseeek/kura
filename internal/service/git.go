@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/emresimseeek/kura/internal/github"
@@ -208,6 +210,42 @@ type gitRepo struct {
 	LastError     string  `db:"last_error"`
 	LastMessageAt *int64  `db:"last_message_at"`
 	CreatedAt     int64   `db:"created_at"`
+
+	// former are the names that it had before, once formerNames has looked.
+	former []string
+}
+
+// named tells whether an address with this name leads to the repository.
+func (r gitRepo) named(name string) bool {
+	return strings.EqualFold(name, r.Name) || slices.Contains(r.former, strings.ToLower(name))
+}
+
+func formerNames(ctx context.Context, q *store.Q, repoID string) (out []string, err error) {
+	return out, q.Select(ctx, &out, `SELECT name FROM git_repo_names WHERE repo_id = ? ORDER BY name`, repoID)
+}
+
+// renameGitRepo gives a repository the name that it has now, and keeps the former one for
+// addresses, unless another repository of the workspace has that.
+func renameGitRepo(ctx context.Context, q *store.Q, repo gitRepo, name string) error {
+	if repo.Name == name {
+		return nil
+	}
+	if err := takeRepoName(ctx, q, repo.WorkspaceID, name); err != nil {
+		return err
+	}
+	if was := strings.ToLower(repo.Name); was != strings.ToLower(name) {
+		if err := q.Exec(ctx, `INSERT INTO git_repo_names (workspace_id, name, repo_id) SELECT CAST(? AS TEXT), CAST(? AS TEXT), id FROM git_repos
+			WHERE id = ? AND NOT EXISTS (SELECT 1 FROM git_repos o WHERE o.workspace_id = ? AND o.id <> ? AND lower(o.name) = ?)
+			ON CONFLICT (workspace_id, name) DO UPDATE SET repo_id = excluded.repo_id`, repo.WorkspaceID, was, repo.ID, repo.WorkspaceID, repo.ID, was); err != nil {
+			return err
+		}
+	}
+	return q.Exec(ctx, `UPDATE git_repos SET name = ? WHERE id = ?`, name, repo.ID)
+}
+
+// takeRepoName ends that a name leads to the repository that had it before.
+func takeRepoName(ctx context.Context, q *store.Q, workspaceID, name string) error {
+	return q.Exec(ctx, `DELETE FROM git_repo_names WHERE workspace_id = ? AND name = ?`, workspaceID, strings.ToLower(name))
 }
 
 // branch is the one that is read.

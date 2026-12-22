@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -143,6 +144,45 @@ func TestAddressesFindTheirCode(t *testing.T) {
 		r.look()
 		if d = r.load(is.ID); plain.Kind != "link" || len(d.Code) != 1 {
 			t.Errorf("another repository: %+v", d.Code)
+		}
+	})
+}
+
+// A clone keeps the name that the repository had, and GitHub leads on from that.
+func TestAddressesWithAFormerName(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		known, fresh, foreign := e.issue("Known", IssueInput{}), e.issue("Fresh", IssueInput{}), e.issue("Foreign", IssueInput{})
+		add := func(is IssueDetail, number int) {
+			t.Helper()
+			must(e.AddIssueURL(ctx, e.owner, is.ID, IssueURLInput{URL: fmt.Sprintf("https://github.com/Nova-Works/rocket/pull/%d", number), Kind: "pull_request"}))(t)
+		}
+		first := repo.Open(githubtest.Pull{Title: "Lists", Branch: "lists"})
+		r.look()
+		repo.Rename("nova-works/shuttle")
+		r.look()
+		add(known, 1)
+		if d := r.load(known.ID); len(d.Code) != 1 || d.URLs[0].Title != "Lists" {
+			t.Errorf("a pull request that was read: %+v %+v", d.Code, d.URLs)
+		}
+		second := repo.Open(githubtest.Pull{Title: "More", Branch: "more"})
+		add(fresh, 2)
+		repo.Merge(first, "squash")
+		repo.Merge(second, "squash")
+		r.look()
+		for _, id := range []string{known.ID, fresh.ID} {
+			if d := r.load(id); r.status(id) != "Done" || len(d.URLs) != 1 || deref(d.URLs[0].State) != github.Merged {
+				t.Errorf("%s is %s: %+v", d.Title, r.status(id), d.URLs)
+			}
+		}
+		// Another repository gets the name, and then it leads there.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error { return takeRepoName(ctx, q, e.ws.ID, "Nova-Works/rocket") }))
+		add(foreign, 1)
+		r.look()
+		if d := r.load(foreign.ID); len(d.Code) != 0 {
+			t.Errorf("the code of another repository: %+v", d.Code)
 		}
 	})
 }

@@ -176,6 +176,9 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.findGitRepo(ctx, v); err != nil {
 		return err
 	}
+	if v.repo.former, err = formerNames(ctx, s.DB.Q(), v.repo.ID); err != nil {
+		return err
+	}
 	v.found = true
 	v.known = strings.Fields(v.etags.Asked)
 	if asked := connectionsKey(v.projects); asked != v.etags.Asked {
@@ -196,6 +199,7 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 // the new one after it was renamed or moved to another owner.
 func (s *Service) findGitRepo(ctx context.Context, v *gitVisit) error {
 	found, etag, err := v.client.Repo(ctx, v.repo.Name, v.etags.Repo)
+	taken := false
 	switch kind := github.KindOf(err); {
 	case kind == github.NotChanged:
 		return nil
@@ -203,6 +207,7 @@ func (s *Service) findGitRepo(ctx context.Context, v *gitVisit) error {
 		return err
 	case err != nil || found.ID != v.repo.ExternalID:
 		// Somebody else has the name by now, or nobody.
+		taken = err == nil
 		all, err := v.client.Repos(ctx)
 		if err != nil {
 			return err
@@ -217,8 +222,19 @@ func (s *Service) findGitRepo(ctx context.Context, v *gitVisit) error {
 	if found.Name == v.repo.Name && found.Private == v.repo.Private && found.DefaultBranch == v.repo.DefaultBranch {
 		return nil
 	}
+	was := v.repo
 	v.repo.Name, v.repo.Private, v.repo.DefaultBranch = found.Name, found.Private, found.DefaultBranch
-	return s.DB.Q().Exec(ctx, `UPDATE git_repos SET name = ?, private = ?, default_branch = ? WHERE id = ?`, found.Name, found.Private, found.DefaultBranch, v.repo.ID)
+	return s.changeCode(ctx, v, func(q *store.Q) error {
+		if err := renameGitRepo(ctx, q, was, found.Name); err != nil {
+			return err
+		}
+		if taken {
+			if err := takeRepoName(ctx, q, was.WorkspaceID, was.Name); err != nil {
+				return err
+			}
+		}
+		return q.Exec(ctx, `UPDATE git_repos SET private = ?, default_branch = ? WHERE id = ?`, found.Private, found.DefaultBranch, v.repo.ID)
+	})
 }
 
 // finishGitRound saves how far a round came and when the next one is. After a failure

@@ -171,7 +171,7 @@ type codeAddress struct {
 
 // is tells whether an address leads to a change of this repository.
 func (r gitRepo) is(at github.Address, c Change) bool {
-	return strings.EqualFold(at.Repo, r.Name) &&
+	return r.named(at.Repo) &&
 		(c.Number != nil && at.Pull == *c.Number || c.SHA != nil && at.SHA != "" && strings.HasPrefix(*c.SHA, at.SHA))
 }
 
@@ -184,7 +184,7 @@ func openAddresses(ctx context.Context, q *store.Q, repo gitRepo, where string, 
 		WHERE u.change_id IS NULL AND lower(u.url) LIKE '%github.com/%' AND `+f.String()+` ORDER BY u.id`, f.args...)
 	out := rows[:0]
 	for _, u := range rows {
-		if at, ok := github.ParseAddress(u.URL); ok && strings.EqualFold(at.Repo, repo.Name) {
+		if at, ok := github.ParseAddress(u.URL); ok && repo.named(at.Repo) {
 			u.at = at
 			out = append(out, u)
 		}
@@ -585,7 +585,9 @@ func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, 
 	if !ok {
 		return false, nil
 	}
-	connected, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.enabled AND lower(gr.name) = lower(?)`, is.ProjectID, at.Repo)
+	name := strings.ToLower(at.Repo)
+	connected, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.enabled AND (lower(gr.name) = ?
+		OR EXISTS (SELECT 1 FROM git_repo_names n WHERE n.repo_id = gr.id AND n.name = ?)) ORDER BY CASE WHEN lower(gr.name) = ? THEN 0 ELSE 1 END`, is.ProjectID, name, name, name)
 	if err != nil || len(connected) == 0 {
 		return false, err
 	}
@@ -679,6 +681,9 @@ func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (ou
 			}
 			var repo gitRepo
 			if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, c.RepoID); err != nil {
+				return err
+			}
+			if repo.former, err = formerNames(ctx, q, repo.ID); err != nil {
 				return err
 			}
 			urls, err := urlsOf(ctx, q, repo, is.ID, c.Change)

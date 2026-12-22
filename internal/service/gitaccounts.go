@@ -486,8 +486,15 @@ func (s *Service) adoptRepos(ctx context.Context, q *store.Q, account GitAccount
 
 // giveRepo has an account read a repository from now on.
 func (s *Service) giveRepo(ctx context.Context, q *store.Q, id, accountID string, r github.Repo, now int64) error {
-	return q.Exec(ctx, `UPDATE git_repos SET account_id = ?, name = ?, private = ?, default_branch = ?, state = 'ok',
-		failures = 0, failing_since = NULL, last_error = '', next_read_at = ? WHERE id = ?`, accountID, r.Name, r.Private, r.DefaultBranch, now, id)
+	var was gitRepo
+	if err := q.Get(ctx, &was, `SELECT * FROM git_repos WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if err := renameGitRepo(ctx, q, was, r.Name); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE git_repos SET account_id = ?, private = ?, default_branch = ?, state = 'ok',
+		failures = 0, failing_since = NULL, last_error = '', next_read_at = ? WHERE id = ?`, accountID, r.Private, r.DefaultBranch, now, id)
 }
 
 // appReads tells whether an app reads a repository well that somebody chooses with a
@@ -1038,6 +1045,9 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 		if err := q.Exec(ctx, `INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, private, default_branch, next_read_at, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workspace_id, external_id) DO NOTHING`,
 			store.NewID(), workspaceID, in.AccountID, repo.ID, repo.Name, repo.Private, repo.DefaultBranch, now, now); err != nil {
+			return err
+		}
+		if err := takeRepoName(ctx, q, workspaceID, repo.Name); err != nil {
 			return err
 		}
 		var at gitRepo
