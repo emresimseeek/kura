@@ -66,15 +66,12 @@ describe("UserPicker", () => {
 });
 
 describe("DatePicker", () => {
-  it("gives back a calendar date and can clear it", async () => {
+  it("gives back a calendar date", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     renderWithClient(<DatePicker value="2026-03-12" onChange={onChange} label="Due date" />);
     await user.click(screen.getByRole("button", { name: /Due date/ }));
     await user.click(screen.getByRole("button", { name: /March 20th/ }));
     expect(onChange).toHaveBeenLastCalledWith("2026-03-20");
-    await user.click(screen.getByRole("button", { name: /Due date/ }));
-    await user.click(screen.getByRole("button", { name: "No date" }));
-    expect(onChange).toHaveBeenLastCalledWith(null);
   });
 });

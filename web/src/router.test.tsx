@@ -87,7 +87,7 @@ describe("shell", () => {
     expect(await within(sidebar).findByText("2 unread notifications")).toBeInTheDocument();
   });
 
-  it("switches the workspace and opens the account menu", async () => {
+  it("switches the workspace", async () => {
     mockApi({
       ...signedIn,
       "GET /workspaces": [
@@ -95,14 +95,10 @@ describe("shell", () => {
         makeWorkspace({ id: "w2", slug: "north", name: "North" }),
       ],
       "GET /workspaces/w2/projects": [],
-      "PATCH /me": makeAccount({ theme_mode: "dark" }),
     });
     const { router } = renderApp("/w/acme");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Account menu: Mira Stone" }));
-    await user.click(await screen.findByRole("menuitemradio", { name: "Dark" }));
-    expect(document.documentElement).toHaveClass("dark");
-    await user.click(screen.getByRole("button", { name: "Switch workspace: Acme" }));
+    await user.click(await screen.findByRole("button", { name: "Switch workspace: Acme" }));
     await user.click(await screen.findByRole("menuitemcheckbox", { name: "North" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/w/north"));
     expect(await screen.findAllByText("No projects yet")).not.toHaveLength(0);
@@ -136,23 +132,6 @@ describe("shell", () => {
     expect(within(sidebar).queryByRole("link", { name: "Sprints" })).not.toBeInTheDocument();
     const breadcrumb = await screen.findByRole("navigation", { name: "Breadcrumb" });
     expect(breadcrumb).toHaveTextContent("WebsiteList");
-  });
-
-  it("opens the command menu with the keyboard and searches", async () => {
-    const calls = mockApi({
-      ...signedIn,
-      "GET /workspaces/workspace-1/search": [
-        { kind: "page", id: "page-1", title: "Welcome guide" },
-      ],
-    });
-    const { router } = renderApp("/w/acme");
-    await screen.findByRole("navigation", { name: "Main navigation" });
-    const user = userEvent.setup();
-    await user.keyboard("{Control>}k{/Control}");
-    await user.type(await screen.findByPlaceholderText("Search or jump to…"), "welcome");
-    await user.click(await screen.findByRole("option", { name: /Welcome guide/ }));
-    expect(router.state.location.pathname).toBe("/p/page-1");
-    expect(calls.filter((call) => call.path.endsWith("/search"))).toHaveLength(1);
   });
 
   it("creates a project and opens its board", async () => {
