@@ -95,3 +95,11 @@ jobs:
       - run: go build -trimpath -o bin/kura ./cmd/kura
       - run: pnpm -C web exec playwright install --with-deps chromium
       - run: pnpm -C web e2e
+      # What the browser did in a failed test: pnpm -C web exec playwright show-trace trace.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: failed-browser-tests
+          path: web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
