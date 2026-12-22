@@ -39,7 +39,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { followIssue } from "./actions/current";
 import { holdTolerance } from "./actions/item-menu";
-import { focusedIssue, type Selection } from "./selection";
+import { focusedIssue, focusIssue, type Selection } from "./selection";
 
 /** What a cell can tell about itself, including the issues it does not render. */
 interface Cell {
@@ -276,6 +276,9 @@ function distance(start: number, end: number, from: number, to: number): number 
   return Math.max(0, end - to);
 }
 
+/** Runs in the second frame from now, when what changed just now is drawn. */
+const afterRender = (run: () => void) => requestAnimationFrame(() => requestAnimationFrame(run));
+
 const issueOf = (active: Active) => active.data.current?.issue as Issue | undefined;
 
 function contains(box: DOMRect | undefined, x: number, y: number): boolean {
@@ -346,14 +349,23 @@ export function DragArea({
   useEffect(() => () => observer.disconnect(), [observer]);
   useEffect(() => () => keys.current?.stop(), []);
 
-  useImperativeHandle(ref, () => ({
-    reveal: (id) => {
-      for (const cell of cells.values()) {
-        const index = cell.items.findIndex((issue) => issue.id === id);
-        if (index >= 0) cell.scrollTo(index);
-      }
-    },
-  }));
+  const reveal = (id: string) => {
+    for (const cell of cells.values()) {
+      const index = cell.items.findIndex((issue) => issue.id === id);
+      if (index >= 0) cell.scrollTo(index);
+    }
+  };
+  useImperativeHandle(ref, () => ({ reveal }));
+
+  /**
+   * Gives the focus back to an issue that a key let go of. It may be far away from the place the
+   * drag has scrolled to, and then it is rendered no more.
+   */
+  const refocus = (id: string) => {
+    if (document.activeElement !== document.body) return;
+    reveal(id);
+    afterRender(() => focusIssue(id));
+  };
 
   const [announcement, setAnnouncement] = useState("");
   const aim = (next: Target | null) => {
@@ -476,6 +488,10 @@ export function DragArea({
   }, [grip, scroller]);
 
   const stop = () => {
+    if (keys.current && active) {
+      const { id } = active;
+      afterRender(() => refocus(id));
+    }
     keys.current?.stop();
     keys.current = null;
     dragged.current = null;
@@ -496,7 +512,10 @@ export function DragArea({
       const after = cell.items.slice(0, place.slot).findLast((issue) => !ids.has(issue.id));
       const from = cell.items.findIndex((issue) => ids.has(issue.id));
       const unmoved = moving.length === 1 && from >= 0 && cell.items[from - 1] === after;
-      if (!ordered || !unmoved) onDrop(place.cell, moving, after ?? null);
+      if (!ordered || !unmoved) {
+        if (keys.current && active) followIssue(active.id);
+        onDrop(place.cell, moving, after ?? null);
+      }
     }
     stop();
   };
