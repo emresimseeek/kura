@@ -194,8 +194,8 @@ export function Modal({
 }
 
 interface FormProps {
-  /** Resolves when done. A failure stays on screen through error. */
-  onSubmit: () => Promise<unknown>;
+  /** Gets what the named fields show. Resolves when done. A failure stays on screen through error. */
+  onSubmit: (shown: FormData) => Promise<unknown>;
   submitLabel: string;
   pending?: boolean;
   error?: unknown;
@@ -214,10 +214,10 @@ export function Form({
   inline,
   children,
 }: FormProps) {
-  const submit = (event: FormEvent) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     // The failure is kept by the mutation and shown below.
-    onSubmit().catch(() => {});
+    onSubmit(new FormData(event.currentTarget)).catch(() => {});
   };
   const button = (
     <Button type="submit" pending={pending} disabled={disabled}>

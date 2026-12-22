@@ -50,8 +50,10 @@ function Password() {
     <Section title={t("settings.security.password")}>
       <Form
         inline
-        onSubmit={async () => {
-          await change.mutateAsync({ current: current || undefined, next });
+        onSubmit={async (shown) => {
+          // A password manager can fill a field without an event. What is seen counts.
+          const read = (name: string) => String(shown.get(name) ?? "");
+          await change.mutateAsync({ current: read("current") || undefined, next: read("next") });
           setCurrent("");
           setNext("");
         }}
@@ -62,6 +64,7 @@ function Password() {
         {account.has_password && (
           <TextField
             label={t("settings.security.current")}
+            name="current"
             type="password"
             autoComplete="current-password"
             required
@@ -71,6 +74,7 @@ function Password() {
         )}
         <TextField
           label={t("auth.newPassword")}
+          name="next"
           type="password"
           autoComplete="new-password"
           description={t("auth.passwordHint")}

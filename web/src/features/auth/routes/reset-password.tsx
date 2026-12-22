@@ -6,7 +6,7 @@ import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { rules } from "../fields";
+import { rules, submitShown } from "../fields";
 import { AuthShell, linkClass } from "../shell";
 
 export default function ResetPasswordRoute() {
@@ -15,7 +15,7 @@ export default function ResetPasswordRoute() {
     api.post("/auth/reset-password", { token, password }),
   );
   const form = useForm({ defaultValues: { password: "" } });
-  const submit = form.handleSubmit(({ password }) => reset.mutate(password));
+  const submit = submitShown(form, ({ password }) => reset.mutate(password));
   // A full load, because this screen may be opened while another account is signed in.
   const signIn = (
     <p className="text-center">

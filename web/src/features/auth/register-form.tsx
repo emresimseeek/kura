@@ -9,7 +9,7 @@ import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { getLocale, t } from "@/i18n";
-import { rules, timeZone } from "./fields";
+import { rules, submitShown, timeZone } from "./fields";
 
 interface RegisterFormProps {
   /** The invitation token and the address it was sent to. */
@@ -39,7 +39,7 @@ export function RegisterForm({ invite, email = "", submitLabel, redirect }: Regi
   const { errors } = form.formState;
   const rule = rules();
 
-  const submit = form.handleSubmit(async (input) => {
+  const submit = submitShown(form, async (input) => {
     try {
       startSession(queryClient, await register.mutateAsync(input));
       await navigate({ href: redirect ?? "/" });

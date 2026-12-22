@@ -9,7 +9,7 @@ import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { getLocale, t } from "@/i18n";
-import { rules, timeZone } from "../fields";
+import { rules, submitShown, timeZone } from "../fields";
 import { AuthShell } from "../shell";
 
 export default function SetupRoute() {
@@ -23,7 +23,7 @@ export default function SetupRoute() {
   const { errors } = form.formState;
   const rule = rules();
 
-  const submit = form.handleSubmit(async (input) => {
+  const submit = submitShown(form, async (input) => {
     try {
       const account = await setup.mutateAsync(input);
       // This empties the cache, so the guard asks again and learns that setup is over.

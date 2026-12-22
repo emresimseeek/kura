@@ -69,9 +69,9 @@ export async function signIn(page: Page, email: string) {
 }
 
 /** A window of another person, signed in without the form. Close it with its context. */
-export async function signedIn(browser: Browser, email: string): Promise<Page> {
+export async function signedIn(browser: Browser, email: string, secret = password): Promise<Page> {
   const context = await browser.newContext({ baseURL: origin, storageState: signedOut });
-  await new Api(context.request).post("/auth/login", { email, password });
+  await new Api(context.request).post("/auth/login", { email, password: secret });
   return context.newPage();
 }
 

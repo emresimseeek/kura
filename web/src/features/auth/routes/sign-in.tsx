@@ -11,7 +11,7 @@ import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { rules } from "../fields";
+import { rules, submitShown } from "../fields";
 import { ProviderButtons } from "../providers";
 import { AuthShell, linkClass } from "../shell";
 
@@ -28,7 +28,7 @@ export default function SignInRoute() {
   const { errors } = form.formState;
   const rule = rules();
 
-  const submit = form.handleSubmit(async ({ email, password, code }) => {
+  const submit = submitShown(form, async ({ email, password, code }) => {
     try {
       const account = await login.mutateAsync({
         email,

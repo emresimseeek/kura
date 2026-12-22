@@ -7,7 +7,7 @@ import { TextSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { rules } from "../fields";
+import { rules, submitShown } from "../fields";
 import { AuthShell, BackToSignIn } from "../shell";
 
 export default function ForgotPasswordRoute() {
@@ -16,7 +16,7 @@ export default function ForgotPasswordRoute() {
   const form = useForm({ defaultValues: { email: "" } });
   if (!instance) return <TextSkeleton />;
 
-  const submit = form.handleSubmit(({ email }) => send.mutate(email));
+  const submit = submitShown(form, ({ email }) => send.mutate(email));
   return (
     <AuthShell
       title={t("auth.forgot.title")}

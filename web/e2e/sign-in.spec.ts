@@ -1,5 +1,6 @@
+import type { Page } from "@playwright/test";
 import { member, slug } from "./env";
-import { expect, signedOut, signIn, test } from "./test";
+import { expect, signedIn, signedOut, signIn, test } from "./test";
 
 test.describe("without a session", () => {
   test.use({ storageState: signedOut });
@@ -12,4 +13,39 @@ test.describe("without a session", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Projects" })).toBeVisible();
     await expect(page.getByRole("main").getByText("Tarnwick App")).toBeVisible();
   });
+});
+
+/** Fills a field the way scripts do, which React does not notice, and sends the form with Enter. */
+async function fillAndSend(page: Page, label: string, value: string) {
+  const field = page.getByLabel(label);
+  await field.fill("typed before");
+  await field.evaluate((input: HTMLInputElement, text) => {
+    input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, value);
+  await field.press("Enter");
+}
+
+test("a password link and the sign-in form send what their fields show", async ({
+  api,
+  browser,
+}) => {
+  const email = `reset.${Date.now()}@example.com`;
+  const { url } = await api.post<{ url: string }>("/admin/users", { name: "Vera Lund", email });
+  const guest = await (await browser.newContext({ storageState: signedOut })).newPage();
+  await guest.goto(url);
+  await fillAndSend(guest, "New password", "a filled password");
+  await expect(guest.getByRole("status")).toContainText("The password is saved");
+
+  await guest.getByRole("link", { name: "Back to sign-in" }).click();
+  await guest.getByLabel("Email").fill(email);
+  await fillAndSend(guest, "Password", "a filled password");
+  await expect(guest).not.toHaveURL(/sign-in/);
+
+  await guest.goto("/settings/security");
+  await guest.getByLabel("Current password").fill("a filled password");
+  await fillAndSend(guest, "New password", "another filled password");
+  await expect(guest.getByRole("status")).toBeVisible();
+  await guest.context().close();
+  await (await signedIn(browser, email, "another filled password")).context().close();
 });
