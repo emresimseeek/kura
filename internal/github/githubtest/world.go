@@ -562,7 +562,8 @@ func (r *Repo) Edit(id int64, title, notes string, prerelease bool) {
 	r.tellRelease("edited", rel)
 }
 
-// Retag gives a draft another tag.
+// Retag gives a draft another tag. One such as untagged-0ae4d098638d2ecff81c is what GitHub
+// makes up when a program changes a draft without naming the tag.
 func (r *Repo) Retag(id int64, tag string) {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()

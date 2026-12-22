@@ -253,6 +253,11 @@ func (s *Service) takeRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, 
 		if err != nil {
 			return nil, false, err
 		}
+		if r.TagLost() {
+			if r.Tag = ""; known != nil && known.Draft {
+				r.Tag = known.Tag
+			}
+		}
 		row := rowOf(r, sha)
 		// What came out before the connection is told to nobody, until it is known here. A
 		// tag has the date of its commit, which can be older than the tag itself.

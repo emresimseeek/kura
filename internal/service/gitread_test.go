@@ -720,6 +720,32 @@ func TestDraftMeansAPlannedReleaseLater(t *testing.T) {
 	})
 }
 
+// A program changes a draft and does not name its tag, so GitHub forgets it.
+func TestDraftKeepsItsTag(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		planned := must(e.CreateRelease(t.Context(), e.owner, e.p.ID, ReleaseInput{Name: ptr("1.1")}))(t)
+		hear := func() []Release {
+			for _, m := range fake.Messages() {
+				r.hear(m)
+			}
+			return must(e.Releases(t.Context(), e.owner, e.p.ID))(t)
+		}
+		draft := repo.Release(githubtest.Release{Tag: "v1.1.0", Title: "Spring", Draft: true})
+		hear()
+		repo.Retag(draft, "untagged-0ae4d098638d2ecff81c")
+		if got := hear(); len(got) != 1 || got[0].ID != planned.ID || got[0].Git == nil || got[0].Git.Tag != "v1.1.0" {
+			t.Errorf("the planned one lost its draft: %+v", got)
+		}
+		// One that was never seen with a tag goes by its title.
+		repo.Release(githubtest.Release{Tag: "untagged-bddc0f9252120e24f8e5", Title: "Summer", Draft: true})
+		if got := hear(); len(got) != 2 || got[1].Name != "Summer" || got[1].Git.Tag != "" {
+			t.Errorf("a draft without a tag: %+v", got)
+		}
+	})
+}
+
 func TestNextPlannedRelease(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
