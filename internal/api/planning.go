@@ -88,6 +88,9 @@ func registerPlanning(r *router) {
 		notes, err := r.s.ReleaseNotes(ctx, a, in.ID)
 		return releaseNotes{notes}, err
 	})
+	route(r, "GET", "/releases/{id}/github-form", "Get the address of GitHub's form for a release", func(ctx context.Context, a service.Actor, in *IDPath) (service.ReleaseFormLink, error) {
+		return r.s.ReleaseForm(ctx, a, in.ID)
+	})
 	action(r, "DELETE", "/releases/{id}", "Delete a release", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteRelease(ctx, a, in.ID)
 	})

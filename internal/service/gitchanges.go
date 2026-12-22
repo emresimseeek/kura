@@ -1,0 +1,495 @@
+package service
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+// Pull requests, commits, what of them is in which release, and build results. This
+// file reads and stores them. What they do to issues is in gitcode.go.
+
+const (
+	// pastCode is for how many releases from before the connection the code is read.
+	// Older ones have the comparison at GitHub.
+	pastCode = 20
+	// firstPulls is how far back a first round looks for changed pull requests. All
+	// open ones are read anyway, so this only has to cover clocks that differ.
+	firstPulls = 24 * time.Hour
+	// Builds are asked for again in every round, because nothing else tells that one
+	// has ended, but only for what is still of interest.
+	buildTime     = 3 * 24 * time.Hour
+	buildReleases = 20
+	buildPulls    = 200
+)
+
+// readChanges is the part of a round that is about pull requests, the branch and
+// build results. It runs after readReleases, whose tags divide the commits.
+func (s *Service) readChanges(ctx context.Context, v *gitVisit) error {
+	if err := s.readPulls(ctx, v); err != nil {
+		return err
+	}
+	for _, pr := range v.following() {
+		if err := s.listReleases(ctx, v, pr); err != nil {
+			return err
+		}
+	}
+	if err := s.readBranch(ctx, v); err != nil {
+		return err
+	}
+	return s.readBuilds(ctx, v)
+}
+
+// Pull requests
+
+func (s *Service) readPulls(ctx context.Context, v *gitVisit) error {
+	since := v.start.Add(-firstPulls)
+	if v.repo.PullsUntil != nil {
+		since = time.UnixMilli(*v.repo.PullsUntil)
+	}
+	list, etag, _, err := v.client.ChangedPulls(ctx, v.repo.Name, since, v.etags.Pulls)
+	if github.KindOf(err) == github.NotChanged {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	until := since
+	for _, p := range list {
+		if p.UpdatedAt.After(until) {
+			until = p.UpdatedAt
+		}
+	}
+	// In the order in which they changed.
+	slices.Reverse(list)
+	if v.renewed || v.repo.PullsUntil == nil {
+		open, _, err := v.client.OpenPulls(ctx, v.repo.Name)
+		if err != nil {
+			return err
+		}
+		list = append(open, list...)
+	}
+	for _, p := range list {
+		if _, err := s.storePull(ctx, v, p); err != nil {
+			return err
+		}
+	}
+	v.etags.Pulls, v.pullsUntil = etag, until.UnixMilli()
+	return nil
+}
+
+// storePull saves a pull request and returns its ID, or nothing when it is not shown.
+func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id string, err error) {
+	now := seenChange{Text: p.Text, Pull: &p, Change: Change{RepoID: v.repo.ID, Number: &p.Number, Title: gitLine(p.Title, 500), URL: p.URL, Author: gitLine(p.Author, 100), Bot: p.Bot,
+		Outside: p.Outside(), Branch: p.Branch, Base: p.Base, Head: optional(p.Head), State: p.State, ChangedAt: unixMilli(p.UpdatedAt)}}
+	if p.State == github.Merged {
+		now.MergedAt = new(unixMilli(p.MergedAt))
+	}
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		var known Change
+		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND number = ?`, v.repo.ID, p.Number)
+		switch {
+		case store.NotFound(err):
+			if !isShown(p) {
+				return nil
+			}
+			now.ID, now.CreatedAt = store.NewID(), store.Now()
+			if p.Build.State != "" {
+				now.BuildState, now.BuildURL = &p.Build.State, optional(p.Build.URL)
+			}
+			err = insertChange(ctx, q, now.Change)
+		case err != nil:
+			return err
+		default:
+			id, now.ID, now.Was, now.CreatedAt, now.Unreleased = known.ID, known.ID, known.State, known.CreatedAt, known.Unreleased
+			if known.ChangedAt > now.ChangedAt {
+				// The other list was read a moment later.
+				return nil
+			}
+			switch {
+			case p.Build.State != "":
+				now.BuildState, now.BuildURL = &p.Build.State, optional(p.Build.URL)
+			case deref(known.Head) == p.Head:
+				now.BuildState, now.BuildURL = known.BuildState, known.BuildURL
+			}
+			if toJSON(known) == toJSON(now.Change) && known.ChangedAt == now.ChangedAt && known.Branch == now.Branch && known.Base == now.Base &&
+				known.Outside == now.Outside && deref(known.Head) == p.Head && !v.renewed {
+				return nil
+			}
+			err = q.Exec(ctx, `UPDATE git_changes SET title = ?, url = ?, author = ?, bot = ?, outside = ?, branch = ?, base = ?, head = ?, state = ?, build_state = ?, build_url = ?, merged_at = ?, changed_at = ? WHERE id = ?`,
+				now.Title, now.URL, now.Author, now.Bot, now.Outside, now.Branch, now.Base, now.Head, now.State, now.BuildState, now.BuildURL, now.MergedAt, now.ChangedAt, now.ID)
+		}
+		if err != nil {
+			return err
+		}
+		id = now.ID
+		if p.State == github.Merged && now.Was != github.Merged {
+			v.recount = true
+		}
+		v.touchAll()
+		return s.linkChange(ctx, q, v, now)
+	})
+	if err == nil {
+		v.linked[p.Number] = true
+	}
+	return id, err
+}
+
+func insertChange(ctx context.Context, q *store.Q, c Change) error {
+	return q.Insert(ctx, "git_changes", "id, repo_id, number, sha, title, url, author, bot, outside, branch, base, head, state, build_state, build_url, merged_at, changed_at, unreleased, created_at",
+		c.ID, c.RepoID, c.Number, c.SHA, c.Title, c.URL, c.Author, c.Bot, c.Outside, c.Branch, c.Base, c.Head, c.State, c.BuildState, c.BuildURL, c.MergedAt, c.ChangedAt, c.Unreleased, c.CreatedAt)
+}
+
+// Commits
+
+// pullOf is the merged pull request that brought a commit to a branch, or 0. One into
+// that branch goes before one that was merged into another one first.
+func pullOf(c github.Commit, branch string) int64 {
+	var number int64
+	for _, p := range c.Pulls {
+		if p.Merged && (number == 0 || p.Base == branch) {
+			number = p.Number
+			if p.Base == branch {
+				break
+			}
+		}
+	}
+	return number
+}
+
+// storeRange saves what a range of commits is made of, which is the merged pull
+// requests and the commits that came without one, and returns the IDs. Commits that
+// only join branches are nothing of their own.
+func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.Commit) (ids []string, err error) {
+	numbers, seen := []int64{}, map[int64]bool{}
+	var alone []github.Commit
+	for _, c := range commits {
+		switch n := pullOf(c, v.repo.branch()); {
+		case n != 0 && !seen[n]:
+			seen[n] = true
+			numbers = append(numbers, n)
+		case n == 0 && !c.Merge:
+			alone = append(alone, c)
+		}
+	}
+	var known []Change
+	if err := s.DB.Q().Select(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND state = 'merged'`, v.repo.ID); err != nil {
+		return nil, err
+	}
+	byNumber, bySHA := map[int64]string{}, map[string]string{}
+	for _, c := range known {
+		if c.Number != nil {
+			byNumber[*c.Number] = c.ID
+		} else {
+			bySHA[*c.SHA] = c.ID
+		}
+	}
+	// With another connection the texts are searched again, and they are not stored.
+	missing := slices.DeleteFunc(slices.Clone(numbers), func(n int64) bool { return byNumber[n] != "" && (!v.renewed || v.linked[n]) })
+	pulls, err := v.client.Pulls(ctx, v.repo.Name, missing)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pulls {
+		id, err := s.storePull(ctx, v, p)
+		if err != nil {
+			return nil, err
+		}
+		byNumber[p.Number] = id
+	}
+	for _, n := range numbers {
+		if id := byNumber[n]; id != "" {
+			ids = append(ids, id)
+		}
+	}
+	for _, c := range alone {
+		id := bySHA[c.SHA]
+		if id == "" || v.renewed {
+			if id, err = s.storeCommit(ctx, v, c); err != nil {
+				return nil, err
+			}
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func (s *Service) storeCommit(ctx context.Context, v *gitVisit, c github.Commit) (id string, err error) {
+	at := unixMilli(c.At)
+	now := seenChange{Text: c.Text, Change: Change{RepoID: v.repo.ID, SHA: &c.SHA, Title: gitLine(c.Title, 500), URL: c.URL, Author: gitLine(c.Author, 100), Bot: c.Bot,
+		State: github.Merged, MergedAt: &at, ChangedAt: at}}
+	err = s.DB.Tx(ctx, func(q *store.Q) error {
+		var known Change
+		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND sha = ?`, v.repo.ID, c.SHA)
+		if store.NotFound(err) {
+			now.ID, now.CreatedAt = store.NewID(), store.Now()
+			err = insertChange(ctx, q, now.Change)
+		} else if err == nil {
+			// A commit never changes.
+			now.Change, now.Was = known, known.State
+		}
+		if err != nil {
+			return err
+		}
+		id = now.ID
+		return s.linkChange(ctx, q, v, now)
+	})
+	return id, err
+}
+
+// Releases
+
+// shippedRows are the versions that a release or the branch can be counted from. One
+// that is gone still counts while its tag is there.
+func shippedRows(rows []gitRelease, wanted func(g gitRelease) bool) (out []shipped) {
+	for _, g := range rows {
+		if !g.Draft && g.PublishedAt != nil && g.SHA != nil && wanted(g) {
+			out = append(out, shipped{g.Tag, *g.PublishedAt, g.Prerelease})
+		}
+	}
+	return out
+}
+
+// sinceTag is what the code of a release is counted from. What came out later does not
+// count, so that the answer is the same for a server that saw them one by one and for
+// one that was off meanwhile. Releases from before the connection are always seen
+// together.
+func sinceTag(g gitRelease, rows []gitRelease, connected int64) string {
+	mine := shipped{g.Tag, *g.PublishedAt, g.Prerelease}
+	return before(mine, shippedRows(rows, func(o gitRelease) bool {
+		return *o.PublishedAt <= mine.At || *o.PublishedAt < connected && mine.At < connected
+	}))
+}
+
+// listReleases writes down what is in each release that came out and was not listed
+// yet, the newest first.
+func (s *Service) listReleases(ctx context.Context, v *gitVisit, pr ProjectRepo) error {
+	rows, err := s.gitReleases(ctx, pr.ID)
+	if err != nil {
+		return err
+	}
+	slices.SortStableFunc(rows, func(a, b gitRelease) int { return int(max(-1, min(1, b.at()-a.at()))) })
+	past := 0
+	for _, g := range rows {
+		if !g.out() || g.SHA == nil {
+			continue
+		}
+		quiet := g.at() < pr.EnabledAt
+		if quiet {
+			past++
+		}
+		if g.Code != "waiting" {
+			continue
+		}
+		since := sinceTag(g, rows, pr.EnabledAt)
+		if g.ReleaseID == nil || past > pastCode {
+			if err := s.saveList(ctx, v, pr, g, since, "none", nil, quiet); err != nil {
+				return err
+			}
+			continue
+		}
+		found, err := s.readRange(ctx, v, since, g.Tag, "refs/tags/"+g.Tag)
+		if err != nil {
+			return err
+		}
+		code := "listed"
+		switch {
+		case found.Unrelated:
+			code = "unrelated"
+		case found.More:
+			code = "cut"
+		}
+		ids, err := s.storeRange(ctx, v, found.Commits)
+		if err != nil {
+			return err
+		}
+		if err := s.saveList(ctx, v, pr, g, since, code, ids, quiet); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readRange reads the commits after a tag, or all of them when there is none before.
+// head is a branch or tag, and revision its whole name.
+func (s *Service) readRange(ctx context.Context, v *gitVisit, since, head, revision string) (github.Range, error) {
+	if since == "" {
+		return v.client.History(ctx, v.repo.Name, revision, github.MaxChanges)
+	}
+	return v.client.Compare(ctx, v.repo.Name, since, head, github.MaxChanges)
+}
+
+func (s *Service) saveList(ctx context.Context, v *gitVisit, pr ProjectRepo, g gitRelease, since, code string, ids []string, quiet bool) error {
+	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+		// The release can have been deleted here or changed there meanwhile. Then the
+		// next round lists it.
+		n, err := q.ExecN(ctx, `UPDATE git_releases SET since_tag = ?, code = ? WHERE id = ? AND code = 'waiting' AND sha = ? AND COALESCE(release_id, '') = ?`,
+			optional(since), code, g.ID, *g.SHA, deref(g.ReleaseID))
+		if err != nil || n == 0 || g.ReleaseID == nil {
+			return nil, true, err
+		}
+		if err := q.Exec(ctx, `DELETE FROM release_changes WHERE release_id = ?`, *g.ReleaseID); err != nil {
+			return nil, true, err
+		}
+		for _, id := range ids {
+			if err := q.Insert(ctx, "release_changes", "release_id, change_id", *g.ReleaseID, id); err != nil {
+				return nil, true, err
+			}
+		}
+		v.touch(p.ID)
+		g.SinceTag, g.Code = optional(since), code
+		return nil, true, s.codeListed(ctx, q, p, g, quiet)
+	})
+}
+
+// The branch
+
+// readBranch finds what is on the branch and in no final release yet. That is counted
+// anew when the branch moved, also backwards, and when another release came out.
+func (s *Service) readBranch(ctx context.Context, v *gitVisit) error {
+	following := v.following()
+	last, base := "", ""
+	if len(following) > 0 {
+		rows, err := s.gitReleases(ctx, following[0].ID)
+		if err != nil {
+			return err
+		}
+		if last = lastFinal(shippedRows(rows, func(gitRelease) bool { return true })); last != "" {
+			i := slices.IndexFunc(rows, func(g gitRelease) bool { return g.Tag == last && g.SHA != nil && !g.Draft })
+			base = last + "@" + *rows[i].SHA
+		}
+	}
+	etag := v.etags.Head
+	if v.recount || base != v.etags.Since {
+		etag = ""
+	}
+	sha, etag, err := v.client.Head(ctx, v.repo.Name, v.repo.branch(), etag)
+	switch kind := github.KindOf(err); {
+	case kind == github.NotChanged:
+		return nil
+	case kind == github.Gone:
+		// The releases go on without it, so this is no reason to fail.
+		v.remark, v.etags.Head = "GitHub does not show the branch "+v.repo.branch(), ""
+		return nil
+	case err != nil:
+		return err
+	}
+	if v.head = sha; len(following) > 0 {
+		found, err := s.readRange(ctx, v, last, v.repo.branch(), "refs/heads/"+v.repo.branch())
+		if err != nil {
+			return err
+		}
+		if found.Head != "" && found.Head != sha {
+			// It moved in between. The next round looks again.
+			v.head, etag = found.Head, ""
+		}
+		ids, err := s.storeRange(ctx, v, found.Commits)
+		if err != nil {
+			return err
+		}
+		if err := s.saveUnreleased(ctx, v, ids); err != nil {
+			return err
+		}
+	}
+	v.etags.Head, v.etags.Since = etag, base
+	return nil
+}
+
+func (s *Service) saveUnreleased(ctx context.Context, v *gitVisit, ids []string) error {
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		var before []string
+		if err := q.Select(ctx, &before, `SELECT id FROM git_changes WHERE repo_id = ? AND unreleased`, v.repo.ID); err != nil {
+			return err
+		}
+		had, has := map[string]bool{}, map[string]bool{}
+		for _, id := range before {
+			had[id] = true
+		}
+		for _, id := range ids {
+			has[id] = true
+		}
+		set := func(list []string, other map[string]bool, value bool) error {
+			list = slices.DeleteFunc(slices.Clone(list), func(id string) bool { return other[id] })
+			for part := range slices.Chunk(list, 500) {
+				v.touchAll()
+				var f filter
+				f.in("id", part)
+				if err := q.Exec(ctx, `UPDATE git_changes SET unreleased = ? WHERE `+f.String(), append([]any{value}, f.args...)...); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := set(before, has, false); err != nil {
+			return err
+		}
+		return set(ids, had, true)
+	})
+}
+
+// Builds
+
+// readBuilds asks for the results of the branch, of open pull requests and of the last
+// releases. Nothing tells when a build ends, so it asks in every round. That is one
+// call for every 50 of them.
+func (s *Service) readBuilds(ctx context.Context, v *gitVisit) error {
+	if !v.client.HasBuilds() {
+		return nil
+	}
+	type target struct {
+		table, id, revision string
+		state, url          *string
+	}
+	var targets []target
+	head := firstNonEmpty(v.head, deref(v.repo.Head))
+	if head != "" {
+		targets = append(targets, target{"git_repos", v.repo.ID, head, v.repo.BuildState, v.repo.BuildURL})
+	}
+	var pulls []Change
+	if err := s.DB.Q().Select(ctx, &pulls, `SELECT * FROM git_changes WHERE repo_id = ? AND head IS NOT NULL AND (state IN ('open', 'draft') OR build_state = 'running')
+		ORDER BY changed_at DESC, id LIMIT ?`, v.repo.ID, buildPulls); err != nil {
+		return err
+	}
+	for _, c := range pulls {
+		targets = append(targets, target{"git_changes", c.ID, *c.Head, c.BuildState, c.BuildURL})
+	}
+	recent := v.start.Add(-buildTime).UnixMilli()
+	for _, pr := range v.following() {
+		var rows []gitRelease
+		if err := s.DB.Q().Select(ctx, &rows, `SELECT * FROM git_releases WHERE project_repo_id = ? AND release_id IS NOT NULL AND gone_at IS NULL AND NOT draft AND sha IS NOT NULL
+			ORDER BY published_at DESC, id LIMIT ?`, pr.ID, buildReleases); err != nil {
+			return err
+		}
+		for _, g := range rows {
+			if deref(g.BuildState) == "running" || g.BuildState == nil && g.CreatedAt >= recent || g.at() >= recent {
+				targets = append(targets, target{"git_releases", g.ID, *g.SHA, g.BuildState, g.BuildURL})
+			}
+		}
+	}
+	var revisions []string
+	for _, t := range targets {
+		if !slices.Contains(revisions, t.revision) {
+			revisions = append(revisions, t.revision)
+		}
+	}
+	builds, err := v.client.Builds(ctx, v.repo.Name, revisions)
+	if err != nil {
+		return err
+	}
+	return s.DB.Tx(ctx, func(q *store.Q) error {
+		for _, t := range targets {
+			now := builds[t.revision]
+			if now.State == deref(t.state) && (now.URL == deref(t.url) || now.State == "") {
+				continue
+			}
+			v.touchAll()
+			if err := q.Exec(ctx, `UPDATE `+t.table+` SET build_state = ?, build_url = ? WHERE id = ?`, optional(now.State), optional(now.URL), t.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

@@ -15,9 +15,8 @@ type Release struct {
 	ProjectID string `db:"project_id" json:"project_id"`
 	Name      string `db:"name" json:"name"`
 	Notes     string `db:"notes" json:"notes"`
-	// NotesFrom is own when somebody wrote the notes here, draft when Kura made them
-	// from the finished issues, and github.
-	NotesFrom   string  `db:"notes_from" json:"-"`
+	// Only notes of the last two kinds follow GitHub.
+	NotesFrom   string  `db:"notes_from" json:"notes_from" enum:"own,draft,github" doc:"own when somebody wrote the notes here, draft when Kura made them from the finished issues"`
 	State       string  `db:"state" json:"state" enum:"planned,released,archived"`
 	ReleaseDate *string `db:"release_date" json:"release_date"`
 	ReleasedAt  *int64  `db:"released_at" json:"released_at"`
@@ -25,6 +24,10 @@ type Release struct {
 	CreatedAt   int64   `db:"created_at" json:"-"`
 	IssueCount  int     `db:"issue_count" json:"issue_count"`
 	DoneCount   int     `db:"done_count" json:"done_count"`
+	ChangeCount int     `db:"change_count" json:"change_count" doc:"Merged pull requests and commits in it, once it came out"`
+	// Git is what GitHub says, and link the row behind it.
+	Git  *ReleaseGit `db:"-" json:"git" doc:"What GitHub says about it. null when it is not there"`
+	link *linkedRelease
 }
 
 type ReleaseInput struct {
@@ -33,18 +36,24 @@ type ReleaseInput struct {
 	ReleaseDate *string `json:"release_date,omitempty"`
 	State       *string `json:"state,omitempty" enum:"planned,released,archived"`
 	AfterID     *string `json:"after_id,omitempty"`
+	NotesFrom   *string `json:"notes_from,omitempty" enum:"github" doc:"Take the notes from GitHub in place of those that are here"`
 }
 
 const releaseSelect = `SELECT r.*,
 	(SELECT COUNT(*) FROM issue_releases ir JOIN issues i ON i.id = ir.issue_id
 		WHERE ir.release_id = r.id AND ir.kind = 'fixes' AND i.deleted_at IS NULL) AS issue_count,
 	(SELECT COUNT(i.resolved_at) FROM issue_releases ir JOIN issues i ON i.id = ir.issue_id
-		WHERE ir.release_id = r.id AND ir.kind = 'fixes' AND i.deleted_at IS NULL) AS done_count
+		WHERE ir.release_id = r.id AND ir.kind = 'fixes' AND i.deleted_at IS NULL) AS done_count,
+	(SELECT COUNT(*) FROM release_changes rc WHERE rc.release_id = r.id) AS change_count
 	FROM releases r `
 
 const releaseTaken = "A release with this name already exists"
 
-var errReleaseState = fail(409, "wrong_state", "This works only with a planned release")
+var (
+	errReleaseState = fail(409, "wrong_state", "This works only with a planned release")
+	errNoGitNotes   = fail(409, "not_on_github", "GitHub has no notes for this release")
+	errReleaseDate  = fail(409, "from_github", "The date of this release comes from GitHub")
+)
 
 func (in ReleaseInput) apply(r *Release) (err error) {
 	if in.Name != nil {
@@ -89,8 +98,10 @@ func (s *Service) Releases(ctx context.Context, a Actor, projectID string) ([]Re
 		return nil, err
 	}
 	out := []Release{}
-	err := q.Select(ctx, &out, releaseSelect+`WHERE r.project_id = ? ORDER BY r.rank, r.id`, projectID)
-	return out, err
+	if err := q.Select(ctx, &out, releaseSelect+`WHERE r.project_id = ? ORDER BY r.rank, r.id`, projectID); err != nil {
+		return nil, err
+	}
+	return out, attachGit(ctx, q, out, `JOIN releases r ON r.id = g.release_id WHERE r.project_id = ?`, projectID)
 }
 
 func (s *Service) Release(ctx context.Context, a Actor, id string) (Release, error) {
@@ -98,9 +109,12 @@ func (s *Service) Release(ctx context.Context, a Actor, id string) (Release, err
 	return r, err
 }
 
-func loadRelease(ctx context.Context, q *store.Q, id string) (r Release, err error) {
-	err = q.Get(ctx, &r, releaseSelect+`WHERE r.id = ?`, id)
-	return r, orNotFound(err)
+func loadRelease(ctx context.Context, q *store.Q, id string) (Release, error) {
+	out := make([]Release, 1)
+	if err := q.Get(ctx, &out[0], releaseSelect+`WHERE r.id = ?`, id); err != nil {
+		return Release{}, orNotFound(err)
+	}
+	return out[0], attachGit(ctx, q, out, `WHERE g.release_id = ?`, id)
 }
 
 // release loads a release and checks access to its project. For writing, the
@@ -131,9 +145,12 @@ func releaseEvent(p Project, id, kind string) Event {
 
 // insertRelease adds a release to a project that is locked already.
 func insertRelease(ctx context.Context, q *store.Q, a Actor, p Project, in ReleaseInput) (Release, Event, error) {
-	r := Release{ID: store.NewID(), ProjectID: p.ID, State: "planned", CreatedAt: store.Now()}
+	r := Release{ID: store.NewID(), ProjectID: p.ID, NotesFrom: "own", State: "planned", CreatedAt: store.Now()}
 	if in.Name == nil {
 		return r, Event{}, invalid("Name is required")
+	}
+	if in.NotesFrom != nil {
+		return r, Event{}, errNoGitNotes
 	}
 	err := in.apply(&r)
 	if err != nil {
@@ -147,8 +164,8 @@ func insertRelease(ctx context.Context, q *store.Q, a Actor, p Project, in Relea
 	if r.Rank, err = nextRank(ctx, q, "releases", "project_id = ?", p.ID); err != nil {
 		return r, Event{}, err
 	}
-	if err := q.Insert(ctx, "releases", "id, project_id, name, notes, state, release_date, released_at, rank, created_at",
-		r.ID, r.ProjectID, r.Name, r.Notes, r.State, r.ReleaseDate, r.ReleasedAt, r.Rank, r.CreatedAt); err != nil {
+	if err := q.Insert(ctx, "releases", "id, project_id, name, notes, notes_from, state, release_date, released_at, rank, created_at",
+		r.ID, r.ProjectID, r.Name, r.Notes, r.NotesFrom, r.State, r.ReleaseDate, r.ReleasedAt, r.Rank, r.CreatedAt); err != nil {
 		return r, Event{}, orConflict(err, releaseTaken)
 	}
 	return r, releaseEvent(p, r.ID, "release.created").changed("", nil, &r.Name), nil
@@ -156,7 +173,8 @@ func insertRelease(ctx context.Context, q *store.Q, a Actor, p Project, in Relea
 
 // saveRelease applies in to a release that was loaded for writing and returns
 // the history entries. One that is released for the first time gets the day as
-// its date and a list of its finished issues as its notes, where it has none.
+// its date and a list of its finished issues as its notes, where it has none. Once
+// it is public at GitHub, its date is the one from there.
 func saveRelease(ctx context.Context, q *store.Q, a Actor, p Project, r *Release, in ReleaseInput) ([]Event, error) {
 	before := *r
 	err := in.apply(r)
@@ -166,6 +184,16 @@ func saveRelease(ctx context.Context, q *store.Q, a Actor, p Project, r *Release
 	if in.AfterID != nil {
 		if r.Rank, err = rankAfter(ctx, q, "releases", r.ID, *in.AfterID, "project_id = ?", p.ID); err != nil {
 			return nil, err
+		}
+	}
+	if err := r.takeNotes(before, in); err != nil {
+		return nil, err
+	}
+	if at := r.link; at != nil && at.out() && r.State != "planned" {
+		if before.State == "planned" {
+			r.ReleasedAt, r.ReleaseDate = at.PublishedAt, new(gitDay(*at.PublishedAt))
+		} else if deref(r.ReleaseDate) != deref(before.ReleaseDate) {
+			return nil, errReleaseDate
 		}
 	}
 	if r.State == "released" && before.ReleasedAt == nil {
@@ -182,6 +210,9 @@ func saveRelease(ctx context.Context, q *store.Q, a Actor, p Project, r *Release
 			if r.Notes, err = draftNotes(ctx, q, r.ID); err != nil {
 				return nil, err
 			}
+			if r.Notes != "" {
+				r.NotesFrom = "draft"
+			}
 		}
 	}
 	e := releaseEvent(p, r.ID, "release.updated")
@@ -193,12 +224,36 @@ func saveRelease(ctx context.Context, q *store.Q, a Actor, p Project, r *Release
 	if r.Rank != before.Rank {
 		events = append(events, e.changed("after_id", nil, optional(*in.AfterID)))
 	}
-	if len(events) == 0 {
+	if len(events) == 0 && r.NotesFrom == before.NotesFrom {
 		return nil, nil
 	}
-	err = q.Exec(ctx, `UPDATE releases SET name = ?, notes = ?, state = ?, release_date = ?, released_at = ?, rank = ? WHERE id = ?`,
-		r.Name, r.Notes, r.State, r.ReleaseDate, r.ReleasedAt, r.Rank, r.ID)
+	err = q.Exec(ctx, `UPDATE releases SET name = ?, notes = ?, notes_from = ?, state = ?, release_date = ?, released_at = ?, rank = ? WHERE id = ?`,
+		r.Name, r.Notes, r.NotesFrom, r.State, r.ReleaseDate, r.ReleasedAt, r.Rank, r.ID)
 	return events, orConflict(err, releaseTaken)
+}
+
+// takeNotes says whose the notes are after in was applied. Whoever empties them gets
+// those of GitHub, and sending the same text again makes nobody their author.
+func (r *Release) takeNotes(before Release, in ReleaseInput) error {
+	theirs := ""
+	if r.link != nil && r.link.GoneAt == nil {
+		theirs = r.link.Notes
+	}
+	switch {
+	case in.NotesFrom != nil:
+		if *in.NotesFrom != "github" || in.Notes != nil {
+			return invalid("Send either notes or notes_from with the value github")
+		}
+		if strings.TrimSpace(theirs) == "" {
+			return errNoGitNotes
+		}
+		r.Notes, r.NotesFrom = theirs, "github"
+	case in.Notes != nil && strings.TrimSpace(r.Notes) == "" && strings.TrimSpace(theirs) != "":
+		r.Notes, r.NotesFrom = theirs, "github"
+	case r.Notes != before.Notes:
+		r.NotesFrom = "own"
+	}
+	return nil
 }
 
 // todayOf is the present day where the caller lives.
@@ -353,7 +408,7 @@ type PublishInput struct {
 
 type PublishedRelease struct {
 	Release
-	Published bool     `json:"published" doc:"False when it was released before. Then nothing changed"`
+	Published bool     `json:"published" doc:"False when it was released before. Then nothing changed, apart from what was missing in one that GitHub shipped"`
 	Skipped   []string `json:"skipped" doc:"The given issues that are not in this project"`
 }
 
@@ -378,19 +433,28 @@ func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string,
 		}
 		var r Release
 		var events []Event
-		err = q.Get(ctx, &r, releaseSelect+`WHERE r.project_id = ? AND r.name = ?`, projectID, name)
+		known, err := namedRelease(ctx, q, projectID, name)
+		if err != nil {
+			return err
+		}
+		if known != "" {
+			if r, err = loadRelease(ctx, q, known); err != nil {
+				return err
+			}
+		}
 		switch {
-		case store.NotFound(err):
+		case known == "":
 			var created Event
 			if r, created, err = insertRelease(ctx, q, a, p, ReleaseInput{Name: &name}); err != nil {
 				return err
 			}
 			events = append(events, created)
-		case err != nil:
-			return err
 		case r.State != "planned" && r.ReleasedAt != nil:
-			out.Release = r
-			return nil
+			if out.Skipped, err = s.completeRelease(ctx, q, a, p, r, in); err != nil {
+				return err
+			}
+			out.Release, err = loadRelease(ctx, q, r.ID)
+			return err
 		case r.State != "planned":
 			return errReleaseState
 		}
@@ -410,6 +474,63 @@ func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string,
 		return err
 	})
 	return out, err
+}
+
+// namedRelease finds the release that a build means: the one with this name, or the
+// one that GitHub has under a tag of the same version.
+func namedRelease(ctx context.Context, q *store.Q, projectID, name string) (string, error) {
+	var own, tags []releaseName
+	if err := q.Select(ctx, &own, `SELECT id, name FROM releases WHERE project_id = ? AND name = ?`, projectID, name); err != nil {
+		return "", err
+	}
+	if len(own) > 0 {
+		return own[0].ID, nil
+	}
+	err := q.Select(ctx, &tags, `SELECT DISTINCT r.id, g.tag AS name FROM git_releases g JOIN releases r ON r.id = g.release_id
+		WHERE r.project_id = ? AND g.gone_at IS NULL ORDER BY r.id, g.tag`, projectID)
+	return matchRelease(name, "", true, tags), err
+}
+
+// completeRelease adds what a build says to a release that GitHub shipped before the
+// build could, so that it does not matter which of the two comes first. It can be
+// repeated. Any other release that is out stays as it is.
+func (s *Service) completeRelease(ctx context.Context, q *store.Q, a Actor, p Project, r Release, in PublishInput) (skipped []string, err error) {
+	if r.link == nil || !r.link.out() {
+		return []string{}, nil
+	}
+	events, skipped, err := s.changeReleaseIssues(ctx, q, a, p, r, ReleaseIssuesInput{Add: in.IssueKeys})
+	if err != nil {
+		return nil, err
+	}
+	if in.IncludeDone {
+		done, err := joinFinished(ctx, q, p, r.ID, 0, *r.link.PublishedAt)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, done...)
+	}
+	notes, from := r.Notes, r.NotesFrom
+	switch blank := strings.TrimSpace(r.Notes) == ""; {
+	case in.Notes != nil && strings.TrimSpace(*in.Notes) != "" && (blank || from != "own"):
+		if notes, err = body(*in.Notes); err != nil {
+			return nil, err
+		}
+		from = "own"
+	case len(events) > 0 && (blank || from == "draft"):
+		if notes, err = draftNotes(ctx, q, r.ID); err != nil {
+			return nil, err
+		}
+		if notes != "" {
+			from = "draft"
+		}
+	}
+	var changed changes
+	if changed.addText(releaseEvent(p, r.ID, "release.updated"), "notes", r.Notes, notes); len(changed) > 0 || from != r.NotesFrom {
+		if err := q.Exec(ctx, `UPDATE releases SET notes = ?, notes_from = ? WHERE id = ?`, notes, from, r.ID); err != nil {
+			return nil, err
+		}
+	}
+	return skipped, s.record(ctx, q, a, append(events, changed...)...)
 }
 
 // ReleaseNotes drafts notes from the finished issues of a release.
@@ -721,13 +842,25 @@ func followReleases(ctx context.Context, q *store.Q, a Actor, events []Event) ([
 	return out, err
 }
 
-// nextRelease is the planned release that finished issues of a project join, or
-// empty: the one with the earliest date, then the first in the list.
+// nextRelease is the planned release that finished issues of a project join by
+// themselves, or empty.
 func nextRelease(ctx context.Context, q *store.Q, projectID string) (string, error) {
+	var auto bool
+	if err := q.Get(ctx, &auto, `SELECT release_auto FROM projects WHERE id = ?`, projectID); store.NotFound(err) || err == nil && !auto {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return nextPlanned(ctx, q, projectID)
+}
+
+// nextPlanned is the planned release that comes next, or empty: the one with the
+// earliest date, then the first in the list. A pre-release at GitHub is never it.
+func nextPlanned(ctx context.Context, q *store.Q, projectID string) (string, error) {
 	for {
 		var id string
-		err := q.Get(ctx, &id, `SELECT r.id FROM releases r JOIN projects p ON p.id = r.project_id
-			WHERE r.project_id = ? AND r.state = 'planned' AND p.release_auto
+		err := q.Get(ctx, &id, `SELECT r.id FROM releases r WHERE r.project_id = ? AND r.state = 'planned'
+			AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease AND g.gone_at IS NULL)
 			ORDER BY CASE WHEN r.release_date IS NULL THEN 1 ELSE 0 END, r.release_date, r.rank, r.id LIMIT 1`, projectID)
 		if store.NotFound(err) {
 			return "", nil

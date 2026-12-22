@@ -70,6 +70,9 @@ func RepoURL(repo string) string { return Web + "/" + repo }
 // AppURL is the page of an app, from where its owner can remove it.
 func AppURL(slug string) string { return Web + "/apps/" + url.PathEscape(slug) }
 
+// TagURL is the page of a tag, with its release when it has one.
+func TagURL(repo, tag string) string { return RepoURL(repo) + "/releases/tag/" + url.PathEscape(tag) }
+
 // CompareURL shows what head has and base has not. Without a base it shows the
 // commits up to head.
 func CompareURL(repo, base, head string) string {

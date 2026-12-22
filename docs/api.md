@@ -59,7 +59,7 @@ session is over.
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet` (with `missing`, see Standards) |
@@ -797,9 +797,10 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 | POST `/sprints/{id}/start` | `{start_date, end_date}` | Sprint |
 | POST `/sprints/{id}/close` | `{move_open_to: sprint ID or ""}` | Sprint |
 | GET, POST `/projects/{id}/releases` | `{name, notes, release_date, add?: string[], remove?: string[], add_done?: boolean}` | Release[], `Release & {skipped: string[]}` |
-| GET, PATCH, DELETE `/releases/{id}` | `{..., state, after_id}` | Release |
+| GET, PATCH, DELETE `/releases/{id}` | `{..., state, after_id, notes_from?: "github"}` | Release |
 | POST `/releases/{id}/issues` | `{add: string[], remove: string[], add_done: boolean}` | `Release & {skipped: string[]}` |
 | GET `/releases/{id}/notes` | | `{notes}` |
+| GET `/releases/{id}/github-form` | | `{url, notes_left_out: boolean}` |
 | POST `/releases/{id}/release` | `{move_open_to: release ID or "none"}` | Release |
 | POST `/projects/{id}/releases/publish` | `{name, notes?, issue_keys?, release_date?, include_done?}` | `Release & {published: boolean, skipped: string[]}` |
 | GET `/sprints/{id}/burndown` | | `{unit, total, days: [{date, remaining, ideal}]}` |
@@ -811,7 +812,9 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 
 ```ts
 Sprint = {id, project_id, name, goal, state: "planned"|"active"|"closed", start_date, end_date, started_at, closed_at, rank, issue_count, done_count, points, done_points}
-Release = {id, project_id, name, notes, state: "planned"|"released"|"archived", release_date, released_at, issue_count, done_count}
+Release = {id, project_id, name, notes, state: "planned"|"released"|"archived", release_date, released_at, issue_count, done_count,
+  notes_from: "own"|"draft"|"github", change_count, git: ReleaseGit|null}
+ReleaseGit = {tag, title, url, draft: boolean, prerelease: boolean, published_at, gone: boolean, other_notes, build_state: "running"|"passed"|"failed"|null, build_url, compare_url}
 SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 PinnedFilter = SavedFilter & {count: number|null}
 ```
@@ -867,6 +870,26 @@ A release is a version that you ship, and issues belong to it. An issue can be i
   `published` is `false`, so it can be repeated. One that was archived without being released
   answers 409 `wrong_state`.
 - Issues can still be added and removed by hand after the release, to correct it.
+
+Where a project follows the releases of a GitHub repository, they come by themselves. Kura only reads there.
+
+- One that is published at GitHub releases the planned release that it means: the one named like its tag, then the
+  only one of the same version (`1.4`, `v1.4` and `1.4.0` are one), then the one named like its title. Otherwise
+  it becomes a release of its own, named by its tag. With `release_auto` such a one gets the issues that were
+  finished since the release before and are in none. A draft is a `planned` release.
+- `git` is what GitHub says, or `null`. `gone` means that it is no longer there, and nothing else changes here
+  then. A pre-release never collects finished issues. `compare_url` is `null` until the code was read.
+- The date is that of GitHub, in UTC. Another `release_date` is refused with 409 `from_github`.
+- `notes_from` says who wrote the notes: somebody here (`own`), Kura from the finished issues (`draft`), or
+  `github`. Only the last two follow GitHub. When somebody wrote others here, `other_notes` has those of GitHub,
+  and a PATCH with `notes_from: "github"` takes them. Emptying the notes does the same. 409 `not_on_github` when
+  there are none.
+- One that was deleted here does not come back by itself.
+- `publish` also finds the release that GitHub has under a tag of the same version. When GitHub was first,
+  `published` is `false`, and the given issues and notes are still added.
+- `change_count` is the number of merged pull requests and commits in a release that came out.
+- `github-form` is the address of GitHub's own form with tag, title, branch and notes filled in, for a planned
+  release (409 `wrong_state`, or `not_connected`). Notes that are too long for an address are left out.
 
 ```sh
 curl -fsS https://kura.example.com/api/v1/projects/PROJECT_ID/releases/publish \

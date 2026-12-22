@@ -191,6 +191,13 @@ run time, so it survives a restart. Calls made with API keys are recorded in
 memory first and written every few seconds, so that no call waits for its
 record. Kura supports one instance per database.
 
+Repositories have a loop of their own, so that a slow GitHub holds up nothing else. Each
+is read every 5 minutes, and at once after a message or a click. A round compares what
+GitHub has with what is stored and never trusts a message, so lost, repeated and late ones
+do no harm; only drafts of releases, which GitHub does not show to readers, are taken from
+the message itself. Calls are made outside of transactions, and a round that fails saves
+no cursor, so the next one asks for the same again.
+
 ---
 
 ## Web App

@@ -40,6 +40,9 @@ All notable changes are listed here. The format follows
   key. The setting "Agent approval" has moved to the same page.
 - Agents get the handover note, comments, blockers and linked pages of an issue in one answer
   of limited size.
+- A project can follow the releases of a GitHub repository. What is published there appears by itself, with notes,
+  date and link, and releases the version that was planned here. Your own notes stay, and nothing is ever deleted
+  or taken back because of GitHub.
 - An issue without a start date gets one by itself on the day its work begins, however that happens. The
   history says so, and a date that is there stays.
 - In projects that ask for dates, agents and other API keys have to give a due date when they begin an

@@ -187,11 +187,15 @@ thing is renamed.
   has at most one repository that is on and follows releases, enforced by a partial unique index.
 - `opened_status_id` and `merged_status_id` have no foreign keys. One that points at nothing says that the
   status was deleted, and then a pull request moves nothing.
-- A row of `git_releases` without a release, and one of `git_change_issues` with `removed`, keep what
-  somebody deleted from coming back.
+- A row of `git_releases` without a release is one that was deleted here, or that came out before the connection
+  when the past was not wanted, or a draft that was deleted before Kura heard of it. The row keeps it from coming
+  back, and so does one of `git_change_issues` with `removed`.
 - `notes_from` says who wrote the notes of a release: a person, Kura from the finished issues, or GitHub.
   Only the last two follow GitHub.
 - `issue_urls.change_id` is the pull request behind an address. Its row then has the title and state of GitHub.
+- A release that was made for one at GitHub has the same `created_at` as its row in `git_releases`. That tells
+  it from one that somebody planned here.
+- `etags` also has the question that they answer: the connections, the branch and what its code was counted from.
 - Texts of pull requests and commits are searched for keys of issues and never stored.
 - Access tokens of an app live for an hour, only in memory.
 

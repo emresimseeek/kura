@@ -9,8 +9,8 @@ import (
 )
 
 // This file has what all work with repositories shares. gitrules.go decides,
-// gitaccounts.go connects, gitread.go and gitreleases.go read releases, and
-// gitcode.go reads pull requests and commits.
+// gitaccounts.go connects, gitread.go reads: releases with gitreleases.go, pull
+// requests and commits with gitchanges.go. gitcode.go says what code does to issues.
 //
 // GitHub is never called inside a transaction, and nothing is written there.
 
@@ -212,14 +212,19 @@ type gitRepo struct {
 func (r gitRepo) branch() string { return firstNonEmpty(deref(r.Branch), r.DefaultBranch) }
 
 // gitEtags are what a repository was read with last, so that asking again costs
-// nothing while nothing changed. They count only for the same question: whoever
-// changes the branch empties Head.
+// nothing while nothing changed. They count only for the same question, so the
+// reader drops them when that is another one.
 type gitEtags struct {
 	Repo     string `json:"repo,omitempty"`
 	Releases string `json:"releases,omitempty"`
 	Tags     string `json:"tags,omitempty"`
 	Pulls    string `json:"pulls,omitempty"`
 	Head     string `json:"head,omitempty"`
+	// Asked, Branch and Since are the question: which connections there were, which
+	// branch was read, and what its code was counted from.
+	Asked  string `json:"asked,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Since  string `json:"since,omitempty"`
 }
 
 func (r gitRepo) etags() gitEtags { return fromJSON[gitEtags](r.EtagsRaw) }
