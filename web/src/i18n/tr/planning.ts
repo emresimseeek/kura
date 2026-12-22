@@ -9,7 +9,6 @@ export const planning: Translation<typeof english> = {
   endDate: "Bitiş tarihi",
   clearFilters: "Filtreleri temizle",
   progress: "{done}/{total} tamamlandı",
-  actionsFor: "{name} için işlemler",
   editNamed: "{name} öğesini düzenle",
   deleteNamed: "{name} öğesini sil",
   "calendar.previous": "Önceki",

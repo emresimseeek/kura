@@ -156,6 +156,11 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                 {errorMessage(results.error)}
               </p>
             )}
+            {results.isSuccess && !results.isPlaceholderData && hits.length === 0 && (
+              <p role="status" className="px-2 py-1.5 text-muted-foreground">
+                {t("common.noResults")}
+              </p>
+            )}
             {hits.map((result) => {
               const Icon = resultIcons[result.kind];
               const project = projects.data?.find((item) => item.id === result.project_id);

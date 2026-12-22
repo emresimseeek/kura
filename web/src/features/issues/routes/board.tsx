@@ -389,7 +389,7 @@ function Board({
                   group={lane}
                   open={!collapsed.has(lane.id)}
                   onToggle={() => toggle(lane.id)}
-                  className={cn("sticky left-0 w-[min(100%,100cqw)] border-t")}
+                  className={"sticky left-0 w-[min(100%,100cqw)] border-t"}
                 />
               )}
               {!collapsed.has(lane.id) && (

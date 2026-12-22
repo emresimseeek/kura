@@ -296,7 +296,7 @@ export default function InboxRoute() {
                 </IconButton>
               </Actions>
               <Actions className={cn("pr-(--gutter) text-muted-foreground", smallOnly)}>
-                <RowMenu label={t("settings.actionsFor", { name: item.title })}>
+                <RowMenu label={t("common.actionsFor", { name: item.title })}>
                   <DropdownMenuItem onSelect={() => toggleRead(item)}>
                     {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
                     {t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}

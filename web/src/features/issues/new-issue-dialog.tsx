@@ -242,6 +242,8 @@ function NewIssueForm({
   const [more, setMore] = useState(false);
   const [round, setRound] = useState(0);
   const [tried, setTried] = useState(false);
+  // What had a value when the other fields were folded stays, also while it is emptied to be written anew.
+  const [kept, setKept] = useState<ReadonlySet<StandardField>>(new Set());
   let values = chosen;
   if (valuesOf !== project.id) {
     // Another project has other statuses, types and fields.
@@ -363,7 +365,7 @@ function NewIssueForm({
   const all = moreFields.use();
   /** Fields that few issues need appear when they are asked for or have a value. */
   const shows = (name: StandardField, value: string | undefined) =>
-    all || asked.fields.includes(name) || Boolean(value);
+    all || asked.fields.includes(name) || kept.has(name) || Boolean(value);
 
   /** Files wait in the workspace until the issue that shows them is saved. */
   const { upload } = useDraftUpload(workspace.id);
@@ -595,7 +597,14 @@ function NewIssueForm({
             edge="start"
             aria-expanded={all}
             className="self-center justify-self-start text-muted-foreground"
-            onClick={() => moreFields.set(!all)}
+            onClick={() => {
+              const filled = new Set<StandardField>();
+              if (values.start_date) filled.add("start_date");
+              if (values.due_date) filled.add("due_date");
+              if (estimate) filled.add("estimate");
+              setKept(filled);
+              moreFields.set(!all);
+            }}
           >
             {t(all ? "issues.create.fewerFields" : "issues.create.moreFields")}
           </Button>

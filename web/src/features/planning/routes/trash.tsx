@@ -152,7 +152,7 @@ export default function TrashRoute() {
                           </Button>
                         )}
                         {entry.purge ? (
-                          <RowMenu label={t("settings.actionsFor", { name: entry.title })}>
+                          <RowMenu label={t("common.actionsFor", { name: entry.title })}>
                             <DropdownMenuItem
                               variant="destructive"
                               onSelect={() => setRemoving(entry)}

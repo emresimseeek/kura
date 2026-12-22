@@ -9,6 +9,7 @@ export const common = {
   clearSearch: "Clear the search",
   loading: "Loading",
   actions: "Actions",
+  actionsFor: "Actions for {name}",
   none: "None",
   search: "Search",
   noResults: "No results",

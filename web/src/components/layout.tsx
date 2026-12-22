@@ -144,7 +144,9 @@ export function Section({
           )}
           {actions && <Actions>{actions}</Actions>}
         </div>
-        {description && <p className="max-w-prose text-muted-foreground">{description}</p>}
+        {description && (
+          <p className="max-w-prose text-muted-foreground empty:hidden">{description}</p>
+        )}
       </div>
       {children}
     </section>

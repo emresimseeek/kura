@@ -105,7 +105,7 @@ export default function WorkspaceMembersRoute() {
                               update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
                             }
                           />
-                          <RowMenu label={t("settings.actionsFor", { name: member.user.name })}>
+                          <RowMenu label={t("common.actionsFor", { name: member.user.name })}>
                             {limitable(member.role) && (
                               <>
                                 <DropdownMenuItem onSelect={() => setLimiting(member)}>
@@ -287,7 +287,7 @@ function Invitations() {
                       .join(" · ")}
                   />
                   <Actions className="text-muted-foreground">
-                    <RowMenu label={t("settings.actionsFor", { name: invitation.email })}>
+                    <RowMenu label={t("common.actionsFor", { name: invitation.email })}>
                       <DropdownMenuItem onSelect={() => renew.mutate(invitation.id)}>
                         <Link2 aria-hidden="true" />
                         {t("settings.members.renew")}

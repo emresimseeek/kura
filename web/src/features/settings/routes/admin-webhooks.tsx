@@ -70,7 +70,7 @@ export default function AdminWebhooksRoute() {
                     .join(" · ")}
                 />
                 <Actions className="text-muted-foreground">
-                  <RowMenu label={t("settings.actionsFor", { name: webhook.name })}>
+                  <RowMenu label={t("common.actionsFor", { name: webhook.name })}>
                     <DropdownMenuItem onSelect={() => setShowing(webhook)}>
                       <History aria-hidden="true" />
                       {t("settings.webhooks.deliveries")}

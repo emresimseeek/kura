@@ -142,7 +142,7 @@ export default function SprintsRoute() {
                         {t(state === "planned" ? "planning.sprint.start" : "planning.sprint.close")}
                       </Button>
                       <Actions className="@max-xl:col-start-3 @max-xl:row-start-1">
-                        <RowMenu label={t("planning.actionsFor", { name: sprint.name })}>
+                        <RowMenu label={t("common.actionsFor", { name: sprint.name })}>
                           <DropdownMenuItem onSelect={() => setOpen({ kind: "edit", sprint })}>
                             <Pencil aria-hidden="true" />
                             {t("common.edit")}

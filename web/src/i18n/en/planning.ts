@@ -6,7 +6,6 @@ export const planning = {
   endDate: "End date",
   clearFilters: "Clear filters",
   progress: "{done} of {total} done",
-  actionsFor: "Actions for {name}",
   editNamed: "Edit {name}",
   deleteNamed: "Delete {name}",
   "calendar.previous": "Previous",

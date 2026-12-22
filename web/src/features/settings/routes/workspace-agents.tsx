@@ -87,7 +87,7 @@ export default function WorkspaceAgentsRoute() {
                           update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
                         }
                       />
-                      <RowMenu label={t("settings.actionsFor", { name: member.user.name })}>
+                      <RowMenu label={t("common.actionsFor", { name: member.user.name })}>
                         {own && (
                           <>
                             <DropdownMenuItem onSelect={() => setNaming(member)}>

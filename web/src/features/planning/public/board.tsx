@@ -23,7 +23,7 @@ export function PublicBoard({ project, issues, lookup }: PublicViewProps) {
       <div
         className="grid h-full min-w-min grid-rows-[minmax(0,1fr)] gap-2 p-(--gutter)"
         style={{
-          gridTemplateColumns: `repeat(${project.statuses.length}, minmax(16rem, 25rem))`,
+          gridTemplateColumns: `repeat(${project.statuses.length}, minmax(17rem, 25rem))`,
         }}
       >
         {project.statuses.map((status) => {

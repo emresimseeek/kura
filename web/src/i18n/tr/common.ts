@@ -12,6 +12,7 @@ export const common: Translation<typeof english> = {
   clearSearch: "Aramayı temizle",
   loading: "Yükleniyor",
   actions: "İşlemler",
+  actionsFor: "{name} için işlemler",
   none: "Yok",
   search: "Ara",
   noResults: "Sonuç yok",
@@ -145,7 +146,7 @@ export const common: Translation<typeof english> = {
   "project.emptyLimited": "Yalnızca seninle paylaşılan projeleri görürsün.",
   "project.nextDue": "Sıradaki bitiş tarihi {date}",
   "project.overdueSince": "{date} tarihinden beri gecikmiş",
-  "project.progress": "{done}/{total} bitti",
+  "project.progress": "{done}/{total} tamamlandı",
   "project.private": "Özel",
 
   "palette.title": "Komut menüsü",
