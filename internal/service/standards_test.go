@@ -297,6 +297,9 @@ func TestStandardForNewIssues(t *testing.T) {
 		old := e.issue("Old", IssueInput{})
 		e.aged()
 		e.standards(true)
+		if all := must(e.SetProjectStandard(ctx, e.owner, e.p.ID, e.p.kind("Bug"), StandardInput{Fields: &[]string{"priority"}}))(t); all.AsksFrom != nil {
+			t.Errorf("a standard that says nothing about it holds since %d", *all.AsksFrom)
+		}
 		dates := StandardInput{Fields: &[]string{"start_date", "due_date"}, NewOnly: ptr(true)}
 		first := must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, dates))(t)
 		if first.AsksFrom == nil || first.Body != "" || len(first.Sections) != 0 {

@@ -213,7 +213,8 @@ func cleanText(v string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(v, "\uFFFD"), "\x00", "")
 }
 
-// Get scans one row into dest and returns sql.ErrNoRows when there is none.
+// Get scans one row into dest and returns sql.ErrNoRows when there is none. The
+// pointers in a struct are set even then, so do not use it.
 func (q *Q) Get(ctx context.Context, dest any, query string, args ...any) error {
 	return q.x.GetContext(ctx, dest, q.x.Rebind(query), clean(args)...)
 }

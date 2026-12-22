@@ -1212,7 +1212,8 @@ func ownStandard(ctx context.Context, q *store.Q, projectID, typeID string) (r s
 	}
 	err = q.Get(ctx, &r, `SELECT * FROM issue_standards WHERE type_id = ?`, typeID)
 	if store.NotFound(err) {
-		return r, false, nil
+		// Not r, in which the search has set pointers.
+		return standardRow{}, false, nil
 	}
 	return r, err == nil, err
 }
@@ -1364,7 +1365,8 @@ func (st ProjectStandard) withDates(dates, on bool) (StandardInput, bool) {
 
 // withoutDates is the way back.
 func (st ProjectStandard) withoutDates() (StandardInput, bool) {
-	in := st.input()
+	in, newOnly := st.input(), st.AsksFrom != nil
+	in.NewOnly = &newOnly
 	*in.Fields = slices.DeleteFunc(*in.Fields, func(name string) bool { return slices.Contains(dateFields, name) })
 	return in, len(*in.Fields) < len(st.Fields)
 }
