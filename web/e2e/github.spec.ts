@@ -55,7 +55,7 @@ const test = base.extend<{ github: string }>({
 
 test.skip(onPostgres, "The program has a SQLite of its own");
 
-test("connects GitHub, takes over its releases and links a change without an issue", async ({
+test("connects GitHub, takes over its releases and issues, and decides about those of strangers", async ({
   page,
   api,
 }) => {
@@ -118,4 +118,28 @@ test("connects GitHub, takes over its releases and links a change without an iss
   await expect(page.getByRole("heading", { name: "v1.1.0", level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: "On GitHub", exact: true })).toBeVisible();
   await expect(page.getByText("Search finds products by their number.")).toBeVisible();
+
+  await page.goto(`/settings/w/${slug}/p/ROC/code`);
+  await loaded(page);
+  await page.getByRole("button", { name: "Take over issues" }).click();
+  await page.getByRole("button", { name: "Take over 3 issues" }).click();
+  await expect(page.getByText(/^3 issues taken over/)).toBeVisible({ timeout: 30_000 });
+
+  await page.goto(`/w/${slug}/p/ROC/list`);
+  await expect(page.getByRole("link", { name: "Pay in two parts" })).toBeVisible();
+  await page.getByRole("link", { name: "2 issues from GitHub wait for a look" }).click();
+  // The newest comes first.
+  await expect(page.getByRole("heading", { name: "Where is my order" })).toBeVisible();
+  await page.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Dark theme for the till" })).toBeVisible();
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(page.getByText(/is in the project now$/)).toBeVisible();
+  await expect(page.getByText("Nothing waits", { exact: true })).toBeVisible();
+
+  await page.goto(`/w/${slug}/p/ROC/list`);
+  const inside = page.getByRole("link", { name: "Dark theme for the till" });
+  await expect(inside).toBeVisible();
+  await expect(page.getByRole("link", { name: "Where is my order" })).toBeHidden();
+  await inside.click();
+  await expect(page.getByText("mirelle opened it")).toBeVisible();
 });

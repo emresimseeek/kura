@@ -28,7 +28,7 @@ All notable changes are listed here. The format follows
   and texts can be changed here; a later one from GitHub is then only offered, side by side. "Take over completely"
   ends the connection for one issue.
 - Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
-  somebody accepts them, declines them or marks them as a duplicate.
+  somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there.
 - Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
   build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
 - A JSON export says under which tag and address a release is public at GitHub.
