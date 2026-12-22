@@ -37,7 +37,7 @@ func (x *env) releaseBody() obj {
 }
 
 func (x *env) release() string {
-	return x.make(x.projectPath()+"/releases", x.releaseBody(), "Release")
+	return x.make(x.projectPath()+"/releases", x.releaseBody(), "Release & {skipped: string[]}")
 }
 
 func (x *env) label() string {

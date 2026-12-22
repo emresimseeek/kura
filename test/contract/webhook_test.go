@@ -128,7 +128,7 @@ func TestWebhooks(t *testing.T) {
 	same(t, "page_id", r.next(t, secret, "page.published").body["page_id"], draft["id"]) // nothing about the draft before
 	author.must(t, "PATCH", "/pages/"+str(draft, "id"), obj{"body": "Even more"})
 	same(t, "fields of a page", r.next(t, secret, "page.updated").body["fields"], []string{"body"})
-	release := author.object(t, "POST", "/projects/"+str(p, "id")+"/releases", obj{"name": "1.0"}, "Release")
+	release := author.object(t, "POST", "/projects/"+str(p, "id")+"/releases", obj{"name": "1.0"}, "Release & {skipped: string[]}")
 	author.must(t, "PATCH", "/releases/"+str(release, "id"), obj{"state": "released"})
 	same(t, "release_id", r.next(t, secret, "release.released").body["release_id"], release["id"])
 	author.must(t, "DELETE", issuePath, nil)

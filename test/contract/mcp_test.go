@@ -186,8 +186,14 @@ func (w *world) everyTool(t *testing.T, way string) {
 	m.use(t, "update_task", obj{"task_id": ref, "title": "First again", "revision": one["revision"]})
 	m.refused(t, "stale", "update_task", obj{"task_id": ref, "title": "From an old copy", "revision": one["revision"]})
 	m.use(t, "update_task_status", obj{"task_id": ref, "status": "in progress"})
-	held := m.use(t, "claim_task", obj{"task_id": ref})
-	same(t, "a task that the agent has", held["already_held"].(obj)["this_key"], true)
+	// Keys are noted for agents only. A person can work without one.
+	held, _ := m.use(t, "claim_task", obj{"task_id": ref})["already_held"].(obj)
+	same(t, "a task that the person has", []any{str(held, "since") != "", held["key"], held["this_key"]}, []any{true, nil, false})
+	bot := w.callers[agentKey].tools(t, way)
+	taken := obj{"task_id": w.admin.issue(t, w.proj, nil)["key"]}
+	same(t, "a claim", bot.use(t, "claim_task", taken)["already_held"], nil)
+	held, _ = bot.use(t, "claim_task", taken)["already_held"].(obj)
+	same(t, "a task that the agent has", []any{held["key"], held["this_key"]}, []any{string(agentKey), true})
 	// This is a key of a person. TestQuestion has what an agent can do.
 	m.refused(t, "forbidden", "ask_question", obj{"task_id": ref, "question": "Which one?", "options": []string{"Red", "Blue"}})
 	m.use(t, "update_task_assignee", obj{"task_id": ref, "assignee": w.callers[member].id})

@@ -226,7 +226,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/sprints/{id}/start", area: project, level: write, answer: "Sprint"},
 	{method: "POST", path: "/sprints/{id}/close", area: project, level: write, answer: "Sprint"},
 	{method: "GET", path: "/projects/{id}/releases", area: project, answer: "Release[]"},
-	{method: "POST", path: "/projects/{id}/releases", area: project, level: write, answer: "Release"},
+	{method: "POST", path: "/projects/{id}/releases", area: project, level: write, answer: "Release & {skipped: string[]}"},
 	{method: "GET", path: "/releases/{id}", area: project, answer: "Release"},
 	{method: "PATCH", path: "/releases/{id}", area: project, level: write, answer: "Release"},
 	{method: "DELETE", path: "/releases/{id}", area: project, level: write},

@@ -154,7 +154,7 @@ func TestSprintAndReports(t *testing.T) {
 	same(t, "velocity", []any{len(velocity), velocity[0]["committed"]}, []any{1, 8})
 	same(t, "issues of the active sprint", num(c.object(t, "GET", "/workspaces/"+w.ws+"/issues?sprint_id=active&project_id="+str(p, "id"), nil, issueList), "total"), 0)
 
-	release := c.object(t, "POST", path+"/releases", obj{"name": "1.0"}, "Release")
+	release := c.object(t, "POST", path+"/releases", obj{"name": "1.0"}, "Release & {skipped: string[]}")
 	c.must(t, "PATCH", issuePath(done), obj{"release_ids": []any{release["id"]}})
 	released := c.object(t, "PATCH", "/releases/"+str(release, "id"), obj{"state": "released"}, "Release")
 	same(t, "release", []any{num(released, "issue_count"), num(released, "done_count"), released["released_at"] != nil}, []any{1, 1, true})
