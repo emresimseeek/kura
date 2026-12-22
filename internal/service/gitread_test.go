@@ -474,6 +474,37 @@ func TestGitPastChangesMeanwhile(t *testing.T) {
 	})
 }
 
+// What a round could not save, because the project was archived just then, comes with the
+// next look after that.
+func TestGitArchivedMeanwhile(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		archive := func(archived bool) {
+			must(e.UpdateProject(t.Context(), e.owner, e.p.ID, ProjectInput{Archived: &archived}))(t)
+		}
+		var now bool
+		e.HTTP = &http.Client{Transport: &meddling{fake.Client().Transport, func(path string) {
+			if now && strings.HasSuffix(path, "/releases") {
+				now = false
+				archive(true)
+			}
+		}}}
+		r.look()
+		repo.Release(githubtest.Release{Tag: "v1.1.0"})
+		now = true
+		r.look()
+		came := func() int { return e.count(`SELECT COUNT(*) FROM releases WHERE name = 'v1.1.0'`) }
+		if now || came() != 0 {
+			t.Fatal("the project was not archived in time")
+		}
+		archive(false)
+		if r.look(); came() != 1 {
+			t.Error("what came out meanwhile is missing")
+		}
+	})
+}
+
 // While a long list is read, a deletion can hide another release. So one that seems to be
 // gone from it has the list read again soon, and not a day later.
 func TestGitLongListIsReadAgain(t *testing.T) {

@@ -347,7 +347,7 @@ func (s *Service) readRange(ctx context.Context, v *gitVisit, since, head, revis
 }
 
 func (s *Service) saveList(ctx context.Context, v *gitVisit, pr ProjectRepo, g gitRelease, since, code string, ids []string, quiet bool) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		// The release can have been deleted here or changed there meanwhile. Then the
 		// next round lists it.
 		n, err := q.ExecN(ctx, `UPDATE git_releases SET since_tag = ?, code = ? WHERE id = ? AND code = 'waiting' AND sha = ? AND COALESCE(release_id, '') = ?`,

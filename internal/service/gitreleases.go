@@ -199,8 +199,9 @@ func (s *Service) gitReleases(ctx context.Context, projectRepoID string) (out []
 
 // inProject runs fn for a connection that still follows the releases, with its
 // project locked. What fn returns goes to the history, unless quiet says that it is
-// about the past.
-func (s *Service) inProject(ctx context.Context, pr ProjectRepo, fn func(q *store.Q, p Project) (events []Event, quiet bool, err error)) error {
+// about the past. When the project was archived meanwhile, the round misses something,
+// so the complete list is read again when it is back. v is nil outside of a round.
+func (s *Service) inProject(ctx context.Context, v *gitVisit, pr ProjectRepo, fn func(q *store.Q, p Project) (events []Event, quiet bool, err error)) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var workspaceID string
 		if err := q.Get(ctx, &workspaceID, `SELECT workspace_id FROM projects WHERE id = ?`, pr.ProjectID); err != nil {
@@ -212,6 +213,9 @@ func (s *Service) inProject(ctx context.Context, pr ProjectRepo, fn func(q *stor
 		var p Project
 		err := q.Get(ctx, &p, `SELECT p.* FROM projects p JOIN project_repos pr ON pr.project_id = p.id WHERE pr.id = ? AND pr.enabled AND pr.follows_releases AND p.archived_at IS NULL`, pr.ID)
 		if store.NotFound(err) {
+			if v != nil {
+				v.relist = true
+			}
 			return nil
 		}
 		if err != nil {
@@ -244,7 +248,7 @@ func findGitRelease(ctx context.Context, q *store.Q, projectRepoID string, r git
 // takeRelease brings one release over. listed says that it comes from a list and not
 // from a message.
 func (s *Service) takeRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, r github.Release, sha string, listed bool) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		known, err := findGitRelease(ctx, q, pr.ID, r)
 		if err != nil {
 			return nil, false, err
@@ -500,7 +504,7 @@ func joinFinished(ctx context.Context, q *store.Q, p Project, id string, after, 
 
 // loseRelease marks a release as no longer at GitHub. Here it stays as it is.
 func (s *Service) loseRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, id string) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		var g gitRelease
 		if err := q.Get(ctx, &g, `SELECT * FROM git_releases WHERE id = ?`, id); err != nil {
 			return nil, false, orMissing(err)
@@ -637,7 +641,7 @@ func (s *Service) takeTags(ctx context.Context, v *gitVisit, pr ProjectRepo, kno
 // setTag notes the commit of a tag. One that was moved has other code now. An empty
 // sha is for a tag that is no longer there.
 func (s *Service) setTag(ctx context.Context, v *gitVisit, pr ProjectRepo, id, sha string) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		var g gitRelease
 		if err := q.Get(ctx, &g, `SELECT * FROM git_releases WHERE id = ?`, id); err != nil {
 			return nil, false, orMissing(err)
@@ -681,7 +685,7 @@ func (s *Service) meetReleases(ctx context.Context, v *gitVisit, pr ProjectRepo)
 		if matchRelease(g.Tag, g.Title, g.Prerelease, free) == "" {
 			continue
 		}
-		if err := s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+		if err := s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 			var is gitRelease
 			if err := q.Get(ctx, &is, `SELECT * FROM git_releases WHERE id = ? AND release_id IS NULL AND gone_at IS NULL`, g.ID); err != nil {
 				return nil, false, orMissing(err)
@@ -698,7 +702,7 @@ func (s *Service) meetReleases(ctx context.Context, v *gitVisit, pr ProjectRepo)
 
 // finishPast ends taking over the past. The history has one line for all of it.
 func (s *Service) finishPast(ctx context.Context, v *gitVisit, pr ProjectRepo) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(DISTINCT release_id) FROM git_releases WHERE project_repo_id = ? AND published_at < ?`, pr.ID, pr.EnabledAt); err != nil {
 			return nil, false, err
@@ -745,7 +749,7 @@ func (s *Service) takeDraftMessage(ctx context.Context, repoID string, r github.
 // twice. It is also noted for one that was never heard of, because older messages
 // about it can still come. One that is known as published is left to the lists.
 func (s *Service) takeDeletion(ctx context.Context, pr ProjectRepo, r github.Release) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, nil, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		known, err := findGitRelease(ctx, q, pr.ID, r)
 		if err != nil || known != nil && !known.Draft {
 			return nil, false, err
