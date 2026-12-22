@@ -95,6 +95,7 @@ describe("shell", () => {
         makeWorkspace({ id: "w2", slug: "north", name: "North" }),
       ],
       "GET /workspaces/w2/projects": [],
+      "PATCH /me": makeAccount({ theme_mode: "dark" }),
     });
     const { router } = renderApp("/w/acme");
     const user = userEvent.setup();

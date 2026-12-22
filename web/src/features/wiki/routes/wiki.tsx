@@ -134,7 +134,8 @@ function LastPage({ id }: { id: string }) {
   const wiki = useWiki();
   const link = usePageLink();
   const page = usePage(id);
-  if (page.isPending) return null;
+  // What the browser kept may be from before the page went to the trash.
+  if (page.isPending || page.isFetching) return null;
   const there = page.data?.space_id === wiki.spaceId && page.data.deleted_at === null;
   return there ? <Navigate {...link(id)} replace /> : <Welcome />;
 }

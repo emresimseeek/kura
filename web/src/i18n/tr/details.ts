@@ -233,4 +233,12 @@ export const details: Record<string, string> = {
   "Only options of the field can be hidden": "Yalnızca alanın kendi seçenekleri gizlenebilir",
   "The type of a field cannot change. Create a new field":
     "Alanın türü değişmez. Yeni bir alan oluştur",
+  "A key for every project cannot have a list of projects":
+    "Bütün projelere açık bir API key'in proje listesi olamaz",
+  "Choose the projects of the key": "API key'in projelerini seç",
+  "Choose at least one project, or send limited: false for every project":
+    "En az bir proje seç ya da bütün projeler için limited: false gönder",
+  "Open issues can only move to another planned release of this project":
+    "Açık issue'lar yalnızca bu projenin planlanan başka bir release'ine taşınabilir",
+  "At most 500 issues at once": "Bir seferde en fazla 500 issue",
 };

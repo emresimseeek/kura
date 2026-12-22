@@ -133,6 +133,7 @@ function Week({
         type="button"
         aria-label={t("planning.calendar.openWeek", { week })}
         title={t("planning.calendar.openWeek", { week })}
+        data-gutter
         onClick={() => onWeek(days[0] as string)}
         className="flex h-8 w-[calc(var(--gutter)-1px)] shrink-0 items-center justify-center text-muted-foreground text-xs tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >

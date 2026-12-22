@@ -80,6 +80,21 @@ describe("connectLive", () => {
     disconnect();
   });
 
+  it("loads the inbox again after a notification, which names its issue", async () => {
+    const calls = mockApi({});
+    const client = new QueryClient();
+    const inbox = keys.notificationList({});
+    client.setQueryData(inbox, { items: [], unread: 0 });
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    const data = JSON.stringify({ kind: "notification", workspace_id: "w", issue_id: "i" });
+    sockets[0]?.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.getQueryState(inbox)?.isInvalidated).toBe(true);
+    expect(calls).toHaveLength(0);
+    disconnect();
+  });
+
   it("reconnects and then refetches everything", () => {
     const client = new QueryClient();
     const invalidate = vi.spyOn(client, "invalidateQueries");

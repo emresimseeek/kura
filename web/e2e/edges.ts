@@ -86,7 +86,8 @@ export function findOffEdges(): string[] {
       }
       if (!(node instanceof Element) || node instanceof HTMLScriptElement) continue;
       if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
-      if (node.matches("[data-edges]")) continue;
+      // The numbers of the weeks stand in the gutter on purpose.
+      if (node.matches("[data-edges], [data-gutter]")) continue;
       const style = getComputedStyle(node);
       const rect = node.getBoundingClientRect();
       const name =

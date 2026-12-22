@@ -205,13 +205,15 @@ function createUpdater(queryClient: QueryClient) {
       for (const key of staleKeys(message)) stale.set(JSON.stringify(key), key);
     };
     for (const message of messages) {
-      if (!message.issue_id || !message.workspace_id) mark(message);
+      // A notification names the issue it is about, which has a message of its own.
+      const about = message.kind === "notification" ? undefined : message.issue_id;
+      if (!about || !message.workspace_id) mark(message);
       else {
         count += 1;
-        lastChange.set(message.issue_id, count);
-        const known = issues.get(message.issue_id);
+        lastChange.set(about, count);
+        const known = issues.get(about);
         if (known) known.kinds.add(message.kind);
-        else issues.set(message.issue_id, { message, kinds: new Set([message.kind]) });
+        else issues.set(about, { message, kinds: new Set([message.kind]) });
       }
     }
     // Everything of the workspace is loaded again anyway, or loading the lists is less work.
