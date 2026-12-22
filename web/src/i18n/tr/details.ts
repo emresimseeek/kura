@@ -230,6 +230,7 @@ export const details: Record<string, string> = {
   "A transition uses a status that is not in this project":
     "Bir geçiş, bu projede olmayan bir durumu kullanıyor",
   "The same transition is listed twice": "Aynı geçiş iki kez yazılmış",
+  "An issue that is done waits for nobody": "Biten bir issue kimseyi beklemez",
   "Add at least one option": "En az bir seçenek ekle",
   "Only select fields have options": "Yalnızca seçim alanlarının seçenekleri olur",
   "Only options of the field can be hidden": "Yalnızca alanın kendi seçenekleri gizlenebilir",

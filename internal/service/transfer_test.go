@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -215,6 +216,8 @@ func TestImportAgentWork(t *testing.T) {
 				t.Errorf("status %s: %v", st.Name, st.WaitsForPerson)
 			}
 		}
+		wrong := bytes.ReplaceAll(file, []byte(`"waits_for_person":false`), []byte(`"waits_for_person":true`))
+		e.refused(skip(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: wrong, Key: "WRONG"})), "invalid")
 		copied := must(e.Issue(ctx, e.owner, "COPY-1"))(t)
 		var notes []Handover
 		e.ok(q.Select(ctx, &notes, `SELECT `+handoverColumns+` FROM handovers WHERE issue_id = ?`, copied.ID))

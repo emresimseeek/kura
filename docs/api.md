@@ -361,7 +361,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
   date among open issues, or `null`.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
-  no limit. With `agent_take_back` its issue is taken back after twice that time, but not before it was `quiet` for that time. `agent_text` is what
+  no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
   it: with an API key it is 403 `session_required`, on creating a project too.
 - `waits_for_person` marks a status whose issues need a person, such as a review. They are in `needs-you`, and their

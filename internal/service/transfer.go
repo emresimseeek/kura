@@ -1430,7 +1430,7 @@ func (m *importer) workflow(ctx context.Context) error {
 		if st.ID, err = m.newID(src.ID); err != nil {
 			return err
 		}
-		if err := (StatusInput{Name: &src.Name, Category: &src.Category, Color: &src.Color, Icon: &src.Icon}).apply(&st); err != nil {
+		if err := (StatusInput{Name: &src.Name, Category: &src.Category, Color: &src.Color, Icon: &src.Icon, WaitsForPerson: &src.WaitsForPerson}).apply(&st); err != nil {
 			return err
 		}
 		st.Slug = unique(firstNonEmpty(slugify(src.Slug), slugify(st.Name), "status"), slugs)
@@ -1438,7 +1438,7 @@ func (m *importer) workflow(ctx context.Context) error {
 		if !validRank(src.Rank) {
 			return errBadExport
 		}
-		if err := m.q.Insert(ctx, "statuses", statusColumns, st.ID, st.ProjectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, src.WaitsForPerson, src.Rank); err != nil {
+		if err := m.q.Insert(ctx, "statuses", statusColumns, st.ID, st.ProjectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, st.WaitsForPerson, src.Rank); err != nil {
 			return err
 		}
 	}
