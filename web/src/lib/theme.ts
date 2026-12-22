@@ -145,7 +145,10 @@ export function useDark(): boolean {
 }
 
 systemDark.addEventListener("change", apply);
-// The other tabs change at the same time.
+// The other tabs change at the same time. They only read what is stored: if they wrote it too, two
+// quick changes would send two tabs after each other for ever.
 window.addEventListener("storage", (event) => {
-  if (event.key === `kura.${storedName}` && event.newValue) setLook(parse(event.newValue));
+  if (event.key !== `kura.${storedName}` || !event.newValue) return;
+  stored.changed();
+  apply();
 });

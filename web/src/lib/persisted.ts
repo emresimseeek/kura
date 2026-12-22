@@ -5,6 +5,8 @@ export interface Persisted<T> {
   get: () => T;
   set: (next: T) => void;
   remove: () => void;
+  /** Tells those who use it that another tab changed it. */
+  changed: () => void;
   use: () => T;
 }
 
@@ -34,6 +36,9 @@ export function persisted<T>(name: string, fallback: T): Persisted<T> {
     if (!cached || cached.raw !== raw) cached = { raw, value: parse(raw) };
     return cached.value;
   };
+  const changed = () => {
+    for (const listener of listeners) listener();
+  };
   const set = (next: T) => {
     const raw = typeof next === "string" ? next : JSON.stringify(next);
     cached = { raw, value: next };
@@ -42,7 +47,7 @@ export function persisted<T>(name: string, fallback: T): Persisted<T> {
     } catch {
       // Storage is blocked or full. The value still holds until the page is closed.
     }
-    for (const listener of listeners) listener();
+    changed();
   };
   const remove = () => {
     cached = undefined;
@@ -51,11 +56,11 @@ export function persisted<T>(name: string, fallback: T): Persisted<T> {
     } catch {
       // Storage is blocked, so there is nothing to remove.
     }
-    for (const listener of listeners) listener();
+    changed();
   };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  return { get, set, remove, use: () => useSyncExternalStore(subscribe, get) };
+  return { get, set, remove, changed, use: () => useSyncExternalStore(subscribe, get) };
 }

@@ -49,6 +49,18 @@ describe("the theme of the account", () => {
     expect(getLook().mode).toBe("system");
   });
 
+  it("follows another tab without writing what that one wrote", () => {
+    setLook({ ...defaultLook, mode: "light", ground: "stone", accent: "blue" });
+    localStorage.setItem("kura.look", "dark olive teal");
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    const newValue = "light mist none"; // The other tab has gone on already.
+    window.dispatchEvent(new StorageEvent("storage", { key: "kura.look", newValue }));
+    expect(root).toHaveAttribute("data-ground", "olive");
+    expect(root).toHaveClass("dark");
+    expect(write).not.toHaveBeenCalled();
+    write.mockRestore();
+  });
+
   it("wins over what the browser kept", () => {
     localStorage.setItem("kura.theme", "dark");
     const calls = mockApi({});
