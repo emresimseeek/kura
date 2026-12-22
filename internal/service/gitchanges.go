@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
@@ -284,27 +285,28 @@ func sinceTag(g gitRelease, rows []gitRelease, connected int64) string {
 }
 
 // listReleases writes down what is in each release that came out and was not listed
-// yet, the newest first.
+// yet. The oldest comes first, so that an issue with code in several of them joins the
+// one that brought it out, as it does when each is seen by itself.
 func (s *Service) listReleases(ctx context.Context, v *gitVisit, pr ProjectRepo) error {
-	rows, err := s.gitReleases(ctx, pr.ID)
+	all, err := s.gitReleases(ctx, pr.ID)
 	if err != nil {
 		return err
 	}
-	slices.SortStableFunc(rows, func(a, b gitRelease) int { return int(max(-1, min(1, b.at()-a.at()))) })
+	rows := slices.DeleteFunc(slices.Clone(all), func(g gitRelease) bool { return !g.out() || g.SHA == nil })
+	slices.SortStableFunc(rows, func(a, b gitRelease) int { return cmp.Compare(a.at(), b.at()) })
 	past := 0
 	for _, g := range rows {
-		if !g.out() || g.SHA == nil {
-			continue
-		}
-		quiet := g.at() < pr.EnabledAt
-		if quiet {
+		if g.at() < pr.EnabledAt {
 			past++
 		}
+	}
+	for i, g := range rows {
 		if g.Code != "waiting" {
 			continue
 		}
-		since := sinceTag(g, rows, pr.EnabledAt)
-		if g.ReleaseID == nil || past > pastCode {
+		quiet := i < past
+		since := sinceTag(g, all, pr.EnabledAt)
+		if g.ReleaseID == nil || i < past-pastCode {
 			if err := s.saveList(ctx, v, pr, g, since, "none", nil, quiet); err != nil {
 				return err
 			}

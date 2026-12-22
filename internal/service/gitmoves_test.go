@@ -303,3 +303,61 @@ func TestManyMovesAtOnce(t *testing.T) {
 		}
 	})
 }
+
+// A server that was off ends where one that saw every step does, also with these.
+func TestReleasesWheneverTheyAreSeen(t *testing.T) {
+	type world struct {
+		*reading
+		key string
+	}
+	merge := func(w world, title, branch string) func() {
+		return func() { w.repo.Merge(w.repo.Open(githubtest.Pull{Title: title, Branch: branch}), "squash") }
+	}
+	release := func(w world, tag string) func() { return func() { w.repo.Release(githubtest.Release{Tag: tag}) } }
+	for _, x := range []struct {
+		name  string
+		plan  []string
+		steps func(w world) []func()
+		want  []string
+	}{
+		{"code of one issue in two releases", nil, func(w world) []func() {
+			return []func(){merge(w, w.key+" Lists", "a"), release(w, "v1.1.0"), merge(w, w.key+" Rest", "b"), release(w, "v1.2.0")}
+		}, []string{"One is Done", "\n  in v1.1.0"}},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				is := e.issue("One", IssueInput{})
+				play := func(always bool) string {
+					t.Helper()
+					e.sql(`DELETE FROM issue_urls`)
+					e.sql(`UPDATE issues SET status_id = ?, resolved_at = NULL, start_date = NULL`, e.p.status("Todo"))
+					fake, app, repo := newLife()
+					r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+					for _, name := range x.plan {
+						must(e.CreateRelease(t.Context(), e.owner, e.p.ID, ReleaseInput{Name: &name}))(t)
+					}
+					for _, step := range x.steps(world{r, is.Key}) {
+						step()
+						if always {
+							for _, m := range fake.Messages() {
+								r.hear(m)
+							}
+							r.look()
+						}
+					}
+					r.look()
+					return r.state() + "\n" + r.sees(is.ID)
+				}
+				seen, late := play(true), play(false)
+				if seen != late {
+					t.Errorf("seen step by step:\n%s\nseen once:\n%s", seen, late)
+				}
+				for _, part := range x.want {
+					if !strings.Contains(late, part) {
+						t.Errorf("%q is missing in\n%s", part, late)
+					}
+				}
+			})
+		})
+	}
+}
