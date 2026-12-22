@@ -301,6 +301,10 @@ export const planning = {
   "inbox.reopened": "was reopened",
   "inbox.assigned": "assigned",
   "inbox.status": "changed the status",
+  "inbox.moved": {
+    one: "pull requests moved {count} issue",
+    other: "pull requests moved {count} issues",
+  },
   "inbox.approval": "needs your approval",
   "inbox.quiet": "its agent has gone quiet",
   "inbox.asked": "asked a question",

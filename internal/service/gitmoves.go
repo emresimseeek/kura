@@ -137,7 +137,7 @@ func (s *Service) moveIssues(ctx context.Context, v *gitVisit) error {
 			touched[m.ProjectID][m.IssueID] = true
 		}
 	}
-	moved := map[string]map[string]bool{}
+	moved := map[string][]string{}
 	for _, w := range all {
 		quiet := len(touched[w.ProjectID]) > movesAtOnce
 		if len(w.steps) == 0 {
@@ -150,19 +150,18 @@ func (s *Service) moveIssues(ctx context.Context, v *gitVisit) error {
 			if err != nil {
 				return err
 			}
-			if did && quiet {
-				if moved[w.ProjectID] == nil {
-					moved[w.ProjectID] = map[string]bool{}
-				}
-				moved[w.ProjectID][w.IssueID] = true
+			if did && quiet && !slices.Contains(moved[w.ProjectID], w.IssueID) {
+				moved[w.ProjectID] = append(moved[w.ProjectID], w.IssueID)
 			}
 		}
 	}
 	for _, pr := range v.projects {
-		if n := len(moved[pr.ProjectID]); n > 0 {
+		if ids := moved[pr.ProjectID]; len(ids) > 0 {
 			if err := s.DB.Tx(ctx, func(q *store.Q) error {
 				p := Project{ID: pr.ProjectID, WorkspaceID: v.repo.WorkspaceID}
-				return s.record(ctx, q, systemActor, projectEvent(p, "repository.moved").changed("", nil, new(fmt.Sprint(n))))
+				e := projectEvent(p, "repository.moved").changed("", nil, new(fmt.Sprint(len(ids))))
+				e.Issues = ids
+				return s.record(ctx, q, systemActor, e)
 			}); err != nil {
 				return err
 			}

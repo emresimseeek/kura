@@ -789,7 +789,9 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
   `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered`, `agent.withdrew` and
-  `agent.removed`. In `.updated`, `field` is the name used in the
+  `agent.removed`. Two belong to a project and have a number in `new_value`: `repository.moved`, how many issues pull
+  requests moved at once, and `release.taken_over`, how many releases of GitHub from before the connection were taken
+  over. They are in `/live`, and neither in the activity nor for webhooks. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In
   `comment.created`, `new_value` is the comment ID.
@@ -1017,8 +1019,8 @@ Pull requests and commits are linked to the issues that they are about.
   and a link by hand moves nothing that has happened already.
 - The rules for statuses and the standards hold as for a member. When they refuse, `refused` says why, and there is no
   second try. The history names Kura and the pull request: `issue.updated` with the field `pull_opened` or `pull_merged` and
-  the address. When more than 20 issues of a project move at once, nobody gets a message for each; there is one event
-  `repository.moved` with their number.
+  the address. When more than 20 issues of a project move at once, nobody gets a message for each. Whoever would have gets one
+  notification, an event `repository.moved` with their number.
 - When a release comes out that is no pre-release, the finished issues in its code join it if they are in no release, or
   joined a planned one by themselves.
 - `later` and `comes_with` are the same fact from two sides: an issue is planned for one release and its code
@@ -1122,6 +1124,8 @@ its GitHub accounts, in a browser session and without `workspace_id` or `kind`. 
 `backup.good`, or `git.expires`, `git.expired`, `git.no_access` or `git.paused`, and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
 `System`, or `{name, workspace_id, workspace, expires_at}` of the account. They are marked and deleted like
 notifications.
+
+A notification with the event `repository.moved` is about a project: `title` is its name and `key` its key. It counts as `status`.
 
 `kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
 separated, with the meaning they have in the notification settings. `unread` always counts all
@@ -1395,7 +1399,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,
   `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
-  `list_notifications` takes `kind`: assigned, mentioned, commented, status or due.
+  `list_notifications` takes `kind`: assigned, mentioned, commented, status or due. An item of the kind `repository.moved`
+  has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
   `required_sections` and `required_fields` for each type.

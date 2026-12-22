@@ -16,7 +16,7 @@ All notable changes are listed here. The format follows
 - Pull requests and commits find their issues by the key in the title, the branch or behind words such as `fixes`, and
   can be linked and removed by hand. An issue shows its pull requests with their state and build. An opened or merged
   pull request can move its issues on, never back, and always within the rules of the project. When those keep it
-  where it is, the issue says so. A card on the board shows a build that failed.
+  where it is, the issue says so. When very many move at once, there is one message about the project in place of one for each. A card on the board shows a build that failed.
 - A release lists the code that is in it, and the next one what was merged since. Finished issues of that code join the
   release that comes out. Kura also says which finished issue has no code there and which one goes out sooner than planned.
   A change without an issue is linked to one right there. While no version is planned, the list stands on the releases
