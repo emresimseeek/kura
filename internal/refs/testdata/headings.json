@@ -12,6 +12,8 @@
   { "name": "underlined", "markdown": "Title\n=====\n\nTwo lines\nof one heading\n---\n\n---\n\nText\n\n***", "headings": ["1 title", "2 two-lines-of-one-heading"] },
   { "name": "in quotes and lists", "markdown": "> # Quoted\n\n# First\n\n- # Listed\n- text\n\n  ## Below an item\n\n> Under\n> =====\n\n## Second\n\n1. one\n   ### Three\n\n## Third", "headings": ["1 first", "2 second", "2 third"] },
   { "name": "in code", "markdown": "```\n# Fenced\n```\n\n~~~md\n# Other fence\n```\n~~~\n\n# Real\n\n    # Indented\n\n````\n```\n# Still code\n````\n\n## Last", "headings": ["1 real", "2 last"] },
+  { "name": "in HTML", "markdown": "<!--\n# Note\n\n# Setup\n-->\n\n# Setup\n\n<div>\n# In a box\n</div>\n\n<kbd>\n# Alone\n\nText\n<kbd>\nLined\n---\n\n# <b>Last</b>", "headings": ["1 setup", "2 text-lined", "1 last"] },
   { "name": "in a callout", "markdown": "> [!NOTE]\n> ## Inside\n\n## Outside", "headings": ["2 outside"] },
-  { "name": "in a folded part", "markdown": "# Before\n\n<details>\n<summary>More</summary>\n\n## Inside\n\nText\n\nLined\n---\n\n> # Quoted\n\n</details>\n\n# After", "headings": ["1 before", "2 inside", "2 lined", "1 after"] }
+  { "name": "in a folded part", "markdown": "# Before\n\n<details>\n<summary>More</summary>\n\n## Inside\n\nText\n\nLined\n---\n\n> # Quoted\n\n</details>\n\n# After", "headings": ["1 before", "2 inside", "2 lined", "1 after"] },
+  { "name": "beside almost folded parts", "markdown": "<details>\n# No label\n</details>\n\n<details>\n<summary>a</summary>\n# No empty line\n</details>\n\n<details>\n<summary>b</summary>\n\n```\n</details>\n\n# Code\n```\n\n# In\n\n<!--\n\n</details>\n\n# Out", "headings": ["1 in", "1 out"] }
 ]

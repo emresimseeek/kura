@@ -1096,7 +1096,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 - `/pages/{id}/revisions` has every version, the current one included, without `body`. Changes by one
   person that follow each other within 10 minutes and only tick or clear checkboxes are one version with
   the last of their numbers, so numbers can be missing. In the history of an issue they are one entry,
-  unless a webhook hears of its changes.
+  unless a webhook hears of its changes. There, changes with a key are kept apart from those of its person.
 - A page and an issue have at most one link, with one `origin`. Saving a text adds `mention`
   links and removes those it no longer needs; `manual` and `created_from` links stay. POST
   turns a mention into `manual`. DELETE removes the link, unless the text still mentions the

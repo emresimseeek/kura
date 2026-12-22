@@ -62,8 +62,10 @@ func (used addresses) of(source string) string {
 // have no place in an address may be others.
 func readable(source string) string {
 	source = plainSigns(source)
-	for before := ""; before != source; {
-		before, source = source, targetRe.ReplaceAllString(source, "$1")
+	// A picture in a link is one in the other. More are not worth the time that a
+	// hostile text with thousands of them takes.
+	for range 3 {
+		source = targetRe.ReplaceAllString(source, "$1")
 	}
 	return html.UnescapeString(withoutUnderlines(tagRe.ReplaceAllString(source, "")))
 }

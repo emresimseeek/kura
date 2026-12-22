@@ -1769,21 +1769,23 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 }
 
 // ticksFollow reports whether a change of the description only ticks or clears
-// boxes and goes on with a change of the same person a moment ago. Then it is
-// part of that entry in the history, unless a webhook has to hear of each.
+// boxes and goes on with a change of the same person, or of the same key, a
+// moment ago. Then it is part of that entry in the history, unless a webhook has
+// to hear of each.
 func (s *Service) ticksFollow(ctx context.Context, q *store.Q, a Actor, p Project, before, after Issue) (bool, error) {
 	if !refs.OnlyBoxesDiffer(before.Description, after.Description) {
 		return false, nil
 	}
 	var last struct {
 		ActorID   *string `db:"actor_id"`
+		KeyID     *string `db:"api_key_id"`
 		CreatedAt int64   `db:"created_at"`
 	}
-	err := q.Get(ctx, &last, `SELECT actor_id, created_at FROM events WHERE issue_id = ? AND kind = 'issue.updated' AND field = 'description' ORDER BY id DESC LIMIT 1`, after.ID)
+	err := q.Get(ctx, &last, `SELECT actor_id, api_key_id, created_at FROM events WHERE issue_id = ? AND kind = 'issue.updated' AND field = 'description' ORDER BY id DESC LIMIT 1`, after.ID)
 	if store.NotFound(err) {
 		return false, nil
 	}
-	if err != nil || deref(last.ActorID) != a.UserID || last.CreatedAt <= s.clock().UnixMilli()-quietWindow {
+	if err != nil || deref(last.ActorID) != a.UserID || deref(last.KeyID) != a.KeyID || last.CreatedAt <= s.clock().UnixMilli()-quietWindow {
 		return false, err
 	}
 	wanted, err := webhookWants(ctx, q, p.WorkspaceID, &p.ID, "issue.updated")

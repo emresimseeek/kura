@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -36,6 +37,17 @@ func TestAddresses(t *testing.T) {
 				t.Errorf("%q\n got %q\nwant %q", tt.Markdown, got, tt.Headings)
 			}
 		})
+	}
+}
+
+// Every level of links in each other was once a pass over the whole text, which
+// took hours for a page of the largest size.
+func TestAddressOfManyNestedLinks(t *testing.T) {
+	const levels = 80_000
+	hostile := strings.Repeat("[", levels) + "a" + strings.Repeat("](b)", levels)
+	o := NewOutline("# " + hostile + "\n\n# [![Plan](/a)](/b)")
+	if len(o.Headings) != 2 || o.Headings[1].Address != "plan" {
+		t.Errorf("%d headings, want 2 and the last with the address plan", len(o.Headings))
 	}
 }
 

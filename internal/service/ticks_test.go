@@ -82,14 +82,19 @@ func TestTicksOfAnIssueAreOneEntry(t *testing.T) {
 		member := e.join("Mia Member", "member")
 		save(member, "- [ ] Lights\n- [x] Doors")
 		entries(3)
+		// What a program does with a key of the same person is told apart.
+		save(e.key(member, "", nil), "- [ ] Lights\n- [ ] Doors")
+		entries(4)
+		save(member, "- [ ] Lights\n- [x] Doors")
+		entries(5)
 		// Something else that changed with it has its entry.
 		must(e.UpdateIssue(ctx, member, is.ID, IssueInput{Title: ptr("Open it"), Description: ptr("- [x] Lights\n- [x] Doors")}))(t)
-		entries(3)
+		entries(5)
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND field = 'title'`, is.ID); n != 1 {
 			t.Errorf("%d entries about the title, want 1", n)
 		}
 		e.hook("http://127.0.0.1:1/", "", "", "issue.updated")
 		save(member, "- [ ] Lights\n- [x] Doors")
-		entries(4)
+		entries(6)
 	})
 }

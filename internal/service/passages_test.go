@@ -66,6 +66,7 @@ func TestEdits(t *testing.T) {
 }
 
 func TestReplaceSection(t *testing.T) {
+	const folded = "# First\n\n<details>\n<summary>More</summary>\n\n# Inside\n\nOld.\n\n</details>\n\nAfter it.\n\n# Last\n\nEnd.\n"
 	const text = "Intro\n\n## Setup\n\nOld.\n\n### Linux\n\napt\n\n## Use\n\nRun it.\n"
 	for _, tc := range []struct {
 		name, text, heading, new, want string
@@ -102,6 +103,12 @@ func TestReplaceSection(t *testing.T) {
 		{"the first of them", "## A\n\nold\n\n## A\n\na\n", "#a", "new", "## A\n\nnew\n\n## A\n\na\n", nil},
 		{"the first of them without the sign", "## A\n\n## A\n", "a", "x", "", []string{"2 sections"}},
 		{"a text goes before an address", "## A\n\n## A\n\na\n\n## A 1\n\nold\n", "a 1", "new", "## A\n\n## A\n\na\n\n## A 1\n\nnew\n", nil},
+		{"in a folded part", folded, "Inside", "New.", strings.Replace(folded, "Old.", "New.", 1), nil},
+		{"with headings of a folded part below it", folded, "First", "New.", "# First\n\nNew.\n\n# Last\n\nEnd.\n", nil},
+		{"a folded part with larger headings", folded, "Last", "<details>\n<summary>b</summary>\n\n# Large\n\n</details>",
+			strings.Replace(folded, "End.", "<details>\n<summary>b</summary>\n\n# Large\n\n</details>", 1), nil},
+		{"the end of the folded part around it", folded, "Inside", "New.\n\n</details>\n\nMore", "", []string{"HTML that would change"}},
+		{"an open comment", folded, "First", "<!-- New.", "", []string{"HTML that would change"}},
 		{"a heading that ends the section", text, "Setup", "New.\n\n## More", "", []string{`"## More"`, `"## Setup"`}},
 		{"an open code block", text, "Setup", "```\ncode", "", []string{"code block open"}},
 		{"an open code block at the end", text, "Use", "```\ncode", strings.Replace(text, "Run it.", "```\ncode", 1), nil},

@@ -6,7 +6,7 @@ import (
 	"unicode"
 )
 
-// Heading is a heading outside of code, lists and quotes.
+// Heading is a heading outside of code, HTML, lists and quotes.
 type Heading struct {
 	Level int
 	// Text is the heading as readers see it, without marks.
@@ -15,6 +15,8 @@ type Heading struct {
 	Address string
 	// First and End are its lines, End not included.
 	First, End int
+	// Fold is the line that closes the folded part it stands in, or 0.
+	Fold int
 }
 
 // Outline is a text cut into lines, with the headings among them.
@@ -42,18 +44,32 @@ var (
 func NewOutline(md string) Outline {
 	o := Outline{Lines: strings.Split(md, "\n"), fences: map[int]bool{}}
 	used := addresses{}
+	fold := 0 // the line that closes the open folded part
 	add := func(level int, source string, first, end int) {
-		o.Headings = append(o.Headings, Heading{level, plain(source), used.of(source), first, end})
+		o.Headings = append(o.Headings, Heading{level, plain(source), used.of(source), first, end, fold})
 	}
 	var para []string // the open paragraph outside of lists and quotes
 	paraStart := 0
 	list := -1    // the column where the text of the open list item starts
 	lazy := false // a paragraph in a list or quote is open and goes on without marks
 	fence, fenceAt := "", 0
+	html, htmlEnd := false, (*regexp.Regexp)(nil) // an HTML block is open, and what ends it
 	for i, line := range o.Lines {
 		line = strings.TrimRight(line, " \t\r")
 		indent, rest := indentation(line)
 		blank := rest == ""
+		if fold > 0 && i == fold {
+			para, lazy, list, fence, html, fold = nil, false, -1, "", false, 0
+			continue
+		}
+		if html {
+			if htmlEnd == nil {
+				html = !blank
+			} else {
+				html = !htmlEnd.MatchString(line)
+			}
+			continue
+		}
 		if fence != "" && !blank && indent < fenceAt {
 			fence = "" // the list item ended, and its code block with it
 		}
@@ -105,6 +121,15 @@ func NewOutline(md string) Outline {
 		}
 		if ruleRe.MatchString(rest) {
 			para, lazy, list = nil, false, -1
+			continue
+		}
+		if end, ok := htmlBlock(rest, para != nil || lazy); ok {
+			para, lazy, list = nil, false, -1
+			html, htmlEnd = end == nil || !end.MatchString(line), end
+			if last := foldEnd(o.Lines, i); fold == 0 && last > 0 {
+				// It ends at the blank line below its label, and its text is like any other.
+				fold = last
+			}
 			continue
 		}
 		if rest[0] == '>' {
@@ -207,12 +232,21 @@ func ReadHeading(name string) (level int, text string) {
 }
 
 // End returns the line where the section of a heading ends: at the next one that
-// is not below it.
+// is not below it. A section in a folded part ends with that at the latest, and
+// one that begins before a folded part has all of it.
 func (o Outline) End(heading int) int {
+	h := o.Headings[heading]
 	for _, next := range o.Headings[heading+1:] {
-		if next.Level <= o.Headings[heading].Level {
-			return next.First
+		if next.Level <= h.Level && (next.Fold == 0 || next.Fold == h.Fold) {
+			return min(next.First, o.endOf(h.Fold))
 		}
+	}
+	return o.endOf(h.Fold)
+}
+
+func (o Outline) endOf(fold int) int {
+	if fold > 0 {
+		return fold
 	}
 	return len(o.Lines)
 }

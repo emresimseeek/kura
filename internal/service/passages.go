@@ -331,7 +331,7 @@ func replaceSection(text, title string, in TextSection) (string, error) {
 		}
 	}
 	for _, below := range fresh.Headings {
-		if below.Level <= h.Level {
+		if below.Level <= h.Level && below.Fold == 0 {
 			return "", invalid(fmt.Sprintf("The new text has the heading %s, which would end the section %s. Use smaller headings in it, or edits to add another section. Nothing was changed", headingLine(below), headingLine(h)))
 		}
 	}
@@ -356,8 +356,12 @@ func replaceSection(text, title string, in TextSection) (string, error) {
 	next := len(lines)
 	lines = append(lines, o.Lines[end:]...)
 	out := strings.Join(lines, "\n")
-	if end < len(o.Lines) && !slices.ContainsFunc(refs.NewOutline(out).Headings, func(h refs.Heading) bool { return h.First == next }) {
-		return "", invalid("The new text leaves a code block open, which would swallow the sections after it. Nothing was changed")
+	if end < len(o.Lines) {
+		check := refs.NewOutline(out)
+		at := slices.IndexFunc(check.Headings, func(now refs.Heading) bool { return now.First == h.First })
+		if at < 0 || check.End(at) != next {
+			return "", invalid("The new text leaves a code block open or has HTML that would change what comes after the section. Nothing was changed")
+		}
 	}
 	return out, nil
 }
