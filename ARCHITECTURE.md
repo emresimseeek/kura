@@ -209,6 +209,10 @@ do no harm; only drafts of releases, which GitHub does not show to readers, are 
 the message itself. Calls are made outside of transactions, and a round that fails saves
 no cursor, so the next one asks for the same again.
 
+What a pull request does to issues is noted in the transaction that stores it and done
+afterwards, each issue in one of its own. So a rule that refuses one holds up no other, and
+a server that was off ends where one that saw every step does.
+
 ---
 
 ## Web App
