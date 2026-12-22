@@ -2,7 +2,7 @@ import { Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useIssues } from "@/api/issues";
 import { useChangeReleaseIssues } from "@/api/planning";
-import type { Release } from "@/api/types";
+import type { Issue, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
@@ -12,6 +12,7 @@ import { releaseIssuesQuery } from "./release-data";
 import { IssueGroup } from "./release-issue-group";
 import { LeftOut } from "./release-left-out";
 import { ReleaseIssuesSkeleton } from "./skeletons";
+import { issueGroup, issueLink, useFocusNext } from "./use-focus-next";
 
 /** What is in a release: open issues first, because they decide whether it can go out. */
 export function ReleaseIssues({
@@ -26,6 +27,7 @@ export function ReleaseIssues({
 }) {
   const project = useProject();
   const [adding, setAdding] = useState(false);
+  const focusNext = useFocusNext();
   const list = useIssues(project.workspace_id, releaseIssuesQuery(project.id, release.id));
   // The counts of a release have the archived ones too.
   const archived = useIssues(
@@ -39,12 +41,12 @@ export function ReleaseIssues({
   const removal = first ? "pointer" : "touch";
 
   const items = list.data?.items;
-  const removing = change.isPending ? change.variables.remove : undefined;
+  // On their way out, so they are gone already. There can be several at once.
+  const [removing, setRemoving] = useState<readonly string[]>([]);
   const [open, finished] = useMemo(() => {
     const place = new Map(project.statuses.map((status, index) => [status.id, index]));
     const all = [...(items ?? []), ...(archived.data?.items ?? [])]
-      // On their way out, so they are gone already.
-      .filter((issue) => !removing?.includes(issue.id))
+      .filter((issue) => !removing.includes(issue.id))
       // The nearest to done first.
       .sort((a, b) => (place.get(b.status_id) ?? 0) - (place.get(a.status_id) ?? 0));
     return [
@@ -59,9 +61,25 @@ export function ReleaseIssues({
       {t("planning.release.add")}
     </Button>
   );
-  const remove = writable
-    ? (id: string) => change.mutate({ id: release.id, remove: [id] })
-    : undefined;
+  const remove = (group: Issue[]) =>
+    writable
+      ? (id: string) => {
+          setRemoving((before) => [...before, id]);
+          void change
+            .mutateAsync({ id: release.id, remove: [id] })
+            .catch(() => {})
+            .finally(() => setRemoving((before) => before.filter((other) => other !== id)));
+          const at = group.findIndex((issue) => issue.id === id);
+          const next = group[at + 1] ?? group[at - 1];
+          focusNext(...(next ? [issueLink(next.id)] : []), issueGroup);
+        }
+      : undefined;
+  const name = `releases.${first ? "list" : "page"}.${release.id}`;
+  const close = () => {
+    setAdding(false);
+    // With the first open issues the button that opened the dialog has moved to their group.
+    focusNext(issueGroup);
+  };
   return (
     <div className="grid grid-cols-1 gap-4">
       {list.isPending && <ReleaseIssuesSkeleton />}
@@ -70,16 +88,18 @@ export function ReleaseIssues({
       )}
       {list.data && open.length > 0 && (
         <IssueGroup
+          name={`${name}.open`}
           title={t("planning.release.open")}
           issues={open}
           first={first}
           actions={add}
-          onRemove={remove}
+          onRemove={remove(open)}
           removal={removal}
         />
       )}
       {list.data && (finished.length > 0 || open.length === 0) && (
         <IssueGroup
+          name={`${name}.finished`}
           title={t(
             open.length > 0 || (planned && finished.length > 0)
               ? "planning.release.done"
@@ -91,12 +111,12 @@ export function ReleaseIssues({
           folded={planned ? open.length > 0 : release.notes !== ""}
           actions={open.length === 0 && add}
           empty={t("planning.release.nothingInside")}
-          onRemove={remove}
+          onRemove={remove(finished)}
           removal={removal}
         />
       )}
       {list.data && planned && writable && <LeftOut release={release} />}
-      {adding && <AddIssuesDialog release={release} onClose={() => setAdding(false)} />}
+      {adding && <AddIssuesDialog release={release} onClose={close} />}
     </div>
   );
 }

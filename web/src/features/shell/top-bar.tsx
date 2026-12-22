@@ -152,7 +152,15 @@ function Step({
     <li className={cn("min-w-8 shrink-4", !back && "@max-xl:hidden", className)}>
       <span className="flex min-w-0 max-w-48 items-center gap-1 [&_a:hover]:text-foreground">
         {back && <ChevronLeft aria-hidden="true" className="size-3.5 shrink-0 @xl:hidden" />}
-        <span className="min-w-0 truncate">{children}</span>
+        <span
+          className={cn(
+            "min-w-0 truncate",
+            // As high as the bar for a finger.
+            back && "pointer-coarse:@max-xl:[&_a]:block pointer-coarse:@max-xl:[&_a]:py-3",
+          )}
+        >
+          {children}
+        </span>
         <ChevronRight
           aria-hidden="true"
           className={cn("size-3.5 shrink-0", back && "@max-xl:hidden")}

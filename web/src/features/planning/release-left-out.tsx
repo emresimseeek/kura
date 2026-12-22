@@ -10,6 +10,7 @@ import { t } from "@/i18n";
 import { finishedQuery } from "./release-data";
 import { shortName } from "./release-head";
 import { IssueGroup } from "./release-issue-group";
+import { issueGroup, useFocusNext } from "./use-focus-next";
 
 /** As many as one request takes out again. */
 const mostBack = 500;
@@ -22,12 +23,14 @@ export function LeftOut({ release }: { release: Release }) {
   const issues = useIssues(project.workspace_id, query).data?.items ?? [];
   const change = useChangeReleaseIssues(project.workspace_id, project.id);
   const update = useUpdateProject(project.id);
+  const focusNext = useFocusNext();
   if (issues.length === 0) return null;
   const short = shortName(release.name);
 
   const add = async () => {
     const { items } = await client.fetchQuery(issueListQuery(project.workspace_id, query));
     const changed = await change.mutateAsync({ id: release.id, add_done: true });
+    focusNext(issueGroup);
     const ids = items.map((issue) => issue.id);
     toast.success(
       t("planning.release.added", { count: changed.issue_count - release.issue_count }),
@@ -47,6 +50,7 @@ export function LeftOut({ release }: { release: Release }) {
   };
   return (
     <IssueGroup
+      name={`releases.${release.id}.left-out`}
       // They were there before issues joined by themselves.
       title={t(
         project.release_auto ? "planning.release.leftOutEarlier" : "planning.release.leftOut",

@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { CalendarDays } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
-import { usePlanRelease, useSaveRelease } from "@/api/planning";
+import { type usePlanRelease, useSaveRelease } from "@/api/planning";
 import { canManageProject, canWriteProject } from "@/api/projects";
 import type { Release } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
@@ -85,26 +85,37 @@ function PlannedDay({
   );
 }
 
+/** What was entered for the next version, as long as it is not created. */
+export interface VersionDraft {
+  /** Null while the suggested name stands there. */
+  name: string | null;
+  day: string | null;
+  /** Finished issues that stay out of it. */
+  leftOut: ReadonlySet<string>;
+}
+
 /** The next version before it is written down: a name to accept, and what is finished for it. */
 export function NewVersion({
   releases,
   finished,
   without,
+  draft,
+  onChange,
+  plan,
 }: {
   releases: Release[];
   /** How many finished issues are in no release. */
   finished: number;
   /** Those of them that stay out of it. */
   without: string[];
+  draft: VersionDraft;
+  onChange: (draft: VersionDraft) => void;
+  plan: ReturnType<typeof usePlanRelease>;
 }) {
-  const project = useProject();
   const year = Number(useToday().slice(0, 4));
   const id = useId();
-  const plan = usePlanRelease(project.workspace_id, project.id);
-  const [typed, setTyped] = useState<string | null>(null);
-  const [day, setDay] = useState<string | null>(null);
   const name =
-    typed ??
+    draft.name ??
     nextName(
       releases.map((release) => release.name),
       year,
@@ -115,7 +126,7 @@ export function NewVersion({
     event.preventDefault();
     plan.mutate({
       name: name.trim(),
-      release_date: day ?? "",
+      release_date: draft.day ?? "",
       ...(count > 0 && { add_done: true, remove: without }),
     });
   };
@@ -136,11 +147,11 @@ export function NewVersion({
               autoComplete="off"
               placeholder={t("planning.release.nameLabel")}
               className="h-9 max-w-72 font-semibold text-lg placeholder:font-normal @max-xl:max-w-none md:text-lg"
-              onChange={(event) => setTyped(event.target.value)}
+              onChange={(event) => onChange({ ...draft, name: event.target.value })}
             />
           </>
         }
-        facts={<PlannedDay day={day} onChange={setDay} />}
+        facts={<PlannedDay day={draft.day} onChange={(day) => onChange({ ...draft, day })} />}
         actions={
           <Button
             type="submit"
@@ -154,7 +165,7 @@ export function NewVersion({
           </Button>
         }
       />
-      <FormError error={plan.error} />
+      <FormError error={plan.error} messages={{ exists: t("planning.release.nameTaken") }} />
     </form>
   );
 }
@@ -164,6 +175,7 @@ export function ReleaseHead({
   release,
   releases,
   page = false,
+  onShipped,
   onDeleted,
 }: {
   release: Release;
@@ -171,6 +183,8 @@ export function ReleaseHead({
   releases: Release[];
   /** On its own page the name is the heading of the screen, elsewhere it leads there. */
   page?: boolean;
+  /** The button that did it is gone then. */
+  onShipped?: () => unknown;
   onDeleted?: () => unknown;
 }) {
   const workspace = useWorkspace();
@@ -187,11 +201,11 @@ export function ReleaseHead({
           page ? (
             <h1 className="min-w-0 break-words font-semibold text-lg">{release.name}</h1>
           ) : (
-            <h2 className="flex min-w-0 font-semibold text-lg">
+            <h2 className="relative flex min-w-0 grow font-semibold text-lg">
               <Link
                 to="/w/$slug/p/$projectKey/releases/$releaseId"
                 params={{ slug: workspace.slug, projectKey: project.key, releaseId: release.id }}
-                className="line-clamp-2 rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                className="line-clamp-2 break-words rounded-sm pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {release.name}
               </Link>
@@ -230,6 +244,7 @@ export function ReleaseHead({
         <ShipReleaseDialog
           release={release}
           releases={releases}
+          onShipped={onShipped}
           onClose={() => setShipping(false)}
         />
       )}

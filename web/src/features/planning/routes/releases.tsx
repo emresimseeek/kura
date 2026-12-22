@@ -1,8 +1,9 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Plus, Settings2 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useIssues } from "@/api/issues";
-import { useReleases } from "@/api/planning";
+import { usePlanRelease, useReleases } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
@@ -13,6 +14,7 @@ import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { useKeptScroll, useKeptState } from "../kept";
 import {
   finishedQuery,
   firstWords,
@@ -21,7 +23,7 @@ import {
   sortReleases,
 } from "../release-data";
 import { ReleaseDialog } from "../release-dialogs";
-import { NewVersion, ReleaseHead } from "../release-head";
+import { NewVersion, ReleaseHead, type VersionDraft } from "../release-head";
 import { IssueGroup, ShowAll } from "../release-issue-group";
 import { ReleaseIssues } from "../release-issues";
 import {
@@ -30,17 +32,27 @@ import {
   releaseBody,
   releaseColumn,
   releasedRowClass,
+  touchable,
   versionDayClass,
   versionRowClass,
 } from "../release-parts";
 import { ReleasesSkeleton } from "../skeletons";
+import { releaseHead, useFocusNext, versionLink } from "../use-focus-next";
 
 /** Few enough of each group that the versions before still begin on the first screen. */
 const first = 5;
 /** So many versions that are out show until the others are wanted. */
 const firstVersions = 10;
 
+const nothingEntered: VersionDraft = { name: null, day: null, leftOut: new Set() };
+
 export default function ReleasesRoute() {
+  // What was entered for a version belongs to one project.
+  const project = useProject();
+  return <Releases key={project.id} />;
+}
+
+function Releases() {
   const workspace = useWorkspace();
   const project = useProject();
   const navigate = useNavigate();
@@ -55,6 +67,32 @@ export default function ReleasesRoute() {
   const later = list.filter((release) => release.state === "planned" && release !== next);
   const released = list.filter((release) => release.state === "released");
   const archived = list.filter((release) => release.state === "archived");
+  const ready = releases.data !== undefined && finished.data !== undefined;
+  const area = useRef<HTMLDivElement>(null);
+  useKeptScroll(`releases.${project.id}.scroll`, area, ready);
+  const focusNext = useFocusNext();
+
+  const [draft, setDraft] = useState(nothingEntered);
+  const plan = usePlanRelease(project.workspace_id, project.id);
+  // While none is planned the form stands there. A version of somebody else takes its place too.
+  const formShown = useRef(false);
+  useEffect(() => {
+    if (!ready || plan.isPending) return;
+    if (!next) {
+      formShown.current = writable;
+      return;
+    }
+    if (!formShown.current) return;
+    formShown.current = false;
+    if (plan.data?.id === next.id) focusNext(releaseHead);
+    else if (plan.data || plan.error || draft !== nothingEntered) {
+      toast.info(t("planning.release.plannedMeanwhile", { name: next.name }), {
+        description: plan.data ? undefined : t("planning.release.notSaved"),
+      });
+    }
+    setDraft(nothingEntered);
+    plan.reset();
+  }, [ready, writable, next, draft, plan, focusNext]);
   const failed = [releases, finished].find((query) => query.isError && !query.data);
 
   return (
@@ -83,14 +121,19 @@ export default function ReleasesRoute() {
           )
         }
       />
-      <ScrollArea tabIndex={-1}>
+      <ScrollArea ref={area} tabIndex={-1}>
         {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
         {!failed && !(releases.data && finished.data) && <ReleasesSkeleton writable={writable} />}
         {releases.data && finished.data && (
           <Column className={releaseColumn}>
             {next ? (
               <div className={releaseBody}>
-                <ReleaseHead key={next.id} release={next} releases={releases.data} />
+                <ReleaseHead
+                  key={next.id}
+                  release={next}
+                  releases={releases.data}
+                  onShipped={() => focusNext(releaseHead)}
+                />
                 <ReleaseIssues
                   key={`${next.id}.issues`}
                   release={next}
@@ -103,6 +146,9 @@ export default function ReleasesRoute() {
                 releases={releases.data}
                 finished={finished.data.items}
                 writable={writable}
+                draft={draft}
+                onChange={setDraft}
+                plan={plan}
               />
             )}
             {later.length > 0 && (
@@ -139,24 +185,41 @@ function NextUnplanned({
   releases,
   finished,
   writable,
+  draft,
+  onChange,
+  plan,
 }: {
   releases: Release[];
   finished: Issue[];
   writable: boolean;
+  draft: VersionDraft;
+  onChange: (draft: VersionDraft) => void;
+  plan: ReturnType<typeof usePlanRelease>;
 }) {
-  const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
+  const project = useProject();
+  const { leftOut } = draft;
   const change = (id: string) => {
     const next = new Set(leftOut);
     if (!next.delete(id)) next.add(id);
-    setLeftOut(next);
+    onChange({ ...draft, leftOut: next });
   };
   // Some can have gone into a release elsewhere in the meantime.
   const without = finished.filter((issue) => leftOut.has(issue.id)).map((issue) => issue.id);
   return (
     <div className={releaseBody}>
-      {writable && <NewVersion releases={releases} finished={finished.length} without={without} />}
+      {writable && (
+        <NewVersion
+          releases={releases}
+          finished={finished.length}
+          without={without}
+          draft={draft}
+          onChange={onChange}
+          plan={plan}
+        />
+      )}
       {finished.length > 0 ? (
         <IssueGroup
+          name={`releases.${project.id}.left-out`}
           title={t("planning.release.leftOut", { count: finished.length })}
           counted
           issues={finished}
@@ -184,8 +247,10 @@ function NextUnplanned({
 
 /** What is out, by its year once there are several, and what was put away when it is wanted. */
 function Released({ releases, archived }: { releases: Release[]; archived: Release[] }) {
-  const [all, setAll] = useState(false);
-  const [showsArchived, setShowsArchived] = useState(false);
+  const project = useProject();
+  const [all, setAll] = useKeptState(`releases.${project.id}.all`, false);
+  const [showsArchived, setShowsArchived] = useKeptState(`releases.${project.id}.archived`, false);
+  const focusNext = useFocusNext();
   const title = t("planning.release.released");
   // One or two more are no reason to ask.
   const cut = !all && releases.length > firstVersions + 2;
@@ -203,20 +268,33 @@ function Released({ releases, archived }: { releases: Release[]; archived: Relea
             <Versions label={`${title} ${year}`} releases={releases} year={year} />
           </Part>
         ))}
-      {cut && <ShowAll count={releases.length} onShow={() => setAll(true)} />}
+      {cut && (
+        <ShowAll
+          count={releases.length}
+          onShow={() => {
+            setAll(true);
+            const next = releases[firstVersions];
+            if (next) focusNext(versionLink(next.id));
+          }}
+        />
+      )}
       {showsArchived && (
         <Part title={t("planning.release.archived")}>
           <Versions label={t("planning.release.archived")} releases={archived} />
         </Part>
       )}
       {archived.length > 0 && !showsArchived && !cut && (
-        <div className="flex h-9 items-center pointer-coarse:h-11">
+        <div className={cn("flex h-9 items-center pointer-coarse:h-11", touchable)}>
           <Button
             variant="ghost"
             size="sm"
             edge="start"
             className="text-muted-foreground"
-            onClick={() => setShowsArchived(true)}
+            onClick={() => {
+              setShowsArchived(true);
+              const [next] = archived;
+              if (next) focusNext(versionLink(next.id));
+            }}
           >
             {t("planning.release.showArchived", { count: archived.length })}
           </Button>
@@ -272,6 +350,7 @@ function Version({ release, year }: { release: Release; year?: number }) {
         <Link
           to="/w/$slug/p/$projectKey/releases/$releaseId"
           params={{ slug: workspace.slug, projectKey: project.key, releaseId: release.id }}
+          data-version={release.id}
           className={cn(
             "truncate outline-none after:absolute after:inset-0 after:rounded-md focus-visible:ring-0 focus-visible:after:ring-2 focus-visible:after:ring-ring",
             quiet ? "text-muted-foreground" : "font-medium",

@@ -81,6 +81,30 @@ test("fills a release and releases it", async ({ page, api }) => {
   expect(left.release_ids).toEqual([]);
 });
 
+test("says when somebody else plans the next release first", async ({ page, api }) => {
+  const project = await api.createProject();
+  await page.goto(view(project, "releases"));
+  await page.getByLabel("Name of the version").fill("Spring edition");
+  await api.post(`/projects/${project.id}/releases`, { name: "v1.0.0" });
+  await expect(page.getByText("v1.0.0 was planned in the meantime")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Release v1.0.0" })).toBeVisible();
+});
+
+test("goes on with the keyboard after an issue left a release", async ({ page, api }) => {
+  const project = await api.createProject();
+  const first = await api.createIssue(project, "Order cups");
+  const second = await api.createIssue(project, "Order spoons");
+  const release = await api.post<{ id: string }>(`/projects/${project.id}/releases`, {
+    name: "v1.0.0",
+    add: [first.key, second.key],
+  });
+  await page.goto(view(project, `releases/${release.id}`));
+  await page.getByRole("button", { name: `Take ${first.key} out` }).press("Enter");
+  await expect(page.getByRole("link", { name: "Order spoons" })).toBeFocused();
+  await page.getByRole("button", { name: `Take ${second.key} out` }).press("Enter");
+  await expect(page.getByRole("button", { name: "Issues 0" })).toBeFocused();
+});
+
 test("changes and removes a sprint from its menu", async ({ page, api }) => {
   const project = await api.createProject({ sprints_enabled: true });
   await api.post(`/projects/${project.id}/sprints`, { name: "Sprint one" });

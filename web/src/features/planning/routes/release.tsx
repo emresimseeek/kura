@@ -15,6 +15,7 @@ import { ReleaseIssues } from "../release-issues";
 import { ReleaseNotes } from "../release-notes";
 import { readingColumn, releaseBody, releaseColumn } from "../release-parts";
 import { ReleasePageSkeleton } from "../skeletons";
+import { releaseHead, useFocusNext } from "../use-focus-next";
 
 export default function ReleaseRoute() {
   const project = useProject();
@@ -69,6 +70,7 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
   const navigate = useNavigate();
   const writable = canWriteProject(project);
   const planned = release.state === "planned";
+  const focusNext = useFocusNext();
   const leave = () =>
     navigate({
       to: "/w/$slug/p/$projectKey/releases",
@@ -89,7 +91,13 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
       <ScrollArea>
         <Column className={planned ? releaseColumn : readingColumn}>
           <div className={releaseBody}>
-            <ReleaseHead release={release} releases={releases} page onDeleted={leave} />
+            <ReleaseHead
+              release={release}
+              releases={releases}
+              page
+              onShipped={() => focusNext(releaseHead)}
+              onDeleted={leave}
+            />
             {/* Before it is out the issues are the question, afterwards what it brought. */}
             {!planned && notes}
             {planned && <ReleaseIssues release={release} writable={writable} />}

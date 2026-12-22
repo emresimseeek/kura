@@ -62,17 +62,6 @@ All notable changes are listed here. The format follows
   and days stand at once, only what is not known yet is grey, and nothing moves when the data comes. A
   short wait shows no grey at all.
 - Reports show in a project only while it uses sprints, because they are about them.
-
-### Fixed
-
-- Asking for the dates of new issues in a project no longer turns on standards and hides the texts and
-  sections of the workspace from agents, and pages are not checked because of it. Projects where that had
-  happened are repaired by the update and go on asking for dates since the same time.
-- Picking a start date and opening the end date at once no longer closes the end date again. The same
-  holds for all lists and pickers that open one after the other.
-
-### Changed
-
 - The releases screen starts with the next version. While none is planned, it is made of the finished
   issues that are in no release, with a name to accept and one button, and single issues can be left out.
   Once it is planned, its open issues come first, then the finished ones, the later versions and what was
@@ -81,6 +70,18 @@ All notable changes are listed here. The format follows
   version that is out shows its notes at once, and its issues folded.
 - The switch for issues that join by themselves, the GitHub Actions workflow and the sentence for an
   agent stand together in the release settings of the project.
+- The releases screen is as it was left when you come back to it, and says so when somebody else plans the
+  next version while you are at it. The keyboard goes on where it was after issues are added or taken out.
+- Agents create a release together with its tasks in one step with `save_release`. When it fails, no empty
+  release is left behind.
+
+### Fixed
+
+- Asking for the dates of new issues in a project no longer turns on standards and hides the texts and
+  sections of the workspace from agents, and pages are not checked because of it. Projects where that had
+  happened are repaired by the update and go on asking for dates since the same time.
+- Picking a start date and opening the end date at once no longer closes the end date again. The same
+  holds for all lists and pickers that open one after the other.
 
 ## [1.2.0] - 2026-12-22
 

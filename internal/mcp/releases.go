@@ -138,12 +138,17 @@ func (t *toolset) releases() {
 				return nil, refuse("Use publish_release to release it")
 			}
 			input := service.ReleaseInput{Name: in.Name, Notes: in.Notes, ReleaseDate: in.Date, State: in.State}
+			tasks := service.ReleaseIssuesInput{Add: in.Add, Remove: in.Remove, AddDone: in.AddDone}
 			var r service.Release
 			switch {
 			case deref(in.Release) == "" && in.Name == nil:
 				return nil, refuse("Give name for a new release, or release to change one")
 			case deref(in.Release) == "":
-				r, err = c.s.CreateRelease(ctx, c.a, p.ID, input)
+				made, err := c.s.CreateFilledRelease(ctx, c.a, p.ID, service.NewReleaseInput{ReleaseInput: input, ReleaseIssuesInput: tasks})
+				if err != nil {
+					return nil, err
+				}
+				return changedRelease{release: releaseView(made.Release), Skipped: made.Skipped}, nil
 			default:
 				if r, err = c.release(ctx, p.ID, *in.Release); err == nil && input != (service.ReleaseInput{}) {
 					r, err = c.s.UpdateRelease(ctx, c.a, r.ID, input)
@@ -155,7 +160,7 @@ func (t *toolset) releases() {
 			if len(in.Add)+len(in.Remove) == 0 && !in.AddDone {
 				return changedRelease{release: releaseView(r)}, nil
 			}
-			changed, err := c.s.SetReleaseIssues(ctx, c.a, r.ID, service.ReleaseIssuesInput{Add: in.Add, Remove: in.Remove, AddDone: in.AddDone})
+			changed, err := c.s.SetReleaseIssues(ctx, c.a, r.ID, tasks)
 			if err != nil {
 				if status, code, message := service.StatusOf(err); code != "internal" && input != (service.ReleaseInput{}) {
 					err = &service.Error{Status: status, Code: code, Message: "The release was saved, but its tasks were not changed: " + message}

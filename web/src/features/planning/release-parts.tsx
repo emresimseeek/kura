@@ -12,8 +12,11 @@ export const readingColumn = "max-w-[calc(72ch+2*var(--gutter))]";
 /** The parts of one version. Other versions keep the larger distance of the column. */
 export const releaseBody = "grid grid-cols-1 gap-4";
 /** The one main button. Alone in its line it is as wide as there is room, and high enough to touch. */
-export const mainAction =
-  "relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1.75 @max-xl:order-first @max-xl:flex-1";
+export const mainAction = "@max-xl:order-first @max-xl:flex-1";
+
+/** Around buttons that are lower than a finger needs: they take touches above and below them too. */
+export const touchable =
+  "pointer-coarse:[&>button]:relative pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:-inset-x-0.5 pointer-coarse:[&>button]:after:-inset-y-2.25";
 
 /** An issue in a release. */
 export const issueRowClass = `${innerRowClass} group/row relative pointer-coarse:min-h-11`;
@@ -38,17 +41,24 @@ export function Head({
 }) {
   return (
     <div
+      // Takes the focus when what had it is gone, such as the button that made this version.
+      data-release-head=""
+      tabIndex={-1}
       className={cn(
-        "flex items-start gap-x-6 gap-y-3",
+        "flex items-start gap-x-6 gap-y-3 outline-none focus-visible:ring-0",
         stacked && "@max-xl:flex-col @max-xl:items-stretch",
       )}
     >
       <div className="grid min-w-0 flex-1 grid-cols-1 gap-1">
         <div className="flex min-h-9 min-w-0 items-center">{name}</div>
-        <div className="flex min-h-8 flex-wrap items-center gap-x-6 tabular-nums">{facts}</div>
+        <div className={cn("flex min-h-8 flex-wrap items-center gap-x-6 tabular-nums", touchable)}>
+          {facts}
+        </div>
       </div>
       {actions && (
-        <Actions className={cn("h-9", stacked && "gap-2 @max-xl:ml-0")}>{actions}</Actions>
+        <Actions className={cn("h-9", touchable, stacked && "gap-2 @max-xl:ml-0")}>
+          {actions}
+        </Actions>
       )}
     </div>
   );
@@ -70,7 +80,7 @@ export function BlockHead({
       {count !== undefined && (
         <span className="text-muted-foreground tabular-nums">{formatNumber(count)}</span>
       )}
-      {actions && <Actions className="text-muted-foreground">{actions}</Actions>}
+      {actions && <Actions className={cn("text-muted-foreground", touchable)}>{actions}</Actions>}
     </div>
   );
 }

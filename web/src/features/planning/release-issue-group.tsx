@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Undo2, X } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo } from "react";
 import type { Issue } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
@@ -10,7 +10,9 @@ import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { BlockHead, issueRowClass } from "./release-parts";
+import { useKeptState } from "./kept";
+import { BlockHead, issueRowClass, touchable } from "./release-parts";
+import { issueLink, useFocusNext } from "./use-focus-next";
 
 /**
  * When the button at the end of a row shows: with the pointer on the row, there and always on touch,
@@ -25,6 +27,8 @@ const shows = {
 };
 
 interface IssueGroupProps {
+  /** Under which it is remembered whether it is open. */
+  name: string;
   title: string;
   /** The title has the number already. */
   counted?: boolean;
@@ -45,6 +49,7 @@ interface IssueGroupProps {
 
 /** Issues below a heading that folds them. */
 export function IssueGroup({
+  name,
   title,
   counted = false,
   issues,
@@ -59,17 +64,24 @@ export function IssueGroup({
   const project = useProject();
   const projects = useMemo(() => [project], [project]);
   const lookup = useLookup(project.workspace_id, projects);
-  const [open, setOpen] = useState(!folded);
-  const [all, setAll] = useState(false);
+  const [open, setOpen] = useKeptState(`${name}.open`, !folded);
+  const [all, setAll] = useKeptState(`${name}.all`, false);
+  const focusNext = useFocusNext();
   const Chevron = open ? ChevronDown : ChevronRight;
   // One or two more are no reason to ask.
   const cut = !all && issues.length > first + 2;
+  const showAll = () => {
+    setAll(true);
+    const next = issues[first];
+    if (next) focusNext(issueLink(next.id));
+  };
   return (
     <section>
       <BlockHead
         title={
           <button
             type="button"
+            data-issue-group=""
             aria-expanded={open}
             onClick={() => setOpen(!open)}
             className="flex min-h-8 min-w-0 items-center rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
@@ -140,7 +152,7 @@ export function IssueGroup({
           })}
         </ul>
       )}
-      {open && cut && <ShowAll count={issues.length} indented onShow={() => setAll(true)} />}
+      {open && cut && <ShowAll count={issues.length} indented onShow={showAll} />}
     </section>
   );
 }
@@ -162,7 +174,7 @@ export function ShowAll({
   onShow: () => void;
 }) {
   return (
-    <div className={cn("flex h-9 items-center pointer-coarse:h-11", indented && "pl-6")}>
+    <div className={cn("flex h-9 items-center pointer-coarse:h-11", touchable, indented && "pl-6")}>
       <Button
         variant="ghost"
         size="sm"

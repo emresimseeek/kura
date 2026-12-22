@@ -76,7 +76,7 @@ function ReleaseForm({ release, onSaved, onClose }: ReleaseDialogProps) {
         />
         <DateField label={t("planning.release.date")} value={date} onChange={setDate} />
       </DialogBody>
-      <FormError error={save.error} />
+      <FormError error={save.error} messages={{ exists: t("planning.release.nameTaken") }} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
           {t("common.cancel")}
@@ -93,11 +93,13 @@ function ReleaseForm({ release, onSaved, onClose }: ReleaseDialogProps) {
 export function ShipReleaseDialog({
   release,
   releases,
+  onShipped,
   onClose,
 }: {
   release: Release;
   /** All of the project. The open issues can go to another planned one. */
   releases: Release[];
+  onShipped?: () => unknown;
   onClose: () => void;
 }) {
   const project = useProject();
@@ -134,6 +136,7 @@ export function ShipReleaseDialog({
           moveOpenTo: open > 0 && target !== "stay" ? target : undefined,
         });
         toast.success(t("planning.release.shipped", { name: release.name }));
+        onShipped?.();
       }}
     >
       <DateField label={t("planning.release.date")} value={date} onChange={setDate} />
