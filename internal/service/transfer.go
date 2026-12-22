@@ -353,6 +353,14 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		ID     string `db:"id"`
 	}
 	var urls []IssueURL
+	var origins []struct {
+		ID        string `db:"id"`
+		IssueID   string `db:"issue_id"`
+		URL       string `db:"url"`
+		Repo      string `db:"repo"`
+		Number    int64  `db:"number"`
+		CreatedAt int64  `db:"created_at"`
+	}
 	var pageIssues []dumpPageIssue
 	var revisions []dumpRevision
 	for _, l := range []struct {
@@ -376,6 +384,8 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&releases, `SELECT issue_id, release_id AS id FROM issue_releases WHERE kind = 'fixes' AND issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&values, `SELECT issue_id, field_id, value FROM custom_field_values WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&urls, `SELECT * FROM issue_urls WHERE issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
+		{&origins, `SELECT gi.id, gi.issue_id, gi.url, gi.number, gi.created_at, gr.name AS repo FROM git_issues gi JOIN project_repos pr ON pr.id = gi.project_repo_id
+			JOIN git_repos gr ON gr.id = pr.repo_id WHERE gi.issue_id IN (` + liveIssues + `) ORDER BY gi.id`, []any{id}},
 		// Joined, because SQLite tries all pairs of two lists.
 		{&d.Links, `SELECT l.id, l.source_id, l.target_id, l.kind, l.created_by, l.created_at
 			FROM issue_links l JOIN issues a ON a.id = l.source_id JOIN issues b ON b.id = l.target_id
@@ -480,6 +490,12 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	for _, u := range urls {
 		if is := issues[u.IssueID]; is != nil {
 			is.URLs = append(is.URLs, u)
+		}
+	}
+	// Where an issue is from. An import makes an ordinary link of it.
+	for _, g := range origins {
+		if is := issues[g.IssueID]; is != nil && !slices.ContainsFunc(is.URLs, func(u IssueURL) bool { return u.URL == g.URL }) {
+			is.URLs = append(is.URLs, IssueURL{ID: g.ID, IssueID: g.IssueID, Kind: "link", URL: g.URL, Title: g.Repo + " #" + strconv.FormatInt(g.Number, 10), CreatedAt: g.CreatedAt})
 		}
 	}
 	for _, is := range d.Issues {

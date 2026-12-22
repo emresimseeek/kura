@@ -1500,6 +1500,10 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		is.ProjectID, is.Number, is.TypeID, is.ParentID, is.StatusID, is.AssigneeID, is.StartDate, is.Rank, is.ResolvedAt, gaps, is.UpdatedAt, is.ID); err != nil {
 		return err
 	}
+	// GitHub has the say only in the project that follows it, and catches up there.
+	if err := lookAtGitHub(ctx, q, is.ID); err != nil {
+		return err
+	}
 	left, err := changeReleases(ctx, q, t.to, []string{is.ID}, func() error {
 		return q.Exec(ctx, `DELETE FROM issue_releases WHERE issue_id = ?`, is.ID)
 	})

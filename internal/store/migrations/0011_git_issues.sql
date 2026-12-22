@@ -37,8 +37,9 @@ CREATE TABLE git_issues (
   external_id BIGINT NOT NULL,
   number BIGINT NOT NULL,
   url TEXT NOT NULL,
-  -- waiting for a person, or what became of it.
-  place TEXT NOT NULL CHECK (place IN ('waiting', 'taken', 'declined', 'duplicate')),
+  -- waiting for a person, or what became of it. coming is still to be taken over, or
+  -- from a stranger while the box is full: then it has no text here.
+  place TEXT NOT NULL CHECK (place IN ('coming', 'waiting', 'taken', 'declined', 'duplicate')),
   -- What it became here. Null for a taken one says that the issue was deleted here,
   -- and the row keeps it from coming back.
   issue_id TEXT REFERENCES issues (id) ON DELETE SET NULL,
@@ -66,8 +67,14 @@ CREATE TABLE git_issues (
   -- A JSON list of names, as they were carried over last.
   labels TEXT NOT NULL DEFAULT '[]',
   milestone TEXT NOT NULL DEFAULT '',
-  -- The number of the issue above it in the same repository.
+  -- The name of its type, and a JSON list of the numbers of who is assigned. Like the
+  -- milestone they count when it becomes an issue here.
+  type_name TEXT NOT NULL DEFAULT '',
+  assignees TEXT NOT NULL DEFAULT '[]',
+  -- The number of the issue above it in the same repository, and whether that was
+  -- carried over, which happens once.
   parent_number BIGINT,
+  parent_used BOOLEAN NOT NULL DEFAULT FALSE,
   state TEXT NOT NULL CHECK (state IN ('open', 'closed')),
   -- completed, not_planned or duplicate, or empty.
   state_reason TEXT NOT NULL DEFAULT '',
@@ -108,6 +115,9 @@ CREATE TABLE git_comments (
   -- The text that waits: a new comment, or a later version of one that was taken.
   -- Null when none does, because the text is in comments then.
   waiting_body TEXT,
+  -- A hash of the text at GitHub, so that it is compared with itself and not with what
+  -- stands here.
+  digest TEXT NOT NULL DEFAULT '',
   -- Raised with every other text.
   revision BIGINT NOT NULL DEFAULT 1,
   author TEXT NOT NULL DEFAULT '',

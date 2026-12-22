@@ -709,6 +709,9 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 	}
 	if in.Ready {
 		f.ready(visible)
+		if a.Kind == "agent" {
+			f.add(notOutside)
+		}
 	}
 	switch in.Blocked {
 	case "":
@@ -2267,6 +2270,11 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 	}
 	events := make([]Event, len(ids))
 	for i, id := range ids {
+		if deletedAt != nil {
+			if err := lookAtGitHub(ctx, q, id); err != nil {
+				return err
+			}
+		}
 		events[i] = issueEvent(p, id, kind)
 	}
 	return s.record(ctx, q, a, events...)
@@ -2325,8 +2333,8 @@ func releaseAgent(ctx context.Context, q *store.Q, is *Issue) error {
 }
 
 // assignAgent follows a change of assignee. Unless its owner assigned the agent,
-// they may have to approve first. An agent that takes an issue itself is already
-// working.
+// they may have to approve first, and always when an agent chose an issue whose text is
+// by a stranger. An agent that takes an issue itself is already working.
 func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
 	if is.AssigneeID == nil || is.ResolvedAt != nil {
 		return setAgentState(ctx, q, is, "")
@@ -2335,10 +2343,14 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
 		return err
 	}
+	outside, err := fromOutside(ctx, q, is.ID)
+	if err != nil {
+		return err
+	}
 	switch {
 	case u.Kind != "agent":
 		return setAgentState(ctx, q, is, "")
-	case p.AgentApproval && a.UserID != deref(u.OwnerID):
+	case a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside):
 		if err := setAgentState(ctx, q, is, agentNeedsApproval); err != nil {
 			return err
 		}

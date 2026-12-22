@@ -1150,7 +1150,13 @@ func (s *Service) UpdateProjectRepo(ctx context.Context, a Actor, id string, in 
 			return err
 		}
 		if in.FollowsIssues != nil && *in.FollowsIssues != now.FollowsIssues {
-			return errNotReady
+			if *in.FollowsIssues {
+				if err := s.followIssues(ctx, q, &now, GitIssueChoice{State: "none"}); err != nil {
+					return err
+				}
+			} else if err := stopIssues(ctx, q, id); err != nil {
+				return err
+			}
 		}
 		if in.OpenedStatusID != nil {
 			if now.OpenedStatusID, err = repoStatus(ctx, q, now.ProjectID, *in.OpenedStatusID); err != nil {

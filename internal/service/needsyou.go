@@ -1,6 +1,10 @@
 package service
 
-import "context"
+import (
+	"context"
+
+	"github.com/emresimseeek/kura/internal/store"
+)
 
 // maxNeeds is how many entries an answer holds. The number counts all of them.
 const maxNeeds = 100
@@ -9,6 +13,15 @@ const maxNeeds = 100
 type NeedsYou struct {
 	Total int    `json:"total"`
 	Items []Need `json:"items"`
+	// GitHub is not in the total, because it is about no issue of the caller.
+	GitHub []GitNeed `json:"github" doc:"Projects in which something that strangers wrote at GitHub waits for a look. Empty for API keys"`
+}
+
+// GitNeed is what strangers wrote at GitHub and nobody decided about.
+type GitNeed struct {
+	ProjectID string `db:"project_id" json:"project_id"`
+	Issues    int    `db:"issues" json:"issues"`
+	Later     int    `db:"later" json:"later" doc:"Issues that are here, with a comment or a later text that waits"`
 }
 
 // Need is an issue that waits for the caller. It leaves the list when that is
@@ -41,7 +54,7 @@ const needsNobody = `NOT EXISTS (SELECT 1 FROM workspace_members wm JOIN users u
 // of the reasons, the most urgent and the longest waiting first. docs/api.md,
 // "Workspaces", says which ones these are.
 func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (NeedsYou, error) {
-	out := NeedsYou{Items: []Need{}}
+	out := NeedsYou{Items: []Need{}, GitHub: []GitNeed{}}
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return out, err
@@ -49,6 +62,11 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil || a.Kind != "human" {
 		return out, err
+	}
+	if a.Person() == nil {
+		if out.GitHub, err = gitNeeds(ctx, q, a, visible); err != nil {
+			return out, err
+		}
 	}
 	f := filter{args: []any{a.UserID, a.UserID}}
 	f.in("i.project_id", visible)
@@ -117,4 +135,18 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 		out.Items = append(out.Items, n)
 	}
 	return out, nil
+}
+
+// gitNeeds counts what waits in the projects that the caller can write to.
+func gitNeeds(ctx context.Context, q *store.Q, a Actor, visible []string) ([]GitNeed, error) {
+	out := []GitNeed{}
+	f := filter{args: []any{a.UserID}}
+	f.in("p.id", visible)
+	f.add("p.archived_at IS NULL")
+	f.add(levelSQL + " > 1")
+	return out, q.Select(ctx, &out, `SELECT project_id, issues, later FROM (SELECT p.id AS project_id, p.rank,
+			(SELECT COUNT(*) FROM git_issues gi JOIN project_repos pr ON pr.id = gi.project_repo_id WHERE pr.project_id = p.id AND pr.enabled AND gi.place = 'waiting') AS issues,
+			(SELECT COUNT(*) FROM git_issues gi JOIN issues i ON i.id = gi.issue_id WHERE i.project_id = p.id AND i.deleted_at IS NULL AND (gi.outside AND gi.revision > gi.accepted_revision
+				OR EXISTS (SELECT 1 FROM git_comments gc WHERE gc.git_issue_id = gi.id AND gc.waiting_body IS NOT NULL AND gc.place <> 'declined'))) AS later
+		FROM projects p `+projectJoins+` WHERE `+f.String()+`) box WHERE issues + later > 0 ORDER BY rank, project_id`, f.args...)
 }

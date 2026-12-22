@@ -233,6 +233,8 @@ type gitEtags struct {
 	// Issues and Comments are for the first page of what changed there.
 	Issues   string `json:"issues,omitempty"`
 	Comments string `json:"comments,omitempty"`
+	// IssuesOf is their question: whose issues, and since when.
+	IssuesOf string `json:"issues_of,omitempty"`
 }
 
 func (r gitRepo) etags() gitEtags { return fromJSON[gitEtags](r.EtagsRaw) }

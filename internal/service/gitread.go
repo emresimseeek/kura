@@ -45,6 +45,8 @@ type gitVisit struct {
 	known []string
 	// relist says that the complete list has to be read again soon.
 	relist bool
+	// again says that there is more to do, so the next round follows directly.
+	again bool
 	// found says that the repository itself could be read.
 	found bool
 
@@ -191,7 +193,10 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.readReleases(ctx, v); err != nil {
 		return err
 	}
-	return s.readChanges(ctx, v)
+	if err := s.readChanges(ctx, v); err != nil {
+		return err
+	}
+	return s.readIssues(ctx, v)
 }
 
 // findGitRepo makes sure that the name still means the same repository, and learns
@@ -278,6 +283,9 @@ func (s *Service) finishGitRound(ctx context.Context, v *gitVisit, failure error
 			if is.AskedAt != nil && *is.AskedAt >= v.start.UnixMilli() {
 				// It may be about something that was read already.
 				next = now.Add(gitPause)
+			}
+			if v.again {
+				next = now
 			}
 			is.NextReadAt = next.UnixMilli()
 		}

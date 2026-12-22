@@ -30,7 +30,7 @@ const projectCodeFrom = ` FROM git_changes c JOIN git_repos gr ON gr.id = c.repo
 const codeKnown = `(pr.enabled OR c.sha IS NOT NULL OR c.changed_at <= pr.known_until)`
 
 // endConnection is what an UPDATE of project_repos sets when a connection ends.
-const endConnection = `enabled = FALSE, known_until = (SELECT COALESCE(MAX(c.changed_at), 0) FROM git_changes c WHERE c.repo_id = project_repos.repo_id AND c.number IS NOT NULL)`
+const endConnection = endIssues + `, enabled = FALSE, known_until = (SELECT COALESCE(MAX(c.changed_at), 0) FROM git_changes c WHERE c.repo_id = project_repos.repo_id AND c.number IS NOT NULL)`
 
 // The newest first. What was never merged goes by when it was opened.
 const codeOrder = ` ORDER BY COALESCE(c.merged_at, c.created_at) DESC, c.id DESC`

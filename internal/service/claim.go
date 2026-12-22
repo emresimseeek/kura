@@ -104,6 +104,9 @@ func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in C
 		var f filter
 		f.add("i.project_id = ?", projectID)
 		f.ready(visible)
+		if a.Kind == "agent" {
+			f.add(notOutside)
+		}
 		if len(tried) > 0 {
 			var again filter
 			again.in("i.id", tried)
@@ -148,6 +151,8 @@ func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in C
 var (
 	errApproval = fail(http.StatusConflict, "approval_needed",
 		"In this project a person approves before an agent starts. Assign the issue to yourself, and take it when it is approved")
+	errOutside = fail(http.StatusConflict, "approval_needed",
+		"Somebody without write rights at GitHub wrote this issue. A person has to assign it to an agent, or approve that the agent takes it")
 	// errTaken stays inside ClaimNext, which goes on with another issue.
 	errTaken = fail(http.StatusConflict, "held", "Somebody else has this issue")
 )
@@ -191,6 +196,13 @@ func (s *Service) claim(ctx context.Context, a Actor, ref string, with ClaimInpu
 		mine := deref(is.AssigneeID) == a.UserID
 		if is.AssigneeID != nil && !mine {
 			return is.heldByOther(ctx, q)
+		}
+		if a.Kind == "agent" && !mine {
+			if outside, err := fromOutside(ctx, q, is.ID); err != nil {
+				return err
+			} else if outside {
+				return errOutside
+			}
 		}
 		if a.Kind == "agent" && (deref(is.AgentState) == agentNeedsApproval || (!mine && acc.Project.AgentApproval)) {
 			return errApproval
