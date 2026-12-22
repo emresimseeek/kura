@@ -1486,7 +1486,7 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in IssueInput) (IssueDetail, error) {
 	var id string
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
+		is, acc, err := s.issueToChange(ctx, q, a, ref, in)
 		if err != nil {
 			return err
 		}
@@ -1497,6 +1497,18 @@ func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in Issue
 		return IssueDetail{}, err
 	}
 	return s.Issue(ctx, a, id)
+}
+
+// issueToChange loads an issue for changeIssue. What checkParent looks at needs
+// the lock of the project, which goes before that of the issue.
+func (s *Service) issueToChange(ctx context.Context, q *store.Q, a Actor, ref string, in IssueInput) (Issue, projectAccess, error) {
+	if in.ParentID != nil || in.TypeID != nil {
+		var err error
+		if ref, err = s.lockOrder(ctx, q, a, ref); err != nil {
+			return Issue{}, projectAccess{}, err
+		}
+	}
+	return s.issue(ctx, q, a, ref, canWrite)
 }
 
 // changeIssue applies in to an issue loaded with canWrite. A change that
@@ -1932,7 +1944,8 @@ func (s *Service) MoveIssue(ctx context.Context, a Actor, ref string, in MoveInp
 
 // lockOrder makes other moves and new issues in the project of an issue wait,
 // because two that find the same place would get the same rank. The project is
-// locked before the issue, as when a sprint closes. It returns the ID.
+// locked before the issue, as when a sprint closes or a release changes. It
+// returns the ID.
 func (s *Service) lockOrder(ctx context.Context, q *store.Q, a Actor, ref string) (string, error) {
 	is, acc, err := s.issue(ctx, q, a, ref, canRead)
 	if err != nil {

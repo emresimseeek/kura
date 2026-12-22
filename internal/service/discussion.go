@@ -1171,7 +1171,7 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 			err = s.DeleteIssue(ctx, a, id, false)
 		} else {
 			err = s.DB.Tx(ctx, func(q *store.Q) error {
-				is, acc, err := s.issue(ctx, q, a, id, canWrite)
+				is, acc, err := s.issueToChange(ctx, q, a, id, change)
 				if err != nil {
 					return err
 				}
