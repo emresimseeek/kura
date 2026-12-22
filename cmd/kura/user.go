@@ -19,7 +19,10 @@ func userCommand(ctx context.Context, args []string, in io.Reader, out io.Writer
 	}
 	flags := flag.NewFlagSet("kura user "+args[0], flag.ContinueOnError)
 	flags.SetOutput(out)
-	admin := flags.Bool("admin", false, "make the new account an administrator")
+	var admin bool
+	if args[0] == "create" {
+		flags.BoolVar(&admin, "admin", false, "make the new account an administrator")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -29,7 +32,7 @@ func userCommand(ctx context.Context, args []string, in io.Reader, out io.Writer
 		email, name = rest[0], strings.Join(rest[1:], " ")
 	case args[0] == "create":
 		return errors.New("use kura user create [--admin] EMAIL NAME")
-	case len(rest) != 1 || *admin:
+	case len(rest) != 1:
 		return fmt.Errorf("use kura user %s EMAIL", args[0])
 	default:
 		email = rest[0]
@@ -46,7 +49,7 @@ func userCommand(ctx context.Context, args []string, in io.Reader, out io.Writer
 		if err != nil {
 			return err
 		}
-		if _, err := s.AddUser(ctx, name, email, password, *admin); err != nil {
+		if _, err := s.AddUser(ctx, name, email, password, admin); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "Created", email)

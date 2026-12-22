@@ -618,11 +618,12 @@ func (d *dump) writeCSV(w io.Writer) error {
 // Markdown
 
 type zipPage struct {
-	ID       string  `db:"id"`
-	ParentID *string `db:"parent_id"`
-	Title    string  `db:"title"`
-	Body     string  `db:"body"`
-	Archived bool    `db:"archived"`
+	ID        string  `db:"id"`
+	ParentID  *string `db:"parent_id"`
+	Title     string  `db:"title"`
+	Body      string  `db:"body"`
+	Archived  bool    `db:"archived"`
+	UpdatedAt int64   `db:"updated_at"`
 }
 
 var reservedNames = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
@@ -691,7 +692,7 @@ func publishedOnly(drafts bool) string {
 // form a tree of their own under _archived.
 func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string, drafts bool) (Download, error) {
 	var pages []zipPage
-	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.body, pg.archived_at IS NOT NULL AS archived FROM pages pg
+	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.body, pg.archived_at IS NOT NULL AS archived, pg.updated_at FROM pages pg
 		WHERE pg.space_id = ? AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
 		return Download{}, err
 	}
@@ -760,7 +761,7 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 				}
 				return "](" + relativeLink(from, to) + fragment
 			})
-			out, err := z.Create(from)
+			out, err := z.CreateHeader(zipHeader(from, p.UpdatedAt))
 			if err != nil {
 				return err
 			}
@@ -777,7 +778,7 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 			if err != nil {
 				return err
 			}
-			out, err := z.Create(filePaths[f.ID])
+			out, err := z.CreateHeader(zipHeader(filePaths[f.ID], f.CreatedAt))
 			if err == nil {
 				_, err = io.Copy(out, in)
 			}
@@ -789,6 +790,10 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 		return z.Close()
 	}
 	return Download{name, "application/zip", write}, nil
+}
+
+func zipHeader(name string, changed int64) *zip.FileHeader {
+	return &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.UnixMilli(changed)}
 }
 
 // Import
