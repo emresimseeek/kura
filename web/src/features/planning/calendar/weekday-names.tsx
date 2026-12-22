@@ -12,26 +12,28 @@ export function WeekdayNames({
   marked: number | undefined;
 }) {
   return (
-    <div className="sticky top-0 z-20 grid shrink-0 grid-cols-7 border-b bg-background">
-      {days.map((day) => {
-        const date = parseDay(day);
-        return (
-          <div
-            key={day}
-            className={cn(
-              "flex h-8 items-center px-2 text-xs",
-              date.getDay() !== marked && "text-muted-foreground",
-            )}
-          >
-            <span aria-hidden="true">
-              {date.toLocaleDateString(getLocale(), { weekday: "short" })}
-            </span>
-            <span className="sr-only">
-              {date.toLocaleDateString(getLocale(), { weekday: "long" })}
-            </span>
-          </div>
-        );
-      })}
+    <div className="sticky top-0 z-20 shrink-0 border-b bg-background pr-(--end) pl-[calc(var(--gutter)-1px)]">
+      <div className="grid grid-cols-7 border-x">
+        {days.map((day) => {
+          const date = parseDay(day);
+          return (
+            <div
+              key={day}
+              className={cn(
+                "flex h-9 items-center px-2 text-xs",
+                date.getDay() === marked ? "font-medium" : "text-muted-foreground",
+              )}
+            >
+              <span aria-hidden="true">
+                {date.toLocaleDateString(getLocale(), { weekday: "short" })}
+              </span>
+              <span className="sr-only">
+                {date.toLocaleDateString(getLocale(), { weekday: "long" })}
+              </span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

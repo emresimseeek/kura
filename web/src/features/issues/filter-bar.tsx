@@ -1,5 +1,5 @@
-import { ListFilter, UserRound, X } from "lucide-react";
-import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
+import { ListFilter, Search, UserRound, X } from "lucide-react";
+import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useIssues } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useMembers } from "@/api/members";
@@ -7,8 +7,9 @@ import { useReleases, useSprints } from "@/api/planning";
 import { useProjectDetail, useProjects } from "@/api/projects";
 import type { CustomField, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
+import { IconButton } from "@/components/icon-button";
 import { ColorDot } from "@/components/label-badge";
-import { Toolbar } from "@/components/layout";
+import { Actions, Toolbar } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +18,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import {
   categories,
   changeFilters,
@@ -47,6 +49,13 @@ interface IssueToolbarProps {
   without?: readonly FilterName[];
   /** The DisplayMenu. */
   display?: ReactNode;
+  /**
+   * What is in view, such as a month and the ways to another one. It leads the bar, and the tools
+   * step back to icons at its end, so that one line is enough.
+   */
+  lead?: ReactNode;
+  /** With a lead: what the screen can show beside its issues. Stands before the tools. */
+  beside?: ReactNode;
 }
 
 type ListName =
@@ -100,6 +109,10 @@ const isActive = (dimension: Dimension, filters: IssueFilters) =>
 const cleared = (dimension: Dimension) =>
   Object.fromEntries(namesOf(dimension).map((name) => [name, undefined]));
 
+/** Below the rest where there is little room, and one line to scroll where there is least. */
+const chipLine =
+  "no-scrollbar @max-xl:-mx-3 @max-xl:-my-1 order-last flex w-full flex-wrap gap-2 @max-xl:w-[calc(100%+1.5rem)] @max-xl:flex-nowrap @max-xl:overflow-x-auto @max-xl:px-3 @max-xl:py-1 @max-xl:*:shrink-0";
+
 /** The same bar on every view of issues. Which ones are shown stands left, how at the end. */
 export function IssueToolbar({
   workspaceId,
@@ -108,6 +121,8 @@ export function IssueToolbar({
   onChange,
   without = [],
   display,
+  lead,
+  beside,
 }: IssueToolbarProps) {
   const { dimensions, loading } = useDimensions(workspaceId, projectId);
   const canChoose = (dimension: Dimension) => {
@@ -124,56 +139,73 @@ export function IssueToolbar({
   const known = new Set<string>(["q", ...offered.flatMap(namesOf)]);
   const unknown = loading ? [] : Object.keys(filters).filter((name) => !known.has(name));
 
+  const chips = (
+    <>
+      {active.map((dimension) => (
+        <FilterChip
+          key={dimension.name}
+          dimension={dimension}
+          filters={filters}
+          onChange={onChange}
+        />
+      ))}
+      {unknown.length > 0 && (
+        <Chip
+          label={t("issues.filter.unknown")}
+          onRemove={() =>
+            onChange(
+              changeFilters(filters, Object.fromEntries(unknown.map((name) => [name, undefined]))),
+            )
+          }
+        >
+          <span className="pl-2 text-muted-foreground">{t("issues.filter.unknown")}</span>
+        </Chip>
+      )}
+      <Button variant="ghost" className="@max-4xl:first:pull-start" onClick={() => onChange({})}>
+        {t("issues.filter.clear")}
+      </Button>
+    </>
+  );
+
+  const count = active.length + unknown.length;
+  const search = {
+    value: filters.q ?? "",
+    onChange: (q: string | undefined) => onChange({ ...filters, q }),
+  };
+  const add = { dimensions: offered, filters, onChange };
+  const saved = { workspaceId, projectId, filters, onChange };
+
+  if (lead) {
+    return (
+      <LeadBar search={search} chips={count > 0 && chips} lead={lead}>
+        {(icon) => (
+          <>
+            {beside}
+            {icon}
+            <AddFilter {...add} count={count} quiet />
+            <SavedFilters {...saved} quiet />
+            {display}
+          </>
+        )}
+      </LeadBar>
+    );
+  }
+
   return (
     <Toolbar
       end={
         <>
-          <SavedFilters
-            workspaceId={workspaceId}
-            projectId={projectId}
-            filters={filters}
-            onChange={onChange}
-          />
+          <SavedFilters {...saved} />
           {display}
         </>
       }
     >
       <search aria-label={t("issues.filter.label")} className="contents">
-        <SearchInput value={filters.q ?? ""} onChange={(q) => onChange({ ...filters, q })} />
-        <AddFilter dimensions={offered} filters={filters} onChange={onChange} />
+        <SearchInput {...search} />
+        <AddFilter {...add} />
         {hasFilters(filters) && (
-          // Below the rest where there is little room, and one line to scroll where there is least.
-          <div className="no-scrollbar @max-xl:-mx-3 @max-xl:-my-1 order-last flex w-full flex-wrap gap-2 @max-xl:w-[calc(100%+1.5rem)] @max-xl:flex-nowrap @max-xl:overflow-x-auto @max-xl:px-3 @max-xl:py-1 @max-xl:*:shrink-0 @4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:flex-1">
-            {active.map((dimension) => (
-              <FilterChip
-                key={dimension.name}
-                dimension={dimension}
-                filters={filters}
-                onChange={onChange}
-              />
-            ))}
-            {unknown.length > 0 && (
-              <Chip
-                label={t("issues.filter.unknown")}
-                onRemove={() =>
-                  onChange(
-                    changeFilters(
-                      filters,
-                      Object.fromEntries(unknown.map((name) => [name, undefined])),
-                    ),
-                  )
-                }
-              >
-                <span className="pl-2 text-muted-foreground">{t("issues.filter.unknown")}</span>
-              </Chip>
-            )}
-            <Button
-              variant="ghost"
-              className="@max-4xl:first:pull-start"
-              onClick={() => onChange({})}
-            >
-              {t("issues.filter.clear")}
-            </Button>
+          <div className={cn(chipLine, "@4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:flex-1")}>
+            {chips}
           </div>
         )}
       </search>
@@ -424,6 +456,77 @@ function SearchInput({ value, onChange }: TypedInputProps) {
   );
 }
 
+/** The bar of a screen that has a time in view: first that, then the tools as icons. */
+function LeadBar({
+  lead,
+  search: { value, onChange },
+  chips,
+  children,
+}: {
+  lead: ReactNode;
+  search: TypedInputProps;
+  /** The filters in use, or false without any. */
+  chips: ReactNode;
+  /** The tools, around the icon that opens the search. */
+  children: (searchIcon: ReactNode) => ReactNode;
+}) {
+  // The field stays open while it holds something. It stands before the tools, or below them where
+  // there is little room.
+  const [asked, setAsked] = useState(false);
+  const [text, setText] = useTypedText(value, onChange);
+  const icon = useRef<HTMLButtonElement>(null);
+  const open = asked || text !== "";
+  const close = () => {
+    setText("");
+    setAsked(false);
+  };
+  return (
+    <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-(--gutter) py-2 @4xl:gap-x-4">
+      {lead}
+      <search aria-label={t("issues.filter.label")} className="contents">
+        {open && (
+          <SearchField
+            // It was asked for with a click just before.
+            autoFocus={asked}
+            label={t("issues.filter.search")}
+            value={text}
+            onChange={setText}
+            onBlur={() => setAsked(false)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.stopPropagation();
+              close();
+              // Where it is wide, the icon comes back only when the field has gone.
+              requestAnimationFrame(() => icon.current?.focus());
+            }}
+            className="@max-5xl:order-last @5xl:ml-auto @max-5xl:w-full @5xl:w-60"
+          />
+        )}
+        <Actions className={cn("@max-xl:gap-0", open && "@5xl:ml-0")}>
+          {children(
+            <IconButton
+              ref={icon}
+              size="icon"
+              label={t("issues.filter.search")}
+              aria-expanded={open}
+              className={cn(open && inUse, open && "@5xl:hidden")}
+              // The field keeps the focus until the click, which would open it again otherwise.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => (open ? close() : setAsked(true))}
+            >
+              <Search aria-hidden="true" />
+            </IconButton>,
+          )}
+        </Actions>
+        {chips && <div className={chipLine}>{chips}</div>}
+      </search>
+    </div>
+  );
+}
+
+/** A tool that changes what is shown right now, as strong as a chosen view. */
+const inUse = "relative bg-foreground/10 dark:bg-foreground/20";
+
 function TypedInput({
   value,
   onChange,
@@ -463,7 +566,14 @@ function AddFilter({
   dimensions,
   filters,
   onChange,
-}: FilterControlProps & { dimensions: Dimension[] }) {
+  count = 0,
+  quiet = false,
+}: FilterControlProps & {
+  dimensions: Dimension[];
+  /** How many filters are in use. Only the icon alone says it, the button has the chips beside it. */
+  count?: number;
+  quiet?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState<string>();
   const dimension = dimensions.find((item) => item.name === name);
@@ -478,10 +588,23 @@ function AddFilter({
       }}
     >
       <PopoverTrigger asChild>
-        <Button variant="outline">
-          <ListFilter aria-hidden="true" />
-          {label}
-        </Button>
+        {quiet ? (
+          <IconButton
+            size="icon"
+            label={count > 0 ? t("issues.filter.inUse", { count }) : label}
+            className={cn(count > 0 && inUse)}
+          >
+            <ListFilter aria-hidden="true" />
+            {count > 0 && (
+              <span className="absolute top-1 right-1 size-2 rounded-full bg-primary ring-2 ring-background" />
+            )}
+          </IconButton>
+        ) : (
+          <Button variant="outline">
+            <ListFilter aria-hidden="true" />
+            {label}
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent align="start" className="w-60 p-0" aria-label={dimension?.label ?? label}>
         {dimension ? (

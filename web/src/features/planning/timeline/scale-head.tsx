@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { headHeight, titleWidth } from "./layout";
@@ -31,10 +32,13 @@ export function ScaleHead({
   today,
   left,
   issues,
+  children,
 }: ScaleProps & {
   /** The first pixel that is in view. */
   left: number;
   issues: number;
+  /** The line below the days. */
+  children?: ReactNode;
 }) {
   const place = ({ start, end }: Period) => ({
     left: (start - from) * dayWidth,
@@ -48,44 +52,54 @@ export function ScaleHead({
     return at + 8 >= left && (zoom === "quarters" || Math.abs(at + 15 - middle) > 22);
   });
   return (
-    <div className="sticky top-0 z-20 flex shrink-0 bg-background" style={{ height: headHeight }}>
-      <div className="sticky left-0 z-10 flex w-(--names) shrink-0 items-end truncate border-r border-b bg-background pr-3 pb-1 pl-(--gutter) @xl:pl-3 text-muted-foreground text-xs tabular-nums leading-5">
-        {issues > 0 && t("planning.timeline.count", { count: issues })}
+    <div className="sticky top-0 z-20 flex shrink-0 bg-background">
+      <div className="sticky left-0 z-10 flex w-(--names) shrink-0 items-end gap-2 border-r border-b bg-background pr-[11px] pb-1.5 pl-(--gutter) text-muted-foreground text-xs leading-5">
+        <span className="min-w-0 flex-1 truncate tabular-nums">
+          {issues > 0 && t("planning.timeline.count", { count: issues })}
+        </span>
+        <span className="w-16 shrink-0 text-right @max-xl:hidden">{t("issues.field.due")}</span>
       </div>
-      <div aria-hidden="true" className="relative flex-1 overflow-clip border-b">
-        {upper.map((period) => {
-          const name =
-            zoom === "quarters"
-              ? t("planning.timeline.quarterName", quarterOf(period.start))
-              : monthAndYear(period.start);
-          const at = place(period);
-          return (
-            <span
+      <div className="min-w-0 flex-1">
+        <div
+          aria-hidden="true"
+          className="relative overflow-clip border-b"
+          style={{ height: headHeight }}
+        >
+          {upper.map((period) => {
+            const name =
+              zoom === "quarters"
+                ? t("planning.timeline.quarterName", quarterOf(period.start))
+                : monthAndYear(period.start);
+            const at = place(period);
+            return (
+              <span
+                key={period.start}
+                className="absolute top-0 h-6 border-l text-sm leading-6"
+                style={at}
+              >
+                {/* Stays in view until the next one comes too close to read it. */}
+                {at.left + at.width - Math.max(left, at.left) >= titleWidth(name) + 16 && (
+                  <span className="sticky left-(--names) inline-block whitespace-nowrap px-2 font-medium">
+                    {name}
+                  </span>
+                )}
+              </span>
+            );
+          })}
+          {shown.map((period) => (
+            <LowerTick
               key={period.start}
-              className="absolute top-0 h-6 border-l text-xs leading-6"
-              style={at}
-            >
-              {/* Stays in view until the next one comes too close to read it. */}
-              {at.left + at.width - Math.max(left, at.left) >= titleWidth(name) + 16 && (
-                <span className="sticky left-(--names) inline-block whitespace-nowrap px-2 font-medium">
-                  {name}
-                </span>
-              )}
-            </span>
-          );
-        })}
-        {shown.map((period) => (
-          <LowerTick
-            key={period.start}
-            zoom={zoom}
-            period={period}
-            style={place(period)}
-            today={today}
-          />
-        ))}
-        {zoom === "months" && (
-          <TodayMark className="absolute bottom-0.5 -translate-x-1/2" left={middle} day={today} />
-        )}
+              zoom={zoom}
+              period={period}
+              style={place(period)}
+              today={today}
+            />
+          ))}
+          {zoom === "months" && (
+            <TodayMark className="absolute bottom-0.5 -translate-x-1/2" left={middle} day={today} />
+          )}
+        </div>
+        {children}
       </div>
       {zoom === "quarters" && (
         // The names of the months need the line of days, so the mark stands on the edge.

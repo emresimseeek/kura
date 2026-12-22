@@ -21,31 +21,19 @@ export function DateNav({ onPrevious, onToday, onNext, labels, todayInView }: Da
   useShortcut("showToday", onToday);
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset is for the fields of a form
-    <div role="group" aria-label={labels.group} className="flex shrink-0 *:focus-visible:z-10">
-      <IconButton
-        variant="outline"
-        size="icon"
-        label={labels.previous}
-        className="rounded-r-none"
-        onClick={onPrevious}
-      >
+    <div role="group" aria-label={labels.group} className="flex shrink-0">
+      <IconButton size="icon" label={labels.previous} onClick={onPrevious}>
         <ChevronLeft aria-hidden="true" />
       </IconButton>
       <Button
-        variant="outline"
+        variant="ghost"
         aria-keyshortcuts={ariaKeys("showToday")}
-        className={cn("rounded-none border-x-0 px-3", todayInView && "text-muted-foreground")}
+        className={cn("px-2", todayInView && "text-muted-foreground")}
         onClick={onToday}
       >
         {t("planning.today")}
       </Button>
-      <IconButton
-        variant="outline"
-        size="icon"
-        label={labels.next}
-        className="rounded-l-none"
-        onClick={onNext}
-      >
+      <IconButton size="icon" label={labels.next} className="@max-3xl:pull-end" onClick={onNext}>
         <ChevronRight aria-hidden="true" />
       </IconButton>
     </div>

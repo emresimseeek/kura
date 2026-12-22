@@ -72,13 +72,17 @@ All notable changes are listed here. The format follows
   edges, with the mouse, a finger or the keyboard. A board stands where you left it when an issue
   closes and when you come back, and its columns always fill the width.
 - The calendar fills the window and shows as many issues on a day as fit, the others in a list of
-  the day. It has a small month to jump with, a list of issues without a date to drag onto a day,
-  sprints and releases above their days, and a click on a day creates an issue there. Arrows, T, M
-  and W work in it. On a phone the week is a list by day and the month shows one day below it.
-- The timeline is new: titles in a column as wide as you like, days and months above that stay,
-  bars with their title and the progress of what is below them, epics as brackets that fold, an
-  arrow to bars out of sight, and a zoom from weeks to quarters that keeps the day under the pointer
-  in place (Ctrl and the wheel, or two fingers).
+  the day. Bars have the color and icon of the status, the key and the person, and finished ones
+  step back. The title opens a small month to jump with, and a list beside the days has the issues
+  without a date to drag onto one. Sprints and releases stand above their days, epics show when
+  Display says so, and a click on a day creates an issue there. A week has a row for each person
+  when several have work in it. Arrows, T, M and W work in it. On a phone the week is a list by
+  day and the month shows one day below it.
+- The timeline is new: a table with type, key, title, status and due date, as wide as you like,
+  beside bars in the color of the status with the person and the progress of what is below them.
+  Days, months, sprints and releases above them stay, epics fold, an arrow leads to bars out of
+  sight, and a zoom from weeks to quarters keeps the day under the pointer in place (Ctrl and the
+  wheel, or two fingers).
 - Which of several toggles or tabs is chosen can be seen at once, in the dark too.
 
 ### Fixed

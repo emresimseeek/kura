@@ -32,7 +32,7 @@ import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Toggle } from "@/components/ui/toggle";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   CutOffNotice,
   DisplayMenu,
@@ -51,23 +51,28 @@ import { useWidth } from "@/hooks/use-width";
 import { t } from "@/i18n";
 import { formatNumber, parseDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
+import { cn } from "@/lib/utils";
 import type { DayContext } from "../calendar/day-cell";
 import { MonthList, WeekList } from "../calendar/day-list";
 import { type DragData, DraggedEntry, focusName, rangeText } from "../calendar/entry";
 import { MonthView } from "../calendar/month-view";
 import { Nothing } from "../calendar/nothing";
 import { dayAfter, PeriodTitle, turned, type View, weeksOf } from "../calendar/period";
-import { SmallMonth, Undated } from "../calendar/side";
+import { PeriodButton } from "../calendar/period-button";
+import { Undated } from "../calendar/side";
 import { WeekView } from "../calendar/week-view";
 import { daySpan, nearestDay, weekBars } from "../calendar-model";
 import { DateNav } from "../date-nav";
 import { type DateChange, DatesDialog } from "../dates-dialog";
+import { TimeLead } from "../time-lead";
 import { type Mode, shifted } from "../timeline-model";
 
 const storedView = persisted<string>("calendar-view", "");
 const storedSide = persisted("calendar-side", true);
 const showDone = persisted("calendar-done", true);
 const showPlans = persisted("calendar-plans", true);
+/** An epic runs for weeks above the issues that are its content, so it shows only when asked for. */
+const showEpics = persisted("calendar-epics", false);
 
 /** The widths of the content area from which there is a grid, and room for a column beside it. */
 const gridWidth = 576;
@@ -119,6 +124,7 @@ export default function CalendarRoute() {
     (storedView.use() || (wide || width === 0 ? "month" : "week")) === "week" ? "week" : "month";
   const sideOpen = storedSide.use();
   const sideFits = width >= sideWidth;
+  const sideShown = sideFits && sideOpen;
   const [sheet, setSheet] = useState(false);
   const done = showDone.use();
   const plans = showPlans.use();
@@ -136,6 +142,9 @@ export default function CalendarRoute() {
   const keysId = useId();
 
   const { filters, setFilters } = useIssueFilters();
+  // Whoever filters by type wants to see that type.
+  const epics = showEpics.use();
+  const withEpics = epics || filters.type_id !== undefined;
   const issues = useIssues(workspace.id, calendarQuery(project, filters));
   const allSprints = useSprints(project.sprints_enabled ? project.id : undefined).data;
   const allReleases = useReleases(project.id).data;
@@ -157,12 +166,15 @@ export default function CalendarRoute() {
 
   const loaded = issues.data?.items;
   const { dated, undated } = useMemo(() => {
-    const all = loaded ?? [];
+    const above = new Set(
+      project.types.filter((type) => type.level === "epic").map((type) => type.id),
+    );
+    const all = (loaded ?? []).filter((issue) => withEpics || !above.has(issue.type_id));
     return {
       dated: all.filter((issue) => daySpan(issue) && (done || issue.resolved_at === null)),
       undated: all.filter((issue) => !daySpan(issue) && issue.resolved_at === null),
     };
-  }, [loaded, done]);
+  }, [loaded, done, withEpics, project.types]);
   /** The issues that touch the days on screen, and those of each day. */
   const { visible, byDay } = useMemo(() => {
     const shown = dated.filter((issue) => {
@@ -309,6 +321,7 @@ export default function CalendarRoute() {
   const sideList = (draggable: boolean) => (
     <Undated
       issues={undated}
+      filtered={hasFilters(filters)}
       status={status}
       writable={writable}
       draggable={draggable}
@@ -316,60 +329,74 @@ export default function CalendarRoute() {
     />
   );
 
-  const head = (
-    <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-3 @max-xl:border-b @max-xl:bg-background @max-xl:px-(--gutter) @max-xl:py-3 @xl:pb-4">
-      <h2 className="mr-auto min-w-0 truncate text-xl leading-8" aria-live="polite">
-        <PeriodTitle
-          from={view === "month" ? cursor : first}
-          to={view === "month" ? cursor : last}
-          short={!wide}
+  const undatedSwitch = (
+    <Tooltip>
+      {/* The state of the tooltip would take the place of that of the toggle. */}
+      <TooltipTrigger asChild>
+        <span className="flex">
+          <Toggle
+            // The same surface as the search and the filter beside it have when they are in use.
+            className="gap-1.5 border-0 px-2 data-[state=off]:text-foreground data-[state=on]:bg-foreground/10 dark:data-[state=on]:bg-foreground/20"
+            pressed={sideFits ? sideOpen : sheet}
+            aria-label={t("planning.calendar.showUndated")}
+            onPressedChange={(next) => (sideFits ? storedSide.set(next) : setSheet(next))}
+          >
+            <CalendarOff aria-hidden="true" />
+            {/* The open list says the number itself. */}
+            {!sideShown && undated.length > 0 && (
+              <span className="text-muted-foreground tabular-nums">
+                {formatNumber(undated.length)}
+              </span>
+            )}
+          </Toggle>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{t("planning.calendar.showUndated")}</TooltipContent>
+    </Tooltip>
+  );
+  const [from, to] = view === "month" ? [cursor, cursor] : [first, last];
+  const lead = (
+    <TimeLead
+      title={
+        <PeriodButton
+          day={cursor}
+          today={today}
+          weekStartsOn={weekStartsOn}
+          hasIssues={(day) => busy.has(day)}
+          shown={view === "week" ? [first, last] : undefined}
+          onSelect={goTo}
+        >
+          {/* A week in two months has two names, which are short so that the arrows stay in place. */}
+          <PeriodTitle from={from} to={to} short={from.slice(0, 7) !== to.slice(0, 7)} />
+        </PeriodButton>
+      }
+      nav={
+        <DateNav
+          labels={{
+            group: t("planning.calendar.time"),
+            previous: t(
+              view === "month"
+                ? "planning.calendar.previousMonth"
+                : "planning.calendar.previousWeek",
+            ),
+            next: t(
+              view === "month" ? "planning.calendar.nextMonth" : "planning.calendar.nextWeek",
+            ),
+          }}
+          todayInView={inView(today)}
+          onPrevious={() => goTo(turned(cursor, view, -1))}
+          onToday={() => goTo(today)}
+          onNext={() => goTo(turned(cursor, view, 1))}
         />
-      </h2>
-      <div className="flex items-center gap-2 @max-2xl:order-last @max-2xl:w-full @max-2xl:justify-between">
-        <Toggle
-          variant="outline"
-          pressed={sideFits ? sideOpen : sheet}
-          title={t("planning.calendar.showUndated")}
-          onPressedChange={(next) => (sideFits ? storedSide.set(next) : setSheet(next))}
-        >
-          <CalendarOff aria-hidden="true" />
-          {t("planning.calendar.undated")}
-          {undated.length > 0 && (
-            <span className="font-normal text-muted-foreground tabular-nums">
-              {formatNumber(undated.length)}
-            </span>
-          )}
-        </Toggle>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          spacing={0}
-          value={view}
-          onValueChange={(next) => next && setView(next as View)}
-          aria-label={t("planning.calendar.view")}
-        >
-          <ToggleGroupItem value="month" className="px-3!">
-            {t("planning.calendar.month")}
-          </ToggleGroupItem>
-          <ToggleGroupItem value="week" className="px-3!">
-            {t("planning.calendar.week")}
-          </ToggleGroupItem>
-        </ToggleGroup>
-      </div>
-      <DateNav
-        labels={{
-          group: t("planning.calendar.time"),
-          previous: t(
-            view === "month" ? "planning.calendar.previousMonth" : "planning.calendar.previousWeek",
-          ),
-          next: t(view === "month" ? "planning.calendar.nextMonth" : "planning.calendar.nextWeek"),
-        }}
-        todayInView={inView(today)}
-        onPrevious={() => goTo(turned(cursor, view, -1))}
-        onToday={() => goTo(today)}
-        onNext={() => goTo(turned(cursor, view, 1))}
-      />
-    </div>
+      }
+      view={view}
+      views={[
+        { value: "month", label: t("planning.calendar.month") },
+        { value: "week", label: t("planning.calendar.week") },
+      ]}
+      label={t("planning.calendar.view")}
+      onView={setView}
+    />
   );
   const nothing = loaded && (
     <Nothing
@@ -382,7 +409,7 @@ export default function CalendarRoute() {
       onGoTo={goTo}
       onClear={() => setFilters({})}
       onOpenList={
-        undated.length > 0 && !(sideFits && sideOpen)
+        undated.length > 0 && !sideShown
           ? () => (sideFits ? storedSide.set(true) : setSheet(true))
           : undefined
       }
@@ -407,8 +434,10 @@ export default function CalendarRoute() {
         projectId={project.id}
         filters={filters}
         onChange={setFilters}
+        lead={lead}
+        beside={undatedSwitch}
         display={
-          <DisplayMenu>
+          <DisplayMenu quiet>
             <DisplaySwitch
               label={t("planning.calendar.showDone")}
               checked={done}
@@ -418,6 +447,11 @@ export default function CalendarRoute() {
               label={t("planning.calendar.showPlans")}
               checked={plans}
               onChange={showPlans.set}
+            />
+            <DisplaySwitch
+              label={t("planning.calendar.showEpics")}
+              checked={epics}
+              onChange={showEpics.set}
             />
           </DisplayMenu>
         }
@@ -451,38 +485,29 @@ export default function CalendarRoute() {
           setOver(undefined);
         }}
       >
-        <div ref={area} className="flex min-h-0 flex-1 gap-6 @xl:p-(--gutter)">
-          {sideFits && sideOpen && (
-            <aside
-              aria-label={t("planning.calendar.showUndated")}
-              className="flex w-52 shrink-0 flex-col gap-4"
-            >
-              <SmallMonth
-                day={cursor}
-                today={today}
-                weekStartsOn={weekStartsOn}
-                hasIssues={(day) => busy.has(day)}
-                shown={view === "week" ? [first, last] : undefined}
-                onSelect={goTo}
-              />
-              {loaded && sideList(true)}
-            </aside>
-          )}
+        <div ref={area} className="flex min-h-0 flex-1">
           <div className="flex min-w-0 flex-1 flex-col">
-            {wide && head}
             {issues.isError ? (
               <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />
             ) : width === 0 ? null : wide ? (
               <div className="relative flex min-h-0 flex-1 flex-col">
                 <div
                   key={view}
-                  className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain rounded-lg border"
+                  className={cn(
+                    "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain",
+                    // The days end on the edge of the bar above, or at the list beside them.
+                    sideShown ? "[--end:0px]" : "[--end:calc(var(--gutter)-1px)]",
+                  )}
                 >
                   {view === "month" ? (
                     <MonthView
                       weeks={weeks}
                       month={parseDay(cursor).getMonth()}
                       pinned={pinned}
+                      onWeek={(day) => {
+                        setView("week");
+                        setCursor(day);
+                      }}
                       {...shown}
                     />
                   ) : (
@@ -493,8 +518,6 @@ export default function CalendarRoute() {
               </div>
             ) : (
               <ScrollArea>
-                {/* A window that is low, such as a phone on its side, needs the room for the days. */}
-                <div className="sticky top-0 z-30 [@media(height<32rem)]:static">{head}</div>
                 {nothing}
                 {issues.isPending ? (
                   <ListSkeleton />
@@ -512,6 +535,14 @@ export default function CalendarRoute() {
               </ScrollArea>
             )}
           </div>
+          {sideShown && (
+            <aside
+              aria-label={t("planning.calendar.undated")}
+              className="flex w-80 shrink-0 flex-col px-(--gutter) pb-4"
+            >
+              {loaded && sideList(true)}
+            </aside>
+          )}
         </div>
         {createPortal(
           <DragOverlay dropAnimation={null}>
@@ -522,7 +553,7 @@ export default function CalendarRoute() {
           document.body,
         )}
         <Sheet open={sheet && !sideFits} onOpenChange={setSheet}>
-          <SheetContent side="left" className="gap-0" aria-describedby={undefined}>
+          <SheetContent side="right" className="gap-0" aria-describedby={undefined}>
             <SheetHeader className="sr-only">
               <SheetTitle>{t("planning.calendar.undated")}</SheetTitle>
             </SheetHeader>

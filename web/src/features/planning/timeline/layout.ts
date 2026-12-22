@@ -5,9 +5,11 @@ import type { Row } from "./rows";
 // The measures of the timeline in pixels.
 
 export const headHeight = 48;
-export const rowHeight = 40;
+/** The line of sprints and releases below the days. */
+export const plansHeight = 32;
+export const rowHeight = 32;
 export const introHeight = 168;
-export const barHeight = 28;
+export const barHeight = 22;
 /** So narrow a bar can still be seen and taken. */
 export const narrowestBar = 10;
 
@@ -17,8 +19,8 @@ export const heightOf = (row: Row) => (row.kind === "intro" ? introHeight : rowH
 export const topOf = (rows: Row[], index: number) =>
   index * rowHeight + (index > 0 && rows[0]?.kind === "intro" ? introHeight - rowHeight : 0);
 
-export const namesLimits = { min: 200, max: 560, standard: 360 };
-export const namesStore = persisted<number>("timeline-names", namesLimits.standard);
+export const namesLimits = { min: 240, max: 760, standard: 520 };
+export const namesStore = persisted<number>("timeline-table", namesLimits.standard);
 
 /** The width of the names in a box: as chosen, but at most half of it, and less on a phone. */
 export function namesWidth(chosen: number, box: number): number {

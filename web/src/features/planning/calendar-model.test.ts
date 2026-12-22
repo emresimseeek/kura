@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Issue } from "@/api/types";
-import { fitBars, nearestDay, weekBars } from "./calendar-model";
+import { fitBars, nearestDay, weekBars, weekHeights, weekPeople, weekRows } from "./calendar-model";
 
 const week = [21, 22, 23, 24, 25, 26, 27].map((day) => `2026-12-${day}`);
 
@@ -44,6 +44,41 @@ test("counts what does not fit on a day", () => {
   expect(some.hidden).toEqual([0, 2, 0, 0, 0, 0, 0]);
   const top = fitBars(weekBars(issues, week, "4"), 7, 3);
   expect(top.shown.map(({ issue }) => issue.number)).toEqual([4, 1]);
+});
+
+test("gives people rows of their own only when several have work", () => {
+  const of = (number: number, assignee_id: string | null, day = "2026-12-22") => ({
+    ...issue(number, day),
+    assignee_id,
+  });
+  const names = (id: string) => ({ a: "Ada", b: "Bo", c: "Cem" })[id] ?? "";
+  // One person with something that nobody has yet is no reason for names.
+  expect(weekPeople([of(1, "a"), of(2, "a"), of(3, null)], week, names)).toBeNull();
+  // Neither is somebody whose work lies in another week.
+  expect(weekPeople([of(1, "a"), of(2, "b", "2027-01-12")], week, names)).toBeNull();
+  const rows = weekPeople(
+    [of(1, null), of(2, "c"), of(3, "b"), of(4, "a"), of(5, "a")],
+    week,
+    names,
+  );
+  expect(rows?.map(({ id, bars }) => [id, bars.length])).toEqual([
+    ["a", 2],
+    ["b", 1],
+    ["c", 1],
+    [null, 1],
+  ]);
+});
+
+test("shares the height of a month by what is in its weeks", () => {
+  // Everything fits, so all weeks are the same.
+  expect(weekHeights([60, 60, 60, 60], 400, 80)).toEqual([100, 100, 100, 100]);
+  // A full week takes what the others can spare, and the sum stays.
+  const heights = weekHeights([180, 60, 60, 60], 400, 80);
+  expect(heights[0]).toBeGreaterThan(150);
+  expect(Math.min(...heights)).toBeGreaterThanOrEqual(80);
+  expect(heights.reduce((all, height) => all + height, 0)).toBeCloseTo(400);
+  // Rows that are left over go to the weeks that hide some.
+  expect(weekRows([1, 6, 2, 0], 4 * 30 + 9 * 20, 30, 20)).toEqual([1, 5, 2, 1]);
 });
 
 test("finds the closest day with an issue, later ones first", () => {

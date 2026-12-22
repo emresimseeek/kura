@@ -120,7 +120,7 @@ export function DayNumber({
       aria-hidden="true"
       className={cn(
         "flex shrink-0 items-center rounded-full px-1 font-medium tabular-nums",
-        large ? "h-6 min-w-6 text-sm" : "h-5.5 min-w-5.5 text-xs",
+        large ? "h-6 min-w-6 text-sm" : "h-6 min-w-6 text-xs",
         outside && "font-normal text-muted-foreground",
         today && "justify-center bg-primary text-primary-foreground",
       )}
@@ -150,21 +150,21 @@ const markName = "truncate @max-[7rem]:sr-only";
 const markClass =
   "pointer-events-auto relative z-10 flex min-w-0 items-center gap-1 rounded-sm text-muted-foreground text-xs hover:text-foreground";
 
-/** The thin line of a sprint above its days. Several at once lie below each other. */
+/** The thin line of a sprint below the numbers of its days. Several at once lie above each other. */
 export function SprintLine({ piece, row }: { piece: SprintPiece; row: number }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "pointer-events-none z-10 h-0.5 self-start",
-        piece.sprint.state === "active" ? "bg-foreground/40" : "bg-foreground/15",
+        "pointer-events-none z-10 h-0.5 self-end",
+        piece.sprint.state === "active" ? "bg-foreground/25" : "bg-foreground/12",
         !piece.before && "ml-1 rounded-l-full",
         !piece.after && "mr-1 rounded-r-full",
       )}
       style={{
         gridColumn: `${piece.from + 1} / ${piece.to + 2}`,
         gridRow: row,
-        marginTop: piece.lane * 3,
+        marginBottom: 2 + piece.lane * 3,
       }}
     />
   );
@@ -190,7 +190,16 @@ export function SprintMark({ sprint, className }: { sprint: Sprint; className?: 
   );
 }
 
-export function ReleaseMark({ release, className }: { release: Release; className?: string }) {
+export function ReleaseMark({
+  release,
+  short,
+  className,
+}: {
+  release: Release;
+  /** Another one is so close that there is no room for the name. */
+  short?: boolean;
+  className?: string;
+}) {
   const workspace = useWorkspace();
   const project = useProject();
   const label = t(
@@ -203,10 +212,15 @@ export function ReleaseMark({ release, className }: { release: Release; classNam
       params={{ slug: workspace.slug, projectKey: project.key, releaseId: release.id }}
       title={label}
       aria-label={label}
-      className={cn(markClass, release.state === "planned" && "text-foreground", className)}
+      className={cn(
+        markClass,
+        "h-5 border bg-background px-1.5 hover:border-foreground/40",
+        release.state === "planned" && "font-medium text-foreground",
+        className,
+      )}
     >
       <Package aria-hidden="true" className="size-3 shrink-0" />
-      <span className={markName}>{release.name}</span>
+      <span className={short ? "sr-only" : markName}>{release.name}</span>
     </Link>
   );
 }

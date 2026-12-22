@@ -323,8 +323,27 @@ test("plans an issue without a date by dropping it on a day", async ({ page, api
     .toMatchObject({ start_date: day, due_date: day });
   await expect(page.getByRole("button", { name: /Order new cups/ })).toBeVisible();
   // A click on the free part of a day opens the form with that day.
-  await page.locator(`[data-day-button="${day}"]`).click({ position: { x: 60, y: 90 } });
+  await page.locator(`[data-day-button="${day}"]`).click({ position: { x: 60, y: 60 } });
   await expect(page.getByRole("dialog", { name: "New issue" })).toBeVisible();
+});
+
+test("gives everybody a row in a week that several have work in", async ({ page, api }) => {
+  const project = await api.createProject();
+  const me = await api.get<{ id: string }>("/me");
+  const today = new Date().toISOString().slice(0, 10);
+  await api.createIssue(project, "Repair the roaster", { due_date: today, assignee_id: me.id });
+  await page.goto(view(project, "calendar"));
+  await page.getByRole("radio", { name: "Week", exact: true }).click();
+  await expect(page.getByRole("button", { name: /Repair the roaster/ })).toBeVisible();
+  const row = (name: string) => page.getByRole("heading", { level: 3, name });
+  await expect(row(admin.name)).toHaveCount(0);
+  await api.createIssue(project, "Order new cups", { due_date: today });
+  await expect(row(admin.name)).toBeVisible();
+  await expect(row("Unassigned")).toBeVisible();
+  // The icon of the filter says that one is in use.
+  await page.goto(`${view(project, "calendar")}?filters=priority%3Dhigh`);
+  await expect(page.getByRole("button", { name: "Filter, 1 in use" })).toBeVisible();
+  await expect(row("Unassigned")).toHaveCount(0);
 });
 
 test("shows finished issues on the timeline only when asked", async ({ page, api }) => {

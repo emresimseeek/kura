@@ -1,8 +1,8 @@
 import { ArrowLeft, ArrowRight, CalendarCog, ChevronDown, ChevronRight } from "lucide-react";
 import { type CSSProperties, memo, type PointerEvent } from "react";
-import type { IssueType, Status } from "@/api/types";
+import type { IssueType, Person, Status } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
-import { IssueTypeIcon } from "@/components/issue-icons";
+import { IssueTypeIcon, StatusIcon } from "@/components/issue-icons";
 import { PanelLink } from "@/features/issues";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -10,7 +10,7 @@ import type { Mode } from "../timeline-model";
 import { Bar } from "./bar";
 import { rowHeight } from "./layout";
 import type { IssueRow } from "./rows";
-import { type Span, spanText } from "./scale";
+import { dayAndMonth, type Span, spanText } from "./scale";
 
 /** What the rows can do. It stays the same object, so that only rows that change are drawn. */
 export interface RowActions {
@@ -36,6 +36,8 @@ interface TimelineRowProps {
   nested: boolean;
   type: IssueType | undefined;
   status: Status | undefined;
+  /** Who does it. */
+  person: Person | undefined;
   /** Where the bar is now, while it is moved or before it is set. */
   span: Span | null;
   dragged: boolean;
@@ -46,17 +48,13 @@ interface TimelineRowProps {
   today: number;
   /** The side on which the bar is out of view. */
   hidden: "left" | "right" | null;
-  /** There is no room for the title beside the bar. */
-  tight: boolean;
-  /** It blocks another issue, and the line to that one begins at its end. */
-  blocks: boolean;
   writable: boolean;
   keysId: string;
   actions: RowActions;
 }
 
 export const TimelineRow = memo(function TimelineRow(props: TimelineRowProps) {
-  const { row, index, count, top, type, status, span, from, dayWidth, today, writable } = props;
+  const { row, index, count, top, status, span, from, dayWidth, today, writable } = props;
   const { dragged, suggested, hidden, actions } = props;
   const { issue } = row;
   const own = span !== null && !suggested;
@@ -71,7 +69,12 @@ export const TimelineRow = memo(function TimelineRow(props: TimelineRowProps) {
       style={{ top, height: rowHeight }}
     >
       <NameCell {...props} />
-      <div className="relative flex min-w-0 flex-1 border-border/60 border-b group-hover/row:bg-muted/50">
+      <div
+        className={cn(
+          "relative flex min-w-0 flex-1 border-border/60 border-b group-hover/row:bg-muted/50",
+          row.parent && "bg-foreground/4",
+        )}
+      >
         {own && (
           <Bar
             issue={issue}
@@ -80,13 +83,11 @@ export const TimelineRow = memo(function TimelineRow(props: TimelineRowProps) {
             dates={spanText(span, today)}
             left={(span[0] - from) * dayWidth}
             width={(span[1] - span[0] + 1) * dayWidth}
-            bracket={type?.level === "epic"}
+            days={span[1] - span[0] + 1}
+            person={props.person}
             movable={writable && !row.derived}
             late={!row.derived && issue.resolved_at === null && span[1] < today}
             dragged={dragged}
-            hidden={hidden !== null}
-            tight={props.tight}
-            blocks={props.blocks}
             keysId={props.keysId}
             onGrab={(mode, event) => actions.grab(row, mode, event)}
             onShift={(mode, by) => actions.shift(row, mode, by)}
@@ -102,7 +103,7 @@ export const TimelineRow = memo(function TimelineRow(props: TimelineRowProps) {
             title={spanText(span, today)}
             onClick={() => actions.goTo(span[0])}
             className={cn(
-              "sticky z-[4] my-auto flex size-7 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/row:border-border group-hover/row:bg-background",
+              "sticky z-[4] my-auto flex size-6 shrink-0 items-center justify-center rounded-md border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring group-hover/row:border-border group-hover/row:bg-background",
               hidden === "left" ? "left-[calc(var(--names)+0.5rem)]" : "right-2 ml-auto",
             )}
           >
@@ -118,10 +119,16 @@ export const TimelineRow = memo(function TimelineRow(props: TimelineRowProps) {
   );
 });
 
-function NameCell({ row, nested, type, writable, actions }: TimelineRowProps) {
-  const { issue, depth, parent, open } = row;
+function NameCell({ row, nested, type, status, today, writable, actions }: TimelineRowProps) {
+  const { issue, depth, parent, open, span } = row;
+  const late = !row.derived && issue.resolved_at === null && span !== null && span[1] < today;
   return (
-    <div className="sticky left-0 z-10 flex w-(--names) shrink-0 items-center gap-2 border-b pr-3 pl-(--gutter) group-hover/row:bg-muted/50 @xl:pl-3">
+    <div
+      className={cn(
+        "sticky left-0 z-10 flex w-(--names) shrink-0 items-center gap-2 border-b pr-3 pl-(--gutter) group-hover/row:bg-muted/50",
+        parent && "bg-foreground/4",
+      )}
+    >
       {type && <IssueTypeIcon type={type} className="@max-xl:hidden" />}
       <span className="w-[calc((var(--key)+0.5)*1ch)] shrink-0 whitespace-nowrap text-muted-foreground text-xs tabular-nums @max-2xl:hidden">
         {issue.key}
@@ -172,18 +179,32 @@ function NameCell({ row, nested, type, writable, actions }: TimelineRowProps) {
           </span>
         </span>
       )}
-      {writable && (
-        // Lies over the end of the title, which needs the room.
-        <span className="absolute inset-y-px right-0 flex items-center bg-[color-mix(in_oklab,var(--muted)_50%,var(--background))] pr-2 pl-1 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 @max-xl:hidden pointer-coarse:hidden">
-          <IconButton
-            label={t("planning.dates.title", { key: issue.key })}
-            size="icon-xs"
-            onClick={() => actions.edit(row)}
-          >
-            <CalendarCog aria-hidden="true" />
-          </IconButton>
+      {status && <StatusIcon status={status} className="size-3.5 @max-xl:hidden" />}
+      <span className="relative flex w-16 shrink-0 items-center justify-end @max-xl:hidden">
+        <span
+          className={cn(
+            "text-xs tabular-nums",
+            late ? "font-medium text-destructive" : "text-muted-foreground",
+            writable &&
+              "pointer-fine:group-focus-within/row:opacity-0 pointer-fine:group-hover/row:opacity-0",
+          )}
+        >
+          {span ? dayAndMonth(span[1]) : "–"}
         </span>
-      )}
+        {writable && (
+          // Takes the place of the date, which it changes.
+          <span className="absolute right-0 opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 pointer-coarse:hidden">
+            <IconButton
+              label={t("planning.dates.title", { key: issue.key })}
+              size="icon-xs"
+              edge="end"
+              onClick={() => actions.edit(row)}
+            >
+              <CalendarCog aria-hidden="true" />
+            </IconButton>
+          </span>
+        )}
+      </span>
     </div>
   );
 }
@@ -197,7 +218,7 @@ function EmptyLane({ row, span, from, dayWidth, actions }: TimelineRowProps) {
     <>
       {span && (
         <span
-          className="pointer-events-none absolute inset-y-1.5 rounded-md border border-muted-foreground border-dashed bg-background/60"
+          className="pointer-events-none absolute inset-y-1 rounded-md border border-muted-foreground border-dashed bg-background/60"
           style={{
             left: (span[0] - from) * dayWidth,
             width: (span[1] - span[0] + 1) * dayWidth,

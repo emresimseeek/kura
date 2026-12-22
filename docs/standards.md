@@ -23,8 +23,8 @@ marked or held back.
 
 ## Start and due dates
 
-Calendar and timeline show only issues with dates. To have one on every new issue,
-open Settings, your project, Standards, and turn on "New issues need a start and a
+The calendar and the timeline can place an issue only when it has dates. To have them on every
+new issue, open Settings, your project, Standards, and turn on "New issues need a start and a
 due date". Issues that are there already stay as they are, and nothing else is
 asked for.
 

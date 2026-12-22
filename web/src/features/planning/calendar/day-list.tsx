@@ -126,8 +126,8 @@ export function MonthList({
           month: "w-full",
           weekday: "h-8 flex-1 font-normal text-muted-foreground text-xs leading-8",
           week: "flex w-full",
-          day: "relative flex h-11 flex-1 items-center justify-center p-0 [&_button]:size-9 [&_button]:flex-none [&_button]:rounded-full [&[aria-selected=true]_button]:bg-muted [&[aria-selected=true]_button]:text-foreground",
-          today: "",
+          // The dot of today stands in its round mark, which stays when another day is chosen.
+          day: "relative flex h-11 flex-1 items-center justify-center p-0 [&_button]:size-9 [&_button]:flex-none [&_button]:rounded-full [&[aria-selected=true]:not([data-today])_button]:bg-muted [&[aria-selected=true]:not([data-today])_button]:text-foreground data-today:after:bottom-1.5",
         }}
       />
       <DaySection day={day} {...props} issues={context.issuesOf(day)} ranges />

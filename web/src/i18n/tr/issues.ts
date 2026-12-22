@@ -59,6 +59,7 @@ export const issues: Translation<typeof english> = {
   "filter.label": "Issue filtrele",
   "filter.search": "Issue ara",
   "filter.add": "Filtrele",
+  "filter.inUse": "Filtrele, {count} etkin",
   "filter.clear": "Filtreleri temizle",
   "filter.remove": "{name} filtresini kaldır",
   "filter.is": "{name}:",

@@ -1,8 +1,9 @@
 import { ChartNoAxesGantt, SearchX } from "lucide-react";
-import { useCallback, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { useIssues, useUpdateIssue } from "@/api/issues";
+import { useReleases, useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
-import type { Issue } from "@/api/types";
+import type { Issue, Release, Sprint } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
@@ -27,6 +28,8 @@ import { TimelineView } from "../timeline/timeline-view";
 
 const showLinks = persisted("timeline-links", false);
 const none: Issue[] = [];
+const noSprints: Sprint[] = [];
+const noReleases: Release[] = [];
 
 export default function TimelineRoute() {
   const workspace = useWorkspace();
@@ -40,6 +43,13 @@ export default function TimelineRoute() {
   const query = useIssues(workspace.id, timelineQuery(project, filters, done));
   const issues = query.data?.items ?? none;
 
+  const sprints = useSprints(project.sprints_enabled ? project.id : undefined).data ?? noSprints;
+  const allReleases = useReleases(project.id).data ?? noReleases;
+  const releases = useMemo(
+    () => allReleases.filter(({ state }) => state !== "archived"),
+    [allReleases],
+  );
+
   const save = useCallback(
     (change: DateChange) => {
       mutate(change);
@@ -52,29 +62,33 @@ export default function TimelineRoute() {
     [mutate, issues],
   );
 
+  const toolbar = (lead: ReactNode) => (
+    <IssueToolbar
+      workspaceId={workspace.id}
+      projectId={project.id}
+      filters={filters}
+      onChange={setFilters}
+      lead={lead}
+      display={
+        <DisplayMenu quiet>
+          <DisplaySwitch
+            label={t("issues.display.done")}
+            checked={done}
+            onChange={timelineDone.set}
+          />
+          <DisplaySwitch
+            label={t("planning.timeline.links")}
+            checked={links}
+            onChange={showLinks.set}
+          />
+        </DisplayMenu>
+      }
+    />
+  );
+
   return (
     <>
       <TopBar title={t("common.nav.timeline")} />
-      <IssueToolbar
-        workspaceId={workspace.id}
-        projectId={project.id}
-        filters={filters}
-        onChange={setFilters}
-        display={
-          <DisplayMenu>
-            <DisplaySwitch
-              label={t("issues.display.done")}
-              checked={done}
-              onChange={timelineDone.set}
-            />
-            <DisplaySwitch
-              label={t("planning.timeline.links")}
-              checked={links}
-              onChange={showLinks.set}
-            />
-          </DisplayMenu>
-        }
-      />
       <CutOffNotice list={query.data} />
       <p className="sr-only" aria-live="polite">
         {announcement}
@@ -83,6 +97,9 @@ export default function TimelineRoute() {
         key={project.id}
         project={project}
         issues={issues}
+        sprints={sprints}
+        releases={releases}
+        toolbar={toolbar}
         allLinks={links}
         onSave={save}
         onEdit={setEditing}

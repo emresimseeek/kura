@@ -139,6 +139,8 @@ function format(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
 export const dayOfMonth = (day: number) => dateOf(day).getUTCDate();
 export const weekday = (day: number) => format({ weekday: "narrow" }).format(dateOf(day));
 export const monthName = (day: number) => format({ month: "short" }).format(dateOf(day));
+export const dayAndMonth = (day: number) =>
+  format({ day: "numeric", month: "short" }).format(dateOf(day));
 export const monthAndYear = (day: number) =>
   format({ month: "long", year: "numeric" }).format(dateOf(day));
 

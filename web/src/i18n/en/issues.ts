@@ -59,6 +59,7 @@ export const issues = {
   "filter.label": "Filter issues",
   "filter.search": "Search issues",
   "filter.add": "Filter",
+  "filter.inUse": "Filter, {count} in use",
   "filter.clear": "Clear filters",
   "filter.remove": "Remove the filter {name}",
   "filter.is": "{name} is",

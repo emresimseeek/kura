@@ -1,5 +1,6 @@
 import { SlidersHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
+import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -15,14 +16,27 @@ import {
 import { t } from "@/i18n";
 
 /** How a screen arranges its issues. Holds DisplayChoice and DisplaySwitch. */
-export function DisplayMenu({ children }: { children: ReactNode }) {
+export function DisplayMenu({
+  quiet = false,
+  children,
+}: {
+  /** Only the icon, for a bar that has more to say than its tools. */
+  quiet?: boolean;
+  children: ReactNode;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline">
-          <SlidersHorizontal aria-hidden="true" />
-          {t("issues.display.menu")}
-        </Button>
+        {quiet ? (
+          <IconButton size="icon" label={t("issues.display.menu")}>
+            <SlidersHorizontal aria-hidden="true" />
+          </IconButton>
+        ) : (
+          <Button variant="outline">
+            <SlidersHorizontal aria-hidden="true" />
+            {t("issues.display.menu")}
+          </Button>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
         {children}

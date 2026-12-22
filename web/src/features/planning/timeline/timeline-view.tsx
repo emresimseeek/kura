@@ -10,8 +10,9 @@ import {
   useState,
 } from "react";
 import { useProjectLinks } from "@/api/issues";
+import { useFindUser } from "@/api/members";
 import { canWriteProject } from "@/api/projects";
-import type { Issue, ProjectDetail } from "@/api/types";
+import type { Issue, ProjectDetail, Release, Sprint } from "@/api/types";
 import { GroupHeader } from "@/components/layout";
 import { useToday } from "@/hooks/use-today";
 import { useWeekStart } from "@/hooks/use-week-start";
@@ -31,10 +32,12 @@ import {
   namesStore,
   namesWidth,
   narrowestBar,
+  plansHeight,
   rowHeight,
   topOf,
 } from "./layout";
 import { NamesEdge } from "./names-edge";
+import { Plans, ReleaseLines } from "./plans";
 import { type RowActions, TimelineRow } from "./row";
 import { blockingPairs, type IssueRow, type SeenSpans, shiftSpan, timelineRows } from "./rows";
 import {
@@ -73,6 +76,10 @@ const same = (a: Span | null, b: Span | null) => a?.[0] === b?.[0] && a?.[1] ===
 interface TimelineViewProps {
   project: ProjectDetail;
   issues: Issue[];
+  sprints: Sprint[];
+  releases: Release[];
+  /** The bar at the top, with the time in view and the ways to another one. */
+  toolbar: (lead: ReactNode) => ReactNode;
   /** Stands in place of the rows when there are none. */
   empty: ReactNode;
   /** Shows all blocking links, not only those of the row under the pointer. */
@@ -84,6 +91,9 @@ interface TimelineViewProps {
 export function TimelineView({
   project,
   issues,
+  sprints,
+  releases,
+  toolbar,
   empty,
   allLinks,
   onSave,
@@ -111,6 +121,7 @@ export function TimelineView({
       ),
     [rows],
   );
+  const user = useFindUser(project.workspace_id);
   const nested = rows.some((row) => row.kind === "issue" && row.parent);
   const keyLength = useMemo(
     () => issues.reduce((longest, { key }) => Math.max(longest, key.length), 0),
@@ -162,6 +173,7 @@ export function TimelineView({
   };
   const todayAt = (today + 0.5 - from) * dayWidth - time.left;
 
+  const stuck = headHeight + (sprints.length + releases.length > 0 ? plansHeight : 0);
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
@@ -170,8 +182,8 @@ export function TimelineView({
       return row ? heightOf(row) : rowHeight;
     },
     getItemKey: (index) => rows[index]?.id ?? index,
-    scrollMargin: headHeight,
-    scrollPaddingStart: headHeight,
+    scrollMargin: stuck,
+    scrollPaddingStart: stuck,
     overscan: 8,
   });
 
@@ -319,7 +331,6 @@ export function TimelineView({
 
   const { data: links } = useProjectLinks(project.workspace_id, project.id);
   const pairs = useMemo(() => blockingPairs(links, issueRows), [links, issueRows]);
-  const blocking = useMemo(() => new Set(pairs.map((pair) => pair.source_id)), [pairs]);
   const lineActive = draft?.id ?? active;
   const items = virtual.getVirtualItems();
   const lines = pairs.flatMap((pair): BlockingLine[] => {
@@ -332,9 +343,7 @@ export function TimelineView({
     if (!first || !second) return [];
     const [upper, lower] = [source.index, target.index].sort((a, b) => a - b) as [number, number];
     if (lower < (items[0]?.index ?? 0) || upper > (items.at(-1)?.index ?? 0)) return [];
-    const middle = ({ row, index }: { row: IssueRow; index: number }) =>
-      // The line of an epic lies lower, below its title.
-      topOf(rows, index) + (byId.types.get(row.issue.type_id)?.level === "epic" ? 27 : 20);
+    const middle = ({ index }: { index: number }) => topOf(rows, index) + rowHeight / 2;
     return [
       {
         id: pair.id,
@@ -352,28 +361,30 @@ export function TimelineView({
   const scrollTop = virtual.scrollOffset ?? 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col @xl:p-(--gutter)">
-      <TimelineHead
-        view={time.days}
-        zoom={zoom}
-        onZoom={time.zoomTo}
-        onStep={step}
-        onToday={time.goToToday}
-        todayInView={todayAt >= 0 && todayAt <= time.width}
-      />
+    <>
+      {toolbar(
+        <TimelineHead
+          view={time.days}
+          zoom={zoom}
+          onZoom={time.zoomTo}
+          onStep={step}
+          onToday={time.goToToday}
+          todayInView={todayAt >= 0 && todayAt <= time.width}
+        />,
+      )}
       {writable && (
         <p id={keysId} hidden>
           {t("planning.dates.keys")}
         </p>
       )}
       <div
-        className="relative isolate flex min-h-0 flex-1 flex-col overflow-clip @max-xl:border-t @xl:rounded-lg @xl:border"
+        className="relative isolate flex min-h-0 flex-1 flex-col overflow-clip"
         style={{ "--names": `${names}px`, "--key": keyLength } as CSSProperties}
       >
         <div
           ref={scroller}
           onScroll={time.onScroll}
-          className="min-h-0 flex-1 scroll-pt-12 scroll-pr-4 scroll-pl-[calc(var(--names)+1rem)] overflow-auto overscroll-contain"
+          className="min-h-0 flex-1 scroll-pt-20 scroll-pr-4 scroll-pl-[calc(var(--names)+1rem)] overflow-auto overscroll-contain"
         >
           {/* The style for less motion gives all changes a short transition, but the width has to be
               there at once, because the place of the days is set right after it. */}
@@ -381,12 +392,17 @@ export function TimelineView({
             className="flex min-h-full flex-col transition-none"
             style={{ width: names + (to - from + 1) * dayWidth }}
           >
-            <ScaleHead {...scale} left={time.left} issues={issues.length} />
+            <ScaleHead {...scale} left={time.left} issues={issues.length}>
+              <Plans sprints={sprints} releases={releases} from={from} dayWidth={dayWidth} />
+            </ScaleHead>
             <div
               className="relative flex shrink-0 grow flex-col"
               style={{ minHeight: virtual.getTotalSize() + rowHeight }}
             >
               <ScaleLines {...scale} />
+              <div className="pointer-events-none absolute inset-y-0 right-0 left-(--names) overflow-clip">
+                <ReleaseLines releases={releases} from={from} dayWidth={dayWidth} />
+              </div>
               {rows.length === 0 ? (
                 <div
                   className="sticky left-0 z-10 flex grow flex-col bg-background"
@@ -434,7 +450,7 @@ export function TimelineView({
                                       )}
                                     </>
                                   }
-                                  className="h-10 @xl:px-3"
+                                  className="h-8"
                                 />
                               )}
                             </div>
@@ -452,6 +468,7 @@ export function TimelineView({
                           top={top}
                           nested={nested}
                           type={byId.types.get(row.issue.type_id)}
+                          person={user(row.issue.assignee_id)}
                           status={byId.statuses.get(row.issue.status_id)}
                           span={span}
                           dragged={mine && draft.mode !== "set" && !draft.dropped}
@@ -460,8 +477,6 @@ export function TimelineView({
                           dayWidth={dayWidth}
                           today={today}
                           hidden={hiddenSide(span)}
-                          tight={span !== null && place(span).right + 96 > time.left + time.width}
-                          blocks={blocking.has(row.id)}
                           writable={writable}
                           keysId={keysId}
                           actions={actions}
@@ -489,6 +504,6 @@ export function TimelineView({
         </div>
         <NamesEdge width={names} />
       </div>
-    </div>
+    </>
   );
 }

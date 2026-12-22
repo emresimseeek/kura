@@ -8,6 +8,7 @@ import { canManageProject, useProjectDetail } from "@/api/projects";
 import type { SavedFilter } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -41,9 +42,17 @@ interface SavedFiltersProps {
   projectId: string | undefined;
   filters: IssueFilters;
   onChange: (next: IssueFilters) => void;
+  /** Only the icon. */
+  quiet?: boolean;
 }
 
-export function SavedFilters({ workspaceId, projectId, filters, onChange }: SavedFiltersProps) {
+export function SavedFilters({
+  workspaceId,
+  projectId,
+  filters,
+  onChange,
+  quiet = false,
+}: SavedFiltersProps) {
   const account = useAccount();
   const saved = useSavedFilters(workspaceId);
   const remove = useDeleteFilter(workspaceId);
@@ -65,12 +74,18 @@ export function SavedFilters({ workspaceId, projectId, filters, onChange }: Save
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" className="text-muted-foreground">
-            <Bookmark aria-hidden="true" />
-            <span className="max-w-40 truncate @max-2xl:sr-only">
-              {current?.name ?? t("issues.saved.menu")}
-            </span>
-          </Button>
+          {quiet ? (
+            <IconButton size="icon" label={current?.name ?? t("issues.saved.menu")}>
+              <Bookmark aria-hidden="true" className={current && "fill-current"} />
+            </IconButton>
+          ) : (
+            <Button variant="ghost" className="text-muted-foreground">
+              <Bookmark aria-hidden="true" />
+              <span className="max-w-40 truncate @max-2xl:sr-only">
+                {current?.name ?? t("issues.saved.menu")}
+              </span>
+            </Button>
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-60">
           <DropdownMenuLabel>{t("issues.saved.menu")}</DropdownMenuLabel>

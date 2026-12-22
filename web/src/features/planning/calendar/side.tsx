@@ -53,12 +53,15 @@ const rowHeights = { beside: 32, above: 44 };
 /** The open issues without a date, to be dragged onto a day or given one with the button. */
 export function Undated({
   issues,
+  filtered,
   status,
   writable,
   draggable,
   onPlan,
 }: {
   issues: Issue[];
+  /** Only some of all issues are looked at, so an empty list says nothing about the others. */
+  filtered: boolean;
   status: (issue: Issue) => Status | undefined;
   writable: boolean;
   /** Off where the list lies above the calendar. */
@@ -75,7 +78,7 @@ export function Undated({
   });
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <h2 className="flex h-8 shrink-0 items-center gap-2 font-medium">
+      <h2 className="flex h-9 shrink-0 items-center gap-2 font-medium">
         {t("planning.calendar.undated")}
         <span className="font-normal text-muted-foreground text-xs tabular-nums">
           {formatNumber(issues.length)}
@@ -85,7 +88,9 @@ export function Undated({
         <p className="shrink-0 pb-2 text-muted-foreground text-xs">
           {t(
             issues.length === 0
-              ? "planning.calendar.allDated"
+              ? filtered
+                ? "planning.calendar.nothingFound"
+                : "planning.calendar.allDated"
               : draggable
                 ? "planning.calendar.dragHint"
                 : "planning.calendar.planHint",
