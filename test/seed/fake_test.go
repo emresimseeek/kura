@@ -445,6 +445,14 @@ var routes = []route{
 			f.texts = append(f.texts, c.str("body"))
 			return 200, map[string]any{"id": id}
 		}),
+	r("PATCH", "/pages/{}", "body", map[string]check{"body": isText},
+		func(f *fake, c *call) (int, any) {
+			if f.pages[c.params[0]] == "" {
+				return invalid("unknown page")
+			}
+			f.texts = append(f.texts, c.str("body"))
+			return 200, map[string]any{"id": c.params[0]}
+		}),
 }
 
 func (f *fake) isDone(i *fakeIssue) bool {

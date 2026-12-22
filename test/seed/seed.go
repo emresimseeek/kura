@@ -62,6 +62,7 @@ type seeder struct {
 	labels    map[string]string  // ID by name
 	issues    map[string]created // by project key + "/" + ref
 	pages     map[string]string  // ID by title
+	bodies    map[string]string  // text of a page as it was sent, by title
 }
 
 func newSeeder(o options, data *content, out io.Writer) (*seeder, error) {
@@ -74,7 +75,7 @@ func newSeeder(o options, data *content, out io.Writer) (*seeder, error) {
 		rng:     rand.New(rand.NewPCG(o.seed, 0x6b757261)),
 		today:   time.Now().UTC().Truncate(24 * time.Hour),
 		clients: map[string]*client{}, ids: map[string]string{}, names: map[string]string{},
-		labels: map[string]string{}, issues: map[string]created{}, pages: map[string]string{},
+		labels: map[string]string{}, issues: map[string]created{}, pages: map[string]string{}, bodies: map[string]string{},
 	}, nil
 }
 
@@ -734,7 +735,21 @@ func (s *seeder) seedPages(ctx context.Context, p *seededProject, space string, 
 			return err
 		}
 		parents = append(parents, out.ID)
-		s.pages[pg.title] = out.ID
+		s.pages[pg.title], s.bodies[pg.title] = out.ID, in["body"].(string)
+	}
+	return nil
+}
+
+// linkLaterPages writes the pages again that name one which came after them.
+func (s *seeder) linkLaterPages(ctx context.Context, p *seededProject, pages []page) error {
+	for _, pg := range pages {
+		body := s.expand(p, pg.body)
+		if body == s.bodies[pg.title] {
+			continue
+		}
+		if err := s.admin.do(ctx, "PATCH", "/pages/"+s.pages[pg.title], object{"body": body}, nil); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -745,6 +760,9 @@ func (s *seeder) seedWikis(ctx context.Context, projects []*seededProject) error
 		if err := s.seedPages(ctx, p, p.detail.SpaceID, p.wiki); err != nil {
 			return err
 		}
+		if err := s.linkLaterPages(ctx, p, p.wiki); err != nil {
+			return err
+		}
 	}
 	var spaces []named
 	if err := s.admin.do(ctx, "GET", "/workspaces/"+s.workspace+"/spaces", nil, &spaces); err != nil {
@@ -753,6 +771,9 @@ func (s *seeder) seedWikis(ctx context.Context, projects []*seededProject) error
 	for _, sp := range spaces {
 		if sp.Project == nil {
 			if err := s.seedPages(ctx, nil, sp.ID, s.data.wiki); err != nil {
+				return err
+			}
+			if err := s.linkLaterPages(ctx, nil, s.data.wiki); err != nil {
 				return err
 			}
 			s.logf("wiki: %d pages", len(s.pages))
