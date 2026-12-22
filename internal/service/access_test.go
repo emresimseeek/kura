@@ -126,6 +126,9 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		write("CreateIssue", func(ctx context.Context, a Actor) error {
 			return skip(s.CreateIssue(ctx, a, id, IssueInput{Title: ptr("New")}))
 		}),
+		write("CreateIssuePlan", func(ctx context.Context, a Actor) error {
+			return skip(s.CreateIssuePlan(ctx, a, id, IssuePlanInput{Issue: IssueInput{Title: ptr("Whole")}, Plan: []PlannedIssue{{IssueInput: IssueInput{Title: ptr("Part")}}}}))
+		}),
 		write("UpdateIssue", func(ctx context.Context, a Actor) error {
 			return skip(s.UpdateIssue(ctx, a, i, IssueInput{Title: ptr("Changed")}))
 		}),

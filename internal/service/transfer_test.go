@@ -199,7 +199,9 @@ func TestImportAgentWork(t *testing.T) {
 		ctx := t.Context()
 		is, other := e.issue("One", IssueInput{}), e.issue("Two", IssueInput{})
 		answer := must(e.AddComment(ctx, e.owner, is.ID, "", "Blue", ""))(t)
-		e.sql(`UPDATE projects SET agent_quiet_minutes = 120, agent_take_back = TRUE, agent_text = 'Run the checks' WHERE id = ?`, e.p.ID)
+		e.sql(`UPDATE projects SET agent_quiet_minutes = 120, agent_take_back = TRUE, agent_text = 'Run the checks',
+			parent_done = 'finish', archive_after_days = 30, sprints_auto = TRUE, sprints_auto_by = ? WHERE id = ?`, e.owner.UserID, e.p.ID)
+		e.sql(`UPDATE issue_types SET plan_first_at = 4 WHERE id = ?`, is.TypeID)
 		e.sql(`UPDATE statuses SET waits_for_person = TRUE WHERE id = ?`, e.p.status("In Review"))
 		by := &e.owner.UserID
 		q := e.DB.Q()
@@ -208,12 +210,18 @@ func TestImportAgentWork(t *testing.T) {
 		e.ok(insertQuestion(ctx, q, Question{ID: "q1", IssueID: is.ID, Kind: kindQuestion, AskedBy: by, Body: "Which color?", OptionsRaw: options, State: "answered",
 			Answer: ptr("Blue"), AnsweredBy: by, CommentID: &answer.ID, CreatedAt: 5, ClosedAt: ptr(int64(6))}))
 		e.ok(insertQuestion(ctx, q, Question{ID: "q2", IssueID: is.ID, Kind: kindQuestion, AskedBy: by, Body: "And now?", OptionsRaw: options, State: "open", CreatedAt: 7}))
+		// An approved plan has no answer in words.
+		e.ok(insertQuestion(ctx, q, Question{ID: "q3", IssueID: is.ID, Kind: kindPlan, AskedBy: by, Body: "First this, then that", OptionsRaw: "[]", State: "answered",
+			Answer: ptr(""), Approved: ptr(true), AnsweredBy: by, CreatedAt: 8, ClosedAt: ptr(int64(9))}))
 		file := []byte(e.export(e.p.ID))
 
 		res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: file, Key: "COPY"}))(t)
 		p := must(e.Project(ctx, e.owner, res.ProjectID))(t)
 		if p.AgentQuietMinutes != 120 || !p.AgentTakeBack || p.AgentText != "Run the checks" || len(res.Failed) != 0 {
 			t.Errorf("project: %+v %+v", p.Project, res.Failed)
+		}
+		if p.ParentDone != parentFinish || p.ArchiveAfterDays != 30 || !p.SprintsAuto || deref(p.SprintsAutoBy) != e.owner.UserID {
+			t.Errorf("what the project does by itself: %+v", p.Project)
 		}
 		for _, st := range p.Statuses {
 			if st.WaitsForPerson != (st.Name == "In Review") {
@@ -229,8 +237,14 @@ func TestImportAgentWork(t *testing.T) {
 			t.Errorf("handover notes: %+v", notes)
 		}
 		asked := must(selectQuestions(ctx, q, `WHERE issue_id = ? ORDER BY id`, copied.ID))(t)
-		if len(asked) != 2 {
+		if len(asked) != 3 {
 			t.Fatalf("questions: %+v", asked)
+		}
+		if x := asked[2]; x.Kind != kindPlan || x.State != "answered" || x.Approved == nil || !*x.Approved || deref(x.AnsweredBy) != *by || x.Body != "First this, then that" {
+			t.Errorf("the approved plan: %+v", x)
+		}
+		if e.count(`SELECT COUNT(*) FROM issue_types WHERE project_id = ? AND id = ? AND plan_first_at IS NOT NULL`, p.ID, copied.TypeID) != 1 {
+			t.Error("the type does not ask for a plan in the copy")
 		}
 		if x := asked[0]; x.State != "answered" || deref(x.Answer) != "Blue" || len(x.Options) != 2 || deref(x.AnsweredBy) != *by ||
 			e.count(`SELECT COUNT(*) FROM comments WHERE id = ? AND issue_id = ?`, x.CommentID, copied.ID) != 1 {
