@@ -275,6 +275,10 @@ The settings of a project say after how long that is: 30 minutes, 1 hour (at fir
 There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long.
 An agent that waits for an answer is not quiet, and neither is one whose issue has a status that waits for a person.
 
+Kura only sees calls. It cannot look into a program on your computer, wake it without a webhook, or
+stop it. An agent that works for a long time without calling Kura looks quiet too, and goes on when you take the issue
+back: it finds out at its next look at the issue.
+
 ### What waits for you
 
 "Needs you" in the sidebar lists what cannot go on without you, over all projects: questions of agents, agents that wait for your approval,
@@ -283,10 +287,6 @@ it, and leaves only when it is settled. J and K go through them.
 
 Which statuses wait for a person you say in the settings of the project, under "Types and statuses", for example for "In Review".
 None does at first. `get_project` marks them with `waits_for_person`, so agents know where to put work that somebody should look at.
-
-Kura only sees calls. It cannot look into a program on your computer, wake it without a webhook, or
-stop it. An agent that works for a long time without calling Kura looks quiet too, and goes on when you take the issue
-back: it finds out at its next look at the issue.
 
 ### Work with standards
 
