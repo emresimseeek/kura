@@ -384,7 +384,7 @@ function place(queryClient: QueryClient, workspaceId: string, issue: Issue | Iss
 }
 
 /** Whether the numbers that projects, sprints and releases show may have changed. */
-function changesCounts(before: Issue | undefined, after: IssueDetail): boolean {
+function changesCounts(before: Issue | undefined, after: Issue): boolean {
   if (!before) return true;
   const names = [
     "project_id",
@@ -402,14 +402,15 @@ function changesCounts(before: Issue | undefined, after: IssueDetail): boolean {
 export interface Placed {
   /** Queries that have to be loaded again. */
   unsure: QueryKey[];
-  counts: boolean;
+  /** The projects whose numbers may have changed. */
+  counts: string[];
   /** Nothing that lists hold has changed, so it was a text, a file, a link or a release. */
   hidden: boolean;
   /** An issue that shows less or more now, such as the parent it had before. */
   others: string[];
 }
 
-const nothing: Placed = { unsure: [], counts: false, hidden: false, others: [] };
+const nothing: Placed = { unsure: [], counts: [], hidden: false, others: [] };
 
 /**
  * Puts an issue with all that belongs to it into the cache, wherever it is shown. Without isLatest
@@ -428,15 +429,26 @@ export function placeIssue(
   const hidden =
     before !== undefined &&
     same(strip("description" in before ? issueNames(before) : before), strip(base));
+  const counts = new Set<string>();
+  // When the cache has this change already, from a list or an answer, what else it did is unknown.
+  if (changesCounts(before, issue) || before?.updated_at === issue.updated_at) {
+    counts.add(issue.project_id);
+    if (before) counts.add(before.project_id);
+  }
   const unsure = place(queryClient, workspaceId, issue);
   const around = [issue.parent, ...issue.children, ...issue.links.map((link) => link.issue)];
   for (const other of around) {
-    if (other) unsure.push(...place(queryClient, workspaceId, other));
+    if (!other) continue;
+    // It can be newer here than the cache. Its own message finds no difference any more.
+    const known = cachedIssue(queryClient, other.id);
+    unsure.push(...place(queryClient, workspaceId, other));
+    const isKnown = known ?? cachedIssue(queryClient, other.id);
+    if (isKnown && changesCounts(known, other)) counts.add(other.project_id);
   }
   const parent = before?.parent_id;
   return {
     unsure,
-    counts: changesCounts(before, issue),
+    counts: [...counts],
     hidden,
     others: parent && parent !== issue.parent_id ? [parent] : [],
   };

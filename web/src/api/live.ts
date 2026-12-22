@@ -92,18 +92,29 @@ function createRefresher(queryClient: QueryClient) {
 
 type Refresh = ReturnType<typeof createRefresher>["refresh"];
 
-/** What a change of an issue makes stale besides the issue itself and the lists it is in. */
-function refreshAround(refresh: Refresh, message: LiveMessage, counts: boolean, releases: boolean) {
+/** Kinds after which projects and sprints count differently, whatever the cache knew before. */
+const countedKinds = ["issue.created", "issue.resolved", "issue.reopened"];
+
+/**
+ * What a change of an issue makes stale besides the issue itself and the lists it is in. counted
+ * holds the projects whose numbers may have changed.
+ */
+function refreshAround(
+  refresh: Refresh,
+  message: LiveMessage,
+  counted: Set<string>,
+  releases: boolean,
+) {
   const { workspace_id: workspace = "", project_id: project } = message;
   refresh([...keys.workspace(workspace), "activity"]);
   refresh(keys.home(workspace));
   refresh([...keys.workspace(workspace), "search"]);
   // A page shows its issues.
   refresh(["page"]);
-  if (counts) {
+  if (counted.size > 0) {
     refresh(keys.projects(workspace));
     refresh(["sprint"]);
-    if (project) refresh(keys.project(project));
+    for (const id of counted) refresh(keys.project(id));
   } else if (releases && project) {
     refresh(keys.releases(project));
   }
@@ -116,7 +127,7 @@ async function updateIssue(
   workspace: string,
   id: string,
   isLatest: () => boolean,
-): Promise<{ counts: boolean; hidden: boolean }> {
+): Promise<{ counts: string[]; hidden: boolean }> {
   // Its comments, history, addresses and time. The issue itself is replaced by the answer.
   for (const { queryKey } of queryClient.getQueryCache().findAll({ queryKey: keys.issue(id) })) {
     if (queryKey.length > 2) refresh(queryKey, true);
@@ -165,9 +176,11 @@ function createUpdater(queryClient: QueryClient) {
     try {
       const isLatest = () => versions.get(id) === version;
       const { counts, hidden } = await updateIssue(queryClient, refresh, workspace, id, isLatest);
-      const created = kinds.has("issue.created");
-      // What was changed here is in the cache already, so the difference does not show any more.
-      refreshAround(refresh, message, counts || created || (own && hidden), hidden);
+      const counted = new Set(counts);
+      if (message.project_id && countedKinds.some((kind) => kinds.has(kind))) {
+        counted.add(message.project_id);
+      }
+      refreshAround(refresh, message, counted, hidden);
     } catch (error) {
       // It is gone, or closed to this person.
       if (isApiError(error) && error.status >= 400 && error.status < 500)
