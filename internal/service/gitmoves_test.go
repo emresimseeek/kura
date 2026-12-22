@@ -8,6 +8,7 @@ import (
 
 	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 func TestDueSteps(t *testing.T) {
@@ -219,6 +220,62 @@ func TestCodeMovesOnlyForward(t *testing.T) {
 		r.look()
 		if got := r.status(held.ID); got != "In Progress" {
 			t.Errorf("an archived issue went to %s", got)
+		}
+	})
+}
+
+// Merging a pull request from outside accepts what it says then, and not what its author
+// writes into it later.
+func TestMergeVouchesOnce(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		named, referred, victim, added := e.issue("Named", IssueInput{}), e.issue("Referred to", IssueInput{}), e.issue("Victim", IssueInput{}), e.issue("Added", IssueInput{})
+		star := e.project("Star", "STAR")
+		there := must(e.CreateIssue(ctx, e.owner, star.ID, IssueInput{Title: ptr("There")}))(t)
+		outside := repo.Open(githubtest.Pull{Title: "Fix a typo", Branch: "typo", Text: "Closes " + named.Key + ", refs " + referred.Key, Fork: true, Association: "NONE"})
+		inside := repo.Open(githubtest.Pull{Title: "Our work", Branch: "work"})
+		repo.Merge(outside, "squash")
+		repo.Merge(inside, "squash")
+		r.look()
+		want := r.sees(named.ID, referred.ID, victim.ID)
+		for _, part := range []string{"Named is Done", "Referred to is Todo\n  Fix a typo merged, by text, moves false", "Victim is Todo"} {
+			if !strings.Contains(want, part) {
+				t.Fatalf("%q is missing in\n%s", part, want)
+			}
+		}
+		repo.EditPull(outside, "Fix a typo", "Closes "+referred.Key+", closes "+victim.Key+", closes "+there.Key, false)
+		r.look()
+		if got := r.sees(named.ID, referred.ID, victim.ID); got != want {
+			t.Errorf("after the edit:\n%s\nwant\n%s", got, want)
+		}
+
+		// A member of the project can still say that it belongs to an issue.
+		must(e.AddIssueURL(ctx, e.owner, added.ID, IssueURLInput{URL: github.RepoURL(repo.Name()) + "/pull/" + fmt.Sprint(outside)}))(t)
+		r.look()
+		if got := r.status(added.ID); got != "Done" {
+			t.Errorf("with the address added by a member it is %s", got)
+		}
+		// Whoever may write to the repository can add a key later.
+		repo.EditPull(inside, "Our work", "Closes "+victim.Key, false)
+		r.look()
+		if got := r.status(victim.ID); got != "Done" {
+			t.Errorf("named by a member after the merge it is %s", got)
+		}
+
+		// A project that is connected later finds its issues, and nothing moves. For the
+		// others that look changes nothing.
+		want = r.sees(named.ID, referred.ID)
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, follows_releases, enabled_at, merged_status_id, created_at) VALUES (?, ?, ?, FALSE, ?, ?, ?)`,
+			store.NewID(), star.ID, r.id, fake.Now().UnixMilli(), star.status("Done"), fake.Now().UnixMilli())
+		repo.EditPull(outside, "Fix a typo", "Closes "+referred.Key+", closes "+there.Key, false)
+		r.look()
+		if d := r.load(there.ID); len(d.Code) != 1 || d.StatusID != there.StatusID {
+			t.Errorf("in the project that came later: moved %v, %+v", d.StatusID != there.StatusID, d.Code)
+		}
+		if got := r.sees(named.ID, referred.ID); got != want {
+			t.Errorf("after another project came:\n%s\nwant\n%s", got, want)
 		}
 	})
 }

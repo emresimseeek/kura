@@ -1003,7 +1003,9 @@ Pull requests and commits are linked to the issues that they are about.
   was there becomes that entry. Another state can be sent, but the next look corrects it. An address of
   something that Kura has not read yet becomes such an entry with the next look; that of a commit does so once it is on the branch. Removing the entry
   removes the link. A link that was removed by hand comes back only by hand.
-- A pull request from a fork of somebody who may not write to the repository appears once it is merged.
+- A pull request from a fork of somebody who may not write to the repository appears once it is merged. The merge
+  accepts the keys that it names then. Its author can still edit it, but keys that are added or taken out later count for
+  nothing; the address or a POST links it all the same.
 - An opened pull request moves its issues to `opened_status_id`, and a merged one, into the branch that is read, to
   `merged_status_id` as soon as no other pull request for the issue is open that was there before. Only forward: an issue that is
   further on stays. A key behind `refs`, or in a pull request whose title begins with `Revert`, links and moves nothing (`moves`),

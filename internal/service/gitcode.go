@@ -216,7 +216,13 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 		moves   bool
 	}
 	wanted, project := map[string]wish{}, map[string]string{}
-	keys := codeKeys(c.Title, c.Branch, c.Text)
+	// Whoever merges a pull request from outside accepts what it says then. Its author can
+	// go on writing in it, and nobody looks at that any more.
+	late := c.Outside && c.Was == github.Merged
+	var keys []foundKey
+	if !late || v.renewed {
+		keys = codeKeys(c.Title, c.Branch, c.Text)
+	}
 	named, err := issuesOfKeys(ctx, q, v.projectIDs(), keys)
 	if err != nil {
 		return err
@@ -267,7 +273,19 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 		if err != nil {
 			return err
 		}
+		since, err := v.movesSince(ctx, q, *pr)
+		if err != nil {
+			return err
+		}
 		w, found := wanted[id]
+		switch {
+		case !late:
+		case old != nil:
+			w, found = wish{old.FoundIn, old.Moves}, true
+		case *c.MergedAt >= since:
+			// A project that was connected after the merge has not seen it yet.
+			found = false
+		}
 		if !found && slices.ContainsFunc(urls, func(u IssueURL) bool {
 			return u.ChangeID == nil || u.CreatedBy != nil || old != nil && old.FoundIn == "address"
 		}) {
@@ -286,10 +304,6 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			}
 			v.touch(pr.ProjectID)
 			continue
-		}
-		since, err := v.movesSince(ctx, q, *pr)
-		if err != nil {
-			return err
 		}
 		l := linkOf(old, id, c.Change, w.foundIn, w.moves, c.Was, v.repo.branch(), since)
 		if !sameLink(old, l) {
