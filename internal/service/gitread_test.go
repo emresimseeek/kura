@@ -353,6 +353,14 @@ func TestGitReleaseGone(t *testing.T) {
 		if got := only(); got.ChangeCount != 2 || e.count(`SELECT COUNT(*) FROM events WHERE kind = 'release.updated' AND field = 'commit'`) != 1 {
 			t.Errorf("after moving the tag: %+v", got)
 		}
+		// Somebody deletes the tag first and makes it anew, with a round in between.
+		repo.Untag("v1.1.0")
+		r.look()
+		repo.Tag("v1.1.0", repo.Commit("main", "ada", "Forgotten too"))
+		r.look()
+		if got := only(); got.ChangeCount != 3 {
+			t.Errorf("after making the tag anew: %+v", got)
+		}
 
 		// The repository goes on under another name.
 		repo.Rename("nova-works/shuttle")
@@ -390,6 +398,103 @@ func TestGitTagsAsReleases(t *testing.T) {
 		r.look()
 		if list = must(e.Releases(ctx, e.owner, e.p.ID))(t); len(list) != 2 || !list[0].Git.Gone || list[1].Git.Gone {
 			t.Errorf("after deleting a tag: %+v", list)
+		}
+	})
+}
+
+// The date of a tag is that of its commit. One that is set on an older commit is new
+// all the same.
+func TestGitTagOnOlderCommit(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake := githubtest.New()
+		repo := fake.NewRepo("nova-works/rocket", true)
+		repo.Commit("main", "ada", "Old")
+		repo.Tag("v0.1.0", "main")
+		fake.Pass(time.Hour)
+		r := e.follow(fake, fake.NewApp("nova-works"), repo, fake.Now(), "off")
+		e.sql(`UPDATE project_repos SET release_source = 'tags'`)
+		list := func() []Release { return must(e.Releases(t.Context(), e.owner, e.p.ID))(t) }
+		if r.look(); len(list()) != 0 {
+			t.Fatalf("the past came along: %+v", list())
+		}
+		repo.Tag("v0.2.0", "main")
+		if r.look(); len(list()) != 1 || list()[0].Name != "v0.2.0" || list()[0].State != "released" || list()[0].ChangeCount != 0 {
+			t.Fatalf("a new tag: %+v", list())
+		}
+		repo.Untag("v0.2.0")
+		if r.look(); !list()[0].Git.Gone {
+			t.Errorf("without the tag: %+v", list()[0].Git)
+		}
+		repo.Commit("main", "ada", "Repaired")
+		repo.Tag("v0.2.0", "main")
+		if r.look(); len(list()) != 1 || list()[0].Git.Gone || list()[0].ChangeCount != 1 {
+			t.Errorf("the tag at another commit: %+v", list())
+		}
+	})
+}
+
+// meddling does something between two calls of a round.
+type meddling struct {
+	http.RoundTripper
+	before func(path string)
+}
+
+func (m *meddling) RoundTrip(r *http.Request) (*http.Response, error) {
+	m.before(r.URL.Path)
+	return m.RoundTripper.RoundTrip(r)
+}
+
+// Somebody changes the connection while a round takes over the past.
+func TestGitPastChangesMeanwhile(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		for _, x := range []struct{ name, at, change, then, last string }{
+			{"asked for once more", "/tags", `UPDATE project_repos SET past = 'waiting'`, "waiting", "done"},
+			{"ended", "/releases", `UPDATE project_repos SET past = 'off', follows_releases = FALSE`, "off", "off"},
+		} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now().Add(time.Second), "waiting")
+			var once bool
+			e.HTTP = &http.Client{Transport: &meddling{fake.Client().Transport, func(path string) {
+				if !once && strings.HasSuffix(path, x.at) {
+					once = true
+					e.sql(x.change)
+				}
+			}}}
+			for _, want := range []string{x.then, x.last} {
+				r.look()
+				if got := e.oneText(`SELECT past FROM project_repos`); got != want {
+					t.Errorf("%s: the past is %s, want %s", x.name, got, want)
+				}
+			}
+			if !once {
+				t.Errorf("%s: nothing was changed", x.name)
+			}
+		}
+	})
+}
+
+// While a long list is read, a deletion can hide another release. So one that seems to be
+// gone from it has the list read again soon, and not a day later.
+func TestGitLongListIsReadAgain(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake := githubtest.New()
+		repo := fake.NewRepo("nova-works/rocket", true)
+		var last int64
+		for i := range 102 {
+			last = repo.Release(githubtest.Release{Tag: fmt.Sprintf("v1.%d.0", i)})
+		}
+		r := e.follow(fake, fake.NewApp("nova-works"), repo, fake.Now().Add(time.Second), "off")
+		listed := func() int { return e.count(`SELECT COUNT(*) FROM git_repos WHERE listed_at IS NOT NULL`) }
+		if r.look(); listed() != 1 {
+			t.Fatal("the list was not read")
+		}
+		repo.Unrelease(last)
+		e.sql(`UPDATE git_repos SET listed_at = NULL`)
+		if r.look(); listed() != 0 || e.count(`SELECT COUNT(*) FROM git_releases WHERE gone_at IS NOT NULL`) != 1 {
+			t.Error("the list counts as complete")
+		}
+		if r.look(); listed() != 1 {
+			t.Error("it is read again and again")
 		}
 	})
 }

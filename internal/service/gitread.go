@@ -40,6 +40,11 @@ type gitVisit struct {
 	// renewed says that the connections are others than in the last round, so what is
 	// known already has to be looked at again for them.
 	renewed bool
+	// known are the connections that the last round that worked read too. What is new in
+	// them came since, whatever date it has.
+	known []string
+	// relist says that the complete list has to be read again soon.
+	relist bool
 	// found says that the repository itself could be read.
 	found bool
 
@@ -80,9 +85,13 @@ func (p ProjectRepo) takesPast() bool { return p.Past == "waiting" || p.Past == 
 func connectionsKey(projects []ProjectRepo) string {
 	parts := make([]string, len(projects))
 	for i, p := range projects {
-		parts[i] = fmt.Sprintf("%s:%d:%t:%s", p.ID, p.EnabledAt, p.FollowsReleases, p.ReleaseSource)
+		parts[i] = p.connection()
 	}
 	return strings.Join(parts, " ")
+}
+
+func (p ProjectRepo) connection() string {
+	return fmt.Sprintf("%s:%d:%t:%s", p.ID, p.EnabledAt, p.FollowsReleases, p.ReleaseSource)
 }
 
 // ReadGitRepos reads every repository that is due, one after another. It returns when
@@ -166,6 +175,7 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 		return err
 	}
 	v.found = true
+	v.known = strings.Fields(v.etags.Asked)
 	if asked := connectionsKey(v.projects); asked != v.etags.Asked {
 		v.renewed = true
 		v.etags = gitEtags{Repo: v.etags.Repo, Asked: asked}
@@ -250,6 +260,9 @@ func (s *Service) finishGitRound(ctx context.Context, v *gitVisit, failure error
 			is.EtagsRaw, is.ReadAt = toJSON(v.etags), new(v.start.UnixMilli())
 			if v.full {
 				is.ListedAt = is.ReadAt
+			}
+			if v.relist {
+				is.ListedAt = nil
 			}
 			if v.head != "" {
 				is.Head = &v.head

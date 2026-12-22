@@ -68,7 +68,13 @@ func (s *Service) readReleaseList(ctx context.Context, v *gitVisit, following []
 			return err
 		}
 		// First what is gone, so that one that was made anew finds its place free.
-		for _, id := range missingReleases(known, list, complete) {
+		gone := missingReleases(known, list, complete)
+		if len(gone) > 0 && len(list) > 100 {
+			// While pages are read, one that is deleted moves another out of sight. The next
+			// round finds that one again.
+			v.relist = true
+		}
+		for _, id := range gone {
 			if err := s.loseRelease(ctx, v, pr, id); err != nil {
 				return err
 			}
@@ -93,7 +99,10 @@ func (s *Service) takeReleases(ctx context.Context, v *gitVisit, pr ProjectRepo,
 		if !past {
 			return nil
 		}
-		if err := s.DB.Q().Exec(ctx, `UPDATE project_repos SET past = 'running', past_done = ?, past_total = ? WHERE id = ?`, done, len(list), pr.ID); err != nil {
+		// Somebody can have ended it since the round began, or asked for it once more.
+		// The second is for the next round.
+		if err := s.DB.Q().Exec(ctx, `UPDATE project_repos SET past = 'running', past_done = ?, past_total = ? WHERE id = ? AND enabled AND (past = 'running' OR past = 'waiting' AND ? = 0)`,
+			done, len(list), pr.ID, done); err != nil {
 			return err
 		}
 		v.touch(pr.ProjectID)
@@ -237,8 +246,12 @@ func (s *Service) takeRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, 
 			return nil, false, err
 		}
 		row := rowOf(r, sha)
-		// What came out before the connection is told to nobody, until it is known here.
+		// What came out before the connection is told to nobody, until it is known here. A
+		// tag has the date of its commit, which can be older than the tag itself.
 		quiet := row.at() < pr.EnabledAt && (known == nil || known.ReleaseID == nil || !known.out())
+		if known == nil && r.ID == 0 && v != nil && slices.Contains(v.known, pr.connection()) {
+			quiet = false
+		}
 		switch weighRelease(known, r, listed) {
 		case ignoreIt:
 			return nil, false, nil
@@ -268,8 +281,8 @@ func (s *Service) takeRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, 
 		if row.Tag != known.Tag {
 			// Which commit that is comes with the tags.
 			row.SHA, row.Code = nil, "waiting"
-		} else if known.SHA != nil && deref(row.SHA) != *known.SHA {
-			moved = tagMoved(p, &row, *known.SHA)
+		} else if now := deref(row.SHA); now != deref(known.SHA) {
+			moved = tagMoved(p, &row, deref(known.SHA))
 		}
 		// One that was deleted here comes back only with the past.
 		back := pr.takesPast() && known.ReleaseID == nil
@@ -628,7 +641,7 @@ func (s *Service) setTag(ctx context.Context, v *gitVisit, pr ProjectRepo, id, s
 		was := deref(g.SHA)
 		g.SHA = optional(sha)
 		var events []Event
-		if was != "" && sha != "" && was != sha && g.GoneAt == nil {
+		if sha != "" && was != sha && g.GoneAt == nil {
 			v.touch(p.ID)
 			events = tagMoved(p, &g, was)
 		}
@@ -636,10 +649,12 @@ func (s *Service) setTag(ctx context.Context, v *gitVisit, pr ProjectRepo, id, s
 	})
 }
 
-// tagMoved has the code of a release listed anew and tells the history.
+// tagMoved has the code of a release listed anew and tells the history. was is empty
+// when the tag was not there before: somebody can have deleted it and made it again
+// at another commit.
 func tagMoved(p Project, g *gitRelease, was string) []Event {
 	g.Code = "waiting"
-	if g.ReleaseID == nil {
+	if g.ReleaseID == nil || was == "" {
 		return nil
 	}
 	return []Event{releaseEvent(p, *g.ReleaseID, "release.updated").changed("commit", &was, g.SHA)}
@@ -684,9 +699,13 @@ func (s *Service) finishPast(ctx context.Context, v *gitVisit, pr ProjectRepo) e
 		if err := q.Get(ctx, &n, `SELECT COUNT(DISTINCT release_id) FROM git_releases WHERE project_repo_id = ? AND published_at < ?`, pr.ID, pr.EnabledAt); err != nil {
 			return nil, false, err
 		}
+		// It waits again when somebody asked for it once more during this round.
+		ended, err := q.ExecN(ctx, `UPDATE project_repos SET past = 'done' WHERE id = ? AND past = 'running'`, pr.ID)
+		if err != nil || ended == 0 {
+			return nil, true, err
+		}
 		v.touch(p.ID)
-		done := projectEvent(p, "release.taken_over").changed("", nil, new(fmt.Sprint(n)))
-		return []Event{done}, false, q.Exec(ctx, `UPDATE project_repos SET past = 'done' WHERE id = ?`, pr.ID)
+		return []Event{projectEvent(p, "release.taken_over").changed("", nil, new(fmt.Sprint(n)))}, false, nil
 	})
 }
 
