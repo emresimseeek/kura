@@ -328,7 +328,7 @@ function Board({
   };
 
   // Equal widths that fill the area, within the limits of a readable card.
-  const gridTemplateColumns = `repeat(${columns.length}, minmax(17.5rem, 25rem))`;
+  const gridTemplateColumns = `repeat(${columns.length}, minmax(17rem, 25rem))`;
   const hidden = issues.length - shown.length;
   const [firstLane] = groups;
   const single = laneBy === "none";

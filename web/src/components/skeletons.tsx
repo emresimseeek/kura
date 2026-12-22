@@ -31,7 +31,7 @@ export function BoardSkeleton({ columns = 4 }: { columns?: number }) {
   return (
     <Loading className="flex h-full gap-2 overflow-hidden px-(--gutter) py-4">
       {range(columns).map((column) => (
-        <div key={column} className="flex min-w-70 max-w-100 flex-1 flex-col gap-2">
+        <div key={column} className="flex min-w-68 max-w-100 flex-1 flex-col gap-2">
           <Skeleton className="mb-1 h-4 w-24" />
           {range(4 - (column % 3)).map((card) => (
             <Skeleton key={card} className="h-20 w-full rounded-lg" />

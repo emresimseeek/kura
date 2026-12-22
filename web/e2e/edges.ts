@@ -3,9 +3,9 @@
  * should meet. What counts is what people see: the text or icon of a button without border, the
  * border of one that has it.
  *
- * Elements with data-edges set the edges with their padding. Without any in the content, the edges
- * are 16 px inside the content area. Things in an element with data-edges="own" are left out, such
- * as the bars of a calendar, whose edges are its days.
+ * The edges are 16, 24 or 32 px inside the content area, depending on its width. Elements with
+ * data-edges set them with their padding. Without any in the content, all of it is compared. A box
+ * with a border counts as one thing, such as a calendar, whose bars have edges of their own.
  */
 export function findOffEdges(): string[] {
   const tolerance = 1;
@@ -13,7 +13,14 @@ export function findOffEdges(): string[] {
   const near = 20;
   /** Things side by side have less between them. The texts of two buttons without border have 22. */
   const apart = 24;
-  const gutter = 16;
+  /** Content and the open issue are areas of their own, each with the gutter that fits its width. */
+  function gutterOf(element: Element): number {
+    let area: Element | null = element;
+    while (area && getComputedStyle(area).containerType !== "inline-size")
+      area = area.parentElement;
+    const width = area?.clientWidth ?? window.innerWidth;
+    return width < 576 ? 16 : width < 896 ? 24 : 32;
+  }
   /** Taller things stand beside several lines and are compared alone. */
   const tall = 56;
 
@@ -147,16 +154,24 @@ export function findOffEdges(): string[] {
     }
   }
 
-  const scopes = [...document.querySelectorAll("[data-edges]")].filter(
-    (element) => element.getAttribute("data-edges") !== "own" && element.checkVisibility(),
+  const scopes = [...document.querySelectorAll("[data-edges]")].filter((element) =>
+    element.checkVisibility(),
   );
   for (const scope of scopes) {
     const style = getComputedStyle(scope);
-    check(scope, { left: parseFloat(style.paddingLeft), right: parseFloat(style.paddingRight) });
+    const inset = { left: parseFloat(style.paddingLeft), right: parseFloat(style.paddingRight) };
+    // The parts of a page with two columns have none, the page around them has it.
+    if (
+      (inset.left || inset.right) &&
+      !(inset.left === inset.right && inset.left === gutterOf(scope))
+    ) {
+      problems.push(`gutter ${inset.left} and ${inset.right} instead of ${gutterOf(scope)}`);
+    }
+    check(scope, inset);
   }
   const content = document.querySelector("#content");
   if (content && !scopes.some((scope) => content.contains(scope))) {
-    check(content, { left: gutter, right: gutter });
+    check(content, { left: gutterOf(content), right: gutterOf(content) });
   }
   return problems;
 }

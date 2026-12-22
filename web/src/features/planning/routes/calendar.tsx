@@ -360,7 +360,10 @@ function Week({
   const rows = open ? lanes : limit;
   return (
     <div
-      className={cn("grid grid-cols-7 gap-y-1", month === undefined ? "min-h-96" : "min-h-28")}
+      className={cn(
+        "grid grid-cols-7 gap-y-1 last:*:data-day:border-b-0",
+        month === undefined ? "min-h-96" : "min-h-28",
+      )}
       style={{
         gridTemplateRows: `1.25rem ${rows ? `repeat(${rows}, 1.75rem) ` : ""}${over ? "1.5rem " : ""}minmax(0.25rem, 1fr)`,
       }}

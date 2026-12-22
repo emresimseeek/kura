@@ -11,8 +11,7 @@ import { cn } from "@/lib/utils";
  * (896 px). Frame and the issue panel are such areas (content-area in index.css). Inside a page with
  * a column of its own the gutter is used up and therefore 0.
  *
- * e2e/layout.spec.ts measures the edges. An element with data-edges sets them with its padding, and
- * data-edges="own" excepts something with edges of its own, such as the days of a calendar.
+ * e2e/layout.spec.ts measures the edges. An element with data-edges sets them with its padding.
  */
 
 /** Buttons at the right end of a line. The last one meets the edge with what is seen of it. */
