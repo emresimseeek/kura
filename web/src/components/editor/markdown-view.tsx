@@ -264,7 +264,7 @@ function TextWithKeys({ text }: { text: string }) {
     parts.push(
       text.slice(end, from),
       <a
-        {...chipAttributes(issue)}
+        {...chipAttributes(issue, text.slice(to))}
         className="issue-chip"
         style={{ "--status": chipColor(issue) } as CSSProperties}
         href={slug ? `/w/${slug}/issue/${key}` : undefined}

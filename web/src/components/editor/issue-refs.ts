@@ -1,8 +1,9 @@
 import { type UseQueryResult, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { issueQuery } from "@/api/issues";
+import { issueListQuery, issueQuery } from "@/api/issues";
+import { limits } from "@/api/limits";
 import { projectQuery, projectsQuery } from "@/api/projects";
-import type { IssueDetail, Status } from "@/api/types";
+import type { IssueDetail, IssueList, Status } from "@/api/types";
 import { colorValue } from "@/lib/colors";
 
 /** What a chip shows next to an issue key. */
@@ -13,9 +14,28 @@ export interface IssueRef {
 
 export type IssueRefs = ReadonlyMap<string, IssueRef>;
 
+/** A text with more keys than this, such as release notes, loads their issues as lists. */
+const mostSingle = 20;
+
 const issuesOf = (results: UseQueryResult<IssueDetail>[]) =>
   results.flatMap(({ data }) =>
     data ? [{ title: data.title, statusId: data.status_id, projectId: data.project_id }] : [null],
+  );
+
+const listedOf = (results: UseQueryResult<IssueList>[]) =>
+  results.flatMap(({ data }) =>
+    (data?.items ?? []).map(({ key, title, status_id, project_id }) => ({
+      key,
+      title,
+      statusId: status_id,
+      projectId: project_id,
+    })),
+  );
+
+/** The keys in parts that one query takes. */
+const parts = (all: string[]) =>
+  Array.from({ length: Math.ceil(all.length / limits.queryKeys) }, (_, index) =>
+    all.slice(index * limits.queryKeys, (index + 1) * limits.queryKeys),
   );
 
 const statusesOf = (results: { data?: { statuses: Status[] } }[]) =>
@@ -35,10 +55,20 @@ export function useIssueRefs(workspaceId: string | undefined, found: readonly st
     return found.filter((key) => prefixes.has(key.slice(0, key.lastIndexOf("-"))));
   }, [projects, found]);
 
-  const issues = useQueries({
-    queries: known.map((key) => issueQuery(workspaceId ?? "", key)),
+  const many = known.length > mostSingle;
+  const single = useQueries({
+    queries: many ? [] : known.map((key) => issueQuery(workspaceId ?? "", key)),
     combine: issuesOf,
   });
+  const listed = useQueries({
+    queries: many ? parts(known).map((key) => issueListQuery(workspaceId ?? "", { key })) : [],
+    combine: listedOf,
+  });
+  const issues = useMemo(() => {
+    if (!many) return single;
+    const byKey = new Map(listed.map((issue) => [issue.key, issue]));
+    return known.map((key) => byKey.get(key) ?? null);
+  }, [many, known, single, listed]);
   const projectIds = [...new Set(issues.flatMap((issue) => (issue ? [issue.projectId] : [])))];
   const statuses = useQueries({
     queries: projectIds.map((id) => projectQuery(id)),
@@ -57,11 +87,14 @@ export function useIssueRefs(workspaceId: string | undefined, found: readonly st
   }, [known, issues, statuses]);
 }
 
-/** What an element of the class issue-chip needs. The styles draw the icon and the title. */
-export function chipAttributes({ title, status }: IssueRef) {
+/**
+ * What an element of the class issue-chip needs. The styles draw the icon and the title, which is
+ * left out where the text after the key says it already.
+ */
+export function chipAttributes({ title, status }: IssueRef, after = "") {
   return {
     title: status ? `${title} · ${status.name}` : title,
-    "data-title": title,
+    "data-title": after.trimStart().startsWith(title) ? undefined : title,
     "data-category": status?.category,
   };
 }

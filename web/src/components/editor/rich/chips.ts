@@ -36,7 +36,7 @@ function decorate(doc: Node, issues: IssueRefs): Chips {
       const issue = issues.get(key);
       if (!issue) continue;
       const attributes = {
-        ...chipAttributes(issue),
+        ...chipAttributes(issue, text.slice(to)),
         "data-category": issue.status?.category ?? "",
       };
       const look = { class: "issue-chip", style: `--status: ${chipColor(issue)}`, "data-key": key };
