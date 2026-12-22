@@ -1,0 +1,248 @@
+package service
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/github/githubtest"
+)
+
+func TestDueSteps(t *testing.T) {
+	opened, merged := []string{moveOpened}, []string{moveMerged}
+	at := func(n int64) *int64 { return &n }
+	for _, x := range []struct {
+		name string
+		m    dueMove
+		want []string
+		over bool
+	}{
+		{"opened", dueMove{Due: moveOpened, State: github.Open, OpenedAt: 110}, opened, true},
+		{"closed since then", dueMove{Due: moveOpened, State: github.Closed, OpenedAt: 110}, nil, true},
+		{"merged, seen before", dueMove{Due: moveMerged, State: github.Merged, Moved: new(moveOpened), OpenedAt: 110, MergedAt: at(120)}, merged, true},
+		{"merged, never seen open", dueMove{Due: moveMerged, State: github.Merged, OpenedAt: 110, MergedAt: at(120)}, []string{moveOpened, moveMerged}, true},
+		{"opened before connecting", dueMove{Due: moveMerged, State: github.Merged, OpenedAt: 90, MergedAt: at(120)}, merged, true},
+		{"another one is open", dueMove{Due: moveMerged, State: github.Merged, OpenedAt: 110, MergedAt: at(120), Waits: true}, opened, false},
+		{"still open", dueMove{Due: moveMerged, State: github.Merged, Moved: new(moveOpened), OpenedAt: 110, MergedAt: at(120), Waits: true}, nil, false},
+		{"merged while the project was archived", dueMove{Due: moveMerged, State: github.Merged, OpenedAt: 80, MergedAt: at(90)}, nil, true},
+	} {
+		if got, over := x.m.steps(100); !slices.Equal(got, x.want) || over != x.over {
+			t.Errorf("%s: got %v %v", x.name, got, over)
+		}
+	}
+}
+
+func TestRefusedMove(t *testing.T) {
+	rules := &Error{Status: 409, Code: "transition", Message: "The project's rules do not allow this status change"}
+	if got := refusedMove(moveMerged, "Review", "Done", rules); got != "Merged, but the rules of the project do not allow Done from Review" {
+		t.Error(got)
+	}
+	if got := refusedMove(moveOpened, "Todo", "Doing", &Error{Status: 422, Message: "A description is missing"}); got != "Opened, but the issue could not go to Doing. A description is missing" {
+		t.Error(got)
+	}
+}
+
+// moving lets pull requests move the issues of the project.
+func (r *reading) moving() *reading {
+	r.sql(`UPDATE project_repos SET opened_status_id = ?, merged_status_id = ? WHERE id = ?`, r.p.status("In Progress"), r.p.status("Done"), r.link)
+	return r
+}
+
+// sees is what a person sees of code on issues, without IDs.
+func (r *reading) sees(ids ...string) string {
+	r.t.Helper()
+	names := map[string]string{}
+	for _, rel := range must(r.Releases(r.t.Context(), r.owner, r.p.ID))(r.t) {
+		names[rel.ID] = rel.Name
+	}
+	var out []string
+	for _, id := range ids {
+		is := r.load(id)
+		out = append(out, is.Title+" is "+r.status(id))
+		for _, c := range is.Code {
+			out = append(out, fmt.Sprintf("  %s %s, by %s, moves %v, refused %q", c.Title, c.State, c.FoundIn, c.Moves, deref(c.Refused)))
+		}
+		for _, u := range is.URLs {
+			out = append(out, fmt.Sprintf("  %s %s %q %s", u.Kind, u.URL, u.Title, deref(u.State)))
+		}
+		for _, rel := range is.ReleaseIDs {
+			out = append(out, "  in "+names[rel])
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// status is the name of the status of an issue.
+func (r *reading) status(id string) string {
+	r.t.Helper()
+	is := r.load(id)
+	return r.p.Statuses[slices.IndexFunc(r.p.Statuses, func(s Status) bool { return s.ID == is.StatusID })].Name
+}
+
+// work is what happens to the code of four issues. A server can miss every step.
+func work(repo *githubtest.Repo, keys []string) []func() {
+	var first, second, outside, only int64
+	return []func(){
+		func() { first = repo.Open(githubtest.Pull{Title: keys[0] + " Faster lists", Branch: "lists"}) },
+		func() {
+			second = repo.Open(githubtest.Pull{Title: "The other half", Branch: "ada/" + strings.ToLower(keys[0]) + "-rest"})
+		},
+		func() { repo.Merge(first, "squash") },
+		func() {
+			outside = repo.Open(githubtest.Pull{Title: keys[1] + " From outside", Branch: "patch", Fork: true, Association: "NONE"})
+		},
+		func() { repo.Merge(second, "merge") },
+		func() {
+			only = repo.Open(githubtest.Pull{Title: "Groundwork", Branch: "ground", Text: "Refs " + keys[2]})
+		},
+		func() { repo.Merge(only, "rebase") },
+		func() { repo.Merge(outside, "squash") },
+		func() { repo.Commit("main", "ada", keys[3]+" Straight to the branch") },
+		func() { repo.Release(githubtest.Release{Tag: "v1.1.0"}) },
+	}
+}
+
+// However often and whenever Kura looks, and whatever messages come, the issues end in
+// the same place.
+func TestCodeMovesIssuesWheneverItIsSeen(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		var ids, keys []string
+		for _, title := range []string{"One", "Two", "Three", "Four"} {
+			is := e.issue(title, IssueInput{})
+			ids, keys = append(ids, is.ID), append(keys, is.Key)
+		}
+		// play begins anew, and runs after behind every step.
+		play := func(after func(r *reading, step int)) string {
+			t.Helper()
+			e.sql(`DELETE FROM issue_urls`)
+			e.sql(`UPDATE issues SET status_id = ?, resolved_at = NULL, start_date = NULL`, e.p.status("Todo"))
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+			for i, step := range work(repo, keys) {
+				step()
+				after(r, i)
+			}
+			r.look()
+			return r.state() + "\n" + r.sees(ids...)
+		}
+		want := play(func(r *reading, _ int) { r.look() })
+		for _, part := range []string{"One is Done", "Two is Done", "Three is Todo", "Four is Todo", "The other half merged, by branch, moves true", "Groundwork merged, by text, moves false",
+			"Straight to the branch merged, by title, moves true", "  in v1.1.0"} {
+			if !strings.Contains(want, part) {
+				t.Fatalf("%q is missing in\n%s", part, want)
+			}
+		}
+		if n := strings.Count(want, "  in v1.1.0"); n != 2 {
+			t.Errorf("%d issues joined the release\n%s", n, want)
+		}
+		same := func(name, got string) {
+			t.Helper()
+			if got != want {
+				t.Fatalf("%s:\n%s\nwant\n%s", name, got, want)
+			}
+		}
+		same("a server that was off", play(func(*reading, int) {}))
+		for only := range 9 {
+			same(fmt.Sprintf("one look after step %d", only), play(func(r *reading, step int) {
+				if step == only {
+					r.look()
+				}
+			}))
+		}
+		same("every message, late, backwards and twice", play(func(r *reading, step int) {
+			if step%3 == 2 {
+				messages := r.fake.Messages()
+				slices.Reverse(messages)
+				for _, m := range messages {
+					r.hear(m)
+					r.hear(m)
+				}
+				r.look()
+				r.look()
+			}
+		}))
+	})
+}
+
+func TestCodeMovesOnlyForward(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		past, further, closed, held := e.issue("Past", IssueInput{}), e.issue("Further", IssueInput{}), e.issue("Closed", IssueInput{}), e.issue("Held", IssueInput{})
+		before := repo.Open(githubtest.Pull{Title: past.Key + " Begun before", Branch: "before"})
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		must(e.UpdateIssue(ctx, e.owner, further.ID, IssueInput{StatusID: ptr(e.p.status("In Review"))}))(t)
+		r.look()
+		if got := r.status(past.ID); got != "Todo" {
+			t.Errorf("a pull request from before moved its issue to %s", got)
+		}
+
+		repo.Open(githubtest.Pull{Title: further.Key + " More", Branch: "more"})
+		dropped := repo.Open(githubtest.Pull{Title: closed.Key + " A try", Branch: "try"})
+		r.look()
+		repo.Close(dropped)
+		repo.Merge(before, "squash")
+		r.look()
+		for id, want := range map[string]string{further.ID: "In Review", closed.ID: "In Progress", past.ID: "Done"} {
+			if got := r.status(id); got != want {
+				t.Errorf("%s is %s, want %s", r.load(id).Title, got, want)
+			}
+		}
+		if is := r.load(closed.ID); is.BuildState != nil || is.Code[0].State != github.Closed || deref(is.URLs[0].State) != github.Closed {
+			t.Errorf("a closed pull request: %+v %+v", is.Code, is.URLs)
+		}
+
+		// The rules hold, and there is no second try.
+		must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{{ToStatusID: e.p.status("In Progress")}, {ToStatusID: e.p.status("Done"), MinRole: "admin"}}))(t)
+		n := repo.Open(githubtest.Pull{Title: held.Key + " Ready", Branch: "ready"})
+		repo.Merge(n, "squash")
+		r.look()
+		must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{}))(t)
+		r.look()
+		is := r.load(held.ID)
+		if got := r.status(held.ID); got != "In Progress" || deref(is.Code[0].Refused) != "Merged, but the rules of the project do not allow Done from In Progress" {
+			t.Errorf("held is %s, %+v", got, is.Code)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND field = 'pull_opened' AND via = 'system' AND actor_id IS NULL`, held.ID); n != 1 {
+			t.Errorf("%d lines in the history name the pull request", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND field = 'pull_merged'`, held.ID); n != 0 {
+			t.Error("a refused move is in the history")
+		}
+
+		// Nothing touches an issue in the archive.
+		must(e.UpdateIssue(ctx, e.owner, held.ID, IssueInput{Archived: ptr(true)}))(t)
+		n = repo.Open(githubtest.Pull{Title: held.Key + " Again", Branch: "again"})
+		repo.Merge(n, "squash")
+		r.look()
+		if got := r.status(held.ID); got != "In Progress" {
+			t.Errorf("an archived issue went to %s", got)
+		}
+	})
+}
+
+// After a long time without a look there is one line for the project and no flood.
+func TestManyMovesAtOnce(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		watcher := e.join("Mia Member", "member")
+		for i := range movesAtOnce + 1 {
+			is := e.issue(fmt.Sprintf("Issue %d", i), IssueInput{AssigneeID: &watcher.UserID})
+			repo.Open(githubtest.Pull{Title: is.Key + " Work", Branch: fmt.Sprintf("work-%d", i)})
+		}
+		e.sql(`DELETE FROM notifications`)
+		r.look()
+		if n := e.count(`SELECT COUNT(*) FROM issues WHERE status_id = ?`, e.p.status("In Progress")); n != movesAtOnce+1 {
+			t.Errorf("%d issues moved", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'repository.moved' AND new_value = ?`, fmt.Sprint(movesAtOnce+1)); n != 1 {
+			t.Errorf("%d lines for the project", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM notifications`); n != 0 {
+			t.Errorf("%d notifications", n)
+		}
+	})
+}
