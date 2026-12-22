@@ -1,8 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useEffectEvent } from "react";
 import { useAccount } from "@/api/account";
-import { pinnedFiltersQuery } from "@/api/issues";
+import { usePinnedFilters } from "@/api/issues";
 import { useOptionalProject, useWorkspace } from "@/features/shell";
 import {
   type FilterName,
@@ -10,11 +9,10 @@ import {
   filtersIn,
   filterText,
   type IssueFilters,
-  pinnedFilters,
+  isPinned,
   readFilters,
   remember,
   remembered,
-  sameFilters,
   withoutOf,
 } from "./filter-values";
 
@@ -39,9 +37,10 @@ export function useIssueFilters(
   const project = useOptionalProject();
   const without = withoutOf(project, unwanted);
   const place = filterPlace(useAccount().id, (project ?? workspace).id, view);
-  const queryClient = useQueryClient();
+  const pins = usePinnedFilters(workspace.id).data;
   const navigate = useNavigate();
-  const last = remembered.use()[place];
+  const kept = remembered.use()[place];
+  const last = kept && !isPinned(pins, kept) ? kept : undefined;
   // Used before the address has them too, so the screen never shows everything for a moment.
   const text = address ?? last;
 
@@ -52,23 +51,19 @@ export function useIssueFilters(
       replace: true,
     });
   };
-  /** A pinned filter is a place of its own, so it does not stay when the person goes elsewhere. */
-  const isPinned = (given: string) =>
-    queryClient
-      .getQueryData(pinnedFiltersQuery(workspace.id).queryKey)
-      ?.some((pin) => sameFilters(pinnedFilters(pin), filtersIn(given, []))) ?? false;
   const arrive = useEffectEvent((given: string | undefined, at: string) => {
-    if (given) return isPinned(given) ? undefined : remember(at, given);
-    if (remembered.get()[at]) show(remembered.get()[at]);
+    if (given) {
+      if (!isPinned(pins, given)) remember(at, given);
+    } else if (last) show(last);
   });
   useEffect(() => arrive(address, place), [address, place]);
 
   const all = filtersIn(text, []);
-  const kept = Object.fromEntries(without.map((name) => [name, all[name]]));
+  const others = Object.fromEntries(without.map((name) => [name, all[name]]));
   return {
     filters: filtersIn(text, without),
     setFilters: (next) => {
-      const changed = filterText(readFilters({ ...kept, ...next }));
+      const changed = filterText(readFilters({ ...others, ...next }));
       remember(place, changed);
       show(changed);
     },

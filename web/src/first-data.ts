@@ -19,6 +19,7 @@ import {
   filterPlace,
   filtersIn,
   type IssueFilters,
+  isPinned,
   remembered,
   withoutOf,
 } from "@/features/issues/filter-values";
@@ -105,13 +106,16 @@ function all({ client, onlyMissing }: Place, ...queries: { queryKey: QueryKey }[
 }
 
 function filtersFor(
-  { account, filters, workspace }: InWorkspace,
+  { client, account, filters, workspace }: InWorkspace,
   project: Project | null,
   without: readonly FilterName[],
   view?: "all",
 ): IssueFilters {
   const place = filterPlace(account.id, (project ?? workspace).id, view);
-  return filtersIn(filters ?? remembered.get()[place], withoutOf(project, without));
+  const last = remembered.get()[place];
+  const pins = client.getQueryData(pinnedFiltersQuery(workspace.id).queryKey);
+  const text = filters ?? (last && !isPinned(pins, last) ? last : undefined);
+  return filtersIn(text, withoutOf(project, without));
 }
 
 const lists = (place: InWorkspace, ...queries: IssueQuery[]) =>

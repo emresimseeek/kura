@@ -33,7 +33,10 @@ interface FrameProps {
  */
 export function Frame({ sidebar, aside, children }: FrameProps) {
   const open = sidebarOpen.use();
-  const path = useLocation({ select: (location) => location.pathname });
+  // Pinned filters of the same screen differ in their filters only.
+  const path = useLocation({
+    select: ({ pathname, search }) => `${pathname}?${"filters" in search ? search.filters : ""}`,
+  });
   // The drawer belongs to the path it was opened on, so following a link closes it.
   const [drawerPath, setDrawerPath] = useState<string | null>(null);
   const [breadcrumb, setBreadcrumb] = useState<HTMLElement | null>(null);

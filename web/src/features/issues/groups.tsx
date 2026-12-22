@@ -158,7 +158,8 @@ function plan(
         keyOf: (issue) => (projects.has(issue.project_id) ? issue.project_id : ""),
         heads: [
           ...[...projects.values()]
-            .sort((a, b) => a.name.localeCompare(b.name))
+            // As in the sidebar. Ranks are compared byte by byte.
+            .sort((a, b) => (a.rank < b.rank ? -1 : 1))
             .map((item) => ({
               id: item.id,
               title: item.name,

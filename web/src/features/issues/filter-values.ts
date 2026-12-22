@@ -188,6 +188,13 @@ export function isSaved(saved: Pick<SavedFilter, "query">, filters: IssueFilters
   );
 }
 
+/**
+ * Whether a text of the address or of memory is a pinned filter. Such a one is a place of its own: it
+ * does not stay when the person goes on to another screen.
+ */
+export const isPinned = (pins: Pick<SavedFilter, "query">[] | undefined, text: string) =>
+  pins?.some((pin) => isSaved(pin, filtersIn(text, []))) ?? false;
+
 /** What was filtered last, by account and project or workspace, in the form of the address. */
 export const remembered = persisted<Record<string, string>>("filters", {});
 
