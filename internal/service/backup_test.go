@@ -174,6 +174,7 @@ func TestDumpAndLoad(t *testing.T) {
 		}
 		for _, d := range others() {
 			t.Run("to "+string(d), func(t *testing.T) {
+				t.Parallel()
 				db := storetest.Empty(t, d)
 				if err := db.Migrate(ctx); err != nil {
 					t.Fatal(err)
@@ -230,6 +231,7 @@ func TestBackupAndRestore(t *testing.T) {
 		want := tables(t, e.DB)
 		for _, d := range others() {
 			t.Run("to "+string(d), func(t *testing.T) {
+				t.Parallel()
 				// A new installation has no tables, and one that was started once has.
 				for _, started := range []bool{false, true} {
 					db := storetest.Empty(t, d)

@@ -5,15 +5,17 @@ import (
 	"crypto/rand"
 	"image"
 	"image/png"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 )
 
-// world is the shared data: one workspace with one caller of every kind, a
+// world is a server with data: one workspace with one caller of every kind, a
 // private project they work in, and a second project visible to the whole
-// workspace. Everything is made through the API. Tests add their own issues,
-// pages and projects and must not depend on what others left behind.
+// workspace. Everything is made through the API. A world serves many tests, one
+// after the other, so they add their own issues, pages and projects and must not
+// depend on what others left behind.
 type world struct {
 	srv     *server
 	admin   *client
@@ -26,19 +28,39 @@ type world struct {
 	spare string // workspace that may be deleted, see spareWorkspace
 }
 
+// free are the worlds that no test has at the moment.
 var (
-	theWorld  *world
-	worldOnce sync.Once
+	freeMu sync.Mutex
+	free   []*world
 )
 
+// getWorld gives the test a world of its own until it ends. Nearly all the time
+// of a test is waiting for the database, so tests run beside each other. Many of
+// them compare lists of the workspace or the whole instance before and after a
+// request, or change settings of the instance: two of them at once in one world
+// would see each other. There are as many worlds as tests that run at a time.
 func getWorld(t *testing.T) *world {
 	t.Helper()
 	needServer(t)
-	worldOnce.Do(func() { theWorld = newWorld(t) })
-	if theWorld == nil {
-		t.Fatal("the shared data could not be made, see the first failure")
+	var w *world
+	freeMu.Lock()
+	if n := len(free); n > 0 {
+		w, free = free[n-1], free[:n-1]
 	}
-	return theWorld
+	freeMu.Unlock()
+	if w == nil {
+		w = newWorld(t)
+	}
+	t.Cleanup(func() {
+		if t.Failed() { // It may have stopped halfway, and the next one must not suffer.
+			w.srv.stop()
+			return
+		}
+		freeMu.Lock()
+		free = append(free, w)
+		freeMu.Unlock()
+	})
+	return w
 }
 
 // letters returns n random capital letters.
@@ -53,14 +75,18 @@ func letters(n int) string {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{srv: sharedServer(t), callers: map[persona]*client{}}
+	srv, err := startServer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &world{srv: srv, callers: map[persona]*client{}}
 	w.admin = w.srv.client(string(admin))
 	w.callers[admin] = w.admin
 	w.callers[signedOut] = w.srv.client(string(signedOut))
 
 	instance := w.admin.object(t, "GET", "/instance", nil, answerOf("GET /instance"))
 	if instance["needs_setup"] != true {
-		t.Fatal("the database of the suite is not empty")
+		t.Fatal("the database of the world is not empty")
 	}
 	w.admin.setup(t, "admin@example.com")
 
@@ -171,8 +197,9 @@ func (w *world) join(t *testing.T, ws string, c *client, role string) {
 var allScopes = []string{"read", "write", "delete"}
 
 // newProject makes a project with the callers in their project roles. A private
-// one also has the member who is limited to it.
-func (w *world) newProject(t *testing.T, change obj) obj {
+// one also has the member who is limited to it. When only some of them will use
+// it, naming those saves a request for each of the others.
+func (w *world) newProject(t *testing.T, change obj, only ...persona) obj {
 	t.Helper()
 	made := w.admin.object(t, "POST", "/workspaces/"+w.ws+"/projects",
 		obj{"name": "Nova", "key": letters(5), "description": "Made-up project", "icon": "rocket"}, "ProjectDetail")
@@ -185,6 +212,9 @@ func (w *world) newProject(t *testing.T, change obj) obj {
 		roles[limitedHere] = "member"
 	}
 	for p, role := range roles {
+		if len(only) > 0 && !slices.Contains(only, p) {
+			continue
+		}
 		w.admin.must(t, "PUT", path+"/members/"+w.callers[p].id, obj{"role": role})
 	}
 	return w.admin.object(t, "GET", path, nil, "ProjectDetail")

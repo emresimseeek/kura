@@ -121,6 +121,14 @@ func newLife() (fake *githubtest.Fake, app *githubtest.App, repo *githubtest.Rep
 
 // The same events in every unlucky order, twice, and not at all end in the same state.
 func TestGitMessagesInAnyOrder(t *testing.T) {
+	t.Parallel()
+	for first := range 5 {
+		t.Run(fmt.Sprintf("message %d first", first+1), func(t *testing.T) { gitMessagesInAnyOrder(t, first) })
+	}
+}
+
+// gitMessagesInAnyOrder plays the orders that begin with one of the five messages.
+func gitMessagesInAnyOrder(t *testing.T, first int) {
 	each(t, func(t *testing.T, e *env) {
 		plan := func() {
 			must(e.CreateRelease(t.Context(), e.owner, e.p.ID, ReleaseInput{Name: ptr("1.1")}))(t)
@@ -171,6 +179,9 @@ func TestGitMessagesInAnyOrder(t *testing.T) {
 		n := 0
 		for order := range githubtest.Orders(telling) {
 			n++
+			if (n-1)/24 != first { // The 24 orders with the same beginning follow each other.
+				continue
+			}
 			r = e.follow(fake, app, repo, since, "off")
 			plan()
 			for _, m := range order {
@@ -194,6 +205,9 @@ func TestGitMessagesInAnyOrder(t *testing.T) {
 				r.hear(m)
 			}
 			same(fmt.Sprintf("order %d, after the look", n))
+		}
+		if n != 120 {
+			t.Errorf("%d orders", n)
 		}
 	})
 }

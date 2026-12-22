@@ -747,7 +747,11 @@ func (x *env) template() string {
 // projects needs one for it.
 func (x *env) ownProject(change obj) obj {
 	x.t.Helper()
-	p := x.newProject(x.t, change)
+	who := []persona{x.p}
+	if x.p == weakAgent { // What an agent may do also depends on its owner.
+		who = append(who, viewer)
+	}
+	p := x.newProject(x.t, change, who...)
 	if x.p == hereKey {
 		x.caller = x.callers[owner].key(x.t, hereKey, obj{"scopes": allScopes, "project_ids": []string{str(p, "id")}})
 	}
@@ -875,9 +879,12 @@ func testNames(t *testing.T) map[string]bool {
 // TestPermissions sends every endpoint as every caller. Allowed requests are
 // also the success test of the endpoint: status and answer are checked.
 func TestPermissions(t *testing.T) {
-	w := getWorld(t)
+	t.Parallel()
+	needServer(t)
 	for _, e := range endpoints {
 		t.Run(strings.ReplaceAll(e.key(), "/", "."), func(t *testing.T) {
+			t.Parallel()
+			w := getWorld(t)
 			if e.flow != "" {
 				t.Log("success is tested by " + e.flow)
 			}
@@ -937,7 +944,8 @@ func (w *world) try(t *testing.T, e endpoint, p persona, want outcome) {
 // TestUnknownIDs asks for things that do not exist, as someone who may do
 // everything.
 func TestUnknownIDs(t *testing.T) {
-	w := getWorld(t)
+	t.Parallel()
+	needServer(t)
 	for _, e := range endpoints {
 		names := params(e.path)
 		if len(names) == 0 || slices.Contains(names, "provider") || cases[e.key()] == nil ||
@@ -958,6 +966,8 @@ func TestUnknownIDs(t *testing.T) {
 		// All parameters are unknown at first, then only the last one.
 		for _, value := range unknown {
 			t.Run(strings.ReplaceAll(e.key(), "/", ".")+" "+value, func(t *testing.T) {
+				t.Parallel()
+				w := getWorld(t)
 				req := cases[e.key()](w.env(t, admin))
 				real, query, hasQuery := strings.Cut(req.path, "?")
 				all := make([]string, len(names))

@@ -21,12 +21,12 @@ what failed.
 | One web test | `pnpm -C web test src/lib/lib.test.ts` | under 10 s (target) |
 | One browser test | `make build`, then `pnpm -C web e2e wiki.spec.ts -g "name"` | not measured |
 | Fast tests | `go test ./...` without PostgreSQL, `make test-web` | under 1 min (target); web 24 s |
-| Go, race detector, both databases | `make test-go` | 175 s, measured while the detector still covered SQLite |
-| Contract, one database | `make contract` | 70 s on SQLite, 153 s on PostgreSQL |
+| Go, race detector, both databases | `make test-go` | 160 s on a busy laptop |
+| Contract, one database | `make contract` | 20 s on SQLite, 1 min on PostgreSQL, on a busy laptop |
 | Browser on SQLite | `make e2e` | 2 to 4 min (estimated) |
 | Full round | `make lint test contract e2e` | under 10 min (target) |
 
-Times are from a laptop with nothing else to do. `KURA_TEST_POSTGRES_URL` adds
+Times are from a laptop with nothing else to do, unless the table says so. `KURA_TEST_POSTGRES_URL` adds
 PostgreSQL to the Go tests; the contract also needs `KURA_CONTRACT=postgres`.
 
 ## Tests
@@ -41,7 +41,9 @@ PostgreSQL to the Go tests; the contract also needs `KURA_CONTRACT=postgres`.
 - Run a new test that waits for something many times. One failure is a failure:
   `go test -race -shuffle=on -count=20 -run TestName ./internal/jobs` or
   `pnpm -C web e2e wiki.spec.ts -g "name" --repeat-each=10`.
-- Tests share the program and the server, so each makes its own data.
+- Tests share the program and the server, so each makes its own data. In the
+  contract each test has a server to itself while it runs (`getWorld`), and the
+  next one gets it as it was left. Begin a new test there with `t.Parallel()`.
 - Nothing leaves the machine. `servicetest.LocalHTTP` fails a test that tries,
   and `internal/github/githubtest` stands in for GitHub. Webhooks and mail have
   connections of their own, which nothing guards: send them to 127.0.0.1.
