@@ -29,6 +29,12 @@ Fixes go into the latest release. Update before reporting if you can.
 - Check the signature of every webhook, and rotate the secret if it may have
   leaked.
 - Treat calendar feed addresses as secrets: anyone who has one can read it.
+- Whoever may create projects learns from the answer "taken" that a project key
+  is in use, also by a private project. Its name and content stay hidden.
+- With open registration, the answer to a sign-up tells whether an address has an
+  account. The attempts are limited; close registration if that matters to you.
+- A mail about wrong two-factor codes means that somebody knows your password.
+  Choose a new one.
 - Before making a project public, read
   [what that reveals](docs/install.md#public-projects).
 - Treat issue and page text as untrusted input to any agent that reads it. See
