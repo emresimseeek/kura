@@ -400,3 +400,35 @@ func TestStandards(t *testing.T) {
 	c.must(t, "PATCH", "/pages/"+str(page, "id"), obj{"state": "published", "body": "## Goal\nShip it"})
 	c.send(t, "PATCH", "/templates/"+str(template, "id"), obj{"name": "Mine"}).refused(t, 403, "forbidden")
 }
+
+// TestIssuePlan covers many issues in one call: once, again, and refused as a whole.
+func TestIssuePlan(t *testing.T) {
+	w := getWorld(t)
+	p := w.newProject(t, nil)
+	path := "/projects/" + str(p, "id") + "/issues/plan"
+	outside := w.admin.issue(t, p, nil)
+	plan := obj{"issue": obj{"title": "Import"}, "plan": []obj{
+		{"ref": "page", "title": "The page", "blocked_by": []any{"api", outside["key"]}}, {"ref": "api", "title": "The API"}, {"title": "Alone", "parent": "none"}}}
+	send := func(body obj) obj {
+		t.Helper()
+		return w.admin.object(t, "POST", path, body, answerOf("POST /projects/{id}/issues/plan"))
+	}
+	made := send(plan)
+	issues := objects(made["issues"])
+	same(t, "made", []any{made["already_created"], pluck(issues, "ref"), pluck(issues, "title")}, []any{false, []string{"", "page", "api", ""}, []string{"Import", "The page", "The API", "Alone"}})
+	same(t, "parents", []any{w.admin.getIssue(t, str(issues[1], "id"))["parent_id"], w.admin.getIssue(t, str(issues[3], "id"))["parent_id"]}, []any{issues[0]["id"], nil})
+	same(t, "blocked by", len(objects(w.admin.getIssue(t, str(issues[1], "id"))["links"])), 2)
+	again := send(plan)
+	same(t, "again", []any{again["already_created"], pluck(objects(again["issues"]), "id")}, []any{true, pluck(issues, "id")})
+
+	bad := w.admin.send(t, "POST", path, obj{"issue": obj{"title": "Export"}, "plan": []obj{
+		{"ref": "a", "title": "One", "parent": "b"}, {"ref": "b", "title": "Two", "priority": "high", "blocked_by": []string{"b"}}, {"title": ""}}})
+	bad.refused(t, 422, "invalid")
+	for _, part := range []string{"Entry 1 (ref a", "Entry 2 (ref b", "Entry 3: Title is required"} {
+		if detail := str(bad.errorBody(t).(obj), "detail"); !strings.Contains(detail, part) {
+			t.Errorf("the refusal lacks %q: %s", part, detail)
+		}
+	}
+	w.admin.send(t, "POST", path, obj{"issue": obj{"title": "Export"}, "plan": []obj{}}).refused(t, 422, "invalid")
+	same(t, "issues", num(w.admin.object(t, "GET", "/workspaces/"+w.ws+"/issues?project_id="+str(p, "id"), nil, issueList), "total"), 5)
+}

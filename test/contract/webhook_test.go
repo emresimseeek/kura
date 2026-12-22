@@ -237,6 +237,56 @@ func TestQuestion(t *testing.T) {
 	same(t, "taken back", agent.object(t, "POST", "/questions/"+str(two, "id")+"/withdraw", nil, "Question")["state"], "withdrawn")
 }
 
+// TestPlanOfAgent covers an agent that has to hand in a plan first, with the tools that it uses.
+func TestPlanOfAgent(t *testing.T) {
+	w := getWorld(t)
+	agent, person := w.callers[agentKey], w.callers[member]
+	p := w.newProject(t, nil)
+	kind := objects(p["types"])[slices.IndexFunc(objects(p["types"]), func(x obj) bool { return x["level"] == "standard" })]
+	w.admin.must(t, "PATCH", "/types/"+str(kind, "id"), obj{"plan_first": true})
+	ref := str(w.admin.issue(t, p, nil), "key")
+	m := agent.tools(t, "http")
+	state := func(tool string) any { return m.use(t, tool, obj{"task_id": ref})["plan"].(obj)["state"] }
+	same(t, "before", state("get_task"), "needed")
+	claimed := m.use(t, "claim_task", obj{"task_id": ref})["task"].(obj)
+	same(t, "a claim", claimed["plan"].(obj)["state"], "needed")
+	m.refused(t, "plan_needed", "update_task_status", obj{"task_id": ref, "status": "Done"})
+
+	hand := func(text string) string {
+		m.use(t, "ask_question", obj{"task_id": ref, "plan": text})
+		same(t, "handed in", state("get_task"), "waiting")
+		return str(person.getIssue(t, ref)["plan"].(obj), "id")
+	}
+	first := hand("1. Guess")
+	agent.send(t, "POST", "/questions/"+first+"/approve", obj{}).refused(t, 403, "session_required")
+	person.object(t, "POST", "/questions/"+first+"/send-back", obj{"text": "Measure first"}, "Question")
+	back := m.use(t, "get_task", obj{"task_id": ref})["plan"].(obj)
+	same(t, "sent back", []any{back["state"], back["plan"], back["answer"]}, []any{"sent_back", "1. Guess", "Measure first"})
+	m.refused(t, "plan_needed", "update_task_status", obj{"task_id": ref, "status": "Done"})
+	person.object(t, "POST", "/questions/"+hand("1. Measure")+"/approve", obj{}, "Question")
+	same(t, "approved", state("get_task"), "approved")
+	same(t, "what it does", m.use(t, "update_task", obj{"task_id": ref, "doing": "Measuring"})["doing"], "Measuring")
+	m.use(t, "update_task_status", obj{"task_id": ref, "status": "Done"})
+}
+
+// TestStopThroughTools covers an agent that is stopped: it can read and leave a note.
+func TestStopThroughTools(t *testing.T) {
+	w := getWorld(t)
+	agent, person := w.callers[agentKey], w.callers[member]
+	ref := str(w.admin.issue(t, w.proj, nil), "key")
+	m := agent.tools(t, "http")
+	m.use(t, "claim_task", obj{"task_id": ref})
+	person.object(t, "POST", "/issues/"+ref+"/agent/stop", nil, "Issue")
+	if text := m.refused(t, "stopped", "update_task", obj{"task_id": ref, "title": "Mine"}); !strings.Contains(text, ref) || !strings.Contains(text, "handover") {
+		t.Errorf("the refusal does not say what to do: %s", text)
+	}
+	m.refused(t, "stopped", "create_task_comment", obj{"task_id": ref, "body": "But"})
+	m.refused(t, "stopped", "claim_task", obj{"task_id": ref})
+	same(t, "who stopped it", m.use(t, "get_task", obj{"task_id": ref})["stopped"].(obj)["by"], w.admin.getIssue(t, ref)["stop"].(obj)["by"].(string))
+	m.use(t, "update_task", obj{"task_id": ref, "handover": obj{"done": "Half"}})
+	same(t, "a note", person.getIssue(t, ref)["stop"].(obj)["handover"], true)
+}
+
 // TestAgentRun covers what the program of an agent says about its work.
 func TestAgentRun(t *testing.T) {
 	w := getWorld(t)

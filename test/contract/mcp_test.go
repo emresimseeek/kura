@@ -194,7 +194,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	same(t, "a claim", bot.use(t, "claim_task", taken)["already_held"], nil)
 	held, _ = bot.use(t, "claim_task", taken)["already_held"].(obj)
 	same(t, "a task that the agent has", []any{held["key"], held["this_key"]}, []any{string(agentKey), true})
-	// This is a key of a person. TestQuestion has what an agent can do.
+	// This is a key of a person. TestQuestion and TestPlanOfAgent have what an agent can do.
 	m.refused(t, "forbidden", "ask_question", obj{"task_id": ref, "question": "Which one?", "options": []string{"Red", "Blue"}})
 	m.use(t, "update_task_assignee", obj{"task_id": ref, "assignee": w.callers[member].id})
 	m.refused(t, "held", "claim_task", obj{"task_id": ref})
@@ -204,6 +204,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 	same(t, "get_task", m.use(t, "get_task", obj{"task_id": id(one)})["key"], ref)
 	m.use(t, "update_task", obj{"task_id": ref, "handover": obj{"done": "Half", "where": "branch x"}})
 	same(t, "handover", m.use(t, "get_task", obj{"task_id": ref, "include": []string{"handover"}})["handover"].(obj)["where"], "branch x")
+	// update_task_due_date above and this one are not in the list any more.
 	same(t, "get_task_by_ticket_id", m.use(t, "get_task_by_ticket_id", obj{"ticket_id": ref})["id"], one["id"])
 	copied := m.use(t, "duplicate_task", obj{"task_id": ref, "title": "Copy"})
 	m.use(t, "move_task", obj{"task_id": str(copied, "key"), "after_task_id": ""})
@@ -313,6 +314,16 @@ func (w *world) everyTool(t *testing.T, way string) {
 	if len(objects(m.use(t, "list_activity", obj{"project": key, "limit": 5})["activity"])) != 5 {
 		t.Error("list_activity does not have five entries")
 	}
+	plan := obj{"project": key, "title": "Import", "type": "Epic", "status": "Backlog", "plan": []obj{
+		{"ref": "read", "title": "Read the file"}, {"title": "Refuse broken ones", "parent": "read", "type": "Subtask"}, {"title": "The page", "blocked_by": []string{"read"}}}}
+	made := objects(m.use(t, "create_task", plan)["tasks"])
+	same(t, "a plan", pluck(made, "title"), []string{"Import", "Read the file", "Refuse broken ones", "The page"})
+	again := m.use(t, "create_task", plan)
+	same(t, "the same plan", []any{again["already_created"], pluck(objects(again["tasks"]), "key")}, []any{true, pluck(made, "key")})
+	same(t, "blocked", boss.getIssue(t, str(made[3], "key"))["blocked"], true)
+	since := m.use(t, "list_activity", obj{"project": key, "since": m.use(t, "whoami", nil)["today"]})
+	report := objects(since["projects"])[0]
+	same(t, "the report", []any{report["project"], num(report["counts"].(obj), "new") >= 4, report["released"]}, []any{key + " Tools " + key, true, nil})
 	m.use(t, "watch", obj{"page_id": page["id"], "stop": true})
 	same(t, "watching", boss.getPage(t, id(page))["watching"], false)
 	m.refused(t, "not_found", "get_file", obj{"file": "/api/v1/files/none"})
