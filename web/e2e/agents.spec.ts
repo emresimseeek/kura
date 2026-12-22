@@ -122,9 +122,9 @@ test("a handover note stands on the issue, and a person writes the next one", as
   await page.goto(`/w/${slug}/issue/${key}`);
   await expect(page.getByText("The lower shelf")).toBeVisible();
 
-  await page.getByRole("button", { name: "Add handover note" }).click();
+  await page.getByRole("button", { name: "Write handover note" }).click();
   await page.getByRole("textbox", { name: "Not done", exact: true }).fill("The upper shelf");
-  await page.getByRole("button", { name: "Save note" }).click();
+  await page.getByRole("button", { name: "Save handover note" }).click();
   await expect(page.getByRole("definition").filter({ hasText: "The upper shelf" })).toBeVisible();
   await expect(page.getByText("The lower shelf")).toHaveCount(0);
 
