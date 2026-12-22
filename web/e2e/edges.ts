@@ -100,6 +100,9 @@ export function findOffEdges(): string[] {
       if (node.matches(".rich-text")) {
         // Lists, quotes and tables inside a text have edges of their own.
         into.push(...see(element, rect, "text", true));
+      } else if (node.querySelector(":scope > [aria-current]")) {
+        // A chosen row counts by what is in it, as the rows around it do. Its fill reaches further.
+        collect(node, into);
       } else if (node.matches(picture) || isBox(node, style)) {
         const button = node.matches("a, button");
         for (const item of see(element, rect, name || node.tagName, false)) {

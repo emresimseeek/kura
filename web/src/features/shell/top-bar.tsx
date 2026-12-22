@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { ProjectIcon } from "@/components/project-icon";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { useOptionalProject, useWorkspace } from "./scope";
 
 export interface TopBarSlots {
@@ -14,11 +15,18 @@ export interface TopBarSlots {
 
 export const TopBarContext = createContext<TopBarSlots>({ breadcrumb: null, actions: null });
 
+interface Crumb {
+  id: string;
+  node: ReactNode;
+  /** Says at which width it shows, such as "@max-4xl:hidden", or that it is never cut. */
+  className?: string;
+}
+
 interface TopBarProps {
   /** The current screen. It ends the breadcrumb and names the browser tab. */
   title: string;
   /** What lies between the project and the screen, usually links. */
-  crumbs?: { id: string; node: ReactNode }[];
+  crumbs?: Crumb[];
   /** Starts the path with the project in the address. */
   inProject?: boolean;
   /** The title is the h1 of the screen. Off when the screen has its own, such as an issue. */
@@ -48,14 +56,14 @@ export function TopBar({
           <nav aria-label={t("common.nav.breadcrumb")} className="min-w-0">
             <ol className="flex min-w-0 items-center gap-1 text-muted-foreground">
               {project && inProject && (
-                <Crumb className="@max-xl:hidden">
+                <Step>
                   <ProjectCrumb />
-                </Crumb>
+                </Step>
               )}
               {crumbs.map((crumb) => (
-                <Crumb key={crumb.id} className="@max-xl:hidden">
+                <Step key={crumb.id} className={crumb.className}>
                   {crumb.node}
-                </Crumb>
+                </Step>
               ))}
               <li aria-current="page" className="flex min-w-0 font-medium text-foreground">
                 <Title className="truncate">{title}</Title>
@@ -75,9 +83,10 @@ export function TopBarActions({ children }: { children: ReactNode }) {
   return actions && createPortal(children, actions);
 }
 
-function Crumb({ children, className }: { children: ReactNode; className?: string }) {
+/** Only the screen itself is named where the content is narrow. Long names give way together. */
+function Step({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <li className={className}>
+    <li className={cn("min-w-8 shrink-4 @max-xl:hidden", className)}>
       <span className="flex min-w-0 max-w-48 items-center gap-1 [&_a:hover]:text-foreground">
         <span className="min-w-0 truncate">{children}</span>
         <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />

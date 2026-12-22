@@ -5,6 +5,7 @@ export function frameClass(compact: boolean | undefined): string {
     : "relative";
 }
 
+/** A small field keeps room for a few words, a text is as high as what is written. */
 export function contentClass(compact: boolean | undefined): string {
-  return compact ? "rich-text min-h-16 px-2.5 py-2" : "rich-text min-h-40";
+  return compact ? "rich-text min-h-16 px-2.5 py-2" : "rich-text";
 }

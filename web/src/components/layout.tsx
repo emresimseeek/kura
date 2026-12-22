@@ -167,27 +167,45 @@ export function Column({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
+interface SplitPageProps extends ComponentProps<"div"> {
+  /** What stays above the facts where they have no column of their own, such as the title. */
+  head?: ReactNode;
+  /** Without it the text stands alone in the middle. */
+  side?: ReactNode;
+  /** The side only helps beside the text, such as its outline, and is left out below that. */
+  sideWhenWide?: boolean;
+}
+
 /**
  * Text with a column of facts beside it. Where there is no room for both, the facts stand between
  * the head and the text.
  */
-export function SplitPage({
-  head,
-  side,
-  children,
-  ...props
-}: { head: ReactNode; side: ReactNode } & ComponentProps<"div">) {
+export function SplitPage({ head, side, sideWhenWide, children, ...props }: SplitPageProps) {
   return (
     <div
-      className="mx-auto grid w-full max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-x-8 gap-y-6 px-(--gutter) py-6 *:[--gutter:0px] @4xl:max-w-[calc(72ch+20rem+2*var(--gutter))] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]"
+      className={cn(
+        "mx-auto grid w-full max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-x-8 gap-y-6 px-(--gutter) py-6 *:[--gutter:0px]",
+        side &&
+          "@4xl:max-w-[calc(72ch+20rem+2*var(--gutter))] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]",
+      )}
       {...props}
     >
-      <div data-edges="" className="grid grid-cols-1 content-start gap-3">
-        {head}
-      </div>
-      <div data-edges="" className="@4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1">
-        {side}
-      </div>
+      {head && (
+        <div data-edges="" className="grid grid-cols-1 content-start gap-3">
+          {head}
+        </div>
+      )}
+      {side && (
+        <div
+          data-edges=""
+          className={cn(
+            "@4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1",
+            sideWhenWide && "@max-4xl:hidden",
+          )}
+        >
+          {side}
+        </div>
+      )}
       <div data-edges="" className="grid grid-cols-1 content-start gap-8 @4xl:col-start-1">
         {children}
       </div>
