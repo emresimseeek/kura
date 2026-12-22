@@ -131,7 +131,7 @@ function Events({ page }: { page: Page }) {
         {history.data.pages.flat().map((event) => (
           <li key={event.id} className="flex min-h-9 items-center gap-2 py-1">
             <UserAvatar user={findUser(event.actor_id)} size="sm" decorative />
-            <span className="min-w-0 flex-1 break-words">{describe(event)}</span>
+            <span className="min-w-0 flex-1 break-words">{describe({ event: event })}</span>
             <RelativeTime
               value={event.created_at}
               className="shrink-0 text-muted-foreground text-xs"

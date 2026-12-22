@@ -36,19 +36,21 @@ export const keys = {
   members: (workspaceId: string) => ["workspace", workspaceId, "members"],
   people: (workspaceId: string) => ["workspace", workspaceId, "people"],
   /** Leave projectId out for the whole workspace. */
-  activity: (workspaceId: string, projectId?: string) => [
+  activity: (workspaceId: string, projectId?: string, personId?: string) => [
     "workspace",
     workspaceId,
     "activity",
-    { project_id: projectId },
+    { project_id: projectId, person_id: personId },
   ],
   /** Below the activity, so that every change makes it stale too. */
-  report: (workspaceId: string, query: ReportQuery) => [
+  reports: (workspaceId: string) => ["workspace", workspaceId, "activity", "report"],
+  /** The period and not its first moment, which moves on. */
+  report: (workspaceId: string, query: ReportQuery, period: string | number) => [
     "workspace",
     workspaceId,
     "activity",
     "report",
-    query,
+    { ...query, period },
   ],
   invitations: (workspaceId: string) => ["workspace", workspaceId, "invitations"],
   labels: (workspaceId: string) => ["workspace", workspaceId, "labels"],

@@ -184,7 +184,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                 inner
                 entry={entry}
                 actor={findUser(entry.event.actor_id)}
-                text={describe(entry.event)}
+                text={describe(entry)}
               />
             )}
           </Rows>

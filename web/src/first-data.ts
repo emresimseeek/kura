@@ -1,5 +1,5 @@
 import type { FetchQueryOptions, QueryClient, QueryKey } from "@tanstack/react-query";
-import { activityQuery } from "@/api/activity";
+import { activityQuery, reportQuery } from "@/api/activity";
 import { commentsQuery } from "@/api/discussion";
 import { projectReposQuery, releaseCodeQuery } from "@/api/git";
 import { homeQuery, unreadHereQuery } from "@/api/home";
@@ -54,6 +54,7 @@ import {
   waitingQuery,
 } from "@/features/issues/views";
 import { finishedQuery, nextRelease, releaseIssuesQuery } from "@/features/planning/release-data";
+import type { ActivitySearch } from "@/features/planning/search";
 
 // What each screen shows first. The router asks for it together with the code of the screen, on
 // hover, focus or touch at the latest with the click. The screens ask with the same queries.
@@ -306,9 +307,13 @@ export type WorkspaceView = keyof typeof workspaceViews;
 export const workspaceViewData = (view: WorkspaceView, place: Place) =>
   inWorkspace(place, workspaceViews[view]);
 
-export const activityData = (place: Place, projectId: string | undefined) =>
+export const activityData = (place: Place, { view, project, person, since }: ActivitySearch) =>
   inWorkspace(place, ({ client, workspace }) =>
-    client.prefetchInfiniteQuery(activityQuery(workspace.id, projectId)),
+    view === "all"
+      ? client.prefetchInfiniteQuery(activityQuery(workspace.id, project, person))
+      : client.prefetchQuery(
+          reportQuery(workspace.id, since ?? "visit", { project_id: project, person_id: person }),
+        ),
   );
 
 export const pageData = (place: Place, id: string) =>

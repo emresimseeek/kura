@@ -47,6 +47,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { UserAvatar } from "@/components/user-avatar";
 import { BoardSkeleton, IssueToolbarSkeleton } from "@/features/issues/skeletons";
 import { useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
 import { TopBar } from "@/features/shell/top-bar";
@@ -83,6 +84,7 @@ import {
   releasedRowClass,
   versionDayClass,
 } from "./release-parts";
+import type { ActivitySearch } from "./search";
 import { TimeLead } from "./time-lead";
 
 const nothing = () => {};
@@ -205,6 +207,9 @@ export function InboxRowsSkeleton() {
   );
 }
 
+/** An issue of the summary: two lines, also when nobody has written a comment. */
+export const summaryRowClass = "relative flex min-h-13 items-center gap-2 px-(--gutter) py-2";
+
 /** Rows of what happened, day by day. */
 export function EntriesSkeleton() {
   return (
@@ -248,16 +253,58 @@ export function InboxScreenSkeleton() {
   );
 }
 
+// Where there is little room the view and the person stand in the first line, and what else is
+// chosen shares the second one.
+export const activityProjectClass = "@max-2xl:order-last @max-2xl:flex-1";
+export const activityPersonClass = "min-w-0 max-w-48 @max-2xl:ml-auto";
+export const activityPeriodClass = "@max-2xl:order-last @max-2xl:flex-1 @2xl:ml-auto";
+
+/** The projects of the summary, with what happened in them. */
+export function SummarySkeleton() {
+  return (
+    <div>
+      {rowsHeading}
+      <EntryRowsSkeleton rows={10} rowClass={summaryRowClass} picture={null} />
+    </div>
+  );
+}
+
 export function ActivityScreenSkeleton() {
-  const { project } = useSearch({ strict: false }) as { project?: string };
+  const { view, project, person, since } = useSearch({ strict: false }) as ActivitySearch;
   return (
     <>
       <TopBar title={t("common.nav.activity")} />
       <Toolbar>
-        <ChoiceSkeleton>{project ? undefined : t("planning.search.allProjects")}</ChoiceSkeleton>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          spacing={0}
+          value={view ?? "summary"}
+          aria-label={t("planning.activity.view")}
+        >
+          <ToggleGroupItem value="summary">{t("planning.activity.summary")}</ToggleGroupItem>
+          <ToggleGroupItem value="all">{t("planning.activity.all")}</ToggleGroupItem>
+        </ToggleGroup>
+        <ChoiceSkeleton className={activityProjectClass}>
+          {project ? undefined : t("planning.search.allProjects")}
+        </ChoiceSkeleton>
+        <Button
+          variant="outline"
+          className={cn("justify-start font-normal text-muted-foreground", activityPersonClass)}
+        >
+          <UserAvatar user={null} size="sm" decorative />
+          <span className="truncate">
+            {person ? <Line width={64} /> : t("planning.activity.everybody")}
+          </span>
+        </Button>
+        {!view && (
+          <ChoiceSkeleton className={activityPeriodClass}>
+            {since ? undefined : t("planning.report.sinceVisit")}
+          </ChoiceSkeleton>
+        )}
       </Toolbar>
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        <EntriesSkeleton />
+        {view ? <EntriesSkeleton /> : <SummarySkeleton />}
       </ScrollArea>
     </>
   );

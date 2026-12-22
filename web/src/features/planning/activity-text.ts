@@ -1,16 +1,20 @@
 import { useFindUser } from "@/api/members";
-import type { HistoryEvent, Priority } from "@/api/types";
+import type { ActivityEntry, Priority } from "@/api/types";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 
 const priorities: Priority[] = ["none", "low", "medium", "high", "urgent"];
 
-/** Turns an event of an issue or page into a sentence that starts with who did it. */
-export function useActivityText(workspaceId: string): (event: HistoryEvent) => string {
+/** What happened, with the names behind its values where the server gives them. */
+type Happened = Pick<ActivityEntry, "event" | "old_name" | "new_name">;
+
+/** Turns what happened to an issue or page into a sentence that starts with who did it. */
+export function useActivityText(workspaceId: string): (entry: Happened) => string {
   const findUser = useFindUser(workspaceId);
   const person = (id: string | null) => findUser(id)?.name ?? t("common.unknownUser");
 
-  const change = (event: HistoryEvent, actor: string): string => {
+  const change = (entry: Happened, actor: string): string => {
+    const { event, old_name: from, new_name: to } = entry;
     const { field, old_value: before, new_value: after } = event;
     const page = event.page_id !== null;
     switch (field) {
@@ -20,10 +24,15 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
         return t("planning.activity.description", { actor });
       case "body":
         return t("planning.activity.body", { actor });
+      // The names are missing once a status or type is deleted.
       case "status_id":
-        return t("planning.activity.status", { actor });
+        return from && to
+          ? t("planning.activity.statusFrom", { actor, from, to })
+          : t("planning.activity.status", { actor });
       case "type_id":
-        return t("planning.activity.type", { actor });
+        return from && to
+          ? t("planning.activity.typeFrom", { actor, from, to })
+          : t("planning.activity.type", { actor });
       case "priority": {
         const priority = priorities.find((item) => item === after) ?? "none";
         return t("planning.activity.priority", { actor, value: t(`common.priority.${priority}`) });
@@ -43,8 +52,13 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
       case "label_ids":
         return t("planning.activity.labels", { actor });
       case "sprint_id":
-        return after
-          ? t("planning.activity.sprint", { actor })
+        if (after) {
+          return to
+            ? t("planning.activity.sprintTo", { actor, name: to })
+            : t("planning.activity.sprint", { actor });
+        }
+        return from
+          ? t("planning.activity.sprintFrom", { actor, name: from })
           : t("planning.activity.noSprint", { actor });
       case "release_ids":
         return t("planning.activity.releases", { actor });
@@ -91,7 +105,8 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
     }
   };
 
-  return (event) => {
+  return (entry) => {
+    const { event } = entry;
     const actor = event.via === "system" ? "Kura" : person(event.actor_id);
     const page = event.page_id !== null;
     const isPlan = event.old_value === "plan";
@@ -109,7 +124,7 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
         return t("planning.activity.restored", { actor });
       case "issue.updated":
       case "page.updated":
-        return change(event, actor);
+        return change(entry, actor);
       case "issue.resolved":
         return t("planning.activity.resolved", { actor });
       case "issue.reopened":

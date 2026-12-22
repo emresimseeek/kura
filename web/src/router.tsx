@@ -42,7 +42,7 @@ import {
   MyIssuesScreenSkeleton,
   NeedsYouScreenSkeleton,
 } from "@/features/issues/skeletons";
-import { parsePlanningSearch } from "@/features/planning/search";
+import { parseActivitySearch, parsePlanningSearch } from "@/features/planning/search";
 import {
   ActivityScreenSkeleton,
   CalendarScreenSkeleton,
@@ -397,8 +397,9 @@ const searchRoute = createRoute({
 const activityRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/activity",
-  validateSearch: (search): { project?: string } => ({ project: text(search.project) }),
-  loader: (from) => first(from, (place, { project }) => activityData(place, project)),
+  validateSearch: parseActivitySearch,
+  loader: (from) =>
+    first(from, (place) => activityData(place, parseActivitySearch({ ...from.location.search }))),
   ...screen(ActivityScreenSkeleton, () => import("@/features/planning/routes/activity")),
 });
 
