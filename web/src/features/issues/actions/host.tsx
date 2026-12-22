@@ -48,8 +48,9 @@ import type { IssueTask } from "./task";
 const IssueTaskView = lazyRouteComponent(() => import("./task"));
 
 /** The field of an open issue where the list of a change appears. */
-const fields: Record<ChangeAction, string> = {
+const fields: Record<ChangeAction | "duplicateOf", string> = {
   status: "status_id",
+  duplicateOf: "status_id",
   priority: "priority",
   assignee: "assignee_id",
   labels: "label_ids",
@@ -62,7 +63,7 @@ function placeFor(issues: Issue[], action?: IssueActionId): Place {
   const id = CSS.escape(issues[0]?.id ?? "");
   const surface =
     issues.length === 1 ? document.querySelector(`[data-issue-surface="${id}"]`) : null;
-  const field = action && action in fields ? fields[action as ChangeAction] : undefined;
+  const field = action && action in fields ? fields[action as keyof typeof fields] : undefined;
   const place = field && surface?.querySelector(`[data-field="${field}"]`);
   if (place) {
     place.scrollIntoView({ block: "nearest" });

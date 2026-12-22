@@ -51,6 +51,38 @@ test("writes an issue", async ({ page, api }) => {
   });
 });
 
+test("names a similar issue while a title is typed, and finishes a duplicate", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const first = await api.createIssue(project, "Grinder makes a loud noise");
+  await page.goto(view(project, "board"));
+  const dialog = await newIssue(page);
+  const title = dialog.getByLabel("Title");
+  await title.fill("Loud noise from the grinder");
+  const similar = dialog.getByRole("region", { name: "Similar open issues" });
+  await expect(similar.getByRole("link", { name: first.key })).toBeVisible();
+  // Esc is for the list first. It does not come back.
+  await title.press("Escape");
+  await expect(similar).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "1 similar" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const key = `${project.key}-2`;
+  await page.goto(`/w/${slug}/issue/${key}`);
+  await page.getByRole("button", { name: "Actions", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Duplicate of…" }).click();
+  // The similar one is on top and chosen already.
+  await expect(page.getByRole("option").first()).toContainText(first.key);
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(`${key} is done as a duplicate of ${first.key}`)).toBeVisible();
+  const name = await statusNames(api, project);
+  expect(name((await read(api, key)).status_id)).toBe("Done");
+  expect(name((await read(api, first.key)).status_id)).toBe("Todo");
+});
+
 test("keeps the rare fields of a new issue behind a button", async ({ page, api }) => {
   const project = await api.createProject();
   await page.goto(view(project, "board"));

@@ -126,10 +126,10 @@ export function SimilarIssues({ project, title, except, closer, children }: Simi
                     className="flex min-h-8 items-center gap-2 rounded-md px-2 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset pointer-coarse:min-h-11"
                   >
                     {status && <StatusIcon status={status} />}
-                    <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums">
+                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums @md:min-w-16">
                       {issue.key}
                     </span>
-                    <span className="min-w-0 truncate">{issue.title}</span>
+                    <span className="line-clamp-2 min-w-0 @md:line-clamp-1">{issue.title}</span>
                   </a>
                 </li>
               );
