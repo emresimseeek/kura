@@ -49,9 +49,10 @@ test("writes, changes and deletes a page template", async ({ page, api }) => {
   await row("Cupping notes").getByRole("button", { name: "Delete" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(row("Cupping notes")).toHaveCount(0);
-  const names = (await templates()).map((template) => template.name);
-  expect(names).not.toContain("Tasting notes");
-  expect(names).not.toContain("Cupping notes");
+  // The row goes away before the server has answered.
+  const names = async () => (await templates()).map((template) => template.name);
+  await expect.poll(names).not.toContain("Cupping notes");
+  expect(await names()).not.toContain("Tasting notes");
 });
 
 test("archives everything that is done", async ({ page, api }) => {
