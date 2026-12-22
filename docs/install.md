@@ -535,8 +535,11 @@ Import under Settings, Workspace, Import and export:
   match `parent_key`; unknown names fall back to the default. At most 5,000 rows.
 
 People are matched by email among those with access; others are left empty and
-listed. An import notifies nobody and starts no agent. The file may be about as
-large as the upload limit. Where [standards](../README.md#standards) are on, incomplete
+listed. To keep comments, time and page versions in the name of those who made
+them, import as an owner or administrator of the workspace: anybody can write
+such a file, so for everyone else the names stay as text, marked as imported.
+Add the people to the workspace first. An import notifies nobody and starts no
+agent. The file may have up to 64 MB, whatever the upload limit is. Where [standards](../README.md#standards) are on, incomplete
 issues and pages keep their status and are marked and counted. Markdown cannot be imported. Cells that a spreadsheet
 would run as a formula get a leading apostrophe, which importing removes.
 

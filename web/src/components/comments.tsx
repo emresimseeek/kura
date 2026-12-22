@@ -26,6 +26,7 @@ import {
 import { UserAvatar } from "@/components/user-avatar";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
+import { creditName } from "@/lib/credit";
 
 interface CommentsProps {
   owner: Owner;
@@ -174,7 +175,7 @@ function CommentItem({
     <article className="grid grid-cols-1 gap-1">
       <div className="flex min-h-6 items-center gap-2">
         <UserAvatar user={author} size="sm" decorative />
-        <span className="truncate font-medium">{author?.name ?? t("common.unknownUser")}</span>
+        <span className="truncate font-medium">{creditName(author, comment.imported_name)}</span>
         <RelativeTime
           value={comment.created_at}
           className="shrink-0 text-muted-foreground text-xs"

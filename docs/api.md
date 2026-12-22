@@ -511,11 +511,11 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
   standard_missing: StandardMissing[]}
-IssueDetail = Issue & {description, urls: IssueUrl[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
+IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
 IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
-TimeEntry = {id, issue_id, user_id, note, started_at, ended_at, seconds}
+TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at, ended_at, seconds}
 ```
 
 - New issues: the type is the first `standard` one, the status the first `todo` one, or else
@@ -584,7 +584,7 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 | PUT, DELETE `.../watch` | | 204 |
 
 ```ts
-Comment = {id, issue_id, page_id, parent_id, author_id, body, resolved_at, edited_at, created_at}
+Comment = {id, issue_id, page_id, parent_id, author_id, imported_name: string|null, body, resolved_at, edited_at, created_at}
 File = {id, issue_id, page_id, uploaded_by, name, mime_type, size, created_at, url}
 Event = {id, workspace_id, project_id, issue_id, page_id, actor_id, via: "web"|"api"|"mcp"|"import"|"system", kind, field, old_value, new_value, created_at}
 ```
@@ -598,6 +598,9 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   that start with one `/`; anything else is plain text. Images from other hosts are shown as links.
 - A code block with the language `mermaid` is drawn as a diagram, up to 20,000 characters and 300
   connections. Its own theme, font and layout settings are ignored.
+- `imported_name` is set where an imported file named somebody who does not get the credit here, see
+  "Import, export, calendar". Then `author_id` is null, as are `reporter_id` of an issue, `user_id`
+  of a time entry and `updated_by` of a page. Show it as imported, because nobody has checked it.
 - Replies go one level deep; a reply to a reply joins the same thread. A deleted comment that
   has replies stays with `body: ""` and `author_id: null`.
 - Files: PNG, JPEG, GIF, WebP and AVIF, detected from the content, are shown inline. Everything
@@ -676,9 +679,9 @@ SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 Space = {id, workspace_id, project_id: string|null, name}
 PageNode = {id, space_id, parent_id, title, icon, state: "draft"|"published", rank, archived_at, deleted_at, updated_at,
   standard_missing: StandardMissing[]}
-Page = PageNode & {body, revision, template_id, created_by, updated_by, created_at, label_ids, files: File[], watching,
+Page = PageNode & {body, revision, template_id, created_by, updated_by, imported_name: string|null, created_at, label_ids, files: File[], watching,
   issues: (Issue & {origin})[], linked_from: PageNode[]}
-Revision = {page_id, revision, title, body?, author_id, note, created_at}
+Revision = {page_id, revision, title, body?, author_id, imported_name: string|null, note, created_at}
 Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, required: boolean, guidance}[]}
 ```
 
@@ -770,11 +773,16 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   dates are kept. A taken key answers 409 `exists`; send `key` as a form field to change it.
   Files, history, archived members and trashed items are not included. `issues` carry `number`,
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
-  `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, note,
+  `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, imported_name, note,
   created_at}]`. `project` carries `standards`, and `standards: [{type_id, body, sections, fields}]` are the
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
   the switch, own standards and required sections in their file are left out, and `failed` says so.
+- Anybody can write such a file, so it proves nothing about others. Issues, comments, time entries,
+  page versions and links in it count as the work of their people only when someone who manages the
+  workspace imports it in a browser session. Otherwise only the importer's own do. The rest belongs
+  to nobody, with the name from the file as `imported_name`, and `failed` says so. The same goes for
+  people who are not found. An export carries `imported_name` along.
 - The Markdown ZIP has `Title.md` for each page, the pages below it in a folder `Title/`, the
   files of the pages under `_files/`, and relative links between them. Archived pages are in the
   folder `_archived/`, in a tree of their own: one whose parent is not archived is at its top.
@@ -783,8 +791,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
 - CSV header: `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
   labels separated by commas. Only `title` is required, `key` is ignored except to match
   `parent_key`, and unknown names fall back to the default. Importing needs write access.
-- People are matched by email among those with access; others are left empty and named in
-  `failed`. Emails are exported only to callers who may see them. Imports are recorded as
+- People are matched by email among those with access, also as assignees, in mentions and in fields.
+  Others are left empty there and named in `failed`. Emails are exported only to callers who may see them. Imports are recorded as
   `import` by the importer, notify nobody and start no agent. CSV cells that start with `=`,
   `+`, `-`, `@`, a tab or a carriage return get a leading apostrophe, which importing removes.
 - The calendar feed has the key, title and link of each issue, never the description. An

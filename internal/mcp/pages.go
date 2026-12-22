@@ -99,7 +99,7 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 		return nil, err
 	}
 	out := pageDetail{pageNode: nodeView(p.PageNode), SpaceID: p.SpaceID, Body: p.Body, Revision: p.Revision, CreatedAt: at(p.CreatedAt),
-		UpdatedBy: people[deref(p.UpdatedBy)]}
+		UpdatedBy: credited(people, p.UpdatedBy, p.Imported)}
 	if len(p.LabelIDs) > 0 {
 		labels, err := c.labels(ctx, sp.WorkspaceID)
 		if err != nil {

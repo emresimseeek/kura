@@ -30,6 +30,7 @@ type Issue struct {
 	Priority    string   `db:"priority" json:"priority" enum:"none,low,medium,high,urgent"`
 	AssigneeID  *string  `db:"assignee_id" json:"assignee_id"`
 	ReporterID  *string  `db:"reporter_id" json:"reporter_id"`
+	Imported    *string  `db:"imported_name" json:"-"`
 	Estimate    *float64 `db:"estimate" json:"estimate"`
 	StartDate   *string  `db:"start_date" json:"start_date"`
 	DueDate     *string  `db:"due_date" json:"due_date"`
@@ -60,6 +61,7 @@ type Issue struct {
 type IssueDetail struct {
 	Issue
 	Description  string      `json:"description"`
+	ImportedName *string     `json:"imported_name" doc:"The reporter in an imported file, when reporter_id is null"`
 	URLs         []IssueURL  `json:"urls"`
 	ReleaseIDs   []string    `json:"release_ids"`
 	Links        []IssueLink `json:"links"`
@@ -171,7 +173,7 @@ func (s *Service) shownIssue(ctx context.Context, q *store.Q, a Actor, id string
 // loadIssue loads one issue with its description, without checking access.
 func loadIssue(ctx context.Context, q *store.Q, id string) (Issue, error) {
 	var is Issue
-	err := q.Get(ctx, &is, `SELECT `+issueColumns+`, i.description FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, id)
+	err := q.Get(ctx, &is, `SELECT `+issueColumns+`, i.description, i.imported_name FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.id = ?`, id)
 	is.decode()
 	return is, orNotFound(err)
 }
@@ -315,7 +317,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if err != nil {
 		return IssueDetail{}, err
 	}
-	d := IssueDetail{Description: is.Description, ReleaseIDs: []string{}}
+	d := IssueDetail{Description: is.Description, ImportedName: is.Imported, ReleaseIDs: []string{}}
 	if d.URLs, err = issueURLs(ctx, q, is.ID); err != nil {
 		return d, err
 	}

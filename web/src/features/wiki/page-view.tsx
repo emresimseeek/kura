@@ -22,6 +22,7 @@ import { openNewIssue } from "@/features/issues";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { creditName } from "@/lib/credit";
 import { HistoryDialog } from "./history-dialog";
 import { outline } from "./outline";
 import { PageActions } from "./page-actions";
@@ -320,7 +321,7 @@ function PageByline({ page }: { page: Page }) {
   const user = useFindUser(wiki.workspaceId)(page.updated_by);
   return (
     <span>
-      {t("wiki.page.updatedBy", { name: user?.name ?? t("common.unknownUser") })}{" "}
+      {t("wiki.page.updatedBy", { name: creditName(user, page.imported_name) })}{" "}
       <RelativeTime value={page.updated_at} />
     </span>
   );

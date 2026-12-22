@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { AddButton, type IssuePart } from "@/features/issue-extras";
 import { t } from "@/i18n";
+import { creditName } from "@/lib/credit";
 import { formatDay, parseDay, toDay } from "@/lib/format";
 import { formatClock, formatDuration, parseDuration } from "../duration";
 import type { Lookup } from "../lookup";
@@ -105,7 +106,16 @@ export function useTimePart({ issue, lookup, editable }: TimePartProps): IssuePa
               </li>
             ) : (
               <li key={entry.id} className={innerRowClass}>
-                <UserAvatar user={lookup.user(entry.user_id)} size="sm" />
+                <UserAvatar
+                  user={lookup.user(entry.user_id)}
+                  size="sm"
+                  decorative={entry.imported_name !== null}
+                />
+                {entry.imported_name !== null && (
+                  <span className="max-w-40 truncate text-muted-foreground">
+                    {creditName(undefined, entry.imported_name)}
+                  </span>
+                )}
                 <span className="min-w-0 flex-1 truncate" title={entry.note}>
                   {entry.note || (
                     <span className="text-muted-foreground">{t("issues.time.noNote")}</span>

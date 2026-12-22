@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { UserPicker } from "@/components/user-picker";
 import { t } from "@/i18n";
+import { creditName } from "@/lib/credit";
 import { formatDay, formatNumber } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
@@ -322,7 +323,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
         <Property label={t("issues.field.reporter")}>
           <Value
             label={t("issues.field.reporter")}
-            text={person(issue.reporter_id) || t("common.unknownUser")}
+            text={creditName(lookup.user(issue.reporter_id), issue.imported_name)}
             icon={<UserAvatar user={lookup.user(issue.reporter_id)} size="xs" decorative />}
             editable={false}
           />

@@ -19,8 +19,17 @@ type comment struct {
 	ResolvedAt string `json:"resolved_at,omitempty"`
 }
 
+// credited names who did something. A name that came with an import is only what
+// its file said.
+func credited(people map[string]string, id, imported *string) string {
+	if id == nil && imported != nil {
+		return *imported + " (imported)"
+	}
+	return people[deref(id)]
+}
+
 func commentView(people map[string]string, m service.Comment) comment {
-	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), people[deref(m.AuthorID)], m.Body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt)}
+	return comment{m.ID, deref(m.ParentID), deref(m.AuthorID), credited(people, m.AuthorID, m.Imported), m.Body, at(m.CreatedAt), atPtr(m.EditedAt), atPtr(m.ResolvedAt)}
 }
 
 // comments lists the comments of a task or page in one workspace.
@@ -125,7 +134,7 @@ type timeEntry struct {
 }
 
 func timeView(people map[string]string, e service.TimeEntry) timeEntry {
-	return timeEntry{e.ID, people[deref(e.UserID)], e.Note, at(e.StartedAt), atPtr(e.EndedAt), e.Seconds}
+	return timeEntry{e.ID, credited(people, e.UserID, e.Imported), e.Note, at(e.StartedAt), atPtr(e.EndedAt), e.Seconds}
 }
 
 func (t *toolset) discussion() {

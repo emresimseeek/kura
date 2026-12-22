@@ -20,6 +20,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { useActivityText } from "@/features/planning";
 import { t } from "@/i18n";
+import { creditName } from "@/lib/credit";
 import { formatDateTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { collapseDiff, diffLines } from "./diff";
@@ -85,7 +86,7 @@ function History({ page, onDone }: { page: Page; onDone: () => void }) {
               <span className="tabular-nums">{formatDateTime(item.created_at)}</span>
               <span className="truncate font-normal text-muted-foreground text-xs">
                 {t("wiki.history.version", { number: item.revision })} ·{" "}
-                {findUser(item.author_id)?.name ?? t("common.unknownUser")}
+                {creditName(findUser(item.author_id), item.imported_name)}
               </span>
               {item.note && (
                 <span className="truncate font-normal text-muted-foreground text-xs">

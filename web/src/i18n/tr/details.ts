@@ -13,8 +13,10 @@ export const details: Record<string, string> = {
   "{x} is true or false": "{x} evet ya da hayır olabilir",
   "{x} has no access to this project; the assignee was left empty":
     "{x} bu projeye erişemiyor; atanan boş bırakıldı",
-  "{x} was not found among the people with access and was left empty":
-    "{x}, erişimi olanlar arasında bulunamadı ve boş bırakıldı",
+  "{x} was not found among the people with access, so only the name was kept":
+    "{x}, erişimi olanlar arasında bulunamadı; yalnızca adı saklandı",
+  "Only someone who manages the workspace can import work in the name of others, so their names were kept as text":
+    "Yalnızca çalışma alanını yöneten biri başkalarının adına içe aktarabilir; adları metin olarak saklandı",
   "The option {x} of {y} is not offered any more": "{y} alanının {x} seçeneği artık sunulmuyor",
   "The option {x} is listed twice": "{x} seçeneği iki kez yazılmış",
   "The default value uses the hidden option {x}":

@@ -53,6 +53,7 @@ type Page struct {
 
 type PageDetail struct {
 	Page
+	Imported   *string     `json:"imported_name" doc:"The author of the current version in an imported file, when updated_by is null"`
 	LabelIDs   []string    `json:"label_ids"`
 	Files      []File      `json:"files"`
 	Watching   bool        `json:"watching"`
@@ -73,6 +74,7 @@ type Revision struct {
 	Title     string  `db:"title" json:"title"`
 	Body      *string `db:"body" json:"body,omitempty"`
 	AuthorID  *string `db:"author_id" json:"author_id"`
+	Imported  *string `db:"imported_name" json:"imported_name" doc:"The author in an imported file, when author_id is null"`
 	Note      string  `db:"note" json:"note"`
 	CreatedAt int64   `db:"created_at" json:"created_at"`
 }
@@ -315,6 +317,11 @@ func (s *Service) Page(ctx context.Context, a Actor, id string) (PageDetail, err
 	if err := q.Get(ctx, &d.Watching, `SELECT EXISTS (SELECT 1 FROM watchers WHERE page_id = ? AND user_id = ?)`, id, a.UserID); err != nil {
 		return d, err
 	}
+	if p.UpdatedBy == nil {
+		if err := q.Get(ctx, &d.Imported, `SELECT MAX(imported_name) FROM page_revisions WHERE page_id = ? AND revision = ?`, id, p.Revision); err != nil {
+			return d, err
+		}
+	}
 	var links []struct {
 		IssueID string `db:"issue_id"`
 		Origin  string `db:"origin"`
@@ -352,7 +359,7 @@ func (s *Service) linkedFrom(ctx context.Context, q *store.Q, a Actor, id string
 	return orEmpty(out), err
 }
 
-const revisionColumns = "page_id, revision, title, author_id, note, created_at"
+const revisionColumns = "page_id, revision, title, author_id, imported_name, note, created_at"
 
 func (s *Service) PageRevisions(ctx context.Context, a Actor, id string) ([]Revision, error) {
 	q := s.DB.Q()

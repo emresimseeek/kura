@@ -67,6 +67,7 @@ type Comment struct {
 	PageID     *string `db:"page_id" json:"page_id"`
 	ParentID   *string `db:"parent_id" json:"parent_id"`
 	AuthorID   *string `db:"author_id" json:"author_id"`
+	Imported   *string `db:"imported_name" json:"imported_name" doc:"The author in an imported file, when author_id is null"`
 	Body       string  `db:"body" json:"body"`
 	ResolvedAt *int64  `db:"resolved_at" json:"resolved_at"`
 	EditedAt   *int64  `db:"edited_at" json:"edited_at"`
@@ -255,7 +256,7 @@ func (s *Service) DeleteComment(ctx context.Context, a Actor, id string) error {
 			return err
 		}
 		if replies > 0 {
-			err = q.Exec(ctx, `UPDATE comments SET body = '', author_id = NULL, edited_at = NULL WHERE id = ?`, cm.ID)
+			err = q.Exec(ctx, `UPDATE comments SET body = '', author_id = NULL, imported_name = NULL, edited_at = NULL WHERE id = ?`, cm.ID)
 		} else if err = q.Exec(ctx, `DELETE FROM comments WHERE id = ?`, cm.ID); err == nil && cm.ParentID != nil {
 			// The last reply takes an already deleted first comment with it.
 			err = q.Exec(ctx, `DELETE FROM comments WHERE id = ? AND author_id IS NULL AND body = ''
@@ -825,6 +826,7 @@ type TimeEntry struct {
 	ID        string  `db:"id" json:"id"`
 	IssueID   string  `db:"issue_id" json:"issue_id"`
 	UserID    *string `db:"user_id" json:"user_id"`
+	Imported  *string `db:"imported_name" json:"imported_name" doc:"The person in an imported file, when user_id is null"`
 	Note      string  `db:"note" json:"note"`
 	StartedAt int64   `db:"started_at" json:"started_at"`
 	EndedAt   *int64  `db:"ended_at" json:"ended_at"`

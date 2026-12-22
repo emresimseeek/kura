@@ -17,6 +17,7 @@ export const common: Translation<typeof english> = {
   required: "Bu alan zorunlu",
   tooLong: "En fazla {count} karakter kullan",
   unknownUser: "Silinmiş kullanıcı",
+  importedUser: "{name} (içe aktarıldı)",
   toasts: "Bildirimler",
   copied: "Kopyalandı",
   copyFailed: "Kopyalanamadı. Metni seçip kendin kopyala.",

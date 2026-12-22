@@ -75,14 +75,14 @@ whose field is gone is ignored. docs/api.md, "Standards", has the rules.
 
 | Table | Columns |
 |---|---|
-| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state (`needs_approval`, `queued`, `working`, `not_started`), agent_state_at, checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
+| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, agent_state (`needs_approval`, `queued`, `working`, `not_started`), agent_state_at, checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
 | `issue_keys` | (project_id, number) PK, issue_id. Keeps old keys working after an issue moves to another project |
 | `issue_links` | id, source_id, target_id, kind (`blocks`, `relates`, `duplicates`), created_by, created_at; unique (source_id, target_id, kind) |
 | `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), created_by, created_at |
 | `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank, created_at |
 | `releases` | id, project_id, name, notes, state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
 | `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`). Version 1 uses only `fixes` |
-| `time_entries` | id, issue_id, user_id, note, started_at, ended_at, seconds, created_at |
+| `time_entries` | id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at |
 | `custom_fields` | id, project_id, name, type (`text`, `number`, `date`, `checkbox`, `select`, `multi_select`, `user`, `url`), options, hidden_options (JSON, default `[]`), default_value, required, rank |
 | `custom_field_values` | (issue_id, field_id) PK, value (JSON) |
 | `saved_filters` | id, workspace_id, project_id (nullable), owner_id, name, query, is_shared, created_at, updated_at |
@@ -94,6 +94,8 @@ whose field is gone is ignored. docs/api.md, "Standards", has the rules.
 - `standard_missing` is the JSON list `[{kind, name}]` of docs/api.md, or null when nothing is
   missing or standards are off, so that a partial index finds incomplete issues. It is for
   showing and filtering; checks compute it again.
+- `imported_name`, here and in time entries, page revisions and comments, is the name of the person in
+  an imported file, when the import did not find them or was not allowed to credit them.
 - Type, status and sprint use composite foreign keys with `project_id`, so an
   issue cannot point at another project's status.
 - Parent rules (a subtask needs a parent, an epic cannot have one, no cycles)
@@ -106,7 +108,7 @@ whose field is gone is ignored. docs/api.md, "Standards", has the rules.
 |---|---|
 | `spaces` | id, workspace_id, project_id (nullable, unique), name, created_at, updated_at |
 | `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), template_id (null when it had none or the template was deleted), standard_missing (as in `issues`), created_by, updated_by, rank, revision, archived_at, deleted_at, created_at, updated_at |
-| `page_revisions` | (page_id, revision) PK, title, body, author_id, note, created_at. Holds every version, the current one included |
+| `page_revisions` | (page_id, revision) PK, title, body, author_id, imported_name, note, created_at. Holds every version, the current one included |
 | `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_at. `manual` and `created_from` go before `mention` |
 | `page_links` | (from_page_id, to_page_id) PK. Drives the "linked from" list |
 | `page_templates` | id, workspace_id, project_id (null = whole workspace), name, icon, body, required_sections (JSON list of headings), rank, created_by, created_at, updated_at |
@@ -127,7 +129,7 @@ required sections are always the current ones of `template_id`.
 
 | Table | Columns |
 |---|---|
-| `comments` | id, issue_id / page_id, parent_id, author_id, body, resolved_at, edited_at, created_at |
+| `comments` | id, issue_id / page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at |
 | `files` | id, workspace_id, issue_id / page_id / template_id / standard_id (at most one), uploaded_by, name, mime_type, size, sha256 (also its place in the data folder or bucket), created_at |
 | `labels` | id, workspace_id, name, color; unique (workspace_id, name) |
 | `issue_labels` | (issue_id, label_id) PK |

@@ -542,6 +542,8 @@ export interface IssuePage {
 
 export interface IssueDetail extends Issue {
   description: string;
+  /** The reporter in an imported file, when reporter_id is null. */
+  imported_name: string | null;
   urls: IssueUrl[];
   release_ids: string[];
   links: IssueLink[];
@@ -694,6 +696,8 @@ export interface TimeEntry {
   id: string;
   issue_id: string;
   user_id: string | null;
+  /** The person in an imported file, when user_id is null. */
+  imported_name: string | null;
   note: string;
   started_at: number;
   /** null while the timer runs. */
@@ -719,6 +723,8 @@ export interface Comment {
   page_id: string | null;
   parent_id: string | null;
   author_id: string | null;
+  /** The author in an imported file, when author_id is null. */
+  imported_name: string | null;
   body: string;
   resolved_at: number | null;
   edited_at: number | null;
@@ -845,6 +851,8 @@ export interface Page extends PageNode {
   template_id: string | null;
   created_by: string | null;
   updated_by: string | null;
+  /** The author of this version in an imported file, when updated_by is null. */
+  imported_name: string | null;
   created_at: number;
   label_ids: string[];
   files: StoredFile[];
@@ -889,6 +897,8 @@ export interface Revision {
   /** Left out in the list of revisions. */
   body?: string;
   author_id: string | null;
+  /** The author in an imported file, when author_id is null. */
+  imported_name: string | null;
   note: string;
   created_at: number;
 }

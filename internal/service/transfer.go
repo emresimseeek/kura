@@ -133,6 +133,7 @@ type dumpIssue struct {
 	Priority    string         `db:"priority" json:"priority"`
 	AssigneeID  *string        `db:"assignee_id" json:"assignee_id"`
 	ReporterID  *string        `db:"reporter_id" json:"reporter_id"`
+	Imported    *string        `db:"imported_name" json:"imported_name"`
 	Estimate    *float64       `db:"estimate" json:"estimate"`
 	StartDate   *string        `db:"start_date" json:"start_date"`
 	DueDate     *string        `db:"due_date" json:"due_date"`
@@ -164,6 +165,7 @@ type dumpComment struct {
 	PageID     *string `db:"page_id" json:"page_id"`
 	ParentID   *string `db:"parent_id" json:"parent_id"`
 	AuthorID   *string `db:"author_id" json:"author_id"`
+	Imported   *string `db:"imported_name" json:"imported_name"`
 	Body       string  `db:"body" json:"body"`
 	ResolvedAt *int64  `db:"resolved_at" json:"resolved_at"`
 	EditedAt   *int64  `db:"edited_at" json:"edited_at"`
@@ -174,6 +176,7 @@ type dumpTime struct {
 	ID        string  `db:"id" json:"id"`
 	IssueID   string  `db:"issue_id" json:"issue_id"`
 	UserID    *string `db:"user_id" json:"user_id"`
+	Imported  *string `db:"imported_name" json:"imported_name"`
 	Note      string  `db:"note" json:"note"`
 	StartedAt int64   `db:"started_at" json:"started_at"`
 	EndedAt   *int64  `db:"ended_at" json:"ended_at"`
@@ -214,6 +217,7 @@ type dumpRevision struct {
 	Title     string  `db:"title" json:"title"`
 	Body      string  `db:"body" json:"body"`
 	AuthorID  *string `db:"author_id" json:"author_id"`
+	Imported  *string `db:"imported_name" json:"imported_name"`
 	Note      string  `db:"note" json:"note"`
 	CreatedAt int64   `db:"created_at" json:"created_at"`
 }
@@ -345,7 +349,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 			FROM sprints WHERE project_id = ? ORDER BY rank, id`, []any{id}},
 		{&d.Releases, `SELECT id, project_id, name, notes, state, release_date, released_at, rank, created_at
 			FROM releases WHERE project_id = ? ORDER BY rank, id`, []any{id}},
-		{&d.Issues, `SELECT id, number, type_id, parent_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id, estimate,
+		{&d.Issues, `SELECT id, number, type_id, parent_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id, imported_name, estimate,
 			start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at
 			FROM issues WHERE project_id = ? AND deleted_at IS NULL ORDER BY number`, []any{id}},
 		{&labels, `SELECT issue_id, label_id AS id FROM issue_labels WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
@@ -356,9 +360,9 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&d.Links, `SELECT l.id, l.source_id, l.target_id, l.kind, l.created_by, l.created_at
 			FROM issue_links l JOIN issues a ON a.id = l.source_id JOIN issues b ON b.id = l.target_id
 			WHERE a.project_id = ? AND a.deleted_at IS NULL AND b.project_id = ? AND b.deleted_at IS NULL ORDER BY l.id`, []any{id, id}},
-		{&d.Comments, `SELECT id, issue_id, page_id, parent_id, author_id, body, resolved_at, edited_at, created_at FROM comments
+		{&d.Comments, `SELECT id, issue_id, page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at FROM comments
 			WHERE issue_id IN (` + liveIssues + `) OR page_id IN (` + livePages + `) ORDER BY id`, []any{id, id}},
-		{&d.TimeEntries, `SELECT id, issue_id, user_id, note, started_at, ended_at, seconds, created_at FROM time_entries
+		{&d.TimeEntries, `SELECT id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at FROM time_entries
 			WHERE ended_at IS NOT NULL AND issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
 		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, pg.created_by, pg.updated_by,
 			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
@@ -366,7 +370,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&pageLabels, `SELECT page_id, label_id AS id FROM page_labels WHERE page_id IN (` + livePages + `)`, []any{id}},
 		{&pageIssues, `SELECT pi.page_id, pi.issue_id, pi.origin, pi.created_at FROM page_issues pi JOIN issues i ON i.id = pi.issue_id
 			WHERE pi.page_id IN (` + livePages + `) AND i.project_id = ? AND i.deleted_at IS NULL ORDER BY i.number`, []any{id, id}},
-		{&revisions, `SELECT page_id, revision, title, body, author_id, note, created_at FROM page_revisions
+		{&revisions, `SELECT page_id, revision, title, body, author_id, imported_name, note, created_at FROM page_revisions
 			WHERE page_id IN (` + livePages + `) ORDER BY page_id, revision`, []any{id}},
 		{&d.Templates, `SELECT id, workspace_id, project_id, name, icon, body, required_sections, rank, created_at, updated_at FROM page_templates
 			WHERE project_id = ? ORDER BY rank, id`, []any{id}},
@@ -870,6 +874,13 @@ type importer struct {
 	res *ImportResult
 	// ids maps the IDs of the file to new or existing ones.
 	ids map[string]string
+	// credited are the people whose work in the file may count as theirs here,
+	// and names what everyone in it is called.
+	credited, names map[string]string
+	// managed says that someone who manages the workspace imports in the browser.
+	managed bool
+	// withheld says that somebody was not credited because of that.
+	withheld bool
 	// templates does the same for page templates.
 	templates map[string]string
 	keys      *regexp.Regexp
@@ -892,13 +903,15 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 		return res, invalid("The file has too many records")
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
+		role, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite)
+		if err != nil {
 			return err
 		}
 		if err := q.Share(ctx, "workspaces", workspaceID); err != nil {
 			return err
 		}
-		m := &importer{s: s, q: q, a: a, d: &d, res: &res, ids: map[string]string{}, number: map[int64]bool{}}
+		m := &importer{s: s, q: q, a: a, d: &d, res: &res, ids: map[string]string{}, number: map[int64]bool{},
+			credited: map[string]string{}, names: map[string]string{}, managed: workspaceLevel(role) == canManage && a.Person() == nil}
 		for _, step := range []func(context.Context) error{
 			func(ctx context.Context) error { return m.project(ctx, workspaceID, in.Key) },
 			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.pages, m.discussion, m.marks,
@@ -906,6 +919,9 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 			if err := step(ctx); err != nil {
 				return err
 			}
+		}
+		if m.withheld {
+			res.Failed = append(res.Failed, ImportFailure{Detail: "Only someone who manages the workspace can import work in the name of others, so their names were kept as text"})
 		}
 		res.ProjectID, res.Created = m.p.ID, len(d.Issues)
 		return s.record(ctx, q, a, projectEvent(m.p, "project.created"))
@@ -936,6 +952,23 @@ func (m *importer) ref(old *string) *string {
 		return nil
 	}
 	return optional(m.ids[*old])
+}
+
+// credit says who a row of the file belongs to here: a person, or nobody and
+// the name the file gives. Anybody can write a file, so it is no proof that
+// someone said or did what it holds.
+func (m *importer) credit(old, imported *string) (id, name *string, err error) {
+	if old != nil {
+		if user := m.credited[*old]; user != "" {
+			return &user, nil, nil
+		}
+		m.withheld = m.withheld || m.ids[*old] != "" && m.names[*old] != ""
+		if given := m.names[*old]; given != "" {
+			imported = &given
+		}
+	}
+	given, err := line("Name", deref(imported), 0, 80)
+	return nil, optional(given), err
 }
 
 var idLink = regexp.MustCompile(`\]\(/(p|u|i)/([A-Za-z0-9_-]+)`)
@@ -1175,15 +1208,19 @@ func (m *importer) people(ctx context.Context) error {
 		if m.ids[p.ID] != "" {
 			return errBadExport
 		}
+		m.names[p.ID] = p.Name
 		if id := found[strings.ToLower(deref(p.Email))]; id != "" {
 			m.ids[p.ID] = id
+			if m.managed || id == m.a.UserID {
+				m.credited[p.ID] = id
+			}
 			continue
 		}
 		who := p.Name
 		if p.Email != nil {
 			who += " (" + *p.Email + ")"
 		}
-		m.res.Failed = append(m.res.Failed, ImportFailure{ID: p.ID, Detail: who + " was not found among the people with access and was left empty"})
+		m.res.Failed = append(m.res.Failed, ImportFailure{ID: p.ID, Detail: who + " was not found among the people with access, so only the name was kept"})
 	}
 	return nil
 }
@@ -1430,10 +1467,14 @@ func (m *importer) issues(ctx context.Context) error {
 		if assignee != nil && !people[*assignee] {
 			assignee = nil
 		}
+		reporter, imported, err := m.credit(is.ReporterID, is.Imported)
+		if err != nil {
+			return err
+		}
 		checks, checked := refs.Checklist(desc)
-		if err := m.q.Insert(ctx, "issues", `id, project_id, number, type_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id,
+		if err := m.q.Insert(ctx, "issues", `id, project_id, number, type_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id, imported_name,
 			estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done`,
-			id, m.p.ID, is.Number, typeID, statusID, sprintID, title, desc, is.Priority, assignee, m.ref(is.ReporterID),
+			id, m.p.ID, is.Number, typeID, statusID, sprintID, title, desc, is.Priority, assignee, reporter, imported,
 			is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, max(is.Revision, 1), resolved, is.ArchivedAt, is.CreatedAt, is.UpdatedAt, checks, checked); err != nil {
 			return err
 		}
@@ -1507,8 +1548,12 @@ func (m *importer) issues(ctx context.Context) error {
 		if !issueIDs[from] || !issueIDs[to] || from == to || !oneOf(l.Kind, "blocks", "relates", "duplicates") {
 			return errBadExport
 		}
+		by, _, err := m.credit(l.CreatedBy, nil)
+		if err != nil {
+			return err
+		}
 		if err := m.q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at",
-			store.NewID(), from, to, l.Kind, m.ref(l.CreatedBy), l.CreatedAt); err != nil {
+			store.NewID(), from, to, l.Kind, by, l.CreatedAt); err != nil {
 			return err
 		}
 	}
@@ -1521,8 +1566,12 @@ func (m *importer) issues(ctx context.Context) error {
 		if !issueIDs[issue] || t.EndedAt == nil || t.Seconds < 0 {
 			return errBadExport
 		}
-		if err := m.q.Insert(ctx, "time_entries", "id, issue_id, user_id, note, started_at, ended_at, seconds, created_at",
-			store.NewID(), issue, m.ref(t.UserID), note, t.StartedAt, t.EndedAt, t.Seconds, t.CreatedAt); err != nil {
+		user, imported, err := m.credit(t.UserID, t.Imported)
+		if err != nil {
+			return err
+		}
+		if err := m.q.Insert(ctx, "time_entries", "id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at",
+			store.NewID(), issue, user, imported, note, t.StartedAt, t.EndedAt, t.Seconds, t.CreatedAt); err != nil {
 			return err
 		}
 	}
@@ -1535,7 +1584,10 @@ func (m *importer) url(ctx context.Context, issueID string, src IssueURL) error 
 	if err != nil {
 		return err
 	}
-	u.IssueID, u.CreatedBy, u.CreatedAt = issueID, m.ref(src.CreatedBy), src.CreatedAt
+	u.IssueID, u.CreatedAt = issueID, src.CreatedAt
+	if u.CreatedBy, _, err = m.credit(src.CreatedBy, nil); err != nil {
+		return err
+	}
 	return insertIssueURL(ctx, m.q, u)
 }
 
@@ -1570,9 +1622,17 @@ func (m *importer) pages(ctx context.Context) error {
 		if !oneOf(p.State, "draft", "published") || !validRank(p.Rank) {
 			return errBadExport
 		}
+		createdBy, _, err := m.credit(p.CreatedBy, nil)
+		if err != nil {
+			return err
+		}
+		updatedBy, _, err := m.credit(p.UpdatedBy, nil)
+		if err != nil {
+			return err
+		}
 		revision := max(p.Revision, 1)
 		if err := m.q.Insert(ctx, "pages", `id, space_id, title, icon, body, state, template_id, created_by, updated_by, rank, revision, archived_at, created_at, updated_at`,
-			id, spaceID, title, icon, content, p.State, optional(m.templates[deref(p.TemplateID)]), m.ref(p.CreatedBy), m.ref(p.UpdatedBy), p.Rank, revision, p.ArchivedAt, p.CreatedAt, p.UpdatedAt); err != nil {
+			id, spaceID, title, icon, content, p.State, optional(m.templates[deref(p.TemplateID)]), createdBy, updatedBy, p.Rank, revision, p.ArchivedAt, p.CreatedAt, p.UpdatedAt); err != nil {
 			return err
 		}
 		if parent := m.ref(p.ParentID); parent != nil {
@@ -1599,8 +1659,12 @@ func (m *importer) pages(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if err := m.q.Insert(ctx, "page_revisions", "page_id, revision, title, body, author_id, note, created_at",
-				id, r.Revision, oldTitle, old, m.ref(r.AuthorID), note, r.CreatedAt); err != nil {
+			author, imported, err := m.credit(r.AuthorID, r.Imported)
+			if err != nil {
+				return err
+			}
+			if err := m.q.Insert(ctx, "page_revisions", "page_id, revision, title, body, author_id, imported_name, note, created_at",
+				id, r.Revision, oldTitle, old, author, imported, note, r.CreatedAt); err != nil {
 				return err
 			}
 		}
@@ -1678,9 +1742,13 @@ func (m *importer) discussion(ctx context.Context) error {
 			parent = m.ref(c.ParentID)
 		}
 		added[c.ID] = true
+		author, imported, err := m.credit(c.AuthorID, c.Imported)
+		if err != nil {
+			return err
+		}
 		issueID, pageID := m.ref(c.IssueID), m.ref(c.PageID)
-		if err := m.q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, body, resolved_at, edited_at, created_at",
-			id, issueID, pageID, parent, m.ref(c.AuthorID), content, c.ResolvedAt, c.EditedAt, c.CreatedAt); err != nil {
+		if err := m.q.Insert(ctx, "comments", "id, issue_id, page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at",
+			id, issueID, pageID, parent, author, imported, content, c.ResolvedAt, c.EditedAt, c.CreatedAt); err != nil {
 			return err
 		}
 		if err := m.q.IndexDoc(ctx, store.SearchDoc{Kind: "comment", ID: id, WorkspaceID: m.p.WorkspaceID, ProjectID: &m.p.ID,

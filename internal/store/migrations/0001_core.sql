@@ -259,6 +259,8 @@ CREATE TABLE issues (
   priority TEXT NOT NULL DEFAULT 'none' CHECK (priority IN ('none', 'low', 'medium', 'high', 'urgent')),
   assignee_id TEXT REFERENCES users (id) ON DELETE SET NULL,
   reporter_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  -- Who it was in an imported file, when the import names nobody here.
+  imported_name TEXT,
   estimate DOUBLE PRECISION,
   start_date TEXT,
   due_date TEXT,
@@ -349,6 +351,8 @@ CREATE TABLE time_entries (
   id TEXT PRIMARY KEY,
   issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
   user_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  -- As in issues.
+  imported_name TEXT,
   note TEXT NOT NULL DEFAULT '',
   started_at BIGINT NOT NULL,
   ended_at BIGINT,
@@ -447,6 +451,8 @@ CREATE TABLE page_revisions (
   title TEXT NOT NULL,
   body TEXT NOT NULL,
   author_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  -- As in issues.
+  imported_name TEXT,
   note TEXT NOT NULL DEFAULT '',
   created_at BIGINT NOT NULL,
   PRIMARY KEY (page_id, revision)
@@ -476,6 +482,8 @@ CREATE TABLE comments (
   page_id TEXT REFERENCES pages (id) ON DELETE CASCADE,
   parent_id TEXT REFERENCES comments (id) ON DELETE CASCADE,
   author_id TEXT REFERENCES users (id) ON DELETE SET NULL,
+  -- As in issues.
+  imported_name TEXT,
   body TEXT NOT NULL,
   resolved_at BIGINT,
   edited_at BIGINT,

@@ -14,6 +14,7 @@ export const common = {
   required: "This field is required",
   tooLong: { one: "Use at most {count} character", other: "Use at most {count} characters" },
   unknownUser: "Deleted user",
+  importedUser: "{name} (imported)",
   toasts: "Messages",
   copied: "Copied",
   copyFailed: "Could not copy. Select the text and copy it yourself.",

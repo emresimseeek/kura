@@ -170,7 +170,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := taskDetail{task: v, Description: d.Description, Reporter: people[deref(d.ReporterID)], CreatedAt: at(d.CreatedAt),
+	out := taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
 		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent}
 	if d.Parent != nil {
 		out.Parent = &taskRef{d.Parent.ID, d.Parent.Key, d.Parent.Title}
