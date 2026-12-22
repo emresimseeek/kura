@@ -91,9 +91,7 @@ export function GroupHeader({
         )}
       </h2>
       {facts && (
-        <p className="flex min-w-0 gap-3 truncate text-muted-foreground text-xs tabular-nums">
-          {facts}
-        </p>
+        <p className="flex shrink-0 gap-3 text-muted-foreground text-xs tabular-nums">{facts}</p>
       )}
       {actions && <Actions className="text-muted-foreground">{actions}</Actions>}
     </div>

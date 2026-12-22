@@ -359,12 +359,15 @@ function Board({
         cellName={cellName}
         renderOverlay={(issue) => <CardFace {...itemProps(issue)} />}
         // Below the headings of the columns and above the bar for selected issues.
-        className="scroll-pt-15 scroll-pb-16"
+        className="scroll-pt-[calc(var(--gutter)+2.75rem)] scroll-pb-16"
       >
         {/* As wide as the area, or as the narrowest columns when they need more. */}
         <div className="flex min-h-full min-w-min flex-col">
           <div
-            className="sticky top-0 z-20 grid gap-2 bg-background px-(--gutter) pt-4"
+            className={cn(
+              "sticky top-0 z-20 grid gap-2 bg-background px-(--gutter) pt-(--gutter)",
+              !single && "pb-4",
+            )}
             style={{ gridTemplateColumns }}
           >
             {columns.map((status) => (
@@ -386,12 +389,16 @@ function Board({
                   group={lane}
                   open={!collapsed.has(lane.id)}
                   onToggle={() => toggle(lane.id)}
-                  className={cn("sticky left-0 w-[min(100%,100cqw)]", row > 0 && "border-t")}
+                  className={cn("sticky left-0 w-[min(100%,100cqw)] border-t")}
                 />
               )}
               {!collapsed.has(lane.id) && (
                 <div
-                  className={cn("grid flex-1 gap-2 px-(--gutter) pb-(--gutter)", !single && "pt-2")}
+                  className={cn(
+                    "grid flex-1 gap-2 px-(--gutter)",
+                    !single && "py-4",
+                    row === groups.length - 1 && "pb-(--gutter)",
+                  )}
                   style={{ gridTemplateColumns }}
                 >
                   {columns.map((status, column) => (
@@ -402,7 +409,7 @@ function Board({
                       column={column}
                       label={cellName(cellId(lane.id, status.id))}
                       // Without lanes a column and its heading are one box.
-                      className={cn(single && "rounded-t-none")}
+                      className={single ? "rounded-t-none" : "pt-2"}
                       items={cellItems(lane, status)}
                       itemProps={itemProps}
                     />

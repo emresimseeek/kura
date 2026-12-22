@@ -30,7 +30,7 @@ export function ListSkeleton({ rows = 8, className }: { rows?: number; className
 
 export function BoardSkeleton({ columns = 4 }: { columns?: number }) {
   return (
-    <Loading className="flex h-full gap-2 overflow-hidden px-(--gutter) py-4">
+    <Loading className="flex h-full gap-2 overflow-hidden p-(--gutter)">
       {range(columns).map((column) => (
         <div key={column} className="flex min-w-68 max-w-100 flex-1 flex-col gap-2">
           <Skeleton className="mb-1 h-4 w-24" />
