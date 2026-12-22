@@ -63,7 +63,9 @@ jobs:
         env:
           KURA_CONTRACT: postgres
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
-      - run: go build ./...
+      - run: go build -trimpath -o bin/kura ./cmd/kura
+      - run: pnpm -C web exec playwright install --with-deps chromium
+      - run: pnpm -C web e2e
 
   image:
     runs-on: ubuntu-latest
