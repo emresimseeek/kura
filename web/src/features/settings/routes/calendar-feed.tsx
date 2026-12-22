@@ -32,7 +32,7 @@ function Feed({ feed }: { feed: CalendarFeed }) {
   const make = () => create.mutateAsync(projectId || undefined);
 
   return (
-    <div className="grid max-w-md gap-4">
+    <div className="grid gap-4">
       {create.data?.url ? (
         <CopyField label={t("settings.calendar.url")} value={create.data.url} once />
       ) : (

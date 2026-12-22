@@ -1,26 +1,39 @@
+import { useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { PageHeader } from "@/components/page-header";
-import { TopBar } from "@/features/shell";
+import { useWorkspaces } from "@/api/workspaces";
+import { Column } from "@/components/layout";
+import { TopBar, useOptionalProject } from "@/features/shell";
 import { t } from "@/i18n";
 
 interface SettingsPageProps {
   title: string;
   description?: ReactNode;
+  /** The main button of the page. It stands in the top bar, as on every screen. */
   actions?: ReactNode;
   children: ReactNode;
 }
 
-/** The heading of one settings page, in the page and in the bar at the top. */
+/** One settings page. Its fields, rows and lines all end at the edges of one column. */
 export function SettingsPage({ title, description, actions, children }: SettingsPageProps) {
+  const { slug } = useParams({ strict: false });
+  const workspace = useWorkspaces().data?.find((item) => item.slug === slug);
+  // Says whose settings these are, because several places have a page of the same name.
+  const place = useOptionalProject()?.name ?? workspace?.name;
   return (
     <>
       <TopBar
         title={title}
-        heading={false}
-        crumbs={[{ id: "settings", node: t("common.nav.settings") }]}
+        inProject={false}
+        crumbs={[
+          { id: "settings", node: t("common.nav.settings") },
+          ...(place ? [{ id: "place", node: place }] : []),
+        ]}
+        actions={actions}
       />
-      <PageHeader title={title} description={description} actions={actions} />
-      {children}
+      <Column>
+        {description && <p className="max-w-prose text-muted-foreground">{description}</p>}
+        {children}
+      </Column>
     </>
   );
 }

@@ -3,10 +3,11 @@ import type { ReactNode } from "react";
 import { useSystem, useTestEmail } from "@/api/admin";
 import type { BackupPlace, System } from "@/api/types";
 import { FormError } from "@/components/error-state";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { getLocale, t } from "@/i18n";
 import { formatBytes, formatDateTime, formatNumber, formatRelative } from "@/lib/format";
-import { Facts, Loaded, Section } from "../components/layout";
+import { Facts, Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 const yes = (value: boolean) => (value ? t("settings.yes") : t("settings.no"));
@@ -63,7 +64,7 @@ function State({ system }: { system: System }) {
   const { database, storage, sign_in } = system;
   return (
     <>
-      <p className="mb-4 text-muted-foreground">
+      <p className="text-muted-foreground">
         {t("settings.system.checked", { time: formatRelative(system.checked_at) })}
       </p>
       <Section title={t("settings.system.instance")}>

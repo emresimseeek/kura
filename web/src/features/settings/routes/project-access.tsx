@@ -4,12 +4,13 @@ import { useRemoveProjectMember, useSetProjectMember, useUpdateProject } from "@
 import type { ProjectMember, ProjectRole, Visibility } from "@/api/types";
 import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { CopyField, Form, Modal, SelectField } from "../components/form";
-import { Rows, RowText, Section } from "../components/layout";
+import { Rows, RowText } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
@@ -40,7 +41,7 @@ export default function ProjectAccessRoute() {
 
   return (
     <SettingsPage title={t("settings.page.access")} description={notice}>
-      <div className="grid max-w-md gap-4 pb-6">
+      <div className="grid gap-4">
         <SelectField
           label={t("settings.access.visibility")}
           value={project.visibility}

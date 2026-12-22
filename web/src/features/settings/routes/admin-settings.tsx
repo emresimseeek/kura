@@ -28,58 +28,56 @@ function Fields({ settings }: { settings: AdminSettings }) {
   };
 
   return (
-    <div className="max-w-md">
-      <Form
-        inline
-        onSubmit={() => save.mutateAsync(draft)}
-        submitLabel={t("settings.instance.save")}
-        pending={save.isPending}
-        error={save.error}
-      >
-        <FieldGroup>
-          <TextField
-            label={t("settings.instance.name")}
-            description={t("settings.instance.nameHint")}
-            maxLength={80}
-            value={draft.name}
-            onChange={(event) => change({ name: event.target.value })}
-          />
-          <SwitchRow
-            label={t("settings.instance.openSignUp")}
-            checked={draft.registration === "open"}
-            onChange={(open) => change({ registration: open ? "open" : "closed" })}
-          />
-          <SwitchRow
-            label={t("settings.instance.google")}
-            description={t("settings.instance.providerHint")}
-            checked={draft.google}
-            onChange={(google) => change({ google })}
-          />
-          <SwitchRow
-            label={t("settings.instance.github")}
-            description={t("settings.instance.providerHint")}
-            checked={draft.github}
-            onChange={(github) => change({ github })}
-          />
-          <SwitchRow
-            label={t("settings.instance.verify")}
-            description={email ? undefined : t("settings.notifications.noEmail")}
-            disabled={!email && !draft.require_email_verification}
-            checked={draft.require_email_verification}
-            onChange={(require_email_verification) => change({ require_email_verification })}
-          />
-          <SelectField
-            label={t("settings.instance.creation")}
-            value={draft.workspace_creation}
-            options={(["everyone", "admins"] as const).map((value) => ({
-              value,
-              label: t(`settings.instance.${value}`),
-            }))}
-            onChange={(value) => change({ workspace_creation: value as WorkspaceCreation })}
-          />
-        </FieldGroup>
-        {save.isSuccess && <p role="status">{t("settings.saved")}</p>}
-      </Form>
-    </div>
+    <Form
+      inline
+      onSubmit={() => save.mutateAsync(draft)}
+      submitLabel={t("settings.instance.save")}
+      pending={save.isPending}
+      error={save.error}
+    >
+      <FieldGroup>
+        <TextField
+          label={t("settings.instance.name")}
+          description={t("settings.instance.nameHint")}
+          maxLength={80}
+          value={draft.name}
+          onChange={(event) => change({ name: event.target.value })}
+        />
+        <SwitchRow
+          label={t("settings.instance.openSignUp")}
+          checked={draft.registration === "open"}
+          onChange={(open) => change({ registration: open ? "open" : "closed" })}
+        />
+        <SwitchRow
+          label={t("settings.instance.google")}
+          description={t("settings.instance.providerHint")}
+          checked={draft.google}
+          onChange={(google) => change({ google })}
+        />
+        <SwitchRow
+          label={t("settings.instance.github")}
+          description={t("settings.instance.providerHint")}
+          checked={draft.github}
+          onChange={(github) => change({ github })}
+        />
+        <SwitchRow
+          label={t("settings.instance.verify")}
+          description={email ? undefined : t("settings.notifications.noEmail")}
+          disabled={!email && !draft.require_email_verification}
+          checked={draft.require_email_verification}
+          onChange={(require_email_verification) => change({ require_email_verification })}
+        />
+        <SelectField
+          label={t("settings.instance.creation")}
+          value={draft.workspace_creation}
+          options={(["everyone", "admins"] as const).map((value) => ({
+            value,
+            label: t(`settings.instance.${value}`),
+          }))}
+          onChange={(value) => change({ workspace_creation: value as WorkspaceCreation })}
+        />
+      </FieldGroup>
+      {save.isSuccess && <p role="status">{t("settings.saved")}</p>}
+    </Form>
   );
 }

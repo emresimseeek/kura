@@ -13,12 +13,13 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Markdown } from "@/components/editor";
 import { FormError } from "@/components/error-state";
 import { IssueTypeIcon } from "@/components/issue-icons";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { useProject, useWorkspace } from "@/features/shell";
 import { noStandard, sectionKey } from "@/features/standards";
 import { t } from "@/i18n";
 import { Modal, SelectField } from "../components/form";
-import { Loaded, Rows, RowText, Section } from "../components/layout";
+import { Loaded, Rows, RowText } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 import { StandardForm } from "../standards/standard-form";
@@ -51,7 +52,7 @@ export default function ProjectStandardsRoute() {
 
   return (
     <SettingsPage title={t("settings.page.standards")} description={notice}>
-      <div className="grid max-w-md gap-2 pb-6">
+      <div className="grid gap-2">
         <SelectField
           label={t("standards.switch.project")}
           description={t("standards.switch.projectHint")}

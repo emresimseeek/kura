@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import type { CustomField, Standard } from "@/api/types";
+import { Section } from "@/components/layout";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { Section } from "../components/layout";
+
 import { fieldLabel } from "./standard-form";
 
 /** What a standard requires, in one line. */

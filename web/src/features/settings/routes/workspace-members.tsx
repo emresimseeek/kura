@@ -14,6 +14,7 @@ import type { Invitation, InvitationRole, Member, WorkspaceRole } from "@/api/ty
 import { canManageWorkspace } from "@/api/workspaces";
 import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
@@ -21,7 +22,7 @@ import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { CheckRow, CopyField, Form, Modal, SelectField } from "../components/form";
-import { Loaded, Rows, RowText, Section } from "../components/layout";
+import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 const roleOption = (value: WorkspaceRole) => ({ value, label: t(`common.role.${value}`) });
@@ -235,7 +236,7 @@ function Invitations() {
   const [removing, setRemoving] = useState<Invitation | null>(null);
 
   return (
-    <div className="mt-6">
+    <>
       <Section title={t("settings.members.invitations")}>
         {renew.data && (
           <div className="mb-3">
@@ -281,6 +282,6 @@ function Invitations() {
         confirmLabel={t("settings.members.withdraw")}
         onConfirm={() => remove.mutateAsync(removing?.id ?? "")}
       />
-    </div>
+    </>
   );
 }

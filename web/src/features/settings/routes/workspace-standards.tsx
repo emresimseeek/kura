@@ -13,13 +13,14 @@ import type { WorkspaceStandard } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Markdown } from "@/components/editor";
 import { FormError } from "@/components/error-state";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { useProjectDetails } from "@/features/issues/lookup";
 import { useWorkspace } from "@/features/shell";
 import { noStandard, sectionKey } from "@/features/standards";
 import { t } from "@/i18n";
 import { Modal, SwitchRow } from "../components/form";
-import { Loaded, Rows, RowText, Section } from "../components/layout";
+import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { StandardForm } from "../standards/standard-form";
 import { standardSummary, TemplatesHint } from "../standards/summary";
@@ -43,7 +44,7 @@ export default function WorkspaceStandardsRoute() {
       description={manage ? undefined : t("settings.readOnly")}
       actions={add}
     >
-      <div className="grid max-w-prose gap-2 pb-6">
+      <div className="grid gap-2">
         <SwitchRow
           label={t("standards.switch.workspace")}
           description={t("standards.switch.workspaceHint")}

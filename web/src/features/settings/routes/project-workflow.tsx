@@ -8,6 +8,7 @@ import {
 import type { Color, IssueType, IssueTypeLevel, Status, StatusCategory } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { IssueTypeIcon, issueTypeIcons, StatusIcon } from "@/components/issue-icons";
+import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
@@ -15,7 +16,7 @@ import { t } from "@/i18n";
 import { ColorField } from "../components/color-field";
 import { Form, Modal, SelectField } from "../components/form";
 import { IconField } from "../components/icon-field";
-import { Section } from "../components/layout";
+
 import { SortableRows } from "../components/sortable";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";

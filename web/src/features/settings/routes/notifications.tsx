@@ -9,11 +9,12 @@ import { useProjects } from "@/api/projects";
 import type { NotificationRule, NotificationSettings, Workspace } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { FormError } from "@/components/error-state";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { FieldGroup, FieldLegend, FieldSet } from "@/components/ui/field";
 import { t } from "@/i18n";
 import { CheckRow, Form, Modal, SelectField, SwitchRow } from "../components/form";
-import { Loaded, Row, RowText, Section } from "../components/layout";
+import { Loaded, Row, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 const kinds = ["assigned", "mentioned", "commented", "status", "due"] as const;
@@ -48,7 +49,7 @@ function Personal({ settings }: { settings: NotificationSettings }) {
 
   return (
     <Section title={t("settings.notifications.kinds")}>
-      <FieldGroup className="max-w-md">
+      <FieldGroup>
         <FieldSet className="gap-2">
           <FieldLegend className="sr-only">{t("settings.notifications.kinds")}</FieldLegend>
           {kinds.map((kind) => (

@@ -2,11 +2,12 @@ import { useState } from "react";
 import { useEndUserSession, useRevokeUserKey, useUserKeys, useUserSessions } from "@/api/admin";
 import type { AdminUser } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { deviceName } from "@/lib/device";
 import { formatDateTime } from "@/lib/format";
-import { Loaded, Rows, RowText, Section } from "../components/layout";
+import { Loaded, Rows, RowText } from "../components/layout";
 
 /** Sessions and API keys of one account, for an administrator. */
 export function UserAccess({ user }: { user: AdminUser }) {

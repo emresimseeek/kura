@@ -11,13 +11,14 @@ import { useInstance } from "@/api/instance";
 import type { ErrorCode, Provider, Session } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
+import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { deviceName } from "@/lib/device";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { Form } from "../components/form";
-import { Loaded, Row, RowText, Section } from "../components/layout";
+import { Loaded, Row, RowText } from "../components/layout";
 import { TwoFactor } from "../components/two-factor";
 import { SettingsPage } from "../settings-page";
 
@@ -45,41 +46,39 @@ function Password() {
 
   return (
     <Section title={t("settings.security.password")}>
-      <div className="max-w-md">
-        <Form
-          inline
-          onSubmit={async () => {
-            await change.mutateAsync({ current: current || undefined, next });
-            setCurrent("");
-            setNext("");
-          }}
-          submitLabel={label}
-          pending={change.isPending}
-          error={change.error}
-        >
-          {account.has_password && (
-            <TextField
-              label={t("settings.security.current")}
-              type="password"
-              autoComplete="current-password"
-              required
-              value={current}
-              onChange={(event) => setCurrent(event.target.value)}
-            />
-          )}
+      <Form
+        inline
+        onSubmit={async () => {
+          await change.mutateAsync({ current: current || undefined, next });
+          setCurrent("");
+          setNext("");
+        }}
+        submitLabel={label}
+        pending={change.isPending}
+        error={change.error}
+      >
+        {account.has_password && (
           <TextField
-            label={t("auth.newPassword")}
+            label={t("settings.security.current")}
             type="password"
-            autoComplete="new-password"
-            description={t("auth.passwordHint")}
+            autoComplete="current-password"
             required
-            minLength={10}
-            value={next}
-            onChange={(event) => setNext(event.target.value)}
+            value={current}
+            onChange={(event) => setCurrent(event.target.value)}
           />
-          {change.isSuccess && <p role="status">{t("settings.security.passwordSaved")}</p>}
-        </Form>
-      </div>
+        )}
+        <TextField
+          label={t("auth.newPassword")}
+          type="password"
+          autoComplete="new-password"
+          description={t("auth.passwordHint")}
+          required
+          minLength={10}
+          value={next}
+          onChange={(event) => setNext(event.target.value)}
+        />
+        {change.isSuccess && <p role="status">{t("settings.security.passwordSaved")}</p>}
+      </Form>
     </Section>
   );
 }

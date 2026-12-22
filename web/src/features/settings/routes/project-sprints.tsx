@@ -11,15 +11,13 @@ export default function ProjectSprintsRoute() {
   const update = useUpdateProject(project.id);
   return (
     <SettingsPage title={t("settings.page.sprints")} description={notice}>
-      <div className="max-w-md">
-        <SwitchRow
-          label={t("settings.sprints.enable")}
-          description={t("settings.sprints.hint")}
-          checked={project.sprints_enabled}
-          disabled={!manage || update.isPending}
-          onChange={(sprints_enabled) => update.mutate({ sprints_enabled })}
-        />
-      </div>
+      <SwitchRow
+        label={t("settings.sprints.enable")}
+        description={t("settings.sprints.hint")}
+        checked={project.sprints_enabled}
+        disabled={!manage || update.isPending}
+        onChange={(sprints_enabled) => update.mutate({ sprints_enabled })}
+      />
     </SettingsPage>
   );
 }

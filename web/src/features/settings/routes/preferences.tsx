@@ -22,7 +22,7 @@ export default function PreferencesRoute() {
 
   return (
     <SettingsPage title={t("settings.page.preferences")}>
-      <FieldGroup className="max-w-md">
+      <FieldGroup>
         <SelectField
           label={t("settings.preferences.language")}
           value={locale}

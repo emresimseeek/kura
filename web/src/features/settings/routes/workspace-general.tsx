@@ -4,12 +4,13 @@ import { useAccount } from "@/api/account";
 import { useRemoveMember } from "@/api/members";
 import { canManageWorkspace, useDeleteWorkspace, useUpdateWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { Form, TextAreaField } from "../components/form";
-import { Section } from "../components/layout";
+
 import { SettingsPage } from "../settings-page";
 
 export default function WorkspaceGeneralRoute() {
@@ -37,40 +38,38 @@ export default function WorkspaceGeneralRoute() {
       title={t("settings.page.general")}
       description={manage ? undefined : t("settings.readOnly")}
     >
-      <div className="max-w-md pb-6">
-        <Form
-          inline
-          onSubmit={save}
-          submitLabel={t("settings.workspace.save")}
-          pending={update.isPending}
+      <Form
+        inline
+        onSubmit={save}
+        submitLabel={t("settings.workspace.save")}
+        pending={update.isPending}
+        disabled={!manage}
+      >
+        <TextField
+          label={t("settings.name")}
+          required
+          maxLength={80}
           disabled={!manage}
-        >
-          <TextField
-            label={t("settings.name")}
-            required
-            maxLength={80}
-            disabled={!manage}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <TextField
-            label={t("settings.workspace.slug")}
-            description={t("settings.workspace.slugHint")}
-            required
-            maxLength={40}
-            pattern="[a-z0-9\-]+"
-            disabled={!manage}
-            value={slug}
-            onChange={(event) => setSlug(event.target.value.toLowerCase())}
-          />
-          <TextAreaField
-            label={t("settings.description")}
-            disabled={!manage}
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </Form>
-      </div>
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <TextField
+          label={t("settings.workspace.slug")}
+          description={t("settings.workspace.slugHint")}
+          required
+          maxLength={40}
+          pattern="[a-z0-9\-]+"
+          disabled={!manage}
+          value={slug}
+          onChange={(event) => setSlug(event.target.value.toLowerCase())}
+        />
+        <TextAreaField
+          label={t("settings.description")}
+          disabled={!manage}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+      </Form>
       <Section
         title={t("settings.workspace.leave")}
         description={t("settings.workspace.leaveHint")}

@@ -44,6 +44,7 @@ export function SortableRows<T extends { id: string; name: string }>({
                 <Pencil aria-hidden="true" />
               </IconButton>
               <IconButton
+                edge="end"
                 label={t("settings.deleteItem", { name: item.name })}
                 onClick={() => onDelete(item)}
               >

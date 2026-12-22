@@ -10,11 +10,11 @@ import {
 } from "@/api/account";
 import { keys } from "@/api/keys";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { CopyField, Form, Modal } from "./form";
-import { Section } from "./layout";
 
 export function TwoFactor() {
   const account = useAccount();

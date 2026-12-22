@@ -18,7 +18,6 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
-import { cn } from "@/lib/utils";
 
 export function SelectField({
   label,
@@ -145,7 +144,7 @@ export function Modal({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className={cn("sm:max-w-md", className)}
+        className={className}
         {...(description ? {} : { "aria-describedby": undefined })}
       >
         <DialogHeader>

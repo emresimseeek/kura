@@ -12,12 +12,13 @@ import {
 import { useInstance } from "@/api/instance";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
+import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { Form } from "../components/form";
-import { Row, RowText, Section } from "../components/layout";
+import { Row, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 export default function ProfileRoute() {
@@ -127,66 +128,64 @@ function Details() {
 
   return (
     <Section title={t("settings.page.profile")}>
-      <div className="max-w-md">
-        <Form
-          inline
-          onSubmit={save}
-          submitLabel={t("settings.profile.saveName")}
-          pending={update.isPending}
-          error={update.error}
-        >
+      <Form
+        inline
+        onSubmit={save}
+        submitLabel={t("settings.profile.saveName")}
+        pending={update.isPending}
+        error={update.error}
+      >
+        <TextField
+          label={t("settings.name")}
+          autoComplete="name"
+          required
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <TextField
+          label={t("settings.email")}
+          type="email"
+          autoComplete="email"
+          required
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+        />
+        {newEmail && account.has_password && (
           <TextField
-            label={t("settings.name")}
-            autoComplete="name"
+            label={t("settings.profile.passwordToChange")}
+            type="password"
+            autoComplete="current-password"
             required
-            value={name}
-            onChange={(event) => setName(event.target.value)}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
           />
-          <TextField
-            label={t("settings.email")}
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-          />
-          {newEmail && account.has_password && (
-            <TextField
-              label={t("settings.profile.passwordToChange")}
-              type="password"
-              autoComplete="current-password"
-              required
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
+        )}
+      </Form>
+      {account.pending_email && (
+        <p role="status" className="mt-3 text-muted-foreground">
+          {t("settings.profile.pending", { email: account.pending_email })}
+        </p>
+      )}
+      {instance?.email && (!account.email_verified || account.pending_email) && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {!account.email_verified && (
+            <span className="text-muted-foreground">{t("settings.profile.unverified")}</span>
           )}
-        </Form>
-        {account.pending_email && (
-          <p role="status" className="mt-3 text-muted-foreground">
-            {t("settings.profile.pending", { email: account.pending_email })}
-          </p>
-        )}
-        {instance?.email && (!account.email_verified || account.pending_email) && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            {!account.email_verified && (
-              <span className="text-muted-foreground">{t("settings.profile.unverified")}</span>
-            )}
-            {resend.isSuccess ? (
-              <span role="status">{t("settings.profile.sent")}</span>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                pending={resend.isPending}
-                onClick={() => resend.mutate()}
-              >
-                {t("settings.profile.resend")}
-              </Button>
-            )}
-            <FormError error={resend.error} />
-          </div>
-        )}
-      </div>
+          {resend.isSuccess ? (
+            <span role="status">{t("settings.profile.sent")}</span>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              pending={resend.isPending}
+              onClick={() => resend.mutate()}
+            >
+              {t("settings.profile.resend")}
+            </Button>
+          )}
+          <FormError error={resend.error} />
+        </div>
+      )}
     </Section>
   );
 }

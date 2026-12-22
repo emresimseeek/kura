@@ -37,7 +37,6 @@ export default function AdminUsersRoute() {
       <TextField
         label={t("settings.users.search")}
         type="search"
-        className="mb-4 max-w-xs"
         value={search}
         onChange={(event) => setSearch(event.target.value)}
       />

@@ -15,9 +15,7 @@ import { accountPages, adminPages, projectPages, type SettingsPage, workspacePag
 export default function SettingsLayout() {
   return (
     <Frame sidebar={<SettingsMenu />}>
-      <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-8">
-        <Outlet />
-      </div>
+      <Outlet />
     </Frame>
   );
 }
@@ -70,8 +68,8 @@ function WorkspaceGroups({
       <Group title={t("settings.group.workspace")} pages={workspacePages} params={params}>
         {workspaces.length > 1 && (
           <Choice
-            size="sm"
-            className="mb-1.5 w-full"
+            // The box stands on the edge of the icons above and below it.
+            className="mx-2 mb-1.5 w-[calc(100%-1rem)]"
             label={t("settings.chooseWorkspace")}
             value={workspace.slug}
             options={workspaces.map((item) => ({ value: item.slug, label: item.name }))}
@@ -88,8 +86,8 @@ function WorkspaceGroups({
           params={{ ...params, projectKey: project.key }}
         >
           <Choice
-            size="sm"
-            className="mb-1.5 w-full"
+            // The box stands on the edge of the icons above and below it.
+            className="mx-2 mb-1.5 w-[calc(100%-1rem)]"
             label={t("settings.chooseProject")}
             value={project.key}
             options={projects.map((item) => ({ value: item.key, label: item.name }))}

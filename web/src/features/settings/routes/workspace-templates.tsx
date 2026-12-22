@@ -34,7 +34,7 @@ export default function WorkspaceTemplatesRoute() {
           }
           return (
             <>
-              <div className="mb-4 max-w-xs">
+              <div>
                 <SelectField
                   label={t("settings.templates.scope")}
                   value={projectId}

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useWritableWorkspaces } from "@/api/members";
 import { useDeleteProject, useMoveProject, useUpdateProject } from "@/api/projects";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Section } from "@/components/layout";
 import { projectIcons } from "@/components/project-icon";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,7 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { Form, SelectField, SwitchRow, TextAreaField } from "../components/form";
 import { IconField } from "../components/icon-field";
-import { Section } from "../components/layout";
+
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
@@ -42,41 +43,39 @@ export default function ProjectGeneralRoute() {
 
   return (
     <SettingsPage title={t("settings.page.general")} description={notice}>
-      <div className="max-w-md pb-6">
-        <Form
-          inline
-          onSubmit={save}
-          submitLabel={t("settings.project.save")}
-          pending={update.isPending}
+      <Form
+        inline
+        onSubmit={save}
+        submitLabel={t("settings.project.save")}
+        pending={update.isPending}
+        disabled={locked}
+      >
+        <TextField
+          label={t("settings.name")}
+          required
+          maxLength={80}
           disabled={locked}
-        >
-          <TextField
-            label={t("settings.name")}
-            required
-            maxLength={80}
-            disabled={locked}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <TextField
-            label={t("settings.project.key")}
-            required
-            maxLength={10}
-            pattern="[A-Z][A-Z0-9]{1,9}"
-            title={t("common.project.keyInvalid")}
-            disabled={locked}
-            value={key}
-            onChange={(event) => setKey(event.target.value.toUpperCase())}
-          />
-          <TextAreaField
-            label={t("settings.description")}
-            disabled={locked}
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-          {!locked && <IconField value={icon} onChange={setIcon} icons={projectIcons} />}
-        </Form>
-      </div>
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
+        <TextField
+          label={t("settings.project.key")}
+          required
+          maxLength={10}
+          pattern="[A-Z][A-Z0-9]{1,9}"
+          title={t("common.project.keyInvalid")}
+          disabled={locked}
+          value={key}
+          onChange={(event) => setKey(event.target.value.toUpperCase())}
+        />
+        <TextAreaField
+          label={t("settings.description")}
+          disabled={locked}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+        />
+        {!locked && <IconField value={icon} onChange={setIcon} icons={projectIcons} />}
+      </Form>
       <Section title={t("settings.project.approval")}>
         <SwitchRow
           label={t("settings.project.approval")}
@@ -167,39 +166,37 @@ function MoveProject() {
 
   return (
     <Section title={t("settings.project.move")} description={t("settings.project.moveHint")}>
-      <div className="max-w-md">
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            setAsking(true);
-          }}
-        >
-          <SelectField
-            label={t("settings.project.moveTo")}
-            value={chosen}
-            onChange={setChosen}
-            options={[
-              { value: "", label: t("settings.project.chooseWorkspace") },
-              ...targets.map((item) => ({ value: item.id, label: item.name })),
-            ]}
-          />
-          <TextField
-            label={t("settings.project.newKey")}
-            description={t("settings.project.newKeyHint", { key: project.key })}
-            maxLength={10}
-            pattern="[A-Z][A-Z0-9]{1,9}"
-            title={t("common.project.keyInvalid")}
-            value={key}
-            onChange={(event) => setKey(event.target.value.toUpperCase())}
-          />
-          <div>
-            <Button type="submit" variant="outline" disabled={!target}>
-              {t("settings.project.move")}
-            </Button>
-          </div>
-        </form>
-      </div>
+      <form
+        className="grid gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setAsking(true);
+        }}
+      >
+        <SelectField
+          label={t("settings.project.moveTo")}
+          value={chosen}
+          onChange={setChosen}
+          options={[
+            { value: "", label: t("settings.project.chooseWorkspace") },
+            ...targets.map((item) => ({ value: item.id, label: item.name })),
+          ]}
+        />
+        <TextField
+          label={t("settings.project.newKey")}
+          description={t("settings.project.newKeyHint", { key: project.key })}
+          maxLength={10}
+          pattern="[A-Z][A-Z0-9]{1,9}"
+          title={t("common.project.keyInvalid")}
+          value={key}
+          onChange={(event) => setKey(event.target.value.toUpperCase())}
+        />
+        <div>
+          <Button type="submit" variant="outline" disabled={!target}>
+            {t("settings.project.move")}
+          </Button>
+        </div>
+      </form>
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}

@@ -57,7 +57,7 @@ export default function AdminAuditRoute() {
 
   return (
     <SettingsPage title={t("settings.page.audit")}>
-      <div className="mb-4 flex flex-wrap items-end gap-2">
+      <div className="flex flex-wrap items-end gap-2">
         <div className="w-56">
           <SelectField
             label={t("settings.audit.actionColumn")}
