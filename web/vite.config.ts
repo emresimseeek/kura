@@ -1,12 +1,38 @@
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 
 const server = "http://127.0.0.1:8080";
 
+/** Tells public/theme.js the files of the fonts for texts, because their names have a hash. */
+function fontFiles(): Plugin {
+  return {
+    name: "font-files",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, { bundle = {} }) {
+        const fonts: Record<string, Record<string, string>> = {};
+        for (const file of Object.values(bundle)) {
+          if (file.type !== "asset") continue;
+          for (const name of file.names) {
+            const found = /^(.+?)-(latin|latin-ext)-wght-normal\.woff2$/.exec(name);
+            if (!found?.[1] || !found[2] || found[1].endsWith("-mono")) continue;
+            fonts[found[1]] = { ...fonts[found[1]], [found[2]]: `/${file.fileName}` };
+          }
+        }
+        const script = '<script src="/theme.js"';
+        if (!html.includes(script)) throw new Error("theme.js is not in index.html");
+        return html.replace(script, `${script} data-fonts='${JSON.stringify(fonts)}'`);
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), fontFiles()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
@@ -42,8 +68,8 @@ export default defineConfig({
     globals: true,
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test/setup.ts"],
-    // The only styles that a test reads.
-    css: { include: [/themes\.css\?raw/] },
+    // The only styles that tests read.
+    css: { include: [/(?:themes|fonts)\.css\?raw/] },
     testTimeout: 30_000,
   },
 });

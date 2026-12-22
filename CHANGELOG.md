@@ -45,6 +45,8 @@ All notable changes are listed here. The format follows
 - Standards can hold for new issues only.
 - Themes: choose the mode, one of eight grounds and one of 13 accent colors under Preferences. The
   theme is saved with the account and follows to every device. A mode chosen before is kept.
+- Fonts: choose one of nine for texts and one of four for code, beside the theme and saved with it.
+  Kura serves all of them itself, and a browser loads only the chosen one.
 
 ### Changed
 

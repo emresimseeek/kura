@@ -40,6 +40,8 @@ function lookOf(account: Account): Look {
     mode: account.theme_mode ?? defaultLook.mode,
     ground: account.theme_ground,
     accent: account.theme_accent,
+    font: account.theme_font,
+    codeFont: account.theme_code_font,
   };
 }
 
@@ -133,6 +135,8 @@ export function useChangeLook() {
         theme_mode: change.mode,
         theme_ground: change.ground,
         theme_accent: change.accent,
+        theme_font: change.font,
+        theme_code_font: change.codeFont,
       }),
     // An answer from before the change would bring the old theme back.
     onMutate: () => queryClient.cancelQueries({ queryKey: keys.account, exact: true }),

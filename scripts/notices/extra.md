@@ -28,3 +28,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Fonts
+
+The license files of the packages `source-sans-3` and `source-serif-4` do not
+name the holder of the copyright. The fonts themselves do:
+
+- Source Sans 3: © 2023 Adobe (http://www.adobe.com/), with Reserved Font Name
+  'Source'
+- Source Serif 4: © 2014 - 2021 Adobe Systems Incorporated
+  (http://www.adobe.com/), with Reserved Font Name 'Source'

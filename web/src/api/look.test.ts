@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
-import { getLook, setLook } from "@/lib/theme";
+import { defaultLook, getLook, setLook } from "@/lib/theme";
 import { makeAccount } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import { accountQuery, startSession } from "./account";
@@ -9,12 +9,31 @@ const root = document.documentElement;
 
 describe("the theme of the account", () => {
   it("replaces that of whoever was here before", async () => {
-    setLook({ mode: "dark", ground: "stone", accent: "blue" });
-    mockApi({ "GET /me": makeAccount({ theme_ground: "olive", theme_accent: "teal" }) });
+    setLook({ ...defaultLook, mode: "dark", ground: "stone", accent: "blue", font: "inter" });
+    mockApi({
+      "GET /me": makeAccount({
+        theme_ground: "olive",
+        theme_accent: "teal",
+        theme_code_font: "ibm-plex-mono",
+      }),
+    });
     await new QueryClient().fetchQuery(accountQuery);
-    expect(getLook()).toEqual({ mode: "system", ground: "olive", accent: "teal" });
+    expect(getLook()).toEqual({
+      mode: "system",
+      ground: "olive",
+      accent: "teal",
+      font: "geist",
+      codeFont: "ibm-plex-mono",
+    });
     expect(root).toHaveAttribute("data-ground", "olive");
+    expect(root).toHaveAttribute("data-font", "geist");
+    expect(root).toHaveAttribute("data-code-font", "ibm-plex-mono");
     expect(root).not.toHaveClass("dark");
+  });
+
+  it("keeps the fonts of a browser that knew only themes as usual", () => {
+    localStorage.setItem("kura.look", "dark olive teal");
+    expect(getLook()).toEqual({ ...defaultLook, mode: "dark", ground: "olive", accent: "teal" });
   });
 
   it("takes over once what the browser kept", async () => {

@@ -154,7 +154,7 @@
     }
 
     & code {
-      font-family: var(--font-mono);
+      font-family: var(--font-code);
       font-size: 0.8125rem;
     }
 
@@ -175,7 +175,7 @@
       border: 1px solid var(--border);
       border-radius: var(--radius);
       background: color-mix(in oklab, var(--muted) 50%, transparent);
-      font-family: var(--font-mono);
+      font-family: var(--font-code);
       font-size: 0.8125rem;
       line-height: 1.55;
       overflow-wrap: normal;
@@ -290,6 +290,8 @@
     & table {
       border-collapse: collapse;
       font-size: 0.8125rem;
+      /* Numbers below each other stay in line, in every font. */
+      font-variant-numeric: tabular-nums;
       overflow-wrap: break-word;
     }
 
@@ -415,7 +417,7 @@
     /* HTML is never run. It is shown the way it was written. */
     & .raw-html {
       color: var(--muted-foreground);
-      font-family: var(--font-mono);
+      font-family: var(--font-code);
       font-size: 0.8125rem;
     }
 

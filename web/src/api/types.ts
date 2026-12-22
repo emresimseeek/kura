@@ -103,6 +103,8 @@ export interface Account extends User {
   theme_mode: ThemeMode | null;
   theme_ground: ThemeGround;
   theme_accent: ThemeAccent;
+  theme_font: ThemeFont;
+  theme_code_font: ThemeCodeFont;
 }
 
 export type WeekStart = "monday" | "sunday" | "saturday";
@@ -132,6 +134,17 @@ export type ThemeAccent =
   | "blue"
   | "pink"
   | "rose";
+export type ThemeFont =
+  | "geist"
+  | "inter"
+  | "ibm-plex-sans"
+  | "source-sans-3"
+  | "figtree"
+  | "nunito-sans"
+  | "atkinson-hyperlegible-next"
+  | "source-serif-4"
+  | "system";
+export type ThemeCodeFont = "geist-mono" | "jetbrains-mono" | "ibm-plex-mono" | "system";
 
 export interface Instance {
   needs_setup: boolean;

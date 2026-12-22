@@ -1,21 +1,50 @@
 import { RadioGroup } from "radix-ui";
 import { type ReactNode, useId } from "react";
 import { useChangeLook } from "@/api/account";
-import type { ThemeAccent, ThemeGround, ThemeMode } from "@/api/types";
+import type { ThemeAccent, ThemeCodeFont, ThemeFont, ThemeGround, ThemeMode } from "@/api/types";
 import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { accents, defaultLook, grounds, type Look, modes, useLook } from "@/lib/theme";
+import {
+  accents,
+  codeFonts,
+  defaultLook,
+  fonts,
+  grounds,
+  type Look,
+  modes,
+  useLook,
+} from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
-/** Mode, ground and accent of the app. Every choice shows itself, and counts at once. */
+/** Names are the same in every language. "system" has none. */
+const fontNames: Record<Exclude<ThemeFont | ThemeCodeFont, "system">, string> = {
+  geist: "Geist",
+  inter: "Inter",
+  "ibm-plex-sans": "IBM Plex Sans",
+  "source-sans-3": "Source Sans 3",
+  figtree: "Figtree",
+  "nunito-sans": "Nunito Sans",
+  "atkinson-hyperlegible-next": "Atkinson",
+  "source-serif-4": "Source Serif 4",
+  "geist-mono": "Geist Mono",
+  "jetbrains-mono": "JetBrains Mono",
+  "ibm-plex-mono": "IBM Plex Mono",
+};
+
+const nameOf = (font: ThemeFont | ThemeCodeFont) =>
+  font === "system" ? t("settings.preferences.fontSystem") : fontNames[font];
+
+/** Letters that are easily taken for each other, and signs. */
+const codeSample = "if (l1 != O0)";
+
+/** Mode, ground, accent and fonts of the app. Every choice shows itself, and counts at once. */
 export function AppearanceSection() {
   const look = useLook();
   const change = useChangeLook();
-  const isDefault =
-    look.mode === defaultLook.mode &&
-    look.ground === defaultLook.ground &&
-    look.accent === defaultLook.accent;
+  const isDefault = (Object.keys(defaultLook) as (keyof Look)[]).every(
+    (part) => look[part] === defaultLook[part],
+  );
   return (
     <Section
       title={t("settings.preferences.appearance")}
@@ -63,9 +92,43 @@ export function AppearanceSection() {
               key={accent}
               value={accent}
               label={t(`settings.preferences.accent.${accent}`)}
-              className="grid-cols-[4.5rem_1fr] items-center gap-2 text-left @xl:grid-cols-1 @xl:gap-1 @xl:text-center"
+              className="grid-cols-[3.75rem_1fr] items-center gap-2 text-left @xl:grid-cols-1 @xl:gap-1 @xl:text-center"
             >
               <Scene look={{ ...look, accent }} />
+            </Tile>
+          ))}
+        </Tiles>
+        <Tiles
+          label={t("settings.preferences.font")}
+          value={look.font}
+          onChange={(font) => change({ font: font as ThemeFont })}
+          className="grid-cols-3"
+        >
+          {fonts.map((font) => (
+            <Tile key={font} value={font} label={nameOf(font)}>
+              <span
+                data-font={font}
+                className="grid flex-1 place-items-center bg-background whitespace-nowrap font-sans text-base"
+              >
+                {t("settings.preferences.fontSample")}
+              </span>
+            </Tile>
+          ))}
+        </Tiles>
+        <Tiles
+          label={t("settings.preferences.codeFont")}
+          value={look.codeFont}
+          onChange={(codeFont) => change({ codeFont: codeFont as ThemeCodeFont })}
+          className="grid-cols-2 @xl:grid-cols-4"
+        >
+          {codeFonts.map((font) => (
+            <Tile key={font} value={font} label={nameOf(font)}>
+              <span
+                data-code-font={font}
+                className="grid flex-1 place-items-center bg-background whitespace-nowrap font-mono text-sm"
+              >
+                {codeSample}
+              </span>
             </Tile>
           ))}
         </Tiles>

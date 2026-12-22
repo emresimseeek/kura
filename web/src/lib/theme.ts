@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ThemeAccent, ThemeGround, ThemeMode } from "@/api/types";
+import type { ThemeAccent, ThemeCodeFont, ThemeFont, ThemeGround, ThemeMode } from "@/api/types";
 import { persisted } from "./persisted";
 
 export const modes: readonly ThemeMode[] = ["system", "light", "dark"];
@@ -34,13 +34,41 @@ export const accents: readonly ThemeAccent[] = [
   "rose",
 ];
 
+/** The fonts for texts. All of them are in fonts.css. */
+export const fonts: readonly ThemeFont[] = [
+  "geist",
+  "inter",
+  "ibm-plex-sans",
+  "source-sans-3",
+  "figtree",
+  "nunito-sans",
+  "atkinson-hyperlegible-next",
+  "source-serif-4",
+  "system",
+];
+
+export const codeFonts: readonly ThemeCodeFont[] = [
+  "geist-mono",
+  "jetbrains-mono",
+  "ibm-plex-mono",
+  "system",
+];
+
 export interface Look {
   mode: ThemeMode;
   ground: ThemeGround;
   accent: ThemeAccent;
+  font: ThemeFont;
+  codeFont: ThemeCodeFont;
 }
 
-export const defaultLook: Look = { mode: "system", ground: "kura", accent: "none" };
+export const defaultLook: Look = {
+  mode: "system",
+  ground: "kura",
+  accent: "none",
+  font: "geist",
+  codeFont: "geist-mono",
+};
 
 // The account holds the choice. The browser keeps a copy for the first paint and for sign-in.
 const storedName = "look";
@@ -54,11 +82,13 @@ function known<T extends string>(names: readonly T[], name: string | undefined, 
 }
 
 function parse(text: string): Look {
-  const [mode, ground, accent] = text.split(" ");
+  const [mode, ground, accent, font, codeFont] = text.split(" ");
   return {
     mode: known(modes, mode, defaultLook.mode),
     ground: known(grounds, ground, defaultLook.ground),
     accent: known(accents, accent, defaultLook.accent),
+    font: known(fonts, font, defaultLook.font),
+    codeFont: known(codeFonts, codeFont, defaultLook.codeFont),
   };
 }
 
@@ -73,16 +103,18 @@ function isDark(): boolean {
 
 /** Keeps <html> in step. public/theme.js does the same before the first paint. */
 function apply() {
-  const { ground, accent } = getLook();
+  const { ground, accent, font, codeFont } = getLook();
   const root = document.documentElement;
   root.classList.toggle("dark", isDark());
   root.dataset.ground = ground;
   root.dataset.accent = accent;
+  root.dataset.font = font;
+  root.dataset.codeFont = codeFont;
 }
 
 /** Only for what is shown. To keep a choice with the account, use useChangeLook. */
-export function setLook({ mode, ground, accent }: Look) {
-  stored.set(`${mode} ${ground} ${accent}`);
+export function setLook({ mode, ground, accent, font, codeFont }: Look) {
+  stored.set(`${mode} ${ground} ${accent} ${font} ${codeFont}`);
   apply();
 }
 

@@ -54,6 +54,8 @@ export function makeAccount(values: Partial<Account> = {}): Account {
     theme_mode: null,
     theme_ground: "kura",
     theme_accent: "none",
+    theme_font: "geist",
+    theme_code_font: "geist-mono",
     ...values,
   };
 }
