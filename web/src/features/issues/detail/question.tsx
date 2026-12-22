@@ -79,7 +79,7 @@ export function Answers({ question: { id, options } }: { question: Question }) {
             key={option}
             variant="outline"
             // An answer can be a whole sentence, which is read like one.
-            className="h-auto min-h-8 justify-start whitespace-normal py-1.5 text-start wrap-anywhere"
+            className="h-auto min-h-8 justify-start whitespace-normal py-[5px] text-start wrap-anywhere"
             disabled={answer.isPending}
             pending={sending === option}
             onClick={() =>
@@ -96,7 +96,7 @@ export function Answers({ question: { id, options } }: { question: Question }) {
           <Textarea
             id={fieldId}
             rows={1}
-            className="min-h-8 min-w-0 flex-1 bg-background py-[3px] md:py-[5px]"
+            className="min-h-8 min-w-0 flex-1 resize-none bg-background py-[3px] md:py-[5px]"
             maxLength={limits.answer}
             value={own}
             onChange={(event) => setDraft(event.target.value || null)}

@@ -131,3 +131,43 @@ test("a handover note stands on the issue, and a person writes the next one", as
   await page.getByRole("button", { name: /earlier/ }).click();
   await expect(page.getByText("The lower shelf")).toBeVisible();
 });
+
+test("a person answers the question of an agent, which then goes on", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { id, key } = await api.createIssue(project, "Paint the shelf");
+  const { user: agent } = await api.post<{ user: { id: string; name: string } }>(
+    `/workspaces/${await api.workspaceId()}/agents`,
+    { name: `Agent ${project.key}` },
+  );
+  const { token } = await api.post<{ token: string }>("/me/api-keys", {
+    name: "Painter",
+    user_id: agent.id,
+    scopes: ["read", "write"],
+  });
+  const asAgent = async (path: string, data: object) => {
+    const answer = await fetch(new URL(`/api/v1/issues/${id}${path}`, page.url()), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    expect(answer.ok).toBe(true);
+  };
+  await page.goto(`/w/${slug}/issue/${key}`);
+  await expect(page.getByRole("heading", { name: "Paint the shelf" })).toBeVisible();
+  await asAgent("/claim", {});
+  await asAgent("/questions", { body: "Which color?", options: ["Red", "Blue"] });
+
+  // It comes to the open page by itself.
+  const question = page.getByRole("region", { name: `${agent.name} asks and waits` });
+  await expect(question).toContainText("Which color?");
+  await question.getByRole("button", { name: "Blue" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(page.getByText(`${agent.name} is working on this.`)).toBeVisible();
+  await expect(page.getByRole("list").filter({ hasText: "Which color?" })).toContainText("Blue");
+
+  await asAgent("/questions", { body: "How many coats?", options: ["One", "Two"] });
+  await question.getByLabel("Or in your own words").fill("Three thin ones");
+  await question.getByRole("button", { name: "Answer" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(page.getByText("Three thin ones")).toBeVisible();
+});

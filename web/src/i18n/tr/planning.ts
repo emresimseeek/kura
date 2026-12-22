@@ -231,7 +231,7 @@ export const planning: Translation<typeof english> = {
   "inbox.status": "durumu değiştirdi",
   "inbox.approval": "onayını bekliyor",
   "inbox.quiet": "agent'ından ses çıkmıyor",
-  "inbox.asked": "agent'ının bir sorusu var",
+  "inbox.asked": "bir soru sordu",
   "inbox.updated": "değişiklik yaptı",
   "inbox.backupFailed": "Gecelik backup ilgi bekliyor",
   "inbox.backupGood": "Gecelik backup yeniden sağlam",

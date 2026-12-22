@@ -246,7 +246,7 @@ export const planning = {
   "inbox.status": "changed the status",
   "inbox.approval": "needs your approval",
   "inbox.quiet": "its agent has gone quiet",
-  "inbox.asked": "its agent has a question",
+  "inbox.asked": "asked a question",
   "inbox.updated": "made a change",
   "inbox.backupFailed": "The nightly backup needs attention",
   "inbox.backupGood": "The nightly backup is good again",
