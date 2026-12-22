@@ -288,9 +288,9 @@ export const settings: Translation<typeof english> = {
   "workflow.saveStatus": "Durumu kaydet",
   "workflow.saveType": "Tipi kaydet",
   "workflow.category": "Kategori",
-  "workflow.waits": "Bir kişiyi bekler",
+  "workflow.waits": "Birinin bakması gerekir",
   "workflow.waitsHint":
-    "Bu durumdaki issue'lar “Seni bekleyenler” altında durur: atanan ve bildiren kişide, ikisi de bir kişi değilse herkeste. Agent'ları sessiz sayılmaz.",
+    "Bu durumdaki issue'lar “Bekleyen işler” altında durur: atanan ve bildiren kişide, ikisi de bir kişi değilse herkeste. Agent'ları sessiz sayılmaz.",
   "workflow.level": "Seviye",
   "workflow.level.epic": "Epic",
   "workflow.level.standard": "Standart",
