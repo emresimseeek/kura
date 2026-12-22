@@ -381,7 +381,11 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		}
 	}
 
-	standards, err := projectStandards(ctx, q, Project{ID: id, WorkspaceID: d.Project.WorkspaceID})
+	at := Project{ID: id, WorkspaceID: d.Project.WorkspaceID}
+	if err := q.Get(ctx, &at.StandardsFrom, `SELECT standards_from FROM projects WHERE id = ?`, id); err != nil {
+		return nil, err
+	}
+	standards, err := projectStandards(ctx, q, at)
 	if err != nil {
 		return nil, err
 	}
@@ -1219,6 +1223,10 @@ func (m *importer) standards(ctx context.Context) error {
 		r := standardRow{ID: store.NewID(), TypeID: &typeID, SectionsRaw: "[]", FieldsRaw: "[]", CreatedAt: now, UpdatedAt: now}
 		if err := (StandardInput{Body: &content, Sections: sections, Fields: &asked}).apply(&r, projectField(fields)); err != nil {
 			return err
+		}
+		if src.AsksFrom != nil {
+			from := min(*src.AsksFrom, now)
+			r.AsksFrom = &from
 		}
 		if err := insertStandard(ctx, m.q, r); err != nil {
 			return err

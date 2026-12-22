@@ -35,6 +35,12 @@ All notable changes are listed here. The format follows
   the blocked one begins too early. The links of a project have an address in the API.
 - Issues without dates stand on the timeline too. A click on the days beside one sets its start and
   due date, and drawing a bar sets both ends.
+- Every new issue has a place for its start, its due date and a duration that fills them, such as
+  "3 days" or "1 week". The same control is on the issue, for several selected issues at once,
+  and where a standard asks for dates.
+- A project can ask for a start and a due date on new issues, with one switch in its settings.
+  Issues from before stay as they are.
+- Standards can hold for new issues only.
 
 ### Changed
 
@@ -48,6 +54,8 @@ All notable changes are listed here. The format follows
   boards with many cards scroll without stutter.
 - `get_project` shows agents what a new task must have, the changes of status it allows and the
   planned releases. Answers and refusals of tools say what to do next.
+- The form for a new issue asks for what a standard misses before it creates the issue. Putting
+  it into the backlog as it is takes one more click.
 - A release gets the day as its date and a list of its finished issues as its notes when it is
   released without them.
 - The content stands as a panel beside the sidebar. The window itself never scrolls: toolbars, tabs

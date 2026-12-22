@@ -153,6 +153,7 @@ var endpoints = []endpoint{
 	{method: "PATCH", path: "/standards/{id}", area: workspace, level: manage, answer: "WorkspaceStandard"},
 	{method: "DELETE", path: "/standards/{id}", area: workspace, level: manage},
 	{method: "GET", path: "/projects/{id}/standards", area: project, answer: "ProjectStandard[]"},
+	{method: "PUT", path: "/projects/{id}/standards/dates", area: project, level: manage, answer: "ProjectStandard[]"},
 	{method: "PUT", path: "/projects/{id}/standards/{type_id}", area: project, level: manage, answer: "ProjectStandard"},
 	{method: "DELETE", path: "/projects/{id}/standards/{type_id}", area: project, level: manage},
 	{method: "GET", path: "/workspaces/{id}/standards/incomplete", area: workspace, level: manage,

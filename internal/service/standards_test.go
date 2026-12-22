@@ -281,3 +281,102 @@ func TestOwnStandard(t *testing.T) {
 		e.refused(skip(e.CreateTemplate(ctx, member, e.ws.ID, TemplateInput{Name: ptr("Mine"), Body: ptr("## A\n"), Sections: &[]SectionInput{{"A", true}}})), "forbidden")
 	})
 }
+
+// aged makes all issues older than anything that is decided from now on.
+func (e *env) aged() {
+	e.t.Helper()
+	e.sql(`UPDATE issues SET created_at = created_at - 60000`)
+}
+
+// A standard for new issues never marks or holds back those from before, also
+// not those that were made while standards were off.
+func TestStandardForNewIssues(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		task, todo := e.p.kind("Task"), ptr(e.p.status("Todo"))
+		old := e.issue("Old", IssueInput{})
+		e.aged()
+		e.standards(true)
+		dates := StandardInput{Fields: &[]string{"start_date", "due_date"}, NewOnly: ptr(true)}
+		first := must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, dates))(t)
+		if first.AsksFrom == nil || first.Body != "" || len(first.Sections) != 0 {
+			t.Fatalf("the standard is %+v", first)
+		}
+
+		e.gaps(e.load(old.ID).StandardMissing)
+		must(e.MoveIssue(ctx, e.owner, old.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		is := e.issue("New", IssueInput{})
+		e.gaps(is.StandardMissing, "start_date", "due_date")
+		e.lacks(skip(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: todo})), "start_date", "due_date")
+		e.refused(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StartDate: ptr(day(2)), DueDate: ptr(day(1))})), "invalid")
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StartDate: ptr(day(1)), DueDate: ptr(day(2)), StatusID: todo}))(t)
+		if n := must(e.ProjectIncomplete(ctx, e.owner, e.p.ID))(t); n.Issues != 0 {
+			t.Errorf("counted %+v", n)
+		}
+
+		// The time stays until the standard asks for more.
+		e.sql(`UPDATE issue_standards SET asks_from = asks_from - 1000 WHERE type_id = ?`, task)
+		same := must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, StandardInput{Fields: &[]string{"due_date", "start_date"}}))(t)
+		if same.AsksFrom == nil || *same.AsksFrom != *first.AsksFrom-1000 {
+			t.Errorf("the time moved from %d to %v", *first.AsksFrom-1000, same.AsksFrom)
+		}
+		more := must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, StandardInput{Fields: &[]string{"due_date", "start_date", "priority"}}))(t)
+		if more.AsksFrom == nil || *more.AsksFrom < *first.AsksFrom {
+			t.Errorf("a standard that asks for more holds since %v", more.AsksFrom)
+		}
+
+		// Off and on again.
+		e.standards(false)
+		between := e.issue("Between", IssueInput{})
+		e.aged()
+		e.sql(`UPDATE issue_standards SET asks_from = asks_from - 120000 WHERE type_id = ?`, task)
+		if n := must(e.ProjectIncomplete(ctx, e.owner, e.p.ID))(t); n.Issues != 0 {
+			t.Errorf("turning it on would mark %d issues", n.Issues)
+		}
+		e.standards(true)
+		e.gaps(e.load(between.ID).StandardMissing)
+
+		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, task, StandardInput{Fields: &[]string{"due_date"}, NewOnly: ptr(false)}))(t)
+		e.gaps(e.load(between.ID).StandardMissing, "due_date")
+	})
+}
+
+func TestRequireDates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		task := e.p.kind("Task")
+		old := e.issue("Old", IssueInput{StatusID: ptr(e.p.status("In Progress"))})
+		daily := e.issue("Daily", IssueInput{DueDate: ptr(day(0)), Recurrence: ptr("1d")})
+		e.aged()
+		e.refused(skip(e.RequireDates(ctx, e.key(e.owner, "", nil), e.p.ID, true)), "forbidden")
+		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
+
+		p := must(e.Project(ctx, e.owner, e.p.ID))(t)
+		if !p.StandardsEnabled || !slices.Equal(p.RequiredFields[task], []string{"start_date", "due_date"}) || p.RequiredFields[p.kind("Subtask")] != nil {
+			t.Fatalf("required are %v", p.RequiredFields)
+		}
+		// Only dates are asked for, not what the standards of the workspace say.
+		e.gaps(e.load(old.ID).StandardMissing)
+		for _, kind := range []string{"Epic", "Story", "Bug"} {
+			e.gaps(e.issue(kind, IssueInput{TypeID: ptr(p.kind(kind))}).StandardMissing, "start_date", "due_date")
+		}
+		ready := e.issue("Ready", IssueInput{StartDate: ptr(day(0)), DueDate: ptr(day(6))})
+		if ready.StatusID != p.status("Todo") {
+			t.Error("an issue with dates did not start as usual")
+		}
+		e.gaps(must(e.CreateIssue(ctx, e.owner, p.ID, IssueInput{Title: ptr("Part"), TypeID: ptr(p.kind("Subtask")), ParentID: &ready.ID}))(t).StandardMissing)
+
+		// A copy is a new issue. One that repeats by itself gets both dates.
+		c := must(e.DuplicateIssue(ctx, e.owner, old.ID, nil))(t)
+		e.gaps(c.StandardMissing, "start_date", "due_date")
+		must(e.MoveIssue(ctx, e.owner, daily.ID, MoveInput{StatusID: ptr(p.status("Done"))}))(t)
+		next := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{Q: "Daily"}))(t).Items
+		next = slices.DeleteFunc(next, func(is Issue) bool { return is.ID == daily.ID })
+		if len(next) != 1 || deref(next[0].StartDate) != day(1) || deref(next[0].DueDate) != day(1) || next[0].StatusID != p.status("Todo") {
+			t.Errorf("the next one is %+v", next)
+		}
+
+		must(e.RequireDates(ctx, e.owner, e.p.ID, false))(t)
+		e.gaps(e.load(c.ID).StandardMissing)
+	})
+}

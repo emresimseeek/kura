@@ -59,10 +59,10 @@ name of a tool or the pattern of a path, never a path itself, and no arguments o
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), standards (`inherit`, `on`, `off`), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
 | `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
-| `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), created_at, updated_at; unique (workspace_id, type_key) |
+| `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), asks_from (null for all issues), created_at, updated_at; unique (workspace_id, type_key) |
 | `statuses` | id, project_id, name, slug, category (`backlog`, `todo`, `in_progress`, `done`), color, icon, rank; unique (project_id, slug) |
 | `status_transitions` | id, project_id, from_status_id (null = any), to_status_id, min_role |
 
@@ -76,6 +76,10 @@ as the search normalizes it. The headings and guidance of a standard are read fr
 the required headings are stored. `required_fields` has `assignee_id`, `priority`, `due_date`, `start_date`,
 `estimate`, `label_ids` and custom fields: `field:ID` for a type, `field:NAME` for a workspace. An ID
 whose field is gone is ignored. docs/api.md, "Standards", has the rules.
+
+A standard with `asks_from` holds for issues with `created_at` at or after it. `standards_from` of the
+project is when standards were turned on the last time, by its own switch or that of its workspace;
+the later of the two counts, because issues made while standards were off are not new.
 
 ## Issues and planning
 

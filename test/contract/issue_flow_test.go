@@ -339,6 +339,7 @@ func TestStandards(t *testing.T) {
 		"sections": []obj{{"heading": "Need", "required": true}}}, "ProjectStandard")
 	same(t, "standard", []any{std["source"], std["sections"]}, []any{"project", []obj{{"heading": "Need", "required": true, "guidance": "Why this matters"},
 		{"heading": "Notes", "required": false, "guidance": ""}}})
+	same(t, "time", std["asks_from"], nil)
 	w.admin.send(t, "PUT", path, obj{"body": "text", "sections": []obj{{"heading": "Elsewhere", "required": true}}}).refused(t, 422, "invalid")
 
 	unmet := func(r *response, want ...string) {
@@ -367,6 +368,15 @@ func TestStandards(t *testing.T) {
 	unmet(c.send(t, "PATCH", issuePath(issue), obj{"priority": "none"}), "field:priority")
 	w.admin.must(t, "PATCH", "/projects/"+str(p, "id"), obj{"standards": "off"})
 	c.must(t, "PATCH", issuePath(issue), obj{"priority": "none"})
+
+	// Dates of new issues, asked for in one step.
+	d := w.newProject(t, nil)
+	early := c.issue(t, d, obj{"title": "From before"})
+	w.admin.call(t, "PUT", "/projects/"+str(d, "id")+"/standards/dates", obj{"required": true}, "ProjectStandard[]")
+	d = c.object(t, "GET", "/projects/"+str(d, "id"), nil, "ProjectDetail")
+	same(t, "standards", d["standards"], "on")
+	same(t, "required", d["required_fields"].(obj)[issueType(d, "standard")], []string{"start_date", "due_date"})
+	same(t, "an older issue", c.object(t, "GET", issuePath(early), nil, "IssueDetail")["standard_missing"], []any{})
 
 	// Pages.
 	w.admin.must(t, "PATCH", "/projects/"+str(p, "id"), obj{"standards": "on"})

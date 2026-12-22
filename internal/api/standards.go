@@ -40,6 +40,14 @@ func registerStandards(r *router) {
 	route(r, "GET", "/projects/{id}/standards/incomplete", "Count what is incomplete in a project", func(ctx context.Context, a service.Actor, in *IDPath) (service.IncompleteCount, error) {
 		return r.s.ProjectIncomplete(ctx, a, in.ID)
 	})
+	route(r, "PUT", "/projects/{id}/standards/dates", "Require dates of new issues", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body struct {
+			Required bool `json:"required" doc:"Whether new issues need a start and a due date"`
+		}
+	}) ([]service.ProjectStandard, error) {
+		return r.s.RequireDates(ctx, a, in.ID, in.Body.Required)
+	})
 	route(r, "PUT", "/projects/{id}/standards/{type_id}", "Set a project standard", func(ctx context.Context, a service.Actor, in *struct {
 		TypePath
 		Body service.StandardInput

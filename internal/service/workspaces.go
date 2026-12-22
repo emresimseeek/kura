@@ -262,6 +262,11 @@ func (s *Service) UpdateWorkspace(ctx context.Context, a Actor, id string, in Wo
 			return err
 		}
 		if w.StandardsEnabled != before.StandardsEnabled {
+			if w.StandardsEnabled {
+				if err := beginStandards(ctx, q, "workspace_id = ? AND standards = 'inherit'", id); err != nil {
+					return err
+				}
+			}
 			if err := markWorkspace(ctx, q, id); err != nil {
 				return err
 			}

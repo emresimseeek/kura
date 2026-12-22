@@ -544,7 +544,7 @@ var fieldTypes = map[string]string{
 	"is_admin": "boolean", "has_password": "boolean", "two_factor": "boolean", "current": "boolean",
 	"sprints_enabled": "boolean", "agent_approval": "boolean", "release_auto": "boolean", "required": "boolean", "watching": "boolean",
 	"is_shared": "boolean", "ok": "boolean", "configured": "boolean", "password": "boolean", "google": "boolean",
-	"github": "boolean", "enabled": "boolean",
+	"github": "boolean", "enabled": "boolean", "asks_from": "time|null",
 
 	"number": "int", "revision": "int", "size": "int", "seconds": "int", "seconds_spent": "int",
 	"issue_count": "int", "done_count": "int", "comment_count": "int", "child_count": "int", "child_done_count": "int",

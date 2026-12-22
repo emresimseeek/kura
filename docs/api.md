@@ -323,7 +323,8 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
   standards: "inherit"|"on"|"off", standards_enabled: boolean, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   next_due_date, statuses: Status[], types: IssueType[]}
-ProjectDetail = Project & {transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id}
+ProjectDetail = Project & {transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
+  required_fields: {[type_id]: string[]}}
 Status = {id, project_id, name, slug, category: "backlog"|"todo"|"in_progress"|"done", color, icon, rank}
 IssueType = {id, project_id, name, icon, level: "epic"|"standard"|"subtask", rank}
 Transition = {id, from_status_id, to_status_id, min_role: "member"|"admin"}
@@ -332,6 +333,8 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 
 `after_id` moves an item directly after another one; `""` moves it to the front.
 
+- `required_fields` says which fields a new issue of each type needs, such as `start_date` and
+  `due_date`, named as in Standards. It is `{}` while standards are off.
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
   date among open issues, or `null`.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
@@ -362,15 +365,16 @@ They are optional and off in a new workspace.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET, POST `/workspaces/{id}/standards` | `{type_name, body, sections, fields}` | WorkspaceStandard[], by name |
+| GET, POST `/workspaces/{id}/standards` | `{type_name, body, sections, fields, new_only}` | WorkspaceStandard[], by name |
 | PATCH, DELETE `/standards/{id}` | same | WorkspaceStandard |
 | GET `/projects/{id}/standards` | | ProjectStandard[], one for each type of the project |
-| PUT, DELETE `/projects/{id}/standards/{type_id}` | `{body, sections, fields}` | ProjectStandard; DELETE 204, the workspace's holds again |
+| PUT, DELETE `/projects/{id}/standards/{type_id}` | `{body, sections, fields, new_only}` | ProjectStandard; DELETE 204, the workspace's holds again |
+| PUT `/projects/{id}/standards/dates` | `{required: boolean}` | ProjectStandard[] |
 | GET `/workspaces/{id}/standards/incomplete` | | `{issues, pages, projects: [{project_id, issues, pages}]}` |
 | GET `/projects/{id}/standards/incomplete` | | `{issues, pages}` |
 
 ```ts
-Standard = {body, sections: {heading, required: boolean, guidance}[], fields: string[]}
+Standard = {body, sections: {heading, required: boolean, guidance}[], fields: string[], asks_from}
 WorkspaceStandard = Standard & {id, workspace_id, type_name, created_at, updated_at}
 ProjectStandard = Standard & {type_id, source: "project"|"workspace"|null}
 StandardMissing = {kind: "section"|"field", name}
@@ -397,6 +401,21 @@ StandardMissing = {kind: "section"|"field", name}
 - `fields` can be `assignee_id`, `priority`, `due_date`, `start_date`, `estimate`, `label_ids` and custom
   fields: `field:ID` in a project, `field:NAME` in a workspace. In a ProjectStandard they are always
   `field:ID`, and workspace fields that the project does not have are left out.
+- A standard may have fields only, with an empty `body`.
+- `new_only: true` checks only issues that are created from now on, and `asks_from` is that time;
+  `null` means all issues. Older issues are never marked or held back, whatever is changed on them
+  and wherever they move. The time stays when the standard is saved again, and starts anew when it
+  asks for a section or field more, and when standards are turned off and on again: issues made in
+  between are not new. An imported issue counts with the time in its file, a copy, a row of a CSV
+  file and the next one of a recurring issue as new. `new_only: false` asks for all, and left out
+  nothing changes.
+- PUT `/projects/{id}/standards/dates` with `required: true` is the short way to `start_date` and
+  `due_date` in the standards of a project, for new issues only. Every type but those of the level `subtask` asks for them; a
+  subtask happens within the dates of its parent. Where standards were off they are turned on, and
+  the project gets standards of its own, so that nothing the workspace asks for joins in; what the
+  project had written down itself holds too, for new issues. Where they were on already, the
+  dates are added to what holds, which is then for new issues only. `required: false` takes both
+  fields out again and leaves the switch as it is.
 - While standards are on, clients offer `body` as the starting text of a new issue. While they are
   off, a new issue starts empty. The server never adds `body` to a description itself, and a
   description that is still exactly `body` counts as no text: while standards are on it is saved as `""`.
@@ -438,7 +457,8 @@ the whole request, so one PATCH can add what is missing and change the status.
   status and type each gets there. `detail` names the issue. `status_id` of a backlog status always
   works, unless an agent is assigned.
 - Copies (duplicate, recurrence) are never refused. An incomplete one starts in the first
-  `backlog` status, if there is one, and without an assignee that is an agent.
+  `backlog` status, if there is one, and without an assignee that is an agent. The next one of a
+  recurring issue has at least one date; where its standard asks for both, that day is both.
 - Imports are never refused. Issues and pages keep their status and are marked; `incomplete`
   counts them.
 - What follows from other changes is never refused and only marked: removing a person, label,
@@ -864,7 +884,7 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   Files, history, archived members and trashed items are not included. `issues` carry `number`,
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, imported_name, note,
-  created_at}]`. `project` carries `standards`, and `standards: [{type_id, body, sections, fields}]` are the
+  created_at}]`. `project` carries `standards`, and `standards: [{type_id, body, sections, fields, asks_from}]` are the
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
   the switch, own standards and required sections in their file are left out, and `failed` says so.

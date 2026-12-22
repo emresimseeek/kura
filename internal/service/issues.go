@@ -1607,6 +1607,9 @@ func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Projec
 	if short > 0 {
 		is.RecurrenceDay = &short
 	}
+	if err := fillDates(ctx, q, &is); err != nil {
+		return err
+	}
 	if is.StatusID, err = openStatus(ctx, q, p.ID); err != nil {
 		return err
 	}

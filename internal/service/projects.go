@@ -26,14 +26,16 @@ type Project struct {
 	ReleaseAuto bool   `db:"release_auto" json:"release_auto"`
 	Standards   string `db:"standards" json:"standards" enum:"inherit,on,off"`
 	// StandardsEnabled is what holds in the end, see standardsOnSQL.
-	StandardsEnabled bool   `db:"standards_enabled" json:"standards_enabled"`
-	Rank             string `db:"rank" json:"rank"`
-	ArchivedAt       *int64 `db:"archived_at" json:"archived_at"`
-	CreatedAt        int64  `db:"created_at" json:"created_at"`
-	UpdatedAt        int64  `db:"updated_at" json:"updated_at"`
-	Access           string `db:"-" json:"access" enum:"read,write,manage"`
-	IssueCount       int    `db:"issue_count" json:"issue_count"`
-	DoneCount        int    `db:"done_count" json:"done_count"`
+	StandardsEnabled bool `db:"standards_enabled" json:"standards_enabled"`
+	// StandardsFrom is when they began to hold the last time.
+	StandardsFrom *int64 `db:"standards_from" json:"-"`
+	Rank          string `db:"rank" json:"rank"`
+	ArchivedAt    *int64 `db:"archived_at" json:"archived_at"`
+	CreatedAt     int64  `db:"created_at" json:"created_at"`
+	UpdatedAt     int64  `db:"updated_at" json:"updated_at"`
+	Access        string `db:"-" json:"access" enum:"read,write,manage"`
+	IssueCount    int    `db:"issue_count" json:"issue_count"`
+	DoneCount     int    `db:"done_count" json:"done_count"`
 	// NextDueDate is the earliest due date among open issues.
 	NextDueDate *string     `db:"next_due_date" json:"next_due_date"`
 	Statuses    []Status    `db:"-" json:"statuses"`
@@ -46,6 +48,8 @@ type ProjectDetail struct {
 	Fields      []CustomField   `json:"fields"`
 	Members     []ProjectMember `json:"members"`
 	SpaceID     string          `json:"space_id"`
+	// RequiredFields saves clients the whole standards.
+	RequiredFields map[string][]string `json:"required_fields" doc:"What a new issue of a type needs, by the ID of the type and named as in standards. Without types that need nothing"`
 }
 
 type Status struct {
@@ -174,7 +178,18 @@ func (s *Service) Project(ctx context.Context, a Actor, id string) (ProjectDetai
 	if len(found) == 0 {
 		return ProjectDetail{}, errNotFound
 	}
-	d := ProjectDetail{Project: found[0], Transitions: []Transition{}, Members: []ProjectMember{}}
+	d := ProjectDetail{Project: found[0], Transitions: []Transition{}, Members: []ProjectMember{}, RequiredFields: map[string][]string{}}
+	if d.StandardsEnabled {
+		standards, err := projectStandards(ctx, q, d.Project)
+		if err != nil {
+			return d, err
+		}
+		for _, st := range standards {
+			if len(st.Fields) > 0 {
+				d.RequiredFields[st.TypeID] = st.Fields
+			}
+		}
+	}
 	if d.Fields, err = projectFields(ctx, q, id); err != nil {
 		return d, err
 	}
@@ -467,6 +482,10 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			}
 		}
 		before := acc.Project
+		checked, err := standardsHold(ctx, q, id)
+		if err != nil {
+			return err
+		}
 		e := projectEvent(p, "project.updated")
 		var events changes
 		events.add(e, "key", before.Key, p.Key)
@@ -510,6 +529,11 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			return err
 		}
 		if p.Standards != before.Standards {
+			if !checked {
+				if err := beginStandards(ctx, q, "id = ?", id); err != nil {
+					return err
+				}
+			}
 			if err := markProject(ctx, q, id); err != nil {
 				return err
 			}
@@ -608,6 +632,10 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 			return err
 		}
 		from, p := acc.Project, acc.Project
+		checked, err := standardsHold(ctx, q, id)
+		if err != nil {
+			return err
+		}
 		if from.WorkspaceID == in.WorkspaceID {
 			return invalid("The project is already in this workspace")
 		}
@@ -693,6 +721,11 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 		}
 		if out.Unassigned, err = s.unassignOthers(ctx, q, a, p, see); err != nil {
 			return err
+		}
+		if !checked {
+			if err := beginStandards(ctx, q, "id = ?", id); err != nil {
+				return err
+			}
 		}
 		if err := markProject(ctx, q, id); err != nil {
 			return err

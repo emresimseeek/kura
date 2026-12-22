@@ -223,6 +223,10 @@ var cases = map[string]func(x *env) request{
 		return request{path: "/standards/" + x.standard(), watch: x.wsPath() + "/standards"}
 	},
 	"GET /projects/{id}/standards": func(x *env) request { return get(x.projectPath() + "/standards") },
+	"PUT /projects/{id}/standards/dates": func(x *env) request {
+		path := "/projects/" + str(x.ownProject(obj{"visibility": "private"}), "id") + "/standards"
+		return request{path: path + "/dates", body: obj{"required": true}, watch: path}
+	},
 	"PUT /projects/{id}/standards/{type_id}": func(x *env) request {
 		return request{path: x.projectPath() + "/standards/" + x.newType(x.t, x.proj), watch: x.projectPath() + "/standards",
 			body: obj{"body": "## Why\nSay it.", "sections": []obj{{"heading": "Why", "required": true}}, "fields": []string{"estimate"}}}
