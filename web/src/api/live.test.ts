@@ -37,15 +37,15 @@ describe("connectLive", () => {
 
   class FakeSocket {
     onopen?: () => void;
-    onclose?: () => void;
+    onclose?: (event: { code: number }) => void;
     onmessage?: (event: { data: string }) => void;
     readonly url: URL;
     constructor(url: URL) {
       this.url = url;
       sockets.push(this);
     }
-    close() {
-      this.onclose?.();
+    close(code = 1006) {
+      this.onclose?.({ code });
     }
   }
 
@@ -80,7 +80,7 @@ describe("connectLive", () => {
     const invalidate = vi.spyOn(client, "invalidateQueries");
     const disconnect = connectLive(client);
     sockets[0]?.onopen?.();
-    sockets[0]?.onclose?.();
+    sockets[0]?.close();
     vi.advanceTimersByTime(1_000);
     expect(sockets).toHaveLength(2);
     sockets[1]?.onopen?.();
@@ -88,5 +88,18 @@ describe("connectLive", () => {
     disconnect();
     vi.advanceTimersByTime(60_000);
     expect(sockets).toHaveLength(2);
+  });
+
+  it("waits long after having too many connections, though each one opens", () => {
+    const disconnect = connectLive(new QueryClient());
+    for (const tries of [1, 2]) {
+      expect(sockets).toHaveLength(tries);
+      sockets.at(-1)?.onopen?.();
+      sockets.at(-1)?.close(4429);
+      vi.advanceTimersByTime(14_000);
+      expect(sockets).toHaveLength(tries);
+      vi.advanceTimersByTime(17_000);
+    }
+    disconnect();
   });
 });

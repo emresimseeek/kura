@@ -6,6 +6,8 @@ import type { LiveMessage } from "./types";
 const firstDelay = 1_000;
 const longestDelay = 30_000;
 const batchTime = 150;
+/** The server closes with this code when the person has too many connections already. */
+const tooManyConnections = 4429;
 
 /** Doubles with every failed attempt, with jitter so that clients do not return all at once. */
 export function reconnectDelay(attempt: number, random = Math.random()): number {
@@ -92,8 +94,10 @@ export function connectLive(queryClient: QueryClient): () => void {
       }
       batchTimer ??= setTimeout(flush, batchTime);
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (closed) return;
+      // It was open for a moment, which counts as a success, so the next try would come at once.
+      if (event.code === tooManyConnections) attempt = Number.POSITIVE_INFINITY;
       // The server also closes the connection when the session ends. Loading the account finds out.
       if (!missedMessages) {
         void queryClient.invalidateQueries({ queryKey: keys.account, exact: true });

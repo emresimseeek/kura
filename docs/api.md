@@ -754,6 +754,9 @@ receiver gets. IDs that do not apply are left out, and clients accept kinds they
 Access is checked for each message. The connection closes when the session ends or access is
 taken away.
 
+One person can have 50 connections. One more is opened and closed at once with the code 4429, and
+the client tries again after its longest delay.
+
 ## Import, export, calendar
 
 | Method and path | Answer |

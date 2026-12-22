@@ -28,11 +28,24 @@ type Hub struct {
 
 func NewHub() *Hub { return &Hub{subs: map[*Subscriber]struct{}{}} }
 
+// MaxPerUser is far above the tabs and devices of one person.
+const MaxPerUser = 50
+
+// Subscribe returns nil when the user has MaxPerUser connections already.
 func (h *Hub) Subscribe(userID string) *Subscriber {
 	s := &Subscriber{UserID: userID, C: make(chan Message, 64), Lagged: make(chan struct{})}
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for other := range h.subs {
+		if other.UserID == userID {
+			n++
+		}
+	}
+	if n >= MaxPerUser {
+		return nil
+	}
 	h.subs[s] = struct{}{}
-	h.mu.Unlock()
 	return s
 }
 

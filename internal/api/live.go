@@ -14,6 +14,10 @@ import (
 // pingEvery is also how often the session of a connection is looked up.
 const pingEvery = 30 * time.Second
 
+// tooManyConnections closes one connection too many of the same person. The
+// range from 4000 is for applications, and the rest is the HTTP status.
+const tooManyConnections websocket.StatusCode = 4429
+
 func registerLive(r *router) {
 	raw(r, "GET", "/live", "Open the live connection", r.live)
 }
@@ -32,13 +36,20 @@ func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor)
 		return &service.Error{Status: http.StatusForbidden, Code: "bad_origin", Message: "This request came from another site"}
 	}
 	sub := srv.s.Live.Subscribe(a.UserID)
-	defer srv.s.Live.Unsubscribe(sub)
+	if sub != nil {
+		defer srv.s.Live.Unsubscribe(sub)
+	}
 	// The origin was checked above, in the same way as for other requests.
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return nil // Accept has answered already.
 	}
 	defer c.CloseNow()
+	if sub == nil {
+		// Browsers show the code only of a connection that was open.
+		_ = c.Close(tooManyConnections, "too many connections")
+		return nil
+	}
 	ctx := c.CloseRead(r.Context())
 	ping := time.NewTicker(pingEvery)
 	defer ping.Stop()
