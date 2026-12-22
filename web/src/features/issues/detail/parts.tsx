@@ -115,6 +115,12 @@ export function Value({ label, text, icon, editable, children, className, ...pro
   );
 }
 
+/**
+ * On a phone a field is as large as the text around it until it is used. Browsers there zoom into
+ * a smaller one that has the focus.
+ */
+export const calmFieldClass = "text-sm focus:text-base md:focus:text-sm";
+
 interface InlineInputProps {
   label: string;
   value: string;
@@ -165,8 +171,8 @@ export function InlineInput({
       value={text ?? value}
       className={
         boxed
-          ? undefined
-          : "pull-start w-[calc(100%+2*var(--pull))] border-transparent [--pull:11px] hover:border-input dark:bg-transparent"
+          ? calmFieldClass
+          : `${calmFieldClass} pull-start w-[calc(100%+2*var(--pull))] border-transparent [--pull:11px] hover:border-input dark:bg-transparent`
       }
       onChange={(event) => setText(event.target.value)}
       onBlur={finish}

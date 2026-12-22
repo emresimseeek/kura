@@ -50,7 +50,7 @@ import { formatDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { ChoiceButton } from "./choice-button";
 import { FieldInput } from "./detail/field-input";
-import { BoxedContext, Property, readNumber } from "./detail/parts";
+import { BoxedContext, calmFieldClass, Property, readNumber } from "./detail/parts";
 import { RepeatPicker, repeatText } from "./detail/repeat";
 import { useLookup } from "./lookup";
 import type { NewIssueOptions } from "./new-issue";
@@ -553,6 +553,7 @@ function NewIssueForm({
               <Input
                 inputMode="decimal"
                 aria-label={t("issues.field.estimate")}
+                className={calmFieldClass}
                 aria-invalid={estimateInvalid}
                 placeholder={t("common.none")}
                 value={estimate}
