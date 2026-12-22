@@ -141,6 +141,10 @@ CREATE INDEX git_comments_waiting ON git_comments (git_issue_id, created_at) WHE
 -- code, other.
 ALTER TABLE issue_standards ADD COLUMN done_rules TEXT NOT NULL DEFAULT '[]';
 
+-- The issue is a copy of one with words of somebody without write rights at GitHub. That
+-- one itself is known by its row in git_issues.
+ALTER TABLE issues ADD COLUMN outside BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- The type that an issue had where it was, when an API key moved it to another project:
 -- its rules go on for keys. Null when a person moved it.
 ALTER TABLE issue_keys ADD COLUMN type_id TEXT REFERENCES issue_types (id) ON DELETE SET NULL;

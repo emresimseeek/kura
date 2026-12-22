@@ -74,14 +74,17 @@ type taskDetail struct {
 // taskAtGitHub says where a task is from, and that its words can be those of strangers.
 type taskAtGitHub struct {
 	From   string `json:"from"`
-	Repo   string `json:"repo"`
-	Number int64  `json:"number"`
-	URL    string `json:"url"`
-	State  string `json:"state"`
+	Repo   string `json:"repo,omitempty"`
+	Number int64  `json:"number,omitempty"`
+	URL    string `json:"url,omitempty"`
+	State  string `json:"state,omitempty"`
 	Note   string `json:"note,omitempty"`
 }
 
-func originView(g *service.IssueGitHub, done bool) *taskAtGitHub {
+func originView(g *service.IssueGitHub, done, outside bool) *taskAtGitHub {
+	if g == nil && outside {
+		return &taskAtGitHub{From: fromGitHub, Note: "It is a copy of a task that somebody without write rights at GitHub wrote"}
+	}
 	if g == nil {
 		return nil
 	}
@@ -288,7 +291,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		return nil, err
 	}
 	out := taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
-		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil)}
+		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil, d.Outside)}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}

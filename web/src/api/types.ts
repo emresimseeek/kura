@@ -719,6 +719,8 @@ export interface IssueDetail extends Issue {
   question: Question | null;
   /** The issue at GitHub that this one came from. null for one that was made here. */
   github: IssueGitHub | null;
+  /** By somebody without write rights at GitHub, or a copy of such an issue. */
+  outside: boolean;
 }
 
 /** What the agent of an issue needs to know from a person. While it is open the agent waits. */
@@ -1576,6 +1578,8 @@ export interface GitBoxIssue {
   state: "open" | "closed";
   place: "waiting" | "declined";
   comments: GitComment[];
+  /** There are more at GitHub than wait here. */
+  more_comments: boolean;
   decided_by: string | null;
   decided_at: number | null;
   created_at: number;
@@ -1605,6 +1609,8 @@ export interface GitHubText {
   /** The author has no write rights, and nobody let this text in yet. */
   waits: boolean;
   comments: GitComment[];
+  /** There are more at GitHub than wait here. */
+  more_comments: boolean;
 }
 
 /** What of it the issue takes. With neither it keeps what it has. */

@@ -24,7 +24,7 @@ import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { boxColumn } from "../measures";
-import { IssueAddress, OutsideComment, OutsideText } from "../parts";
+import { IssueAddress, MoreComments, OutsideComment, OutsideText } from "../parts";
 import { BoxIssueSkeleton, PagerSkeleton } from "../skeletons";
 
 type View = "waiting" | "later" | "declined";
@@ -272,6 +272,7 @@ function BoxIssue({
                   />
                 ))}
               </ul>
+              {issue.more_comments && <MoreComments />}
             </Section>
           )}
         </article>

@@ -656,7 +656,7 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
-  question: Question|null, github: IssueGitHub|null}
+  question: Question|null, github: IssueGitHub|null, outside: boolean}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
@@ -751,7 +751,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     progress yet, it is now.
   - In a project with `agent_approval` an agent can claim only what was approved for it, otherwise
     409 `approval_needed`. The same holds everywhere for an issue that somebody without write rights wrote at GitHub: a
-    person assigns it, or approves that the agent takes it. A claim of a finished or archived issue is 409 `wrong_state`.
+    person assigns it, or approves that the agent takes it. That also goes for a copy of such an issue (`outside`), and for an
+    agent that gives it a status of the category `in_progress` in another way. A claim of a finished or archived issue is 409 `wrong_state`.
 - `agent_seen_at` is the agent's last sign of life: any call through one of its keys that reads or
   changes the issue, written at most once a minute. After `agent_quiet_minutes` without one, `working`
   becomes `quiet`, `agent.quiet` is written, and the reporter is told, or the people who manage the
@@ -1004,9 +1005,9 @@ IssueGitHub = {repo: string, number: number, url: string, author: string, follow
   gone: "deleted"|"moved"|"hidden"|null, gone_at: number|null, waiting: number}
 GitBox = {issues: GitBoxIssue[], total: number, more: number, later: {issue_id, key, title, text: boolean, comments: number}[]}
 GitBoxIssue = {id, repo: string, number: number, url: string, title, body, revision, author: string, bot: boolean, labels: string[],
-  state: "open"|"closed", place: "waiting"|"declined", comments: GitComment[], decided_by: string|null, decided_at: number|null, created_at, changed_at: number}
+  state: "open"|"closed", place: "waiting"|"declined", comments: GitComment[], more_comments: boolean, decided_by: string|null, decided_at: number|null, created_at, changed_at: number}
 GitComment = {id, url: string, body, revision, author: string, bot: boolean, place: "waiting"|"declined", comment_id: string|null, created_at, changed_at: number}
-GitHubText = {title, body, revision, waits: boolean, comments: GitComment[]}
+GitHubText = {title, body, revision, waits: boolean, comments: GitComment[], more_comments: boolean}
 Code = {release_id: string|null, state: "none"|"waiting"|"listed"|"cut"|"unrelated"|"later", since: string|null, until: string|null, compare_url: string|null,
   build_state: "running"|"passed"|"failed"|null, build_url: string|null, changes: CodeChange[], related: CodeChange[],
   no_code: string[], comes_with: ComesWith[]}
@@ -1101,7 +1102,7 @@ written back to GitHub.
 - `follows_issues` takes the issues that are opened from then on. POST `/project-repos/{id}/issues` switches it on and also takes over
   those from before that fit: `state`, any of `labels`, opened at or after `since`. The preview counts the same choice and
   changes nothing. 409 `git_issues_off` when the repository has no issues, `git_issues_running` while the last choice is still on
-  its way. Another choice later only adds. Pull requests are never issues. A repository is read up to its first 10,000
+  its way. `wider_readers` warns that others will read the issues of a private repository, in a public project everybody. Another choice later only adds. Pull requests are never issues. A repository is read up to its first 10,000
   issues and pull requests; what changes or is opened from then on is always seen.
 - Taking over is quiet: no notification, no webhook, no agent is woken. Times stay those of GitHub, and an author is
   `imported_name` unless a member signs in with the account. `issues_done` of `issues_total` says how far it is. What was declined
@@ -1122,7 +1123,8 @@ written back to GitHub.
   was closed as not planned gets the label "Not planned". One that is opened again there stays as it is here; `state` is `open` then and
   `state_reason` `reopened`. One that was closed and opened again between two looks was never closed for Kura.
 - An issue that is deleted, moved or hidden at GitHub stays here (`gone`). DELETE `/issues/{issue}/github` ends following for one
-  issue, with the field `github_follows` in the history, and so does moving it to another project while it is there. One that comes back
+  issue, with the field `github_follows` in the history, and so does moving it to another project while it is there: nothing new is read, and what waits for it is neither
+  shown nor decided there (404). The same holds for what waited in a project that moved to another workspace. One that comes back
   from the trash or from another project catches up. Its address is a link of the issue in an export.
 - On a public repository, issues, comments and later texts of people without write rights wait for a look, those of bots
   too, and those of everybody while GitHub does not say who may write. They are in no list, search, export, history, webhook or tool. GitBox has them, for signed-in people who can write to the
@@ -1131,6 +1133,9 @@ written back to GitHub.
   names the ones that come along. A declined one can still be accepted. `duplicate` keeps the issue out and adds its
   address to the one named. GitHub learns of none of this. 200 issues can wait at once. Of others only the number is kept, `more`
   counts them, and they come when there is room.
+- At most 50 comments wait at one issue, with 200,000 characters in all. `more_comments` says that there are more at GitHub, which come
+  when some were decided or the issue was accepted. Comments of a declined issue are not read until it is accepted. A page of the box can end before
+  `limit` when the texts are long, so go on until `total`.
 - `later` lists the issues of the project where a comment or a later text waits. They are decided about at the issue.
 
 ## Wiki

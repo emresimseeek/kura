@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { OutsideComment, OutsideText } from "./parts";
+import { MoreComments, OutsideComment, OutsideText } from "./parts";
 
 /** Title and text of both sides beside each other, or below each other where there is little room. */
 export function CompareDialog({
@@ -189,11 +189,14 @@ export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose
         </DialogHeader>
         <DialogBody>
           {waiting ? (
-            <ul className="grid grid-cols-1 gap-6">
-              {waiting.map((comment) => (
-                <Waiting key={comment.id} projectId={issue.project_id} comment={comment} />
-              ))}
-            </ul>
+            <>
+              <ul className="grid grid-cols-1 gap-6">
+                {waiting.map((comment) => (
+                  <Waiting key={comment.id} projectId={issue.project_id} comment={comment} />
+                ))}
+              </ul>
+              {there.data?.more_comments && <MoreComments />}
+            </>
           ) : there.isError ? (
             <ErrorState error={there.error} onRetry={() => void there.refetch()} />
           ) : (

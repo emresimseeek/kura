@@ -68,3 +68,8 @@ export function OutsideComment({
     </li>
   );
 }
+
+/** Below the comments that wait, when a stranger wrote more than there is room for. */
+export function MoreComments() {
+  return <p className="mt-6 text-muted-foreground">{t("git.box.moreComments")}</p>;
+}

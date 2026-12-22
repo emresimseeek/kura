@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { RadioGroup } from "@/components/ui/radio-group";
 import { OptionPicker } from "@/features/issues/picker";
+import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatNumber, parseDay } from "@/lib/format";
 import { CheckRow, Form, RadioRow } from "../components/form";
@@ -19,6 +20,7 @@ const states = ["open", "all", "none"] as const;
 /** Has a project take over the issues of a repository. Before that it says what will come. */
 export function TakeIssuesForm({ repo, onDone }: { repo: ProjectRepo; onDone: () => void }) {
   const take = useTakeIssues(repo.project_id);
+  const isPublic = useProject().visibility === "public";
   const [state, setState] = useState<GitIssueChoice["state"]>("open");
   const [labels, setLabels] = useState<string[]>([]);
   const [since, setSince] = useState<string | null>(null);
@@ -104,7 +106,7 @@ export function TakeIssuesForm({ repo, onDone }: { repo: ProjectRepo; onDone: ()
       {found?.wider_readers && (
         <p role="status" className="flex items-start gap-1.5">
           <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-          {t("git.take.wider")}
+          {t(isPublic ? "git.take.widerPublic" : "git.take.wider")}
         </p>
       )}
       {missing.length > 0 && (

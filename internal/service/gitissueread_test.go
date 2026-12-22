@@ -1107,6 +1107,17 @@ func TestGitIssueRightsUnknown(t *testing.T) {
 		if is := r.here(n); deref(is.ImportedName) != "sam" {
 			t.Errorf("reported by %v", is.ImportedName)
 		}
+		// Whoever works alone hears of it when the public would read along.
+		wider := func() bool {
+			return must(e.PreviewGitIssues(t.Context(), e.owner, r.link, GitIssueChoice{State: "all"}))(t).WiderReaders
+		}
+		if wider() {
+			t.Error("nobody else reads the project")
+		}
+		must(e.UpdateProject(t.Context(), e.owner, e.p.ID, ProjectInput{Visibility: ptr("public")}))(t)
+		if !wider() {
+			t.Error("everybody reads the project")
+		}
 	})
 }
 
@@ -1127,11 +1138,28 @@ func TestAgentAndIssueOfStranger(t *testing.T) {
 		}
 		e.refused(skip(e.ClaimNext(ctx, agent, e.p.ID, ClaimInput{})), "none_ready")
 		e.refused(skip(e.ClaimIssue(ctx, agent, is.ID, ClaimInput{})), "approval_needed")
+		// Neither another way to begin nor a copy is one around that.
+		copied := must(e.DuplicateIssue(ctx, agent, is.ID, nil))(t)
+		if !is.Outside || !copied.Outside || e.issue("Ours", IssueInput{StatusID: ptr(e.p.status("Done"))}).Outside {
+			t.Error("it is not known whose words these are")
+		}
+		e.refused(skip(e.ClaimIssue(ctx, agent, copied.ID, ClaimInput{})), "approval_needed")
+		e.refused(skip(e.ClaimNext(ctx, agent, e.p.ID, ClaimInput{})), "none_ready")
+		begin, moon := ptr(e.p.status("In Progress")), e.project("Moon", "MOON")
+		for _, id := range []string{is.ID, copied.ID} {
+			e.refused(skip(e.UpdateIssue(ctx, agent, id, IssueInput{StatusID: begin})), "approval_needed")
+			e.refused(skip(e.UpdateIssue(ctx, agent, id, IssueInput{StatusID: begin, AssigneeID: &agent.UserID})), "approval_needed")
+			e.refused(skip(e.TransferIssue(ctx, agent, id, TransferInput{ProjectID: moon.ID, StatusID: ptr(moon.status("In Progress"))})), "approval_needed")
+		}
+		must(e.UpdateIssue(ctx, agent, copied.ID, IssueInput{Priority: ptr("low")}))(t)
 		if got := must(e.UpdateIssue(ctx, agent, is.ID, IssueInput{AssigneeID: &agent.UserID}))(t); deref(got.AgentState) != "needs_approval" {
 			t.Errorf("it took it and is %v", deref(got.AgentState))
 		}
+		e.refused(skip(e.UpdateIssue(ctx, agent, is.ID, IssueInput{StatusID: begin})), "approval_needed")
 		must(e.ApproveAgent(ctx, e.owner, is.ID))(t)
 		must(e.ClaimIssue(ctx, agent, is.ID, ClaimInput{}))(t)
+		must(e.UpdateIssue(ctx, e.owner, copied.ID, IssueInput{AssigneeID: &agent.UserID}))(t)
+		must(e.UpdateIssue(ctx, agent, copied.ID, IssueInput{StatusID: begin}))(t)
 	})
 }
 

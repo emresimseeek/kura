@@ -91,7 +91,8 @@ type IssueDetail struct {
 	// Question is the newest one, whatever became of it.
 	Question *Question `json:"question"`
 	// GitHub is where the issue came from.
-	GitHub *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
+	GitHub  *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
+	Outside bool         `json:"outside" doc:"Somebody without write rights at GitHub wrote this issue, or the one that it is a copy of"`
 	// TakenFrom is who had the issue until this change took it from them.
 	TakenFrom string `json:"-"`
 }
@@ -352,6 +353,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	if d.Code, err = changesOf(ctx, q, is.ID); err != nil {
+		return d, err
+	}
+	if d.Outside, err = fromOutside(ctx, q, is.ID); err != nil {
 		return d, err
 	}
 	if d.GitHub, err = issueGitHub(ctx, q, is.ID, a.Person() == nil && acc.Level >= canWrite); err != nil {
@@ -1229,6 +1233,9 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 			if err := checkTransition(ctx, q, acc, was, is.StatusID); err != nil {
 				return err
 			}
+			if err := mayBegin(ctx, q, a, before, category); err != nil {
+				return err
+			}
 		}
 		if err := s.enterStatus(ctx, q, a, is, was, category); err != nil {
 			return err
@@ -1924,6 +1931,13 @@ func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project,
 	}
 	if err := insertIssue(ctx, q, p, is); err != nil {
 		return err
+	}
+	if outside, err := fromOutside(ctx, q, from); err != nil {
+		return err
+	} else if outside {
+		if err := q.Exec(ctx, `UPDATE issues SET outside = TRUE WHERE id = ?`, is.ID); err != nil {
+			return err
+		}
 	}
 	for _, f := range files {
 		if err := insertFile(ctx, q, f); err != nil {

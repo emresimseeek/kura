@@ -176,6 +176,8 @@ export const git = {
     "Kura creates the ticked ones for the whole workspace and leaves out the others.",
   "take.wider":
     "The repository is private. Everyone who can read this project will see its issues.",
+  "take.widerPublic":
+    "The repository is private, but this project is public. Anyone on the internet will be able to read its issues.",
   "take.submit": { one: "Take over {count} issue", other: "Take over {count} issues" },
   "take.followNew": "Follow new issues",
 
@@ -206,6 +208,7 @@ export const git = {
     one: "With {chosen} of {count} comment",
     other: "With {chosen} of {count} comments",
   },
+  "box.moreComments": "There are more comments on GitHub. They come when these are decided.",
   "box.accept": "Accept",
   "box.decline": "Decline",
   "box.duplicate": "Duplicate of",

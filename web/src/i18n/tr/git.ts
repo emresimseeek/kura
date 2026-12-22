@@ -157,6 +157,8 @@ export const git: Translation<typeof english> = {
   "take.missingHint":
     "Kura işaretlenenleri bütün workspace için oluşturur, diğerlerini dışarıda bırakır.",
   "take.wider": "Repository private. Bu projeyi okuyabilen herkes issue'larını görecek.",
+  "take.widerPublic":
+    "Repository private ama bu proje herkese açık. İnternetteki herkes issue'larını okuyabilecek.",
   "take.submit": "{count} issue al",
   "take.followNew": "Yeni issue'ları takip et",
 
@@ -178,6 +180,7 @@ export const git: Translation<typeof english> = {
   "box.noText": "Metin yok",
   "box.take": "Bu yorumu da al",
   "box.chosen": "{count} yorumdan {chosen} tanesiyle",
+  "box.moreComments": "GitHub'da daha fazla yorum var. Bunlara karar verilince gelirler.",
   "box.accept": "Kabul et",
   "box.decline": "Reddet",
   "box.duplicate": "Şunun kopyası",

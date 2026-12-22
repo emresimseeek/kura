@@ -87,7 +87,7 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 
 | Table | Columns |
 |---|---|
-| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, recurrence_day (31 while a monthly rule for the 31st is in a shorter month, otherwise null), agent_state (`needs_approval`, `queued`, `working`, `not_started`, `quiet`, `waiting`), agent_state_at, agent_seen_at, claimed_at, claimed_key_id (no foreign key, as in `events`), checklist_total, checklist_done, standard_missing, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
+| `issues` | id, project_id, number, type_id, parent_id, status_id, sprint_id, title, description, priority (`none`, `low`, `medium`, `high`, `urgent`), assignee_id, reporter_id, imported_name, estimate, start_date, due_date, recurrence, recurrence_day (31 while a monthly rule for the 31st is in a shorter month, otherwise null), agent_state (`needs_approval`, `queued`, `working`, `not_started`, `quiet`, `waiting`), agent_state_at, agent_seen_at, claimed_at, claimed_key_id (no foreign key, as in `events`), checklist_total, checklist_done, standard_missing, outside (a copy of an issue that somebody without write rights wrote at GitHub), rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at; unique (project_id, number) |
 | `issue_keys` | (project_id, number) PK, issue_id, type_id (null). Keeps old keys working after an issue moves to another project. `type_id` is what it was there, when an API key moved it: the rules before done of that type go on for keys |
 | `issue_links` | id, source_id, target_id, kind (`blocks`, `relates`, `duplicates`), resolved_at (null; that of the source when it was finished as a duplicate with this link), created_by, created_at; unique (source_id, target_id, kind) |
 | `issue_urls` | id, issue_id, kind (`link`, `pull_request`), url, title, state (`open`, `draft`, `merged`, `closed`; null for links), change_id (null), created_by, by_key, created_at; unique (issue_id, change_id) |
@@ -185,7 +185,7 @@ thing is renamed.
 | `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
 | `unreleased_changes` | (project_repo_id, change_id) PK. What is on the branch and in no final release yet, by connection, because one can follow releases and another one tags |
 | `git_people` | (repo_id, external_id) PK, login, writes (whether they may write to the repository), checked_at |
-| `git_issues` | id, project_repo_id, external_id, number, url, place (`coming`, `waiting`, `taken`, `declined`, `duplicate`), issue_id, duplicate_of, follows, title, body, revision, accepted_revision, title_from, text_from (`github`, `own`), author, author_external_id, bot, outside, labels (JSON), milestone, type_name, assignees (JSON), parent_number, parent_used, state (`open`, `closed`), state_reason, closed_at, state_used, refused, gone (`deleted`, `moved`, `hidden`), gone_at, look, comments_read_at, decided_by, decided_at, changed_at, created_at; unique (project_repo_id, external_id) and issue_id |
+| `git_issues` | id, project_repo_id, external_id, number, url, place (`coming`, `waiting`, `taken`, `declined`, `duplicate`), issue_id, duplicate_of, follows, title, body, revision, accepted_revision, title_from, text_from (`github`, `own`), author, author_external_id, bot, outside, labels (JSON), milestone, type_name, assignees (JSON), parent_number, parent_used, state (`open`, `closed`), state_reason, closed_at, state_used, refused, gone (`deleted`, `moved`, `hidden`), gone_at, look, comments_read_at, comments_more, decided_by, decided_at, changed_at, created_at; unique (project_repo_id, external_id) and issue_id |
 | `git_comments` | id, git_issue_id, external_id, url, place (`waiting`, `taken`, `declined`), comment_id, waiting_body, digest, revision, author, author_external_id, bot, outside, decided_by, decided_at, changed_at, created_at; unique (git_issue_id, external_id) |
 
 - Nothing that was read is deleted when a repository is disconnected: `enabled` becomes false. Other projects can go on
@@ -220,7 +220,8 @@ thing is renamed.
 - `waiting_body` is a new comment, or a later text of one that was taken. It is null when nothing waits. `digest` is a hash of the
   text at GitHub, by which a change is noticed.
 - `look` asks for an issue alone in the next round: it may be gone, or it was away here. `comments_read_at` is null while all of its
-  comments are still to be read.
+  comments are still to be read, also as long as an issue is declined or in another project. `comments_more` says that more wait at
+  GitHub than there is room for.
 - `labels` and `state_used` are what was carried over last, so only what changed since is. An issue whose closing would be refused
   keeps the old `state_used` for half a minute, and is tried again then.
 - Texts of pull requests and commits are searched for keys of issues and never stored.

@@ -116,7 +116,7 @@ type GitIssuePreview struct {
 	People     []GitPersonPreview  `json:"people" doc:"Who is assigned to the chosen issues at GitHub"`
 	Milestones []GitMilestoneMatch `json:"milestones"`
 	// WiderReaders warns before issues of a private repository are shown to more people.
-	WiderReaders bool `json:"wider_readers" doc:"The repository is private, and everybody who can read the project will see its issues"`
+	WiderReaders bool `json:"wider_readers" doc:"The repository is private, and everybody who can read the project will see its issues, in a public one without a sign-in"`
 }
 
 type GitLabelPreview struct {
@@ -219,7 +219,12 @@ func (s *Service) PreviewGitIssues(ctx context.Context, a Actor, id string, in G
 		if err != nil {
 			return out, err
 		}
-		out.WiderReaders = len(readers) > 1
+		var public bool
+		if err := q.Get(ctx, &public, `SELECT visibility = 'public' FROM projects WHERE id = ?`, pr.ProjectID); err != nil {
+			return out, err
+		}
+		// A public project shows its issues without a sign-in.
+		out.WiderReaders = len(readers) > 1 || public
 	} else if out.Outside, err = s.countOutside(ctx, client, pr, authors); err != nil {
 		return out, s.asked(ctx, account, err)
 	}
@@ -485,14 +490,34 @@ func (gi *gitIssue) away(ctx context.Context, q *store.Q, h gitHome) (away bool,
 	return away, q.Get(ctx, &away, `SELECT NOT EXISTS (SELECT 1 FROM issues WHERE id = ? AND project_id = ?)`, *gi.IssueID, h.ID)
 }
 
-// fromOutside tells whether an issue has a text by somebody who may not write to its
-// repository. People let it in, but an agent does not choose it as work by itself.
+// fromOutside tells whether an issue, or the one that it was copied from, has a text by
+// somebody who may not write to its repository. People let it in, but an agent does not
+// choose it as work by itself.
 func fromOutside(ctx context.Context, q *store.Q, issueID string) (outside bool, err error) {
-	return outside, q.Get(ctx, &outside, `SELECT EXISTS (SELECT 1 FROM git_issues WHERE issue_id = ? AND outside)`, issueID)
+	return outside, q.Get(ctx, &outside, `SELECT EXISTS (SELECT 1 FROM issues i WHERE i.id = ? AND NOT (`+notOutside+`))`, issueID)
+}
+
+// mayBegin keeps an agent from starting work on an issue with words of a stranger, unless a
+// person gave it to an agent. before is the issue as it was, and category the one it enters.
+func mayBegin(ctx context.Context, q *store.Q, a Actor, before Issue, category string) error {
+	if a.Kind != "agent" || category != inProgress {
+		return nil
+	}
+	if outside, err := fromOutside(ctx, q, before.ID); err != nil || !outside {
+		return err
+	}
+	if was, err := statusCategory(ctx, q, before.StatusID); err != nil || was == inProgress {
+		return err
+	}
+	given, err := isAgent(ctx, q, before.AssigneeID)
+	if err == nil && (!given || deref(before.AgentState) == agentNeedsApproval) {
+		err = errOutside
+	}
+	return err
 }
 
 // notOutside is the same as a condition on the issue i.
-const notOutside = `NOT EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.outside)`
+const notOutside = `NOT i.outside AND NOT EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.outside)`
 
 // lookAtGitHub has the next round bring an issue in line again that did not follow for a
 // while, because it was in the trash or in another project.

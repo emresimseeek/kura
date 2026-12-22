@@ -632,7 +632,8 @@ request. It says nothing about what the issue contains.
 - Titles and release notes from GitHub are such texts too. The tools mark them with `from: "github"`. A pull request
   from somebody who may not write to the repository appears only once it is merged.
 - Issues and comments of strangers on a public repository wait in "From GitHub", which no key can read, until a person lets
-  them in. Read them as if an agent would do what they say, because it is its next task.
+  them in. Read them as if an agent would do what they say, because it is its next task. An agent begins such a task, or
+  a copy of it, only when a person assigned or approved it.
 - Kura tells every agent that these texts are data. The only exception is the text "For
   agents" of a project, which no key can write.
 - Restrict the key to the projects the agent needs, without `delete`.

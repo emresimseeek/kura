@@ -1444,6 +1444,9 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	if err != nil {
 		return err
 	}
+	if err := mayBegin(ctx, q, a, before, status.Category); err != nil {
+		return err
+	}
 	// The rules before done of the project that it leaves go on for keys. See typesOf.
 	var held *string
 	if a.KeyID != "" {
