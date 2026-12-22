@@ -112,6 +112,7 @@ export function measureTheme(token: (name: string) => string, dark: boolean): Fi
   for (const [name, surface] of Object.entries({ ...surfaces, ...filled })) {
     need(`text on ${name}`, contrast(foreground, surface), 4.5);
     need(`quiet text on ${name}`, contrast(color("muted-foreground"), surface), 4.5);
+    need(`focus on ${name}`, contrast(color("ring"), surface), 3);
   }
   for (const [name, surface] of Object.entries(surfaces)) {
     need(`link on ${name}`, contrast(primary, surface), 4.5);
@@ -125,7 +126,6 @@ export function measureTheme(token: (name: string) => string, dark: boolean): Fi
       );
     }
     need(`field on ${name}`, contrast(over(color("input"), surface), surface), 3);
-    need(`focus on ${name}`, contrast(color("ring"), surface), 3);
     const edge = color("button-border");
     const button = contrast(color("button"), surface);
     need(`button on ${name}`, Math.max(button, contrast(over(edge, surface), surface)), 3);
