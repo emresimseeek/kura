@@ -19,6 +19,7 @@ import (
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/service/servicetest"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
 )
@@ -48,6 +49,7 @@ func each(t *testing.T, fn func(w *world)) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		s.HTTP = servicetest.LocalHTTP(t)
 		w := &world{t: t, Server: New(s, fstest.MapFS{"index.html": {Data: []byte("app")}}), tokens: map[string]string{}}
 		t.Cleanup(w.Shutdown)
 		w.build()

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/service/servicetest"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
 )
@@ -50,6 +51,7 @@ func newService(t *testing.T, db *store.DB) *Service {
 	}
 	// Hashes are strong because they are slow. TestPasswordCost has the real ones.
 	s.hashMemory = 64
+	s.HTTP = servicetest.LocalHTTP(t)
 	return s
 }
 
@@ -178,4 +180,5 @@ func (e *env) standards(on bool) {
 // started keeps the days of a test together when it runs into midnight.
 var started = time.Now()
 
-func day(offset int) string { return started.AddDate(0, 0, offset).Format(time.DateOnly) }
+// day is counted in UTC, which is the zone of new accounts.
+func day(offset int) string { return started.UTC().AddDate(0, 0, offset).Format(time.DateOnly) }

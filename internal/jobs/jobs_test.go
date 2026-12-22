@@ -24,6 +24,7 @@ import (
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/jobs"
 	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/service/servicetest"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
 )
@@ -201,6 +202,7 @@ func (w *world) setUp(d store.Dialect) {
 	var err error
 	w.Service, err = service.New(db, cfg, slog.New(slog.NewTextHandler(w.log, nil)), "test")
 	w.ok(err)
+	w.HTTP = servicetest.LocalHTTP(t)
 	u, _, err := w.Setup(ctx, service.SetupInput{Name: "Olga Owner", Email: "olga@example.com", Password: "made-up-password-1", Workspace: "Nova", TimeZone: "Europe/Berlin"}, "", "")
 	w.ok(err)
 	w.owner = service.Actor{UserID: u.ID, Kind: "human", Via: "web", IsAdmin: true, SessionID: "session"}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/emresimseeek/kura/internal/config"
 	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/service/servicetest"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
 )
@@ -94,6 +95,7 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 		ctx := t.Context()
 		cfg := config.Config{DataDir: t.TempDir(), BaseURL: "http://kura.test", MaxUploadBytes: 1 << 20, SecretKey: bytes.Repeat([]byte{7}, 32)}
 		s := must(service.New(db, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), "test"))(t)
+		s.HTTP = servicetest.LocalHTTP(t)
 		_, token, err := s.Setup(ctx, service.SetupInput{Name: "Olga", Email: "olga@example.com", Password: "correct horse battery", Workspace: "Nova", Locale: "en"}, "", "")
 		must(token, err)(t)
 		a := must(s.SessionActor(ctx, token, ""))(t)
