@@ -4,7 +4,7 @@ VERSION := dev
 endif
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: dev dev-server dev-web web build test contract e2e lint
+.PHONY: dev dev-server dev-web web build test test-go test-web contract e2e lint
 
 # Server on :8080 and web app with hot reload on :5173. Open http://localhost:5173.
 dev:
@@ -27,9 +27,14 @@ web: web/node_modules
 build: web
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/kura ./cmd/kura
 
-# Set KURA_TEST_POSTGRES_URL to also run the tests on PostgreSQL.
-test: web/node_modules
-	go test -race ./...
+test: test-go test-web
+
+# Set KURA_TEST_POSTGRES_URL to also run the tests on PostgreSQL. The race
+# detector leaves out the translated C code of SQLite, which it makes very slow.
+test-go:
+	go test -race -gcflags=modernc.org/sqlite/lib=-race=false -shuffle=on ./...
+
+test-web: web/node_modules
 	pnpm -C web test
 
 # Every endpoint and MCP tool against the documents, on a server of its own.
