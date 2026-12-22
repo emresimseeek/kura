@@ -55,17 +55,12 @@ function Project({ project }: { project: PublicProject }) {
 
   return (
     <main className="content-area flex h-full flex-col">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-b px-(--gutter) py-3">
-        <Logo className="h-5" />
-        <div className="min-w-0 max-w-prose flex-1">
-          <h1 className="flex items-center gap-2 font-semibold text-lg tracking-tight">
-            <ProjectIcon project={project} className="size-5" />
-            <span className="truncate">{project.name}</span>
-          </h1>
-          {project.description && (
-            <p className="line-clamp-2 text-muted-foreground">{project.description}</p>
-          )}
-        </div>
+      <header className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 border-b px-(--gutter) py-3 @xl:gap-x-6">
+        <Logo className="h-5 @xl:row-span-2" />
+        <h1 className="flex min-w-0 items-center gap-2 font-semibold text-lg tracking-tight">
+          <ProjectIcon project={project} className="size-5" />
+          <span className="truncate">{project.name}</span>
+        </h1>
         <ToggleGroup
           type="single"
           variant="outline"
@@ -73,11 +68,17 @@ function Project({ project }: { project: PublicProject }) {
           value={view ?? "board"}
           onValueChange={(next) => next && show({ view: next === "list" ? "list" : undefined })}
           aria-label={t("planning.public.view")}
-          className="ml-auto"
+          className="@xl:row-span-2"
         >
           <ToggleGroupItem value="board">{t("common.nav.board")}</ToggleGroupItem>
           <ToggleGroupItem value="list">{t("common.nav.list")}</ToggleGroupItem>
         </ToggleGroup>
+        {project.description && (
+          // Below the name, and with little room over the whole width.
+          <p className="line-clamp-2 max-w-prose text-muted-foreground @max-xl:col-span-3 @max-xl:pt-2 @xl:col-start-2">
+            {project.description}
+          </p>
+        )}
       </header>
       {issues.isPending && (view === "list" ? <ListSkeleton /> : <BoardSkeleton />)}
       {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}

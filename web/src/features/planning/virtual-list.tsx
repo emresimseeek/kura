@@ -7,7 +7,7 @@ interface VirtualListProps<Item> {
   itemKey: (item: Item) => string;
   /** The usual height of an item in pixels, used until it is measured. */
   height: (item: Item) => number;
-  /** Pixels between items and around them. */
+  /** Pixels between items and below the last one. */
   gap?: number;
   label: string;
   className?: string;
@@ -31,7 +31,6 @@ export function VirtualList<Item>({
     estimateSize: (index) => height(items[index] as Item),
     getItemKey: (index) => itemKey(items[index] as Item),
     gap,
-    paddingStart: gap,
     paddingEnd: gap,
     overscan: 10,
   });

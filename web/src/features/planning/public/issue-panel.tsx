@@ -5,6 +5,7 @@ import { Markdown } from "@/components/editor";
 import { ErrorState } from "@/components/error-state";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
+import { innerRowClass, Section } from "@/components/layout";
 import { TextSkeleton } from "@/components/skeletons";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { t } from "@/i18n";
@@ -34,14 +35,15 @@ export function PublicIssuePanel({
 
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="gap-0 overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
-        <div className="flex h-13 shrink-0 items-center px-(--gutter) text-muted-foreground text-xs">
-          <SheetDescription className="text-xs tabular-nums">
+      {/* The same order and distances as in the panel of an issue in the app. */}
+      <SheetContent className="@container gap-0 *:data-[slot=sheet-close]:top-2 data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
+        <div className="flex h-11 shrink-0 items-center border-b px-(--gutter)">
+          <SheetDescription className="font-medium text-foreground tabular-nums">
             {issue?.key ?? issueRef}
           </SheetDescription>
         </div>
         {issue ? (
-          <div className="grid grid-cols-1 gap-5 px-(--gutter) pb-8">
+          <div className="grid min-h-0 grid-cols-1 content-start gap-6 overflow-y-auto px-(--gutter) pt-6 pb-8">
             <SheetTitle className="break-words text-lg tracking-tight">{issue.title}</SheetTitle>
             <Properties project={project} issue={issue} issues={issues} lookup={lookup} />
             {detail.data?.description && <Markdown value={detail.data.description} />}
@@ -84,17 +86,11 @@ function Properties({ project, issue, issues, lookup }: PartProps) {
   const labels = lookup.labels(issue);
   const parent = issues.find((item) => item.id === issue.parent_id);
   return (
-    <dl className="grid grid-cols-1 gap-1 border-y py-2">
+    <dl className="grid grid-cols-1 gap-x-8 gap-y-0.5 @lg:grid-cols-2">
       {status && (
         <Property label={t("planning.public.status")}>
           <StatusIcon status={status} decorative />
           {status.name}
-        </Property>
-      )}
-      {type && (
-        <Property label={t("planning.public.type")}>
-          <IssueTypeIcon type={type} decorative />
-          {type.name}
         </Property>
       )}
       <Property label={t("planning.public.priority")}>
@@ -108,11 +104,11 @@ function Properties({ project, issue, issues, lookup }: PartProps) {
           ))}
         </Property>
       )}
-      {issue.start_date && (
-        <Property label={t("planning.startDate")}>{formatDay(issue.start_date)}</Property>
-      )}
-      {issue.due_date && (
-        <Property label={t("planning.dates.due")}>{formatDay(issue.due_date)}</Property>
+      {type && (
+        <Property label={t("planning.public.type")}>
+          <IssueTypeIcon type={type} decorative />
+          {type.name}
+        </Property>
       )}
       {parent && (
         <Property label={t("planning.public.parent")}>
@@ -125,15 +121,25 @@ function Properties({ project, issue, issues, lookup }: PartProps) {
           </PublicIssueLink>
         </Property>
       )}
+      {issue.start_date && (
+        <Property label={t("planning.startDate")}>{formatDay(issue.start_date)}</Property>
+      )}
+      {issue.due_date && (
+        <Property label={t("planning.dates.due")}>{formatDay(issue.due_date)}</Property>
+      )}
     </dl>
   );
 }
 
 function Property({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-7 items-center gap-3">
-      <dt className="w-24 shrink-0 text-muted-foreground">{label}</dt>
-      <dd className="flex min-w-0 flex-wrap items-center gap-1.5 tabular-nums">{children}</dd>
+    <div className="flex min-h-8 items-start gap-2">
+      <dt className="w-28 shrink-0 truncate pt-1.5 text-muted-foreground" title={label}>
+        {label}
+      </dt>
+      <dd className="flex min-h-8 min-w-0 flex-1 flex-wrap items-center gap-1.5 tabular-nums">
+        {children}
+      </dd>
     </div>
   );
 }
@@ -142,14 +148,12 @@ function Children({ project, issue, issues, lookup }: PartProps) {
   const children = issues.filter((item) => item.parent_id === issue.id);
   if (children.length === 0) return null;
   return (
-    <section>
-      <h3 className="mb-1 flex items-baseline gap-2 font-medium">
-        {t("planning.public.children")}
-        <span className="font-normal text-muted-foreground text-xs tabular-nums">
-          {t("planning.progress", { done: issue.child_done_count, total: issue.child_count })}
-        </span>
-      </h3>
-      <ul className="divide-y border-y">
+    <Section
+      level={3}
+      title={t("planning.public.children")}
+      detail={t("planning.progress", { done: issue.child_done_count, total: issue.child_count })}
+    >
+      <ul>
         {children.map((child) => {
           const status = lookup.status(child);
           return (
@@ -157,10 +161,10 @@ function Children({ project, issue, issues, lookup }: PartProps) {
               <PublicIssueLink
                 projectId={project.id}
                 issueKey={child.key}
-                className="flex h-9 items-center gap-2 rounded-none px-1 hover:bg-muted/60 focus-visible:ring-inset active:bg-muted"
+                className={innerRowClass}
               >
                 {status && <StatusIcon status={status} />}
-                <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
                   {child.key}
                 </span>
                 <span className="truncate">{child.title}</span>
@@ -169,6 +173,6 @@ function Children({ project, issue, issues, lookup }: PartProps) {
           );
         })}
       </ul>
-    </section>
+    </Section>
   );
 }

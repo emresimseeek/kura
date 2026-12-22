@@ -1,8 +1,10 @@
 import type { PublicIssue, PublicProject, Status } from "@/api/types";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
+import { GroupHeader, rowClass } from "@/components/layout";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { groupBy } from "../group";
 import { VirtualList } from "../virtual-list";
 import { PublicIssueLink } from "./issue-link";
@@ -30,7 +32,7 @@ export function PublicList({
     <VirtualList
       items={rows}
       itemKey={(row) => ("issue" in row ? row.issue.id : row.status.id)}
-      height={(row) => ("issue" in row ? 36 : 28)}
+      height={() => 36}
       label={project.name}
       className="flex-1"
     >
@@ -38,13 +40,11 @@ export function PublicList({
         "issue" in row ? (
           <IssueLine projectId={project.id} issue={row.issue} lookup={lookup} />
         ) : (
-          <h2 className="flex h-7 items-center gap-2 border-b bg-muted/40 px-(--gutter) font-medium text-xs">
-            <StatusIcon status={row.status} decorative className="size-3.5" />
-            <span className="truncate">{row.status.name}</span>
-            <span className="font-normal text-muted-foreground tabular-nums">
-              {formatNumber(row.count)}
-            </span>
-          </h2>
+          <GroupHeader
+            icon={<StatusIcon status={row.status} decorative />}
+            title={row.status.name}
+            facts={formatNumber(row.count)}
+          />
         )
       }
     </VirtualList>
@@ -61,24 +61,33 @@ function IssueLine({
   lookup: PublicLookup;
 }) {
   const type = lookup.type(issue);
+  const labels = lookup.labels(issue);
   return (
     <PublicIssueLink
       projectId={projectId}
       issueKey={issue.key}
-      className="flex h-9 items-center gap-2 rounded-none border-b px-(--gutter) hover:bg-muted/60 focus-visible:ring-inset active:bg-muted aria-[current]:bg-muted"
+      className={cn(rowClass, "border-b aria-[current]:bg-muted")}
     >
       <PriorityIcon priority={issue.priority} />
-      <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums max-sm:hidden">
+      <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
         {issue.key}
       </span>
-      {type && <IssueTypeIcon type={type} className="max-sm:hidden" />}
-      <span className="truncate">{issue.title}</span>
-      <span className="ml-auto flex shrink-0 items-center gap-1 max-md:hidden">
-        {lookup.labels(issue).map((label) => (
-          <LabelBadge key={label.id} label={label} />
-        ))}
-      </span>
-      <span className="w-20 shrink-0 text-right text-muted-foreground text-xs tabular-nums max-md:ml-auto max-sm:hidden">
+      {type && <IssueTypeIcon type={type} className="@max-xl:hidden" />}
+      <span className="min-w-0 flex-1 truncate">{issue.title}</span>
+      {labels.length > 0 && (
+        <span
+          title={labels.map((label) => label.name).join(", ")}
+          className="ml-2 flex shrink-0 items-center gap-1 @max-4xl:hidden"
+        >
+          {labels.slice(0, 2).map((label) => (
+            <LabelBadge key={label.id} label={label} className="max-w-28" />
+          ))}
+          {labels.length > 2 && (
+            <span className="text-muted-foreground text-xs tabular-nums">+{labels.length - 2}</span>
+          )}
+        </span>
+      )}
+      <span className="w-24 shrink-0 text-right text-muted-foreground text-xs tabular-nums @max-xl:hidden">
         {issue.due_date && (
           <>
             <span className="sr-only">{t("planning.dates.due")} </span>
