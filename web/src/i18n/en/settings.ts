@@ -142,7 +142,7 @@ export const settings = {
   "keys.create": "Create API key",
   "keys.empty": "No API keys",
   "keys.emptyHint": "A key lets a program or an agent use Kura.",
-  "keys.scopes": "Scopes",
+  "keys.scopes": "Access",
   "keys.scope.read": "Read",
   "keys.scope.write": "Write",
   "keys.scope.delete": "Delete",

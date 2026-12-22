@@ -174,20 +174,16 @@ export function CopyBlock({
   const [copied, setCopied] = useState(false);
   return (
     <section aria-labelledby={id} className="grid min-w-0 gap-2">
-      <div>
-        <h3 id={id} className="font-medium">
-          {label}
-        </h3>
-        {description && <p className="text-muted-foreground">{description}</p>}
-      </div>
-      <div className="flex items-start gap-2 rounded-lg border bg-muted/50 py-1.5 pr-1.5 pl-3">
-        <pre className="min-w-0 flex-1 whitespace-pre-wrap break-all py-1 font-mono text-xs">
-          {value}
-        </pre>
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 id={id} className="font-medium">
+            {label}
+          </h3>
+          {description && <p className="text-muted-foreground">{description}</p>}
+        </div>
         <Button
           type="button"
           variant="outline"
-          size="sm"
           aria-describedby={id}
           onClick={() => void copyText(value).then(setCopied)}
         >
@@ -195,6 +191,9 @@ export function CopyBlock({
           <span aria-live="polite">{copied ? t("settings.copied") : t("settings.copy")}</span>
         </Button>
       </div>
+      <pre className="whitespace-pre-wrap break-all rounded-lg border bg-muted/50 px-3 py-2 font-mono text-xs">
+        {value}
+      </pre>
     </section>
   );
 }

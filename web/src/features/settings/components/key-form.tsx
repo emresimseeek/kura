@@ -112,7 +112,7 @@ export function NewKeyDialog({
       onOpenChange={close}
       stays={made !== null}
       title={made ? t("keys.readyTitle", { name: made.name }) : t("settings.keys.create")}
-      className={made ? "sm:max-w-xl" : undefined}
+      className={made ? "sm:max-w-2xl" : undefined}
     >
       {made ? (
         <Connect made={made} onDone={close} />
@@ -225,8 +225,8 @@ function Connect({ made, onDone }: { made: NewApiKey; onDone: () => void }) {
           description={t("keys.commandHint")}
           value={`curl -H "Authorization: Bearer ${made.token}" ${server}/api/v1/me`}
         />
-        <Connection keyId={made.id} />
       </DialogBody>
+      <Connection keyId={made.id} />
       <DoneFooter onDone={onDone} />
     </>
   );
@@ -239,7 +239,7 @@ function Connection({ keyId }: { keyId: string }) {
   const key = useApiKeys(lookAgain).data?.find((item) => item.id === keyId);
   const used = key?.last_used_at ?? null;
   return (
-    <div className="flex min-h-13 items-center gap-3 rounded-lg border px-3 py-2">
+    <div className="flex min-h-13 shrink-0 items-center gap-3 rounded-lg border px-3 py-2">
       {used === null ? (
         <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">
           <span className="size-2 animate-pulse rounded-full bg-muted-foreground motion-reduce:animate-none" />
@@ -339,7 +339,7 @@ function EditKey({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
         onChange={(event) => setName(event.target.value)}
       />
       <div className="grid gap-2">
-        <p className="font-medium">{t("settings.keys.scopes")}</p>
+        <p className="font-medium">{t("keys.access")}</p>
         <ScopeBadges scopes={apiKey.scopes} />
         <p className="text-muted-foreground">{t("keys.scopesStay")}</p>
       </div>

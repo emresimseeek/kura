@@ -295,7 +295,7 @@ function CallRow({ group, projects }: { group: CallGroup; projects: Project[] })
       <TableCell className={cn(fromMedium, "text-muted-foreground tabular-nums")}>{time}</TableCell>
       <TableCell className={onlyColumn}>
         <div className="flex min-w-0 items-center gap-2">
-          <span className="truncate" title={text}>
+          <span className="line-clamp-2 whitespace-normal" title={text}>
             {text}
           </span>
           {count > 1 && (
