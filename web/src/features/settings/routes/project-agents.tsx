@@ -34,11 +34,18 @@ export default function ProjectAgentsRoute() {
 /** The one text in a project that agents follow, so only people who manage it can write it. */
 function AgentText({ project, locked }: { project: ProjectDetail; locked: boolean }) {
   const update = useUpdateProject(project.id);
-  const [text, setText] = useState(project.agent_text);
+  // Until somebody types, the text follows what others save. An old one would replace theirs.
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed ?? project.agent_text;
+  const save = async () => {
+    await update.mutateAsync({ agent_text: text });
+    // What was typed since then stays.
+    setTyped((now) => (now === typed ? null : now));
+  };
   return (
     <Form
       inline
-      onSubmit={() => update.mutateAsync({ agent_text: text })}
+      onSubmit={save}
       submitLabel={t("settings.agentText.save")}
       pending={update.isPending}
       disabled={locked || text.trim() === project.agent_text}
@@ -61,7 +68,7 @@ function AgentText({ project, locked }: { project: ProjectDetail; locked: boolea
         maxLength={limits.agentText}
         disabled={locked}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => setTyped(event.target.value)}
       />
     </Form>
   );
