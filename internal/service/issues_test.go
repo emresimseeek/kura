@@ -43,6 +43,21 @@ func TestRevisions(t *testing.T) {
 		if got := must(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Icon: ptr("star"), Revision: ptr(int64(1))}))(t); got.Revision != 2 {
 			t.Errorf("an icon made revision %d", got.Revision)
 		}
+
+		// Changes of a part are versions like any other, and need no revision.
+		p = must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Parts", Body: ptr("## A\n\none\n\n## B\n\ntwo\n")}))(t)
+		must(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Parts: TextChange{Edits: []TextEdit{{"one", "1"}}}}))(t)
+		e.refused(skip(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Title: ptr("Not this"), Parts: TextChange{Edits: []TextEdit{{"two", "2"}, {"one", "1"}}}})), "invalid")
+		e.refused(skip(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Parts: TextChange{Section: &TextSection{"B", "2"}}, Revision: ptr(int64(1))})), "stale")
+		got := must(e.UpdatePage(ctx, e.owner, p.ID, PageInput{Parts: TextChange{Section: &TextSection{"B", "2"}}, Revision: ptr(int64(2))}))(t)
+		if got.Title != "Parts" || got.Body != "## A\n\n1\n\n## B\n\n2\n" || len(must(e.PageRevisions(ctx, e.owner, p.ID))(t)) != 3 {
+			t.Errorf("after changes of parts: %+v", got.Page)
+		}
+		is = must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr("- [ ] one")}))(t)
+		is = must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Parts: TextChange{Edits: []TextEdit{{"[ ]", "[x]"}}}, Revision: &is.Revision}))(t)
+		if is.Description != "- [x] one" || is.ChecklistDone != 1 {
+			t.Errorf("after an edit of the description: %+v", is)
+		}
 	})
 }
 

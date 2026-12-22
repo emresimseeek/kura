@@ -266,6 +266,14 @@ func (w *world) everyTool(t *testing.T, way string) {
 	if strings.Index(string(raw), "Below") > strings.Index(string(raw), "Handbook") {
 		t.Errorf("the moved page is not the first: %s", raw)
 	}
+	guide := m.use(t, "create_page", obj{"project": key, "title": "Guide", "body": "## Setup\n\nOne\n\n## Use\n\nTwo\n"})
+	same(t, "outline", m.use(t, "get_page", obj{"page_id": guide["id"], "outline": true})["outline"], []any{"## Setup", "## Use"})
+	m.use(t, "update_page", obj{"page_id": guide["id"], "edits": []obj{{"old": "One", "new": "1"}}})
+	m.use(t, "update_page", obj{"page_id": guide["id"], "section": obj{"heading": "Use", "text": "2"}})
+	same(t, "a section", m.use(t, "get_page", obj{"page_id": guide["id"], "section": "Use"})["section"], obj{"heading": "## Use", "text": "2"})
+	same(t, "the page after changes of parts", m.use(t, "get_page", obj{"page_id": guide["id"]})["body"], "## Setup\n\n1\n\n## Use\n\n2\n")
+	m.refused(t, "invalid", "update_page", obj{"page_id": guide["id"], "edits": []obj{{"old": "3", "new": "4"}}})
+	m.use(t, "delete_item", obj{"kind": "page", "id": guide["id"]})
 	m.use(t, "create_page_comment", obj{"page_id": page["id"], "body": "Good"})
 	same(t, "comments of a page", len(objects(m.use(t, "list_page_comments", obj{"page_id": page["id"]})["comments"])), 1)
 

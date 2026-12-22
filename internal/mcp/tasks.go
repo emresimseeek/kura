@@ -710,13 +710,14 @@ func (t *toolset) tasks() {
 		Title    *string `json:"title,omitempty"`
 		Archived *bool   `json:"archived,omitempty"`
 		Revision *int64  `json:"revision,omitempty" jsonschema:"the one you read; protects changes of others to title and description"`
+		textParts
 		taskFields
 	}
-	add(t, "update_task", changes, "Change one task: any fields in one call, only those given change. Send revision when you rewrite title or description. For the same change on several tasks use update_tasks.",
+	add(t, "update_task", changes, "Change one task: any fields in one call, only those given change. Send revision when you rewrite title or description; edits or section change a part of the description. For the same change on several tasks use update_tasks.",
 		func(ctx context.Context, c *call, in update) (any, error) {
 			return c.update(ctx, in.TaskRef, func(_ service.IssueDetail, p service.Project) (service.IssueInput, error) {
 				input, err := c.input(ctx, p, in.taskFields)
-				input.Title, input.Archived, input.Revision = in.Title, in.Archived, in.Revision
+				input.Title, input.Archived, input.Revision, input.Parts = in.Title, in.Archived, in.Revision, in.change()
 				return input, err
 			})
 		})

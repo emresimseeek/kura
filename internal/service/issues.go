@@ -1017,6 +1017,8 @@ type IssueInput struct {
 	Archived    *bool          `json:"archived,omitempty"`
 	Revision    *int64         `json:"revision,omitempty" doc:"A change of the title or description is refused with 409 when this is not current"`
 	PageID      *string        `json:"page_id,omitempty" doc:"On create, the page this issue was made from"`
+	// Parts changes the description of an issue that exists.
+	Parts TextChange `json:"-"`
 }
 
 func issueTitle(v string) (string, error) {
@@ -1536,6 +1538,9 @@ func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in Issue
 			return err
 		}
 		id = is.ID
+		if in.Description, err = in.Parts.change(is.Description, is.Title, "description", in.Description, in.Revision, is.Revision); err != nil {
+			return err
+		}
 		return s.changeIssue(ctx, q, a, acc, &is, in)
 	})
 	if err != nil {

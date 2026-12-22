@@ -189,3 +189,24 @@ func (o Outline) Statements(first, end int) func(yield func(string) bool) {
 		}
 	}
 }
+
+// ReadHeading takes a heading as somebody names it: by its text, or by its line
+// with the marks before it, which also say the level. Without them it is 0.
+func ReadHeading(name string) (level int, text string) {
+	name = strings.TrimSpace(name)
+	if m := atxRe.FindStringSubmatch(name); m != nil && m[2] != "" {
+		return len(m[1]), plain(atxEnd.ReplaceAllString(m[2], ""))
+	}
+	return 0, plain(name)
+}
+
+// End returns the line where the section of a heading ends: at the next one that
+// is not below it.
+func (o Outline) End(heading int) int {
+	for _, next := range o.Headings[heading+1:] {
+		if next.Level <= o.Headings[heading].Level {
+			return next.First
+		}
+	}
+	return len(o.Lines)
+}

@@ -187,8 +187,22 @@ have to repeat it in your own instructions. Add only what is special to your tea
 
 Write a page when somebody will need it after the task is closed, and ask first whether a page
 already covers it. A page that is no longer true does harm, so correct it as part of
-the work that changed the facts. `update_page` takes the whole text and the `revision` you read, so that
+the work that changed the facts. `update_page` takes the `revision` you read, so that
 you do not write over the changes of others; `list_page_versions` has the earlier ones.
+
+You do not have to send a whole text to change a part of it. `update_page`, and `update_task` for the
+description, take one of these instead:
+
+- `edits`: a list of passages, each with `old` and `new`. Every `old` must stand in the text exactly
+  once, to the letter. All look at the text as you read it, must not overlap, and apply together or not at all.
+- `section`: a `heading` and the `text` that replaces everything below it, smaller headings included.
+  The heading itself stays; to rename it, use `edits`.
+
+`get_page` with `outline` gives only the headings of a long page, and with `section` only what stands
+below one of them. Name a heading by its text, or with its marks, such as `### Setup`, when the same text is
+a heading on two levels. The title is no section, and neither is a line in a code block that looks like a heading.
+When nothing or more than one place fits, the call is refused, says how many there are and which
+headings are near, and changes nothing.
 
 **Releases**
 

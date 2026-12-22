@@ -408,6 +408,8 @@ type PageInput struct {
 	Revision *int64    `json:"revision,omitempty" doc:"Rejects a change of title or body with 409 when it is not current"`
 	Note     *string   `json:"note,omitempty" doc:"Describes this version and keeps it apart from earlier saves"`
 	LabelIDs *[]string `json:"label_ids,omitempty"`
+	// Parts changes the body instead of replacing it.
+	Parts TextChange `json:"-"`
 }
 
 func (in PageInput) apply(p *Page) (err error) {
@@ -594,6 +596,9 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			return errPageDeleted
 		}
 		before := p
+		if in.Body, err = in.Parts.change(p.Body, p.Title, "body", in.Body, in.Revision, p.Revision); err != nil {
+			return err
+		}
 		if err := in.apply(&p); err != nil {
 			return err
 		}

@@ -9,6 +9,9 @@ All notable changes are listed here. The format follows
 ### Added
 
 - Issues can be filtered by what is ready to start, what is blocked and what an agent does with them.
+- Agents can change a part of a page or description, by passages or by the section below a heading, and
+  read only the outline or one section of a page. Nothing is changed when a passage or heading is not
+  found or is there more than once.
 
 ## [1.2.0] - 2026-12-22
 

@@ -123,13 +123,40 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 	return out, nil
 }
 
+// partOfPage is a page without its whole text.
+type partOfPage struct {
+	pageNode
+	SpaceID  string               `json:"space_id"`
+	Revision int64                `json:"revision"`
+	Outline  []string             `json:"outline,omitzero"`
+	Section  *service.TextSection `json:"section,omitempty"`
+}
+
 // written answers a write with the page without its text, which the caller has.
-func written(p service.PageDetail) any {
-	return struct {
-		pageNode
-		SpaceID  string `json:"space_id"`
-		Revision int64  `json:"revision"`
-	}{nodeView(p.PageNode), p.SpaceID, p.Revision}
+func written(p service.PageDetail) partOfPage {
+	return partOfPage{pageNode: nodeView(p.PageNode), SpaceID: p.SpaceID, Revision: p.Revision}
+}
+
+// textParts change a part of a text. Tools that take the whole text embed them.
+type textParts struct {
+	Edits []struct {
+		Old string `json:"old" jsonschema:"must stand in the text exactly once"`
+		New string `json:"new"`
+	} `json:"edits,omitempty" jsonschema:"replace passages, all or none"`
+	Section *struct {
+		Heading string `json:"heading"`
+		Text    string `json:"text"`
+	} `json:"section,omitempty" jsonschema:"new text for all that stands below a heading"`
+}
+
+func (p textParts) change() (c service.TextChange) {
+	for _, e := range p.Edits {
+		c.Edits = append(c.Edits, service.TextEdit{Old: e.Old, New: e.New})
+	}
+	if p.Section != nil {
+		c.Section = &service.TextSection{Heading: p.Section.Heading, Text: p.Section.Text}
+	}
+	return c
 }
 
 type version struct {
@@ -188,13 +215,32 @@ func (t *toolset) pages() {
 			}
 			return map[string]any{"wikis": out}, nil
 		})
-	add(t, "get_page", reads, "Read a wiki page as Markdown, with linked tasks, files and its revision.",
-		func(ctx context.Context, c *call, in onePage) (any, error) {
+	type read struct {
+		onePage
+		Outline bool   `json:"outline,omitempty" jsonschema:"only the headings"`
+		Section string `json:"section,omitempty" jsonschema:"only what stands below this heading"`
+	}
+	add(t, "get_page", reads, "Read a wiki page as Markdown, with linked tasks, files and its revision. Of a long page read the outline, then a section.",
+		func(ctx context.Context, c *call, in read) (any, error) {
 			p, err := c.s.Page(ctx, c.a, in.PageID)
 			if err != nil {
 				return nil, err
 			}
-			return c.page(ctx, p)
+			if !in.Outline && in.Section == "" {
+				return c.page(ctx, p)
+			}
+			part := written(p)
+			if in.Outline {
+				part.Outline = p.Outline()
+			}
+			if in.Section != "" {
+				section, err := p.Section(in.Section)
+				if err != nil {
+					return nil, err
+				}
+				part.Section = &section
+			}
+			return part, nil
 		})
 
 	type create struct {
@@ -242,10 +288,11 @@ func (t *toolset) pages() {
 		Labels   *[]string `json:"labels,omitempty" jsonschema:"names or IDs; replaces the whole set"`
 		Revision *int64    `json:"revision,omitempty" jsonschema:"the one you read; protects changes of others to title and body"`
 		Note     *string   `json:"note,omitempty" jsonschema:"what changed in this version"`
+		textParts
 	}
-	add(t, "update_page", changes, "Change a wiki page, also to keep it true after your work. Read it first and send its revision with the whole new text.",
+	add(t, "update_page", changes, "Change a wiki page, also to keep it true after your work. Read it first and send its revision. Send edits or a section for a part of the text, body only for all of it.",
 		func(ctx context.Context, c *call, in update) (any, error) {
-			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note}
+			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note, Parts: in.change()}
 			if in.Labels != nil {
 				p, err := c.s.Page(ctx, c.a, in.PageID)
 				if err != nil {

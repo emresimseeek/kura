@@ -1121,6 +1121,12 @@ follow the rules of this document and call the same services. `task_id` takes an
   `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
 - `link_page_to_task` takes the link away with `unlink`.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
+- `get_page` takes `outline` and `section` (a heading). It then answers the page without its text, but with
+  `outline: string[]`, the headings with their marks, or `section: {heading, text}`.
+- `update_page` takes one of `body`, `edits: {old, new}[]` (at most 100) and `section: {heading, text}`, and
+  `update_task` one of `description`, `edits` and `section`. All edits apply or none. No match, several
+  matches and edits that overlap are `invalid`. With `revision`, a text that has changed is `stale`. A change of a part
+  makes a new version like any other. Only the tools have these; `PATCH` takes the whole text.
 - `get_project_standards` answers `{enabled, standards: [{type, body, sections: [{heading, required,
   guidance}], required_fields}], page_templates: [{id, name, body, sections}]}`. `required_fields` and
   `missing` use the input names of the tools: `assignee`, `priority`, `due_date`, `start_date`, `estimate`,
