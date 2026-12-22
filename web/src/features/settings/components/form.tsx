@@ -165,7 +165,7 @@ export function CopyBlock({
   const [copied, setCopied] = useState(false);
   return (
     <section aria-labelledby={id} className="grid min-w-0 gap-2">
-      <div className="flex items-end gap-2">
+      <div className={cn("flex gap-2", description ? "items-end" : "items-center")}>
         <div className="min-w-0 flex-1">
           <h3 id={id} className="font-medium">
             {label}
