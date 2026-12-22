@@ -1,4 +1,5 @@
-import { lazy, Suspense } from "react";
+import { lazyRouteComponent } from "@tanstack/react-router";
+import { Suspense } from "react";
 import { t } from "@/i18n";
 import { contentClass, frameClass } from "./frame";
 import { Markdown } from "./markdown-view";
@@ -7,7 +8,9 @@ import type { EditorProps } from "./types";
 export { Markdown } from "./markdown-view";
 export type { EditorProps, EditorSelection } from "./types";
 
-const RichEditor = lazy(() => import("./rich/rich-editor").catch(() => import("./plain-editor")));
+const RichEditor = lazyRouteComponent(() =>
+  import("./rich/rich-editor").catch(() => import("./plain-editor")),
+);
 
 /** The Markdown editor of issues, comments and pages. Its code loads when it is first shown. */
 export function Editor(props: EditorProps) {

@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazyRouteComponent } from "@tanstack/react-router";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { isApiError } from "@/api/client";
 import { type Completion, type Refused, serveCompletions } from "@/api/completion";
 import { errorMessage } from "@/lib/errors";
 
-const CompleteDialog = lazy(() => import("./complete-dialog"));
+const CompleteDialog = lazyRouteComponent(() => import("./complete-dialog"));
 
 interface Waiting extends Completion {
   id: number;

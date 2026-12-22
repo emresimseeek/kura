@@ -46,6 +46,8 @@ All notable changes are listed here. The format follows
 - A key pressed right after picking a card up with the keyboard was lost.
 - Filters lay on top of each other on narrow screens.
 - The command palette says when it finds nothing.
+- After an update, a page that was still open showed an error when an issue was
+  opened there. From now on it loads itself again.
 
 ## [1.0.0] - 2026-12-22
 

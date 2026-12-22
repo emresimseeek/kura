@@ -262,3 +262,18 @@ test("keeps a plain space behind a key that was typed in full", async ({ page, a
   await expect(dialog).toHaveCount(0);
   expect((await read(api, `${project.key}-2`)).description).toBe(`See ${key} first`);
 });
+
+test("opens an issue in a page from before an update", async ({ page, api }) => {
+  const project = await api.createProject();
+  await api.createIssue(project, "Clean the mill");
+  await page.goto(view(project, "board"));
+  await expect(card(page, "Clean the mill")).toBeVisible();
+  // The new version has other scripts. What this page still wants to load is gone.
+  await page.route("**/assets/*.js", (route) => route.fulfill({ status: 404 }));
+  page.once("request", function reloaded(request) {
+    if (request.isNavigationRequest()) void page.unroute("**/assets/*.js");
+    else page.once("request", reloaded);
+  });
+  await card(page, "Clean the mill").click();
+  await expect(page.getByRole("complementary").getByText("Clean the mill").first()).toBeVisible();
+});

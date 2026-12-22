@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { Fragment, lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazyRouteComponent, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { Fragment, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useDuplicateIssue } from "@/api/issue-extras";
 import { issueQuery, useBulkIssues, useUpdateIssue } from "@/api/issues";
@@ -45,7 +45,7 @@ import {
 import type { IssueTask } from "./task";
 
 // Loaded with the first action that asks for something, not with the shell.
-const IssueTaskView = lazy(() => import("./task"));
+const IssueTaskView = lazyRouteComponent(() => import("./task"));
 
 /** The field of an open issue where the list of a change appears. */
 const fields: Record<ChangeAction, string> = {

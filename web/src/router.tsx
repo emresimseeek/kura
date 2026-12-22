@@ -14,7 +14,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { accountQuery } from "@/api/account";
-import { isApiError } from "@/api/client";
+import { ApiError, isApiError } from "@/api/client";
 import { instanceQuery } from "@/api/instance";
 import { queryClient } from "@/api/query-client";
 import type { Account } from "@/api/types";
@@ -603,6 +603,11 @@ const routeTree = rootRoute.addChildren([
 function RouteError({ error, reset }: ErrorComponentProps) {
   const current = useRouter();
   const retry = () => {
+    // A script that failed to load stays failed until the page is loaded again.
+    if (!(error instanceof ApiError)) {
+      window.location.reload();
+      return;
+    }
     reset();
     void current.invalidate();
   };
