@@ -19,6 +19,8 @@ const server = spawn(binary, ["serve"], {
   env: {
     PATH: process.env.PATH,
     HOME: folder,
+    // Not where the browser is: a date taken from the server comes out wrong for some hours.
+    TZ: "America/St_Johns",
     KURA_ADDR: process.env.KURA_ADDR,
     KURA_DATA_DIR: join(folder, "data"),
     KURA_DATABASE_URL: process.env.KURA_E2E_DATABASE_URL ?? "",

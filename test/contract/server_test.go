@@ -182,7 +182,8 @@ func startServer(env map[string]string) (*server, error) {
 		"KURA_TRUST_PROXY": "true",
 		"TZ":               storetest.Zone,
 		// Nothing leaves this machine: only 127.0.0.1 is reached without a proxy,
-		// and nobody listens where this one should be.
+		// and nobody listens where this one should be. Webhooks never use a proxy,
+		// so tests give them an address on 127.0.0.1.
 		"HTTP_PROXY":  "http://127.0.0.1:9",
 		"HTTPS_PROXY": "http://127.0.0.1:9",
 	}

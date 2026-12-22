@@ -43,8 +43,9 @@ PostgreSQL to the Go tests; the contract also needs `KURA_CONTRACT=postgres`.
   `pnpm -C web e2e wiki.spec.ts -g "name" --repeat-each=10`.
 - Tests share the program and the server, so each makes its own data.
 - Nothing leaves the machine. `servicetest.LocalHTTP` fails a test that tries,
-  and `internal/github/githubtest` stands in for GitHub.
-- The server of the tests is in St. John's. "Today" is a question for the time
-  zone of a person, never for the server.
+  and `internal/github/githubtest` stands in for GitHub. Webhooks and mail have
+  connections of their own, which nothing guards: send them to 127.0.0.1.
+- The server of the tests is in St. John's, that of `internal/jobs` in Berlin.
+  "Today" is a question for the time zone of a person, never for the server.
 - Released migrations are pinned in `internal/store/testdata`. `TestUpgrade`
   brings the data of old versions to the present one.

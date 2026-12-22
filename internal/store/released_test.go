@@ -61,7 +61,8 @@ var releases = []struct{ version, migration string }{
 }
 
 // TestUpgrade brings a filled server of each release to the present version. No
-// table may lose or gain a row, and people find everything where it was.
+// table may lose or gain a row, and the main lists show all of theirs. What a
+// migration does to the values in a row needs a test of its own.
 func TestUpgrade(t *testing.T) {
 	for _, r := range releases {
 		for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
