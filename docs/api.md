@@ -695,6 +695,11 @@ SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 - `days` runs from `start_date` to `end_date`, or to the day it closed if that is later, in the
   caller's time zone. `remaining` is the open sum at the end of the day, so issues added
   later raise it, and `null` for days to come. `ideal` falls evenly from `total` to 0.
+- Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
+  the issues that stayed in it.
+- `query` of a filter has the names and text values of the issue list query, for example
+  `{"priority": "urgent,high"}`, and may add `view` and `group_by`. Only the owner can change
+  a filter. A filter with `project_id` is visible to people who can read that project.
 
 ### Releases
 
@@ -730,11 +735,6 @@ curl -fsS https://kura.example.com/api/v1/projects/PROJECT_ID/releases/publish \
   -H "Authorization: Bearer $KURA_KEY" -H "Content-Type: application/json" \
   -d '{"name": "1.4.0", "issue_keys": ["NOVA-12", "NOVA-15"]}'
 ```
-- Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
-  the issues that stayed in it.
-- `query` of a filter has the names and text values of the issue list query, for example
-  `{"priority": "urgent,high"}`, and may add `view` and `group_by`. Only the owner can change
-  a filter. A filter with `project_id` is visible to people who can read that project.
 
 ## Wiki
 

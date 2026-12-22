@@ -14,6 +14,10 @@ All notable changes are listed here. The format follows
 - A project can let finished issues join the next planned release by themselves. This is off until
   someone turns it on.
 - Issues can be filtered by `release_id=none`.
+- A record of what each API key did in the last 30 days: when, which tool or endpoint, about which
+  issue or page, with what result, from which address and program. Only the person the key belongs to
+  can read it, and nothing that was sent or answered is kept. It is in the API for now.
+- Name, projects and expiry of an API key can be changed without a new secret, in the API.
 
 ### Changed
 
