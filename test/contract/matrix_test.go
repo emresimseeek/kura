@@ -810,6 +810,9 @@ func TestPermissions(t *testing.T) {
 	}
 }
 
+// lastUse is noted once a minute, also for a refused request.
+var lastUse = regexp.MustCompile(`"last_(seen|used)_at":\d+`)
+
 func (w *world) try(t *testing.T, e endpoint, p persona, want outcome) {
 	x := w.env(t, p)
 	req := cases[e.key()](x)
@@ -842,7 +845,7 @@ func (w *world) try(t *testing.T, e endpoint, p persona, want outcome) {
 	}
 	if watched {
 		after := w.admin.send(t, "GET", req.watch, nil).want(t, 200).body
-		if !bytes.Equal(before, after) {
+		if !bytes.Equal(lastUse.ReplaceAll(before, nil), lastUse.ReplaceAll(after, nil)) {
 			t.Errorf("%s was refused but changed GET %s", r.sent, req.watch)
 		}
 	}
