@@ -67,6 +67,9 @@ func TestRuns(t *testing.T) {
 				if got := e.runs(is.ID); got != step.want {
 					t.Errorf("%s: after step %d the runs are %q, want %q", name, i+1, got, step.want)
 				}
+				if got, want := e.load(is.ID).RunCount, len(strings.Fields(step.want)); got != want {
+					t.Errorf("%s: after step %d the issue counts %d runs, want %d", name, i+1, got, want)
+				}
 			}
 		}
 	})
