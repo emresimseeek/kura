@@ -730,6 +730,14 @@ export interface IssueLink {
   issue: Issue;
 }
 
+/** A link between two issues of one project. The source blocks or duplicates the target. */
+export interface ProjectLink {
+  id: string;
+  kind: "blocks" | "relates" | "duplicates";
+  source_id: string;
+  target_id: string;
+}
+
 export interface TimeEntry {
   id: string;
   issue_id: string;

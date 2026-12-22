@@ -69,6 +69,13 @@ export const keys = {
     "keys",
     ...issueKeys,
   ],
+  /** The links between the issues of a project. Every change of an issue can change them. */
+  issueLinks: (workspaceId: string, projectId: string) => [
+    "issues",
+    workspaceId,
+    "links",
+    projectId,
+  ],
   /** Takes the ID. Everything below an issue is cached under its ID too. */
   issue: (id: string) => ["issue", id],
   /** For an issue opened by its key. Two workspaces can have the same key. */

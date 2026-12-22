@@ -111,6 +111,8 @@ function refreshAround(
   refresh([...keys.workspace(workspace), "search"]);
   // A page shows its issues.
   refresh(["page"]);
+  // A new link says only that its issues have changed.
+  if (project) refresh(keys.issueLinks(workspace, project));
   if (counted.size > 0) {
     refresh(keys.projects(workspace));
     refresh(["sprint"]);

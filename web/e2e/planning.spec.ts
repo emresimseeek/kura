@@ -295,12 +295,45 @@ test("shows finished issues on the timeline only when asked", async ({ page, api
   await expect(bar("Still roasting")).toBeVisible();
   await expect(bar("Already roasted")).toHaveCount(0);
   // The month in view keeps its name, although its first day is out of sight.
-  const month = new Date().toLocaleDateString("en", { month: "short", year: "numeric" });
-  await expect(page.getByText(month, { exact: true })).toBeInViewport();
+  const month = new Date().toLocaleDateString("en", { month: "long", year: "numeric" });
+  await expect(page.getByText(month, { exact: true }).first()).toBeInViewport();
   await page.getByRole("button", { name: "Display" }).click();
   await page.getByRole("menuitemcheckbox", { name: "Show completed" }).click();
   await page.keyboard.press("Escape");
   await expect(bar("Already roasted")).toBeVisible();
   await page.reload();
   await expect(bar("Already roasted")).toBeVisible();
+});
+
+test("sets dates on the timeline by a click and changes them by the end of the bar", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const { id, key } = await api.createIssue(project, "Repair the roaster");
+  await page.goto(view(project, "timeline"));
+  await expect(page.getByText("No issue has a date yet")).toBeVisible();
+  const days = page.getByRole("button", { name: `Dates of ${key}` }).last();
+  const lane = await days.locator("xpath=ancestor::li").boundingBox();
+  if (!lane) throw new Error("The row is not visible");
+  await page.mouse.click(900, lane.y + lane.height / 2);
+  const bar = page.getByRole("button", { name: /Repair the roaster, / });
+  await expect(bar).toBeVisible();
+  const issue = () => api.get<{ start_date: string; due_date: string }>(`/issues/${id}`);
+  const length = async () => {
+    const { start_date, due_date } = await issue();
+    return (Date.parse(due_date) - Date.parse(start_date)) / 86_400_000 + 1;
+  };
+  await expect.poll(length).toBe(7);
+  const box = await bar.boundingBox();
+  if (!box) throw new Error("The bar is not visible");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width - 3, y);
+  await page.mouse.down();
+  // One day is a seventh of the bar.
+  await page.mouse.move(box.x + box.width - 3 + (box.width / 7) * 3, y, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(length).toBe(10);
+  // The click that ends the drag opens nothing.
+  await expect(page).toHaveURL(view(project, "timeline"));
 });

@@ -1,0 +1,45 @@
+import { persisted } from "@/lib/persisted";
+import type { Row } from "./rows";
+
+// The measures of the timeline in pixels.
+
+export const headHeight = 48;
+export const rowHeight = 40;
+export const introHeight = 168;
+export const barHeight = 28;
+/** So narrow a bar can still be seen and taken. */
+export const narrowestBar = 10;
+
+export const heightOf = (row: Row) => (row.kind === "intro" ? introHeight : rowHeight);
+
+/** Only the first row can have another height. */
+export const topOf = (rows: Row[], index: number) =>
+  index * rowHeight + (index > 0 && rows[0]?.kind === "intro" ? introHeight - rowHeight : 0);
+
+export const namesLimits = { min: 200, max: 560, standard: 360 };
+export const namesStore = persisted<number>("timeline-names", namesLimits.standard);
+
+/** The width of the names in a box: as chosen, but at most half of it, and less on a phone. */
+export function namesWidth(chosen: number, box: number): number {
+  if (box < 576) return Math.round(box * 0.4);
+  const wanted = Number.isFinite(chosen) ? chosen : namesLimits.standard;
+  return Math.round(
+    Math.min(Math.max(wanted, namesLimits.min), namesLimits.max, Math.floor(box / 2)),
+  );
+}
+
+let context: CanvasRenderingContext2D | null | undefined;
+const widths = new Map<string, number>();
+const font = '500 12px "Geist Variable"';
+
+/** How wide the title of a bar is, without asking the page to lay it out. */
+export function titleWidth(text: string): number {
+  const known = widths.get(text);
+  if (known !== undefined) return known;
+  context ??= document.createElement("canvas").getContext("2d");
+  if (!context) return text.length * 6.5;
+  context.font = `${font}, sans-serif`;
+  const width = context.measureText(text).width;
+  if (document.fonts?.check(font)) widths.set(text, width);
+  return width;
+}

@@ -49,6 +49,7 @@ import type {
   IssueTransfer,
   MoveAll,
   ProjectDetail,
+  ProjectLink,
   SavedFilter,
   StoredFile,
   TimeEntry,
@@ -282,6 +283,15 @@ export function useIssue(workspaceId: string, ref: string | undefined) {
     ...issueQuery(workspaceId, ref ?? ""),
     enabled: Boolean(ref),
     placeholderData: () => (ref ? fromLists(queryClient, workspaceId, ref) : undefined),
+  });
+}
+
+/** Which issues of a project block, duplicate or relate to each other. */
+export function useProjectLinks(workspaceId: string, projectId: string) {
+  return useQuery({
+    queryKey: keys.issueLinks(workspaceId, projectId),
+    queryFn: ({ signal }) =>
+      api.get<ProjectLink[]>(`/projects/${projectId}/issue-links`, undefined, signal),
   });
 }
 

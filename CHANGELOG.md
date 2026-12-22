@@ -23,6 +23,10 @@ All notable changes are listed here. The format follows
   `list_tasks` finds them by release, saved filter and time of change.
 - The MCP server tells agents how to work in Kura: what backlog, sprint, release, wiki and
   comments are for, what to do when work starts, ends or is blocked, and to plan new tasks with honest dates.
+- The timeline shows which issue blocks which, for the row under the pointer or always, in red when
+  the blocked one begins too early. The links of a project have an address in the API.
+- Issues without dates stand on the timeline too. A click on the days beside one sets its start and
+  due date, and drawing a bar sets both ends.
 
 ### Changed
 
@@ -43,6 +47,10 @@ All notable changes are listed here. The format follows
   the day. It has a small month to jump with, a list of issues without a date to drag onto a day,
   sprints and releases above their days, and a click on a day creates an issue there. Arrows, T, M
   and W work in it. On a phone the week is a list by day and the month shows one day below it.
+- The timeline is new: titles in a column as wide as you like, days and months above that stay,
+  bars with their title and the progress of what is below them, epics as brackets that fold, an
+  arrow to bars out of sight, and a zoom from weeks to quarters that keeps the day under the pointer
+  in place (Ctrl and the wheel, or two fingers).
 
 ## [1.1.0] - 2026-12-22
 
