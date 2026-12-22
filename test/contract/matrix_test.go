@@ -835,8 +835,9 @@ func TestPermissions(t *testing.T) {
 	}
 }
 
-// lastUse is noted once a minute, also for a refused request.
-var lastUse = regexp.MustCompile(`"last_(seen|used)_at":\d+`)
+// lastUse is noted in the background some time after a call, also after a
+// refused one.
+var lastUse = regexp.MustCompile(`"last_(seen_at|used_at|used_ip|used_via|used_client|action|call)":(\{("(\\.|[^"\\])*"|[^"}])*\}|"[^"]*"|\d+|null)`)
 
 func (w *world) try(t *testing.T, e endpoint, p persona, want outcome) {
 	x := w.env(t, p)

@@ -9,6 +9,10 @@ import { origin, password, slug } from "./env";
 
 export { expect };
 
+/** Waits until nothing on the screen says that it still loads. */
+export const loaded = (page: Page) =>
+  expect(page.locator("[data-slot=skeleton], [aria-busy=true]")).toHaveCount(0);
+
 type Json = Record<string, unknown>;
 export type Project = { id: string; key: string; name: string; space_id: string };
 

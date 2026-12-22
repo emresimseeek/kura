@@ -2,11 +2,8 @@ import type { Page } from "@playwright/test";
 import { findOffEdges, findOffFrame } from "./edges";
 import { slug } from "./env";
 import { guestScreens, screens } from "./screens";
-import { expect, signedOut, test } from "./test";
+import { expect, loaded, signedOut, test } from "./test";
 
-/** Waits until nothing on the screen says that it still loads. */
-const loaded = (page: Page) =>
-  expect(page.locator("[data-slot=skeleton], [aria-busy=true]")).toHaveCount(0);
 const offEdges = (page: Page) => expect.poll(() => page.evaluate(findOffEdges)).toEqual([]);
 const offFrame = (page: Page) => expect.poll(() => page.evaluate(findOffFrame)).toEqual([]);
 

@@ -34,14 +34,14 @@ test("keeps the progress of every sprint and release at one place", async ({ pag
     await page.setViewportSize({ width, height: 900 });
     await page.goto(view(project, "sprints"));
     await expect(page.getByRole("progressbar")).toHaveCount(3);
-    expect(await barsOf(page)).toHaveLength(1);
+    await expect.poll(async () => (await barsOf(page)).length).toBe(1);
     await page.goto(view(project, "releases"));
     if (width === 375) {
       // The columns are words below the name there.
       await expect(page.getByText("0 of 0 done").filter({ visible: true })).toHaveCount(2);
     } else {
       await expect(page.getByRole("progressbar")).toHaveCount(2);
-      expect(await barsOf(page)).toHaveLength(1);
+      await expect.poll(async () => (await barsOf(page)).length).toBe(1);
     }
   }
 });

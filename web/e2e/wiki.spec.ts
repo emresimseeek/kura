@@ -151,11 +151,14 @@ test("nests, moves, trashes and restores pages", async ({ page, api }) => {
   await expect.poll(() => parentOf(brewing.id)).toBe(guide.id);
 
   // The menu of a page is inside the list, however long the title is.
-  const list = await tree(page).boundingBox();
-  const menu = await tree(page)
-    .getByRole("button", { name: "Actions for A long title" })
-    .boundingBox();
-  expect((menu?.x ?? 0) + (menu?.width ?? 0)).toBeLessThan((list?.x ?? 0) + (list?.width ?? 0));
+  const past = () =>
+    tree(page)
+      .getByRole("button", { name: "Actions for A long title" })
+      .evaluate((menu) => {
+        const list = menu.closest("nav")?.getBoundingClientRect().right ?? 0;
+        return menu.getBoundingClientRect().right - list;
+      });
+  await expect.poll(past).toBeLessThan(0);
 
   await tree(page).getByRole("button", { name: "Actions for Guide" }).click();
   await page.getByRole("menuitem", { name: "Move to trash" }).click();

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -220,7 +221,7 @@ func TestOverTime(t *testing.T) {
 				w := &world{t: t, year: 2000 + 28*i, hooks: hooks, log: &bytes.Buffer{}}
 				time.Sleep(time.Until(time.Date(w.year, 1, 2, 12, 0, 0, 0, time.Local)))
 				w.setUp(d)
-				for _, step := range []func(){w.agents, w.retries, w.wakes, w.months, w.clockChange, w.trash} {
+				for _, step := range []func(){w.agents, w.retries, w.wakes, w.months, w.clockChange, w.trash, w.backups} {
 					step()
 				}
 				if strings.Contains(w.log.String(), "level=ERROR") {
@@ -474,5 +475,38 @@ func (w *world) trash() {
 	time.Sleep(time.Hour)
 	if got := there(); got != "page " {
 		w.t.Errorf("after 30 days there is %q", got)
+	}
+}
+
+// backups are written once a night, and the oldest ones go.
+func (w *world) backups() {
+	dir := w.t.TempDir()
+	w.Cfg.BackupDir = dir
+	defer func() { w.Cfg.BackupDir = "" }()
+	name := func(day string) string { return "kura-nightly-" + *w.date(day) + ".tar.gz" }
+	for _, old := range []string{name("06-07"), name("06-08"), name("06-09"), "notes.txt"} {
+		w.ok(os.WriteFile(filepath.Join(dir, old), nil, 0o600))
+	}
+	there := func() (out []string) {
+		w.t.Helper()
+		entries, err := os.ReadDir(dir)
+		w.ok(err)
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	w.watch("06-10 01:30", "06-10 02:45")
+	w.equal("before the time", there(), []string{name("06-07"), name("06-08"), name("06-09"), "notes.txt"})
+	w.watch("06-10 02:50", "06-10 08:00")
+	w.watch("06-10 09:00", "06-10 23:30")
+	w.equal("after the night", there(), []string{name("06-08"), name("06-09"), name("06-10"), "notes.txt"})
+	if n := strings.Count(w.log.String(), "wrote the nightly backup"); n != 1 {
+		w.t.Errorf("wrote %d backups in one night", n)
+	}
+	info, err := os.Stat(filepath.Join(dir, name("06-10")))
+	w.ok(err)
+	if info.Size() == 0 {
+		w.t.Error("the backup is empty")
 	}
 }

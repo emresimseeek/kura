@@ -1,5 +1,5 @@
 import { screens } from "./screens";
-import { expect, test } from "./test";
+import { expect, loaded, test } from "./test";
 
 for (const path of screens) {
   test(`opens ${path}`, async ({ page }) => {
@@ -9,7 +9,7 @@ for (const path of screens) {
     });
     await page.goto(path);
     await expect(page.getByRole("heading", { level: 1 }).first()).toHaveText(/\S/);
-    await page.waitForLoadState("networkidle");
+    await loaded(page);
     expect(refused).toEqual([]);
   });
 }

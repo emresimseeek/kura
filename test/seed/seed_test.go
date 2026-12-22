@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -161,12 +162,18 @@ func TestSeedEmptyServer(t *testing.T) {
 	}
 }
 
+var day = regexp.MustCompile(`\d{4}-\d\d-\d\d`)
+
 func TestSmallIsRepeatable(t *testing.T) {
 	logs := func(seedValue string) []string {
 		f, srv := newFake(t)
 		seed(t, opts(t, srv.URL, "-small", "-seed", seedValue))
 		if len(f.issues) != 3*smallIssues || len(f.sprints) != 4 {
 			t.Errorf("got %d issues and %d sprints", len(f.issues), len(f.sprints))
+		}
+		// Dates are counted from today, and a day can end between two runs.
+		for i, line := range f.issueLog {
+			f.issueLog[i] = day.ReplaceAllString(line, "day")
 		}
 		return f.issueLog
 	}
