@@ -282,7 +282,7 @@ func (t *toolset) standards() {
 		inProject
 		Type string `json:"type,omitempty" jsonschema:"name or ID; all types when not given"`
 	}
-	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, and the page templates. Read it before you write a description or a page. When enabled is false, nothing is checked and it is only a suggestion.",
+	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the text to start from, sections with guidance, required fields, and the page templates. Read it before you write a description or a page. When enabled is false, nothing is checked and it is only a suggestion. Tasks from before for_tasks_created_from are not checked; do not fill them in unasked.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -303,6 +303,7 @@ func (t *toolset) standards() {
 				Body     string        `json:"body"`
 				Sections []sectionView `json:"sections"`
 				Fields   []string      `json:"required_fields"`
+				From     string        `json:"for_tasks_created_from,omitempty"`
 			}
 			standards := []standard{}
 			for _, one := range all {
@@ -314,7 +315,7 @@ func (t *toolset) standards() {
 				if err != nil {
 					return nil, err
 				}
-				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), fields}
+				v := standard{p.Types[i].Name, one.Body, sectionViews(one.Sections), fields, atPtr(one.AsksFrom)}
 				standards = append(standards, v)
 			}
 			templates, err := c.templates(ctx, p.WorkspaceID, p.ID)

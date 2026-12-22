@@ -215,7 +215,8 @@ A standard often asks for nothing but dates: a new task then needs `start_date` 
 `due_date`. Choose them as you would tell a colleague: when the work really starts,
 and the day on which it will be done. Both days count, so a task for one day has the
 same date twice. Move the dates when the plan changes. A standard can hold for new
-tasks only; older ones are then never refused for what they lack.
+tasks only; older ones are then never refused for what they lack, and
+`for_tasks_created_from` in the answers says from when on it holds.
 
 1. `get_project` names what each type requires. Read `get_project_standards` before
    you write a description or page. For each type it has the text to start from (`body`), the sections with their guidance, and

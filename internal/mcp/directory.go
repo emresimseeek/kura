@@ -36,6 +36,8 @@ type named struct {
 	// What the standard of a type asks for, only while standards are on.
 	Sections []string `json:"required_sections,omitempty"`
 	Fields   []string `json:"required_fields,omitempty"`
+	// Tasks created before it are not checked.
+	From string `json:"for_tasks_created_from,omitempty"`
 }
 
 // transition is an allowed change of status. Without From it is one from
@@ -95,6 +97,9 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 			var err error
 			if v.Fields, err = c.inputNames(ctx, d.ID, one.Fields); err != nil {
 				return nil, err
+			}
+			if len(v.Sections)+len(v.Fields) > 0 {
+				v.From = atPtr(one.AsksFrom)
 			}
 		}
 		out.Types = append(out.Types, v)

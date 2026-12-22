@@ -325,10 +325,15 @@ func TestRequiredDates(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		ctx, on := t.Context(), true
 		must(w.UpdateWorkspace(ctx, w.owner, w.ws, service.WorkspaceInput{StandardsEnabled: &on}))(t)
-		must(w.SetProjectStandard(ctx, w.owner, w.p.ID, w.p.Types[1].ID, service.StandardInput{Fields: &[]string{"start_date", "due_date"}}))(t)
+		must(w.SetProjectStandard(ctx, w.owner, w.p.ID, w.p.Types[1].ID, service.StandardInput{Fields: &[]string{"start_date", "due_date"}, NewOnly: &on}))(t)
 		c := connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}})
 		if text, ok := c.call("get_project", map[string]any{"project": "NOVA"}); !ok || !strings.Contains(text, `required_fields\":[\"start_date\",\"due_date\"]`) {
 			t.Errorf("get_project says %s", text)
+		}
+		for _, tool := range []string{"get_project", "get_project_standards"} {
+			if text, ok := c.call(tool, map[string]any{"project": "NOVA"}); !ok || strings.Count(text, "for_tasks_created_from") != 1 {
+				t.Errorf("%s does not say once from when on the dates are required: %s", tool, text)
+			}
 		}
 		fresh := map[string]any{"project": "NOVA", "title": "New"}
 		if text, ok := c.call("create_task", fresh); !ok || !strings.Contains(text, "set start_date, due_date") || !strings.Contains(text, "real estimate") {
