@@ -228,6 +228,8 @@ export const issues: Translation<typeof english> = {
   "create.description": "Projelerinden birinde issue oluştur",
   "create.submit": "Issue oluştur",
   "create.more": "Birden fazla oluştur",
+  "create.moreFields": "Daha fazla alan",
+  "create.fewerFields": "Daha az alan",
   "create.done": "{key} oluşturuldu",
   "create.open": "Aç",
   "create.missing": "Şunları doldur: {names}",

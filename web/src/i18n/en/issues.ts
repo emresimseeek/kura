@@ -248,6 +248,8 @@ export const issues = {
   "create.description": "Create an issue in one of your projects",
   "create.submit": "Create issue",
   "create.more": "Create more",
+  "create.moreFields": "More fields",
+  "create.fewerFields": "Fewer fields",
   "create.done": "{key} created",
   "create.open": "Open",
   "create.missing": "Fill in: {names}",

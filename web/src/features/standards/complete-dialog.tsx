@@ -26,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { UserPicker } from "@/components/user-picker";
 import { ChoiceButton } from "@/features/issues/choice-button";
 import { FieldInput } from "@/features/issues/detail/field-input";
-import { readNumber } from "@/features/issues/detail/parts";
+import { BoxedContext, readNumber } from "@/features/issues/detail/parts";
 import { type Lookup, useLookup } from "@/features/issues/lookup";
 import { LabelPicker, PriorityPicker } from "@/features/issues/property-pickers";
 import { useWorkspace } from "@/features/shell";
@@ -490,7 +490,7 @@ function GapField({
           label={label}
           value={values.assignee_id ?? null}
           onChange={(id) => onChange({ assignee_id: id ?? undefined })}
-          className="w-full"
+          className="w-full border-input"
         />
       );
     case "priority": {
@@ -551,13 +551,15 @@ function GapField({
       const field = project.fields.find((item) => name === `field:${item.id}`);
       if (!field) return null;
       return (
-        <FieldInput
-          editable
-          field={field}
-          value={values.fields?.[field.id]}
-          lookup={lookup}
-          onChange={(value) => onChange({ fields: { ...values.fields, [field.id]: value } })}
-        />
+        <BoxedContext value={true}>
+          <FieldInput
+            editable
+            field={field}
+            value={values.fields?.[field.id]}
+            lookup={lookup}
+            onChange={(value) => onChange({ fields: { ...values.fields, [field.id]: value } })}
+          />
+        </BoxedContext>
       );
     }
   }

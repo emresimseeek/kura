@@ -28,6 +28,9 @@ import { PanelLink } from "../marks";
 export type Surface = "panel" | "page";
 export const SurfaceContext = createContext<Surface>("page");
 
+/** In a form the values of an issue look like its other fields: with a border, on its edges. */
+export const BoxedContext = createContext(false);
+
 /** Leads to another issue without leaving the panel or the page. */
 export function IssueLink({
   issueKey,
@@ -78,6 +81,7 @@ interface ValueProps extends Omit<ComponentProps<typeof Button>, "value"> {
 
 /** The value of a property: a button that opens a picker, or plain text without write access. */
 export function Value({ label, text, icon, editable, children, className, ...props }: ValueProps) {
+  const boxed = use(BoxedContext);
   const shown = text ?? t("common.none");
   const content = children ?? (
     <>
@@ -96,11 +100,12 @@ export function Value({ label, text, icon, editable, children, className, ...pro
   return (
     <Button
       type="button"
-      variant="ghost"
-      edge="start"
+      variant={boxed ? "outline" : "ghost"}
+      edge={boxed ? undefined : "start"}
       aria-label={`${label}: ${shown}`}
       className={cn(
-        "h-auto min-h-8 w-[calc(100%+2*var(--pull))] min-w-0 justify-start py-1 font-normal",
+        "h-auto min-h-8 min-w-0 justify-start py-1 font-normal",
+        boxed ? "w-full border-input" : "w-[calc(100%+2*var(--pull))]",
         className,
       )}
       {...props}
@@ -133,6 +138,7 @@ export function InlineInput({
   placeholder,
   id,
 }: InlineInputProps) {
+  const boxed = use(BoxedContext);
   const [text, setText] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const errorId = useId();
@@ -157,7 +163,11 @@ export function InlineInput({
       aria-describedby={tried && invalid ? errorId : undefined}
       placeholder={placeholder ?? t("common.none")}
       value={text ?? value}
-      className="pull-start w-[calc(100%+2*var(--pull))] border-transparent [--pull:11px] hover:border-input dark:bg-transparent"
+      className={
+        boxed
+          ? undefined
+          : "pull-start w-[calc(100%+2*var(--pull))] border-transparent [--pull:11px] hover:border-input dark:bg-transparent"
+      }
       onChange={(event) => setText(event.target.value)}
       onBlur={finish}
       onKeyDown={(event) => {

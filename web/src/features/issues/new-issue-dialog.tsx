@@ -13,6 +13,7 @@ import type {
   IssueCreate,
   ProjectDetail,
   ProjectStandard,
+  StandardField,
   StandardMissing,
 } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
@@ -49,7 +50,7 @@ import { formatDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { ChoiceButton } from "./choice-button";
 import { FieldInput } from "./detail/field-input";
-import { Property, readNumber } from "./detail/parts";
+import { BoxedContext, Property, readNumber } from "./detail/parts";
 import { RepeatPicker, repeatText } from "./detail/repeat";
 import { useLookup } from "./lookup";
 import type { NewIssueOptions } from "./new-issue";
@@ -75,6 +76,9 @@ const noStandards: ProjectStandard[] = [];
 
 /** The project of the issue that was created last. */
 const lastProject = persisted("new-issue-project", "");
+
+/** Whether the form lists the fields that few issues need. */
+const moreFields = persisted("new-issue-more-fields", false);
 
 export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps) {
   const workspace = useWorkspace();
@@ -138,7 +142,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
                   <Button
                     type="button"
                     variant="outline"
-                    className="min-w-0 font-normal"
+                    className="min-w-0 border-input font-normal"
                     aria-label={`${t("issues.field.project")}: ${shown.project.name}`}
                   >
                     <ProjectIcon project={shown.project} />
@@ -356,6 +360,11 @@ function NewIssueForm({
     );
   };
 
+  const all = moreFields.use();
+  /** Fields that few issues need appear when they are asked for or have a value. */
+  const shows = (name: StandardField, value: string | undefined) =>
+    all || asked.fields.includes(name) || Boolean(value);
+
   /** Files wait in the workspace until the issue that shows them is saved. */
   const { upload } = useDraftUpload(workspace.id);
 
@@ -390,7 +399,7 @@ function NewIssueForm({
               <Button
                 type="button"
                 variant="outline"
-                className="min-w-0 font-normal"
+                className="min-w-0 border-input font-normal"
                 aria-label={`${t("issues.field.type")}: ${type?.name ?? t("common.none")}`}
               >
                 {type && <IssueTypeIcon type={type} decorative />}
@@ -455,6 +464,15 @@ function NewIssueForm({
               }
             />
           </Property>
+          <Property label={t("issues.field.assignee")} field="assignee_id">
+            <UserPicker
+              workspaceId={workspace.id}
+              label={t("issues.field.assignee")}
+              value={values.assignee_id ?? null}
+              onChange={(id) => change({ assignee_id: id ?? undefined })}
+              className="w-full border-input"
+            />
+          </Property>
           <Property label={t("issues.field.priority")} field="priority">
             <PriorityPicker
               value={values.priority ?? "none"}
@@ -467,15 +485,6 @@ function NewIssueForm({
                   <PriorityIcon priority={values.priority ?? "none"} decorative />
                 </ChoiceButton>
               }
-            />
-          </Property>
-          <Property label={t("issues.field.assignee")} field="assignee_id">
-            <UserPicker
-              workspaceId={workspace.id}
-              label={t("issues.field.assignee")}
-              value={values.assignee_id ?? null}
-              onChange={(id) => change({ assignee_id: id ?? undefined })}
-              className="w-full"
             />
           </Property>
           <Property label={t("issues.field.labels")} field="label_ids">
@@ -499,7 +508,7 @@ function NewIssueForm({
               />
             </Property>
           )}
-          {type?.level !== "epic" && (
+          {type?.level !== "epic" && (all || type?.level === "subtask" || values.parent_id) && (
             <Property label={t("issues.field.parent")}>
               <ParentChoice
                 project={project}
@@ -508,66 +517,87 @@ function NewIssueForm({
               />
             </Property>
           )}
-          <Property label={t("issues.field.start")} field="start_date">
-            <DatePicker
-              label={t("issues.field.start")}
-              value={values.start_date ?? null}
-              onChange={(day) => change({ start_date: day ?? undefined })}
-              trigger={
-                <ChoiceButton
-                  label={t("issues.field.start")}
-                  text={values.start_date && formatDay(values.start_date)}
-                />
-              }
-            />
-          </Property>
-          <Property label={t("issues.field.due")} field="due_date">
-            <DatePicker
-              label={t("issues.field.due")}
-              placeholder={t("common.none")}
-              value={values.due_date ?? null}
-              onChange={(day) => change({ due_date: day ?? undefined })}
-              trigger={
-                <ChoiceButton
-                  label={t("issues.field.due")}
-                  text={values.due_date && formatDay(values.due_date)}
-                />
-              }
-            />
-          </Property>
-          <Property label={t("issues.field.repeat")}>
-            <RepeatPicker
-              value={values.recurrence ?? null}
-              onChange={(rule) => change({ recurrence: rule || undefined })}
-              trigger={
-                <ChoiceButton
-                  label={t("issues.field.repeat")}
-                  text={repeatText(values.recurrence ?? null) ?? undefined}
-                />
-              }
-            />
-          </Property>
-          <Property label={t("issues.field.estimate")} field="estimate">
-            <Input
-              inputMode="decimal"
-              aria-label={t("issues.field.estimate")}
-              aria-invalid={estimateInvalid}
-              placeholder={t("common.none")}
-              value={estimate}
-              onChange={(event) => setEstimate(event.target.value)}
-            />
-          </Property>
-          {shownFields.map((field) => (
-            <Property key={field.id} label={field.name} field={`field:${field.id}`}>
-              <FieldInput
-                editable
-                field={field}
-                value={fieldValue(field.id, field.default_value)}
-                lookup={lookup}
-                onChange={(value) => setFields((current) => ({ ...current, [field.id]: value }))}
+          {shows("start_date", values.start_date) && (
+            <Property label={t("issues.field.start")} field="start_date">
+              <DatePicker
+                label={t("issues.field.start")}
+                value={values.start_date ?? null}
+                onChange={(day) => change({ start_date: day ?? undefined })}
+                trigger={
+                  <ChoiceButton
+                    label={t("issues.field.start")}
+                    text={values.start_date && formatDay(values.start_date)}
+                  />
+                }
               />
             </Property>
-          ))}
+          )}
+          {shows("due_date", values.due_date) && (
+            <Property label={t("issues.field.due")} field="due_date">
+              <DatePicker
+                label={t("issues.field.due")}
+                placeholder={t("common.none")}
+                value={values.due_date ?? null}
+                onChange={(day) => change({ due_date: day ?? undefined })}
+                trigger={
+                  <ChoiceButton
+                    label={t("issues.field.due")}
+                    text={values.due_date && formatDay(values.due_date)}
+                  />
+                }
+              />
+            </Property>
+          )}
+          {shows("estimate", estimate) && (
+            <Property label={t("issues.field.estimate")} field="estimate">
+              <Input
+                inputMode="decimal"
+                aria-label={t("issues.field.estimate")}
+                aria-invalid={estimateInvalid}
+                placeholder={t("common.none")}
+                value={estimate}
+                onChange={(event) => setEstimate(event.target.value)}
+              />
+            </Property>
+          )}
+          {(all || values.recurrence) && (
+            <Property label={t("issues.field.repeat")}>
+              <RepeatPicker
+                value={values.recurrence ?? null}
+                onChange={(rule) => change({ recurrence: rule || undefined })}
+                trigger={
+                  <ChoiceButton
+                    label={t("issues.field.repeat")}
+                    text={repeatText(values.recurrence ?? null) ?? undefined}
+                  />
+                }
+              />
+            </Property>
+          )}
+          <BoxedContext value={true}>
+            {shownFields.map((field) => (
+              <Property key={field.id} label={field.name} field={`field:${field.id}`}>
+                <FieldInput
+                  editable
+                  field={field}
+                  value={fieldValue(field.id, field.default_value)}
+                  lookup={lookup}
+                  onChange={(value) => setFields((current) => ({ ...current, [field.id]: value }))}
+                />
+              </Property>
+            ))}
+          </BoxedContext>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            edge="start"
+            aria-expanded={all}
+            className="self-center justify-self-start text-muted-foreground"
+            onClick={() => moreFields.set(!all)}
+          >
+            {t(all ? "issues.create.fewerFields" : "issues.create.moreFields")}
+          </Button>
         </div>
         {tried && (missing.length > 0 || needsParent) && (
           <p role="alert" className="text-destructive">

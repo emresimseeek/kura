@@ -18,7 +18,7 @@ export function ChoiceButton({
       type="button"
       variant="outline"
       aria-label={`${label}: ${shown}`}
-      className={`w-full min-w-0 justify-start font-normal ${text ? "" : "text-muted-foreground"}`}
+      className={`w-full min-w-0 justify-start border-input font-normal ${text ? "" : "text-muted-foreground"}`}
       {...props}
     >
       {children}
