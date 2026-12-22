@@ -19,19 +19,22 @@ export function Runs({ issue, lookup }: { issue: IssueDetail; lookup: Lookup }) 
   }
   const linked = runs.data.some((run) => run.url);
   return (
-    // The rows share the columns, so the lengths and results stand below each other.
-    <ol
-      className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4",
-        linked
-          ? "@xl:grid-cols-[minmax(0,1fr)_repeat(4,auto)]"
-          : "@xl:grid-cols-[minmax(0,1fr)_repeat(3,auto)]",
-      )}
-    >
-      {runs.data.map((run) => (
-        <RunRow key={run.id} run={run} issue={issue} lookup={lookup} />
-      ))}
-    </ol>
+    // Its own width counts, not that of the area, where the facts can stand beside it.
+    <div className="@container">
+      {/* The rows share the columns, so the lengths and results stand below each other. */}
+      <ol
+        className={cn(
+          "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4",
+          linked
+            ? "@xl:grid-cols-[minmax(0,1fr)_repeat(4,auto)]"
+            : "@xl:grid-cols-[minmax(0,1fr)_repeat(3,auto)]",
+        )}
+      >
+        {runs.data.map((run) => (
+          <RunRow key={run.id} run={run} issue={issue} lookup={lookup} />
+        ))}
+      </ol>
+    </div>
   );
 }
 
