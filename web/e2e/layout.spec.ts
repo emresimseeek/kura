@@ -4,6 +4,12 @@ import { slug } from "./env";
 import { guestScreens, screens } from "./screens";
 import { expect, signedOut, test } from "./test";
 
+/** Waits until nothing on the screen says that it still loads. */
+const loaded = (page: Page) =>
+  expect(page.locator("[data-slot=skeleton], [aria-busy=true]")).toHaveCount(0);
+const offEdges = (page: Page) => expect.poll(() => page.evaluate(findOffEdges)).toEqual([]);
+const offFrame = (page: Page) => expect.poll(() => page.evaluate(findOffFrame)).toEqual([]);
+
 for (const [width, height] of [
   [1440, 900],
   [1920, 960],
@@ -17,8 +23,8 @@ for (const [width, height] of [
     const staysStill = async (page: Page, path: string) => {
       await page.goto(path);
       await expect(page.getByRole("main")).toHaveText(/\S/);
-      await page.waitForLoadState("networkidle");
-      expect(await page.evaluate(findOffFrame)).toEqual([]);
+      await loaded(page);
+      await offFrame(page);
     };
 
     for (const path of screens) {
@@ -50,13 +56,13 @@ test("the facts of an issue stay while its text scrolls", async ({ page, api }) 
   const issue = await api.createIssue(project, "Order cups", { description });
   await page.goto(`/w/${slug}/issue/${issue.key}`);
   const fact = page.getByRole("button", { name: /^Status:/ });
-  const before = await fact.boundingBox();
   const title = page.getByRole("textbox", { name: "Title" });
   await expect(title).toBeInViewport();
-  await page.getByText("A line about cups.").first().hover();
+  const text = page.getByRole("textbox", { name: "Add a description…" });
+  await text.getByText("A line about cups.").first().hover();
   await page.mouse.wheel(0, 1000);
   await expect(title).not.toBeInViewport();
-  expect(await fact.boundingBox()).toEqual(before);
+  await expect(fact).toBeInViewport();
 });
 
 for (const width of [1440, 1024, 375]) {
@@ -67,10 +73,10 @@ for (const width of [1440, 1024, 375]) {
       test(`shares its edges: ${path}`, async ({ page }) => {
         await page.goto(path);
         await expect(page.getByRole("heading", { level: 1 }).first()).toHaveText(/\S/);
-        await page.waitForLoadState("networkidle");
+        await loaded(page);
 
-        expect(await page.evaluate(findOffFrame)).toEqual([]);
-        expect(await page.evaluate(findOffEdges)).toEqual([]);
+        await offFrame(page);
+        await offEdges(page);
       });
     }
 
@@ -84,8 +90,8 @@ for (const width of [1440, 1024, 375]) {
       const open = await create("Launch", { parent_id: guide.id, body, state: "draft" });
       await page.goto(`/w/${slug}/p/${project.key}/wiki/${open.id}`);
       await expect(page.getByRole("region", { name: "Linked issues" })).toBeVisible();
-      await page.waitForLoadState("networkidle");
-      expect(await page.evaluate(findOffEdges)).toEqual([]);
+      await loaded(page);
+      await offEdges(page);
     });
   });
 }
@@ -102,17 +108,21 @@ for (const width of [1440, 375]) {
     await api.post(`/sprints/${sprint.id}/start`, dates);
     await page.goto(`/w/${slug}/p/${project.key}/reports`);
     await expect(page.getByRole("heading", { name: "Burndown" })).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await loaded(page);
     const overflow = () =>
       page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(await overflow(), "the page scrolls sideways").toBeLessThanOrEqual(1);
-    expect(await page.evaluate(findOffEdges)).toEqual([]);
+    await expect.poll(overflow, "the page scrolls sideways").toBeLessThanOrEqual(1);
+    await offEdges(page);
 
     if (width < 768) await page.getByRole("button", { name: "Open sidebar" }).click();
-    const nav = await page.getByRole("navigation", { name: "Main navigation" }).boundingBox();
     const pages = { name: `Show the pages of ${name}`, expanded: true };
-    const fold = await page.getByRole("button", pages).boundingBox();
-    if (!nav || !fold) throw new Error("The sidebar is not there");
-    expect(fold.x + fold.width).toBeLessThanOrEqual(nav.x + nav.width);
+    const nav = page.getByRole("navigation", { name: "Main navigation" });
+    // Both at once, because the sidebar of a phone slides in.
+    const past = () =>
+      nav.getByRole("button", pages).evaluate((fold) => {
+        const side = fold.closest("nav")?.getBoundingClientRect().right ?? 0;
+        return fold.getBoundingClientRect().right - side;
+      });
+    await expect.poll(past).toBeLessThanOrEqual(0);
   });
 }

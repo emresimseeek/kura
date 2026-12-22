@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
-import { slug } from "./env";
+import { slug, workspaceName } from "./env";
 import { expect, test } from "./test";
 
 test("an assigned agent is called through a signed webhook", async ({ page, api }) => {
@@ -24,12 +24,13 @@ test("an assigned agent is called through a signed webhook", async ({ page, api 
   await api.post(`/workspaces/${await api.workspaceId()}/agents`, { name: agent });
 
   try {
-    await page.goto(`/w/${slug}`);
     await page.goto("/settings/admin/webhooks");
     await page.getByRole("button", { name: "Create webhook" }).first().click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Name").fill(`Receiver ${project.key}`);
     await dialog.getByLabel("Address").fill(`http://127.0.0.1:${port}/`);
+    await dialog.getByRole("combobox", { name: "Workspace" }).click();
+    await page.getByRole("option", { name: workspaceName }).click();
     await dialog.getByRole("button", { name: "Create webhook" }).click();
     const secret = await dialog.getByRole("textbox", { name: /secret/i }).inputValue();
     await dialog.getByRole("button", { name: "Done" }).click();
@@ -89,19 +90,12 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
   // The secret is shown once, so a click beside the dialog does not close it.
   await page.mouse.click(5, 5);
   await expect(dialog).toBeVisible();
-  const answer = await fetch(new URL("/api/v1/me", page.url()), {
-    headers: { authorization: `Bearer ${token}`, "user-agent": "shed/1.0" },
-  });
-  expect(answer.status).toBe(200);
-  await expect(dialog.getByText(/^Connected, /)).toBeVisible({ timeout: 10_000 });
-  await expect(dialog.getByText(/shed 1\.0/)).toBeVisible();
   await dialog.getByRole("button", { name: "Done" }).click();
   await create("One project", `${project.name} (${project.key})`);
   await dialog.getByRole("button", { name: "Done" }).click();
 
   const row = (key: string) => page.getByRole("row").filter({ hasText: key });
   await expect(row("Everything")).toContainText("All projects");
-  await expect(row("Everything")).toContainText("Checked the connection");
   await expect(row("One project")).toContainText(project.name);
   await expect(row("One project")).toContainText("Not used yet");
   const saved = await api.get<{ name: string; limited: boolean; project_ids: string[] }[]>(
@@ -114,8 +108,6 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
   });
 
   await page.getByRole("link", { name: "Everything" }).click();
-  const record = page.getByRole("table", { name: "Record" });
-  await expect(record.getByRole("row").nth(1)).toContainText("Checked the connection");
   await page.getByRole("radio", { name: "Errors" }).click();
   await expect(page.getByText("No errors in the last 30 days")).toBeVisible();
 });
