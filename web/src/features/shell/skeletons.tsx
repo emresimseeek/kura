@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
 import {
   MainNav,
   NavRowSkeleton,
+  PinnedSkeleton,
   ProjectRows,
   ProjectRowsSkeleton,
   projectsHead,
@@ -60,6 +61,7 @@ export function SidebarSkeleton() {
       </div>
       <SidebarNav label={t("common.nav.main")}>
         <MainNav slug={slug} wiki={workspace && canManageWorkspace(workspace) ? true : undefined} />
+        <PinnedSkeleton slug={slug} />
         <section className="mt-4">
           <div className={projectsHead}>
             <h2 className="font-medium text-muted-foreground text-xs">

@@ -32,6 +32,7 @@ import { projectViews } from "./project-views";
  */
 
 export const sidebarHead = "flex h-11 shrink-0 items-center gap-1 px-5";
+/** Above the pinned filters and the projects. */
 export const projectsHead = "mb-0.5 flex h-7 items-center px-2";
 export const sidebarFoot = "mx-3 grid shrink-0 gap-0.5 border-t py-3";
 
@@ -135,6 +136,26 @@ export function ProjectRows({ slug, projects, isPinOpen = false }: ProjectRowsPr
         <ProjectItem key={project.id} slug={slug} project={project} isPinOpen={isPinOpen} />
       ))}
     </ul>
+  );
+}
+
+/** How many filters were pinned last time, by workspace. It keeps their place before they are known. */
+export const pinnedBefore = persisted<Record<string, number>>("pinned", {});
+
+export function PinnedSkeleton({ slug }: { slug: string }) {
+  const count = pinnedBefore.use()[slug] ?? 0;
+  if (count === 0) return null;
+  return (
+    <div className="mt-4">
+      <div className={projectsHead}>
+        <h2 className="font-medium text-muted-foreground text-xs">{t("common.nav.pinned")}</h2>
+      </div>
+      <div className="grid gap-0.5">
+        {range(count).map((row) => (
+          <NavRowSkeleton key={row} width={128 - (row % 3) * 24} />
+        ))}
+      </div>
+    </div>
   );
 }
 

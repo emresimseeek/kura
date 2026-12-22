@@ -1,6 +1,6 @@
 import { Link, useLocation, useSearch } from "@tanstack/react-router";
 import { Bookmark, Pencil } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { usePinnedFilters } from "@/api/issues";
 import { useProjects } from "@/api/projects";
 import type { PinnedFilter, Project } from "@/api/types";
@@ -9,6 +9,7 @@ import { ProjectIcon } from "@/components/project-icon";
 import { filterText, pinnedFilters } from "@/features/issues/filter-values";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
+import { PinnedSkeleton, pinnedBefore, projectsHead } from "./main-nav";
 import { navItem } from "./nav-item";
 import { useWorkspace } from "./scope";
 
@@ -49,13 +50,24 @@ export function useIsPinOpen(): boolean {
 
 /** Saved filters that the person keeps at hand, each with the number of issues it finds. */
 export function PinnedList() {
+  const { id, slug } = useWorkspace();
+  const filters = usePinnedFilters(id);
+  const projects = useProjects(id);
   const pins = usePins();
   const [editing, setEditing] = useState(false);
+  const count = filters.data && projects.data ? pins.length : undefined;
+  useEffect(() => {
+    const before = pinnedBefore.get();
+    if (count !== undefined && count !== (before[slug] ?? 0)) {
+      pinnedBefore.set({ ...before, [slug]: count });
+    }
+  }, [slug, count]);
+  if (filters.isPending || projects.isPending) return <PinnedSkeleton slug={slug} />;
   if (pins.length === 0 && !editing) return null;
 
   return (
     <section aria-label={t("common.nav.pinned")} className="mt-4">
-      <div className="mb-0.5 flex h-7 items-center px-2">
+      <div className={projectsHead}>
         <h2 className="font-medium text-muted-foreground text-xs">{t("common.nav.pinned")}</h2>
         <IconButton
           size="icon-xs"
