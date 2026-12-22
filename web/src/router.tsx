@@ -71,6 +71,7 @@ import {
   PreferencesScreenSkeleton,
   ProfileScreenSkeleton,
   ProjectAccessScreenSkeleton,
+  ProjectAgentsScreenSkeleton,
   ProjectFieldsScreenSkeleton,
   ProjectGeneralScreenSkeleton,
   ProjectReleasesScreenSkeleton,
@@ -674,7 +675,7 @@ const projectAccessRoute = createRoute({
 const projectAgentsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/agents",
-  component: screen(() => import("@/features/settings/routes/project-agents")),
+  ...screen(ProjectAgentsScreenSkeleton, () => import("@/features/settings/routes/project-agents")),
 });
 
 const projectWorkflowRoute = createRoute({

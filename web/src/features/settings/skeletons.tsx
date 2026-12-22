@@ -4,6 +4,7 @@ import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
+import { limits } from "@/api/limits";
 import { canManageProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
 import { canManageWorkspace, canWriteWorkspace, workspacesQuery } from "@/api/workspaces";
@@ -38,6 +39,7 @@ import { TransferSkeleton } from "@/features/planning/skeletons";
 import { lastWorkspace, useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
 import { SidebarNav } from "@/features/shell/sidebar-nav";
 import { t } from "@/i18n";
+import { formatNumber } from "@/lib/format";
 import { accents, codeFonts, fonts, grounds, modes } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 import { AgentsHint } from "./components/agents-hint";
@@ -81,6 +83,7 @@ import {
 } from "./menu-group";
 import { accountPages, adminPages } from "./nav";
 import { SettingsPage } from "./settings-page";
+import { offNote } from "./standards/off-note";
 
 /*
  * The pages of the settings while they load. Below a list whose length is not known yet nothing
@@ -135,13 +138,18 @@ function FieldSkeleton({
 }: {
   label: string;
   description?: ReactNode;
-  tall?: boolean;
+  /** For a text of several lines: true, or its least height. */
+  tall?: boolean | string;
 }) {
   return (
     <Field inert>
       <FieldLabel>{label}</FieldLabel>
       <div className="relative">
-        {tall ? <Textarea readOnly /> : <Input readOnly />}
+        {tall ? (
+          <Textarea readOnly className={tall === true ? undefined : tall} />
+        ) : (
+          <Input readOnly />
+        )}
         <Waiting className={cn("absolute inset-x-2.75", tall ? "top-2.25" : "top-1.5")}>
           <Line width="35%" />
         </Waiting>
@@ -762,12 +770,16 @@ export function WorkspaceStandardsScreenSkeleton() {
         label={t("standards.switch.workspace")}
         description={t("standards.switch.workspaceHint")}
       />
+      <SwitchSkeleton
+        label={t("standards.dates.label")}
+        description={`${t("standards.dates.hint")} ${t("standards.dates.every")}`}
+      />
       <Section
         title={t("standards.list.title")}
         description={
           <>
             {t("standards.list.workspaceHint")}
-            {workspace?.standards_enabled === false && ` ${t("standards.switch.offNote")}`}
+            {workspace && !workspace.standards_enabled && ` ${offNote(workspace)}`}
           </>
         }
       >
@@ -834,9 +846,47 @@ export function ProjectGeneralScreenSkeleton() {
           <Button>{t("settings.project.save")}</Button>
         </div>
       </div>
+    </SettingsPage>
+  );
+}
+
+export function ProjectAgentsScreenSkeleton() {
+  const limit = formatNumber(limits.agentText);
+  return (
+    <SettingsPage title={t("settings.page.forAgents")} description={readOnly(useManagesProject())}>
+      <div className="grid gap-4">
+        <FieldSkeleton
+          tall="min-h-60"
+          label={t("settings.agentText.label")}
+          description={
+            <>
+              {t("settings.agentText.hint")}{" "}
+              {/* Keeps the place of the length, which can begin a line of its own. */}
+              <span className="invisible whitespace-nowrap tabular-nums">
+                {t("settings.agentText.length", { used: limit, limit })}
+              </span>
+            </>
+          }
+        />
+        <div>
+          <Button disabled>{t("settings.agentText.save")}</Button>
+        </div>
+      </div>
       <SwitchSkeleton
         label={t("settings.project.approval")}
         description={t("settings.project.approvalHint")}
+      />
+      <ChoiceFieldSkeleton
+        label={t("settings.quiet.after")}
+        description={t("settings.quiet.afterHint")}
+      />
+      <SwitchSkeleton
+        label={t("settings.quiet.takeBack")}
+        description={
+          <Blank className="shrink">
+            {t("settings.quiet.takeBackHint", { time: t("settings.quiet.hours", { count: 2 }) })}
+          </Blank>
+        }
       />
     </SettingsPage>
   );
@@ -989,7 +1039,7 @@ export function ProjectStandardsScreenSkeleton() {
         description={
           <>
             {t("standards.list.projectHint")}
-            {project?.standards_enabled === false && ` ${t("standards.switch.offNote")}`}
+            {project && !project.standards_enabled && ` ${offNote(project)}`}
           </>
         }
       >

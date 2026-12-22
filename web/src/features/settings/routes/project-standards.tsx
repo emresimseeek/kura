@@ -26,8 +26,9 @@ import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 import { StandardsSkeleton } from "../skeletons";
 import { DatesSwitch } from "../standards/dates-switch";
+import { offNote } from "../standards/off-note";
 import { StandardForm } from "../standards/standard-form";
-import { offNote, PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
+import { PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
 import { TurnOnDialog } from "../standards/turn-on-dialog";
 
 interface TypeStandard {

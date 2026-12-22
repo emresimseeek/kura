@@ -73,6 +73,8 @@ import {
   toolbarSearchClass,
 } from "./toolbar-classes";
 import {
+  allGroup,
+  allGroupings,
   backlogWithout,
   boardLaneBy,
   boardLanes,
@@ -82,8 +84,6 @@ import {
   listGroup,
   listGroupings,
   listNested,
-  allGroup,
-  allGroupings,
   ownGroup,
   ownGroupings,
   ownWithout,
@@ -398,7 +398,10 @@ export function BoardSkeleton({
   columns: which = "board",
   laneBy = known(boardLaneBy.get(), boardLanes),
 }: {
-  project?: Pick<Project, "id" | "sprints_enabled" | "standards_enabled" | "dates_from" | "statuses">;
+  project?: Pick<
+    Project,
+    "id" | "sprints_enabled" | "standards_enabled" | "dates_from" | "statuses"
+  >;
   statuses?: Status[];
   /** Whether the columns offer a new issue. */
   create?: boolean;
