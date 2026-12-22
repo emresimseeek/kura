@@ -936,7 +936,7 @@ type IssueInput struct {
 }
 
 func issueTitle(v string) (string, error) {
-	return text("Title", strings.Join(strings.Fields(v), " "), 1, 300)
+	return line("Title", strings.Join(strings.Fields(v), " "), 1, 300)
 }
 
 // editIssue applies the plain fields of in to is and checks the rules. isNew
@@ -1685,7 +1685,7 @@ func issueURLs(ctx context.Context, q *store.Q, issueID string) ([]IssueURL, err
 
 func (u *IssueURL) apply(in IssueURLChange) (err error) {
 	if in.Title != nil {
-		if u.Title, err = text("Title", *in.Title, 0, 300); err != nil {
+		if u.Title, err = line("Title", *in.Title, 0, 300); err != nil {
 			return err
 		}
 	}

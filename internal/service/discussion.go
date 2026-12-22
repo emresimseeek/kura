@@ -328,7 +328,7 @@ func (s *Service) saveFile(ctx context.Context, name string, r io.Reader) (File,
 		}
 		return r
 	}, strings.ToValidUTF8(name, ""))
-	name, err := text("File name", name, 1, 255)
+	name, err := line("File name", name, 1, 255)
 	if err != nil {
 		return File{}, err
 	}
@@ -589,7 +589,7 @@ const labelTaken = "This workspace already has a label with this name"
 
 func (in LabelInput) apply(l *Label) (err error) {
 	if in.Name != nil {
-		if l.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+		if l.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}

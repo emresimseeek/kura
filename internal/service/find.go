@@ -35,7 +35,7 @@ const maxFilterQuery = 20_000
 
 func (in FilterInput) apply(f *SavedFilter) (err error) {
 	if in.Name != nil {
-		if f.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+		if f.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}

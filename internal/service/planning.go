@@ -75,7 +75,7 @@ func (s *Service) sprint(ctx context.Context, q *store.Q, a Actor, id string, ne
 
 func (in SprintInput) apply(sp *Sprint) (err error) {
 	if in.Name != nil {
-		if sp.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+		if sp.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}
@@ -353,7 +353,7 @@ const releaseTaken = "A release with this name already exists"
 
 func (in ReleaseInput) apply(r *Release) (err error) {
 	if in.Name != nil {
-		if r.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+		if r.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}

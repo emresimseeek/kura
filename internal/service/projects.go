@@ -218,7 +218,7 @@ func projectKey(value string) (string, error) {
 
 func (in ProjectInput) apply(p *Project) (err error) {
 	if in.Name != nil {
-		if p.Name, err = text("Project name", *in.Name, 1, 80); err != nil {
+		if p.Name, err = line("Project name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}
@@ -859,7 +859,7 @@ type StatusInput struct {
 
 func (in StatusInput) apply(st *Status) (err error) {
 	if in.Name != nil {
-		if st.Name, err = text("Status name", *in.Name, 1, 40); err != nil {
+		if st.Name, err = line("Status name", *in.Name, 1, 40); err != nil {
 			return err
 		}
 	}
@@ -1081,7 +1081,7 @@ type TypeInput struct {
 
 func (in TypeInput) apply(t *IssueType) (err error) {
 	if in.Name != nil {
-		if t.Name, err = text("Type name", *in.Name, 1, 40); err != nil {
+		if t.Name, err = line("Type name", *in.Name, 1, 40); err != nil {
 			return err
 		}
 	}
@@ -1328,7 +1328,7 @@ func (f *CustomField) decode() {
 
 func (in FieldInput) apply(f *CustomField) (err error) {
 	if in.Name != nil {
-		if f.Name, err = text("Field name", *in.Name, 1, 60); err != nil {
+		if f.Name, err = line("Field name", *in.Name, 1, 60); err != nil {
 			return err
 		}
 	}

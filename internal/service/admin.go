@@ -146,7 +146,7 @@ func (s *Service) AdminUpdateUser(ctx context.Context, a Actor, id string, in Ad
 			return invalid("An agent has no email address and cannot be an administrator")
 		}
 		if in.Name != nil {
-			if u.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+			if u.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 				return err
 			}
 		}
@@ -543,7 +543,7 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 	err := s.adminTx(ctx, a, func(q *store.Q) error {
 		values := map[string]any{}
 		if in.Name != nil {
-			name, err := text("Name", *in.Name, 0, 80)
+			name, err := line("Name", *in.Name, 0, 80)
 			if err != nil {
 				return err
 			}

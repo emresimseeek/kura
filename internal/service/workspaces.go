@@ -81,7 +81,7 @@ func createWorkspace(ctx context.Context, q *store.Q, ownerID, name string) (Wor
 	now := store.Now()
 	w := Workspace{ID: store.NewID(), Role: "owner", CreatedAt: now, UpdatedAt: now}
 	var err error
-	if w.Name, err = text("Workspace name", name, 1, 80); err != nil {
+	if w.Name, err = line("Workspace name", name, 1, 80); err != nil {
 		return w, err
 	}
 	// Leaves room for a number within the 40 characters of a slug.
@@ -130,7 +130,7 @@ type WorkspaceInput struct {
 
 func (in WorkspaceInput) apply(w *Workspace) (err error) {
 	if in.Name != nil {
-		if w.Name, err = text("Workspace name", *in.Name, 1, 80); err != nil {
+		if w.Name, err = line("Workspace name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}
@@ -655,7 +655,7 @@ func (s *Service) CreateAgent(ctx context.Context, a Actor, workspaceID, name st
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
 		}
-		name, err := text("Name", name, 1, 80)
+		name, err := line("Name", name, 1, 80)
 		if err != nil {
 			return err
 		}
@@ -686,7 +686,7 @@ func (s *Service) RenameAgent(ctx context.Context, a Actor, id, name string) (Us
 		if id == "" || id == a.UserID {
 			return errNotFound
 		}
-		name, err := text("Name", name, 1, 80)
+		name, err := line("Name", name, 1, 80)
 		if err != nil {
 			return err
 		}

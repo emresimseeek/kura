@@ -398,7 +398,7 @@ type PageInput struct {
 
 func (in PageInput) apply(p *Page) (err error) {
 	if in.Title != nil {
-		if p.Title, err = text("Title", strings.Join(strings.Fields(*in.Title), " "), 1, 300); err != nil {
+		if p.Title, err = line("Title", strings.Join(strings.Fields(*in.Title), " "), 1, 300); err != nil {
 			return err
 		}
 	}
@@ -1112,7 +1112,7 @@ type TemplateInput struct {
 
 func (in TemplateInput) apply(t *Template) (err error) {
 	if in.Name != nil {
-		if t.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+		if t.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}

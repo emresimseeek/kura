@@ -1254,7 +1254,7 @@ func (m *importer) labels(ctx context.Context) error {
 		return err
 	}
 	for _, src := range m.d.Labels {
-		name, err := text("Label name", src.Name, 1, 80)
+		name, err := line("Label name", src.Name, 1, 80)
 		if err != nil {
 			return err
 		}
@@ -1285,7 +1285,7 @@ func (m *importer) planning(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if sp.Name, err = text("Sprint name", sp.Name, 1, 80); err != nil {
+		if sp.Name, err = line("Sprint name", sp.Name, 1, 80); err != nil {
 			return err
 		}
 		if sp.Goal, err = body(sp.Goal); err != nil {
@@ -1307,7 +1307,7 @@ func (m *importer) planning(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if r.Name, err = text("Release name", r.Name, 1, 80); err != nil {
+		if r.Name, err = line("Release name", r.Name, 1, 80); err != nil {
 			return err
 		}
 		if r.Notes, err = body(r.Notes); err != nil {
@@ -1371,7 +1371,7 @@ func (m *importer) issues(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if title, err = text("Title", title, 1, 300); err != nil {
+		if title, err = line("Title", title, 1, 300); err != nil {
 			return err
 		}
 		desc, err := m.text(is.Description)
@@ -1519,7 +1519,7 @@ func (m *importer) pages(ctx context.Context) error {
 	bodies := map[string]string{}
 	for _, p := range m.d.Pages {
 		id := m.ids[p.ID]
-		title, err := text("Title", p.Title, 1, 300)
+		title, err := line("Title", p.Title, 1, 300)
 		if err != nil {
 			return err
 		}
@@ -1559,7 +1559,7 @@ func (m *importer) pages(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			oldTitle, err := text("Title", r.Title, 1, 300)
+			oldTitle, err := line("Title", r.Title, 1, 300)
 			if err != nil {
 				return err
 			}

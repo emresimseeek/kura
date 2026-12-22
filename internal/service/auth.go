@@ -169,7 +169,7 @@ func createUser(ctx context.Context, q *store.Q, in newUser) (User, error) {
 	now := store.Now()
 	u := User{ID: store.NewID(), Kind: "human", Locale: "en", TimeZone: "UTC", IsAdmin: in.Admin, CreatedAt: now, UpdatedAt: now}
 	var err error
-	if u.Name, err = text("Name", in.Name, 1, 80); err != nil {
+	if u.Name, err = line("Name", in.Name, 1, 80); err != nil {
 		return u, err
 	}
 	email, err := normalEmail(in.Email)
@@ -472,7 +472,7 @@ func (s *Service) UpdateMe(ctx context.Context, a Actor, in ProfileInput) (Accou
 			return err
 		}
 		if in.Name != nil {
-			if u.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+			if u.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 				return err
 			}
 		}
@@ -968,7 +968,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		return k, "", invalid("The key would already be expired")
 	}
 	var err error
-	if k.Name, err = text("Name", in.Name, 1, 60); err != nil {
+	if k.Name, err = line("Name", in.Name, 1, 60); err != nil {
 		return k, "", err
 	}
 	if len(in.Scopes) == 0 {

@@ -238,7 +238,7 @@ var standardFields = map[string]string{"assignee_id": "assignee", "priority": "p
 // custom field with this name later, so it does not have to exist.
 func workspaceField(name string) (string, error) {
 	if custom, ok := strings.CutPrefix(name, fieldPrefix); ok {
-		custom, err := text("Field name", custom, 1, 60)
+		custom, err := line("Field name", custom, 1, 60)
 		return fieldPrefix + custom, err
 	}
 	if standardFields[name] == "" {
@@ -958,7 +958,7 @@ const standardTaken = "This workspace already has a standard for a type with thi
 // apply also changes the name of the type.
 func (in WorkspaceStandardInput) apply(r *standardRow) error {
 	if in.TypeName != nil {
-		name, err := text("Type name", *in.TypeName, 1, 40)
+		name, err := line("Type name", *in.TypeName, 1, 40)
 		if err != nil {
 			return err
 		}

@@ -69,7 +69,7 @@ func (s *Service) Webhooks(ctx context.Context, a Actor) ([]Webhook, error) {
 // applyWebhook checks in and puts it into w.
 func (s *Service) applyWebhook(ctx context.Context, q *store.Q, w *Webhook, in WebhookInput) (err error) {
 	if in.Name != nil {
-		if w.Name, err = text("Name", *in.Name, 1, 80); err != nil {
+		if w.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 			return err
 		}
 	}

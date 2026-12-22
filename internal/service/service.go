@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/emresimseeek/kura/internal/config"
@@ -175,6 +176,20 @@ func text(field, value string, minLen, maxLen int) (string, error) {
 		return "", invalid(field + " is too long")
 	}
 	return value, nil
+}
+
+// line is text for a name, which stays on one line and in its own direction
+// wherever it is shown: in mails, lists and names of downloads.
+func line(field, value string, minLen, maxLen int) (string, error) {
+	return text(field, strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r), r == '\u2028', r == '\u2029':
+			return ' '
+		case r >= '\u202a' && r <= '\u202e', r >= '\u2066' && r <= '\u2069':
+			return -1
+		}
+		return r
+	}, value), minLen, maxLen)
 }
 
 const maxBody = 500_000
