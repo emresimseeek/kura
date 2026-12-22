@@ -805,7 +805,7 @@ export interface IssueList {
 /** At most 500 IDs. */
 export type BulkIssues = { ids: string[] } & (
   | { change: Omit<IssueInput, "title" | "description" | "revision" | "page_id"> }
-  | { action: "delete" | "archive" }
+  | { action: "delete" | "restore" | "archive" }
 );
 
 export interface BulkResult {

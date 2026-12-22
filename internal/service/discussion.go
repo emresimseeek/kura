@@ -1102,7 +1102,7 @@ func (s *Service) DeleteTime(ctx context.Context, a Actor, id string) error {
 type BulkInput struct {
 	IDs    []string    `json:"ids" minItems:"1" maxItems:"500"`
 	Change *IssueInput `json:"change,omitempty"`
-	Action string      `json:"action,omitempty" enum:"delete,archive"`
+	Action string      `json:"action,omitempty" enum:"delete,restore,archive"`
 }
 
 type BulkFailure struct {
@@ -1138,7 +1138,7 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 	case in.Action == "archive":
 		archived := true
 		change.Archived = &archived
-	case in.Action == "delete":
+	case in.Action == "delete", in.Action == "restore":
 	case in.Action != "":
 		return out, invalid("Unknown action")
 	default:
@@ -1147,8 +1147,9 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 			return out, invalid("The title, description, revision, page and handover note cannot be changed in bulk")
 		}
 	}
-	if in.Action == "delete" {
-		// Parents first: chosen subtasks go to the trash with them, not on their own.
+	if in.Action == "delete" || in.Action == "restore" {
+		// Parents first: chosen subtasks go to the trash with them, not on their
+		// own, and come back only when the parent is there.
 		var subtasks []string
 		if err := s.DB.Q().SelectIn(ctx, &subtasks, `SELECT i.id FROM issues i JOIN issue_types t ON t.id = i.type_id
 			WHERE t.level = 'subtask' AND i.id IN (?)`, in.IDs); err != nil {
@@ -1167,9 +1168,12 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 		}
 		seen[id] = true
 		var err error
-		if in.Action == "delete" {
+		switch in.Action {
+		case "delete":
 			err = s.DeleteIssue(ctx, a, id, false)
-		} else {
+		case "restore":
+			_, err = s.RestoreIssue(ctx, a, id)
+		default:
 			err = s.DB.Tx(ctx, func(q *store.Q) error {
 				is, acc, err := s.issueToChange(ctx, q, a, id, change)
 				if err != nil {

@@ -198,6 +198,10 @@ export const issues = {
     one: "Move {count} issue to the trash?",
     other: "Move {count} issues to the trash?",
   },
+  "bulk.trashed": {
+    one: "{count} issue is in the trash",
+    other: "{count} issues are in the trash",
+  },
 
   "bulk.datesTitle": { one: "Dates of {count} issue", other: "Dates of {count} issues" },
   "bulk.datesChoose": "What you choose here holds for all of them.",

@@ -10,7 +10,7 @@ import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ChangePicker, type IssueChange } from "./actions/change-picker";
 import { type ChangeAction, sharedProject } from "./actions/list";
-import { reportFailed } from "./bulk-result";
+import { reportFailed, useTrashIssues } from "./bulk-result";
 import type { Lookup } from "./lookup";
 import type { Selection } from "./selection";
 import { type When, whenOf } from "./when";
@@ -27,6 +27,7 @@ export function BulkBar({
   className?: string;
 }) {
   const bulk = useBulkIssues();
+  const trash = useTrashIssues();
   const [deleting, setDeleting] = useState(false);
   const [dating, setDating] = useState(false);
   const issues = selection.issues.filter(lookup.canWrite);
@@ -112,7 +113,7 @@ export function BulkBar({
         title={t("issues.bulk.trashTitle", { count: ids.length })}
         description={t("issues.trash.description")}
         confirmLabel={t("issues.action.trash")}
-        onConfirm={() => run({ ids, action: "delete" })}
+        onConfirm={() => trash(ids)}
       />
       <DatesDialog
         issues={issues}

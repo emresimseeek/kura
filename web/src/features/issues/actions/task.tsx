@@ -7,7 +7,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { reportFailed } from "../bulk-result";
+import { reportFailed, useTrashIssues } from "../bulk-result";
 import { ChangePicker, type IssueChange } from "./change-picker";
 import { followIssue } from "./current";
 import { type ChangeAction, sharedProject } from "./list";
@@ -132,7 +132,7 @@ function TrashDialog({
 }) {
   const remove = useDeleteIssue();
   const restore = useRestoreIssue();
-  const bulk = useBulkIssues();
+  const trashAll = useTrashIssues();
   const trashed = useRef(false);
   const [first] = issues;
   if (!first) return null;
@@ -141,7 +141,7 @@ function TrashDialog({
   const trash = async () => {
     followIssue(first.id);
     if (count > 1) {
-      reportFailed(await bulk.mutateAsync({ ids: issues.map(({ id }) => id), action: "delete" }));
+      await trashAll(issues.map(({ id }) => id));
     } else {
       await remove.mutateAsync({ id: first.id });
       toast.success(t("issues.trash.done", { key: first.key }), {

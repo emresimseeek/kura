@@ -192,6 +192,7 @@ export const issues: Translation<typeof english> = {
   "bulk.clear": "Seçimi kaldır",
   "bulk.failed": "{count} issue değiştirilemedi. {detail}",
   "bulk.trashTitle": "{count} issue çöp kutusuna taşınsın mı?",
+  "bulk.trashed": "{count} issue çöp kutusuna taşındı",
 
   "bulk.datesTitle": "{count} issue için tarihler",
   "bulk.datesChoose": "Burada seçtiğin, hepsi için geçerli olur.",

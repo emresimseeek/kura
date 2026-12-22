@@ -553,7 +553,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 | POST `/issues/{issue}/restore` | | Issue |
 | POST `/issues/{issue}/transfer` | `{project_id, status_id?, type_id?}` | Issue |
 | POST `/issues/{issue}/duplicate` | `{title?}` | IssueDetail |
-| POST `/issues/bulk` | `{ids, change: IssueInput}` or `{ids, action: "delete"\|"archive"}` | `{changed, failed: [{id, code, detail, missing?}]}` |
+| POST `/issues/bulk` | `{ids, change: IssueInput}` or `{ids, action: "delete"\|"restore"\|"archive"}` | `{changed, failed: [{id, code, detail, missing?}]}` |
 | POST `/projects/{id}/issues/archive-done` | `{status_id?, resolved_before?}` | as bulk |
 | POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id}` | as bulk |
 | POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target}`, target an ID or key | IssueLink |

@@ -213,6 +213,10 @@ func TestBulk(t *testing.T) {
 	if c.getIssue(t, one)["archived_at"] == nil || c.getIssue(t, two)["deleted_at"] == nil {
 		t.Error("bulk did not archive or delete")
 	}
+	same(t, "restored", num(bulk(c, obj{"ids": []string{two}, "action": "restore"}), "changed"), 1)
+	if c.getIssue(t, two)["deleted_at"] != nil {
+		t.Error("bulk did not restore")
+	}
 
 	// The two that take a whole project.
 	p = w.newProject(t, nil)
