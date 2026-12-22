@@ -5,7 +5,7 @@ import { api } from "@/api/client";
 import { keys } from "@/api/keys";
 import type { Account, InvitationPreview, Workspace } from "@/api/types";
 import { useAction } from "@/api/use-action";
-import { ErrorState, FormError } from "@/components/error-state";
+import { FormError } from "@/components/error-state";
 import { TextSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
@@ -25,8 +25,7 @@ export default function InviteRoute() {
 
   if (preview.isError) {
     return (
-      <AuthShell title={t("auth.invite.title")}>
-        <ErrorState error={preview.error} />
+      <AuthShell title={t("auth.invite.title")} failure={preview.error}>
         <BackToSignIn />
       </AuthShell>
     );

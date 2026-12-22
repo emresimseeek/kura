@@ -4,9 +4,9 @@ import { membersQuery, peopleQuery } from "@/api/members";
 import { useWorkspaces } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
 import { TextSkeleton } from "@/components/skeletons";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
+import { AuthShell, linkClass } from "@/features/auth/shell";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { NotFound } from "../not-found";
@@ -37,26 +37,28 @@ export default function UserRoute() {
     return <NotFound />;
   }
 
+  const kind =
+    user.kind === "human"
+      ? t("common.user.person")
+      : owner
+        ? t("common.user.agentOf", { name: owner.name })
+        : t("common.agent");
   return (
-    <main className="mx-auto flex max-w-sm flex-col items-start gap-3 px-(--gutter) py-20">
-      <UserAvatar user={user} size="xl" decorative />
-      <h1 className="font-semibold text-lg tracking-tight">{user.name}</h1>
-      <Badge variant="outline">
-        {user.kind === "human" && t("common.user.person")}
-        {user.kind === "agent" &&
-          (owner ? t("common.user.agentOf", { name: owner.name }) : t("common.agent"))}
-      </Badge>
+    <AuthShell
+      picture={<UserAvatar user={user} size="xl" decorative className="mx-auto" />}
+      title={user.name}
+      description={kind}
+    >
       {email && (
-        <a
-          href={`mailto:${email}`}
-          className="text-muted-foreground underline decoration-foreground/30 underline-offset-4 hover:decoration-foreground"
-        >
-          {email}
-        </a>
+        <p className="text-center">
+          <a href={`mailto:${email}`} className={linkClass}>
+            {email}
+          </a>
+        </p>
       )}
-      <Button asChild variant="outline" size="sm" className="mt-3">
+      <Button asChild variant="outline">
         <Link to="/">{t("common.notFound.home")}</Link>
       </Button>
-    </main>
+    </AuthShell>
   );
 }

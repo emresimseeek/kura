@@ -5,7 +5,9 @@ import { projectQuery } from "@/api/projects";
 import type { IssueDetail, Workspace } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
+import { innerRowClass } from "@/components/layout";
 import { TextSkeleton } from "@/components/skeletons";
+import { AuthShell } from "@/features/auth/shell";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { NotFound } from "../not-found";
@@ -74,18 +76,17 @@ export default function IssueLinkRoute() {
   }
 
   return (
-    <main className="mx-auto max-w-lg px-(--gutter) py-20">
-      <h1 className="font-semibold text-lg tracking-tight">{t("common.issueLink.title")}</h1>
-      <p className="mt-1 text-muted-foreground">
-        {t("common.issueLink.description", { key: ref.toUpperCase() })}
-      </p>
-      <ul className="mt-4 divide-y border-y">
+    <AuthShell
+      title={t("common.issueLink.title")}
+      description={t("common.issueLink.description", { key: ref.toUpperCase() })}
+    >
+      <ul className="divide-y border-b">
         {matches.data.map(({ issue, workspace }) => (
           <li key={issue.id}>
             <Link
               to="/w/$slug/issue/$key"
               params={{ slug: workspace.slug, key: issue.key }}
-              className="flex h-9 items-center gap-3 rounded-none px-2 hover:bg-muted/60 focus-visible:ring-inset active:bg-muted"
+              className={innerRowClass}
             >
               <span className="min-w-0 flex-1 truncate font-medium">{issue.title}</span>
               <span className="max-w-40 shrink-0 truncate text-muted-foreground text-xs">
@@ -95,6 +96,6 @@ export default function IssueLinkRoute() {
           </li>
         ))}
       </ul>
-    </main>
+    </AuthShell>
   );
 }

@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { api } from "@/api/client";
-import { ErrorState } from "@/components/error-state";
 import { TextSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
@@ -21,10 +20,8 @@ export default function VerifyEmailRoute() {
   });
   if (verify.isPending) return <TextSkeleton />;
   return (
-    <AuthShell title={t("auth.verify.title")}>
-      {verify.isError ? (
-        <ErrorState error={verify.error} />
-      ) : (
+    <AuthShell title={t("auth.verify.title")} failure={verify.error}>
+      {verify.isSuccess && (
         <p role="status" className="text-center">
           {t("auth.verify.done")}
         </p>
