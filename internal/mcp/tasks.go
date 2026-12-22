@@ -816,7 +816,7 @@ func (t *toolset) tasks() {
 		TaskRef
 		Status string `json:"status" jsonschema:"name or ID"`
 	}
-	add(t, "update_task_status", changes, "Set only the status: in_progress when you start, review when it can be checked, done when nothing is left.",
+	add(t, "update_task_status", changes, "Set only the status, as get_project names them: one in progress when you start, one for review when it can be checked, one for done when nothing is left.",
 		func(ctx context.Context, c *call, in setStatus) (any, error) {
 			return c.set(ctx, in.TaskRef, taskFields{Status: &in.Status})
 		})
