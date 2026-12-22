@@ -28,8 +28,18 @@ const (
 
 // readChanges is the part of a round that is about pull requests, the branch and
 // build results. It runs after readReleases, whose tags divide the commits.
-func (s *Service) readChanges(ctx context.Context, v *gitVisit) error {
+//
+// The issues are moved before the releases are listed, so that those which a merge
+// finished are in the release that has the merge. That is the same whether the two are
+// seen one by one or together.
+func (s *Service) readChanges(ctx context.Context, v *gitVisit) (err error) {
+	if v.addresses, err = openAddresses(ctx, s.DB.Q(), v.repo, "i.project_id", v.projectIDs()); err != nil {
+		return err
+	}
 	if err := s.readPulls(ctx, v); err != nil {
+		return err
+	}
+	if err := s.moveIssues(ctx, v); err != nil {
 		return err
 	}
 	for _, pr := range v.following() {
@@ -38,6 +48,15 @@ func (s *Service) readChanges(ctx context.Context, v *gitVisit) error {
 		}
 	}
 	if err := s.readBranch(ctx, v); err != nil {
+		return err
+	}
+	if err := s.findAddresses(ctx, v); err != nil {
+		return err
+	}
+	if err := s.moveIssues(ctx, v); err != nil {
+		return err
+	}
+	if err := s.DB.Tx(ctx, func(q *store.Q) error { return syncURLs(ctx, q, "repo_id = ?", v.repo.ID) }); err != nil {
 		return err
 	}
 	return s.readBuilds(ctx, v)
@@ -83,8 +102,8 @@ func (s *Service) readPulls(ctx context.Context, v *gitVisit) error {
 
 // storePull saves a pull request and returns its ID, or nothing when it is not shown.
 func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id string, err error) {
-	now := seenChange{Text: p.Text, Pull: &p, Change: Change{RepoID: v.repo.ID, Number: &p.Number, Title: gitLine(p.Title, 500), URL: p.URL, Author: gitLine(p.Author, 100), Bot: p.Bot,
-		Outside: p.Outside(), Branch: p.Branch, Base: p.Base, Head: optional(p.Head), State: p.State, ChangedAt: unixMilli(p.UpdatedAt)}}
+	now := seenChange{Text: p.Text, Change: Change{RepoID: v.repo.ID, Number: &p.Number, Title: gitLine(p.Title, 500), URL: p.URL, Author: gitLine(p.Author, 100), Bot: p.Bot,
+		Outside: p.Outside(), Branch: p.Branch, Base: p.Base, Head: optional(p.Head), State: p.State, ChangedAt: unixMilli(p.UpdatedAt), CreatedAt: unixMilli(p.CreatedAt)}}
 	if p.State == github.Merged {
 		now.MergedAt = new(unixMilli(p.MergedAt))
 	}
@@ -96,7 +115,7 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 			if !isShown(p) {
 				return nil
 			}
-			now.ID, now.CreatedAt = store.NewID(), store.Now()
+			now.ID = store.NewID()
 			if p.Build.State != "" {
 				now.BuildState, now.BuildURL = &p.Build.State, optional(p.Build.URL)
 			}
@@ -104,7 +123,7 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 		case err != nil:
 			return err
 		default:
-			id, now.ID, now.Was, now.CreatedAt, now.Unreleased = known.ID, known.ID, known.State, known.CreatedAt, known.Unreleased
+			id, now.ID, now.Was, now.Unreleased = known.ID, known.ID, known.State, known.Unreleased
 			if known.ChangedAt > now.ChangedAt {
 				// The other list was read a moment later.
 				return nil
@@ -220,12 +239,12 @@ func (s *Service) storeRange(ctx context.Context, v *gitVisit, commits []github.
 func (s *Service) storeCommit(ctx context.Context, v *gitVisit, c github.Commit) (id string, err error) {
 	at := unixMilli(c.At)
 	now := seenChange{Text: c.Text, Change: Change{RepoID: v.repo.ID, SHA: &c.SHA, Title: gitLine(c.Title, 500), URL: c.URL, Author: gitLine(c.Author, 100), Bot: c.Bot,
-		State: github.Merged, MergedAt: &at, ChangedAt: at}}
+		State: github.Merged, MergedAt: &at, ChangedAt: at, CreatedAt: at}}
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		var known Change
 		err := q.Get(ctx, &known, `SELECT * FROM git_changes WHERE repo_id = ? AND sha = ?`, v.repo.ID, c.SHA)
 		if store.NotFound(err) {
-			now.ID, now.CreatedAt = store.NewID(), store.Now()
+			now.ID = store.NewID()
 			err = insertChange(ctx, q, now.Change)
 		} else if err == nil {
 			// A commit never changes.
@@ -306,6 +325,9 @@ func (s *Service) listReleases(ctx context.Context, v *gitVisit, pr ProjectRepo)
 		if err != nil {
 			return err
 		}
+		if err := s.moveIssues(ctx, v); err != nil {
+			return err
+		}
 		if err := s.saveList(ctx, v, pr, g, since, code, ids, quiet); err != nil {
 			return err
 		}
@@ -363,7 +385,7 @@ func (s *Service) readBranch(ctx context.Context, v *gitVisit) error {
 		}
 	}
 	etag := v.etags.Head
-	if v.recount || base != v.etags.Since {
+	if v.recount || base != v.etags.Since || len(following) > 0 && v.etags.Code == "" {
 		etag = ""
 	}
 	sha, etag, err := v.client.Head(ctx, v.repo.Name, v.repo.branch(), etag)
@@ -392,6 +414,12 @@ func (s *Service) readBranch(ctx context.Context, v *gitVisit) error {
 		}
 		if err := s.saveUnreleased(ctx, v, ids); err != nil {
 			return err
+		}
+		switch v.etags.Code = "listed"; {
+		case found.Unrelated:
+			v.etags.Code = "unrelated"
+		case found.More:
+			v.etags.Code = "cut"
 		}
 	}
 	v.etags.Head, v.etags.Since = etag, base

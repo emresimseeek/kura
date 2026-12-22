@@ -10,7 +10,8 @@ import (
 
 // This file has what all work with repositories shares. gitrules.go decides,
 // gitaccounts.go connects, gitread.go reads: releases with gitreleases.go, pull
-// requests and commits with gitchanges.go. gitcode.go says what code does to issues.
+// requests and commits with gitchanges.go. gitcode.go finds the
+// issues of code, gitmoves.go moves them, and gitview.go shows both.
 //
 // GitHub is never called inside a transaction, and nothing is written there.
 
@@ -226,6 +227,9 @@ type gitEtags struct {
 	Asked  string `json:"asked,omitempty"`
 	Branch string `json:"branch,omitempty"`
 	Since  string `json:"since,omitempty"`
+	// Code says how the list since the last release ended: listed, cut or unrelated.
+	// It is empty while there is none.
+	Code string `json:"code,omitempty"`
 }
 
 func (r gitRepo) etags() gitEtags { return fromJSON[gitEtags](r.EtagsRaw) }
@@ -396,7 +400,8 @@ type Change struct {
 	MergedAt   *int64  `db:"merged_at" json:"merged_at"`
 	ChangedAt  int64   `db:"changed_at" json:"-"`
 	Unreleased bool    `db:"unreleased" json:"-"`
-	CreatedAt  int64   `db:"created_at" json:"-"`
+	// CreatedAt is when it was opened, or made.
+	CreatedAt int64 `db:"created_at" json:"-"`
 }
 
 // CodeChange is a change as people see it, with the issues that it is linked to.

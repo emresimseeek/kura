@@ -159,6 +159,7 @@ CREATE TABLE git_changes (
   changed_at BIGINT NOT NULL,
   -- On the branch, but in no final release yet.
   unreleased BOOLEAN NOT NULL DEFAULT FALSE,
+  -- When it was opened, or for a commit when it was made.
   created_at BIGINT NOT NULL,
   UNIQUE (repo_id, number),
   UNIQUE (repo_id, sha),
@@ -176,6 +177,9 @@ CREATE TABLE git_change_issues (
   moves BOOLEAN NOT NULL DEFAULT TRUE,
   -- The movement that was tried last, so that none is tried twice, and why it was refused.
   moved TEXT CHECK (moved IN ('opened', 'merged')),
+  -- The movement that is still to come. One by a merge waits while another pull
+  -- request for the issue is open.
+  due TEXT CHECK (due IN ('opened', 'merged')),
   refused TEXT,
   -- Taken away by hand. The row keeps it from coming back.
   removed BOOLEAN NOT NULL DEFAULT FALSE,
@@ -184,6 +188,7 @@ CREATE TABLE git_change_issues (
   PRIMARY KEY (change_id, issue_id)
 );
 CREATE INDEX git_change_issues_issue ON git_change_issues (issue_id);
+CREATE INDEX git_change_issues_due ON git_change_issues (change_id) WHERE due IS NOT NULL;
 
 -- What is in a release. Written once, when it comes out.
 CREATE TABLE release_changes (
@@ -197,7 +202,8 @@ CREATE INDEX release_changes_change ON release_changes (change_id);
 -- What is there already counts as written by somebody, so nothing replaces it.
 ALTER TABLE releases ADD COLUMN notes_from TEXT NOT NULL DEFAULT 'own' CHECK (notes_from IN ('own', 'draft', 'github'));
 
--- The pull request behind an address, which then keeps its title and state. The
+-- The pull request or commit behind an address. A pull request keeps its title and
+-- state there. The
 -- check waits for the end of a transaction, because a backup is loaded in the
 -- order in which the tables were made.
 ALTER TABLE issue_urls ADD COLUMN change_id TEXT REFERENCES git_changes (id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED;

@@ -56,6 +56,10 @@ type gitVisit struct {
 	linked map[int64]bool
 	// remark is shown to people although the round worked.
 	remark string
+	// addresses are those on issues that nothing was found for yet.
+	addresses []codeAddress
+	// since is from when on pull requests move the issues of a project.
+	since map[string]int64
 	// touched are the projects that open browsers should load again.
 	touched map[string]bool
 }
@@ -136,7 +140,7 @@ func (s *Service) takeGitRepo(ctx context.Context) (repo gitRepo, err error) {
 }
 
 func (s *Service) readGitRepo(ctx context.Context, repo gitRepo) error {
-	v := &gitVisit{repo: repo, etags: repo.etags(), start: s.clock(), linked: map[int64]bool{}, touched: map[string]bool{}}
+	v := &gitVisit{repo: repo, etags: repo.etags(), start: s.clock(), linked: map[int64]bool{}, touched: map[string]bool{}, since: map[string]int64{}}
 	timed, cancel := context.WithTimeout(ctx, gitRoundTime)
 	defer cancel()
 	failure := s.visitGitRepo(timed, v)

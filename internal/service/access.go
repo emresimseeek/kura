@@ -34,6 +34,10 @@ type Actor struct {
 	// WorkspaceID settles which issue a key such as NOVA-12 means when several
 	// workspaces have one. Empty looks in all of them.
 	WorkspaceID string
+	// Zone is where Kura works for somebody, who has none of their own here.
+	Zone string
+	// Quiet is for one change of many issues, see Event.Quiet.
+	Quiet bool
 }
 
 func (a Actor) allows(scope string) bool {

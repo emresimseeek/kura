@@ -858,14 +858,8 @@ func nextRelease(ctx context.Context, q *store.Q, projectID string) (string, err
 // earliest date, then the first in the list. A pre-release at GitHub is never it.
 func nextPlanned(ctx context.Context, q *store.Q, projectID string) (string, error) {
 	for {
-		var id string
-		err := q.Get(ctx, &id, `SELECT r.id FROM releases r WHERE r.project_id = ? AND r.state = 'planned'
-			AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease AND g.gone_at IS NULL)
-			ORDER BY CASE WHEN r.release_date IS NULL THEN 1 ELSE 0 END, r.release_date, r.rank, r.id LIMIT 1`, projectID)
-		if store.NotFound(err) {
-			return "", nil
-		}
-		if err != nil {
+		id, err := firstPlanned(ctx, q, projectID)
+		if err != nil || id == "" {
 			return "", err
 		}
 		// It can have been released just now. Then the next one counts.
@@ -873,6 +867,14 @@ func nextPlanned(ctx context.Context, q *store.Q, projectID string) (string, err
 			return id, err
 		}
 	}
+}
+
+// firstPlanned is nextPlanned for whoever only reads.
+func firstPlanned(ctx context.Context, q *store.Q, projectID string) (id string, err error) {
+	err = q.Get(ctx, &id, `SELECT r.id FROM releases r WHERE r.project_id = ? AND r.state = 'planned'
+		AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease AND g.gone_at IS NULL)
+		ORDER BY CASE WHEN r.release_date IS NULL THEN 1 ELSE 0 END, r.release_date, r.rank, r.id LIMIT 1`, projectID)
+	return id, orMissing(err)
 }
 
 // stillPlanned makes the releasing of a planned release wait until the

@@ -180,7 +180,7 @@ thing is renamed.
 | `project_repos` | id, project_id, repo_id, enabled, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, created_by, created_at; unique (project_id, repo_id) |
 | `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
 | `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, unreleased, created_at; unique (repo_id, number) and (repo_id, sha) |
-| `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), refused, removed, created_by, created_at |
+| `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), due (`opened`, `merged`: the movement that is still to come), refused, removed, created_by, created_at |
 | `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
 
 - Nothing that was read is deleted when a repository is disconnected: `enabled` becomes false. A project
@@ -192,10 +192,13 @@ thing is renamed.
   back, and so does one of `git_change_issues` with `removed`.
 - `notes_from` says who wrote the notes of a release: a person, Kura from the finished issues, or GitHub.
   Only the last two follow GitHub.
-- `issue_urls.change_id` is the pull request behind an address. Its row then has the title and state of GitHub.
+- `issue_urls.change_id` is the pull request or commit behind an address. The row of a pull request has the title
+  and state of GitHub, and its ID begins with the time when it was opened, so that the last one is the newest.
+- `created_at` of `git_changes` is when the pull request was opened or the commit was made.
 - A release that was made for one at GitHub has the same `created_at` as its row in `git_releases`. That tells
   it from one that somebody planned here.
 - `etags` also has the question that they answer: the connections, the branch and what its code was counted from.
+  `code` there is how the list since the last release ended, as in `git_releases`.
 - Texts of pull requests and commits are searched for keys of issues and never stored.
 - Access tokens of an app live for an hour, only in memory.
 

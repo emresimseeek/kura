@@ -24,6 +24,9 @@ func (s *Service) Today(ctx context.Context, a Actor) (string, error) {
 }
 
 func zoneOf(ctx context.Context, q *store.Q, a Actor) (string, error) {
+	if a.UserID == "" {
+		return a.Zone, nil
+	}
 	var zone string
 	err := q.Get(ctx, &zone, `SELECT COALESCE(o.time_zone, u.time_zone) FROM users u LEFT JOIN users o ON o.id = u.owner_id WHERE u.id = ?`, a.UserID)
 	return zone, orNotFound(err)

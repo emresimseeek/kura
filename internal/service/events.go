@@ -99,6 +99,7 @@ func (s *Service) record(ctx context.Context, q *store.Q, a Actor, events ...Eve
 	known := map[subject]map[string]bool{}
 	sent := map[live.Message]bool{}
 	for _, e := range events {
+		e.Quiet = e.Quiet || a.Quiet
 		about := subject{e.WorkspaceID, deref(e.ProjectID), deref(e.PageID), ""}
 		if about.project == "" && about.page == "" {
 			about.kind = e.Kind

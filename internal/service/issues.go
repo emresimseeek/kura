@@ -348,6 +348,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if d.URLs, err = issueURLs(ctx, q, is.ID); err != nil {
 		return d, err
 	}
+	if d.Code, err = changesOf(ctx, q, is.ID); err != nil {
+		return d, err
+	}
 	if err := q.Select(ctx, &d.ReleaseIDs, `SELECT release_id FROM issue_releases WHERE issue_id = ? AND kind = 'fixes' ORDER BY release_id`, is.ID); err != nil {
 		return d, err
 	}
@@ -1917,8 +1920,8 @@ type IssueURL struct {
 	State     *string `db:"state" json:"state" enum:"open,draft,merged,closed"`
 	CreatedBy *string `db:"created_by" json:"created_by"`
 	CreatedAt int64   `db:"created_at" json:"created_at"`
-	// ChangeID is the pull request in git_changes behind the address. Then title and
-	// state are those of GitHub.
+	// ChangeID is the pull request or commit in git_changes behind the address. Title and
+	// state of a pull request are then those of GitHub.
 	ChangeID *string `db:"change_id" json:"-"`
 }
 
@@ -1984,8 +1987,8 @@ func newIssueURL(in IssueURLInput) (IssueURL, error) {
 }
 
 func insertIssueURL(ctx context.Context, q *store.Q, u IssueURL) error {
-	return q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at",
-		u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt)
+	return q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at, change_id",
+		u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt, u.ChangeID)
 }
 
 func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in IssueURLInput) (IssueURL, error) {
@@ -2000,6 +2003,9 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 			return err
 		}
 		u.IssueID = is.ID
+		if there, err := s.recognize(ctx, q, a, is, &u); err != nil || there {
+			return err
+		}
 		if err := insertIssueURL(ctx, q, u); err != nil {
 			return err
 		}
@@ -2048,6 +2054,12 @@ func (s *Service) UpdateIssueURL(ctx context.Context, a Actor, id string, in Iss
 		if err := q.Exec(ctx, `UPDATE issue_urls SET title = ?, state = ? WHERE id = ?`, u.Title, u.State, u.ID); err != nil {
 			return err
 		}
+		if u.ChangeID != nil {
+			// GitHub has the last word, so it is asked soon.
+			if err := s.askAboutChange(ctx, q, *u.ChangeID); err != nil {
+				return err
+			}
+		}
 		return s.urlsChanged(ctx, q, a, p, is, &u.URL, &u.URL)
 	})
 	return out, err
@@ -2060,6 +2072,11 @@ func (s *Service) DeleteIssueURL(ctx context.Context, a Actor, id string) error 
 		}
 		if err := q.Exec(ctx, `DELETE FROM issue_urls WHERE id = ?`, u.ID); err != nil {
 			return err
+		}
+		if u.ChangeID != nil {
+			if err := removeLink(ctx, q, *u.ChangeID, is.ID); err != nil {
+				return err
+			}
 		}
 		return s.urlsChanged(ctx, q, a, p, is, &u.URL, nil)
 	})
