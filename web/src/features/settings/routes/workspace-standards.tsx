@@ -94,7 +94,7 @@ export default function WorkspaceStandardsRoute() {
           )}
         </Loaded>
       </Section>
-      <TemplatesHint />
+      {standards.data && <TemplatesHint />}
       <TurnOnDialog
         open={asking}
         onClose={() => setAsking(false)}

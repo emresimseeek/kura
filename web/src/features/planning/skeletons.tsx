@@ -89,14 +89,16 @@ export function HomeIssuesSkeleton() {
   return (
     <Loading className="divide-y border-b">
       {range(4).map((row) => (
-        <div key={row} className={innerRowClass}>
-          <Skeleton className="size-4 shrink-0" />
-          <Skeleton className="size-4 shrink-0 rounded-full" />
-          <span className="min-w-16 shrink-0 @max-xl:hidden">
-            <Line small width={44} />
-          </span>
-          <Line width={widthOf(row)} className="flex-1" />
-          <Line small width={40} />
+        <div key={row}>
+          <div className={innerRowClass}>
+            <Skeleton className="size-4 shrink-0" />
+            <Skeleton className="size-4 shrink-0 rounded-full" />
+            <span className="min-w-16 shrink-0 @max-xl:hidden">
+              <Line small width={44} />
+            </span>
+            <Line width={widthOf(row)} className="flex-1" />
+            <Line small width={40} />
+          </div>
         </div>
       ))}
     </Loading>
@@ -271,17 +273,19 @@ export function ResultsSkeleton() {
   return (
     <Loading className="divide-y border-b">
       {range(10).map((row) => (
-        <div key={row} className={resultClass}>
-          <Skeleton className="size-4 shrink-0" />
-          <span className="min-w-16 shrink-0 @max-xl:hidden">
-            <Line small width={44} />
-          </span>
-          <Skeleton className="size-4 shrink-0 rounded-full" />
-          <span className="min-w-0 flex-1">
-            <Line width={widthOf(row)} />
-            <Line small width={widthOf(row, 15, 35)} className="@xl:hidden" />
-          </span>
-          <Line small width={64} className="@max-xl:hidden" />
+        <div key={row}>
+          <div className={resultClass}>
+            <Skeleton className="size-4 shrink-0" />
+            <span className="min-w-16 shrink-0 @max-xl:hidden">
+              <Line small width={44} />
+            </span>
+            <Skeleton className="size-4 shrink-0 rounded-full" />
+            <span className="min-w-0 flex-1">
+              <Line width={widthOf(row)} />
+              <Line small width={widthOf(row, 15, 35)} className="@xl:hidden" />
+            </span>
+            <Line small width={64} className="@max-xl:hidden" />
+          </div>
         </div>
       ))}
     </Loading>

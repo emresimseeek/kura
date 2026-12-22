@@ -294,17 +294,13 @@ function GroupedRows({ grouped, shown }: { grouped: boolean; shown: ShownFields 
 /** The sprints first, when the project has any, and then what waits. */
 export function BacklogSkeleton({ project, sprints }: { project?: Project; sprints?: string[] }) {
   const { shown } = useShownFields("backlog", project?.id ?? "", project);
-  const names = sprints ?? (project?.sprints_enabled ? [undefined] : []);
+  // The groups below the first one stand where its rows end, and nobody knows yet how many it has.
+  const first = sprints ? (sprints[0] ?? t("common.nav.backlog")) : undefined;
+  const title = project?.sprints_enabled === false ? t("common.nav.backlog") : first;
   return (
     <RowsArea>
-      {names.map((name, index) => (
-        <div key={name ?? index}>
-          <GroupSkeleton title={name} />
-          <IssueRowsSkeleton shown={shown} rows={5} />
-        </div>
-      ))}
-      <GroupSkeleton title={t("common.nav.backlog")} />
-      <IssueRowsSkeleton shown={shown} />
+      <GroupSkeleton title={title} />
+      <IssueRowsSkeleton shown={shown} rows={16} />
     </RowsArea>
   );
 }
@@ -412,7 +408,7 @@ export function BoardSkeleton({
 }) {
   const { shown } = useShownFields("board", project?.id ?? "", project);
   const columns = statuses && (which === "all" ? statuses : boardStatuses(statuses));
-  const count = columns?.length ?? 3;
+  const count = columns?.length ?? (which === "all" ? 5 : 4); // Those of a new project.
   const heading = (column: number, className?: string) => {
     const status = columns?.[column];
     if (!status) {
@@ -521,21 +517,29 @@ export function IssueRestSkeleton() {
   return <TextSkeleton lines={8} />;
 }
 
+/** The facts that every issue starts with. Which ones follow depends on it, so they have no name. */
 const facts = [
   ["status", "assignee", "priority", "labels"],
-  ["type", "releases", "start", "due"],
-  ["reporter", "created", "updated"],
+  ["type", null, null, null, null],
 ] as const;
 
-/** The facts that every issue has. Compare Properties. */
+/** Compare Properties. */
 function FactsSkeleton() {
   return (
     <div className={factsClass}>
       {facts.map((group) => (
         <div key={group[0]} className={factGroupClass}>
           {group.map((name, row) => (
-            <div key={name} className={factClass}>
-              <span className={factLabelClass}>{t(`issues.field.${name}`)}</span>
+            <div key={name ?? row} className={factClass}>
+              <span className={factLabelClass}>
+                {name ? (
+                  t(`issues.field.${name}`)
+                ) : (
+                  <Waiting>
+                    <Line width={widthOf(row, 45, 75)} />
+                  </Waiting>
+                )}
+              </span>
               <Waiting className="flex h-8 min-w-0 flex-1 items-center">
                 <Line width={widthOf(row, 40, 70)} />
               </Waiting>

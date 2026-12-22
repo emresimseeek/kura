@@ -134,7 +134,8 @@ export default function WorkspaceMembersRoute() {
           </Rows>
         )}
       </Loaded>
-      {manage && <Invitations />}
+      {/* Below the people, so not before it is known how many there are. */}
+      {manage && members.data && <Invitations />}
       <Modal open={inviting} onOpenChange={setInviting} title={t("settings.members.invite")}>
         <InviteForm onDone={() => setInviting(false)} />
       </Modal>

@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useParams } from "@tanstack/react-router";
 import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { accountQuery } from "@/api/account";
@@ -33,8 +34,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TransferSkeleton } from "@/features/planning/skeletons";
-import { ProjectRowsSkeleton } from "@/features/shell/main-nav";
-import { useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
+import { lastWorkspace, useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
 import { SidebarNav } from "@/features/shell/sidebar-nav";
 import { t } from "@/i18n";
 import { accents, codeFonts, fonts, grounds, modes } from "@/lib/theme";
@@ -69,8 +69,15 @@ import {
   tileNameClass,
   tilePictureClass,
 } from "./components/measures";
-import { MenuGroup, SettingsBack, settingsNav } from "./menu-group";
-import { accountPages, workspacePages } from "./nav";
+import {
+  MenuGroup,
+  menuChoiceClass,
+  openWorkspace,
+  ProjectGroupSkeleton,
+  SettingsBack,
+  settingsNav,
+} from "./menu-group";
+import { accountPages, adminPages, workspacePages } from "./nav";
 import { SettingsPage } from "./settings-page";
 
 /*
@@ -78,19 +85,26 @@ import { SettingsPage } from "./settings-page";
  * else stands, because it would move.
  */
 
-/** The menu, as far as it is the same for everyone. */
+/** Compare SettingsMenu. */
 export function SettingsSidebarSkeleton() {
-  const workspace = useKnownWorkspace();
+  const { slug, projectKey } = useParams({ strict: false });
+  const workspaces = useQuery({ ...workspacesQuery, enabled: false }).data ?? [];
+  const lastSlug = lastWorkspace.use();
+  const workspace = openWorkspace(workspaces, slug, lastSlug);
+  const isAdmin = useKnownAccount()?.is_admin;
+  const params = { slug: workspace?.slug ?? slug ?? lastSlug };
   return (
     <>
       <SettingsBack />
       <SidebarNav label={t("settings.menu")} className={settingsNav}>
         <MenuGroup id="account" pages={accountPages} />
-        {workspace ? (
-          <MenuGroup id="workspace" pages={workspacePages} params={{ slug: workspace.slug }} />
-        ) : (
-          <ProjectRowsSkeleton />
-        )}
+        <MenuGroup id="workspace" pages={workspacePages} params={params}>
+          {workspaces.length > 1 && (
+            <ChoiceSkeleton className={menuChoiceClass}>{workspace?.name}</ChoiceSkeleton>
+          )}
+        </MenuGroup>
+        <ProjectGroupSkeleton slug={params.slug} projectKey={projectKey} />
+        {isAdmin && <MenuGroup id="admin" pages={adminPages} />}
       </SidebarNav>
     </>
   );
@@ -193,11 +207,14 @@ function IconsSkeleton({ icons }: { icons: number }) {
 export function RowsSkeleton({
   rows = 3,
   two,
+  handle,
   picture,
   role,
   icons = 0,
 }: {
   rows?: number;
+  /** Before the row is something to move it by. */
+  handle?: boolean;
   /** Below the name stands what is known about it. */
   two?: boolean;
   /** Size of the picture before the name, such as size-5. */
@@ -211,6 +228,7 @@ export function RowsSkeleton({
     <Loading className={rowsClass}>
       {range(rows).map((row) => (
         <div key={row} className={rowClass}>
+          {handle && <span className="size-4 shrink-0" />}
           {picture && <Skeleton className={cn("shrink-0", picture)} />}
           <span className={cn("min-w-0 flex-1", two && "py-1")}>
             <Line width={widthOf(row, 20, 45)} />
@@ -762,14 +780,17 @@ export function WorkspaceStandardsScreenSkeleton() {
           </>
         }
       >
-        <StandardsSkeleton icons={2} />
+        {/* The text above it is longer where standards are off. */}
+        {workspace && <StandardsSkeleton icons={manages ? 2 : 1} />}
       </Section>
     </SettingsPage>
   );
 }
 
 /** The templates of one place, below the choice of it. */
-export const TemplateRowsSkeleton = () => <RowsSkeleton rows={4} picture="size-4" icons={2} />;
+export const TemplateRowsSkeleton = () => (
+  <RowsSkeleton two handle rows={4} picture="size-4" icons={2} />
+);
 
 export function TemplatesSkeleton() {
   return (
@@ -878,7 +899,12 @@ export function ProjectWorkflowScreenSkeleton() {
           </Allowed>
         }
       >
-        <RowsSkeleton rows={5} picture="size-4" icons={manages === false ? 0 : 2} />
+        <RowsSkeleton
+          handle={manages !== false}
+          rows={5}
+          picture="size-4"
+          icons={manages === false ? 0 : 2}
+        />
       </Section>
     </SettingsPage>
   );
@@ -941,7 +967,7 @@ export function ProjectFieldsScreenSkeleton() {
         </Allowed>
       }
     >
-      <RowsSkeleton rows={4} icons={manages === false ? 0 : 2} />
+      <RowsSkeleton handle={manages !== false} rows={4} icons={manages === false ? 0 : 2} />
     </SettingsPage>
   );
 }
@@ -965,7 +991,7 @@ export function ProjectStandardsScreenSkeleton() {
           </>
         }
       >
-        <StandardsSkeleton picture="size-4" icons={manages === false ? 0 : 1} />
+        {project && <StandardsSkeleton picture="size-4" icons={manages ? 1 : 0} />}
       </Section>
     </SettingsPage>
   );

@@ -127,7 +127,14 @@ export function GroupHeader({
     </>
   );
   return (
-    <div className={cn("flex h-9 items-center gap-3 border-b bg-muted px-(--gutter)", className)}>
+    <div
+      className={cn(
+        "flex h-9 items-center gap-3 border-b bg-muted px-(--gutter)",
+        // Its ground is that of a skeleton, which would not be seen on it.
+        "[&_[data-slot=skeleton]]:bg-foreground/10",
+        className,
+      )}
+    >
       <h2 className="flex h-full min-w-0 font-medium">
         {onToggle ? (
           <button

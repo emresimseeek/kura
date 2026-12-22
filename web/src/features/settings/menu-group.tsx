@@ -1,11 +1,13 @@
 import { Link, useLocation, useParams } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { type ReactNode, useId } from "react";
+import type { Workspace } from "@/api/types";
+import { ChoiceSkeleton, Line, Waiting } from "@/components/skeletons";
 import { navItem } from "@/features/shell/nav-item";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
-import type { SettingsPage } from "./nav";
+import { projectPages, type SettingsPage } from "./nav";
 
 /* The parts of the settings menu that also stand while the settings load. */
 
@@ -19,6 +21,36 @@ export function SettingsBack() {
         {t("settings.back")}
       </Link>
     </div>
+  );
+}
+
+/** The box is as wide as the rows, its text stands on the edge of theirs. */
+export const menuChoiceClass = "mb-1.5 w-full px-[7px]";
+
+/** The workspace whose settings the menu offers: the one in the address, or the last one. */
+export function openWorkspace(workspaces: Workspace[], slug: string | undefined, last: string) {
+  return (
+    workspaces.find((item) => item.slug === slug) ??
+    workspaces.find((item) => item.slug === last) ??
+    workspaces[0]
+  );
+}
+
+/** Keeps the place of the project below the workspace, so that what follows does not move. */
+export function ProjectGroupSkeleton({ slug, projectKey }: { slug: string; projectKey?: string }) {
+  return (
+    <MenuGroup
+      id="project"
+      // Without a project in the address nobody knows yet where they would lead.
+      pages={projectKey ? projectPages : []}
+      params={{ slug, projectKey }}
+    >
+      <ChoiceSkeleton className={menuChoiceClass}>
+        <Waiting>
+          <Line width={96} />
+        </Waiting>
+      </ChoiceSkeleton>
+    </MenuGroup>
   );
 }
 

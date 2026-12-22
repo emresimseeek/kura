@@ -115,7 +115,7 @@ export default function ProjectStandardsRoute() {
           )}
         </Loaded>
       </Section>
-      <TemplatesHint />
+      {standards.data && <TemplatesHint />}
       <TurnOnDialog
         open={asking !== null}
         onClose={() => setAsking(null)}

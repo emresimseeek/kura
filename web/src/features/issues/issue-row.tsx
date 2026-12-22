@@ -159,7 +159,13 @@ export const IssueRow = memo(function IssueRow({
             )}
           </Controls>
         )}
-        {type && shown.has("type") && <IssueTypeIcon type={type} className="@max-xl:hidden" />}
+        {shown.has("type") &&
+          (type ? (
+            <IssueTypeIcon type={type} className="@max-xl:hidden" />
+          ) : (
+            // The types of a project can come after its issues.
+            <span className="size-4 shrink-0 @max-xl:hidden" />
+          ))}
         {editing ? (
           <TitleInput issue={issue} onDone={onEditDone} className="h-7 min-w-0 flex-1" />
         ) : (
