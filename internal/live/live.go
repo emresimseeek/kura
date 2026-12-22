@@ -15,6 +15,8 @@ type Message struct {
 	IssueID     string `json:"issue_id,omitempty"`
 	PageID      string `json:"page_id,omitempty"`
 	ActorID     string `json:"actor_id,omitempty"`
+	// Build is only in a message of the kind Build.
+	Build string `json:"build,omitempty"`
 }
 
 type Subscriber struct {
@@ -53,6 +55,9 @@ const (
 
 // Missed tells a client that more has changed than can be told one by one.
 const Missed = "missed"
+
+// Build names the web app that the server has. It is the first message of every connection.
+const Build = "build"
 
 func NewHub() *Hub { return &Hub{subs: map[*Subscriber]struct{}{}, now: time.Now} }
 

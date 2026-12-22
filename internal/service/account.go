@@ -65,6 +65,8 @@ type Instance struct {
 	Email             bool     `json:"email"`
 	MaxUploadBytes    int64    `json:"max_upload_bytes"`
 	Version           string   `json:"version"`
+	// Build names the web app that the server has. Only package api knows it.
+	Build string `json:"build"`
 }
 
 // Instance tells the sign-in page what is possible. It needs no account.

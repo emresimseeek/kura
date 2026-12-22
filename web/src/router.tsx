@@ -4,7 +4,6 @@ import {
   createRoute,
   createRouter,
   type ErrorComponentProps,
-  lazyRouteComponent,
   notFound,
   Outlet,
   type RouteComponent,
@@ -14,7 +13,7 @@ import {
 } from "@tanstack/react-router";
 import type { ComponentType, ReactNode } from "react";
 import { accountQuery } from "@/api/account";
-import { ApiError, isApiError } from "@/api/client";
+import { isApiError } from "@/api/client";
 import { instanceQuery } from "@/api/instance";
 import { atHand, queryClient } from "@/api/query-client";
 import { markedAccount } from "@/api/session";
@@ -22,6 +21,7 @@ import type { Account } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
 import { isOwnPath } from "@/components/editor/references";
 import { ErrorState } from "@/components/error-state";
+import { retryFailed } from "@/components/part-boundary";
 import {
   ForgotPasswordScreenSkeleton,
   InviteScreenSkeleton,
@@ -115,12 +115,13 @@ import {
   workspaceData,
   workspaceViewData,
 } from "./first-data";
+import { lazyPart } from "./lib/lazy-part";
 
 type Load = () => Promise<{ default: () => ReactNode }>;
 
 /** What lies around screens. Loaded when it is first opened. */
 function layout(load: Load): RouteComponent {
-  return lazyRouteComponent(load);
+  return lazyPart(load);
 }
 
 /**
@@ -891,16 +892,12 @@ const routeTree = rootRoute.addChildren([
 
 function RouteError({ error, reset }: ErrorComponentProps) {
   const current = useRouter();
-  const retry = () => {
-    // A script that failed to load stays failed until the page is loaded again.
-    if (!(error instanceof ApiError)) {
-      window.location.reload();
-      return;
-    }
+  const retry = async () => {
+    await retryFailed(error);
     reset();
     void current.invalidate();
   };
-  return <ErrorState error={error} onRetry={retry} />;
+  return <ErrorState error={error} onRetry={() => void retry()} />;
 }
 
 /** Tests pass their own cache and a history in memory. */

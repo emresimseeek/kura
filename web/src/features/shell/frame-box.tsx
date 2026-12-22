@@ -38,7 +38,7 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
   const slots = useMemo(() => ({ breadcrumb, actions }), [breadcrumb, actions]);
   return (
     <TopBarContext value={slots}>
-      <div className="flex h-full gap-(--frame) bg-sidebar p-(--frame)">
+      <div className="flex h-full gap-(--frame) bg-sidebar p-(--frame) pb-(--frame-end)">
         <a
           href="#content"
           className="sr-only z-50 bg-background px-3 py-2 focus:not-sr-only focus:absolute focus-visible:ring-inset"

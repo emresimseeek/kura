@@ -1,21 +1,23 @@
 import { Link, useLocation, useSearch } from "@tanstack/react-router";
 import { Bookmark, Pencil } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 import { usePinnedFilters } from "@/api/issues";
 import { useProjects } from "@/api/projects";
 import type { PinnedFilter, Project } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
+import { DialogPart } from "@/components/part-boundary";
 import { ProjectIcon } from "@/components/project-icon";
 import { filterText, pinnedFilters } from "@/features/issues/filter-values";
 import { useRemember } from "@/hooks/use-remember";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
+import { lazyPart } from "@/lib/lazy-part";
 import { PinnedSkeleton, pinnedBefore, projectsHead } from "./main-nav";
 import { navItem } from "./nav-item";
 import { useWorkspace } from "./scope";
 
 // Dragging is a large part of its code, and seldom needed here.
-const PinnedDialog = lazy(() => import("./pinned-dialog"));
+const PinnedDialog = lazyPart(() => import("./pinned-dialog"));
 
 /** A pinned filter with its project, null for one that finds issues in all of them. */
 export interface Pin {
@@ -82,9 +84,9 @@ export function PinnedList() {
         ))}
       </ul>
       {editing && (
-        <Suspense>
+        <DialogPart onClose={() => setEditing(false)}>
           <PinnedDialog pins={pins} onClose={() => setEditing(false)} />
-        </Suspense>
+        </DialogPart>
       )}
     </section>
   );

@@ -1,9 +1,8 @@
-import { lazyRouteComponent } from "@tanstack/react-router";
+import { lazyPart } from "@/lib/lazy-part";
 
-// Not part of the shell, so they are loaded when they are about to be needed. The router's way of
-// loading gets the page again when an update has taken the file away.
-export const IssuePanel = lazyRouteComponent(() => import("./detail/issue-panel"));
-export const NewIssueDialog = lazyRouteComponent(() => import("./new-issue-dialog"));
+// Not part of the shell, so they are loaded when they are about to be needed.
+export const IssuePanel = lazyPart(() => import("./detail/issue-panel"));
+export const NewIssueDialog = lazyPart(() => import("./new-issue-dialog"));
 
 /** Asks for the code of the panel and its editor. Without effect once it is there. */
 export async function loadIssuePanel() {
@@ -12,7 +11,7 @@ export async function loadIssuePanel() {
     const { loadEditor } = await import("@/components/editor");
     await loadEditor();
   } catch {
-    // An update has taken the file away. The panel itself gets the page again when it opens.
+    // It could not be had. The panel itself says why when it opens.
   }
 }
 export const loadNewIssue = async () => NewIssueDialog.preload?.();

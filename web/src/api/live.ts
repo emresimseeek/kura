@@ -1,4 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import { retryParts } from "@/lib/lazy-part";
+import { heardBuild } from "./app-build";
 import { api, apiUrl, isApiError } from "./client";
 import { setLive } from "./freshness";
 import { dropIssue, placeIssue } from "./issue-cache";
@@ -298,11 +300,18 @@ export function connectLive(queryClient: QueryClient): () => void {
       attempt = 0;
       setLive(true);
       connected = true;
-      if (missedMessages) void queryClient.invalidateQueries();
+      if (missedMessages) {
+        void retryParts();
+        void queryClient.invalidateQueries();
+      }
       missedMessages = false;
     };
     current.onmessage = (event: MessageEvent<string>) => {
       const message = JSON.parse(event.data) as LiveMessage;
+      if (message.kind === "build") {
+        heardBuild(message.build);
+        return;
+      }
       // More than the server can tell one by one.
       if (message.kind === "missed") {
         void queryClient.invalidateQueries();

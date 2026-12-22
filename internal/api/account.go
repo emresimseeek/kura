@@ -17,7 +17,9 @@ type passwordBody struct {
 
 func registerAccount(r *router) {
 	route(r, "GET", "/instance", "Get instance", func(ctx context.Context, _ service.Actor, _ *struct{}) (service.Instance, error) {
-		return r.s.Instance(ctx)
+		out, err := r.s.Instance(ctx)
+		out.Build = r.appBuild
+		return out, err
 	})
 	registerSignIn(r)
 

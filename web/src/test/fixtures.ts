@@ -21,6 +21,7 @@ export const instance: Instance = {
   email: false,
   max_upload_bytes: 25 * 1024 * 1024,
   version: "0.1.0",
+  build: "",
 };
 
 export function makeUser(values: Partial<User> = {}): User {

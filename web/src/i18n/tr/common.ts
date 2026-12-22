@@ -25,6 +25,9 @@ export const common: Translation<typeof english> = {
   copyFailed: "Kopyalanamadı. Metni seçip kendin kopyala.",
   agent: "Agent",
 
+  "update.ready": "Yeni sürüm hazır",
+  "update.reload": "Yenile",
+
   "error.title": "Bir şeyler ters gitti",
   "error.unknown": "Sunucu beklenmeyen bir hata döndürdü.",
   "error.app": "Uygulamanın bu bölümü çalışmayı durdurdu. Tekrar dene ya da sayfayı yenile.",

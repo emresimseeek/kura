@@ -127,7 +127,7 @@ session is over.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET `/instance` | | `{needs_setup, name, registration, workspace_creation, providers: ["google"], email, max_upload_bytes, version}` |
+| GET `/instance` | | `{needs_setup, name, registration, workspace_creation, providers: ["google"], email, max_upload_bytes, version, build}` |
 | POST `/setup` | `{name, email, password, workspace, locale, time_zone?}` | Account, sets cookie |
 | POST `/auth/login` | `{email, password, code?}` | Account, sets cookie |
 | POST `/auth/register` | `{name, email, password, invite?, time_zone?}` | Account, sets cookie |
@@ -1174,7 +1174,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/workspaces/{id}/trash` | `{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}` |
-| GET `/live?back=` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id}` |
+| GET `/live?back=` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id, build}` |
 
 ```ts
 TextPart = {text, match?: boolean}   // match: a word that was found
@@ -1187,7 +1187,12 @@ parts together to get the whole. It is what people wrote, so show it as text and
 There is no `passage` when the title says it all, or when the issue was found by its key. The title
 of a comment is that of its issue or page and has no parts.
 
-With `back`, the milliseconds since the client began to load what it shows, `/live` first sends the
+The first message on every connection is `{kind: "build", build}`, the same `build` as in GET `/instance`. It names the
+web app that the server has, by its files: another build of the same version has another name. An open page
+compares it with its own and offers to reload when they differ. It also asks `/instance` when its tab is looked at
+again. A server without a web app sends no such message, and `build` in `/instance` is empty.
+
+With `back`, the milliseconds since the client began to load what it shows, `/live` then sends the
 messages of that time, so nothing is lost between loading and connecting. When they are no longer
 all there, it sends one of the kind `missed` instead: load everything again. The server keeps
 messages for 30 seconds.

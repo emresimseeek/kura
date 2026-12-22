@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -35,8 +37,30 @@ function fontFiles(): Plugin {
   };
 }
 
+/**
+ * Names the build in index.html, where the server and the page read it. The name comes from the
+ * files, so the same code gives the same one everywhere and any change in the app another one.
+ */
+function buildName(): Plugin {
+  return {
+    name: "build-name",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, { bundle = {} }) {
+        const hash = createHash("sha256").update(html);
+        // Their names have a hash of what is in them.
+        for (const name of Object.keys(bundle).sort()) hash.update(name);
+        hash.update(readFileSync(new URL("./public/theme.js", import.meta.url)));
+        const content = hash.digest("hex").slice(0, 16);
+        return [{ tag: "meta", attrs: { name: "app-build", content }, injectTo: "head" }];
+      },
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), fontFiles()],
+  plugins: [react(), tailwindcss(), fontFiles(), buildName()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

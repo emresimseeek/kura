@@ -22,6 +22,9 @@ export const common = {
   copyFailed: "Could not copy. Select the text and copy it yourself.",
   agent: "Agent",
 
+  "update.ready": "A new version is ready",
+  "update.reload": "Reload",
+
   "error.title": "Something went wrong",
   "error.unknown": "The server answered with an unexpected error.",
   "error.app": "This part of the app stopped working. Try again, or reload the page.",

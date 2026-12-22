@@ -239,7 +239,15 @@ loads the other screens of a project while nothing else happens.
 `api/stored.ts` keeps the cache in IndexedDB for 24 hours, so that a reload shows
 the last state. It belongs to one person and one version of the app, and
 `isStored` lists what may be in it. `api/session.ts` tells the other tabs when a
-session ends, which empties it. `make dev` runs the server on port 8080 and the app with hot
+session ends, which empties it.
+
+After an update an open tab still runs the old app. Every build has a name, made from its files and written into
+`index.html`. The server says its own on each live connection and in `GET /instance`, and
+`api/app-build.ts` compares it with that of the page: when they differ, one line at the end of the window offers to
+reload. Code that is loaded later goes through `lazyPart` (`lib/lazy-part.ts`), which finds out whether
+a file is gone and then shows the same line in its place. The page never reloads by itself.
+
+`make dev` runs the server on port 8080 and the app with hot
 reload on http://localhost:5173.
 
 ---

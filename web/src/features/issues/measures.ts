@@ -33,5 +33,5 @@ export const factClass = "flex min-h-8 items-start gap-2";
 export const factLabelClass = "w-28 shrink-0 truncate pt-1.5 text-muted-foreground";
 /** Beside another screen, as wide as its content needs for a gutter of 24 px, and its own lines. */
 export const issuePanelClass =
-  "panel content-area fixed inset-y-(--frame) right-(--frame) z-40 flex w-full flex-col shadow-lg focus-visible:ring-0 md:w-[calc(36rem+2px)] min-[1420px]:static min-[1420px]:z-auto min-[1420px]:shrink-0 min-[1420px]:shadow-none";
+  "panel content-area fixed top-(--frame) bottom-[calc(var(--frame-end)+var(--line))] right-(--frame) z-40 flex w-full flex-col shadow-lg focus-visible:ring-0 md:w-[calc(36rem+2px)] min-[1420px]:static min-[1420px]:z-auto min-[1420px]:shrink-0 min-[1420px]:shadow-none";
 export const issuePanelHeadClass = "flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter)";

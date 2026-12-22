@@ -1,10 +1,12 @@
 import { CircleAlert } from "lucide-react";
 import { useEffect } from "react";
 import { isApiError } from "@/api/client";
+import { NewVersion } from "@/components/new-version";
 import { NotFound } from "@/components/not-found";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { type ErrorMessages, errorMessage, markErrorShown } from "@/lib/errors";
+import { MissingPart } from "@/lib/lazy-part";
 import { cn } from "@/lib/utils";
 
 interface ErrorStateProps {
@@ -27,6 +29,7 @@ export function ErrorState({
   messages,
   className,
 }: ErrorStateProps) {
+  if (error instanceof MissingPart) return <NewVersion className={className} />;
   if (missing && isApiError(error, "not_found")) {
     return (
       <div role="alert" className="flex grow flex-col">

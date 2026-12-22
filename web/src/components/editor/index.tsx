@@ -1,6 +1,8 @@
-import { lazyRouteComponent } from "@tanstack/react-router";
 import { Suspense } from "react";
+import { ErrorState } from "@/components/error-state";
+import { PartBoundary } from "@/components/part-boundary";
 import { t } from "@/i18n";
+import { lazyPart } from "@/lib/lazy-part";
 import { contentClass, frameClass } from "./frame";
 import { Markdown } from "./markdown-view";
 import type { EditorProps } from "./types";
@@ -8,7 +10,7 @@ import type { EditorProps } from "./types";
 export { Markdown } from "./markdown-view";
 export type { EditorProps, EditorSelection } from "./types";
 
-const RichEditor = lazyRouteComponent(() =>
+const RichEditor = lazyPart(() =>
   import("./rich/rich-editor").catch(() => import("./plain-editor")),
 );
 
@@ -20,20 +22,33 @@ export function Editor(props: EditorProps) {
   const { value, workspaceId, readOnly, compact, placeholder } = props;
   if (readOnly) return <Markdown value={value} workspaceId={workspaceId} />;
   return (
-    <Suspense
-      fallback={
-        <div aria-busy="true" className={frameClass(compact)}>
-          <div className={contentClass(compact)}>
-            {value ? (
+    <PartBoundary
+      failed={(error, retry) => (
+        <div className={frameClass(compact)}>
+          {value && (
+            <div className={contentClass(compact)}>
               <Markdown value={value} workspaceId={workspaceId} />
-            ) : (
-              <p className="text-muted-foreground">{placeholder ?? t("common.loading")}</p>
-            )}
-          </div>
+            </div>
+          )}
+          <ErrorState error={error} onRetry={retry} className="px-3 py-3" />
         </div>
-      }
+      )}
     >
-      <RichEditor {...props} />
-    </Suspense>
+      <Suspense
+        fallback={
+          <div aria-busy="true" className={frameClass(compact)}>
+            <div className={contentClass(compact)}>
+              {value ? (
+                <Markdown value={value} workspaceId={workspaceId} />
+              ) : (
+                <p className="text-muted-foreground">{placeholder ?? t("common.loading")}</p>
+              )}
+            </div>
+          </div>
+        }
+      >
+        <RichEditor {...props} />
+      </Suspense>
+    </PartBoundary>
   );
 }

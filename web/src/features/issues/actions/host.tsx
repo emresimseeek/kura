@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { lazyRouteComponent, useNavigate, useParams, useSearch } from "@tanstack/react-router";
-import { Fragment, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useDuplicateIssue } from "@/api/issue-extras";
 import { issueQuery, useBulkIssues, useUpdateIssue } from "@/api/issues";
 import type { Issue } from "@/api/types";
+import { DialogPart } from "@/components/part-boundary";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
   DropdownMenu,
@@ -19,6 +20,7 @@ import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
 import { errorMessage } from "@/lib/errors";
+import { lazyPart } from "@/lib/lazy-part";
 import { ariaKeys } from "@/lib/shortcuts";
 import { reportFailed } from "../bulk-result";
 import { openIssue } from "../open-issue";
@@ -45,7 +47,7 @@ import {
 import type { IssueTask } from "./task";
 
 // Loaded with the first action that asks for something, not with the shell.
-const IssueTaskView = lazyRouteComponent(() => import("./task"));
+const IssueTaskView = lazyPart(() => import("./task"));
 
 /** The field of an open issue where the list of a change appears. */
 const fields: Record<ChangeAction | "duplicateOf", string> = {
@@ -235,7 +237,7 @@ export function IssueActionHost() {
         }}
       />
       {task && (
-        <Suspense>
+        <DialogPart onClose={() => setTask(null)}>
           <IssueTaskView
             task={task}
             onDone={() => {
@@ -258,7 +260,7 @@ export function IssueActionHost() {
               if (isOpen(issue) || pageKey?.toUpperCase() === issue.key) show(issue, moved.key);
             }}
           />
-        </Suspense>
+        </DialogPart>
       )}
     </>
   );

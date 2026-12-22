@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { makeDetail, makeIssue } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
+import * as appBuild from "./app-build";
 import { keys } from "./keys";
 import { connectLive, reconnectDelay, staleKeys } from "./live";
 import type { IssueList } from "./types";
@@ -135,6 +136,19 @@ describe("connectLive", () => {
     age += 200;
     connectLive(client)();
     expect(sockets[2]?.url.searchParams.get("back")).toBe("5200");
+  });
+
+  it("hears which build the server has, and loads nothing because of it", () => {
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const heard = vi.spyOn(appBuild, "heardBuild");
+    const disconnect = connectLive(client);
+    sockets[0]?.onopen?.();
+    sockets[0]?.onmessage?.({ data: JSON.stringify({ kind: "build", build: "b" }) });
+    vi.advanceTimersByTime(1_000);
+    expect(heard).toHaveBeenCalledWith("b");
+    expect(invalidate).not.toHaveBeenCalled();
+    disconnect();
   });
 
   it("waits long after having too many connections, though each one opens", () => {

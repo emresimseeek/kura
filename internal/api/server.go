@@ -6,6 +6,7 @@ import (
 	"context"
 	"io/fs"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,8 @@ type Server struct {
 	origins *http.CrossOriginProtection
 	stop    context.CancelFunc
 	stopped context.Context
+	// appBuild names the web app, and is empty without one.
+	appBuild string
 	// lives counts the live connections.
 	lives sync.WaitGroup
 }
@@ -41,7 +44,7 @@ type router struct {
 
 // New builds the server. app is the built web app.
 func New(s *service.Service, app fs.FS) *Server {
-	srv := &Server{Mux: http.NewServeMux(), s: s, origins: http.NewCrossOriginProtection()}
+	srv := &Server{Mux: http.NewServeMux(), s: s, origins: http.NewCrossOriginProtection(), appBuild: buildOf(app)}
 	srv.stopped, srv.stop = context.WithCancel(context.Background())
 	if err := srv.origins.AddTrustedOrigin(s.Cfg.BaseURL); err != nil {
 		s.Log.Error("base URL is not a valid origin", "err", err)
@@ -186,6 +189,18 @@ type IDPath struct {
 }
 
 // Web app
+
+var buildName = regexp.MustCompile(`<meta name="app-build" content="(\w+)"`)
+
+// buildOf returns the name that the web build wrote into index.html. An open
+// page compares it with its own to notice that the server has another one.
+func buildOf(app fs.FS) string {
+	index, _ := fs.ReadFile(app, "index.html")
+	if found := buildName.FindSubmatch(index); found != nil {
+		return string(found[1])
+	}
+	return ""
+}
 
 func webApp(app fs.FS) http.Handler {
 	files := http.FileServerFS(app)

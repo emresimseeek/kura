@@ -113,6 +113,9 @@
   --radius: 0.5rem;
   --gutter: 1rem;
   --frame: 0px;
+  /* The free room below a panel, and the line about a new version that can take its place, see app.tsx. */
+  --frame-end: var(--frame);
+  --line: 0px;
 }
 
 @media (width >= 48rem) {

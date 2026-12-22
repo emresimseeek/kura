@@ -9,6 +9,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/service"
 )
 
@@ -62,6 +63,12 @@ func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor)
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		return do(ctx)
+	}
+	if srv.appBuild != "" {
+		hello := live.Message{Kind: live.Build, Build: srv.appBuild}
+		if err := timed(func(ctx context.Context) error { return wsjson.Write(ctx, c, hello) }); err != nil {
+			return nil
+		}
 	}
 	for {
 		var err error

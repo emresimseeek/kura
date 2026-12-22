@@ -992,7 +992,7 @@ export const publicRowClass = `${rowClass} border-b`;
 /** The same panel on the window as in the app, only without a sidebar. */
 export function PublicPage({ children }: { children: ReactNode }) {
   return (
-    <div className="flex h-full bg-sidebar p-(--frame)">
+    <div className="flex h-full bg-sidebar p-(--frame) pb-(--frame-end)">
       <main className="panel content-area flex min-w-0 flex-1 flex-col">{children}</main>
     </div>
   );

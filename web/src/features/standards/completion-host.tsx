@@ -1,11 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { lazyRouteComponent } from "@tanstack/react-router";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { type Completion, isUnmet, type Refused, serveCompletions } from "@/api/completion";
+import { DialogPart } from "@/components/part-boundary";
 import { errorMessage } from "@/lib/errors";
+import { lazyPart } from "@/lib/lazy-part";
 
-const CompleteDialog = lazyRouteComponent(() => import("./complete-dialog"));
+const CompleteDialog = lazyPart(() => import("./complete-dialog"));
 
 interface Waiting extends Completion {
   id: number;
@@ -80,7 +81,7 @@ export function CompletionHost() {
   };
 
   return (
-    <Suspense>
+    <DialogPart onClose={() => cancel(waiting)}>
       <CompleteDialog
         completion={current}
         step={finished + 1}
@@ -91,6 +92,6 @@ export function CompletionHost() {
         onSkip={() => cancel([current])}
         onCancel={() => cancel(waiting)}
       />
-    </Suspense>
+    </DialogPart>
   );
 }

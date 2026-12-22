@@ -1,8 +1,16 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
+import { X } from "lucide-react";
 import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { ErrorState } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
+import { Actions } from "@/components/layout";
+import { DialogPart, PartBoundary } from "@/components/part-boundary";
 import { useWorkspace } from "@/features/shell";
+import { useShortcut } from "@/hooks/use-shortcut";
+import { t } from "@/i18n";
 import { IssueActionHost } from "./actions/host";
 import { IssuePanel, NewIssueDialog } from "./lazy";
+import { issuePanelClass, issuePanelHeadClass } from "./measures";
 import { type NewIssueRequest, serveNewIssue } from "./new-issue";
 import { serveOpenIssue } from "./open-issue";
 import { useIssueAhead } from "./panel-ahead";
@@ -35,26 +43,63 @@ export function IssuePanelHost() {
     [],
   );
 
+  const finish: NewIssueRequest["resolve"] = (created) => {
+    request?.resolve(created);
+    current.current = null;
+    setRequest(null);
+  };
+
   return (
     <>
       {issue && (
-        <Suspense fallback={<IssuePanelSkeleton issueRef={issue} />}>
-          <IssuePanel issueRef={issue} onClose={() => show(undefined)} />
-        </Suspense>
+        <PartBoundary
+          failed={(error, retry) => (
+            <FailedPanel
+              issueRef={issue}
+              error={error}
+              onRetry={retry}
+              onClose={() => show(undefined)}
+            />
+          )}
+        >
+          <Suspense fallback={<IssuePanelSkeleton issueRef={issue} />}>
+            <IssuePanel issueRef={issue} onClose={() => show(undefined)} />
+          </Suspense>
+        </PartBoundary>
       )}
       <IssueActionHost />
       {request && (
-        <Suspense>
-          <NewIssueDialog
-            options={request.options}
-            onDone={(created) => {
-              request.resolve(created);
-              current.current = null;
-              setRequest(null);
-            }}
-          />
-        </Suspense>
+        <DialogPart onClose={() => finish(null)}>
+          <NewIssueDialog options={request.options} onDone={finish} />
+        </DialogPart>
       )}
     </>
+  );
+}
+
+/** The place of the panel when its code could not be loaded. */
+function FailedPanel({
+  issueRef,
+  error,
+  onRetry,
+  onClose,
+}: {
+  issueRef: string;
+  error: unknown;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  useShortcut("close", onClose);
+  return (
+    <aside aria-label={t("issues.panel.label", { key: issueRef })} className={issuePanelClass}>
+      <div className={issuePanelHeadClass}>
+        <Actions>
+          <IconButton label={t("common.close")} shortcut="close" onClick={onClose}>
+            <X aria-hidden="true" />
+          </IconButton>
+        </Actions>
+      </div>
+      <ErrorState error={error} onRetry={onRetry} />
+    </aside>
   );
 }

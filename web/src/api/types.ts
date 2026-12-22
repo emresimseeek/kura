@@ -181,6 +181,8 @@ export interface Instance {
   email: boolean;
   max_upload_bytes: number;
   version: string;
+  /** The web app that the server has, see api/app-build.ts. Empty without one. */
+  build: string;
 }
 
 export type Registration = "closed" | "open";
@@ -1656,6 +1658,8 @@ export interface LiveMessage {
   issue_id?: string;
   page_id?: string;
   actor_id?: string;
+  /** Only of the kind "build": the web app that the server has. */
+  build?: string;
 }
 
 export interface ImportResult {

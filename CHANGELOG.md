@@ -36,6 +36,8 @@ All notable changes are listed here. The format follows
   was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
   work. They hold for every way to done, also for agents, in bulk and when a pull request is merged. People can go
   on with a reason, which stands in the history.
+- After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
+  button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
 
 ### Fixed
 

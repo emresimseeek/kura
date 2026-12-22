@@ -113,7 +113,7 @@ func TestLiveReachesOnlyPeopleWithAccess(t *testing.T) {
 			same(t, "message", []any{m["workspace_id"], m["project_id"], m["actor_id"]}, []any{w.ws, w.proj["id"], author.id})
 		}
 		for k := range m {
-			if !strings.Contains(" kind workspace_id project_id issue_id page_id actor_id ", " "+k+" ") {
+			if !strings.Contains(" kind workspace_id project_id issue_id page_id actor_id build ", " "+k+" ") {
 				t.Errorf("a live message has %s, which the document does not name", k)
 			}
 		}
