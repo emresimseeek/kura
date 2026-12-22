@@ -388,9 +388,10 @@ docker compose exec -T db pg_restore -U kura -d kura --clean --if-exists < kura-
 
 1. Read the [changelog](../CHANGELOG.md).
 2. [Back up](#backups), and check that you have the secret key.
-3. Compose: `docker compose pull && docker compose up -d`. To stay on one
-   version, set `KURA_VERSION` in `.env` (for example `1.0.0`) and raise it when
-   you update. Binary: stop, replace the file, start.
+3. Compose: set `KURA_VERSION` in `.env` to the new version, for example
+   `KURA_VERSION=1.0.1`, then `docker compose pull && docker compose up -d`.
+   Without it, `compose.yaml` names the version it came with, so nothing changes
+   until you do. Binary: stop, replace the file, start.
 
 Database changes run at startup and only move forward. `kura migrate` applies
 them without starting the server. Before changing an existing SQLite database,

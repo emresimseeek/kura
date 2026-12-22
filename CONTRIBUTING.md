@@ -62,9 +62,10 @@ project names in files, tests, screenshots or history.
 ## Releasing
 
 In `CHANGELOG.md`, give the section of the new version its date:
-`## [x.y.z] - YYYY-MM-DD`. Update the links at the bottom. Then push the tag
-`vx.y.z`. The version comes only from the tag, and the release notes are that
-changelog section. The release stops if the section has no date.
+`## [x.y.z] - YYYY-MM-DD`. Update the links at the bottom. Raise the
+version in `compose.yaml` and in the settings of `README.md`. Then push the tag
+`vx.y.z`. The release notes are that changelog section. The release stops if the
+section has no date or `compose.yaml` names another version.
 
 After the first release, check once that the container package is public.
 
