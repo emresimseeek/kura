@@ -21,6 +21,7 @@ import { WebhookForm } from "../admin/webhook-form";
 import { CopyField, Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { WebhooksSkeleton } from "../skeletons";
 
 export default function AdminWebhooksRoute() {
   const webhooks = useWebhooks();
@@ -42,7 +43,7 @@ export default function AdminWebhooksRoute() {
       actions={<Button onClick={() => setEditing("new")}>{t("settings.webhooks.create")}</Button>}
     >
       <FormError error={test.error} />
-      <Loaded query={webhooks}>
+      <Loaded query={webhooks} skeleton={<WebhooksSkeleton />}>
         {(data) => (
           <Rows
             items={data}

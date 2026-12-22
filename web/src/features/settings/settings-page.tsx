@@ -1,8 +1,8 @@
 import { useLocation, useParams } from "@tanstack/react-router";
-import type { ReactNode } from "react";
-import { useWorkspaces } from "@/api/workspaces";
+import { type ReactNode, use } from "react";
 import { Column, ScrollArea } from "@/components/layout";
-import { TopBar, useOptionalProject } from "@/features/shell";
+import { useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
+import { LoadingContext, TopBar } from "@/features/shell/top-bar";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -21,6 +21,8 @@ interface SettingsPageProps {
   fill?: boolean | "beside";
   /** What lies between the settings and this page, usually links. */
   crumbs?: { id: string; node: ReactNode }[];
+  /** For a page below another one whose name is not known yet. */
+  unplaced?: boolean;
   children: ReactNode;
 }
 
@@ -32,21 +34,24 @@ export function SettingsPage({
   wide,
   fill,
   crumbs = [],
+  unplaced,
   children,
 }: SettingsPageProps) {
-  const { slug } = useParams({ strict: false });
-  const workspace = useWorkspaces().data?.find((item) => item.slug === slug);
+  const { slug, projectKey } = useParams({ strict: false });
+  const loading = use(LoadingContext);
+  const workspace = useKnownWorkspace();
+  const project = useKnownProject();
   // Says whose settings these are, because several places have a page of the same name.
   const { pathname } = useLocation();
   const place =
-    useOptionalProject()?.name ??
-    workspace?.name ??
+    (projectKey ? project : workspace)?.name ??
     (pathname.startsWith("/settings/admin") ? t("settings.group.admin") : undefined);
   return (
     <>
       <TopBar
         title={title}
         inProject={false}
+        unplaced={unplaced || (loading && slug !== undefined && !place)}
         crumbs={[
           { id: "settings", node: t("common.nav.settings") },
           ...(place ? [{ id: "place", node: place }] : []),

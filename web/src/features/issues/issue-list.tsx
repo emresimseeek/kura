@@ -5,8 +5,9 @@ import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import type { DragAreaHandle } from "./drag";
 import type { IssueGroup } from "./groups";
-import { IssueRow, rowHeight } from "./issue-row";
+import { IssueRow } from "./issue-row";
 import { PanelLink } from "./marks";
+import { rowHeight } from "./measures";
 import type { ListRow } from "./nesting";
 import type { useIssueItems } from "./selection";
 

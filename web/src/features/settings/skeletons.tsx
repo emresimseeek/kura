@@ -1,0 +1,1189 @@
+import { useQuery } from "@tanstack/react-query";
+import { Pencil, RefreshCw, Trash2 } from "lucide-react";
+import type { ReactNode } from "react";
+import { accountQuery } from "@/api/account";
+import { instanceQuery } from "@/api/instance";
+import { canManageProject } from "@/api/projects";
+import { canManageWorkspace, canWriteWorkspace, workspacesQuery } from "@/api/workspaces";
+import { Actions, Section } from "@/components/layout";
+import { SearchField } from "@/components/search-field";
+import {
+  Allowed,
+  Blank,
+  ChoiceSkeleton,
+  Line,
+  Loading,
+  range,
+  Waiting,
+  widthOf,
+} from "@/components/skeletons";
+import { TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { TransferSkeleton } from "@/features/planning/skeletons";
+import { ProjectRowsSkeleton } from "@/features/shell/main-nav";
+import { useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
+import { SidebarNav } from "@/features/shell/sidebar-nav";
+import { t } from "@/i18n";
+import { accents, codeFonts, fonts, grounds, modes } from "@/lib/theme";
+import { cn } from "@/lib/utils";
+import { AgentsHint } from "./components/agents-hint";
+import {
+  CallTableHead,
+  callRowClass,
+  fromMedium,
+  fromWide,
+  KeyFact,
+  KeyTableHead,
+  keyFactsClass,
+  keyRowClass,
+  onlyColumn,
+  WideTable,
+} from "./components/key-table";
+import { Facts, rowClass, rowsClass } from "./components/layout";
+import {
+  accentTileClass,
+  checkRowClass,
+  counts,
+  entryActorClass,
+  entryClass,
+  entryTextClass,
+  entryTimeClass,
+  kinds,
+  roleWidth,
+  switchRowClass,
+  tileClass,
+  tileGrids,
+  tileNameClass,
+  tilePictureClass,
+} from "./components/measures";
+import { MenuGroup, SettingsBack, settingsNav } from "./menu-group";
+import { accountPages, workspacePages } from "./nav";
+import { SettingsPage } from "./settings-page";
+
+/*
+ * The pages of the settings while they load. Below a list whose length is not known yet nothing
+ * else stands, because it would move.
+ */
+
+/** The menu, as far as it is the same for everyone. */
+export function SettingsSidebarSkeleton() {
+  const workspace = useKnownWorkspace();
+  return (
+    <>
+      <SettingsBack />
+      <SidebarNav label={t("settings.menu")} className={settingsNav}>
+        <MenuGroup id="account" pages={accountPages} />
+        {workspace ? (
+          <MenuGroup id="workspace" pages={workspacePages} params={{ slug: workspace.slug }} />
+        ) : (
+          <ProjectRowsSkeleton />
+        )}
+      </SidebarNav>
+    </>
+  );
+}
+
+// Parts
+
+function useManagesWorkspace(): boolean | undefined {
+  const workspace = useKnownWorkspace();
+  return workspace && canManageWorkspace(workspace);
+}
+
+function useManagesProject(): boolean | undefined {
+  const project = useKnownProject();
+  return project && canManageProject(project);
+}
+
+const readOnly = (manages: boolean | undefined) =>
+  manages === false ? t("settings.readOnly") : undefined;
+
+/** A field with its label. What it holds is grey, or nothing for one that is always empty first. */
+function FieldSkeleton({
+  label,
+  description,
+  tall,
+}: {
+  label: string;
+  description?: ReactNode;
+  tall?: boolean;
+}) {
+  return (
+    <Field inert>
+      <FieldLabel>{label}</FieldLabel>
+      <div className="relative">
+        {tall ? <Textarea readOnly /> : <Input readOnly />}
+        <Waiting className={cn("absolute inset-x-2.75", tall ? "top-2.25" : "top-1.5")}>
+          <Line width="35%" />
+        </Waiting>
+      </div>
+      {description && <FieldDescription>{description}</FieldDescription>}
+    </Field>
+  );
+}
+
+function ChoiceFieldSkeleton({ label, description }: { label: string; description?: ReactNode }) {
+  return (
+    <Field inert>
+      <FieldLabel>{label}</FieldLabel>
+      <ChoiceSkeleton className="w-full">
+        <Waiting>
+          <Line width={120} />
+        </Waiting>
+      </ChoiceSkeleton>
+      {description && <FieldDescription>{description}</FieldDescription>}
+    </Field>
+  );
+}
+
+function SwitchSkeleton({ label, description }: { label: string; description?: ReactNode }) {
+  return (
+    <div className={switchRowClass}>
+      <span className="min-w-0">
+        <span className="font-medium">{label}</span>
+        {description && <span className="block text-muted-foreground">{description}</span>}
+      </span>
+      <Waiting>
+        <Skeleton className="h-[18.4px] w-8 rounded-full" />
+      </Waiting>
+    </div>
+  );
+}
+
+function CheckSkeleton({ label, description }: { label: string; description?: ReactNode }) {
+  return (
+    <div className={checkRowClass}>
+      <Waiting className="mt-0.5">
+        <Skeleton className="size-4" />
+      </Waiting>
+      <span className="min-w-0">
+        {label}
+        {description && <span className="block text-muted-foreground">{description}</span>}
+      </span>
+    </div>
+  );
+}
+
+/** Icons at the end of a row. */
+function IconsSkeleton({ icons }: { icons: number }) {
+  return range(icons).map((icon) => (
+    <span
+      key={icon}
+      className="flex size-7 shrink-0 items-center justify-center text-muted-foreground [--pull:6px]"
+    >
+      <Skeleton className="size-4" />
+    </span>
+  ));
+}
+
+/** Compare Rows. */
+export function RowsSkeleton({
+  rows = 3,
+  two,
+  picture,
+  role,
+  icons = 0,
+}: {
+  rows?: number;
+  /** Below the name stands what is known about it. */
+  two?: boolean;
+  /** Size of the picture before the name, such as size-5. */
+  picture?: string;
+  /** Before the icons the role can be chosen. */
+  role?: boolean;
+  /** Buttons at the end of a row. */
+  icons?: number;
+}) {
+  return (
+    <Loading className={rowsClass}>
+      {range(rows).map((row) => (
+        <div key={row} className={rowClass}>
+          {picture && <Skeleton className={cn("shrink-0", picture)} />}
+          <span className={cn("min-w-0 flex-1", two && "py-1")}>
+            <Line width={widthOf(row, 20, 45)} />
+            {two && <Line small width={widthOf(row + 1, 25, 60)} />}
+          </span>
+          {(role || icons > 0) && (
+            <Actions>
+              {role && <ChoiceSkeleton className={roleWidth}>{<Line width={52} />}</ChoiceSkeleton>}
+              <IconsSkeleton icons={icons} />
+            </Actions>
+          )}
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+/** What is known by name but not by value. Compare Facts. */
+function FactsSkeleton({ labels }: { labels: string[] }) {
+  return (
+    <Loading>
+      <Facts
+        items={labels.map((label, index) => [
+          label,
+          <Line key={label} width={40 + ((index * 23) % 60)} />,
+        ])}
+      />
+    </Loading>
+  );
+}
+
+/** Something that cannot be undone, or its like: what it does and a button. */
+function ActSkeleton({ title, description }: { title: string; description: string }) {
+  return (
+    <Section title={title} description={description}>
+      <Button variant="outline" inert>
+        {title}
+      </Button>
+    </Section>
+  );
+}
+
+const agentsHint = (known: boolean) =>
+  known ? (
+    <AgentsHint />
+  ) : (
+    <Waiting>
+      <Line width="60%" />
+    </Waiting>
+  );
+
+const useWorkspacesKnown = () => useQuery(workspacesQuery).data !== undefined;
+
+// Account
+
+/** Without an account of this browser nobody is asked. The routes above do that. */
+const useKnownAccount = () => useQuery({ ...accountQuery, enabled: false }).data;
+
+export function ProfileScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.profile")}>
+      <div className="grid gap-4">
+        <fieldset className="grid gap-2">
+          <legend className="mb-2 font-medium">{t("settings.profile.avatar")}</legend>
+          <div className="flex flex-wrap items-center gap-3">
+            <Waiting>
+              <Skeleton className="size-16 rounded-full" />
+            </Waiting>
+            <Button variant="outline">{t("settings.profile.upload")}</Button>
+          </div>
+        </fieldset>
+        <div className="grid gap-4">
+          <FieldSkeleton label={t("settings.name")} />
+          <FieldSkeleton label={t("settings.email")} />
+          <div>
+            <Button>{t("settings.profile.saveName")}</Button>
+          </div>
+        </div>
+      </div>
+      <ActSkeleton
+        title={t("settings.profile.delete")}
+        description={t("settings.profile.deleteHint")}
+      />
+    </SettingsPage>
+  );
+}
+
+/** Names of fonts are written in the fonts themselves, which come later. */
+function TilesSkeleton({
+  label,
+  className,
+  tile,
+  names,
+}: {
+  label: string;
+  className: string;
+  tile?: string;
+  names: (string | undefined)[];
+}) {
+  return (
+    <div className="grid gap-2">
+      <span className="font-medium">{label}</span>
+      <div className={cn("grid gap-2", className)}>
+        {names.map((name, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the same ones each time
+          <div key={index} className={cn(tileClass, tile)}>
+            <Waiting className={tilePictureClass}>
+              <Skeleton className="flex-1" />
+            </Waiting>
+            {name === undefined ? (
+              <Waiting>
+                <Line width="60%" />
+              </Waiting>
+            ) : (
+              <span className={cn(tileNameClass, !tile && "text-center")}>{name}</span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function PreferencesScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.preferences")}>
+      <Section
+        title={t("settings.preferences.appearance")}
+        description={t("settings.preferences.appearanceHint")}
+        actions={
+          <Blank>
+            <Button variant="ghost" edge="end">
+              {t("settings.preferences.appearanceReset")}
+            </Button>
+          </Blank>
+        }
+      >
+        <div className="grid gap-4 pt-2">
+          <TilesSkeleton
+            label={t("settings.preferences.mode")}
+            className={tileGrids.mode}
+            names={modes.map((mode) => t(`common.theme.${mode}`))}
+          />
+          <TilesSkeleton
+            label={t("settings.preferences.ground")}
+            className={tileGrids.ground}
+            names={grounds.map((ground) => t(`settings.preferences.ground.${ground}`))}
+          />
+          <TilesSkeleton
+            label={t("settings.preferences.accent")}
+            className={tileGrids.accent}
+            tile={accentTileClass}
+            names={accents.map((accent) => t(`settings.preferences.accent.${accent}`))}
+          />
+          <TilesSkeleton
+            label={t("settings.preferences.font")}
+            className={tileGrids.font}
+            names={fonts.map(() => undefined)}
+          />
+          <TilesSkeleton
+            label={t("settings.preferences.codeFont")}
+            className={tileGrids.codeFont}
+            names={codeFonts.map(() => undefined)}
+          />
+        </div>
+      </Section>
+      <Section title={t("settings.preferences.general")}>
+        <FieldGroup>
+          <ChoiceFieldSkeleton label={t("settings.preferences.language")} />
+          <ChoiceFieldSkeleton
+            label={t("settings.preferences.timeZone")}
+            description={t("settings.preferences.timeZoneHint")}
+          />
+          <ChoiceFieldSkeleton label={t("settings.preferences.weekStart")} />
+          <ChoiceFieldSkeleton
+            label={t("settings.preferences.projectView")}
+            description={t("settings.preferences.projectViewHint")}
+          />
+        </FieldGroup>
+      </Section>
+    </SettingsPage>
+  );
+}
+
+export function NotificationsSkeleton() {
+  const email = useQuery({ ...instanceQuery, enabled: false }).data?.email ?? true;
+  const workspaces = useQuery({ ...workspacesQuery, enabled: false }).data;
+  return (
+    <>
+      <Section title={t("settings.notifications.kinds")}>
+        <FieldGroup>
+          <div className="flex flex-col gap-2">
+            {kinds.map((kind) => (
+              <CheckSkeleton key={kind} label={t(`settings.notifications.kind.${kind}`)} />
+            ))}
+          </div>
+          <SwitchSkeleton
+            label={t("settings.notifications.email")}
+            description={email ? undefined : t("settings.notifications.noEmail")}
+          />
+          <ChoiceFieldSkeleton label={t("settings.notifications.reminder")} />
+        </FieldGroup>
+      </Section>
+      <Section title={t("settings.notifications.perWorkspace")}>
+        <RowsSkeleton two rows={workspaces?.length ?? 2} icons={1} />
+      </Section>
+    </>
+  );
+}
+
+export function NotificationsScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.notifications")}>
+      <NotificationsSkeleton />
+    </SettingsPage>
+  );
+}
+
+export function SecurityScreenSkeleton() {
+  const account = useKnownAccount();
+  const hasPassword = account?.has_password ?? true;
+  return (
+    <SettingsPage title={t("settings.page.security")}>
+      <Section title={t("settings.security.password")}>
+        <div className="grid gap-4">
+          {hasPassword && <TextField label={t("settings.security.current")} />}
+          <TextField label={t("auth.newPassword")} description={t("auth.passwordHint")} />
+          <div>
+            <Button>
+              {hasPassword
+                ? t("settings.security.changePassword")
+                : t("settings.security.setPassword")}
+            </Button>
+          </div>
+        </div>
+      </Section>
+      <Section
+        title={t("settings.security.twoFactor")}
+        description={t("settings.security.twoFactorHint")}
+      >
+        <Blank className="justify-self-start">
+          <Button variant="outline">{t("settings.security.turnOn")}</Button>
+        </Blank>
+      </Section>
+    </SettingsPage>
+  );
+}
+
+const Cell = ({ className, width = "70%" }: { className?: string; width?: string }) => (
+  <TableCell className={className}>
+    <Line width={width} />
+  </TableCell>
+);
+
+export function KeysSkeleton() {
+  return (
+    <Loading inert className="flex min-h-0 grow flex-col gap-4">
+      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+        <ChoiceSkeleton className="w-60 @max-xl:w-full" />
+      </div>
+      <WideTable label={t("settings.page.apiKeys")}>
+        <KeyTableHead />
+        <TableBody>
+          {range(5).map((row) => (
+            <TableRow key={row} className={cn(keyRowClass, "hover:bg-transparent")}>
+              <TableCell>
+                <Line width={widthOf(row, 40, 75)} />
+                <Line small width="50%" />
+                {/* The other columns stand below the name where they have no room beside it. */}
+                <span className="grid gap-0.5 pt-1 @2xl:hidden">
+                  <Line width="80%" />
+                  <Line small width="55%" />
+                  <Line width="35%" className="pt-1" />
+                </span>
+              </TableCell>
+              <Cell className={fromWide} />
+              <TableCell className={fromMedium}>
+                <Line width="60%" />
+                <Line small width="80%" className="pt-0.5" />
+              </TableCell>
+              <TableCell className={fromMedium}>
+                <Line width="85%" />
+                <Line small width="50%" />
+              </TableCell>
+              <Cell className={fromWide} />
+              <Cell className={fromMedium} />
+              <TableCell />
+            </TableRow>
+          ))}
+        </TableBody>
+      </WideTable>
+    </Loading>
+  );
+}
+
+export function ApiKeysScreenSkeleton() {
+  return (
+    <SettingsPage
+      wide="very"
+      fill
+      title={t("settings.page.apiKeys")}
+      description={agentsHint(useWorkspacesKnown())}
+      actions={<Button>{t("settings.keys.create")}</Button>}
+    >
+      <KeysSkeleton />
+    </SettingsPage>
+  );
+}
+
+/** What a key did. Compare Record. */
+export function CallsSkeleton() {
+  return (
+    <Loading inert className="contents">
+      <WideTable label={t("keys.record")}>
+        <CallTableHead />
+        <TableBody>
+          {range(8).map((row) => (
+            <TableRow key={row} className={cn(callRowClass, "hover:bg-transparent")}>
+              <Cell className={fromMedium} />
+              <TableCell className={onlyColumn}>
+                <Line width={widthOf(row, 45, 85)} />
+                <Line width="60%" className="@4xl:hidden" />
+                <Line small width="50%" className="@2xl:hidden" />
+              </TableCell>
+              <Cell className={fromWide} />
+              <Cell className={fromMedium} width="40%" />
+              <TableCell className={fromMedium}>
+                <Line width="60%" />
+                <Line small width="45%" />
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </WideTable>
+    </Loading>
+  );
+}
+
+export function ApiKeySkeleton() {
+  const facts = [
+    t("keys.key"),
+    t("keys.owner"),
+    t("keys.access"),
+    t("settings.keys.projects"),
+    t("keys.lastUse"),
+    t("keys.expires"),
+  ];
+  return (
+    <>
+      <dl className={keyFactsClass}>
+        {facts.map((label, index) => (
+          <KeyFact key={label} label={label}>
+            <Waiting>
+              <Line width={widthOf(index, 45, 80)} />
+              {index > 3 && <Line small width="60%" />}
+            </Waiting>
+          </KeyFact>
+        ))}
+      </dl>
+      <section className="flex min-h-0 grow flex-col gap-4">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <ToggleGroup type="single" variant="outline" spacing={0} value="all" inert>
+            {(["all", "writes", "errors"] as const).map((item) => (
+              <ToggleGroupItem key={item} value={item}>
+                {t(`keys.only.${item}`)}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <p className="text-muted-foreground text-xs">{t("keys.recordKept")}</p>
+        </div>
+        <CallsSkeleton />
+      </section>
+    </>
+  );
+}
+
+export function ApiKeyScreenSkeleton() {
+  return (
+    <SettingsPage
+      wide="very"
+      fill="beside"
+      title={t("settings.page.apiKeys")}
+      unplaced
+      actions={[Pencil, Trash2].map((Icon) => (
+        <Blank key={Icon.displayName}>
+          <Button variant="ghost" size="icon-sm">
+            <Icon aria-hidden="true" />
+          </Button>
+        </Blank>
+      ))}
+    >
+      <ApiKeySkeleton />
+    </SettingsPage>
+  );
+}
+
+export function CalendarFeedSkeleton() {
+  return (
+    <div className="grid grid-cols-1 gap-4">
+      <ChoiceFieldSkeleton label={t("settings.calendar.scope")} />
+      <Blank className="justify-self-start">
+        <Button>{t("settings.calendar.create")}</Button>
+      </Blank>
+    </div>
+  );
+}
+
+export function CalendarFeedScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.calendar")} description={t("settings.calendar.hint")}>
+      <CalendarFeedSkeleton />
+    </SettingsPage>
+  );
+}
+
+// Workspace
+
+export function WorkspaceGeneralScreenSkeleton() {
+  const workspace = useKnownWorkspace();
+  return (
+    <SettingsPage title={t("settings.page.general")} description={readOnly(useManagesWorkspace())}>
+      <div className="grid gap-4">
+        <FieldSkeleton label={t("settings.name")} />
+        <FieldSkeleton
+          label={t("settings.workspace.slug")}
+          description={t("settings.workspace.slugHint")}
+        />
+        <FieldSkeleton tall label={t("settings.description")} />
+        <div>
+          <Button>{t("settings.workspace.save")}</Button>
+        </div>
+      </div>
+      <ActSkeleton
+        title={t("settings.workspace.leave")}
+        description={t("settings.workspace.leaveHint")}
+      />
+      {workspace?.role === "owner" && (
+        <ActSkeleton
+          title={t("settings.workspace.delete")}
+          description={t("settings.workspace.deleteHint")}
+        />
+      )}
+    </SettingsPage>
+  );
+}
+
+export const MembersSkeleton = ({ role = true }: { role?: boolean }) => (
+  <RowsSkeleton two rows={5} picture="size-5 rounded-full" role={role} icons={role ? 1 : 0} />
+);
+
+export function WorkspaceMembersScreenSkeleton() {
+  const workspace = useKnownWorkspace();
+  const manages = useManagesWorkspace();
+  return (
+    <SettingsPage
+      title={t("settings.page.members")}
+      description={
+        workspace ? (
+          <>
+            {!manages && `${t("settings.readOnly")} `}
+            <AgentsHint workspace={workspace} />
+          </>
+        ) : (
+          t("settings.agents.where")
+        )
+      }
+      actions={
+        <Allowed when={manages}>
+          <Button>{t("settings.members.invite")}</Button>
+        </Allowed>
+      }
+    >
+      <MembersSkeleton role={manages} />
+    </SettingsPage>
+  );
+}
+
+export const AgentsSkeleton = () => (
+  <RowsSkeleton two rows={4} picture="size-5 rounded-md" role icons={1} />
+);
+
+/** Members who see only some projects cannot change what all share. That is known later. */
+function useWritesShared(): boolean | undefined {
+  const workspace = useKnownWorkspace();
+  if (workspace && canManageWorkspace(workspace)) return true;
+  return workspace && !canWriteWorkspace(workspace) ? false : undefined;
+}
+
+export function WorkspaceAgentsScreenSkeleton() {
+  return (
+    <SettingsPage
+      wide="very"
+      title={t("settings.page.agents")}
+      actions={
+        <Allowed when={useWritesShared()}>
+          <Button>{t("settings.agents.create")}</Button>
+        </Allowed>
+      }
+    >
+      <AgentsSkeleton />
+    </SettingsPage>
+  );
+}
+
+export const LabelsSkeleton = () => <RowsSkeleton rows={8} icons={2} />;
+
+export function WorkspaceLabelsScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("settings.page.labels")}
+      actions={
+        <Allowed when={useWritesShared()}>
+          <Button>{t("settings.labels.create")}</Button>
+        </Allowed>
+      }
+    >
+      <LabelsSkeleton />
+    </SettingsPage>
+  );
+}
+
+export const StandardsSkeleton = ({ picture, icons }: { picture?: string; icons?: number }) => (
+  <RowsSkeleton two rows={4} picture={picture} icons={icons} />
+);
+
+export function WorkspaceStandardsScreenSkeleton() {
+  const workspace = useKnownWorkspace();
+  const manages = useManagesWorkspace();
+  return (
+    <SettingsPage
+      title={t("settings.page.standards")}
+      description={readOnly(manages)}
+      actions={
+        <Allowed when={manages}>
+          <Button>{t("standards.list.add")}</Button>
+        </Allowed>
+      }
+    >
+      <SwitchSkeleton
+        label={t("standards.switch.workspace")}
+        description={t("standards.switch.workspaceHint")}
+      />
+      <Section
+        title={t("standards.list.title")}
+        description={
+          <>
+            {t("standards.list.workspaceHint")}
+            {workspace?.standards_enabled === false && ` ${t("standards.switch.offNote")}`}
+          </>
+        }
+      >
+        <StandardsSkeleton icons={2} />
+      </Section>
+    </SettingsPage>
+  );
+}
+
+/** The templates of one place, below the choice of it. */
+export const TemplateRowsSkeleton = () => <RowsSkeleton rows={4} picture="size-4" icons={2} />;
+
+export function TemplatesSkeleton() {
+  return (
+    <div className="grid grid-cols-1 gap-4">
+      <ChoiceSkeleton className="w-full">
+        <Waiting>
+          <Line width={160} />
+        </Waiting>
+      </ChoiceSkeleton>
+      <TemplateRowsSkeleton />
+    </div>
+  );
+}
+
+export function WorkspaceTemplatesScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("settings.page.templates")}
+      actions={
+        <Allowed when={useWritesShared()}>
+          <Button>{t("wiki.templates.create")}</Button>
+        </Allowed>
+      }
+    >
+      <TemplatesSkeleton />
+    </SettingsPage>
+  );
+}
+
+export function WorkspaceTransferScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.transfer")}>
+      <TransferSkeleton />
+    </SettingsPage>
+  );
+}
+
+// Project
+
+export function ProjectGeneralScreenSkeleton() {
+  const manages = useManagesProject();
+  return (
+    <SettingsPage title={t("settings.page.general")} description={readOnly(manages)}>
+      <div className="grid gap-4">
+        <FieldSkeleton label={t("settings.name")} />
+        <FieldSkeleton label={t("settings.project.key")} />
+        <FieldSkeleton tall label={t("settings.description")} />
+        {manages !== false && <ChoiceFieldSkeleton label={t("settings.icon")} />}
+        <div>
+          <Button>{t("settings.project.save")}</Button>
+        </div>
+      </div>
+      <SwitchSkeleton
+        label={t("settings.project.approval")}
+        description={t("settings.project.approvalHint")}
+      />
+    </SettingsPage>
+  );
+}
+
+export function ProjectAccessScreenSkeleton() {
+  const manages = useManagesProject();
+  const isPublic = useKnownProject()?.visibility === "public";
+  return (
+    <SettingsPage title={t("settings.page.access")} description={readOnly(manages)}>
+      <div className="grid gap-4">
+        <ChoiceFieldSkeleton label={t("settings.access.visibility")} />
+        {isPublic && (
+          <Field>
+            <FieldLabel>{t("settings.access.publicLink")}</FieldLabel>
+            <Skeleton className="h-8 rounded-lg" />
+          </Field>
+        )}
+      </div>
+      <Section
+        title={t("settings.access.members")}
+        actions={
+          <Allowed when={manages}>
+            <Button variant="outline" size="sm">
+              {t("settings.access.add")}
+            </Button>
+          </Allowed>
+        }
+      >
+        <RowsSkeleton
+          picture="size-5 rounded-full"
+          role={manages !== false}
+          icons={manages === false ? 0 : 1}
+        />
+      </Section>
+    </SettingsPage>
+  );
+}
+
+export function ProjectWorkflowScreenSkeleton() {
+  const manages = useManagesProject();
+  return (
+    <SettingsPage title={t("settings.page.workflow")} description={readOnly(manages)}>
+      <Section
+        title={t("settings.workflow.statuses")}
+        actions={
+          <Allowed when={manages}>
+            <Button variant="outline" size="sm">
+              {t("settings.workflow.addStatus")}
+            </Button>
+          </Allowed>
+        }
+      >
+        <RowsSkeleton rows={5} picture="size-4" icons={manages === false ? 0 : 2} />
+      </Section>
+    </SettingsPage>
+  );
+}
+
+export function ProjectTransitionsScreenSkeleton() {
+  const manages = useManagesProject();
+  return (
+    <SettingsPage
+      wide
+      fill
+      title={t("settings.page.transitions")}
+      description={readOnly(manages) ?? t("settings.transitions.hint")}
+    >
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>{t("settings.transitions.from")}</TableHead>
+            {range(5).map((status) => (
+              <TableHead key={status} className="px-1">
+                <Waiting>
+                  <Line width={72} />
+                </Waiting>
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {range(6).map((from) => (
+            <TableRow key={from} className="hover:bg-transparent">
+              <TableHead>
+                <Waiting>
+                  <Line width={72} />
+                </Waiting>
+              </TableHead>
+              {range(5).map((to) => (
+                <TableCell key={to} className="px-1">
+                  <Waiting className="h-8">
+                    {from !== to + 1 && <Skeleton className="h-8 rounded-lg" />}
+                  </Waiting>
+                </TableCell>
+              ))}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </SettingsPage>
+  );
+}
+
+export function ProjectFieldsScreenSkeleton() {
+  const manages = useManagesProject();
+  return (
+    <SettingsPage
+      title={t("settings.page.fields")}
+      description={readOnly(manages)}
+      actions={
+        <Allowed when={manages}>
+          <Button>{t("settings.fields.add")}</Button>
+        </Allowed>
+      }
+    >
+      <RowsSkeleton rows={4} icons={manages === false ? 0 : 2} />
+    </SettingsPage>
+  );
+}
+
+export function ProjectStandardsScreenSkeleton() {
+  const manages = useManagesProject();
+  const project = useKnownProject();
+  return (
+    <SettingsPage title={t("settings.page.standards")} description={readOnly(manages)}>
+      <ChoiceFieldSkeleton
+        label={t("standards.switch.project")}
+        description={t("standards.switch.projectHint")}
+      />
+      <SwitchSkeleton label={t("standards.dates.label")} description={t("standards.dates.hint")} />
+      <Section
+        title={t("standards.list.title")}
+        description={
+          <>
+            {t("standards.list.projectHint")}
+            {project?.standards_enabled === false && ` ${t("standards.switch.offNote")}`}
+          </>
+        }
+      >
+        <StandardsSkeleton picture="size-4" icons={manages === false ? 0 : 1} />
+      </Section>
+    </SettingsPage>
+  );
+}
+
+export function ProjectSprintsScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.sprints")} description={readOnly(useManagesProject())}>
+      <SwitchSkeleton
+        label={t("settings.sprints.enable")}
+        description={t("settings.sprints.hint")}
+      />
+    </SettingsPage>
+  );
+}
+
+export function ProjectReleasesScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.releases")} description={readOnly(useManagesProject())}>
+      <SwitchSkeleton
+        label={t("settings.releases.auto")}
+        description={t("settings.releases.autoHint")}
+      />
+      <Button variant="outline">{t("settings.releases.open")}</Button>
+    </SettingsPage>
+  );
+}
+
+// The instance
+
+export const OverviewSkeleton = () => (
+  <FactsSkeleton
+    labels={[...counts.map((key) => t(`settings.admin.${key}`)), t("settings.admin.files")]}
+  />
+);
+
+export function AdminOverviewScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.overview")}>
+      <OverviewSkeleton />
+    </SettingsPage>
+  );
+}
+
+export const UsersSkeleton = () => (
+  <RowsSkeleton two rows={8} picture="size-5 rounded-full" icons={1} />
+);
+
+export function AdminUsersScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("settings.page.users")}
+      description={agentsHint(useWorkspacesKnown())}
+      actions={<Button>{t("settings.users.create")}</Button>}
+    >
+      <div className="grid grid-cols-1 gap-4">
+        <SearchField label={t("settings.users.search")} value="" onChange={() => {}} />
+        <UsersSkeleton />
+      </div>
+    </SettingsPage>
+  );
+}
+
+export const WorkspacesSkeleton = () => <RowsSkeleton two rows={4} icons={2} />;
+
+export function AdminWorkspacesScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("settings.page.workspaces")}
+      description={agentsHint(useWorkspacesKnown())}
+    >
+      <WorkspacesSkeleton />
+    </SettingsPage>
+  );
+}
+
+/** Compare Entry. */
+export function AuditSkeleton() {
+  return (
+    <Loading className={rowsClass}>
+      {range(12).map((row) => (
+        <div key={row} className={entryClass}>
+          <span className={entryTimeClass}>
+            <Line width={112} className="@max-xl:h-4" />
+          </span>
+          <span className={entryActorClass}>
+            <Line width={88} className="@max-xl:h-4" />
+          </span>
+          <span className={entryTextClass}>
+            <Line width={widthOf(row, 35, 70)} />
+            <Line small width={widthOf(row + 2, 25, 55)} />
+          </span>
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+export function AdminAuditScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.audit")}>
+      <div className="grid grid-cols-1 gap-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <ChoiceSkeleton className="w-56">{t("settings.audit.all")}</ChoiceSkeleton>
+        </div>
+        <AuditSkeleton />
+      </div>
+    </SettingsPage>
+  );
+}
+
+export function SystemSkeleton() {
+  return (
+    <>
+      <Waiting>
+        <Line width={200} />
+      </Waiting>
+      <Section title={t("settings.system.instance")}>
+        <FactsSkeleton
+          labels={[
+            t("settings.system.version"),
+            t("settings.system.goVersion"),
+            t("settings.system.uptime"),
+            t("settings.system.memory"),
+            t("settings.system.connections"),
+          ]}
+        />
+      </Section>
+      <Section title={t("settings.system.database")}>
+        <FactsSkeleton
+          labels={[
+            t("settings.system.state"),
+            t("settings.system.engine"),
+            t("settings.system.migrations"),
+            t("settings.system.size"),
+            t("settings.system.latency"),
+          ]}
+        />
+      </Section>
+      <Section title={t("settings.system.storage")}>
+        <FactsSkeleton
+          labels={[
+            t("settings.system.files"),
+            t("settings.system.writable"),
+            t("settings.system.used"),
+            t("settings.system.free"),
+            t("settings.system.backup"),
+          ]}
+        />
+      </Section>
+    </>
+  );
+}
+
+export function AdminSystemScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("settings.page.system")}
+      actions={
+        <Button variant="outline">
+          <RefreshCw aria-hidden="true" />
+          {t("settings.refresh")}
+        </Button>
+      }
+    >
+      <SystemSkeleton />
+    </SettingsPage>
+  );
+}
+
+export function InstanceSkeleton() {
+  const email = useQuery({ ...instanceQuery, enabled: false }).data?.email ?? true;
+  return (
+    <div className="grid gap-4">
+      <FieldGroup>
+        <FieldSkeleton
+          label={t("settings.instance.name")}
+          description={t("settings.instance.nameHint")}
+        />
+        <CheckSkeleton label={t("settings.instance.openSignUp")} />
+        <CheckSkeleton
+          label={t("settings.instance.google")}
+          description={t("settings.instance.providerHint")}
+        />
+        <CheckSkeleton
+          label={t("settings.instance.github")}
+          description={t("settings.instance.providerHint")}
+        />
+        <CheckSkeleton
+          label={t("settings.instance.verify")}
+          description={email ? undefined : t("settings.notifications.noEmail")}
+        />
+        <ChoiceFieldSkeleton label={t("settings.instance.creation")} />
+      </FieldGroup>
+      <div>
+        <Button inert>{t("settings.instance.save")}</Button>
+      </div>
+    </div>
+  );
+}
+
+export function AdminSettingsScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.settings")}>
+      <InstanceSkeleton />
+    </SettingsPage>
+  );
+}
+
+export const WebhooksSkeleton = () => <RowsSkeleton two rows={4} icons={1} />;
+
+export function AdminWebhooksScreenSkeleton() {
+  return (
+    <SettingsPage
+      title={t("settings.page.webhooks")}
+      actions={<Button>{t("settings.webhooks.create")}</Button>}
+    >
+      <WebhooksSkeleton />
+    </SettingsPage>
+  );
+}

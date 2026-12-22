@@ -8,16 +8,15 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
-import { rowClass, ScrollArea, Toolbar } from "@/components/layout";
+import { ScrollArea, Toolbar } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
-import { cn } from "@/lib/utils";
 import type { PlanningSearch } from "../search";
+import { ResultsSkeleton, resultClass, SearchStart, searchFieldClass } from "../skeletons";
 
 const kinds: SearchKind[] = ["issue", "page", "comment"];
 const icons = { issue: SquareCheck, page: FileText, comment: MessageSquare };
@@ -62,7 +61,7 @@ export default function SearchRoute() {
         <Toolbar>
           <SearchField
             autoFocus
-            className="w-auto min-w-0 flex-1 basis-56 @max-xl:basis-full"
+            className={searchFieldClass}
             label={t("common.search")}
             placeholder={t("planning.search.placeholder")}
             value={text}
@@ -92,14 +91,8 @@ export default function SearchRoute() {
         </Toolbar>
       </search>
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {!q && (
-          <EmptyState
-            icon={Search}
-            title={t("planning.search.startTitle")}
-            description={t("planning.search.startDescription")}
-          />
-        )}
-        {q && results.isPending && <ListSkeleton />}
+        {!q && <SearchStart />}
+        {q && results.isPending && <ResultsSkeleton />}
         {q && results.isError && (
           <ErrorState error={results.error} onRetry={() => void results.refetch()} />
         )}
@@ -131,11 +124,7 @@ export default function SearchRoute() {
               const status = inProject?.statuses.find((item) => item.id === hit.status_id);
               return (
                 <li key={`${hit.kind}-${hit.id}`}>
-                  <button
-                    type="button"
-                    onClick={() => open(hit)}
-                    className={cn(rowClass, "@max-xl:py-2")}
-                  >
+                  <button type="button" onClick={() => open(hit)} className={resultClass}>
                     <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                     <span className="sr-only">{t(`planning.search.${hit.kind}`)}</span>
                     {/* A page has no key and no status. Their places stay, so that titles line up. */}

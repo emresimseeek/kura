@@ -8,7 +8,6 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { GroupHeader } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,12 +25,14 @@ import { DragArea, type DragAreaHandle, IssueCell, useDropState } from "../drag"
 import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
 import { CardFace } from "../issue-card";
-import { DraggableRow, rowHeight } from "../issue-row";
+import { DraggableRow } from "../issue-row";
 import { canChangeStatus, type Lookup, useLookup, useParents } from "../lookup";
+import { rowHeight } from "../measures";
 import { type NewIssueOptions, openNewIssue } from "../new-issue";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
 import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
+import { BacklogSkeleton } from "../skeletons";
 import { backlogWithout, openSprints, plannedQuery, waitingQuery } from "../views";
 import { MoveAllDialog } from "../whole-status";
 
@@ -90,7 +91,9 @@ export default function BacklogRoute() {
     >
       <CutOffNotice list={waiting.data} />
       {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
-      {!failed && loading && <ListSkeleton />}
+      {!failed && loading && (
+        <BacklogSkeleton project={project} sprints={sprints.data && open.map(({ name }) => name)} />
+      )}
       {!failed && !loading && empty && (open.length === 0 || hasFilters(filters)) && (
         <NoIssues
           filtered={hasFilters(filters)}

@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { type DragLink, useIssueDrag } from "./drag";
 import type { Lookup } from "./lookup";
 import { Controls, FieldMarks, PanelLink } from "./marks";
+import { issueRowClass, rowDueClass, rowKeyClass, rowLeadClass } from "./measures";
 import { LabelPicker, PriorityPicker, StatusPicker } from "./property-pickers";
 import type { ShownFields } from "./shown-fields";
 import { TitleInput } from "./title-input";
@@ -38,9 +39,6 @@ interface IssueRowProps {
   /** Only there to hold its subtasks, so it is dimmed and cannot be selected or changed. */
   context?: boolean;
 }
-
-/** The height of a row in pixels. Fingers need more room than a pointer. */
-export const rowHeight = window.matchMedia("(pointer: coarse)").matches ? 44 : 36;
 
 /** One issue in a list. Status, priority, labels, due date and assignee change in place. */
 export const IssueRow = memo(function IssueRow({
@@ -71,14 +69,15 @@ export const IssueRow = memo(function IssueRow({
       data-issue-item={context ? undefined : ""}
       title={context ? t("issues.list.context") : undefined}
       className={cn(
-        "group/row relative flex h-9 items-center gap-4 border-b px-(--gutter) hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset pointer-coarse:h-11",
+        issueRowClass,
+        "group/row relative hover:bg-muted/60 has-[a[data-row-link]:focus-visible]:ring-2 has-[a[data-row-link]:focus-visible]:ring-ring has-[a[data-row-link]:focus-visible]:ring-inset",
         context && "text-muted-foreground",
         open && "bg-muted",
         selected && !context && "bg-primary/10 hover:bg-primary/15",
       )}
     >
       {/* Every icon has a column of 16 px. Its button is larger and reaches into the gaps. */}
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className={rowLeadClass}>
         <Controls>
           <Checkbox
             checked={selected}
@@ -112,7 +111,7 @@ export const IssueRow = memo(function IssueRow({
           </Controls>
         )}
         {shown.has("key") && (
-          <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+          <span className={cn("text-muted-foreground text-xs tabular-nums", rowKeyClass)}>
             {issue.key}
           </span>
         )}
@@ -191,7 +190,7 @@ export const IssueRow = memo(function IssueRow({
         />
       )}
       {shown.has("due") && (
-        <Controls className="w-22 justify-end @max-xl:hidden">
+        <Controls className={rowDueClass}>
           {editable ? (
             <DatePicker
               label={t("issues.field.due")}

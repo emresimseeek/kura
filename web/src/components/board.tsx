@@ -28,6 +28,12 @@ export const columnSides = "px-[max(0.5rem,calc(var(--scrollbar,0px)+1px))]";
 /** The room around the cards of a column. The upper 4 px lie below the end of its heading. */
 export const cardsClass = `${columnSides} pt-1`;
 
+/** The columns of a lane. A scroll bar of the area takes its room from the free room beside them. */
+export const laneClass = "grid gap-2 pr-[calc(var(--gutter)-var(--scrollbar,0px))] pl-(--gutter)";
+
+/** The headings above all lanes. */
+export const laneHeadClass = `${laneClass} pt-(--gutter) pb-4`;
+
 /** The heading of a column, which stays while its cards scroll. */
 export function ColumnHeading({
   status,
@@ -36,7 +42,8 @@ export function ColumnHeading({
   children,
 }: {
   status: Pick<Status, "name" | "category" | "color">;
-  count: number;
+  /** Left out while it is not known. */
+  count?: number;
   className?: string;
   /** At the end of the line. */
   children?: ReactNode;
@@ -45,7 +52,9 @@ export function ColumnHeading({
     <div className={cn("flex h-9 min-w-0 shrink-0 items-center gap-2", columnSides, className)}>
       <StatusIcon status={status} decorative />
       <h2 className="truncate font-medium">{status.name}</h2>
-      <span className="text-muted-foreground text-xs tabular-nums">{formatNumber(count)}</span>
+      {count !== undefined && (
+        <span className="text-muted-foreground text-xs tabular-nums">{formatNumber(count)}</span>
+      )}
       {children}
     </div>
   );

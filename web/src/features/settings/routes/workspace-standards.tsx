@@ -23,6 +23,7 @@ import { Modal, SwitchRow } from "../components/form";
 import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { WorkspaceDatesSwitch } from "../standards/dates-switch";
+import { StandardsSkeleton } from "../skeletons";
 import { StandardForm } from "../standards/standard-form";
 import { offNote, PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
 import { TurnOnDialog } from "../standards/turn-on-dialog";
@@ -65,7 +66,7 @@ export default function WorkspaceStandardsRoute() {
           </>
         }
       >
-        <Loaded query={standards}>
+        <Loaded query={standards} skeleton={<StandardsSkeleton icons={2} />}>
           {(data) => (
             <Rows
               items={data}

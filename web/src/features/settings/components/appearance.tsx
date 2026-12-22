@@ -16,6 +16,7 @@ import {
   useLook,
 } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { accentTileClass, tileClass, tileGrids, tileNameClass, tilePictureClass } from "./measures";
 
 /** Names are the same in every language. "system" has none. */
 const fontNames: Record<Exclude<ThemeFont | ThemeCodeFont, "system">, string> = {
@@ -60,7 +61,7 @@ export function AppearanceSection() {
           label={t("settings.preferences.mode")}
           value={look.mode}
           onChange={(mode) => change({ mode: mode as ThemeMode })}
-          className="grid-cols-3"
+          className={tileGrids.mode}
         >
           {modes.map((mode) => (
             <Tile key={mode} value={mode} label={t(`common.theme.${mode}`)}>
@@ -73,7 +74,7 @@ export function AppearanceSection() {
           label={t("settings.preferences.ground")}
           value={look.ground}
           onChange={(ground) => change({ ground: ground as ThemeGround })}
-          className="grid-cols-4"
+          className={tileGrids.ground}
         >
           {grounds.map((ground) => (
             <Tile key={ground} value={ground} label={t(`settings.preferences.ground.${ground}`)}>
@@ -85,14 +86,14 @@ export function AppearanceSection() {
           label={t("settings.preferences.accent")}
           value={look.accent}
           onChange={(accent) => change({ accent: accent as ThemeAccent })}
-          className="grid-cols-2 @xl:grid-cols-7"
+          className={tileGrids.accent}
         >
           {accents.map((accent) => (
             <Tile
               key={accent}
               value={accent}
               label={t(`settings.preferences.accent.${accent}`)}
-              className="grid-cols-[3.75rem_1fr] items-center gap-2 text-left @xl:grid-cols-1 @xl:gap-1 @xl:text-center"
+              className={accentTileClass}
             >
               <Scene look={{ ...look, accent }} />
             </Tile>
@@ -102,7 +103,7 @@ export function AppearanceSection() {
           label={t("settings.preferences.font")}
           value={look.font}
           onChange={(font) => change({ font: font as ThemeFont })}
-          className="grid-cols-3"
+          className={tileGrids.font}
         >
           {fonts.map((font) => (
             <Tile key={font} value={font} label={nameOf(font)}>
@@ -119,7 +120,7 @@ export function AppearanceSection() {
           label={t("settings.preferences.codeFont")}
           value={look.codeFont}
           onChange={(codeFont) => change({ codeFont: codeFont as ThemeCodeFont })}
-          className="grid-cols-2 @xl:grid-cols-4"
+          className={tileGrids.codeFont}
         >
           {codeFonts.map((font) => (
             <Tile key={font} value={font} label={nameOf(font)}>
@@ -176,14 +177,15 @@ function Tile({ value, label, className, children }: TileProps) {
     <RadioGroup.Item
       value={value}
       className={cn(
-        "grid min-w-0 grid-cols-1 gap-1 rounded-lg border p-1 outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:chosen",
+        tileClass,
+        "outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50 data-checked:chosen",
         className,
       )}
     >
-      <span aria-hidden="true" className="flex h-12 min-w-0 overflow-hidden rounded-md border">
+      <span aria-hidden="true" className={cn(tilePictureClass, "border")}>
         {children}
       </span>
-      <span className="min-w-0 truncate text-xs leading-5">{label}</span>
+      <span className={tileNameClass}>{label}</span>
     </RadioGroup.Item>
   );
 }

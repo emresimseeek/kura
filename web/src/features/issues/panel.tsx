@@ -6,6 +6,7 @@ import { IssuePanel, NewIssueDialog } from "./lazy";
 import { type NewIssueRequest, serveNewIssue } from "./new-issue";
 import { serveOpenIssue } from "./open-issue";
 import { useIssueAhead } from "./panel-ahead";
+import { IssuePanelSkeleton } from "./skeletons";
 
 /** The side panel, the "new issue" dialog and the actions of issues. The shell renders it once per workspace. */
 export function IssuePanelHost() {
@@ -37,7 +38,7 @@ export function IssuePanelHost() {
   return (
     <>
       {issue && (
-        <Suspense>
+        <Suspense fallback={<IssuePanelSkeleton issueRef={issue} />}>
           <IssuePanel issueRef={issue} onClose={() => show(undefined)} />
         </Suspense>
       )}

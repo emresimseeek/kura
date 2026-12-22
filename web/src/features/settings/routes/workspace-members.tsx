@@ -23,11 +23,12 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
-import { AgentsHint } from "../components/agents";
+import { AgentsHint } from "../components/agents-hint";
 import { CheckRow, CopyField, DoneFooter, Form, Modal, SelectField } from "../components/form";
 import { Loaded, NoMenu, Rows, RowText } from "../components/layout";
 import { FixedRole, RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
+import { MembersSkeleton, RowsSkeleton } from "../skeletons";
 
 const roleOption = (value: WorkspaceRole) => ({ value, label: t(`common.role.${value}`) });
 /** Only members and viewers can be kept to chosen projects. */
@@ -62,7 +63,7 @@ export default function WorkspaceMembersRoute() {
         manage && <Button onClick={() => setInviting(true)}>{t("settings.members.invite")}</Button>
       }
     >
-      <Loaded query={members}>
+      <Loaded query={members} skeleton={<MembersSkeleton role={manage} />}>
         {(data) => (
           <Rows
             items={data.filter((member) => member.user.kind === "human")}
@@ -267,7 +268,7 @@ function Invitations() {
     <>
       <Section title={t("settings.members.invitations")}>
         {renew.data && <CopyField label={t("settings.members.link")} value={renew.data.url} once />}
-        <Loaded query={invitations}>
+        <Loaded query={invitations} skeleton={<RowsSkeleton two rows={1} icons={1} />}>
           {(data) => (
             <Rows
               items={data}

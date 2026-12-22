@@ -24,6 +24,8 @@ interface FrameProps {
   sidebar: ReactNode;
   /** Stands beside the content, such as the open issue. */
   aside?: ReactNode;
+  /** Only a picture of the frame, before anybody is known to be signed in. */
+  loading?: boolean;
   children: ReactNode;
 }
 
@@ -31,7 +33,7 @@ interface FrameProps {
  * Sidebar, top bar and content. The workspace and the settings both use it. The window is the surface
  * of the sidebar, and the content lies on it as a panel with the same free room on all sides.
  */
-export function Frame({ sidebar, aside, children }: FrameProps) {
+export function Frame({ sidebar, aside, loading = false, children }: FrameProps) {
   const open = sidebarOpen.use();
   // Pinned filters of the same screen differ in their filters only.
   const path = useLocation({
@@ -100,7 +102,7 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
               <PanelLeft aria-hidden="true" />
             </IconButton>
             <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />
-            <RunningTimer />
+            {!loading && <RunningTimer />}
             <Actions ref={setActions} />
           </header>
           <main

@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 import { api } from "@/api/client";
-import { TextSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import { PendingScreen } from "@/features/shell/pending";
 import { t } from "@/i18n";
 import { AuthShell } from "../shell";
 
@@ -18,7 +18,7 @@ export default function VerifyEmailRoute() {
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
   });
-  if (verify.isPending) return <TextSkeleton />;
+  if (verify.isPending) return <PendingScreen />;
   return (
     <AuthShell title={t("auth.verify.title")} failure={verify.error}>
       {verify.isSuccess && (

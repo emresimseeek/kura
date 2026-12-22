@@ -9,6 +9,7 @@ import { formatBytes, formatDateTime, formatNumber, formatRelative } from "@/lib
 import { cn } from "@/lib/utils";
 import { Facts, Loaded, rowsClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { SystemSkeleton } from "../skeletons";
 
 const yes = (value: boolean) => (value ? t("settings.yes") : t("settings.no"));
 const state = (ok: boolean) => (ok ? t("settings.system.healthy") : t("settings.system.failing"));
@@ -98,7 +99,9 @@ export default function AdminSystemRoute() {
         </Button>
       }
     >
-      <Loaded query={system}>{(data) => <State system={data} />}</Loaded>
+      <Loaded query={system} skeleton={<SystemSkeleton />}>
+        {(data) => <State system={data} />}
+      </Loaded>
     </SettingsPage>
   );
 }

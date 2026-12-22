@@ -15,9 +15,10 @@ import { FieldGroup, FieldLegend, FieldSet } from "@/components/ui/field";
 import { t } from "@/i18n";
 import { CheckRow, Form, Modal, SelectField, SwitchRow } from "../components/form";
 import { EditDelete, Loaded, Row, RowText, rowsClass } from "../components/layout";
+import { kinds } from "../components/measures";
 import { SettingsPage } from "../settings-page";
+import { NotificationsSkeleton } from "../skeletons";
 
-const kinds = ["assigned", "mentioned", "commented", "status", "due"] as const;
 const reminders = [60, 240, 1440, 2880, 10080];
 
 function reminderLabel(minutes: number) {
@@ -30,7 +31,7 @@ export default function NotificationsRoute() {
   const settings = useNotificationSettings();
   return (
     <SettingsPage title={t("settings.page.notifications")}>
-      <Loaded query={settings}>
+      <Loaded query={settings} skeleton={<NotificationsSkeleton />}>
         {(data) => (
           <>
             <Personal settings={data} />

@@ -8,12 +8,12 @@ import {
   CreateHint,
   DayCell,
   type DayContext,
-  DayNumber,
   longDay,
   ReleaseMark,
   SprintLine,
   SprintMark,
 } from "./day-cell";
+import { DayNumber } from "./day-number";
 import { EntryBar } from "./entry";
 import { WeekdayNames } from "./weekday-names";
 

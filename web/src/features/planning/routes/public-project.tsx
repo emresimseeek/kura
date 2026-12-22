@@ -1,6 +1,5 @@
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { SquareKanban } from "lucide-react";
-import type { ReactNode } from "react";
 import { isApiError } from "@/api/client";
 import { usePublicIssues, usePublicProject } from "@/api/public";
 import type { PublicProject } from "@/api/types";
@@ -9,14 +8,20 @@ import { ErrorState } from "@/components/error-state";
 import { Logo } from "@/components/logo";
 import { NotFound } from "@/components/not-found";
 import { ProjectIcon } from "@/components/project-icon";
-import { BoardSkeleton, ListSkeleton } from "@/components/skeletons";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { BoardSkeleton } from "@/features/issues/skeletons";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { PublicBoard } from "../public/board";
 import { PublicIssuePanel } from "../public/issue-panel";
 import { PublicList } from "../public/list";
 import { publicLookup } from "../public/lookup";
+import {
+  PublicPage,
+  PublicProjectScreenSkeleton,
+  PublicRowsSkeleton,
+  PublicViews,
+  publicHeaderClass,
+} from "../skeletons";
 
 const route = "/public/$projectId";
 
@@ -26,11 +31,10 @@ export default function PublicProjectRoute() {
   const project = usePublicProject(projectId);
 
   if (project.data) return <Project project={project.data} />;
+  if (project.isPending) return <PublicProjectScreenSkeleton />;
   return (
-    <Page>
-      {project.isPending ? (
-        <BoardSkeleton />
-      ) : isApiError(project.error, "not_found") ? (
+    <PublicPage>
+      {isApiError(project.error, "not_found") ? (
         <NotFound
           heading
           title={t("planning.public.missingTitle")}
@@ -39,16 +43,7 @@ export default function PublicProjectRoute() {
       ) : (
         <ErrorState error={project.error} onRetry={() => void project.refetch()} />
       )}
-    </Page>
-  );
-}
-
-/** The same panel on the window as in the app, only without a sidebar. */
-function Page({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex h-full bg-sidebar p-(--frame)">
-      <main className="panel content-area flex min-w-0 flex-1 flex-col">{children}</main>
-    </div>
+    </PublicPage>
   );
 }
 
@@ -65,25 +60,17 @@ function Project({ project }: { project: PublicProject }) {
     void navigate({ to: route, params: { projectId: project.id }, search });
 
   return (
-    <Page>
-      <header className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 border-b px-(--gutter) py-3 @xl:gap-x-6">
+    <PublicPage>
+      <header className={publicHeaderClass}>
         <Logo className="h-5 @xl:row-span-2" />
         <h1 className="flex min-w-0 items-center gap-2 font-semibold text-lg tracking-tight">
           <ProjectIcon project={project} className="size-5" />
           <span className="truncate">{project.name}</span>
         </h1>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          spacing={0}
+        <PublicViews
           value={view ?? "board"}
-          onValueChange={(next) => next && show({ view: next === "list" ? "list" : undefined })}
-          aria-label={t("planning.public.view")}
-          className="@xl:row-span-2"
-        >
-          <ToggleGroupItem value="board">{t("common.nav.board")}</ToggleGroupItem>
-          <ToggleGroupItem value="list">{t("common.nav.list")}</ToggleGroupItem>
-        </ToggleGroup>
+          onChange={(next) => next && show({ view: next === "list" ? "list" : undefined })}
+        />
         {project.description && (
           // Below the name, and with little room over the whole width.
           <p className="line-clamp-2 max-w-prose text-muted-foreground @max-xl:col-span-3 @max-xl:pt-2 @xl:col-start-2">
@@ -91,7 +78,12 @@ function Project({ project }: { project: PublicProject }) {
           </p>
         )}
       </header>
-      {issues.isPending && (view === "list" ? <ListSkeleton /> : <BoardSkeleton />)}
+      {issues.isPending &&
+        (view === "list" ? (
+          <PublicRowsSkeleton />
+        ) : (
+          <BoardSkeleton statuses={project.statuses} columns="all" laneBy="none" />
+        ))}
       {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}
       {issues.data?.length === 0 && (
         <EmptyState
@@ -112,6 +104,6 @@ function Project({ project }: { project: PublicProject }) {
           onClose={() => show({ view })}
         />
       )}
-    </Page>
+    </PublicPage>
   );
 }

@@ -1,24 +1,16 @@
-import { Link, Outlet, useLocation, useNavigate, useParams } from "@tanstack/react-router";
-import { ArrowLeft, ChevronRight } from "lucide-react";
-import { type ReactNode, useEffect, useId } from "react";
+import { Outlet, useLocation, useNavigate, useParams } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { useAccount } from "@/api/account";
 import { useProjects } from "@/api/projects";
 import type { Workspace } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { Choice } from "@/components/choice";
 import { Frame } from "@/features/shell/frame";
-import { navItem } from "@/features/shell/nav-item";
 import { lastWorkspace } from "@/features/shell/scope";
 import { SidebarNav } from "@/features/shell/sidebar-nav";
 import { t } from "@/i18n";
-import { persisted } from "@/lib/persisted";
-import { cn } from "@/lib/utils";
-import { accountPages, adminPages, projectPages, type SettingsPage, workspacePages } from "./nav";
-
-type GroupId = "account" | "workspace" | "project" | "admin";
-
-/** The groups that show their title only. The first two are what most people come for. */
-const folded = persisted<GroupId[]>("settings.folded", ["project", "admin"]);
+import { MenuGroup, SettingsBack, settingsNav } from "./menu-group";
+import { accountPages, adminPages, projectPages, workspacePages } from "./nav";
 
 export default function SettingsLayout() {
   return (
@@ -50,20 +42,12 @@ function SettingsMenu() {
 
   return (
     <>
-      <div className="flex h-11 shrink-0 items-center px-3">
-        <Link to="/" className={navItem}>
-          <ArrowLeft aria-hidden="true" />
-          {t("settings.back")}
-        </Link>
-      </div>
-      <SidebarNav
-        label={t("settings.menu")}
-        className="grid grid-cols-1 content-start gap-3 [&_a]:scroll-my-2"
-      >
+      <SettingsBack />
+      <SidebarNav label={t("settings.menu")} className={settingsNav}>
         <div data-settings-menu="" className="contents">
-          <Group id="account" pages={accountPages} />
+          <MenuGroup id="account" pages={accountPages} />
           {workspace && <WorkspaceGroups workspace={workspace} workspaces={workspaces} />}
-          {account.is_admin && <Group id="admin" pages={adminPages} />}
+          {account.is_admin && <MenuGroup id="admin" pages={adminPages} />}
         </div>
       </SidebarNav>
     </>
@@ -87,7 +71,7 @@ function WorkspaceGroups({
 
   return (
     <>
-      <Group id="workspace" pages={workspacePages} params={params}>
+      <MenuGroup id="workspace" pages={workspacePages} params={params}>
         {workspaces.length > 1 && (
           <Choice
             // The box is as wide as the rows, its text stands on the edge of theirs.
@@ -100,9 +84,13 @@ function WorkspaceGroups({
             }
           />
         )}
-      </Group>
+      </MenuGroup>
       {project && (
-        <Group id="project" pages={projectPages} params={{ ...params, projectKey: project.key }}>
+        <MenuGroup
+          id="project"
+          pages={projectPages}
+          params={{ ...params, projectKey: project.key }}
+        >
           <Choice
             // The box is as wide as the rows, its text stands on the edge of theirs.
             className="mb-1.5 w-full px-[7px]"
@@ -116,69 +104,8 @@ function WorkspaceGroups({
               })
             }
           />
-        </Group>
+        </MenuGroup>
       )}
     </>
-  );
-}
-
-interface GroupProps {
-  id: GroupId;
-  pages: readonly SettingsPage[];
-  params?: { slug?: string; projectKey?: string };
-  children?: ReactNode;
-}
-
-/** The group of the open page is always open. The others fold and stay as they were left. */
-function Group({ id, pages, params, children }: GroupProps) {
-  const headingId = useId();
-  const closed = folded.use();
-  const { pathname } = useLocation();
-  const { slug, projectKey } = useParams({ strict: false });
-  const current = pathname.startsWith("/settings/admin")
-    ? "admin"
-    : projectKey
-      ? "project"
-      : slug
-        ? "workspace"
-        : "account";
-  const open = id === current || !closed.includes(id);
-  const title = t(`settings.group.${id}`);
-  return (
-    <section aria-labelledby={headingId}>
-      <h2 id={headingId} className="mb-0.5 font-medium text-muted-foreground text-xs">
-        {id === current ? (
-          <span className="flex h-7 items-center px-2">{title}</span>
-        ) : (
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() => folded.set(open ? [...closed, id] : closed.filter((it) => it !== id))}
-            className="flex h-7 w-full items-center justify-between rounded-md px-2 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {title}
-            <ChevronRight
-              aria-hidden="true"
-              className={cn("size-4 transition-transform", open && "rotate-90")}
-            />
-          </button>
-        )}
-      </h2>
-      {open && (
-        <>
-          {children}
-          <ul className="grid gap-0.5">
-            {pages.map((page) => (
-              <li key={page.to}>
-                <Link to={page.to} params={params} className={navItem}>
-                  <page.icon aria-hidden="true" />
-                  {t(page.label)}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </section>
   );
 }

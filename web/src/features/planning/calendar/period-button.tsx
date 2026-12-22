@@ -3,6 +3,7 @@ import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t } from "@/i18n";
+import { periodButtonClass } from "./period";
 import { SmallMonth } from "./side";
 
 /** The time on screen, as large as a title. It opens a small month to jump to any day. */
@@ -19,7 +20,7 @@ export function PeriodButton({
           variant="ghost"
           edge="start"
           title={t("planning.calendar.jump")}
-          className="max-w-[calc(100%+9px)] gap-1.5 px-2 text-xl leading-8 [--pull:9px]"
+          className={periodButtonClass}
         >
           <span className="min-w-0 truncate" aria-live="polite">
             {children}

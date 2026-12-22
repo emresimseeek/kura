@@ -7,17 +7,10 @@ import type { Release } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { Actions, ScrollArea } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
+import { Blank } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
@@ -26,7 +19,16 @@ import { nextRelease, sortReleases } from "../release-data";
 import { ReleaseDialog } from "../release-dialogs";
 import { ReleaseMenu } from "../release-menu";
 import { ReleaseStateBadge } from "../release-state";
+import {
+  fromMedium,
+  fromSmall,
+  ReleasesAbout,
+  ReleaseTableHead,
+  releaseRowClass,
+  releaseTableClass,
+} from "../release-table";
 import { ReleaseWays } from "../release-ways";
+import { ReleaseTableSkeleton } from "../skeletons";
 
 export default function ReleasesRoute() {
   const workspace = useWorkspace();
@@ -52,9 +54,12 @@ export default function ReleasesRoute() {
 
   return (
     <>
-      <TopBar title={t("planning.release.title")} actions={list.length > 0 ? create : null} />
+      <TopBar
+        title={t("planning.release.title")}
+        actions={list.length > 0 ? create : releases.isPending && create && <Blank>{create}</Blank>}
+      />
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {releases.isPending && <ListSkeleton rows={4} />}
+        {releases.isPending && <ReleaseTableSkeleton writable={writable} />}
         {releases.isError && !releases.data && (
           <ErrorState error={releases.error} onRetry={() => void releases.refetch()} />
         )}
@@ -69,9 +74,7 @@ export default function ReleasesRoute() {
         )}
         {list.length > 0 && (
           <>
-            <p className="px-(--gutter) py-3 text-muted-foreground">
-              {t("planning.release.about")}
-            </p>
+            <ReleasesAbout />
             <ReleaseTable releases={list} writable={writable} />
           </>
         )}
@@ -88,9 +91,6 @@ export default function ReleasesRoute() {
   );
 }
 
-const fromSmall = "@max-xl:hidden";
-const fromMedium = "@max-2xl:hidden";
-
 function ReleaseTable({ releases, writable }: { releases: Release[]; writable: boolean }) {
   const workspace = useWorkspace();
   const project = useProject();
@@ -99,28 +99,9 @@ function ReleaseTable({ releases, writable }: { releases: Release[]; writable: b
     <Table
       // The page scrolls, not the table, and its head stays at the top of it.
       boxClassName="overflow-visible border-b"
-      className="table-fixed [&_:is(th,td):first-child]:pl-(--gutter) [&_:is(th,td):last-child]:pr-(--gutter)"
+      className={releaseTableClass}
     >
-      <TableHeader className="z-10 [&_th]:h-9 [&_th]:border-t [&_th]:bg-muted [&_th]:font-normal [&_th]:text-muted-foreground">
-        <TableRow className="hover:bg-transparent">
-          <TableHead>{t("planning.name")}</TableHead>
-          <TableHead className={cn("w-32", fromSmall)}>{t("planning.release.state")}</TableHead>
-          <TableHead className={cn("w-32 text-right", fromSmall)}>
-            {t("planning.release.date")}
-          </TableHead>
-          <TableHead className={cn("w-32 pl-6", fromMedium)}>
-            {t("planning.release.progress")}
-          </TableHead>
-          <TableHead className={cn("w-44 text-right", fromSmall)}>
-            {t("planning.release.issues")}
-          </TableHead>
-          {writable && (
-            <TableHead className="w-16">
-              <span className="sr-only">{t("common.actions")}</span>
-            </TableHead>
-          )}
-        </TableRow>
-      </TableHeader>
+      <ReleaseTableHead writable={writable} />
       <TableBody>
         {sortReleases(releases).map((release) => {
           const date = release.release_date
@@ -131,7 +112,7 @@ function ReleaseTable({ releases, writable }: { releases: Release[]; writable: b
             total: release.issue_count,
           });
           return (
-            <TableRow key={release.id} className="relative [&_td]:py-1">
+            <TableRow key={release.id} className={cn("relative", releaseRowClass)}>
               <TableCell>
                 <div className="flex min-h-8 min-w-0 flex-col justify-center">
                   <span className="flex min-w-0 items-center gap-2">

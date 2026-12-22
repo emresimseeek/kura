@@ -13,6 +13,7 @@ import { type DragLink, useIssueDrag } from "./drag";
 import { assigneeName } from "./issue-row";
 import type { Lookup } from "./lookup";
 import { Controls, DueMark, FieldMarks, PanelLink } from "./marks";
+import { cardHeadClass, issueCardClass } from "./measures";
 import type { ShownFields } from "./shown-fields";
 import { TitleInput } from "./title-input";
 
@@ -28,9 +29,6 @@ interface IssueCardProps {
   onSelect: (id: string, range: boolean) => void;
   onUpdate: (input: IssueUpdate) => void;
 }
-
-/** The usual height of a card in pixels, used until it is measured. */
-export const cardHeight = 98;
 
 export const IssueCard = memo(function IssueCard(props: IssueCardProps) {
   const { item, link, moving } = useIssueDrag(props.issue, props.lookup.canWrite(props.issue));
@@ -62,12 +60,13 @@ export const CardFace = memo(function CardFace({
     <div
       data-issue-item=""
       className={cn(
-        "group/card relative grid gap-2 rounded-lg border bg-card p-3 hover:border-foreground/20 active:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring",
+        issueCardClass,
+        "group/card relative hover:border-foreground/20 active:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring",
         open && "border-foreground/30 bg-muted/60",
         selected && "border-primary bg-primary/10 hover:border-primary",
       )}
     >
-      <div className="flex h-5 items-center gap-2">
+      <div className={cardHeadClass}>
         {type && shown.has("type") && <IssueTypeIcon type={type} />}
         {shown.has("key") && (
           <span className="truncate text-muted-foreground text-xs tabular-nums">{issue.key}</span>

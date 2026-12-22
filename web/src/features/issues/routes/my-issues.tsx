@@ -6,7 +6,6 @@ import { checksIssues } from "@/api/standards";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { persisted } from "@/lib/persisted";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
 import { IssueToolbar } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
@@ -15,11 +14,18 @@ import { GroupChoice, ListView, SortChoice } from "../list-view";
 import { useLookup, useProjectDetails } from "../lookup";
 import { IssueScreen, NoIssues } from "../screen";
 import { FieldsMenu, useShownFields } from "../shown-fields";
-import { known, ownDone, ownFilters, ownQuery, ownSort, ownSorts, ownWithout } from "../views";
-
-const groupings = ["category", "project", "priority", "due", "none"] as const;
-
-const storedGroup = persisted<string>("my-issues-group", "category");
+import { MyRowsSkeleton } from "../skeletons";
+import {
+  known,
+  ownDone,
+  ownFilters,
+  ownGroup,
+  ownGroupings,
+  ownQuery,
+  ownSort,
+  ownSorts,
+  ownWithout,
+} from "../views";
 
 const withoutStandards = [...ownWithout, "standard"] as const;
 
@@ -30,7 +36,7 @@ export default function MyIssuesRoute() {
   const projects = useProjects(workspace.id).data;
   const withStandards = projects?.some(checksIssues) ?? true;
   const { filters, setFilters } = useIssueFilters(withStandards ? ownWithout : withoutStandards);
-  const groupBy = known(storedGroup.use(), groupings);
+  const groupBy = known(ownGroup.use(), ownGroupings);
   const sort = known(ownSort.use(), ownSorts);
   const done = ownDone.use();
 
@@ -55,7 +61,7 @@ export default function MyIssuesRoute() {
           without={ownWithout}
           display={
             <DisplayMenu>
-              <GroupChoice value={groupBy} options={groupings} onChange={storedGroup.set} />
+              <GroupChoice value={groupBy} options={ownGroupings} onChange={ownGroup.set} />
               <SortChoice value={sort} options={ownSorts} onChange={ownSort.set} />
               <DisplaySwitch
                 label={t("issues.display.done")}
@@ -74,6 +80,7 @@ export default function MyIssuesRoute() {
         lookup={lookup}
         shown={fields.shown}
         label={t("common.nav.myIssues")}
+        waiting={<MyRowsSkeleton workspaceId={workspace.id} withStandards={withStandards} />}
         empty={
           <NoIssues
             filtered={hasFilters(filters)}

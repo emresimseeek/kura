@@ -13,7 +13,6 @@ import { Actions, ScrollArea, Toolbar } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
 import { ShortcutKeys } from "@/components/shortcut-keys";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -25,6 +24,7 @@ import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
 import { noticeText, notificationText, notificationTitle } from "../notification-text";
+import { InboxRowsSkeleton, inboxChoiceClass, inboxRowClass, inboxViews } from "../skeletons";
 import { useOpenNotification } from "../use-open-notification";
 
 /** The notification that holds the focus, also when that is on one of its buttons. */
@@ -40,10 +40,8 @@ function focusNotification(id: string) {
 const wideOnly = "@max-xl:hidden pointer-coarse:hidden";
 const smallOnly = "@xl:pointer-fine:hidden";
 
-const views = ["all", "unread", "mentions"] as const;
-
 export default function InboxRoute() {
-  const [view, setView] = useState<(typeof views)[number]>("all");
+  const [view, setView] = useState<(typeof inboxViews)[number]>("all");
   const unreadOnly = view === "unread";
   const mentions = view === "mentions";
   const [filter, setFilter] = useState<string>();
@@ -162,10 +160,10 @@ export default function InboxRoute() {
           variant="outline"
           spacing={0}
           value={view}
-          onValueChange={(next) => setView(views.find((item) => item === next) ?? view)}
+          onValueChange={(next) => setView(inboxViews.find((item) => item === next) ?? view)}
           aria-label={t("planning.inbox.filter")}
         >
-          {views.map((item) => (
+          {inboxViews.map((item) => (
             <ToggleGroupItem key={item} value={item}>
               {t(`planning.inbox.${item}`)}
             </ToggleGroupItem>
@@ -173,7 +171,7 @@ export default function InboxRoute() {
         </ToggleGroup>
         {workspaces.length > 1 && (
           <Choice
-            className="@max-xl:flex-[1_1_8rem]"
+            className={inboxChoiceClass}
             label={t("planning.inbox.workspace")}
             value={filter ?? "all"}
             onChange={(value) => setFilter(value === "all" ? undefined : value)}
@@ -185,7 +183,7 @@ export default function InboxRoute() {
         )}
       </Toolbar>
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {inbox.isPending && <ListSkeleton />}
+        {inbox.isPending && <InboxRowsSkeleton />}
         {inbox.isError && <ErrorState error={inbox.error} onRetry={() => void inbox.refetch()} />}
         {inbox.data && items.length === 0 && (
           <EmptyState
@@ -223,11 +221,7 @@ export default function InboxRoute() {
                 data-notification={item.id}
                 className="group relative flex items-center hover:bg-muted/60"
               >
-                <button
-                  type="button"
-                  onClick={() => open(item)}
-                  className="flex min-w-0 flex-1 items-center gap-2 px-(--gutter) py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @max-xl:pr-2 pointer-coarse:pr-2"
-                >
+                <button type="button" onClick={() => open(item)} className={inboxRowClass}>
                   <span
                     aria-hidden="true"
                     className={cn(

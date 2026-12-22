@@ -14,7 +14,6 @@ import { ErrorState, FormError } from "@/components/error-state";
 import { Section, SplitPage } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { ShortcutKeys } from "@/components/shortcut-keys";
-import { TextSkeleton } from "@/components/skeletons";
 import { TextConflict } from "@/components/text-conflict";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,11 +27,13 @@ import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
 import { HistoryDialog } from "./history-dialog";
 import { useRememberPage } from "./last-page";
+import { statusLineClass, statusTextClass, wikiName } from "./measures";
 import { type Heading, outline } from "./outline";
-import { PageBar, wikiName } from "./page-bar";
+import { PageBar } from "./page-bar";
 import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
 import { AddLine, LinkedFrom, LinkedIssues, PageFiles, PageLabels } from "./page-meta";
+import { PageActionsSkeleton, PageSkeleton } from "./skeletons";
 import { useCanEdit, useWiki } from "./space";
 import { type PageDraft, usePageDraft } from "./use-page-draft";
 
@@ -55,25 +56,38 @@ export function PageView({ pageId, treeButton }: PageViewProps) {
     }
     return <LoadedPage key={pageId} page={page.data} treeButton={treeButton} />;
   }
+  const title = wikiName(wiki.projectId !== undefined);
+  if (page.isPending) {
+    return (
+      <>
+        <TopBar
+          title={title}
+          heading={false}
+          unplaced
+          actions={
+            <>
+              {treeButton}
+              <PageActionsSkeleton />
+            </>
+          }
+        />
+        <PageSkeleton />
+      </>
+    );
+  }
   return (
     <>
-      <TopBar title={wikiName(wiki.projectId)} actions={treeButton} />
+      <TopBar title={title} actions={treeButton} />
       <SplitPage>
-        {page.isError ? (
-          <>
-            <ErrorState
-              error={page.error}
-              onRetry={() => void page.refetch()}
-              missing={t("common.notFound.title")}
-            />
-            {lost && (
-              <LostText
-                value={[lost.title, lost.text].filter((part) => part !== undefined).join("\n\n")}
-              />
-            )}
-          </>
-        ) : (
-          <TextSkeleton lines={10} className="p-0" />
+        <ErrorState
+          error={page.error}
+          onRetry={() => void page.refetch()}
+          missing={t("common.notFound.title")}
+        />
+        {lost && (
+          <LostText
+            value={[lost.title, lost.text].filter((part) => part !== undefined).join("\n\n")}
+          />
         )}
       </SplitPage>
     </>
@@ -347,13 +361,8 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
       ? t("wiki.save.unsaved")
       : draft.saved && t("wiki.save.saved");
   return (
-    <div
-      className={cn(
-        "mb-2 grid grid-cols-1 gap-2 border-transparent border-b py-2",
-        pinned && "sticky top-0 z-10 border-border bg-background",
-      )}
-    >
-      <div className="flex h-8 min-w-0 items-center gap-2 text-muted-foreground text-xs">
+    <div className={cn(statusLineClass, pinned && "sticky top-0 z-10 border-border bg-background")}>
+      <div className={statusTextClass}>
         {!changed && (
           <>
             <PageByline page={page} />

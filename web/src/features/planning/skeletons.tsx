@@ -1,0 +1,1060 @@
+import { Link, useParams, useSearch } from "@tanstack/react-router";
+import {
+  CalendarOff,
+  ChevronDown,
+  Download,
+  Ellipsis,
+  Package,
+  Plus,
+  Search,
+  Table2,
+} from "lucide-react";
+import type { ComponentProps, ReactNode } from "react";
+import { limits } from "@/api/limits";
+import { canWriteProject } from "@/api/projects";
+import { canWriteWorkspace, useWorkspaces } from "@/api/workspaces";
+import { EmptyState } from "@/components/empty-state";
+import {
+  GroupHeader,
+  innerRowClass,
+  rowClass,
+  ScrollArea,
+  Section,
+  SplitPage,
+  Toolbar,
+} from "@/components/layout";
+import { Logo } from "@/components/logo";
+import { SearchField } from "@/components/search-field";
+import {
+  Allowed,
+  Blank,
+  ChoiceSkeleton,
+  EntryRowsSkeleton,
+  Line,
+  Loading,
+  range,
+  TextSkeleton,
+  Waiting,
+  widthOf,
+} from "@/components/skeletons";
+import { TextField } from "@/components/text-field";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { Toggle } from "@/components/ui/toggle";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { BoardSkeleton, IssueToolbarSkeleton } from "@/features/issues/skeletons";
+import { useKnownProject, useKnownWorkspace } from "@/features/shell/scope";
+import { TopBar } from "@/features/shell/top-bar";
+import { useProbablyToday } from "@/hooks/use-today";
+import { useWeekStart } from "@/hooks/use-week-start";
+import { getLocale, t } from "@/i18n";
+import { formatBytes, parseDay } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { DayName, dayHeadClass } from "./calendar/day-number";
+import {
+  calendarEnd,
+  calendarSideClass,
+  gridWidth,
+  storedSide,
+  storedView,
+  weekColumns,
+  weekHasPeople,
+} from "./calendar/layout";
+import { PeriodTitle, periodButtonClass, type View, weeksOf } from "./calendar/period";
+import { WeekDays } from "./calendar/week-days";
+import { WeekdayNames } from "./calendar/weekday-names";
+import { DateNav } from "./date-nav";
+import {
+  fromMedium,
+  fromSmall,
+  ReleasesAbout,
+  ReleaseTableHead,
+  releaseRowClass,
+  releaseTableClass,
+} from "./release-table";
+import { TimeLead } from "./time-lead";
+
+const nothing = () => {};
+
+// Home
+
+export const homeClass =
+  "grid grid-cols-1 gap-8 p-(--gutter) *:[--gutter:0px] @4xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]";
+export const homeColumnClass = "grid min-w-0 grid-cols-1 content-start gap-8";
+export const homeLinkClass = "rounded-sm text-xs underline underline-offset-4";
+
+export function HomeIssuesSkeleton() {
+  return (
+    <Loading className="divide-y border-b">
+      {range(4).map((row) => (
+        <div key={row} className={innerRowClass}>
+          <Skeleton className="size-4 shrink-0" />
+          <Skeleton className="size-4 shrink-0 rounded-full" />
+          <span className="min-w-16 shrink-0 @max-xl:hidden">
+            <Line small width={44} />
+          </span>
+          <Line width={widthOf(row)} className="flex-1" />
+          <Line small width={40} />
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+export function HomeEntriesSkeleton({ picture = null }: { picture?: string | null }) {
+  return <EntryRowsSkeleton rows={5} rowClass={innerRowClass} picture={picture} />;
+}
+
+export function HomeScreenSkeleton() {
+  const { slug = "" } = useParams({ strict: false });
+  const workspace = useKnownWorkspace();
+  const link = (
+    to: "/w/$slug/my-issues" | "/w/$slug/inbox" | "/w/$slug/activity",
+    text: string,
+  ) => (
+    <Link to={to} params={{ slug }} className={homeLinkClass}>
+      {text}
+    </Link>
+  );
+  return (
+    <>
+      <TopBar
+        title={t("common.nav.home")}
+        actions={
+          <Allowed when={workspace && canWriteWorkspace(workspace)}>
+            <Button>
+              <Plus aria-hidden="true" />
+              {t("common.palette.newIssue")}
+            </Button>
+          </Allowed>
+        }
+      />
+      <ScrollArea>
+        <div className={homeClass}>
+          <div className={homeColumnClass}>
+            <Section title={t("planning.home.week")}>
+              <HomeIssuesSkeleton />
+            </Section>
+            <Section
+              title={t("planning.home.next")}
+              actions={link("/w/$slug/my-issues", t("common.nav.myIssues"))}
+            >
+              <HomeIssuesSkeleton />
+            </Section>
+          </div>
+          <div className={homeColumnClass}>
+            <Section
+              title={t("planning.home.unread")}
+              actions={link("/w/$slug/inbox", t("common.nav.inbox"))}
+            >
+              <HomeEntriesSkeleton />
+            </Section>
+            <Section
+              title={t("planning.home.activity")}
+              actions={link("/w/$slug/activity", t("common.nav.activity"))}
+            >
+              <HomeEntriesSkeleton picture="size-5" />
+            </Section>
+          </div>
+        </div>
+      </ScrollArea>
+    </>
+  );
+}
+
+// Inbox and activity
+
+export const inboxViews = ["all", "unread", "mentions"] as const;
+export const inboxChoiceClass = "@max-xl:flex-[1_1_8rem]";
+export const inboxRowClass =
+  "flex min-w-0 flex-1 items-center gap-2 px-(--gutter) py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @max-xl:pr-2 pointer-coarse:pr-2";
+
+const rowsHeading = (
+  <GroupHeader
+    title={
+      <Waiting>
+        <Line width={72} />
+      </Waiting>
+    }
+  />
+);
+
+export function InboxRowsSkeleton() {
+  return (
+    <div>
+      {rowsHeading}
+      <EntryRowsSkeleton
+        rows={10}
+        rowClass={inboxRowClass}
+        inner={<span className="size-2 shrink-0 rounded-full border" />}
+      />
+    </div>
+  );
+}
+
+/** Rows of what happened, day by day. */
+export function EntriesSkeleton() {
+  return (
+    <div>
+      {rowsHeading}
+      <EntryRowsSkeleton rows={10} rowClass={rowClass} />
+    </div>
+  );
+}
+
+export function InboxScreenSkeleton() {
+  const workspaces = useWorkspaces().data;
+  return (
+    <>
+      <TopBar
+        title={t("common.nav.inbox")}
+        actions={
+          <Button variant="ghost" size="icon-sm">
+            <Ellipsis aria-hidden="true" />
+          </Button>
+        }
+      />
+      <Toolbar>
+        <ToggleGroup type="single" variant="outline" spacing={0} value="all">
+          {inboxViews.map((item) => (
+            <ToggleGroupItem key={item} value={item}>
+              {t(`planning.inbox.${item}`)}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        {(!workspaces || workspaces.length > 1) && (
+          <ChoiceSkeleton className={inboxChoiceClass}>
+            {t("planning.inbox.allWorkspaces")}
+          </ChoiceSkeleton>
+        )}
+      </Toolbar>
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        <InboxRowsSkeleton />
+      </ScrollArea>
+    </>
+  );
+}
+
+export function ActivityScreenSkeleton() {
+  const { project } = useSearch({ strict: false }) as { project?: string };
+  return (
+    <>
+      <TopBar title={t("common.nav.activity")} />
+      <Toolbar>
+        <ChoiceSkeleton>{project ? undefined : t("planning.search.allProjects")}</ChoiceSkeleton>
+      </Toolbar>
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        <EntriesSkeleton />
+      </ScrollArea>
+    </>
+  );
+}
+
+// Search
+
+export const searchFieldClass = "w-auto min-w-0 flex-1 basis-56 @max-xl:basis-full";
+export const resultClass = `${rowClass} @max-xl:py-2`;
+
+export function SearchStart() {
+  return (
+    <EmptyState
+      icon={Search}
+      title={t("planning.search.startTitle")}
+      description={t("planning.search.startDescription")}
+    />
+  );
+}
+
+export function ResultsSkeleton() {
+  return (
+    <Loading className="divide-y border-b">
+      {range(10).map((row) => (
+        <div key={row} className={resultClass}>
+          <Skeleton className="size-4 shrink-0" />
+          <span className="min-w-16 shrink-0 @max-xl:hidden">
+            <Line small width={44} />
+          </span>
+          <Skeleton className="size-4 shrink-0 rounded-full" />
+          <span className="min-w-0 flex-1">
+            <Line width={widthOf(row)} />
+            <Line small width={widthOf(row, 15, 35)} className="@xl:hidden" />
+          </span>
+          <Line small width={64} className="@max-xl:hidden" />
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+export function SearchScreenSkeleton() {
+  const { q, kind, project } = useSearch({ strict: false }) as {
+    q?: string;
+    kind?: string;
+    project?: string;
+  };
+  return (
+    <>
+      <TopBar title={t("common.nav.search")} />
+      <Toolbar>
+        <SearchField
+          className={searchFieldClass}
+          label={t("common.search")}
+          placeholder={t("planning.search.placeholder")}
+          value={q ?? ""}
+          onChange={nothing}
+        />
+        <ChoiceSkeleton>{kind ? undefined : t("planning.search.allKinds")}</ChoiceSkeleton>
+        <ChoiceSkeleton>{project ? undefined : t("planning.search.allProjects")}</ChoiceSkeleton>
+      </Toolbar>
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        {q ? <ResultsSkeleton /> : <SearchStart />}
+      </ScrollArea>
+    </>
+  );
+}
+
+// Trash
+
+export const trashRowClass = "flex min-h-9 items-center gap-2 px-(--gutter) py-1 @max-xl:py-2";
+
+export function TrashRowsSkeleton() {
+  return (
+    <div>
+      {rowsHeading}
+      <Loading className="divide-y border-b">
+        {range(6).map((row) => (
+          <div key={row} className={trashRowClass}>
+            <Skeleton className="size-4 shrink-0" />
+            <span className="min-w-16 shrink-0 @max-xl:hidden">
+              <Line small width={44} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <Line width={widthOf(row)} />
+              <Line small width={widthOf(row, 25, 45)} className="@xl:hidden" />
+            </span>
+            <Line small width={72} className="@max-xl:hidden" />
+            <Skeleton className="h-7 w-24 rounded-lg" />
+            <span className="size-7 shrink-0" />
+          </div>
+        ))}
+      </Loading>
+    </div>
+  );
+}
+
+export function TrashScreenSkeleton() {
+  return (
+    <>
+      <TopBar title={t("common.nav.trash")} />
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        <TrashRowsSkeleton />
+      </ScrollArea>
+    </>
+  );
+}
+
+// Sprints
+
+/** The columns keep their place in rows that have nothing to do in them. */
+export const sprintRowClass = (writable: boolean) =>
+  `grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-2 px-(--gutter) py-2 @xl:gap-x-4 ${
+    writable
+      ? "@xl:grid-cols-[minmax(0,1fr)_auto_8rem_1.75rem]"
+      : "@xl:grid-cols-[minmax(0,1fr)_auto]"
+  }`;
+
+export function SprintRowsSkeleton({ writable }: { writable: boolean }) {
+  return (
+    <div>
+      {rowsHeading}
+      <Loading className="divide-y border-b">
+        {range(4).map((row) => (
+          <div key={row} className={sprintRowClass(writable)}>
+            <span className="flex min-w-0 items-center gap-2 @max-xl:col-span-2">
+              <Skeleton className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <Line width={112} />
+                <Line small width={176} />
+              </span>
+            </span>
+            <span className="flex h-4 items-center gap-2 @max-xl:row-start-2 @max-xl:pl-6">
+              <Skeleton className="h-1 w-20 @xl:w-24" />
+              <span className="@xl:w-28">
+                <Line small width={72} className="@xl:justify-end" />
+              </span>
+            </span>
+            {writable && (
+              <>
+                <Skeleton className="h-7 w-24 justify-self-end rounded-lg @max-xl:col-span-2 @max-xl:row-start-2" />
+                <span className="size-7 @max-xl:col-start-3 @max-xl:row-start-1" />
+              </>
+            )}
+          </div>
+        ))}
+      </Loading>
+    </div>
+  );
+}
+
+export function SprintsScreenSkeleton() {
+  const project = useKnownProject();
+  const writable = project && canWriteProject(project);
+  return (
+    <>
+      <TopBar
+        title={t("common.nav.sprints")}
+        actions={
+          (writable ?? true) && (
+            // Without any sprint it stands in the middle of the screen instead.
+            <Blank>
+              <Button>
+                <Plus aria-hidden="true" />
+                {t("planning.sprint.create")}
+              </Button>
+            </Blank>
+          )
+        }
+      />
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        <SprintRowsSkeleton writable={writable ?? true} />
+      </ScrollArea>
+    </>
+  );
+}
+
+// Releases
+
+export function ReleaseTableSkeleton({ writable }: { writable: boolean }) {
+  return (
+    <>
+      <ReleasesAbout />
+      <Table boxClassName="overflow-visible border-b" className={releaseTableClass}>
+        <ReleaseTableHead writable={writable} />
+        <TableBody>
+          {range(5).map((row) => (
+            <TableRow key={row} className={releaseRowClass}>
+              <TableCell>
+                <Waiting className="flex min-h-8 flex-col justify-center">
+                  <span className="flex items-center gap-2">
+                    <Package aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    <Line width={widthOf(row, 25, 55)} className="flex-1" />
+                  </span>
+                  <Line small width="60%" className="pl-6 @xl:hidden" />
+                </Waiting>
+              </TableCell>
+              <TableCell className={fromSmall}>
+                <Waiting>
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                </Waiting>
+              </TableCell>
+              <TableCell className={fromSmall}>
+                <EndLine width={72} />
+              </TableCell>
+              <TableCell className={cn("pl-6", fromMedium)}>
+                <Waiting>
+                  <Skeleton className="h-1 w-24" />
+                </Waiting>
+              </TableCell>
+              <TableCell className={fromSmall}>
+                <EndLine width={80} />
+              </TableCell>
+              {writable && <TableCell />}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </>
+  );
+}
+
+function EndLine({ width }: { width: number }) {
+  return (
+    <Waiting>
+      <Line width={width} className="justify-end" />
+    </Waiting>
+  );
+}
+
+export function ReleasesScreenSkeleton() {
+  const project = useKnownProject();
+  const writable = project && canWriteProject(project);
+  return (
+    <>
+      <TopBar
+        title={t("planning.release.title")}
+        actions={
+          (writable ?? true) && (
+            <Blank>
+              <Button>
+                <Plus aria-hidden="true" />
+                {t("planning.release.create")}
+              </Button>
+            </Blank>
+          )
+        }
+      />
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        <ReleaseTableSkeleton writable={writable ?? true} />
+      </ScrollArea>
+    </>
+  );
+}
+
+export const factClass = "flex min-h-8 items-center gap-2";
+export const factLabelClass = "w-28 shrink-0 truncate text-muted-foreground";
+/** The heading of a status in a release. */
+export const releaseGroupClass = "flex h-9 items-center gap-2 border-b font-medium";
+
+export function ReleaseIssuesSkeleton() {
+  return (
+    <Loading>
+      <div className={releaseGroupClass}>
+        <Skeleton className="size-4 rounded-full" />
+        <Line width={80} />
+      </div>
+      {range(5).map((row) => (
+        <div key={row} className={innerRowClass}>
+          <Skeleton className="size-4 shrink-0" />
+          <span className="min-w-16 shrink-0">
+            <Line small width={44} />
+          </span>
+          <Line width={widthOf(row)} className="flex-1" />
+          <Skeleton className="size-5 shrink-0 rounded-full" />
+        </div>
+      ))}
+    </Loading>
+  );
+}
+
+/** Compare ReleasePage. */
+export function ReleasePageSkeleton({ canWrite }: { canWrite: boolean | undefined }) {
+  const { slug = "", projectKey = "" } = useParams({ strict: false });
+  return (
+    <>
+      <TopBar
+        title={t("planning.release.title")}
+        unnamed
+        crumbs={[
+          {
+            id: "releases",
+            node: (
+              <Link to="/w/$slug/p/$projectKey/releases" params={{ slug, projectKey }}>
+                {t("planning.release.title")}
+              </Link>
+            ),
+          },
+        ]}
+        actions={
+          canWrite !== false && (
+            <>
+              <Blank>
+                <Button size="icon-sm" />
+              </Blank>
+              <Blank>
+                <Button>{t("planning.release.ship")}</Button>
+              </Blank>
+            </>
+          )
+        }
+      />
+      <SplitPage
+        side={
+          <div>
+            {(["state", "date", "progress"] as const).map((name) => (
+              <div key={name} className={factClass}>
+                <span className={factLabelClass}>{t(`planning.release.${name}`)}</span>
+                <Waiting>
+                  <Line width={96} />
+                </Waiting>
+              </div>
+            ))}
+          </div>
+        }
+      >
+        <Section title={t("planning.release.notes")}>
+          <TextSkeleton lines={4} />
+        </Section>
+        <ReleaseIssuesSkeleton />
+      </SplitPage>
+    </>
+  );
+}
+
+export function ReleaseScreenSkeleton() {
+  const project = useKnownProject();
+  return <ReleasePageSkeleton canWrite={project && canWriteProject(project)} />;
+}
+
+// Reports
+
+export const chartHeight = 240;
+export const legendClass =
+  "flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs";
+export const reportsClass =
+  "grid grid-cols-1 items-start gap-8 p-(--gutter) *:[--gutter:0px] @4xl:grid-cols-2";
+/** Leaves room for the title and the button beside it, one or two charts in a line. */
+export const sprintChoiceClass = "max-w-36 @xl:max-w-64 @4xl:max-w-36 @6xl:max-w-64";
+
+/** The legend of a chart and the chart itself. */
+export function ChartAreaSkeleton() {
+  return (
+    <Loading className="grid gap-2">
+      <div className={legendClass}>
+        <span className="flex gap-4">
+          <Line small width={80} />
+          <Line small width={64} />
+        </span>
+      </div>
+      <Skeleton style={{ height: chartHeight }} className="rounded-lg" />
+    </Loading>
+  );
+}
+
+export function ReportsSkeleton() {
+  const table = (
+    <Button variant="outline">
+      <Table2 aria-hidden="true" />
+      <span className="@max-xl:sr-only">{t("planning.report.showTable")}</span>
+    </Button>
+  );
+  return (
+    <div inert className={reportsClass}>
+      <Section
+        title={t("planning.report.burndown")}
+        actions={
+          <div className="flex items-center gap-2">
+            <ChoiceSkeleton className={sprintChoiceClass} />
+            {table}
+          </div>
+        }
+      >
+        <ChartAreaSkeleton />
+      </Section>
+      <Section title={t("planning.report.velocity")} actions={table}>
+        <ChartAreaSkeleton />
+      </Section>
+    </div>
+  );
+}
+
+export function ReportsScreenSkeleton() {
+  return (
+    <>
+      <TopBar title={t("common.nav.reports")} />
+      <ScrollArea>
+        <ReportsSkeleton />
+      </ScrollArea>
+    </>
+  );
+}
+
+// Calendar
+
+/** Shows the issues without a date. The surface is that of the search and the filter in use. */
+export function UndatedToggle({ children, ...props }: ComponentProps<typeof Toggle>) {
+  return (
+    <Toggle
+      className="gap-1.5 border-0 px-2 data-[state=off]:text-foreground data-[state=on]:bg-foreground/10 dark:data-[state=on]:bg-foreground/20"
+      aria-label={t("planning.calendar.showUndated")}
+      {...props}
+    >
+      <CalendarOff aria-hidden="true" />
+      {children}
+    </Toggle>
+  );
+}
+
+/** A few entries, each with its column and the free room above it in lines. */
+const entries = [
+  [1, 1],
+  [3, 0],
+  [4, 2],
+  [5, 0],
+  [1, 3],
+  [2, 1],
+] as const;
+
+/** The lines between seven days, over the whole height. */
+function DayLines({ children }: { children?: (column: number) => ReactNode }) {
+  return (
+    <div className="grid min-w-0 flex-1 grid-cols-7 border-x">
+      {range(7).map((column) => (
+        <div key={column} className={cn("min-w-0", column < 6 && "border-r")}>
+          {children?.(column)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The columns stand, but not the lines between the weeks: each is as high as what is in it. */
+export function MonthSkeleton({ day }: { day: string }) {
+  const today = useProbablyToday();
+  const week = weeksOf(day, "month", useWeekStart())[0] ?? [];
+  const marked = day.slice(0, 7) === today.slice(0, 7) ? parseDay(today).getDay() : undefined;
+  return (
+    <div className="flex min-h-full flex-col">
+      <WeekdayNames days={week} marked={marked} />
+      <Loading className="flex flex-1 pr-(--end) pl-[calc(var(--gutter)-1px)]">
+        <DayLines>
+          {(column) => (
+            <div className="grid gap-10 px-1 py-2">
+              {entries.map(
+                ([at, above], index) =>
+                  at === column && (
+                    <Skeleton
+                      // biome-ignore lint/suspicious/noArrayIndexKey: they never change places
+                      key={index}
+                      className="h-5"
+                      style={{ marginTop: 32 + above * 48 }}
+                    />
+                  ),
+              )}
+            </div>
+          )}
+        </DayLines>
+      </Loading>
+    </div>
+  );
+}
+
+export function WeekSkeleton({ day }: { day: string }) {
+  const today = useProbablyToday();
+  const days = weeksOf(day, "week", useWeekStart())[0] ?? [];
+  const people = weekHasPeople.use();
+  const columns = weekColumns(people);
+  return (
+    <div className="flex min-h-full flex-col">
+      <div className={cn(columns, "shrink-0 border-b")}>
+        <span
+          className={cn(
+            "flex h-9 items-center text-muted-foreground text-xs",
+            people && "pl-(--gutter)",
+          )}
+        >
+          {people && t("planning.calendar.person")}
+        </span>
+        <WeekDays days={days} today={today} />
+      </div>
+      <Loading className={cn(columns, "flex-1")}>
+        <span>
+          {people && (
+            <span className="flex h-15 items-center gap-2 pr-3 pl-(--gutter)">
+              <Skeleton className="size-6 rounded-full" />
+              <span>
+                <Line width={96} />
+                <Line small width={64} />
+              </span>
+            </span>
+          )}
+        </span>
+        <DayLines>
+          {(column) => (
+            <div className={cn("grid gap-1.5 px-1", people ? "pt-4" : "pt-2")}>
+              {entries.map(
+                ([at, above], index) =>
+                  at === column && (
+                    <Skeleton
+                      // biome-ignore lint/suspicious/noArrayIndexKey: they never change places
+                      key={index}
+                      className="h-7"
+                      style={{ marginTop: above * 34 }}
+                    />
+                  ),
+              )}
+            </div>
+          )}
+        </DayLines>
+      </Loading>
+    </div>
+  );
+}
+
+/** The calendar on a phone: the days below each other, or a small month and one day below it. */
+export function CalendarListSkeleton({ day, view }: { day: string; view: View }) {
+  const today = useProbablyToday();
+  const weeks = weeksOf(day, view, useWeekStart());
+  const month = day.slice(0, 7);
+  return (
+    <div className="px-(--gutter) pb-(--gutter)">
+      {view === "month" && (
+        <div className="pt-2 pb-3 text-center">
+          <WeekdayLine days={weeks[0] ?? []} />
+          {weeks.map((days) => (
+            <div key={days[0]} className="flex h-11 items-center">
+              {days.map((date) => (
+                <span
+                  key={date}
+                  className={cn(
+                    "flex h-9 flex-1 items-center justify-center",
+                    !date.startsWith(month) && "text-muted-foreground",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex size-9 items-center justify-center rounded-full",
+                      date === today && "bg-primary text-primary-foreground",
+                    )}
+                  >
+                    {parseDay(date).getDate()}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+      {(view === "month" ? [day] : weeks.flat()).map((date, index) => (
+        <div key={date} className="border-b pb-3 last:border-b-0">
+          <div className={dayHeadClass}>
+            <DayName day={date} today={today} />
+          </div>
+          <Waiting className="grid gap-1">
+            {range(view === "month" ? 4 : 1 + (index % 2)).map((row) => (
+              <Skeleton key={row} className="h-10" />
+            ))}
+          </Waiting>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function WeekdayLine({ days }: { days: string[] }) {
+  return (
+    <div className="flex">
+      {days.map((date) => (
+        <span key={date} className="h-8 flex-1 text-muted-foreground text-xs leading-8">
+          {parseDay(date).toLocaleDateString(getLocale(), { weekday: "short" })}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** The list of issues without a date beside the calendar. */
+export function CalendarSideSkeleton() {
+  return (
+    <div>
+      <h2 className="flex h-9 items-center font-medium">{t("planning.calendar.undated")}</h2>
+      <Loading>
+        <Line small width="80%" className="mb-2" />
+        {range(6).map((row) => (
+          <div key={row} className="flex h-8 items-center gap-2">
+            <Skeleton className="size-4 shrink-0 rounded-full" />
+            <Line width={widthOf(row, 45, 90)} className="flex-1" />
+          </div>
+        ))}
+      </Loading>
+    </div>
+  );
+}
+
+export function CalendarScreenSkeleton() {
+  const project = useKnownProject();
+  const today = useProbablyToday();
+  const weekStartsOn = useWeekStart();
+  const side = storedSide.use();
+  const narrow = window.innerWidth < gridWidth;
+  const chosen = storedView.use() || (narrow ? "week" : "month");
+  const view: View = chosen === "week" ? "week" : "month";
+  const days = weeksOf(today, "week", weekStartsOn).flat();
+  const [from = today, to = today] = view === "month" ? [today, today] : [days[0], days.at(-1)];
+  return (
+    <>
+      <TopBar
+        title={t("common.nav.calendar")}
+        actions={
+          <Allowed when={project && canWriteProject(project)}>
+            <Button>
+              <Plus aria-hidden="true" />
+              {t("issues.create.title")}
+            </Button>
+          </Allowed>
+        }
+      />
+      <IssueToolbarSkeleton
+        project={project}
+        lead={
+          <TimeLead
+            title={
+              <Button variant="ghost" edge="start" className={periodButtonClass}>
+                <span className="min-w-0 truncate">
+                  <PeriodTitle from={from} to={to} short={from.slice(0, 7) !== to.slice(0, 7)} />
+                </span>
+                <ChevronDown aria-hidden="true" className="text-muted-foreground" />
+              </Button>
+            }
+            nav={<NavSkeleton />}
+            view={view}
+            views={[
+              { value: "month", label: t("planning.calendar.month") },
+              { value: "week", label: t("planning.calendar.week") },
+            ]}
+            label={t("planning.calendar.view")}
+            onView={nothing}
+          />
+        }
+        beside={
+          <span className="flex">
+            <UndatedToggle pressed={side && window.innerWidth >= gridWidth} />
+          </span>
+        }
+      />
+      <div className="flex min-h-0 flex-1">
+        <div
+          className={cn(
+            "min-w-0 flex-1 overflow-hidden @max-xl:hidden",
+            calendarEnd(false),
+            side && "@4xl:[--end:0px]",
+          )}
+        >
+          {view === "month" ? <MonthSkeleton day={today} /> : <WeekSkeleton day={today} />}
+        </div>
+        {side && (
+          <div className={cn(calendarSideClass, "@max-4xl:hidden")}>
+            <CalendarSideSkeleton />
+          </div>
+        )}
+        <div className="min-w-0 flex-1 overflow-hidden @xl:hidden">
+          <CalendarListSkeleton day={today} view={view} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function NavSkeleton() {
+  return (
+    <DateNav
+      labels={{ group: "", previous: "", next: "" }}
+      todayInView
+      onPrevious={nothing}
+      onToday={nothing}
+      onNext={nothing}
+    />
+  );
+}
+
+// A public project
+
+export const publicHeaderClass =
+  "grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 border-b px-(--gutter) py-3 @xl:gap-x-6";
+export const publicRowClass = `${rowClass} border-b`;
+
+/** The same panel on the window as in the app, only without a sidebar. */
+export function PublicPage({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex h-full bg-sidebar p-(--frame)">
+      <main className="panel content-area flex min-w-0 flex-1 flex-col">{children}</main>
+    </div>
+  );
+}
+
+/** The two views of a public project. */
+export function PublicViews(props: { value: "board" | "list"; onChange?: (next: string) => void }) {
+  return (
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      spacing={0}
+      value={props.value}
+      onValueChange={props.onChange}
+      aria-label={t("planning.public.view")}
+      className="@xl:row-span-2"
+    >
+      <ToggleGroupItem value="board">{t("common.nav.board")}</ToggleGroupItem>
+      <ToggleGroupItem value="list">{t("common.nav.list")}</ToggleGroupItem>
+    </ToggleGroup>
+  );
+}
+
+export function PublicRowsSkeleton() {
+  return (
+    <div>
+      {rowsHeading}
+      <Loading>
+        {range(12).map((row) => (
+          <div key={row} className={publicRowClass}>
+            <Skeleton className="size-4 shrink-0" />
+            <span className="min-w-16 shrink-0 @max-xl:hidden">
+              <Line small width={44} />
+            </span>
+            <Skeleton className="size-4 shrink-0 @max-xl:hidden" />
+            <Line width={widthOf(row)} className="flex-1" />
+            <span className="w-24 shrink-0 @max-xl:hidden">
+              <Line small width={48} className="justify-end" />
+            </span>
+          </div>
+        ))}
+      </Loading>
+    </div>
+  );
+}
+
+export function PublicProjectScreenSkeleton() {
+  const { view } = useSearch({ strict: false }) as { view?: "list" };
+  return (
+    <PublicPage>
+      <header className={publicHeaderClass}>
+        <Logo className="h-5 @xl:row-span-2" />
+        <Waiting className="flex h-7 items-center gap-2">
+          <Skeleton className="size-5" />
+          <Skeleton className="h-4 w-40 max-w-full" />
+        </Waiting>
+        <PublicViews value={view ?? "board"} />
+      </header>
+      {view === "list" ? <PublicRowsSkeleton /> : <BoardSkeleton laneBy="none" />}
+    </PublicPage>
+  );
+}
+
+export const transferFormats = ["json", "csv", "markdown"] as const;
+
+/** Export and import. Compare TransferPanel. */
+export function TransferSkeleton() {
+  const workspace = useKnownWorkspace();
+  const canWrite = !workspace || canWriteWorkspace(workspace);
+  const download = (format: (typeof transferFormats)[number]) => (
+    <Button key={format} variant="outline" inert>
+      <Download aria-hidden="true" />
+      {t(`planning.transfer.${format}`)}
+    </Button>
+  );
+  return (
+    <div className="grid gap-8">
+      <Section title={t("planning.transfer.export")}>
+        <div className="grid grid-cols-1 gap-4">
+          <div className="grid gap-2">
+            <Label>{t("planning.project")}</Label>
+            <ChoiceSkeleton className="w-full">
+              <Waiting>
+                <Line width={160} />
+              </Waiting>
+            </ChoiceSkeleton>
+          </div>
+          <div className="flex flex-wrap gap-2">{transferFormats.map(download)}</div>
+        </div>
+      </Section>
+      <Section title={t("common.nav.workspaceWiki")}>{download("markdown")}</Section>
+      {canWrite && (
+        <Section title={t("planning.transfer.import")}>
+          <div className="grid gap-4" inert>
+            <TextField
+              type="file"
+              label={t("planning.transfer.file")}
+              description={t("planning.transfer.fileHint", {
+                size: formatBytes(limits.importBytes),
+              })}
+            />
+            <Button className="justify-self-start" disabled>
+              {t("planning.transfer.submit")}
+            </Button>
+          </div>
+        </Section>
+      )}
+    </div>
+  );
+}

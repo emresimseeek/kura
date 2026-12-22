@@ -24,6 +24,7 @@ import { Modal, SelectField } from "../components/form";
 import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
+import { StandardsSkeleton } from "../skeletons";
 import { DatesSwitch } from "../standards/dates-switch";
 import { StandardForm } from "../standards/standard-form";
 import { offNote, PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
@@ -87,7 +88,7 @@ export default function ProjectStandardsRoute() {
           </>
         }
       >
-        <Loaded query={standards}>
+        <Loaded query={standards} skeleton={<StandardsSkeleton picture="size-4" icons={1} />}>
           {(data) => (
             <Rows
               items={project.types.map((type) => ({

@@ -9,6 +9,7 @@ import { TemplateManager } from "@/features/wiki";
 import { t } from "@/i18n";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { TemplateRowsSkeleton, TemplatesSkeleton } from "../skeletons";
 
 export default function WorkspaceTemplatesRoute() {
   const workspace = useWorkspace();
@@ -18,6 +19,7 @@ export default function WorkspaceTemplatesRoute() {
   return (
     <SettingsPage title={t("settings.page.templates")}>
       <Loaded
+        skeleton={<TemplatesSkeleton />}
         query={{ ...projects, data: access.limited === undefined ? undefined : projects.data }}
       >
         {(data) => {
@@ -48,6 +50,7 @@ export default function WorkspaceTemplatesRoute() {
               />
               <TemplateManager
                 key={projectId}
+                skeleton={<TemplateRowsSkeleton />}
                 workspaceId={workspace.id}
                 writeShared={access.writeShared}
                 projectId={projectId || undefined}

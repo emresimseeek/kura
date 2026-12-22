@@ -12,12 +12,15 @@ import { t } from "@/i18n";
 import { CopyField, SelectField } from "../components/form";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { CalendarFeedSkeleton } from "../skeletons";
 
 export default function CalendarFeedRoute() {
   const feed = useCalendarFeed();
   return (
     <SettingsPage title={t("settings.page.calendar")} description={t("settings.calendar.hint")}>
-      <Loaded query={feed}>{(data) => <Feed feed={data} />}</Loaded>
+      <Loaded query={feed} skeleton={<CalendarFeedSkeleton />}>
+        {(data) => <Feed feed={data} />}
+      </Loaded>
     </SettingsPage>
   );
 }

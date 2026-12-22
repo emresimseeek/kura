@@ -9,15 +9,15 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { Actions, GroupHeader, ScrollArea } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
-import { ListSkeleton } from "@/components/skeletons";
+import { Blank } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { IssueProgress } from "../progress";
+import { SprintRowsSkeleton, sprintRowClass } from "../skeletons";
 import { CloseSprintDialog, SprintDialog } from "../sprint-dialogs";
 
 const order: SprintState[] = ["active", "planned", "closed"];
@@ -50,9 +50,12 @@ export default function SprintsRoute() {
 
   return (
     <>
-      <TopBar title={t("common.nav.sprints")} actions={list.length > 0 ? create : null} />
+      <TopBar
+        title={t("common.nav.sprints")}
+        actions={list.length > 0 ? create : sprints.isPending && create && <Blank>{create}</Blank>}
+      />
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {sprints.isPending && <ListSkeleton rows={4} />}
+        {sprints.isPending && <SprintRowsSkeleton writable={writable} />}
         {sprints.isError && (
           <ErrorState error={sprints.error} onRetry={() => void sprints.refetch()} />
         )}
@@ -106,13 +109,7 @@ export default function SprintsRoute() {
                 disabled={!writable || state !== "planned" || group.length < 2}
                 onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
                 className="divide-y border-b"
-                rowClassName={cn(
-                  "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-2 px-(--gutter) py-2",
-                  // The columns keep their place in rows that have nothing to do in them.
-                  writable
-                    ? "@xl:grid-cols-[minmax(0,1fr)_auto_8rem_1.75rem] @xl:gap-x-4"
-                    : "@xl:grid-cols-[minmax(0,1fr)_auto] @xl:gap-x-4",
-                )}
+                rowClassName={sprintRowClass(writable)}
               >
                 {(sprint, handle) => (
                   <>

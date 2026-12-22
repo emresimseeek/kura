@@ -6,11 +6,11 @@ import type { IssueDetail, Workspace } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
 import { innerRowClass } from "@/components/layout";
-import { TextSkeleton } from "@/components/skeletons";
 import { AuthShell } from "@/features/auth/shell";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { NotFound } from "../not-found";
+import { PendingScreen } from "../pending";
 
 interface Match {
   issue: IssueDetail;
@@ -59,7 +59,7 @@ export default function IssueLinkRoute() {
   });
   useDocumentTitle(ref);
 
-  if (matches.isPending) return <TextSkeleton />;
+  if (matches.isPending) return <PendingScreen />;
   if (matches.isError) {
     return (
       <main className="flex h-full flex-col">

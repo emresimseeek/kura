@@ -9,7 +9,6 @@ import { ProjectIcon } from "@/components/project-icon";
 import { filterText, pinnedFilters } from "@/features/issues/filter-values";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { navItem } from "./nav-item";
 import { useWorkspace } from "./scope";
 
@@ -120,7 +119,3 @@ function PinnedLink({ pin }: { pin: Pin }) {
 export function PinIcon({ project }: { project: Project | null }) {
   return project ? <ProjectIcon project={project} /> : <Bookmark aria-hidden="true" />;
 }
-
-/** The row of a screen that a pinned filter can open. Only one row in the sidebar has a fill. */
-export const besidePin = (isPinOpen: boolean) =>
-  cn(navItem, isPinOpen && "data-[status=active]:bg-transparent");

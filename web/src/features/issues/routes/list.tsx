@@ -5,7 +5,6 @@ import { canWriteProject } from "@/api/projects";
 import type { Issue, ProjectDetail } from "@/api/types";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { persisted } from "@/lib/persisted";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
 import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, useIssueFilters } from "../filters";
@@ -14,18 +13,24 @@ import { GroupChoice, ListView, SortChoice } from "../list-view";
 import { useLookup, useParents } from "../lookup";
 import { IssueScreen, NoIssues } from "../screen";
 import { FieldsMenu, useShownFields } from "../shown-fields";
-import { known, listDone, listQuery, listSort, parentsQuery, projectSorts } from "../views";
-
-const groupings = ["none", "status", "assignee", "priority", "type", "epic", "sprint"] as const;
-
-const storedGroup = persisted<string>("list-group", "none");
-const nestSubtasks = persisted("list-nested", true);
+import { ListRowsSkeleton } from "../skeletons";
+import {
+  known,
+  listDone,
+  listGroup,
+  listGroupings,
+  listNested,
+  listQuery,
+  listSort,
+  parentsQuery,
+  projectSorts,
+} from "../views";
 
 export default function ListRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const { filters, setFilters } = useIssueFilters();
-  const groupBy = known(storedGroup.use(), groupings);
+  const groupBy = known(listGroup.use(), listGroupings);
   const sort = known(listSort.use(), projectSorts);
   const done = listDone.use();
   const [archived, setArchived] = useState(false);
@@ -36,7 +41,7 @@ export default function ListRoute() {
   const projects = useMemo(() => [project], [project]);
   const items = issues.data?.items;
   const fields = useShownFields("list", project.id, project);
-  const nested = nestSubtasks.use();
+  const nested = listNested.use();
   const { parentOf, outside } = useNesting(project, items, nested);
   const parents = useParents(fields.shown.has("parent"), items, epics, outside);
   const lookup = useLookup(workspace.id, projects, { sprints, parents });
@@ -62,14 +67,16 @@ export default function ListRoute() {
             <DisplayMenu>
               <GroupChoice
                 value={groupBy}
-                options={groupings.filter((item) => item !== "sprint" || project.sprints_enabled)}
-                onChange={storedGroup.set}
+                options={listGroupings.filter(
+                  (item) => item !== "sprint" || project.sprints_enabled,
+                )}
+                onChange={listGroup.set}
               />
               <SortChoice value={sort} options={projectSorts} onChange={listSort.set} />
               <DisplaySwitch
                 label={t("issues.display.nested")}
                 checked={nested}
-                onChange={nestSubtasks.set}
+                onChange={listNested.set}
               />
               <DisplaySwitch
                 label={t("issues.display.done")}
@@ -94,6 +101,7 @@ export default function ListRoute() {
         shown={fields.shown}
         parentOf={parentOf}
         label={t("common.nav.list")}
+        waiting={<ListRowsSkeleton project={project} />}
         empty={
           <NoIssues
             filtered={hasFilters(filters)}

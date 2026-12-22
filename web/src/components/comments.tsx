@@ -15,7 +15,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, Markdown } from "@/components/editor";
 import { ErrorState, FormError } from "@/components/error-state";
 import { RelativeTime } from "@/components/relative-time";
-import { ListSkeleton } from "@/components/skeletons";
+import { CommentsSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -43,7 +43,7 @@ export function Comments(props: CommentsProps) {
   const all = comments.data ?? [];
   const threads = all.filter((comment) => comment.parent_id === null);
 
-  if (comments.isPending) return <ListSkeleton rows={2} />;
+  if (comments.isPending) return <CommentsSkeleton />;
   if (comments.isError) {
     return (
       <ErrorState error={comments.error} onRetry={() => void comments.refetch()} className="py-6" />

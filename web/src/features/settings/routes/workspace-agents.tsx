@@ -26,6 +26,7 @@ import { useKeyOwners } from "../components/key-parts";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
+import { AgentsSkeleton } from "../skeletons";
 
 export default function WorkspaceAgentsRoute() {
   const workspace = useWorkspace();
@@ -49,7 +50,7 @@ export default function WorkspaceAgentsRoute() {
 
   return (
     <SettingsPage wide="very" title={t("settings.page.agents")} actions={create}>
-      <Loaded query={members}>
+      <Loaded query={members} skeleton={<AgentsSkeleton />}>
         {(data) => (
           <Rows
             items={data.filter((member) => member.user.kind === "agent")}

@@ -1,6 +1,6 @@
 import { Link, useSearch } from "@tanstack/react-router";
 import { useInstance } from "@/api/instance";
-import { TextSkeleton } from "@/components/skeletons";
+import { PendingScreen } from "@/features/shell/pending";
 import { t } from "@/i18n";
 import { ProviderButtons } from "../providers";
 import { RegisterForm } from "../register-form";
@@ -9,7 +9,7 @@ import { AuthShell, BackToSignIn, linkClass } from "../shell";
 export default function RegisterRoute() {
   const instance = useInstance().data;
   const { invite, redirect } = useSearch({ strict: false });
-  if (!instance) return <TextSkeleton />;
+  if (!instance) return <PendingScreen />;
 
   // An invitation works while sign-up is closed, and its own screen knows the address.
   if (invite) {

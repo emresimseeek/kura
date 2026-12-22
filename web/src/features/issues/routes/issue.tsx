@@ -7,12 +7,13 @@ import { t } from "@/i18n";
 import { IssueActions } from "../detail/issue-actions";
 import { IssueView } from "../detail/issue-view";
 import { SurfaceContext } from "../detail/parts";
+import { IssueActionsSkeleton } from "../skeletons";
 
 export default function IssueRoute() {
   const workspace = useWorkspace();
   const { key = "" } = useParams({ strict: false });
-  const { data: issue, isPlaceholderData: partial } = useIssue(workspace.id, key);
-  const project = useProjectDetail(issue?.project_id).data;
+  const { data: issue, isPlaceholderData: partial, isPending } = useIssue(workspace.id, key);
+  const { data: project, isPending: searching } = useProjectDetail(issue?.project_id);
 
   const crumbs = [
     ...(project
@@ -56,7 +57,14 @@ export default function IssueRoute() {
         title={issue?.key ?? t("common.nav.issue")}
         heading={false}
         crumbs={crumbs}
-        actions={issue && <IssueActions issue={issue} disabled={partial} />}
+        unplaced={isPending || (issue !== undefined && searching)}
+        actions={
+          issue ? (
+            <IssueActions issue={issue} disabled={partial} />
+          ) : (
+            isPending && <IssueActionsSkeleton />
+          )
+        }
       />
       <IssueView workspaceId={workspace.id} issueRef={key} />
     </SurfaceContext>

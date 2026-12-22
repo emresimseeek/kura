@@ -1,0 +1,89 @@
+import { Link, useLocation, useParams } from "@tanstack/react-router";
+import { ArrowLeft, ChevronRight } from "lucide-react";
+import { type ReactNode, useId } from "react";
+import { navItem } from "@/features/shell/nav-item";
+import { t } from "@/i18n";
+import { persisted } from "@/lib/persisted";
+import { cn } from "@/lib/utils";
+import type { SettingsPage } from "./nav";
+
+/* The parts of the settings menu that also stand while the settings load. */
+
+export const settingsNav = "grid grid-cols-1 content-start gap-3 [&_a]:scroll-my-2";
+
+export function SettingsBack() {
+  return (
+    <div className="flex h-11 shrink-0 items-center px-3">
+      <Link to="/" className={navItem}>
+        <ArrowLeft aria-hidden="true" />
+        {t("settings.back")}
+      </Link>
+    </div>
+  );
+}
+
+type GroupId = "account" | "workspace" | "project" | "admin";
+
+/** The groups that show their title only. The first two are what most people come for. */
+const folded = persisted<GroupId[]>("settings.folded", ["project", "admin"]);
+
+interface GroupProps {
+  id: GroupId;
+  pages: readonly SettingsPage[];
+  params?: { slug?: string; projectKey?: string };
+  children?: ReactNode;
+}
+
+/** The group of the open page is always open. The others fold and stay as they were left. */
+export function MenuGroup({ id, pages, params, children }: GroupProps) {
+  const headingId = useId();
+  const closed = folded.use();
+  const { pathname } = useLocation();
+  const { slug, projectKey } = useParams({ strict: false });
+  const current = pathname.startsWith("/settings/admin")
+    ? "admin"
+    : projectKey
+      ? "project"
+      : slug
+        ? "workspace"
+        : "account";
+  const open = id === current || !closed.includes(id);
+  const title = t(`settings.group.${id}`);
+  return (
+    <section aria-labelledby={headingId}>
+      <h2 id={headingId} className="mb-0.5 font-medium text-muted-foreground text-xs">
+        {id === current ? (
+          <span className="flex h-7 items-center px-2">{title}</span>
+        ) : (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => folded.set(open ? [...closed, id] : closed.filter((it) => it !== id))}
+            className="flex h-7 w-full items-center justify-between rounded-md px-2 outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {title}
+            <ChevronRight
+              aria-hidden="true"
+              className={cn("size-4 transition-transform", open && "rotate-90")}
+            />
+          </button>
+        )}
+      </h2>
+      {open && (
+        <>
+          {children}
+          <ul className="grid gap-0.5">
+            {pages.map((page) => (
+              <li key={page.to}>
+                <Link to={page.to} params={params} className={navItem}>
+                  <page.icon aria-hidden="true" />
+                  {t(page.label)}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}

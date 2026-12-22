@@ -6,8 +6,8 @@ import { keys } from "@/api/keys";
 import type { Account, InvitationPreview, Workspace } from "@/api/types";
 import { useAction } from "@/api/use-action";
 import { FormError } from "@/components/error-state";
-import { TextSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import { PendingScreen } from "@/features/shell/pending";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { ProviderButtons } from "../providers";
@@ -30,7 +30,7 @@ export default function InviteRoute() {
       </AuthShell>
     );
   }
-  if (!preview.data || account.isPending) return <TextSkeleton />;
+  if (!preview.data || account.isPending) return <PendingScreen />;
   const invitation = preview.data;
   return (
     <AuthShell

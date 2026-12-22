@@ -1,12 +1,14 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, use } from "react";
 import { createPortal } from "react-dom";
+import type { Project } from "@/api/types";
 import { ProjectIcon } from "@/components/project-icon";
+import { Line, Waiting } from "@/components/skeletons";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { useOptionalProject, useWorkspace } from "./scope";
+import { useKnownProject, useOptionalProject } from "./scope";
 
 export interface TopBarSlots {
   breadcrumb: HTMLElement | null;
@@ -17,6 +19,9 @@ export interface TopBarSlots {
 export const noTopBar: TopBarSlots = { breadcrumb: null, actions: null };
 
 export const TopBarContext = createContext(noTopBar);
+
+/** True in a skeleton: the bar is only a picture, and may not know all names yet. */
+export const LoadingContext = createContext(false);
 
 interface Crumb {
   id: string;
@@ -36,6 +41,10 @@ interface TopBarProps {
   heading?: boolean;
   /** Buttons on the right. */
   actions?: ReactNode;
+  /** What is open has a name that is not known yet. The title says what kind of thing it is. */
+  unnamed?: boolean;
+  /** Not all of the path is known yet. The title waits with it, so that it does not move. */
+  unplaced?: boolean;
 }
 
 /** Fills the bar at the top of the window. Render it once, anywhere in a screen. */
@@ -45,9 +54,16 @@ export function TopBar({
   inProject = true,
   heading = true,
   actions,
+  unnamed = false,
+  unplaced = false,
 }: TopBarProps) {
   const slots = use(TopBarContext);
-  const project = useOptionalProject();
+  const loading = use(LoadingContext);
+  const { projectKey } = useParams({ strict: false });
+  const open = useOptionalProject();
+  const known = useKnownProject();
+  const project = loading && projectKey ? known : open;
+  const waits = unplaced || (loading && inProject && projectKey !== undefined && !project);
   const Title = heading ? "h1" : "span";
 
   useDocumentTitle(title);
@@ -56,20 +72,35 @@ export function TopBar({
     <>
       {slots.breadcrumb &&
         createPortal(
-          <nav aria-label={t("common.nav.breadcrumb")} className="min-w-0">
+          <nav
+            aria-label={t("common.nav.breadcrumb")}
+            className={cn("min-w-0", (unnamed || waits) && "flex-1")}
+            // A picture of the bar is nothing to read or to use.
+            inert={loading}
+            aria-hidden={loading || undefined}
+          >
             <ol className="flex min-w-0 items-center gap-1 text-muted-foreground">
-              {project && inProject && (
+              {waits && (
+                <li aria-hidden="true" className="@max-xl:hidden">
+                  <GreyName width={208} />
+                </li>
+              )}
+              {project && inProject && !waits && (
                 <Step>
-                  <ProjectCrumb />
+                  <ProjectCrumb project={project} />
                 </Step>
               )}
-              {crumbs.map((crumb) => (
+              {(waits ? [] : crumbs).map((crumb) => (
                 <Step key={crumb.id} className={crumb.className}>
                   {crumb.node}
                 </Step>
               ))}
-              <li aria-current="page" className="flex min-w-0 font-medium text-foreground">
-                <Title className="truncate">{title}</Title>
+              <li
+                aria-current="page"
+                className={cn("flex min-w-0 font-medium text-foreground", waits && "@xl:sr-only")}
+              >
+                <Title className={unnamed ? "sr-only" : "truncate"}>{title}</Title>
+                {unnamed && <GreyName width={128} />}
               </li>
             </ol>
           </nav>,
@@ -77,6 +108,14 @@ export function TopBar({
         )}
       {slots.actions && actions && createPortal(actions, slots.actions)}
     </>
+  );
+}
+
+function GreyName({ width }: { width: number }) {
+  return (
+    <Waiting>
+      <Line width={width} />
+    </Waiting>
   );
 }
 
@@ -98,14 +137,12 @@ function Step({ children, className }: { children: ReactNode; className?: string
   );
 }
 
-function ProjectCrumb() {
-  const workspace = useWorkspace();
-  const project = useOptionalProject();
-  if (!project) return null;
+function ProjectCrumb({ project }: { project: Project }) {
+  const { slug = "" } = useParams({ strict: false });
   return (
     <Link
       to="/w/$slug/p/$projectKey"
-      params={{ slug: workspace.slug, projectKey: project.key }}
+      params={{ slug, projectKey: project.key }}
       className="flex items-center gap-1.5"
     >
       <ProjectIcon project={project} />

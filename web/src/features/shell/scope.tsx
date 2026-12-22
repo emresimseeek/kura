@@ -1,13 +1,14 @@
+import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { createContext, type ReactNode, use, useEffect } from "react";
-import { useProjectDetail, useProjects } from "@/api/projects";
-import type { ProjectDetail, Workspace } from "@/api/types";
-import { useWorkspaces } from "@/api/workspaces";
+import { projectsQuery, useProjectDetail, useProjects } from "@/api/projects";
+import type { Project, ProjectDetail, Workspace } from "@/api/types";
+import { useWorkspaces, workspacesQuery } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
-import { ListSkeleton } from "@/components/skeletons";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
 import { NotFound } from "./not-found";
+import { PendingScreen } from "./pending";
 
 const WorkspaceContext = createContext<Workspace | null>(null);
 const ProjectContext = createContext<ProjectDetail | null>(null);
@@ -34,6 +35,30 @@ export function useOptionalProject(): ProjectDetail | null {
   return use(ProjectContext);
 }
 
+/** The workspace in the address as soon as it is known. For skeletons. */
+export function useKnownWorkspace(): Workspace | undefined {
+  const { slug } = useParams({ strict: false });
+  const workspaces = useQuery({ ...workspacesQuery, enabled: slug !== undefined });
+  return workspaces.data?.find((item) => item.slug === slug);
+}
+
+/**
+ * What is known of the project in the address while it loads: at first nothing, then its entry in
+ * the list of projects. For skeletons. A screen has useProject.
+ */
+export function useKnownProject(): Project | undefined {
+  const project = use(ProjectContext);
+  const { projectKey, key } = useParams({ strict: false });
+  const workspace = useKnownWorkspace();
+  const projects = useQuery({
+    ...projectsQuery(workspace?.id ?? ""),
+    enabled: workspace !== undefined,
+  });
+  // The key of an issue starts with that of its project.
+  const wanted = projectKey ?? key?.replace(/-\d+$/, "").toUpperCase();
+  return project ?? projects.data?.find((item) => item.key === wanted);
+}
+
 /** Loads the workspace named in the address before its children render. */
 export function WorkspaceScope({ children }: { children: ReactNode }) {
   const { slug } = useParams({ strict: false });
@@ -46,7 +71,7 @@ export function WorkspaceScope({ children }: { children: ReactNode }) {
   }, [openSlug]);
 
   if (workspace) return <WorkspaceContext value={workspace}>{children}</WorkspaceContext>;
-  if (workspaces.isPending) return <ListSkeleton />;
+  if (workspaces.isPending) return <PendingScreen />;
   if (workspaces.isError) {
     return <ErrorState error={workspaces.error} onRetry={() => void workspaces.refetch()} />;
   }
@@ -73,5 +98,5 @@ export function ProjectScope({ children }: { children: ReactNode }) {
     );
   }
   if (projects.data && !id) return <NotFound />;
-  return <ListSkeleton />;
+  return <PendingScreen />;
 }

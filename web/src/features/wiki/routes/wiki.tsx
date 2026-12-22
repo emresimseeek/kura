@@ -4,7 +4,6 @@ import { useState } from "react";
 import { usePage, usePages, useSpaces } from "@/api/wiki";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { focusContent } from "@/components/ui/return-focus";
 import {
@@ -16,11 +15,11 @@ import {
 } from "@/components/ui/sheet";
 import { TopBar, useOptionalProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { cn } from "@/lib/utils";
 import { useLastPage } from "../last-page";
-import { wikiName } from "../page-bar";
+import { pageColumnClass, treeButtonClass, treeColumnClass, wikiName } from "../measures";
 import { PageTree } from "../page-tree";
 import { PageView } from "../page-view";
+import { WikiScreenSkeleton } from "../skeletons";
 import { usePageLink, useWiki, WikiContext, type WikiSpace } from "../space";
 
 export default function WikiRoute() {
@@ -34,13 +33,13 @@ export default function WikiRoute() {
 
   const shared = spaces.data?.find((space) => space.project_id === null);
   const spaceId = project ? project.space_id : shared?.id;
-  const title = wikiName(project?.id);
+  const title = wikiName(project !== null);
 
+  if (!spaceId && spaces.isPending) return <WikiScreenSkeleton />;
   if (!spaceId) {
     return (
       <>
         <TopBar title={title} />
-        {spaces.isPending && <ListSkeleton />}
         {spaces.isError && (
           <ErrorState error={spaces.error} onRetry={() => void spaces.refetch()} />
         )}
@@ -73,15 +72,10 @@ export default function WikiRoute() {
     <WikiContext value={value}>
       {!pageId && <TopBar title={title} />}
       <div className="flex min-h-0 flex-1">
-        <div
-          className={cn(
-            "flex w-[calc(14rem+2*var(--gutter))] shrink-0 flex-col border-r",
-            pageId ? "max-lg:hidden" : "max-lg:w-full max-lg:border-r-0",
-          )}
-        >
+        <div className={treeColumnClass(pageId !== undefined)}>
           <PageTree currentId={pageId} />
         </div>
-        <div className={cn("flex min-w-0 flex-1 flex-col", !pageId && "max-lg:hidden")}>
+        <div className={pageColumnClass(pageId !== undefined)}>
           {pageId ? (
             <PageView
               pageId={pageId}
@@ -89,8 +83,7 @@ export default function WikiRoute() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  // Without its text it is as wide as the icons beside it.
-                  className="lg:hidden @max-xl:w-7 @max-xl:px-0 @max-xl:[--pull:6px]"
+                  className={treeButtonClass}
                   onClick={() => setDrawer(here)}
                 >
                   <ListTree aria-hidden="true" />

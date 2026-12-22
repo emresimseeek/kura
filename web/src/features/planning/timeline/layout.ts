@@ -19,6 +19,11 @@ export const heightOf = (row: Row) => (row.kind === "intro" ? introHeight : rowH
 export const topOf = (rows: Row[], index: number) =>
   index * rowHeight + (index > 0 && rows[0]?.kind === "intro" ? introHeight - rowHeight : 0);
 
+/** The lane of the names, and that of the days beside it. */
+export const nameCellClass =
+  "flex w-(--names) shrink-0 items-center gap-2 border-b pr-3 pl-(--gutter)";
+export const laneClass = "relative flex min-w-0 flex-1 border-border/60 border-b";
+
 export const namesLimits = { min: 240, max: 760, standard: 520 };
 export const namesStore = persisted<number>("timeline-table", namesLimits.standard);
 

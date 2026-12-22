@@ -19,12 +19,13 @@ import {
   cardsClass,
   columnClass,
   columnSides,
+  laneClass,
+  laneHeadClass,
 } from "@/components/board";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { Actions, ViewLine } from "@/components/layout";
-import { BoardSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -35,7 +36,6 @@ import {
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, parseDay } from "@/lib/format";
-import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
 import { BulkBar } from "../bulk-bar";
 import { DisplayChoice, DisplayMenu } from "../display-menu";
@@ -43,21 +43,30 @@ import { DragArea, type DragAreaHandle, IssueCell, useDropState, useNear } from 
 import { IssueToolbar, useEpics } from "../filter-bar";
 import { hasFilters, priorities, useIssueFilters } from "../filters";
 import { type IssueGroup, useGroups } from "../groups";
-import { CardFace, cardHeight, IssueCard } from "../issue-card";
+import { CardFace, IssueCard } from "../issue-card";
 import { GroupHeading } from "../issue-list";
 import { SortChoice } from "../list-view";
 import { canChangeStatus, type Lookup, useLookup, useParents } from "../lookup";
+import { cardHeight } from "../measures";
 import { type NewIssueOptions, openNewIssue } from "../new-issue";
 import { CutOffNotice, IssueScreen, NoIssues } from "../screen";
 import { useIssueItems } from "../selection";
 import { FieldsMenu, type ShownFields, useShownFields } from "../shown-fields";
-import { boardQuery, boardSort, boardWithout, known, projectSorts, type Sort } from "../views";
+import { BoardSkeleton, SprintBarSkeleton } from "../skeletons";
+import {
+  boardLaneBy,
+  boardLanes,
+  boardQuery,
+  boardSort,
+  boardStatuses,
+  boardWithout,
+  known,
+  type LaneBy,
+  projectSorts,
+  type Sort,
+} from "../views";
 import { ArchiveDoneDialog } from "../whole-status";
 
-const lanes = ["none", "epic", "assignee", "priority"] as const;
-type LaneBy = (typeof lanes)[number];
-
-const storedLanes = persisted<string>("board-lanes", "none");
 const noItems: Issue[] = [];
 
 /** The folded lanes of each board, for who comes back to it. */
@@ -75,7 +84,7 @@ export default function BoardRoute() {
   const project = useProject();
   const without = boardWithout(project);
   const { filters, setFilters } = useIssueFilters(without);
-  const laneBy = known(storedLanes.use(), lanes);
+  const laneBy = known(boardLaneBy.use(), boardLanes);
   const sort = known(boardSort.use(), projectSorts);
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined);
   const active = sprints.data?.find((sprint) => sprint.state === "active");
@@ -98,7 +107,7 @@ export default function BoardRoute() {
   } else if (issues.isError && !issues.data) {
     content = <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />;
   } else if (!issues.data) {
-    content = <BoardSkeleton />;
+    content = <BoardSkeleton statuses={project.statuses} create={create !== null} />;
   } else if (issues.data.items.length === 0) {
     content = (
       <NoIssues
@@ -144,8 +153,11 @@ export default function BoardRoute() {
               <DisplayChoice
                 label={t("issues.display.lanes")}
                 value={laneBy}
-                options={lanes.map((item) => ({ value: item, label: t(`issues.group.${item}`) }))}
-                onChange={storedLanes.set}
+                options={boardLanes.map((item) => ({
+                  value: item,
+                  label: t(`issues.group.${item}`),
+                }))}
+                onChange={boardLaneBy.set}
               />
               <SortChoice value={sort} options={projectSorts} onChange={boardSort.set} />
               <FieldsMenu label={t("issues.display.cardFields")} choice={fields} />
@@ -155,6 +167,7 @@ export default function BoardRoute() {
       }
     >
       {active && <SprintBar sprint={active} today={lookup.today} />}
+      {project.sprints_enabled && sprints.isPending && <SprintBarSkeleton />}
       {content}
     </IssueScreen>
   );
@@ -260,7 +273,7 @@ function Board({
   );
   const low = useSyncExternalStore(followHeight, () => lowWindow.matches);
 
-  const columns = project.statuses.filter((status) => status.category !== "backlog");
+  const columns = boardStatuses(project.statuses);
   const columnIds = new Set(columns.map((status) => status.id));
   const shown = issues.filter((issue) => columnIds.has(issue.status_id));
   const groups = useGroups(shown, laneBy, lookup, { project, epics });
@@ -422,7 +435,7 @@ function Board({
           // As wide as the area, or as the narrowest columns when they need more.
           <div className="flex min-w-min flex-col pb-[calc(var(--gutter)-1rem+var(--bar))]">
             <div
-              className={cn("sticky top-0 z-20 bg-background pt-(--gutter) pb-4", laneClass)}
+              className={cn("sticky top-0 z-20 bg-background", laneHeadClass)}
               style={boardColumns(columns.length)}
             >
               {columns.map((status) =>
@@ -448,9 +461,6 @@ function Board({
     </>
   );
 }
-
-/** The columns of a lane. A scroll bar of the area takes its room from the free room beside them. */
-const laneClass = "grid gap-2 pr-[calc(var(--gutter)-var(--scrollbar))] pl-(--gutter)";
 
 /**
  * One group of issues across all columns. It is as high as its longest cell, up to a part of the

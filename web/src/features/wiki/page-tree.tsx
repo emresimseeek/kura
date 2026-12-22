@@ -19,16 +19,24 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { ScrollArea } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import {
+  treeHeadClass,
+  treeListClass,
+  treeNameClass,
+  treeNavClass,
+  treeOptionsClass,
+  treeRowClass,
+} from "./measures";
 import { NewPageDialog } from "./new-page-dialog";
 import { PageActions } from "./page-actions";
 import { PageIcon } from "./page-icon";
+import { TreeRowsSkeleton } from "./skeletons";
 import { usePageLink, useWiki } from "./space";
 import { ancestors, buildTree, expandedPages, isWithin, type TreeNode } from "./tree-data";
 
@@ -101,7 +109,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div data-edges="" className="flex h-9 shrink-0 items-center gap-2 border-b px-(--gutter)">
+      <div data-edges="" className={treeHeadClass}>
         <h2 className="min-w-0 flex-1 truncate font-medium">{t("wiki.tree.title")}</h2>
         {wiki.canWrite && (
           <IconButton edge="end" label={t("wiki.page.new")} onClick={() => setCreating(true)}>
@@ -110,12 +118,8 @@ export function PageTree({ currentId }: { currentId?: string }) {
         )}
       </div>
       <ScrollArea tabIndex={-1}>
-        <nav
-          aria-label={t("wiki.tree.title")}
-          data-edges=""
-          className="flex grow flex-col px-(--gutter) py-2 *:[--gutter:0px]"
-        >
-          {pages.isPending && <ListSkeleton rows={6} className="divide-y-0" />}
+        <nav aria-label={t("wiki.tree.title")} data-edges="" className={treeNavClass}>
+          {pages.isPending && <TreeRowsSkeleton />}
           {pages.isError && <ErrorState error={pages.error} onRetry={() => void pages.refetch()} />}
           {pages.data && list.length === 0 && (
             <EmptyState
@@ -140,8 +144,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
             onDragCancel={() => setTarget(null)}
             onDragEnd={drop}
           >
-            {/* The arrows stand on the edge, the fill of the open page 8 px outside. */}
-            <ul className="-mx-2 grid grid-cols-1 gap-px">
+            <ul className={treeListClass}>
               {tree.map((node) => (
                 <TreeItem
                   key={node.page.id}
@@ -156,7 +159,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
         </nav>
       </ScrollArea>
       {(wiki.standardsOn || someArchived) && (
-        <div data-edges="" className="grid shrink-0 gap-2 border-t px-(--gutter) py-2">
+        <div data-edges="" className={treeOptionsClass}>
           {wiki.standardsOn && (
             <TreeOption
               label={t("standards.filter.pages")}
@@ -224,7 +227,8 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         }}
         {...drag.listeners}
         className={cn(
-          "group relative flex h-8 items-center rounded-md px-1 hover:bg-muted",
+          treeRowClass,
+          "group relative hover:bg-muted",
           page.id === currentId && "bg-muted font-medium",
           drag.isDragging && "opacity-50",
           zone === "inside" && "outline-2 outline-ring",
@@ -257,7 +261,7 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           draggable={false}
           title={page.title}
           aria-current={page.id === currentId ? "page" : undefined}
-          className="ml-1 flex h-full min-w-0 flex-1 items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(treeNameClass, "outline-none focus-visible:ring-2 focus-visible:ring-ring")}
         >
           <PageIcon icon={page.icon} />
           <span className="truncate">{page.title}</span>

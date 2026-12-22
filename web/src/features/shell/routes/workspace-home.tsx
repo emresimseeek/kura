@@ -7,7 +7,6 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
 import { ProjectIcon } from "@/components/project-icon";
-import { ListSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { Button } from "@/components/ui/button";
 import { useToday } from "@/hooks/use-today";
@@ -15,7 +14,16 @@ import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { CreateProjectDialog } from "../create-dialogs";
+import {
+  projectDoneClass,
+  projectDueClass,
+  projectHandleClass,
+  projectKeyClass,
+  projectNameClass,
+  projectRowClass,
+} from "../projects-row";
 import { useWorkspace } from "../scope";
+import { ProjectsScreenSkeleton } from "../skeletons";
 import { TopBar } from "../top-bar";
 
 export default function WorkspaceHome() {
@@ -34,6 +42,7 @@ export default function WorkspaceHome() {
     </Button>
   );
 
+  if (projects.isPending) return <ProjectsScreenSkeleton />;
   return (
     <>
       <TopBar
@@ -41,7 +50,6 @@ export default function WorkspaceHome() {
         actions={projects.data?.length ? newProject : null}
       />
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {projects.isPending && <ListSkeleton />}
         {projects.isError && (
           <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />
         )}
@@ -75,17 +83,14 @@ export default function WorkspaceHome() {
             });
             return (
               <>
-                {sortable && <span className="ml-(--gutter) w-5 shrink-0">{handle}</span>}
+                {sortable && <span className={projectHandleClass}>{handle}</span>}
                 <Link
                   to="/w/$slug/p/$projectKey"
                   params={{ slug: workspace.slug, projectKey: project.key }}
-                  className={cn(
-                    "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-none px-(--gutter) focus-visible:ring-inset @max-xl:py-2",
-                    sortable && "pl-1",
-                  )}
+                  className={cn(projectRowClass, sortable && "pl-1")}
                 >
                   <ProjectIcon project={project} />
-                  <span className="min-w-0 flex-[0_1_24rem] @max-xl:flex-1">
+                  <span className={projectNameClass}>
                     <span className="block truncate font-medium">{project.name}</span>
                     <span className="block truncate text-muted-foreground text-xs tabular-nums @xl:hidden">
                       {project.key}
@@ -95,20 +100,9 @@ export default function WorkspaceHome() {
                       {done}
                     </span>
                   </span>
-                  <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
-                    {project.key}
-                  </span>
-                  <span
-                    className={cn(
-                      "ml-auto shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden",
-                      overdue && "text-destructive",
-                    )}
-                  >
-                    {due}
-                  </span>
-                  <span className="w-28 shrink-0 text-right text-muted-foreground text-xs tabular-nums @max-xl:hidden">
-                    {done}
-                  </span>
+                  <span className={projectKeyClass}>{project.key}</span>
+                  <span className={cn(projectDueClass, overdue && "text-destructive")}>{due}</span>
+                  <span className={projectDoneClass}>{done}</span>
                 </Link>
               </>
             );

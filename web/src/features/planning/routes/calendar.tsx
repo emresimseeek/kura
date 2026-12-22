@@ -10,7 +10,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { differenceInCalendarDays } from "date-fns";
-import { CalendarOff, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   type KeyboardEvent,
   useEffect,
@@ -28,10 +28,8 @@ import { canWriteProject } from "@/api/projects";
 import type { Issue } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { Toggle } from "@/components/ui/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   CutOffNotice,
@@ -55,6 +53,14 @@ import { cn } from "@/lib/utils";
 import type { DayContext } from "../calendar/day-cell";
 import { MonthList, WeekList } from "../calendar/day-list";
 import { type DragData, DraggedEntry, focusName, rangeText } from "../calendar/entry";
+import {
+  calendarEnd,
+  calendarSideClass,
+  gridWidth,
+  sideWidth,
+  storedSide,
+  storedView,
+} from "../calendar/layout";
 import { MonthView } from "../calendar/month-view";
 import { Nothing } from "../calendar/nothing";
 import { dayAfter, PeriodTitle, turned, type View, weeksOf } from "../calendar/period";
@@ -64,19 +70,20 @@ import { WeekView } from "../calendar/week-view";
 import { daySpan, nearestDay, weekBars } from "../calendar-model";
 import { DateNav } from "../date-nav";
 import { type DateChange, DatesDialog } from "../dates-dialog";
+import {
+  CalendarListSkeleton,
+  CalendarSideSkeleton,
+  MonthSkeleton,
+  UndatedToggle,
+  WeekSkeleton,
+} from "../skeletons";
 import { TimeLead } from "../time-lead";
 import { type Mode, shifted } from "../timeline-model";
 
-const storedView = persisted<string>("calendar-view", "");
-const storedSide = persisted("calendar-side", true);
 const showDone = persisted("calendar-done", true);
 const showPlans = persisted("calendar-plans", true);
 /** An epic runs for weeks above the issues that are its content, so it shows only when asked for. */
 const showEpics = persisted("calendar-epics", false);
-
-/** The widths of the content area from which there is a grid, and room for a column beside it. */
-const gridWidth = 576;
-const sideWidth = 896;
 
 const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
@@ -334,21 +341,17 @@ export default function CalendarRoute() {
       {/* The state of the tooltip would take the place of that of the toggle. */}
       <TooltipTrigger asChild>
         <span className="flex">
-          <Toggle
-            // The same surface as the search and the filter beside it have when they are in use.
-            className="gap-1.5 border-0 px-2 data-[state=off]:text-foreground data-[state=on]:bg-foreground/10 dark:data-[state=on]:bg-foreground/20"
+          <UndatedToggle
             pressed={sideFits ? sideOpen : sheet}
-            aria-label={t("planning.calendar.showUndated")}
             onPressedChange={(next) => (sideFits ? storedSide.set(next) : setSheet(next))}
           >
-            <CalendarOff aria-hidden="true" />
             {/* The open list says the number itself. */}
             {!sideShown && undated.length > 0 && (
               <span className="text-muted-foreground tabular-nums">
                 {formatNumber(undated.length)}
               </span>
             )}
-          </Toggle>
+          </UndatedToggle>
         </span>
       </TooltipTrigger>
       <TooltipContent>{t("planning.calendar.showUndated")}</TooltipContent>
@@ -495,11 +498,16 @@ export default function CalendarRoute() {
                   key={view}
                   className={cn(
                     "min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain",
-                    // The days end on the edge of the bar above, or at the list beside them.
-                    sideShown ? "[--end:0px]" : "[--end:calc(var(--gutter)-1px)]",
+                    calendarEnd(sideShown),
                   )}
                 >
-                  {view === "month" ? (
+                  {issues.isPending ? (
+                    view === "month" ? (
+                      <MonthSkeleton day={cursor} />
+                    ) : (
+                      <WeekSkeleton day={cursor} />
+                    )
+                  ) : view === "month" ? (
                     <MonthView
                       weeks={weeks}
                       month={parseDay(cursor).getMonth()}
@@ -520,7 +528,7 @@ export default function CalendarRoute() {
               <ScrollArea>
                 {nothing}
                 {issues.isPending ? (
-                  <ListSkeleton />
+                  <CalendarListSkeleton day={cursor} view={view} />
                 ) : view === "week" ? (
                   <WeekList days={days} {...shown} />
                 ) : (
@@ -536,11 +544,8 @@ export default function CalendarRoute() {
             )}
           </div>
           {sideShown && (
-            <aside
-              aria-label={t("planning.calendar.undated")}
-              className="flex w-80 shrink-0 flex-col px-(--gutter) pb-4"
-            >
-              {loaded && sideList(true)}
+            <aside aria-label={t("planning.calendar.undated")} className={calendarSideClass}>
+              {loaded ? sideList(true) : <CalendarSideSkeleton />}
             </aside>
           )}
         </div>

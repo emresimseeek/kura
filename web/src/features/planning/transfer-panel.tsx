@@ -11,11 +11,11 @@ import { useSpaces } from "@/api/wiki";
 import { LabeledChoice } from "@/components/choice";
 import { ErrorState, FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
-import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t, translateDetail } from "@/i18n";
 import { formatBytes } from "@/lib/format";
+import { TransferSkeleton, transferFormats } from "./skeletons";
 
 interface TransferPanelProps {
   workspace: Workspace;
@@ -23,12 +23,12 @@ interface TransferPanelProps {
   projectId?: string;
 }
 
-const formats = ["json", "csv", "markdown"] as const;
-
 /** Imports and exports projects. */
 export function TransferPanel({ workspace, projectId }: TransferPanelProps) {
   const projects = useProjects(workspace.id, { archived: true });
-  if (projects.isPending) return <FormSkeleton />;
+  // Whether there is a wiki to export. Without waiting for it the import would move down later.
+  const spaces = useSpaces(workspace.id);
+  if (projects.isPending || spaces.isPending) return <TransferSkeleton />;
   if (projects.isError) {
     return <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />;
   }
@@ -56,7 +56,7 @@ function Export({ projects, initial }: { projects: Project[]; initial?: string }
             options={projects.map((item) => ({ value: item.id, label: item.name }))}
           />
           <div className="flex flex-wrap gap-2">
-            {formats.map((format) => (
+            {transferFormats.map((format) => (
               <Button key={format} variant="outline" asChild>
                 <a href={apiUrl(`/projects/${project.id}/export`, { format })} download>
                   <Download aria-hidden="true" />

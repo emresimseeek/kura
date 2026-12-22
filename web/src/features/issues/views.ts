@@ -1,4 +1,4 @@
-import type { IssueQuery, IssueSort, IssueType, Project, Sprint } from "@/api/types";
+import type { IssueQuery, IssueSort, IssueType, Project, Sprint, Status } from "@/api/types";
 import { persisted } from "@/lib/persisted";
 import { type FilterName, type IssueFilters, withNegation } from "./filter-values";
 
@@ -19,10 +19,30 @@ export const boardSort = persisted<string>("board-sort", "rank");
 export const listSort = persisted<string>("list-sort", "rank");
 export const listDone = persisted("list-done", true);
 export const ownSort = persisted<string>("my-issues-sort", "priority");
+export const allGroup = persisted<string>("all-issues-group", "project");
 export const ownDone = persisted("my-issues-done", false);
 export const allSort = persisted<string>("all-issues-sort", "priority");
 export const allDone = persisted("all-issues-done", false);
 export const timelineDone = persisted("timeline-done", false);
+
+export const listGroupings = [
+  "none",
+  "status",
+  "assignee",
+  "priority",
+  "type",
+  "epic",
+  "sprint",
+] as const;
+export const ownGroupings = ["category", "project", "priority", "due", "none"] as const;
+export const boardLanes = ["none", "epic", "assignee", "priority"] as const;
+export type LaneBy = (typeof boardLanes)[number];
+
+export const listGroup = persisted<string>("list-group", "none");
+export const listNested = persisted("list-nested", true);
+export const allGroupings = ["project", "category", "assignee", "due", "none"] as const;
+export const ownGroup = persisted<string>("my-issues-group", "category");
+export const boardLaneBy = persisted<string>("board-lanes", "none");
 
 type ProjectOf = Pick<Project, "id" | "sprints_enabled">;
 
@@ -30,6 +50,10 @@ type ProjectOf = Pick<Project, "id" | "sprints_enabled">;
 export function boardWithout(project: ProjectOf): readonly FilterName[] {
   return project.sprints_enabled ? ["sprint_id"] : ["category"];
 }
+
+/** The columns of the board. */
+export const boardStatuses = (statuses: Status[]) =>
+  statuses.filter((status) => status.category !== "backlog");
 
 export function boardQuery(project: ProjectOf, filters: IssueFilters, sort: Sort): IssueQuery {
   return {

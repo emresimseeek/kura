@@ -21,6 +21,7 @@ import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
+import { factGroupClass, factsClass } from "../measures";
 import {
   IssuePicker,
   LabelPicker,
@@ -404,7 +405,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   const groups = [always, planning, own, past];
   const count = groups.flat().filter(folds).length;
   return (
-    <div className="grid grid-cols-1 content-start gap-4">
+    <div className={factsClass}>
       {groups.map((group, index) => {
         const shown = showEmpty ? group : group.filter((fact) => !folds(fact));
         if (shown.length === 0) return null;
@@ -412,8 +413,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
           <div
             // biome-ignore lint/suspicious/noArrayIndexKey: the groups never change places
             key={index}
-            // Two columns where the facts stand above the text and there is room, one beside it.
-            className="grid grid-cols-1 gap-x-8 gap-y-0.5 @lg:grid-cols-2 @4xl:grid-cols-1"
+            className={factGroupClass}
           >
             {shown.map((fact) => (
               <Fragment key={fact.name}>{fact.content}</Fragment>

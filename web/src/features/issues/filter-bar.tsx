@@ -40,6 +40,13 @@ import {
   typeOptions,
 } from "./property-pickers";
 import { SavedFilters } from "./saved-filters";
+import {
+  chipLine,
+  leadBarClass,
+  leadToolsClass,
+  toolbarChipsClass,
+  toolbarSearchClass,
+} from "./toolbar-classes";
 import { epicsQuery } from "./views";
 
 interface IssueToolbarProps {
@@ -127,10 +134,6 @@ const isActive = (dimension: Dimension, filters: IssueFilters) =>
 
 const cleared = (dimension: Dimension) =>
   Object.fromEntries(namesOf(dimension).map((name) => [name, undefined]));
-
-/** Below the rest where there is little room, and one line to scroll where there is least. */
-const chipLine =
-  "no-scrollbar @max-xl:-mx-3 @max-xl:-my-1 order-last flex w-full flex-wrap gap-2 @max-xl:w-[calc(100%+1.5rem)] @max-xl:flex-nowrap @max-xl:overflow-x-auto @max-xl:px-3 @max-xl:py-1 @max-xl:*:shrink-0";
 
 /** The same bar on every view of issues. Which ones are shown stands left, how at the end. */
 export function IssueToolbar({
@@ -223,11 +226,7 @@ export function IssueToolbar({
       <search aria-label={t("issues.filter.label")} className="contents">
         <SearchInput {...search} />
         <AddFilter {...add} />
-        {hasFilters(filters) && (
-          <div className={cn(chipLine, "@4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:flex-1")}>
-            {chips}
-          </div>
-        )}
+        {hasFilters(filters) && <div className={toolbarChipsClass}>{chips}</div>}
       </search>
     </Toolbar>
   );
@@ -505,7 +504,7 @@ function SearchInput({ value, onChange }: TypedInputProps) {
       label={t("issues.filter.search")}
       value={text}
       onChange={setText}
-      className="@xl:w-60"
+      className={toolbarSearchClass}
     />
   );
 }
@@ -535,7 +534,7 @@ function LeadBar({
     setAsked(false);
   };
   return (
-    <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-(--gutter) py-2 @4xl:gap-x-4">
+    <div className={leadBarClass}>
       {lead}
       <search aria-label={t("issues.filter.label")} className="contents">
         {open && (
@@ -556,7 +555,7 @@ function LeadBar({
             className="@max-5xl:order-last @5xl:ml-auto @max-5xl:w-full @5xl:w-60"
           />
         )}
-        <Actions className={cn("@max-xl:gap-0", open && "@5xl:ml-0")}>
+        <Actions className={cn(leadToolsClass, open && "@5xl:ml-0")}>
           {children(
             <IconButton
               ref={icon}

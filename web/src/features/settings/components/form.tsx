@@ -20,6 +20,7 @@ import { RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
+import { checkRowClass, switchRowClass } from "./measures";
 
 export function SelectField({
   label,
@@ -47,7 +48,7 @@ interface ToggleProps {
 export function CheckRow({ label, description, checked, onChange, disabled }: ToggleProps) {
   const id = useId();
   return (
-    <div className="flex items-start gap-2">
+    <div className={checkRowClass}>
       <Checkbox
         id={id}
         checked={checked}
@@ -100,7 +101,7 @@ export function RadioRow({
 export function SwitchRow({ label, description, checked, onChange, disabled }: ToggleProps) {
   const id = useId();
   return (
-    <div className="flex items-start justify-between gap-4">
+    <div className={switchRowClass}>
       <label htmlFor={id} className="min-w-0">
         <span className="font-medium">{label}</span>
         {description && <span className="block text-muted-foreground">{description}</span>}

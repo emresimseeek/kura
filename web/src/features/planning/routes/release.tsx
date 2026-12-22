@@ -8,7 +8,6 @@ import { DatePicker } from "@/components/date-picker";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea, SplitPage } from "@/components/layout";
-import { TextSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
@@ -20,6 +19,7 @@ import { ReleaseMenu } from "../release-menu";
 import { ReleaseNotes } from "../release-notes";
 import { ReleaseStateBadge } from "../release-state";
 import { ReleaseWays } from "../release-ways";
+import { factClass, factLabelClass, ReleasePageSkeleton } from "../skeletons";
 
 export default function ReleaseRoute() {
   const project = useProject();
@@ -29,15 +29,11 @@ export default function ReleaseRoute() {
   if (release && releases.data) {
     return <ReleasePage key={release.id} release={release} releases={releases.data} />;
   }
+  if (releases.isPending) return <ReleasePageSkeleton canWrite={canWriteProject(project)} />;
   return (
     <>
       <TopBar title={t("planning.release.title")} />
       <ScrollArea>
-        {releases.isPending && (
-          <div className="p-(--gutter)">
-            <TextSkeleton />
-          </div>
-        )}
         {releases.isError && !releases.data && (
           <ErrorState error={releases.error} onRetry={() => void releases.refetch()} />
         )}
@@ -199,8 +195,8 @@ function ReleaseFacts({ release, writable }: { release: Release; writable: boole
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-8 items-center gap-2">
-      <dt className="w-28 shrink-0 truncate text-muted-foreground">{label}</dt>
+    <div className={factClass}>
+      <dt className={factLabelClass}>{label}</dt>
       <dd className="flex min-w-0 flex-1 items-center gap-2">{children}</dd>
     </div>
   );

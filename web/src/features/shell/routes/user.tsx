@@ -3,13 +3,13 @@ import { Link, useParams } from "@tanstack/react-router";
 import { membersQuery, peopleQuery } from "@/api/members";
 import { useWorkspaces } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
-import { TextSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { AuthShell, linkClass } from "@/features/auth/shell";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
 import { NotFound } from "../not-found";
+import { PendingScreen } from "../pending";
 
 /** Where a mention of a person leads. Former members are found too. */
 export default function UserRoute() {
@@ -32,7 +32,7 @@ export default function UserRoute() {
   useDocumentTitle(user?.name ?? "");
 
   if (!user) {
-    if (workspaces.isPending || people.some((query) => query.isPending)) return <TextSkeleton />;
+    if (workspaces.isPending || people.some((query) => query.isPending)) return <PendingScreen />;
     if (failed) return <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />;
     return <NotFound />;
   }

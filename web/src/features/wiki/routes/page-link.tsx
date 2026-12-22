@@ -5,8 +5,8 @@ import { projectsQuery } from "@/api/projects";
 import { spacesQuery, usePage } from "@/api/wiki";
 import { useWorkspaces } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
-import { ListSkeleton } from "@/components/skeletons";
 import { NotFound } from "@/features/shell/not-found";
+import { PendingScreen } from "@/features/shell/pending";
 
 /** /p/$id: finds the workspace and project of a page and opens it there. */
 export default function PageLinkRoute() {
@@ -61,5 +61,5 @@ export default function PageLinkRoute() {
     workspaces.isPending ||
     spaces.some((result) => result.isPending) ||
     (Boolean(space?.project_id) && projects.isPending);
-  return searching ? <ListSkeleton /> : <NotFound />;
+  return searching ? <PendingScreen /> : <NotFound />;
 }

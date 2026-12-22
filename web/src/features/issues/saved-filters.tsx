@@ -44,6 +44,7 @@ import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
 import { fold } from "@/lib/text";
 import { hasFilters, type IssueFilters, isSaved, readFilters, writeFilters } from "./filters";
+import { savedLabelClass } from "./toolbar-classes";
 
 interface SavedFiltersProps {
   workspaceId: string;
@@ -101,9 +102,7 @@ export function SavedFilters({
           ) : (
             <Button variant="ghost" className="text-muted-foreground">
               <Bookmark aria-hidden="true" />
-              <span className="max-w-40 truncate @max-2xl:sr-only">
-                {current?.name ?? t("issues.saved.menu")}
-              </span>
+              <span className={savedLabelClass}>{current?.name ?? t("issues.saved.menu")}</span>
             </Button>
           )}
         </DropdownMenuTrigger>

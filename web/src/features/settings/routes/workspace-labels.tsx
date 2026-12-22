@@ -13,6 +13,7 @@ import { ColorField } from "../components/color-field";
 import { Form, Modal } from "../components/form";
 import { EditDelete, Loaded, Rows } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { LabelsSkeleton } from "../skeletons";
 
 export default function WorkspaceLabelsRoute() {
   const workspace = useWorkspace();
@@ -27,7 +28,7 @@ export default function WorkspaceLabelsRoute() {
 
   return (
     <SettingsPage title={t("settings.page.labels")} actions={create}>
-      <Loaded query={labels}>
+      <Loaded query={labels} skeleton={<LabelsSkeleton />}>
         {(data) => (
           <Rows
             items={data}

@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
+import { chartHeight, legendClass } from "./skeletons";
 
 export interface Series {
   name: string;
@@ -34,7 +35,6 @@ interface ChartProps {
   note?: string;
 }
 
-const height = 240;
 /** Fits a date with its year. */
 const longestLabel = 12;
 const margin = { top: 8, bottom: 24 };
@@ -80,7 +80,7 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
   const top = marks.at(-1) ?? 1;
   const start = axisWidth(formatNumber(top));
   const plotWidth = width - start;
-  const plotHeight = height - margin.top - margin.bottom;
+  const plotHeight = chartHeight - margin.top - margin.bottom;
   const band = plotWidth / Math.max(labels.length, 1);
   const x = (index: number) => start + band * (index + 0.5);
   const y = (value: number) => margin.top + plotHeight * (1 - value / top);
@@ -123,7 +123,7 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
         </div>
       }
     >
-      <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+      <div className={legendClass}>
         <ul className="flex flex-wrap gap-4">
           {series.map((item) => (
             <li key={item.name} className="flex items-center gap-1.5">
@@ -138,7 +138,7 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
       <div ref={ref} className="relative" hidden={table}>
         <svg
           width={width}
-          height={height}
+          height={chartHeight}
           role="application"
           aria-label={t("planning.report.chartLabel", { title })}
           // biome-ignore lint/a11y/noNoninteractiveTabindex: arrow keys read the values
@@ -167,7 +167,7 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
                 // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
                 key={index}
                 x={x(index)}
-                y={height - 6}
+                y={chartHeight - 6}
                 textAnchor="middle"
                 fill="var(--muted-foreground)"
               >

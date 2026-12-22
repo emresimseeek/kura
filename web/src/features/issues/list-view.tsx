@@ -2,7 +2,6 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import type { Issue, IssueList as IssueListData } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
-import { ListSkeleton } from "@/components/skeletons";
 import { t } from "@/i18n";
 import { BulkBar } from "./bulk-bar";
 import { DisplayChoice } from "./display-menu";
@@ -24,6 +23,7 @@ export function ListView({
   shown,
   label,
   empty,
+  waiting,
   parentOf,
 }: {
   issues: UseQueryResult<IssueListData>;
@@ -32,6 +32,8 @@ export function ListView({
   shown: ShownFields;
   label: string;
   empty: ReactNode;
+  /** Stands while the issues load. */
+  waiting: ReactNode;
   /** Nests subtasks, see listRows. Keep it the same function while its answers stay the same. */
   parentOf?: (issue: Issue) => Issue | undefined;
 }) {
@@ -52,7 +54,7 @@ export function ListView({
     list.current?.reveal(id),
   );
 
-  if (issues.isPending) return <ListSkeleton />;
+  if (issues.isPending) return waiting;
   if (issues.isError && !issues.data) {
     return <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />;
   }

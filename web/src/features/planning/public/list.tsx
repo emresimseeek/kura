@@ -1,11 +1,12 @@
 import type { PublicIssue, PublicProject, Status } from "@/api/types";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
-import { GroupHeader, rowClass } from "@/components/layout";
+import { GroupHeader } from "@/components/layout";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { groupBy } from "../group";
+import { publicRowClass } from "../skeletons";
 import { VirtualList } from "../virtual-list";
 import { PublicIssueLink } from "./issue-link";
 import type { PublicLookup } from "./lookup";
@@ -66,7 +67,7 @@ function IssueLine({
     <PublicIssueLink
       projectId={projectId}
       issueKey={issue.key}
-      className={cn(rowClass, "border-b aria-[current]:bg-muted")}
+      className={cn(publicRowClass, "aria-[current]:bg-muted")}
     >
       <PriorityIcon priority={issue.priority} />
       <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">

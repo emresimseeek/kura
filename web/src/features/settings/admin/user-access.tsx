@@ -12,6 +12,7 @@ import { deviceName } from "@/lib/device";
 import { formatDateTime } from "@/lib/format";
 import { KeyExpiry, origin } from "../components/key-parts";
 import { Loaded, Rows, RowText } from "../components/layout";
+import { RowsSkeleton } from "../skeletons";
 
 /** Sessions and API keys of one account, for an administrator. */
 export function UserAccess({ user }: { user: AdminUser }) {
@@ -47,7 +48,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
           )
         }
       >
-        <Loaded query={sessions}>
+        <Loaded query={sessions} skeleton={<RowsSkeleton two rows={2} icons={1} />}>
           {(data) => (
             <Rows
               items={data}
@@ -82,7 +83,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
         </Loaded>
       </Section>
       <Section title={t("settings.page.apiKeys")}>
-        <Loaded query={keys}>
+        <Loaded query={keys} skeleton={<RowsSkeleton two rows={2} icons={1} />}>
           {(data) => (
             <Rows items={data} rowKey={(key) => key.id} empty={{ title: t("settings.keys.empty") }}>
               {(key) => (

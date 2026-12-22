@@ -23,6 +23,15 @@ export interface KeyOwner extends Pick<Person, "id" | "name" | "kind" | "avatar_
   workspaces: string[];
 }
 
+/** True until everyone in useKeyOwners is known. */
+export function useKeyOwnersPending(): boolean {
+  const workspaces = useWorkspaces();
+  const members = useQueries({
+    queries: (workspaces.data ?? []).map((item) => membersQuery(item.id)),
+  });
+  return workspaces.isPending || members.some((query) => query.isPending);
+}
+
 /** Whose keys the signed-in person manages: their own and those of their agents. */
 export function useKeyOwners(): KeyOwner[] {
   const account = useAccount();

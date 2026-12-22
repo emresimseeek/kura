@@ -23,6 +23,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
 import { PanelLink } from "../marks";
+import { factClass, factLabelClass } from "../measures";
 
 /** An issue opens beside another screen or as a page of its own. */
 export type Surface = "panel" | "page";
@@ -58,12 +59,8 @@ interface PropertyProps {
 
 export function Property({ label, field, children }: PropertyProps) {
   return (
-    <div className="flex min-h-8 items-start gap-2" {...(field && fieldPlace(field))}>
-      <span
-        aria-hidden="true"
-        title={label}
-        className="w-28 shrink-0 truncate pt-1.5 text-muted-foreground"
-      >
+    <div className={factClass} {...(field && fieldPlace(field))}>
+      <span aria-hidden="true" title={label} className={factLabelClass}>
         {label}
       </span>
       <div className="min-w-0 flex-1">{children}</div>

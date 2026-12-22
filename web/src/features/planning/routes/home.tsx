@@ -11,7 +11,6 @@ import { ErrorState } from "@/components/error-state";
 import { PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { innerRowClass, ScrollArea, Section } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
   type Lookup,
@@ -27,12 +26,17 @@ import { cn } from "@/lib/utils";
 import { useActivityText } from "../activity-text";
 import { EntryRow } from "../entry-row";
 import { notificationText } from "../notification-text";
+import {
+  HomeEntriesSkeleton,
+  HomeIssuesSkeleton,
+  homeClass,
+  homeColumnClass,
+  homeLinkClass,
+} from "../skeletons";
 import { useOpenNotification } from "../use-open-notification";
 
 /** As many rows as there are unread ones beside it. The full page has the rest. */
 const activityShown = 5;
-
-const linkClass = "rounded-sm text-xs underline underline-offset-4";
 
 /** /w/$slug: where a workspace starts. */
 export default function HomeRoute() {
@@ -100,8 +104,8 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
   const describe = useActivityText(workspace.id);
 
   return (
-    <div className="grid grid-cols-1 gap-8 p-(--gutter) *:[--gutter:0px] @4xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <div data-edges="" className={column}>
+    <div className={homeClass}>
+      <div data-edges="" className={homeColumnClass}>
         <Section
           title={t("planning.home.week")}
           detail={data && `${formatDay(data.week_from)} – ${formatDay(data.week_to)}`}
@@ -111,7 +115,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
         <Section
           title={t("planning.home.next")}
           actions={
-            <Link to="/w/$slug/my-issues" params={params} className={linkClass}>
+            <Link to="/w/$slug/my-issues" params={params} className={homeLinkClass}>
               {t("common.nav.myIssues")}
             </Link>
           }
@@ -119,11 +123,11 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
           <IssueRows issues={data?.next} lookup={lookup} empty={t("planning.home.noNext")} />
         </Section>
       </div>
-      <div data-edges="" className={column}>
+      <div data-edges="" className={homeColumnClass}>
         <Section
           title={t("planning.home.unread")}
           actions={
-            <Link to="/w/$slug/inbox" params={params} className={linkClass}>
+            <Link to="/w/$slug/inbox" params={params} className={homeLinkClass}>
               {t("common.nav.inbox")}
             </Link>
           }
@@ -165,7 +169,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
         <Section
           title={t("planning.home.activity")}
           actions={
-            <Link to="/w/$slug/activity" params={params} className={linkClass}>
+            <Link to="/w/$slug/activity" params={params} className={homeLinkClass}>
               {t("common.nav.activity")}
             </Link>
           }
@@ -190,21 +194,22 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
   );
 }
 
-const column = "grid min-w-0 grid-cols-1 content-start gap-8";
-
 /** The rows of one part, how it loads, or that it has none. */
 function Rows<Item>({
   items,
   rowKey,
   empty,
+  waiting = <HomeEntriesSkeleton />,
   children,
 }: {
   items: Item[] | undefined;
   rowKey: (item: Item) => string;
   empty: string;
+  /** Stands until the items are there. */
+  waiting?: ReactNode;
   children: (item: Item) => ReactNode;
 }) {
-  if (!items) return <ListSkeleton rows={4} />;
+  if (!items) return waiting;
   if (items.length === 0) return <p className="text-muted-foreground">{empty}</p>;
   return (
     <ul className="divide-y border-b">
@@ -225,7 +230,12 @@ function IssueRows({
   empty: string;
 }) {
   return (
-    <Rows items={issues} rowKey={(issue) => issue.id} empty={empty}>
+    <Rows
+      items={issues}
+      rowKey={(issue) => issue.id}
+      empty={empty}
+      waiting={<HomeIssuesSkeleton />}
+    >
       {(issue) => {
         const status = lookup.status(issue);
         const overdue = lookup.isOverdue(issue);

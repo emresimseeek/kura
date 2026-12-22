@@ -4,7 +4,6 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { Actions } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -22,14 +21,15 @@ export function Loaded<T>({
   children,
 }: {
   query: QueryLike<T>;
-  skeleton?: ReactNode;
+  /** The form of what is about to come, see ../skeletons.tsx. */
+  skeleton: ReactNode;
   children: (data: T) => ReactNode;
 }) {
   if (query.data !== undefined) return children(query.data);
   if (query.isError) {
     return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
   }
-  return skeleton ?? <ListSkeleton rows={3} />;
+  return skeleton;
 }
 
 /** Rows divided by lines, or what to do when there are none. */

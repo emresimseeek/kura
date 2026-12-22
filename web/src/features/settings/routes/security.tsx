@@ -23,6 +23,7 @@ import { Form } from "../components/form";
 import { Loaded, Row, RowText, rowsClass } from "../components/layout";
 import { TwoFactor } from "../components/two-factor";
 import { SettingsPage } from "../settings-page";
+import { RowsSkeleton } from "../skeletons";
 
 const providerNames: Record<Provider, string> = { google: "Google", github: "GitHub" };
 
@@ -160,7 +161,7 @@ function Sessions() {
         )
       }
     >
-      <Loaded query={sessions}>
+      <Loaded query={sessions} skeleton={<RowsSkeleton two rows={2} icons={1} />}>
         {(data) => (
           <ul className={rowsClass}>
             {data.map((session) => (

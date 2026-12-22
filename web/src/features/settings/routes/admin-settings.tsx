@@ -2,19 +2,19 @@ import { useState } from "react";
 import { useAdminSettings, useSaveAdminSettings } from "@/api/admin";
 import { useInstance } from "@/api/instance";
 import type { AdminSettings, WorkspaceCreation } from "@/api/types";
-import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { FieldGroup } from "@/components/ui/field";
 import { t } from "@/i18n";
 import { CheckRow, Form, SelectField } from "../components/form";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { InstanceSkeleton } from "../skeletons";
 
 export default function AdminSettingsRoute() {
   const settings = useAdminSettings();
   return (
     <SettingsPage title={t("settings.page.settings")}>
-      <Loaded query={settings} skeleton={<FormSkeleton fields={6} />}>
+      <Loaded query={settings} skeleton={<InstanceSkeleton />}>
         {(data) => <Fields settings={data} />}
       </Loaded>
     </SettingsPage>

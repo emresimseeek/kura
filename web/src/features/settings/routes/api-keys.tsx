@@ -6,13 +6,14 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { AgentsHint } from "../components/agents";
+import { AgentsHint } from "../components/agents-hint";
 import { KeyTable } from "../components/api-keys";
 import { CheckRow } from "../components/form";
 import { NewKeyDialog } from "../components/key-form";
-import { OwnerName, useKeyOwners } from "../components/key-parts";
+import { OwnerName, useKeyOwners, useKeyOwnersPending } from "../components/key-parts";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { KeysSkeleton } from "../skeletons";
 
 const often = 30_000;
 
@@ -22,6 +23,7 @@ export default function ApiKeysRoute() {
   const navigate = useNavigate();
   const keys = useApiKeys(often);
   const owners = useKeyOwners();
+  const ownersPending = useKeyOwnersPending();
   const [creating, setCreating] = useState(false);
   const [withRevoked, setWithRevoked] = useState(false);
   const owner = owners.find((item) => item.id === of);
@@ -34,7 +36,11 @@ export default function ApiKeysRoute() {
       description={<AgentsHint />}
       actions={<Button onClick={() => setCreating(true)}>{t("settings.keys.create")}</Button>}
     >
-      <Loaded query={keys}>
+      <Loaded
+        // The choice of an owner above the table would push it down later.
+        query={{ ...keys, data: ownersPending ? undefined : keys.data }}
+        skeleton={<KeysSkeleton />}
+      >
         {(data) => {
           const ofOwner = data.filter((key) => !owner || key.user_id === owner.id);
           const revoked = ofOwner.filter((key) => key.revoked_at !== null);

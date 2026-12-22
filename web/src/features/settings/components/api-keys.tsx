@@ -1,20 +1,13 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { History, Pencil, Trash2 } from "lucide-react";
-import { type MouseEvent, type ReactNode, useState } from "react";
+import { type MouseEvent, useState } from "react";
 import { useRevokeApiKey } from "@/api/account";
 import type { ApiKey, Project } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { RelativeTime } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { EditKeyDialog } from "./key-form";
@@ -28,6 +21,7 @@ import {
   ScopeBadges,
   useAllProjects,
 } from "./key-parts";
+import { fromMedium, fromWide, KeyTableHead, keyRowClass, WideTable } from "./key-table";
 import { actionText, refusal } from "./key-words";
 
 /** The last thing a key did, in words, or that it was not used. */
@@ -60,27 +54,7 @@ function onRowClick(open: () => void) {
   };
 }
 
-/**
- * A table whose scroll bar lies in the free room right of it, so that its rows end at the edge of the
- * page. Its columns follow its own width.
- */
-export function WideTable({ children, label }: { children: ReactNode; label: string }) {
-  return (
-    <div className="@container -mr-3 -ml-1 flex min-h-0 shrink flex-col">
-      <Table
-        aria-label={label}
-        boxClassName="min-h-0"
-        className="ml-1 w-[calc(100cqw-1rem)] table-fixed"
-      >
-        {children}
-      </Table>
-    </div>
-  );
-}
-
 const quiet = "truncate text-muted-foreground text-xs";
-const fromMedium = "hidden @2xl:table-cell";
-const fromWide = "hidden @4xl:table-cell";
 
 interface KeyTableProps {
   keys: ApiKey[];
@@ -99,23 +73,7 @@ export function KeyTable({ keys, owners, label }: KeyTableProps) {
   return (
     <>
       <WideTable label={label}>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead>{t("keys.key")}</TableHead>
-            <TableHead className={cn(fromWide, "w-[14%]")}>{t("keys.owner")}</TableHead>
-            <TableHead className={cn(fromMedium, "w-[27%] @4xl:w-[17%]")}>
-              {t("keys.access")}
-            </TableHead>
-            <TableHead className={cn(fromMedium, "w-[32%] @4xl:w-[24%]")}>
-              {t("keys.lastAction")}
-            </TableHead>
-            <TableHead className={cn(fromWide, "w-[14%]")}>{t("keys.from")}</TableHead>
-            <TableHead className={cn(fromMedium, "w-28")}>{t("keys.expires")}</TableHead>
-            <TableHead className="w-9">
-              <span className="sr-only">{t("keys.menu")}</span>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
+        <KeyTableHead />
         <TableBody>
           {keys.map((key) => {
             const owner = owners.find((item) => item.id === key.user_id);
@@ -127,7 +85,7 @@ export function KeyTable({ keys, owners, label }: KeyTableProps) {
             return (
               <TableRow
                 key={key.id}
-                className={cn("h-13 cursor-pointer", revoked && "text-muted-foreground")}
+                className={cn(keyRowClass, "cursor-pointer", revoked && "text-muted-foreground")}
                 onClick={onRowClick(
                   () => void navigate({ to: "/settings/api-keys/$keyId", params }),
                 )}

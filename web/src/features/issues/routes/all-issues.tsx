@@ -5,7 +5,6 @@ import { checksIssues } from "@/api/standards";
 import { canWriteWorkspace } from "@/api/workspaces";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { persisted } from "@/lib/persisted";
 import { DisplayMenu, DisplaySwitch } from "../display-menu";
 import { IssueToolbar } from "../filter-bar";
 import { hasFilters, splitNegation, useIssueFilters } from "../filters";
@@ -14,11 +13,8 @@ import { GroupChoice, ListView, SortChoice } from "../list-view";
 import { useLookup, useProjectDetails } from "../lookup";
 import { IssueScreen, NoIssues } from "../screen";
 import { FieldsMenu, useShownFields } from "../shown-fields";
-import { allDone, allQuery, allSort, known, ownSorts } from "../views";
-
-const groupings = ["project", "category", "assignee", "due", "none"] as const;
-
-const storedGroup = persisted<string>("all-issues-group", "project");
+import { AllRowsSkeleton } from "../skeletons";
+import { allDone, allGroup, allGroupings, allQuery, allSort, known, ownSorts } from "../views";
 
 /** Every issue of the workspace, whoever it is assigned to. */
 export default function AllIssuesRoute() {
@@ -26,7 +22,7 @@ export default function AllIssuesRoute() {
   const projects = useProjects(workspace.id).data;
   const withStandards = projects?.some(checksIssues) ?? true;
   const { filters, setFilters } = useIssueFilters(withStandards ? [] : withoutStandards, "all");
-  const groupBy = known(storedGroup.use(), groupings);
+  const groupBy = known(allGroup.use(), allGroupings);
   const sort = known(allSort.use(), ownSorts);
   const done = allDone.use();
 
@@ -52,7 +48,7 @@ export default function AllIssuesRoute() {
           onChange={setFilters}
           display={
             <DisplayMenu>
-              <GroupChoice value={groupBy} options={groupings} onChange={storedGroup.set} />
+              <GroupChoice value={groupBy} options={allGroupings} onChange={allGroup.set} />
               <SortChoice value={sort} options={ownSorts} onChange={allSort.set} />
               <DisplaySwitch
                 label={t("issues.display.done")}
@@ -71,6 +67,7 @@ export default function AllIssuesRoute() {
         lookup={lookup}
         shown={fields.shown}
         label={t("common.nav.allIssues")}
+        waiting={<AllRowsSkeleton workspaceId={workspace.id} withStandards={withStandards} />}
         empty={
           <NoIssues
             filtered={hasFilters(filters)}

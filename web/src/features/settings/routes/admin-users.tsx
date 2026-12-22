@@ -22,10 +22,12 @@ import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
 import { UserAccess } from "../admin/user-access";
-import { AgentKeysLink, AgentsHint } from "../components/agents";
+import { AgentKeysLink } from "../components/agents";
+import { AgentsHint } from "../components/agents-hint";
 import { CheckRow, CopyField, DoneFooter, Form, Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { UsersSkeleton } from "../skeletons";
 
 export default function AdminUsersRoute() {
   const [search, setSearch] = useState("");
@@ -44,7 +46,7 @@ export default function AdminUsersRoute() {
     >
       <div className="grid grid-cols-1 gap-4">
         <SearchField label={t("settings.users.search")} value={search} onChange={setSearch} />
-        <Loaded query={users}>
+        <Loaded query={users} skeleton={<UsersSkeleton />}>
           {(data) => (
             <Rows items={data} rowKey={(user) => user.id} empty={{ title: t("common.noResults") }}>
               {(user) => (

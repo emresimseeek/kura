@@ -5,11 +5,11 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea, Section } from "@/components/layout";
-import { TextSkeleton } from "@/components/skeletons";
 import { TopBar, useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { Chart } from "../charts";
+import { ChartAreaSkeleton, ReportsSkeleton, reportsClass, sprintChoiceClass } from "../skeletons";
 
 export default function ReportsRoute() {
   const project = useProject();
@@ -29,7 +29,7 @@ export default function ReportsRoute() {
       value={sprint.id}
       onChange={setChosen}
       // Leaves room for the title and the button beside it, one or two charts in a line.
-      className="max-w-36 @xl:max-w-64 @4xl:max-w-36 @6xl:max-w-64"
+      className={sprintChoiceClass}
       options={started.map((item) => ({ value: item.id, label: item.name }))}
     />
   );
@@ -38,7 +38,7 @@ export default function ReportsRoute() {
     <>
       <TopBar title={t("common.nav.reports")} />
       <ScrollArea>
-        {(sprints.isPending || velocity.isPending) && !error && <TextSkeleton />}
+        {(sprints.isPending || velocity.isPending) && !error && <ReportsSkeleton />}
         {error && (
           <ErrorState
             error={error}
@@ -57,8 +57,8 @@ export default function ReportsRoute() {
             )}
           />
         )}
-        {sprint && (
-          <div className="grid grid-cols-1 items-start gap-8 p-(--gutter) *:[--gutter:0px] @4xl:grid-cols-2">
+        {sprint && velocity.data && (
+          <div className={reportsClass}>
             {burndown.data ? (
               <Chart
                 key={sprint.id}
@@ -91,7 +91,7 @@ export default function ReportsRoute() {
                 {burndown.isError ? (
                   <ErrorState error={burndown.error} onRetry={() => void burndown.refetch()} />
                 ) : (
-                  <TextSkeleton className="p-0" />
+                  <ChartAreaSkeleton />
                 )}
               </Section>
             )}

@@ -2,14 +2,15 @@ import { useOverview } from "@/api/admin";
 import { t } from "@/i18n";
 import { formatBytes, formatNumber } from "@/lib/format";
 import { Facts, Loaded } from "../components/layout";
+import { counts } from "../components/measures";
 import { SettingsPage } from "../settings-page";
+import { OverviewSkeleton } from "../skeletons";
 
 export default function AdminOverviewRoute() {
   const overview = useOverview();
-  const counts = ["users", "agents", "workspaces", "projects", "issues", "pages"] as const;
   return (
     <SettingsPage title={t("settings.page.overview")}>
-      <Loaded query={overview}>
+      <Loaded query={overview} skeleton={<OverviewSkeleton />}>
         {(data) => (
           <Facts
             items={[

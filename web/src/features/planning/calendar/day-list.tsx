@@ -5,11 +5,12 @@ import type { Issue, Release, Sprint } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
-import { getLocale, t } from "@/i18n";
+import { t } from "@/i18n";
 import { parseDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { daySpan } from "../calendar-model";
-import { type DayContext, DayNumber, longDay, ReleaseMark, SprintMark } from "./day-cell";
+import { type DayContext, longDay, ReleaseMark, SprintMark } from "./day-cell";
+import { DayName, dayHeadClass } from "./day-number";
 import { dayPickerProps } from "./day-picker";
 import { EntryRow, rangeText } from "./entry";
 
@@ -164,16 +165,8 @@ function DaySection({
         preview && day >= preview[0] && day <= preview[1] && "bg-muted",
       )}
     >
-      <div className="flex h-11 min-w-0 items-center gap-1.5">
-        <h3 className="flex min-w-0 items-center gap-1.5">
-          {/* A filled mark stands on the edge itself, other numbers with their text. */}
-          <span aria-hidden="true" className={cn(day !== today && "-ml-1")}>
-            <DayNumber day={day} today={day === today} large />
-          </span>
-          <span className={cn("truncate", day !== today && "text-muted-foreground")}>
-            {parseDay(day).toLocaleDateString(getLocale(), { weekday: "long" })}
-          </span>
-        </h3>
+      <div className={dayHeadClass}>
+        <DayName day={day} today={today} />
         {releases
           .filter((release) => release.release_date === day)
           .map((release) => (

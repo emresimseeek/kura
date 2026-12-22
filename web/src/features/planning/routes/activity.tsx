@@ -7,13 +7,13 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea, Toolbar } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { useActivityText } from "../activity-text";
 import { DayGroups } from "../day-groups";
 import { EntryRow } from "../entry-row";
+import { EntriesSkeleton } from "../skeletons";
 
 /** /w/$slug/activity?project=: what happened to the issues and pages of a workspace. */
 export default function ActivityRoute() {
@@ -48,7 +48,7 @@ export default function ActivityRoute() {
         />
       </Toolbar>
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {activity.isPending && <ListSkeleton />}
+        {activity.isPending && <EntriesSkeleton />}
         {activity.isError && (
           <ErrorState error={activity.error} onRetry={() => void activity.refetch()} />
         )}

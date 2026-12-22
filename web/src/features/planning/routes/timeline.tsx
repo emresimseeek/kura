@@ -6,7 +6,6 @@ import { canWriteProject } from "@/api/projects";
 import type { Issue, Release, Sprint } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
   CutOffNotice,
@@ -43,8 +42,10 @@ export default function TimelineRoute() {
   const query = useIssues(workspace.id, timelineQuery(project, filters, done));
   const issues = query.data?.items ?? none;
 
-  const sprints = useSprints(project.sprints_enabled ? project.id : undefined).data ?? noSprints;
-  const allReleases = useReleases(project.id).data ?? noReleases;
+  const sprintQuery = useSprints(project.sprints_enabled ? project.id : undefined);
+  const releaseQuery = useReleases(project.id);
+  const sprints = sprintQuery.data ?? noSprints;
+  const allReleases = releaseQuery.data ?? noReleases;
   const releases = useMemo(
     () => allReleases.filter(({ state }) => state !== "archived"),
     [allReleases],
@@ -100,6 +101,8 @@ export default function TimelineRoute() {
         sprints={sprints}
         releases={releases}
         toolbar={toolbar}
+        waiting={query.isPending}
+        plansWaiting={releaseQuery.isPending || (project.sprints_enabled && sprintQuery.isPending)}
         allLinks={links}
         onSave={save}
         onEdit={setEditing}
@@ -110,8 +113,6 @@ export default function TimelineRoute() {
               onRetry={() => void query.refetch()}
               className="flex-1"
             />
-          ) : query.isPending ? (
-            <ListSkeleton />
           ) : (
             <NoRows
               filtered={hasFilters(filters)}

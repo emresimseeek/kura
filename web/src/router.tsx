@@ -12,7 +12,7 @@ import {
   redirect,
   useRouter,
 } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { accountQuery } from "@/api/account";
 import { ApiError, isApiError } from "@/api/client";
 import { instanceQuery } from "@/api/instance";
@@ -22,13 +22,82 @@ import type { Account } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
 import { isOwnPath } from "@/components/editor/references";
 import { ErrorState } from "@/components/error-state";
-import { Spinner } from "@/components/ui/spinner";
+import {
+  ForgotPasswordScreenSkeleton,
+  InviteScreenSkeleton,
+  RegisterScreenSkeleton,
+  ResetPasswordScreenSkeleton,
+  SetupScreenSkeleton,
+  SignInScreenSkeleton,
+  VerifyEmailScreenSkeleton,
+} from "@/features/auth/skeletons";
 import { loadIssuePanel } from "@/features/issues/lazy";
 import { type IssueSearch, parseIssueSearch } from "@/features/issues/search";
+import {
+  AllIssuesScreenSkeleton,
+  BacklogScreenSkeleton,
+  BoardScreenSkeleton,
+  IssuePageScreenSkeleton,
+  ListScreenSkeleton,
+  MyIssuesScreenSkeleton,
+} from "@/features/issues/skeletons";
 import { parsePlanningSearch } from "@/features/planning/search";
+import {
+  ActivityScreenSkeleton,
+  CalendarScreenSkeleton,
+  HomeScreenSkeleton,
+  InboxScreenSkeleton,
+  PublicProjectScreenSkeleton,
+  ReleaseScreenSkeleton,
+  ReleasesScreenSkeleton,
+  ReportsScreenSkeleton,
+  SearchScreenSkeleton,
+  SprintsScreenSkeleton,
+  TrashScreenSkeleton,
+} from "@/features/planning/skeletons";
+import { TimelineScreenSkeleton } from "@/features/planning/timeline/skeleton";
+import {
+  AdminAuditScreenSkeleton,
+  AdminOverviewScreenSkeleton,
+  AdminSettingsScreenSkeleton,
+  AdminSystemScreenSkeleton,
+  AdminUsersScreenSkeleton,
+  AdminWebhooksScreenSkeleton,
+  AdminWorkspacesScreenSkeleton,
+  ApiKeyScreenSkeleton,
+  ApiKeysScreenSkeleton,
+  CalendarFeedScreenSkeleton,
+  NotificationsScreenSkeleton,
+  PreferencesScreenSkeleton,
+  ProfileScreenSkeleton,
+  ProjectAccessScreenSkeleton,
+  ProjectFieldsScreenSkeleton,
+  ProjectGeneralScreenSkeleton,
+  ProjectReleasesScreenSkeleton,
+  ProjectSprintsScreenSkeleton,
+  ProjectStandardsScreenSkeleton,
+  ProjectTransitionsScreenSkeleton,
+  ProjectWorkflowScreenSkeleton,
+  SecurityScreenSkeleton,
+  SettingsSidebarSkeleton,
+  WorkspaceAgentsScreenSkeleton,
+  WorkspaceGeneralScreenSkeleton,
+  WorkspaceLabelsScreenSkeleton,
+  WorkspaceMembersScreenSkeleton,
+  WorkspaceStandardsScreenSkeleton,
+  WorkspaceTemplatesScreenSkeleton,
+  WorkspaceTransferScreenSkeleton,
+} from "@/features/settings/skeletons";
 import { LiveUpdates } from "@/features/shell/live-updates";
 import { NotFound } from "@/features/shell/not-found";
+import { PendingScreen } from "@/features/shell/pending";
 import { lastWorkspace } from "@/features/shell/scope";
+import {
+  ProjectsScreenSkeleton,
+  SidebarSkeleton,
+  UserScreenSkeleton,
+} from "@/features/shell/skeletons";
+import { PageLinkScreenSkeleton, WikiScreenSkeleton } from "@/features/wiki/skeletons";
 import {
   activityData,
   issueData,
@@ -43,9 +112,20 @@ import {
   workspaceViewData,
 } from "./first-data";
 
-/** Loads a screen when it is first opened. The fixed type keeps screens out of the router's type. */
-function screen(load: () => Promise<{ default: () => ReactNode }>): RouteComponent {
+type Load = () => Promise<{ default: () => ReactNode }>;
+
+/** What lies around screens. Loaded when it is first opened. */
+function layout(load: Load): RouteComponent {
   return lazyRouteComponent(load);
+}
+
+/**
+ * A screen. Its code is loaded when it is first opened, and until all it needs is there the skeleton
+ * shows, which looks like it. src/components/skeletons.tsx says how to make one. The fixed type
+ * keeps screens out of the router's type.
+ */
+function screen(skeleton: ComponentType, load: Load) {
+  return { component: layout(load), staticData: { skeleton } };
 }
 
 const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
@@ -132,27 +212,27 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
 const setupRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/setup",
-  component: screen(() => import("@/features/auth/routes/setup")),
+  ...screen(SetupScreenSkeleton, () => import("@/features/auth/routes/setup")),
 });
 
 const inviteRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/invite/$token",
-  component: screen(() => import("@/features/auth/routes/invite")),
+  ...screen(InviteScreenSkeleton, () => import("@/features/auth/routes/invite")),
 });
 
 const resetPasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/reset-password",
   validateSearch: (search): { token?: string } => ({ token: text(search.token) }),
-  component: screen(() => import("@/features/auth/routes/reset-password")),
+  ...screen(ResetPasswordScreenSkeleton, () => import("@/features/auth/routes/reset-password")),
 });
 
 const verifyEmailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/verify-email",
   validateSearch: (search): { token?: string } => ({ token: text(search.token) }),
-  component: screen(() => import("@/features/auth/routes/verify-email")),
+  ...screen(VerifyEmailScreenSkeleton, () => import("@/features/auth/routes/verify-email")),
 });
 
 /** Screens that make no sense with a session. */
@@ -173,19 +253,19 @@ const guestRoute = createRoute({
 const signInRoute = createRoute({
   getParentRoute: () => guestRoute,
   path: "/sign-in",
-  component: screen(() => import("@/features/auth/routes/sign-in")),
+  ...screen(SignInScreenSkeleton, () => import("@/features/auth/routes/sign-in")),
 });
 
 const registerRoute = createRoute({
   getParentRoute: () => guestRoute,
   path: "/register",
-  component: screen(() => import("@/features/auth/routes/register")),
+  ...screen(RegisterScreenSkeleton, () => import("@/features/auth/routes/register")),
 });
 
 const forgotPasswordRoute = createRoute({
   getParentRoute: () => guestRoute,
   path: "/forgot-password",
-  component: screen(() => import("@/features/auth/routes/forgot-password")),
+  ...screen(ForgotPasswordScreenSkeleton, () => import("@/features/auth/routes/forgot-password")),
 });
 
 /** A public project. Readable by everyone, signed in or not. */
@@ -196,7 +276,7 @@ const publicProjectRoute = createRoute({
     view: search.view === "list" ? "list" : undefined,
     issue: text(search.issue),
   }),
-  component: screen(() => import("@/features/planning/routes/public-project")),
+  ...screen(PublicProjectScreenSkeleton, () => import("@/features/planning/routes/public-project")),
 });
 
 // With a session
@@ -224,26 +304,29 @@ const startRoute = createRoute({
     const workspace = last ?? workspaces[0];
     if (workspace) throw redirect({ to: "/w/$slug", params: { slug: workspace.slug } });
   },
-  component: screen(() => import("@/features/shell/routes/start")),
+  component: layout(() => import("@/features/shell/routes/start")),
+  staticData: { skeleton: HomeScreenSkeleton, sidebar: SidebarSkeleton },
 });
 
 const userRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/u/$id",
-  component: screen(() => import("@/features/shell/routes/user")),
+  ...screen(UserScreenSkeleton, () => import("@/features/shell/routes/user")),
 });
 
 /** Where links to issues lead that name no workspace, such as those in mails. */
 const issueLinkRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/i/$ref",
-  component: screen(() => import("@/features/shell/routes/issue-link")),
+  component: layout(() => import("@/features/shell/routes/issue-link")),
+  staticData: { skeleton: IssuePageScreenSkeleton, sidebar: SidebarSkeleton },
 });
 
 const pageLinkRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/p/$id",
-  component: screen(() => import("@/features/wiki/routes/page-link")),
+  component: layout(() => import("@/features/wiki/routes/page-link")),
+  staticData: { skeleton: PageLinkScreenSkeleton, sidebar: SidebarSkeleton },
 });
 
 const workspaceRoute = createRoute({
@@ -255,48 +338,49 @@ const workspaceRoute = createRoute({
       if (issue) void loadIssuePanel();
       return Promise.all([workspaceData(place), issue && issueData(place, issue)]);
     }),
-  component: screen(() => import("@/features/shell/workspace-layout")),
+  component: layout(() => import("@/features/shell/workspace-layout")),
+  staticData: { sidebar: SidebarSkeleton },
 });
 
 const workspaceHomeRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/",
   loader: (from) => workspaceView(from, "home"),
-  component: screen(() => import("@/features/planning/routes/home")),
+  ...screen(HomeScreenSkeleton, () => import("@/features/planning/routes/home")),
 });
 
 const projectsRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/projects",
-  component: screen(() => import("@/features/shell/routes/workspace-home")),
+  ...screen(ProjectsScreenSkeleton, () => import("@/features/shell/routes/workspace-home")),
 });
 
 const inboxRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/inbox",
   loader: (from) => workspaceView(from, "inbox"),
-  component: screen(() => import("@/features/planning/routes/inbox")),
+  ...screen(InboxScreenSkeleton, () => import("@/features/planning/routes/inbox")),
 });
 
 const myIssuesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/my-issues",
   loader: (from) => workspaceView(from, "myIssues"),
-  component: screen(() => import("@/features/issues/routes/my-issues")),
+  ...screen(MyIssuesScreenSkeleton, () => import("@/features/issues/routes/my-issues")),
 });
 
 const allIssuesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/issues",
   loader: (from) => workspaceView(from, "allIssues"),
-  component: screen(() => import("@/features/issues/routes/all-issues")),
+  ...screen(AllIssuesScreenSkeleton, () => import("@/features/issues/routes/all-issues")),
 });
 
 const searchRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/search",
   validateSearch: parsePlanningSearch,
-  component: screen(() => import("@/features/planning/routes/search")),
+  ...screen(SearchScreenSkeleton, () => import("@/features/planning/routes/search")),
 });
 
 const activityRoute = createRoute({
@@ -304,21 +388,21 @@ const activityRoute = createRoute({
   path: "/activity",
   validateSearch: (search): { project?: string } => ({ project: text(search.project) }),
   loader: (from) => first(from, (place, { project }) => activityData(place, project)),
-  component: screen(() => import("@/features/planning/routes/activity")),
+  ...screen(ActivityScreenSkeleton, () => import("@/features/planning/routes/activity")),
 });
 
 const trashRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/trash",
   loader: (from) => workspaceView(from, "trash"),
-  component: screen(() => import("@/features/planning/routes/trash")),
+  ...screen(TrashScreenSkeleton, () => import("@/features/planning/routes/trash")),
 });
 
 const issueRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/issue/$key",
   loader: (from) => first(from, (place, { key = "" }) => issueData(place, key)),
-  component: screen(() => import("@/features/issues/routes/issue")),
+  ...screen(IssuePageScreenSkeleton, () => import("@/features/issues/routes/issue")),
 });
 
 const workspaceWikiRoute = createRoute({
@@ -328,7 +412,7 @@ const workspaceWikiRoute = createRoute({
     first(from, (place, { pageId }) =>
       Promise.all([workspaceViewData("wiki", place), pageId && pageData(place, pageId)]),
     ),
-  component: screen(() => import("@/features/wiki/routes/wiki")),
+  ...screen(WikiScreenSkeleton, () => import("@/features/wiki/routes/wiki")),
 });
 
 const projectRoute = createRoute({
@@ -341,7 +425,7 @@ const projectRoute = createRoute({
     throw redirect({ href: location.href.replace(`/p/${params.projectKey}`, `/p/${key}`) });
   },
   loader: (from) => first(from, projectData),
-  component: screen(() => import("@/features/shell/project-layout")),
+  component: layout(() => import("@/features/shell/project-layout")),
 });
 
 const projectHomeRoute = createRoute({
@@ -357,63 +441,63 @@ const boardRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/board",
   loader: (from) => view(from, "board"),
-  component: screen(() => import("@/features/issues/routes/board")),
+  ...screen(BoardScreenSkeleton, () => import("@/features/issues/routes/board")),
 });
 
 const listRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/list",
   loader: (from) => view(from, "list"),
-  component: screen(() => import("@/features/issues/routes/list")),
+  ...screen(ListScreenSkeleton, () => import("@/features/issues/routes/list")),
 });
 
 const backlogRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/backlog",
   loader: (from) => view(from, "backlog"),
-  component: screen(() => import("@/features/issues/routes/backlog")),
+  ...screen(BacklogScreenSkeleton, () => import("@/features/issues/routes/backlog")),
 });
 
 const calendarRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/calendar",
   loader: (from) => view(from, "calendar"),
-  component: screen(() => import("@/features/planning/routes/calendar")),
+  ...screen(CalendarScreenSkeleton, () => import("@/features/planning/routes/calendar")),
 });
 
 const timelineRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/timeline",
   loader: (from) => view(from, "timeline"),
-  component: screen(() => import("@/features/planning/routes/timeline")),
+  ...screen(TimelineScreenSkeleton, () => import("@/features/planning/routes/timeline")),
 });
 
 const sprintsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/sprints",
   loader: (from) => view(from, "sprints"),
-  component: screen(() => import("@/features/planning/routes/sprints")),
+  ...screen(SprintsScreenSkeleton, () => import("@/features/planning/routes/sprints")),
 });
 
 const releasesRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/releases",
   loader: (from) => view(from, "releases"),
-  component: screen(() => import("@/features/planning/routes/releases")),
+  ...screen(ReleasesScreenSkeleton, () => import("@/features/planning/routes/releases")),
 });
 
 const releaseRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/releases/$releaseId",
   loader: (from) => first(from, (place, { releaseId = "" }) => releaseData(place, releaseId)),
-  component: screen(() => import("@/features/planning/routes/release")),
+  ...screen(ReleaseScreenSkeleton, () => import("@/features/planning/routes/release")),
 });
 
 const reportsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/reports",
   loader: (from) => view(from, "reports"),
-  component: screen(() => import("@/features/planning/routes/reports")),
+  ...screen(ReportsScreenSkeleton, () => import("@/features/planning/routes/reports")),
 });
 
 const projectWikiRoute = createRoute({
@@ -423,7 +507,7 @@ const projectWikiRoute = createRoute({
     first(from, (place, { pageId }) =>
       Promise.all([viewData("wiki", place), pageId && pageData(place, pageId)]),
     ),
-  component: screen(() => import("@/features/wiki/routes/wiki")),
+  ...screen(WikiScreenSkeleton, () => import("@/features/wiki/routes/wiki")),
 });
 
 // Settings
@@ -431,7 +515,8 @@ const projectWikiRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/settings",
-  component: screen(() => import("@/features/settings/layout")),
+  component: layout(() => import("@/features/settings/layout")),
+  staticData: { sidebar: SettingsSidebarSkeleton },
 });
 
 const settingsHomeRoute = createRoute({
@@ -445,25 +530,25 @@ const settingsHomeRoute = createRoute({
 const profileRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/profile",
-  component: screen(() => import("@/features/settings/routes/profile")),
+  ...screen(ProfileScreenSkeleton, () => import("@/features/settings/routes/profile")),
 });
 
 const preferencesRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/preferences",
-  component: screen(() => import("@/features/settings/routes/preferences")),
+  ...screen(PreferencesScreenSkeleton, () => import("@/features/settings/routes/preferences")),
 });
 
 const notificationsRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/notifications",
-  component: screen(() => import("@/features/settings/routes/notifications")),
+  ...screen(NotificationsScreenSkeleton, () => import("@/features/settings/routes/notifications")),
 });
 
 const securityRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/security",
-  component: screen(() => import("@/features/settings/routes/security")),
+  ...screen(SecurityScreenSkeleton, () => import("@/features/settings/routes/security")),
 });
 
 /** The address the server links to after sign-in with a provider. */
@@ -478,88 +563,112 @@ const accountSecurityRoute = createRoute({
 const calendarFeedRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/calendar",
-  component: screen(() => import("@/features/settings/routes/calendar-feed")),
+  ...screen(CalendarFeedScreenSkeleton, () => import("@/features/settings/routes/calendar-feed")),
 });
 
 const apiKeysRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/api-keys",
   validateSearch: (search): { of?: string } => ({ of: text(search.of) }),
-  component: screen(() => import("@/features/settings/routes/api-keys")),
+  ...screen(ApiKeysScreenSkeleton, () => import("@/features/settings/routes/api-keys")),
 });
 
 const apiKeyRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/api-keys/$keyId",
-  component: screen(() => import("@/features/settings/routes/api-key")),
+  ...screen(ApiKeyScreenSkeleton, () => import("@/features/settings/routes/api-key")),
 });
 
 const workspaceSettingsRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/w/$slug",
   loader: (from) => first(from, workspaceData),
-  component: screen(() => import("@/features/settings/workspace-scope")),
+  component: layout(() => import("@/features/settings/workspace-scope")),
 });
 
 const workspaceGeneralRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/general",
-  component: screen(() => import("@/features/settings/routes/workspace-general")),
+  ...screen(
+    WorkspaceGeneralScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-general"),
+  ),
 });
 
 const workspaceMembersRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/members",
-  component: screen(() => import("@/features/settings/routes/workspace-members")),
+  ...screen(
+    WorkspaceMembersScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-members"),
+  ),
 });
 
 const workspaceAgentsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/agents",
-  component: screen(() => import("@/features/settings/routes/workspace-agents")),
+  ...screen(
+    WorkspaceAgentsScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-agents"),
+  ),
 });
 
 const workspaceLabelsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/labels",
-  component: screen(() => import("@/features/settings/routes/workspace-labels")),
+  ...screen(
+    WorkspaceLabelsScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-labels"),
+  ),
 });
 
 const workspaceStandardsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/standards",
-  component: screen(() => import("@/features/settings/routes/workspace-standards")),
+  ...screen(
+    WorkspaceStandardsScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-standards"),
+  ),
 });
 
 const workspaceTemplatesRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/templates",
-  component: screen(() => import("@/features/settings/routes/workspace-templates")),
+  ...screen(
+    WorkspaceTemplatesScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-templates"),
+  ),
 });
 
 const workspaceTransferRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/transfer",
-  component: screen(() => import("@/features/settings/routes/workspace-transfer")),
+  ...screen(
+    WorkspaceTransferScreenSkeleton,
+    () => import("@/features/settings/routes/workspace-transfer"),
+  ),
 });
 
 const projectSettingsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/p/$projectKey",
   loader: (from) => first(from, projectData),
-  component: screen(() => import("@/features/shell/project-layout")),
+  component: layout(() => import("@/features/shell/project-layout")),
 });
 
 const projectGeneralRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/general",
-  component: screen(() => import("@/features/settings/routes/project-general")),
+  ...screen(
+    ProjectGeneralScreenSkeleton,
+    () => import("@/features/settings/routes/project-general"),
+  ),
 });
 
 const projectAccessRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/access",
-  component: screen(() => import("@/features/settings/routes/project-access")),
+  ...screen(ProjectAccessScreenSkeleton, () => import("@/features/settings/routes/project-access")),
 });
 
 const projectAgentsRoute = createRoute({
@@ -571,37 +680,52 @@ const projectAgentsRoute = createRoute({
 const projectWorkflowRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/workflow",
-  component: screen(() => import("@/features/settings/routes/project-workflow")),
+  ...screen(
+    ProjectWorkflowScreenSkeleton,
+    () => import("@/features/settings/routes/project-workflow"),
+  ),
 });
 
 const projectTransitionsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/transitions",
-  component: screen(() => import("@/features/settings/routes/project-transitions")),
+  ...screen(
+    ProjectTransitionsScreenSkeleton,
+    () => import("@/features/settings/routes/project-transitions"),
+  ),
 });
 
 const projectFieldsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/fields",
-  component: screen(() => import("@/features/settings/routes/project-fields")),
+  ...screen(ProjectFieldsScreenSkeleton, () => import("@/features/settings/routes/project-fields")),
 });
 
 const projectStandardsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/standards",
-  component: screen(() => import("@/features/settings/routes/project-standards")),
+  ...screen(
+    ProjectStandardsScreenSkeleton,
+    () => import("@/features/settings/routes/project-standards"),
+  ),
 });
 
 const projectSprintsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/sprints",
-  component: screen(() => import("@/features/settings/routes/project-sprints")),
+  ...screen(
+    ProjectSprintsScreenSkeleton,
+    () => import("@/features/settings/routes/project-sprints"),
+  ),
 });
 
 const projectReleasesRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/releases",
-  component: screen(() => import("@/features/settings/routes/project-releases")),
+  ...screen(
+    ProjectReleasesScreenSkeleton,
+    () => import("@/features/settings/routes/project-releases"),
+  ),
 });
 
 const adminRoute = createRoute({
@@ -615,43 +739,46 @@ const adminRoute = createRoute({
 const adminOverviewRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: "/overview",
-  component: screen(() => import("@/features/settings/routes/admin-overview")),
+  ...screen(AdminOverviewScreenSkeleton, () => import("@/features/settings/routes/admin-overview")),
 });
 
 const adminUsersRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: "/users",
-  component: screen(() => import("@/features/settings/routes/admin-users")),
+  ...screen(AdminUsersScreenSkeleton, () => import("@/features/settings/routes/admin-users")),
 });
 
 const adminWorkspacesRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: "/workspaces",
-  component: screen(() => import("@/features/settings/routes/admin-workspaces")),
+  ...screen(
+    AdminWorkspacesScreenSkeleton,
+    () => import("@/features/settings/routes/admin-workspaces"),
+  ),
 });
 
 const adminAuditRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: "/audit",
-  component: screen(() => import("@/features/settings/routes/admin-audit")),
+  ...screen(AdminAuditScreenSkeleton, () => import("@/features/settings/routes/admin-audit")),
 });
 
 const adminSystemRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: "/system",
-  component: screen(() => import("@/features/settings/routes/admin-system")),
+  ...screen(AdminSystemScreenSkeleton, () => import("@/features/settings/routes/admin-system")),
 });
 
 const adminSettingsRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: "/settings",
-  component: screen(() => import("@/features/settings/routes/admin-settings")),
+  ...screen(AdminSettingsScreenSkeleton, () => import("@/features/settings/routes/admin-settings")),
 });
 
 const adminWebhooksRoute = createRoute({
   getParentRoute: () => adminRoute,
   path: "/webhooks",
-  component: screen(() => import("@/features/settings/routes/admin-webhooks")),
+  ...screen(AdminWebhooksScreenSkeleton, () => import("@/features/settings/routes/admin-webhooks")),
 });
 
 const routeTree = rootRoute.addChildren([
@@ -759,11 +886,7 @@ export function createAppRouter(client: QueryClient, history?: RouterHistory) {
     defaultPreloadStaleTime: 0,
     defaultPendingMs: 300,
     defaultPendingMinMs: 300,
-    defaultPendingComponent: () => (
-      <div className="flex min-h-40 items-center justify-center">
-        <Spinner className="text-muted-foreground" />
-      </div>
-    ),
+    defaultPendingComponent: PendingScreen,
     defaultErrorComponent: RouteError,
     defaultNotFoundComponent: NotFound,
   });

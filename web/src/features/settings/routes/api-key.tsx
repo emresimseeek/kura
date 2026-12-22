@@ -1,6 +1,6 @@
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { History, KeyRound, Pencil, Trash2 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { useApiKeyCalls, useApiKeys, useRevokeApiKey } from "@/api/account";
 import type { ApiKey, ApiKeyCall, ApiKeyCallFilter, Project } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
@@ -8,12 +8,12 @@ import { IconButton } from "@/components/icon-button";
 import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { getLocale, t } from "@/i18n";
 import { formatDateTime, formatDay, toDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { RevokeDialog, WideTable } from "../components/api-keys";
+import { RevokeDialog } from "../components/api-keys";
 import { EditKeyDialog } from "../components/key-form";
 import {
   KeyExpiry,
@@ -24,9 +24,20 @@ import {
   useAllProjects,
   useKeyOwners,
 } from "../components/key-parts";
+import {
+  CallTableHead,
+  callRowClass,
+  fromMedium,
+  fromWide,
+  KeyFact,
+  keyFactsClass,
+  onlyColumn,
+  WideTable,
+} from "../components/key-table";
 import { actionText, type CallGroup, groupCalls, refusal } from "../components/key-words";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
+import { ApiKeySkeleton, CallsSkeleton } from "../skeletons";
 
 const often = 10_000;
 
@@ -71,7 +82,7 @@ export default function ApiKeyRoute() {
         )
       }
     >
-      <Loaded query={keys}>
+      <Loaded query={keys} skeleton={<ApiKeySkeleton />}>
         {() =>
           key ? (
             <>
@@ -111,59 +122,35 @@ function KeyFacts({ apiKey }: { apiKey: ApiKey }) {
   const where = origin(apiKey.last_used_client, apiKey.last_used_ip);
   const names = keyProjects(apiKey, projects);
   return (
-    <dl className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-4 @2xl:grid-cols-3 @4xl:grid-cols-6">
-      <Fact label={t("keys.key")}>
+    <dl className={keyFactsClass}>
+      <KeyFact label={t("keys.key")}>
         <code className="block truncate">{apiKey.prefix}…</code>
-      </Fact>
-      <Fact label={t("keys.owner")}>
+      </KeyFact>
+      <KeyFact label={t("keys.owner")}>
         <OwnerName owner={owner} />
-      </Fact>
-      <Fact label={t("keys.access")}>
+      </KeyFact>
+      <KeyFact label={t("keys.access")}>
         <ScopeBadges scopes={apiKey.scopes} />
-      </Fact>
-      <Fact label={t("settings.keys.projects")}>
+      </KeyFact>
+      <KeyFact label={t("settings.keys.projects")}>
         <span className="line-clamp-2" title={names}>
           {names}
         </span>
-      </Fact>
-      <Fact label={t("keys.lastUse")} detail={where}>
+      </KeyFact>
+      <KeyFact label={t("keys.lastUse")} detail={where}>
         {apiKey.last_used_at === null ? (
           <span className="text-muted-foreground">{t("keys.notUsed")}</span>
         ) : (
           <RelativeTime value={apiKey.last_used_at} />
         )}
-      </Fact>
-      <Fact
+      </KeyFact>
+      <KeyFact
         label={t("keys.expires")}
         detail={`${t("keys.created")}: ${formatDay(toDay(new Date(apiKey.created_at)))}`}
       >
         <KeyExpiry apiKey={apiKey} />
-      </Fact>
+      </KeyFact>
     </dl>
-  );
-}
-
-function Fact({
-  label,
-  detail,
-  children,
-}: {
-  label: string;
-  detail?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-muted-foreground text-xs">{label}</dt>
-      <dd className="pt-1">
-        {children}
-        {detail && (
-          <span className="block truncate text-muted-foreground text-xs" title={detail}>
-            {detail}
-          </span>
-        )}
-      </dd>
-    </div>
   );
 }
 
@@ -195,7 +182,7 @@ function Record({ apiKey }: { apiKey: ApiKey }) {
         </ToggleGroup>
         <p className="text-muted-foreground text-xs">{t("keys.recordKept")}</p>
       </div>
-      <Loaded query={calls}>
+      <Loaded query={calls} skeleton={<CallsSkeleton />}>
         {({ pages }) => {
           const groups = groupCalls(pages.flat());
           if (groups.length === 0) {
@@ -211,19 +198,7 @@ function Record({ apiKey }: { apiKey: ApiKey }) {
           }
           return (
             <WideTable label={t("keys.record")}>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className={cn(fromMedium, "w-34")}>{t("keys.time")}</TableHead>
-                  <TableHead className={onlyColumn}>{t("keys.action")}</TableHead>
-                  <TableHead className={cn(fromWide, "w-[26%]")}>{t("keys.about")}</TableHead>
-                  <TableHead className={cn(fromMedium, "w-[22%] @4xl:w-[18%]")}>
-                    {t("keys.result")}
-                  </TableHead>
-                  <TableHead className={cn(fromMedium, "w-[22%] @4xl:w-[17%]")}>
-                    {t("keys.from")}
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
+              <CallTableHead />
               <TableBody>
                 {groups.map((group) => (
                   <CallRow key={group.call.id} group={group} projects={projects} />
@@ -250,10 +225,6 @@ function Record({ apiKey }: { apiKey: ApiKey }) {
   );
 }
 
-const fromMedium = "hidden @2xl:table-cell";
-const fromWide = "hidden @4xl:table-cell";
-/** Where the others are hidden, it ends at both edges. */
-const onlyColumn = "@max-2xl:px-0";
 const quiet = "truncate text-muted-foreground text-xs";
 
 /** "14:02" today, "Dec 21, 14:02" before. */
@@ -291,7 +262,7 @@ function CallRow({ group, projects }: { group: CallGroup; projects: Project[] })
     </time>
   );
   return (
-    <TableRow className="h-10">
+    <TableRow className={callRowClass}>
       <TableCell className={cn(fromMedium, "text-muted-foreground tabular-nums")}>{time}</TableCell>
       <TableCell className={onlyColumn}>
         <div className="flex min-w-0 items-center gap-2">

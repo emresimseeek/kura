@@ -5,7 +5,6 @@ import type { IssueDetail, ProjectDetail } from "@/api/types";
 import { Comments } from "@/components/comments";
 import { ErrorState } from "@/components/error-state";
 import { SplitPage } from "@/components/layout";
-import { TextSkeleton } from "@/components/skeletons";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AddLine, useUrlsPart } from "@/features/issue-extras";
 import { t } from "@/i18n";
@@ -14,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { surfaceOf } from "../actions/current";
 import { type Lookup, useLookup, useProjectDetails } from "../lookup";
 import { useHandoverPart } from "./handover";
+import { IssueRestSkeleton, IssueSkeleton } from "../skeletons";
 import { History } from "./history";
 import { Notices } from "./notices";
 import { SurfaceContext } from "./parts";
@@ -67,7 +67,7 @@ export function IssueView({ workspaceId, issueRef }: IssueViewProps) {
       />
     );
   }
-  return <TextSkeleton />;
+  return <IssueSkeleton />;
 }
 
 function Loaded({
@@ -135,7 +135,7 @@ function Loaded({
           editable={editable}
         />
       ) : (
-        <TextSkeleton heading={false} className="p-0" />
+        <IssueRestSkeleton />
       )}
     </SplitPage>
   );

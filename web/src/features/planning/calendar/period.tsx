@@ -43,3 +43,7 @@ export function PeriodTitle({ from, to, short }: { from: string; to: string; sho
     </span>
   ));
 }
+
+/** The button that holds the title and opens a small month. */
+export const periodButtonClass =
+  "max-w-[calc(100%+9px)] gap-1.5 px-2 text-xl leading-8 [--pull:9px]";

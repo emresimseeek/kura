@@ -13,11 +13,12 @@ import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
 import { DialogBody } from "@/components/ui/dialog";
 import { t } from "@/i18n";
-import { AgentsHint } from "../components/agents";
+import { AgentsHint } from "../components/agents-hint";
 import { Form, Modal, SelectField } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
+import { MembersSkeleton, WorkspacesSkeleton } from "../skeletons";
 
 /** An agent never manages a workspace. */
 const roleOptions = (kind: UserKind = "human") =>
@@ -37,7 +38,7 @@ export default function AdminWorkspacesRoute() {
 
   return (
     <SettingsPage title={t("settings.page.workspaces")} description={<AgentsHint />}>
-      <Loaded query={workspaces}>
+      <Loaded query={workspaces} skeleton={<WorkspacesSkeleton />}>
         {(data) => (
           <Rows
             items={data}
@@ -100,7 +101,11 @@ export default function AdminWorkspacesRoute() {
 
 function Members({ id }: { id: string }) {
   const workspace = useAdminWorkspace(id);
-  return <Loaded query={workspace}>{(data) => <MemberList workspace={data} />}</Loaded>;
+  return (
+    <Loaded query={workspace} skeleton={<MembersSkeleton />}>
+      {(data) => <MemberList workspace={data} />}
+    </Loaded>
+  );
 }
 
 function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {

@@ -15,7 +15,7 @@ export function AuthShell({
 }: {
   /** The logo, or the face of whom the screen is about. */
   picture?: ReactNode;
-  title: string;
+  title: ReactNode;
   description?: ReactNode;
   /** Why the screen cannot do what it is for. */
   failure?: unknown;

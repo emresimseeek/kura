@@ -1,7 +1,8 @@
 import { getISOWeek } from "date-fns";
+import { useEffect } from "react";
 import type { Issue, Person, Release, Sprint } from "@/api/types";
 import { UserAvatar } from "@/components/user-avatar";
-import { getLocale, t } from "@/i18n";
+import { t } from "@/i18n";
 import { parseDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { type Bar, weekBars, weekPeople, weekSprints } from "../calendar-model";
@@ -9,12 +10,13 @@ import {
   CreateHint,
   DayCell,
   type DayContext,
-  DayNumber,
   ReleaseMark,
   SprintLine,
   SprintMark,
 } from "./day-cell";
 import { EntryBar } from "./entry";
+import { weekColumns, weekHasPeople } from "./layout";
+import { WeekDays } from "./week-days";
 
 /** A bar of 28 px and the gap below it. */
 const line = 34;
@@ -58,13 +60,12 @@ export function WeekView({
       ),
     }));
   const marked = marks.length > 0;
-  // One track for the names or, without them, for the room at the edge.
-  const columns = cn(
-    "grid pr-(--end)",
-    people
-      ? "grid-cols-[13rem_minmax(0,1fr)]"
-      : "grid-cols-[calc(var(--gutter)-1px)_minmax(0,1fr)]",
-  );
+  const named = people !== null;
+  // The next time the days stand in their columns before the issues are loaded.
+  useEffect(() => {
+    if (issues.length > 0) weekHasPeople.set(named);
+  }, [issues, named]);
+  const columns = weekColumns(named);
   const lines = (bars: Bar[], person: boolean) => (
     <div
       className={cn(
@@ -100,40 +101,11 @@ export function WeekView({
         >
           {people ? t("planning.calendar.person") : getISOWeek(parseDay(days[3] as string))}
         </span>
-        <div className="grid grid-cols-7 border-x">
-          {days.map((day, column) => {
-            const now = day === context.today;
-            const open = context.issuesOf(day).filter((issue) => issue.resolved_at === null).length;
-            return (
-              <div
-                key={day}
-                className={cn(
-                  "@container flex h-9 min-w-0 items-center gap-0.5 px-2",
-                  column < 6 && "border-r",
-                )}
-              >
-                <span
-                  className={cn(
-                    "shrink-0 text-xs @min-[5rem]:mr-0.5",
-                    now ? "font-medium" : "text-muted-foreground",
-                  )}
-                >
-                  <span className="@max-[3.25rem]:hidden">{weekdayName(day, "short")}</span>
-                  <span className="@min-[3.25rem]:hidden">{weekdayName(day, "narrow")}</span>
-                </span>
-                <DayNumber day={day} today={now} large />
-                {open > 0 && (
-                  <span
-                    title={t("planning.calendar.load", { count: open })}
-                    className="ml-auto text-muted-foreground text-xs tabular-nums @max-[5rem]:hidden"
-                  >
-                    {open}
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <WeekDays
+          days={days}
+          today={context.today}
+          open={(day) => context.issuesOf(day).filter(({ resolved_at }) => !resolved_at).length}
+        />
         {marked && (
           <>
             <span />
@@ -201,9 +173,6 @@ export function WeekView({
     </div>
   );
 }
-
-const weekdayName = (day: string, weekday: "short" | "narrow") =>
-  parseDay(day).toLocaleDateString(getLocale(), { weekday });
 
 /** Stays in view while the row of the person is longer than the window. */
 function PersonHead({

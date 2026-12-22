@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { Loaded, Rows, RowText } from "../components/layout";
+import { RowsSkeleton } from "../skeletons";
 
 export function Deliveries({ webhookId }: { webhookId: string }) {
   const deliveries = useDeliveries(webhookId);
@@ -23,7 +24,7 @@ export function Deliveries({ webhookId }: { webhookId: string }) {
         </Button>
       </div>
       <FormError error={retry.error} />
-      <Loaded query={deliveries}>
+      <Loaded query={deliveries} skeleton={<RowsSkeleton two rows={4} />}>
         {(data) => (
           <Rows
             items={data}

@@ -47,7 +47,7 @@ export function PublicIssuePanel({
             <SheetTitle className="break-words text-lg tracking-tight">{issue.title}</SheetTitle>
             <Properties project={project} issue={issue} issues={issues} lookup={lookup} />
             {detail.data?.description && <Markdown value={detail.data.description} />}
-            {detail.isPending && <TextSkeleton lines={4} className="p-0" />}
+            {detail.isPending && <TextSkeleton lines={4} />}
             {detail.isError && (
               <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
             )}

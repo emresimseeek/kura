@@ -13,13 +13,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TopBar } from "@/features/shell";
 import { t } from "@/i18n";
+import { wikiName } from "./measures";
 import { PageActions } from "./page-actions";
 import { useCanEdit, usePageLink, useWiki } from "./space";
 import { ancestors } from "./tree-data";
-
-/** The name of a wiki, as in the sidebar. */
-export const wikiName = (projectId: string | undefined) =>
-  t(projectId ? "common.nav.wiki" : "common.nav.workspaceWiki");
 
 /** More pages above than this are folded in the middle of the path. */
 const shownParents = 3;
@@ -91,7 +88,7 @@ function usePath(page: Page) {
   return [
     {
       id: wiki.spaceId,
-      node: <Link {...link()}>{wikiName(wiki.projectId)}</Link>,
+      node: <Link {...link()}>{wikiName(wiki.projectId !== undefined)}</Link>,
       className: "shrink-0",
     },
     ...(last > 0 ? [folded("all", parents.slice(0, last), "@4xl:hidden")] : []),

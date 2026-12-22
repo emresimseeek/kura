@@ -1,5 +1,5 @@
 import { FileText, Pencil, Trash2 } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { useDraftUpload } from "@/api/issue-extras";
 import { limits } from "@/api/limits";
 import { useProjects } from "@/api/projects";
@@ -11,7 +11,6 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { Actions } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -36,10 +35,17 @@ interface TemplateManagerProps {
   writeShared: boolean;
   /** Leave it out for the templates of the whole workspace. */
   projectId?: string;
+  /** What stands in the place of the list while it loads. */
+  skeleton: ReactNode;
 }
 
 /** Lists, creates, edits and deletes page templates. */
-export function TemplateManager({ workspaceId, writeShared, projectId }: TemplateManagerProps) {
+export function TemplateManager({
+  workspaceId,
+  writeShared,
+  projectId,
+  skeleton,
+}: TemplateManagerProps) {
   const workspace = useWorkspace();
   const templates = useTemplates(workspaceId);
   const project = useProjects(workspaceId, { archived: true }).data?.find(
@@ -57,7 +63,7 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
   const [removing, setRemoving] = useState<Template | null>(null);
   const own = templates.data?.filter((item) => item.project_id === (projectId ?? null));
 
-  if (templates.isPending) return <ListSkeleton rows={4} />;
+  if (templates.isPending) return skeleton;
   if (templates.isError) {
     return <ErrorState error={templates.error} onRetry={() => void templates.refetch()} />;
   }
@@ -160,7 +166,7 @@ function TemplateName({ template, fixed }: { template: Template; fixed: boolean 
   );
 }
 
-interface TemplateFormProps extends Omit<TemplateManagerProps, "writeShared"> {
+interface TemplateFormProps extends Omit<TemplateManagerProps, "writeShared" | "skeleton"> {
   /** Whether the caller may require sections. */
   canManage: boolean;
   template?: Template;

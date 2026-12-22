@@ -11,12 +11,12 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { Actions, GroupHeader, ScrollArea } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { TrashRowsSkeleton, trashRowClass } from "../skeletons";
 
 interface Entry extends TrashItem {
   key?: string;
@@ -78,7 +78,7 @@ export default function TrashRoute() {
     <>
       <TopBar title={t("common.nav.trash")} />
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {trash.isPending && <ListSkeleton />}
+        {trash.isPending && <TrashRowsSkeleton />}
         {trash.isError && <ErrorState error={trash.error} onRetry={() => void trash.refetch()} />}
         {trash.data && issues.length + pages.length === 0 && (
           <EmptyState
@@ -109,10 +109,7 @@ export default function TrashRoute() {
                         { count: entry.below },
                       );
                     return (
-                      <li
-                        key={entry.id}
-                        className="flex min-h-9 items-center gap-2 px-(--gutter) py-1 @max-xl:py-2"
-                      >
+                      <li key={entry.id} className={trashRowClass}>
                         <Icon
                           aria-hidden="true"
                           className="size-4 shrink-0 text-muted-foreground"

@@ -53,6 +53,7 @@ import {
   zoomAt,
 } from "./scale";
 import { ScaleHead, ScaleLines } from "./scale-head";
+import { PlansSkeleton, TimelineRowsSkeleton } from "./skeleton";
 import { useTimeView } from "./use-time-view";
 
 const foldedStore = persisted<string[]>("timeline-folded", []);
@@ -82,6 +83,9 @@ interface TimelineViewProps {
   toolbar: (lead: ReactNode) => ReactNode;
   /** Stands in place of the rows when there are none. */
   empty: ReactNode;
+  /** The issues are on their way, and the sprints and releases. */
+  waiting: boolean;
+  plansWaiting: boolean;
   /** Shows all blocking links, not only those of the row under the pointer. */
   allLinks: boolean;
   onSave: (change: DateChange) => void;
@@ -95,6 +99,8 @@ export function TimelineView({
   releases,
   toolbar,
   empty,
+  waiting,
+  plansWaiting,
   allLinks,
   onSave,
   onEdit,
@@ -393,7 +399,11 @@ export function TimelineView({
             style={{ width: names + (to - from + 1) * dayWidth }}
           >
             <ScaleHead {...scale} left={time.left} issues={issues.length}>
-              <Plans sprints={sprints} releases={releases} from={from} dayWidth={dayWidth} />
+              {plansWaiting ? (
+                <PlansSkeleton />
+              ) : (
+                <Plans sprints={sprints} releases={releases} from={from} dayWidth={dayWidth} />
+              )}
             </ScaleHead>
             <div
               className="relative flex shrink-0 grow flex-col"
@@ -403,7 +413,9 @@ export function TimelineView({
               <div className="pointer-events-none absolute inset-y-0 right-0 left-(--names) overflow-clip">
                 <ReleaseLines releases={releases} from={from} dayWidth={dayWidth} />
               </div>
-              {rows.length === 0 ? (
+              {waiting ? (
+                <TimelineRowsSkeleton width={time.box} />
+              ) : rows.length === 0 ? (
                 <div
                   className="sticky left-0 z-10 flex grow flex-col bg-background"
                   style={{ width: time.box }}

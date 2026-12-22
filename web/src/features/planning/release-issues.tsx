@@ -7,7 +7,6 @@ import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { IssueTypeIcon, StatusIcon } from "@/components/issue-icons";
 import { innerRowClass, Section } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { type Lookup, PanelLink, useLookup } from "@/features/issues";
@@ -18,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { AddIssuesDialog } from "./release-add-issues";
 import { finishedQuery, releaseIssuesQuery } from "./release-data";
 import { AddFinishedDialog } from "./release-dialogs";
+import { ReleaseIssuesSkeleton, releaseGroupClass } from "./skeletons";
 
 /** The issues of a release by status, and the ways to add some here. */
 export function ReleaseIssues({ release, writable }: { release: Release; writable: boolean }) {
@@ -76,7 +76,7 @@ export function ReleaseIssues({ release, writable }: { release: Release; writabl
           </Button>
         </div>
       )}
-      {list.isPending && <ListSkeleton rows={4} />}
+      {list.isPending && <ReleaseIssuesSkeleton />}
       {list.isError && !list.data && (
         <ErrorState error={list.error} onRetry={() => void list.refetch()} />
       )}
@@ -125,7 +125,7 @@ function StatusGroup({
   if (left.length === 0) return null;
   return (
     <div>
-      <h3 className="flex h-9 items-center gap-2 border-b font-medium">
+      <h3 className={releaseGroupClass}>
         <StatusIcon status={status} decorative />
         <span className="min-w-0 truncate">{status.name}</span>
         <span className="font-normal text-muted-foreground text-xs tabular-nums">

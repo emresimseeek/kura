@@ -8,7 +8,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { Mode } from "../timeline-model";
 import { Bar } from "./bar";
-import { rowHeight } from "./layout";
+import { laneClass, nameCellClass, rowHeight } from "./layout";
 import type { IssueRow } from "./rows";
 import { dayAndMonth, type Span, spanText } from "./scale";
 
@@ -70,10 +70,7 @@ export const TimelineRow = memo(function TimelineRow(props: TimelineRowProps) {
     >
       <NameCell {...props} />
       <div
-        className={cn(
-          "relative flex min-w-0 flex-1 border-border/60 border-b group-hover/row:bg-muted/50",
-          row.parent && "bg-foreground/4",
-        )}
+        className={cn(laneClass, "group-hover/row:bg-muted/50", row.parent && "bg-foreground/4")}
       >
         {own && (
           <Bar
@@ -125,7 +122,8 @@ function NameCell({ row, nested, type, status, today, writable, actions }: Timel
   return (
     <div
       className={cn(
-        "sticky left-0 z-10 flex w-(--names) shrink-0 items-center gap-2 border-b pr-3 pl-(--gutter) group-hover/row:bg-muted/50",
+        nameCellClass,
+        "sticky left-0 z-10 group-hover/row:bg-muted/50",
         parent && "bg-foreground/4",
       )}
     >

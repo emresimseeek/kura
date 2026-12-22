@@ -4,12 +4,18 @@ import { useAudit } from "@/api/admin";
 import type { AuditEntry } from "@/api/types";
 import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
-import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { Loaded, rowsClass } from "../components/layout";
+import {
+  entryActorClass,
+  entryClass,
+  entryTextClass,
+  entryTimeClass,
+} from "../components/measures";
 import { SettingsPage } from "../settings-page";
+import { AuditSkeleton } from "../skeletons";
 
 /** What the part of an action before the dot can be. */
 const groups = [
@@ -73,7 +79,7 @@ export default function AdminAuditRoute() {
             </Chip>
           )}
         </div>
-        <Loaded query={audit} skeleton={<ListSkeleton />}>
+        <Loaded query={audit} skeleton={<AuditSkeleton />}>
           {(data) => {
             const entries = data.pages.flat();
             if (entries.length === 0) {
@@ -122,7 +128,7 @@ export default function AdminAuditRoute() {
   );
 }
 
-/** When, who and what. Where there is no room for three columns, what happened comes first. */
+/** When, who and what. */
 function Entry({
   entry,
   onActor,
@@ -134,18 +140,16 @@ function Entry({
 }) {
   const target = entry.target_name || entry.target_id;
   return (
-    <li className="flex min-h-9 flex-wrap gap-x-3 py-2 @xl:flex-nowrap">
-      <span className="order-2 shrink-0 text-muted-foreground tabular-nums @max-xl:text-xs @xl:order-none @xl:w-40">
-        {formatDateTime(entry.created_at)}
-      </span>
-      <div className="order-3 flex min-w-0 items-start text-muted-foreground @max-xl:flex-1 @max-xl:text-xs @xl:order-none @xl:w-36 @xl:shrink-0 @xl:text-foreground">
+    <li className={entryClass}>
+      <span className={entryTimeClass}>{formatDateTime(entry.created_at)}</span>
+      <div className={entryActorClass}>
         <FilterButton
           id={entry.actor_id}
           name={entry.actor_name || t("settings.audit.system")}
           onChoose={onActor}
         />
       </div>
-      <div className="min-w-0 @max-xl:w-full @xl:flex-1">
+      <div className={entryTextClass}>
         <div className="flex min-w-0 gap-1">
           <span className="shrink-0">
             {known(`settings.audit.action.${entry.action}`) ?? entry.action}
