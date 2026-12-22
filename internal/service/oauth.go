@@ -134,6 +134,11 @@ func (s *Service) linkProvider(ctx context.Context, a Actor, provider string, wh
 		if err != nil {
 			return err
 		}
+		// Asking the provider takes time. A session that was ended meanwhile, such as by a
+		// new password, must not leave a way back into the account.
+		if err := stillSignedIn(ctx, q, a); err != nil {
+			return err
+		}
 		var linked []struct {
 			UserID  string `db:"user_id"`
 			Subject string `db:"subject"`
@@ -160,7 +165,7 @@ func (s *Service) linkProvider(ctx context.Context, a Actor, provider string, wh
 
 // verifiedBy accepts the provider's word for the address of u.
 func verifiedBy(ctx context.Context, q *store.Q, u *User, who oauthIdentity) error {
-	if u.VerifiedAt != nil || !who.EmailVerified || !strings.EqualFold(who.Email, deref(u.Email)) {
+	if u.VerifiedAt != nil || !who.EmailVerified || who.Email != deref(u.Email) {
 		return nil
 	}
 	now := store.Now()
@@ -182,6 +187,14 @@ func (s *Service) signInWith(ctx context.Context, provider string, who oauthIden
 		if err == nil {
 			if u, err = lockUser(ctx, q, userID); err != nil {
 				return err
+			}
+			// It may have been unlinked while this waited for the account.
+			var linked bool
+			if err := q.Get(ctx, &linked, `SELECT EXISTS (SELECT 1 FROM identities WHERE provider = ? AND subject = ? AND user_id = ?)`, provider, who.Subject, u.ID); err != nil {
+				return err
+			}
+			if !linked {
+				return errNotLinked
 			}
 			if u.DisabledAt != nil {
 				return fail(403, "disabled", "This account is disabled")
@@ -209,15 +222,17 @@ func (s *Service) signInWith(ctx context.Context, provider string, who oauthIden
 	return token, err
 }
 
+var errNotLinked = fail(403, "not_linked", "No account is linked to this sign-in. Sign in with your password and link it in settings")
+
 func (s *Service) joinWith(ctx context.Context, q *store.Q, provider string, who oauthIdentity, invite string) (User, error) {
 	if invite == "" {
-		return User{}, fail(403, "not_linked", "No account is linked to this sign-in. Sign in with your password and link it in settings")
+		return User{}, errNotLinked
 	}
 	inv, err := openInvitation(ctx, q, invite)
 	if err != nil {
 		return User{}, err
 	}
-	if !who.EmailVerified || !strings.EqualFold(inv.Email, who.Email) {
+	if !who.EmailVerified || inv.Email != who.Email {
 		return User{}, fail(403, "wrong_email", "The invitation was sent to another email address")
 	}
 	name := []rune(firstNonEmpty(who.Name, who.Email))
@@ -294,7 +309,7 @@ func googleIdentity(ctx context.Context, s *Service, token string) (oauthIdentit
 		Verified         bool `json:"email_verified"`
 	}
 	err := s.oauthGet(ctx, "https://openidconnect.googleapis.com/v1/userinfo", token, &v)
-	return oauthIdentity{v.Sub, strings.ToLower(v.Email), v.Name, v.Verified}, err
+	return oauthIdentity{v.Sub, lowerEmail(v.Email), v.Name, v.Verified}, err
 }
 
 func githubIdentity(ctx context.Context, s *Service, token string) (oauthIdentity, error) {
@@ -313,7 +328,7 @@ func githubIdentity(ctx context.Context, s *Service, token string) (oauthIdentit
 	who := oauthIdentity{Subject: strconv.FormatInt(u.ID, 10), Name: firstNonEmpty(u.Name, u.Login)}
 	for _, e := range emails {
 		if e.Primary && e.Verified {
-			who.Email, who.EmailVerified = strings.ToLower(e.Email), true
+			who.Email, who.EmailVerified = lowerEmail(e.Email), true
 		}
 	}
 	return who, nil

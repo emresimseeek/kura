@@ -216,7 +216,10 @@ func (c *call) person(ctx context.Context, workspaceID, ref string) (string, err
 		return "", err
 	}
 	m, err := pick("person", ref, members, func(m service.Member) (string, []string) {
-		return m.User.ID, []string{m.User.Name, deref(m.User.Email)}
+		if service.SameEmail(deref(m.User.Email), strings.TrimSpace(ref)) {
+			return m.User.ID, []string{m.User.Name, strings.TrimSpace(ref)}
+		}
+		return m.User.ID, []string{m.User.Name}
 	})
 	return m.User.ID, err
 }

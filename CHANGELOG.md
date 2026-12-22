@@ -40,6 +40,8 @@ All notable changes are listed here. The format follows
   its open questions are closed and the issues it had not finished are free again. The history of each issue says why.
 - A recurring issue without dates counts from today where the person who finished it lives, not where the server is.
 - Finishing a recurring issue at the moment in which its release is published or its sprint is closed no longer fails.
+- With Google and GitHub, nothing is linked to an account once the session that asked for it has ended, and a link that
+  was just removed no longer signs in. Email addresses with letters that only look alike count as different everywhere.
 
 ## [1.3.0] - 2026-12-23
 

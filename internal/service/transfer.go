@@ -1414,7 +1414,7 @@ func (s *Service) accessByEmail(ctx context.Context, q *store.Q, p Project) (map
 	}
 	out := map[string]string{}
 	for _, u := range people {
-		out[strings.ToLower(*u.Email)] = u.ID
+		out[*u.Email] = u.ID
 	}
 	return out, nil
 }
@@ -1429,7 +1429,7 @@ func (m *importer) people(ctx context.Context) error {
 			return errBadExport
 		}
 		m.names[p.ID] = p.Name
-		if id := found[strings.ToLower(deref(p.Email))]; id != "" {
+		if id := found[lowerEmail(deref(p.Email))]; id != "" {
 			m.ids[p.ID] = id
 			if m.managed || id == m.a.UserID {
 				m.credited[p.ID] = id
@@ -2245,7 +2245,7 @@ func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t cs
 	sprintID, startDate, dueDate := named(t.sprints, "sprint"), cell("start_date"), cell("due_date")
 	assignee := ""
 	if email := cell("assignee_email"); email != "" {
-		if assignee = t.people[strings.ToLower(email)]; assignee == "" {
+		if assignee = t.people[lowerEmail(email)]; assignee == "" {
 			unknown = email
 		}
 	}
