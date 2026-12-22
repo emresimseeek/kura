@@ -139,6 +139,8 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
         return t("planning.activity.answered", { actor });
       case "agent.withdrew":
         return t("planning.activity.withdrew", { actor });
+      case "agent.removed":
+        return t("planning.activity.agentRemoved", { name: person(event.old_value) });
       default:
         return t("planning.activity.changed", { actor });
     }

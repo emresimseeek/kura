@@ -293,6 +293,20 @@ func needOtherAdmin(ctx context.Context, q *store.Q, id string) error {
 // removeUser deletes an account and the agents it owns. What they wrote stays,
 // without a name.
 func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string) error {
+	// All workspaces in which something changes come first, in the order of lockProject.
+	const leaving = `IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`
+	var workspaces []string
+	if err := q.Select(ctx, &workspaces, `SELECT workspace_id FROM workspace_members WHERE user_id `+leaving+`
+		UNION SELECT p.workspace_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.assignee_id `+leaving+` OR i.reporter_id `+leaving,
+		id, id, id, id, id, id); err != nil {
+		return err
+	}
+	slices.Sort(workspaces)
+	for _, w := range workspaces {
+		if err := q.Lock(ctx, "workspaces", w); err != nil {
+			return err
+		}
+	}
 	if err := lockAdmins(ctx, q); err != nil {
 		return err
 	}
@@ -310,9 +324,6 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		return err
 	}
 	for _, w := range owned {
-		if err := q.Lock(ctx, "workspaces", w); err != nil {
-			return err
-		}
 		var others int
 		if err := q.Get(ctx, &others, `SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ? AND role = 'owner' AND user_id <> ?`, w, id); err != nil {
 			return err
@@ -328,7 +339,7 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		WorkspaceID string `db:"workspace_id"`
 		UserID      string `db:"user_id"`
 	}
-	if err := q.Select(ctx, &gone, `SELECT workspace_id, user_id FROM workspace_members WHERE user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)
+	if err := q.Select(ctx, &gone, `SELECT workspace_id, user_id FROM workspace_members WHERE user_id `+leaving+`
 		ORDER BY workspace_id, user_id`, id, id); err != nil {
 		return err
 	}
@@ -338,23 +349,14 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		}
 	}
 	now := store.Now()
-	if err := q.Exec(ctx, stopTimers+`user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, now, now, id, id); err != nil {
+	if err := q.Exec(ctx, stopTimers+`user_id `+leaving, now, now, id, id); err != nil {
 		return err
 	}
-	if err := closeQuestions(ctx, q, `assignee_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, id, id); err != nil {
+	if err := s.giveBack(ctx, q, a, "i.assignee_id "+leaving, id, id); err != nil {
 		return err
-	}
-	if err := q.Exec(ctx, `UPDATE issues SET agent_state = NULL, agent_state_at = NULL, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL WHERE agent_state IS NOT NULL
-		AND assignee_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, id, id); err != nil {
-		return err
-	}
-	for _, m := range gone {
-		if err := q.Share(ctx, "workspaces", m.WorkspaceID); err != nil {
-			return err
-		}
 	}
 	var assigned []string
-	if err := q.Select(ctx, &assigned, `SELECT id FROM issues WHERE assignee_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`, id, id); err != nil {
+	if err := q.Select(ctx, &assigned, `SELECT id FROM issues WHERE assignee_id `+leaving, id, id); err != nil {
 		return err
 	}
 	q.AfterCommit(func() { s.Live.Disconnect(id) })

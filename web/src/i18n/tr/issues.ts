@@ -438,6 +438,7 @@ export const issues: Translation<typeof english> = {
   "history.agentAsked": "{actor} bir soru sordu",
   "history.agentAnswered": "{actor} agent'ın sorusunu cevapladı",
   "history.agentWithdrew": "{actor} sorusunu geri aldı",
+  "history.agentRemoved": "{name} workspace'ten çıkarıldı, bu yüzden bu issue geri alındı",
 
   // Board, sprint and backlog
   "board.add": "{status} sütununda yeni issue",

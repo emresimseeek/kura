@@ -332,6 +332,7 @@ export const planning: Translation<typeof english> = {
   "activity.asked": "{actor} bir soru sordu",
   "activity.answered": "{actor} agent'ın sorusunu cevapladı",
   "activity.withdrew": "{actor} bir sorusunu geri aldı",
+  "activity.agentRemoved": "{name} workspace'ten çıkarıldı",
   "activity.title": "{actor} başlığı değiştirdi",
   "activity.description": "{actor} açıklamayı düzenledi",
   "activity.body": "{actor} metni düzenledi",

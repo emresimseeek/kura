@@ -233,7 +233,7 @@ export const settings = {
   "agents.where": "An agent has API keys of its own.",
   "agents.open": "Open agents",
   "agents.whereIn": "Agents and their API keys, by workspace:",
-  "agents.removeHint": "Its keys stop working.",
+  "agents.removeHint": "Its keys stop working, and issues it had not finished are free again.",
   "labels.create": "Create label",
   "labels.save": "Save label",
   "labels.empty": "No labels",

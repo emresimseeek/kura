@@ -328,3 +328,47 @@ func TestTakenFrom(t *testing.T) {
 		}
 	})
 }
+
+// An agent that is gone holds nothing any more, whichever way it left.
+func TestRemovedAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		for name, remove := range map[string]func(owner, bot Actor) error{
+			"the agent":                func(_, bot Actor) error { return e.RemoveMember(ctx, e.owner, e.ws.ID, bot.UserID) },
+			"its owner":                func(owner, _ Actor) error { return e.RemoveMember(ctx, e.owner, e.ws.ID, owner.UserID) },
+			"the account of its owner": func(owner, _ Actor) error { return e.AdminDeleteUser(ctx, e.admin(), owner.UserID) },
+		} {
+			mia := e.join("Mia of "+name, "member")
+			bot := e.agent(mia, "Bot")
+			working, finished, planned, archived := e.issue("Working", IssueInput{}), e.issue("Finished", IssueInput{}), e.issue("Planned", IssueInput{}), e.issue("Archived", IssueInput{})
+			for _, is := range []IssueDetail{working, finished, archived} {
+				must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+			}
+			must(e.UpdateIssue(ctx, bot, finished.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+			must(e.UpdateIssue(ctx, e.owner, archived.ID, IssueInput{Archived: ptr(true)}))(t)
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
+			must(e.UpdateIssue(ctx, e.owner, planned.ID, IssueInput{AssigneeID: &bot.UserID}))(t)
+			if got := e.state(planned.ID); got != agentNeedsApproval {
+				t.Fatalf("%s: the planned issue is %q", name, got)
+			}
+			must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(false)}))(t)
+			x := e.ask(bot, working.ID)
+
+			e.ok(remove(mia, bot))
+			for _, is := range []IssueDetail{working, planned, archived} {
+				if d := e.load(is.ID); d.AssigneeID != nil || d.AgentState != nil || d.StatusID != e.p.status("Todo") {
+					t.Errorf("%s: %s is %+v", name, is.Title, d.Issue)
+				}
+				if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.removed' AND old_value = ?`, is.ID, bot.UserID); n != 1 {
+					t.Errorf("%s: the history of %s says it %d times", name, is.Title, n)
+				}
+			}
+			if d := e.load(finished.ID); d.StatusID != e.p.status("Done") || e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.removed'`, finished.ID) != 0 {
+				t.Errorf("%s: the finished issue is %+v", name, d.Issue)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM questions WHERE id = ? AND state = 'closed'`, x.ID); n != 1 {
+				t.Errorf("%s: the question is still open", name)
+			}
+		}
+	})
+}

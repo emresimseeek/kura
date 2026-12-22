@@ -298,7 +298,7 @@ func (s *Service) TakeBackAgent(ctx context.Context, a Actor, ref string) (Issue
 		if is.AssigneeID == nil || is.AgentState == nil {
 			return fail(http.StatusConflict, "wrong_state", "No agent has this issue")
 		}
-		if err := s.takeBack(ctx, q, a, acc.Project, &is); err != nil {
+		if err := s.takeBack(ctx, q, a, acc.Project, &is, nil); err != nil {
 			return err
 		}
 		is, err = s.shownIssue(ctx, q, a, is.ID)
@@ -309,8 +309,9 @@ func (s *Service) TakeBackAgent(ctx context.Context, a Actor, ref string) (Issue
 
 // takeBack ends the work of an agent on an issue. One in progress goes back to
 // where new issues start. That undoes the start, so the rules for changes of
-// status and the standard do not stand in the way.
-func (s *Service) takeBack(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
+// status and the standard do not stand in the way. why goes before the changes in
+// the history.
+func (s *Service) takeBack(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, why []Event) error {
 	before := *is
 	category, err := statusCategory(ctx, q, is.StatusID)
 	if err != nil {
@@ -337,7 +338,32 @@ func (s *Service) takeBack(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := setAgentState(ctx, q, is, ""); err != nil {
 		return err
 	}
-	return s.record(ctx, q, a, issueChanges(p, before, *is)...)
+	return s.record(ctx, q, a, append(why, issueChanges(p, before, *is)...)...)
+}
+
+// giveBack takes the issues that match where from agents that leave, whether they
+// had begun or not, also those in the archive and the trash. It is given conditions on
+// issues i and projects p. The workspaces must be locked.
+func (s *Service) giveBack(ctx context.Context, q *store.Q, a Actor, where string, args ...any) error {
+	var ids []string
+	if err := q.Select(ctx, &ids, `SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id JOIN users u ON u.id = i.assignee_id
+		WHERE u.kind = 'agent' AND i.resolved_at IS NULL AND `+where+` ORDER BY i.id`, args...); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		p, err := projectWith(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		is, err := loadIssue(ctx, q, id)
+		if err != nil {
+			return err
+		}
+		if err := s.takeBack(ctx, q, a, p, &is, []Event{issueEvent(p, id, "agent.removed").changed("", is.AssigneeID, nil)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dropWakes forgets requests to start that are still being sent.
@@ -497,7 +523,7 @@ func (s *Service) MarkQuietAgents(ctx context.Context, now time.Time) error {
 	gone.add("p.agent_take_back")
 	// After a time in which the server was off the agent first gets a chance to call.
 	gone.add("i.agent_state_at + p.agent_quiet_minutes * ? <= ?", time.Minute.Milliseconds(), now.UnixMilli())
-	return s.eachSilent(ctx, gone, func(q *store.Q, p Project, is *Issue) error { return s.takeBack(ctx, q, systemActor, p, is) })
+	return s.eachSilent(ctx, gone, func(q *store.Q, p Project, is *Issue) error { return s.takeBack(ctx, q, systemActor, p, is, nil) })
 }
 
 // eachSilent runs fn for every issue that matches f, each in its own transaction

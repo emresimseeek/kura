@@ -469,6 +469,7 @@ export const issues = {
   "history.agentAsked": "{actor} asked a question",
   "history.agentAnswered": "{actor} answered the question of the agent",
   "history.agentWithdrew": "{actor} took the question back",
+  "history.agentRemoved": "{name} was removed from the workspace, so this issue was taken back",
 
   // Board, sprint and backlog
   "board.add": "New issue in {status}",

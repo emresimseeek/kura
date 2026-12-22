@@ -307,6 +307,9 @@ func (s *Service) DeleteWorkspace(ctx context.Context, a Actor, id string) error
 }
 
 func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id string) error {
+	if err := q.Lock(ctx, "workspaces", id); err != nil {
+		return err
+	}
 	// Announced before the delete, while the members are still known.
 	if err := s.announce(ctx, q, a, Event{WorkspaceID: id, Kind: "workspace.deleted"}); err != nil {
 		return err
@@ -652,6 +655,8 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, workspaceID, userID
 	})
 }
 
+// dropMember takes someone and their agents out of a workspace that is locked
+// already. What the agents had not finished is free again.
 func (s *Service) dropMember(ctx context.Context, q *store.Q, a Actor, workspaceID, userID string) error {
 	var gone []string
 	if err := q.Select(ctx, &gone, `SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`,
@@ -676,6 +681,12 @@ func (s *Service) dropMember(ctx context.Context, q *store.Q, a Actor, workspace
 			}
 		}
 		q.AfterCommit(func() { s.Live.Disconnect(id) })
+	}
+	// After all of them left, so that none of them is told.
+	for _, id := range gone {
+		if err := s.giveBack(ctx, q, a, "i.assignee_id = ? AND p.workspace_id = ?", id, workspaceID); err != nil {
+			return err
+		}
 	}
 	if err := s.audit(ctx, q, a, "member.removed", "user", userID, map[string]any{"workspace_id": workspaceID}); err != nil {
 		return err

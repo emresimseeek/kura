@@ -354,6 +354,7 @@ export const planning = {
   "activity.asked": "{actor} asked a question",
   "activity.answered": "{actor} answered the question of the agent",
   "activity.withdrew": "{actor} took a question back",
+  "activity.agentRemoved": "{name} was removed from the workspace",
   "activity.title": "{actor} changed the title",
   "activity.description": "{actor} edited the description",
   "activity.body": "{actor} edited the text",

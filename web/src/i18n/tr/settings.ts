@@ -238,7 +238,7 @@ export const settings: Translation<typeof english> = {
   "agents.where": "Agent'ların kendi API key'leri vardır.",
   "agents.open": "Agent'ları aç",
   "agents.whereIn": "Workspace'lere göre agent'lar ve API key'leri:",
-  "agents.removeHint": "Key'leri çalışmayı bırakır.",
+  "agents.removeHint": "Key'leri çalışmayı bırakır ve bitirmediği issue'lar yeniden boşa çıkar.",
   "labels.create": "Label oluştur",
   "labels.save": "Label'ı kaydet",
   "labels.empty": "Label yok",

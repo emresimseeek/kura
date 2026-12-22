@@ -731,6 +731,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
   system does it when an agent has been silent for twice the time, and `quiet` for at least once the time. Any other approve, resend or
   take-back answers 409 `wrong_state`.
+- When an agent leaves the workspace, also with its owner or a deleted account, every issue it had not finished is taken
+  back in the same way, and `agent.removed` is written before that with the agent as `old_value`.
 - Time: an entry has 1 second to 31 days and ends at most a day from now. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and
   `seconds`, which can be changed on finished entries. When an issue is archived or moved to the trash,
@@ -785,7 +787,8 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 - Event kinds are `workspace`, `member`, `project`, `status`, `type`, `field`, `sprint`, `release`,
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
-  `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered` and `agent.withdrew`. In `.updated`, `field` is the name used in the
+  `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered`, `agent.withdrew` and
+  `agent.removed`. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In
   `comment.created`, `new_value` is the comment ID.

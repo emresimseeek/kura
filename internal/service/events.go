@@ -17,8 +17,8 @@ import (
 // Kinds: {workspace,member,project,status,type,field,sprint,release,issue,page,
 // comment}.{created,updated,deleted}, issue.restored, page.restored,
 // issue.resolved, issue.reopened, issue.due, issue.overdue, mentioned,
-// agent.assigned, agent.approval_needed, agent.quiet, agent.asked, agent.answered
-// and agent.withdrew. Reports should count issue.resolved and issue.reopened,
+// agent.assigned, agent.approval_needed, agent.quiet, agent.asked, agent.answered,
+// agent.withdrew and agent.removed. Reports should count issue.resolved and issue.reopened,
 // which stay right when statuses are changed or deleted later.
 type Event struct {
 	ID          string  `db:"id" json:"id"`

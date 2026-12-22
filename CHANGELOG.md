@@ -19,6 +19,12 @@ All notable changes are listed here. The format follows
 - Search shows the sentence that was found, with the words marked, on its page and in the command menu.
   Agents get it too, so they can tell which result to open.
 
+### Fixed
+
+- When an agent is removed from the workspace, or its account is deleted, its open questions are closed and the
+  issues it had not finished are free again. The history of each issue says why.
+- Finishing a recurring issue at the moment in which its release is published or its sprint is closed no longer fails.
+
 ## [1.3.0] - 2026-12-23
 
 ### Added
