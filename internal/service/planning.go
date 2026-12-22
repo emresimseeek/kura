@@ -65,7 +65,7 @@ func (s *Service) sprint(ctx context.Context, q *store.Q, a Actor, id string, ne
 		return Sprint{}, Project{}, err
 	}
 	if need > canRead {
-		if err := q.Lock(ctx, "projects", projectID); err != nil {
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return Sprint{}, Project{}, err
 		}
 	}
@@ -132,7 +132,7 @@ func (s *Service) CreateSprint(ctx context.Context, a Actor, projectID string, i
 		if err != nil {
 			return err
 		}
-		if err := q.Lock(ctx, "projects", projectID); err != nil {
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return err
 		}
 		sp = Sprint{ID: store.NewID(), ProjectID: projectID, State: "planned", CreatedAt: store.Now()}

@@ -264,6 +264,9 @@ func (s *Service) remind(ctx context.Context, r reminder, kind string) error {
 // false when the issue was finished or moved in the meantime. While one server
 // takes over from another both may be here, so the issue is locked.
 func (r reminder) event(ctx context.Context, q *store.Q, kind string) (e Event, open bool, err error) {
+	if err := q.Share(ctx, "workspaces", r.WorkspaceID); err != nil {
+		return e, false, err
+	}
 	if err := q.Lock(ctx, "issues", r.IssueID); err != nil {
 		return e, false, err
 	}

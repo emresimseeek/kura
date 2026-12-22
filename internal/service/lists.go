@@ -72,7 +72,7 @@ func (s *Service) changeAll(ctx context.Context, a Actor, projectID string, stat
 	}
 	for _, id := range ids {
 		err := s.DB.Tx(ctx, func(q *store.Q) error {
-			is, acc, err := s.issue(ctx, q, a, id, canWrite)
+			is, acc, err := s.issueToChange(ctx, q, a, id, change)
 			if err != nil {
 				return err
 			}

@@ -202,7 +202,11 @@ func (s *Service) gitReleases(ctx context.Context, projectRepoID string) (out []
 // about the past.
 func (s *Service) inProject(ctx context.Context, pr ProjectRepo, fn func(q *store.Q, p Project) (events []Event, quiet bool, err error)) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Lock(ctx, "projects", pr.ProjectID); err != nil {
+		var workspaceID string
+		if err := q.Get(ctx, &workspaceID, `SELECT workspace_id FROM projects WHERE id = ?`, pr.ProjectID); err != nil {
+			return orMissing(err)
+		}
+		if err := lockWork(ctx, q, workspaceID, pr.ProjectID); err != nil {
 			return err
 		}
 		var p Project

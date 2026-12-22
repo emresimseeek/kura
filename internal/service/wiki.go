@@ -167,6 +167,9 @@ func (s *Service) anyPage(ctx context.Context, q *store.Q, a Actor, id string, n
 		return Page{}, Space{}, err
 	}
 	if need > canRead {
+		if err := q.Share(ctx, "workspaces", sp.WorkspaceID); err != nil {
+			return Page{}, Space{}, err
+		}
 		if err := q.Lock(ctx, "pages", id); err != nil {
 			return Page{}, Space{}, err
 		}

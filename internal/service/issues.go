@@ -1648,9 +1648,10 @@ func takenFrom(a Actor, before, after *string) string {
 }
 
 // issueToChange loads an issue for changeIssue. What checkParent looks at needs
-// the lock of the project, which goes before that of the issue.
+// the lock of the project, and so does a new status: finishing can make the next issue
+// of a series. That lock goes before the one of the issue.
 func (s *Service) issueToChange(ctx context.Context, q *store.Q, a Actor, ref string, in IssueInput) (Issue, projectAccess, error) {
-	if in.ParentID != nil || in.TypeID != nil {
+	if in.StatusID != nil || in.ParentID != nil || in.TypeID != nil {
 		var err error
 		if ref, err = s.lockOrder(ctx, q, a, ref); err != nil {
 			return Issue{}, projectAccess{}, err
@@ -1807,6 +1808,10 @@ func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Projec
 func (s *Service) DuplicateIssue(ctx context.Context, a Actor, ref string, title *string) (IssueDetail, error) {
 	id := store.NewID()
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		ref, err := s.lockOrder(ctx, q, a, ref)
+		if err != nil {
+			return err
+		}
 		from, acc, err := s.issue(ctx, q, a, ref, canWrite)
 		if err != nil {
 			return err
@@ -2075,7 +2080,7 @@ func (s *Service) MoveIssue(ctx context.Context, a Actor, ref string, in MoveInp
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var acc projectAccess
 		var err error
-		if in.AfterID != nil {
+		if in.AfterID != nil || in.StatusID != nil {
 			if ref, err = s.lockOrder(ctx, q, a, ref); err != nil {
 				return err
 			}
@@ -2115,18 +2120,24 @@ func (s *Service) MoveIssue(ctx context.Context, a Actor, ref string, in MoveInp
 }
 
 // lockOrder makes other moves and new issues in the project of an issue wait,
-// because two that find the same place would get the same rank. The project is
-// locked before the issue, as when a sprint closes or a release changes. It
-// returns the ID.
-func (s *Service) lockOrder(ctx context.Context, q *store.Q, a Actor, ref string) (string, error) {
+// because two that find the same place would get the same rank. Call it before the
+// issue is locked for every change that also needs its project or more than one issue:
+// the project goes first, as when a sprint closes or a release changes. others are
+// projects that the change needs too. It returns the ID.
+func (s *Service) lockOrder(ctx context.Context, q *store.Q, a Actor, ref string, others ...string) (string, error) {
 	is, acc, err := s.issue(ctx, q, a, ref, canRead)
 	if err != nil {
 		return "", err
 	}
-	if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
+	if err := lockWork(ctx, q, acc.Project.WorkspaceID, append(others, is.ProjectID)...); err != nil {
 		return "", err
 	}
-	return is.ID, q.Lock(ctx, "projects", is.ProjectID)
+	now, err := projectOf(ctx, q, "issues", is.ID)
+	if err == nil && now != is.ProjectID {
+		// It moved before the lock, which is on the wrong project.
+		err = errStale
+	}
+	return is.ID, err
 }
 
 // DeleteIssue moves an issue and its subtasks to the trash. With permanent it
@@ -2136,6 +2147,10 @@ func (s *Service) DeleteIssue(ctx context.Context, a Actor, ref string, permanen
 		need := canWrite
 		if permanent {
 			need = canManage
+		}
+		ref, err := s.lockOrder(ctx, q, a, ref)
+		if err != nil {
+			return err
 		}
 		is, acc, err := s.anyIssue(ctx, q, a, ref, need)
 		if err != nil {
@@ -2200,6 +2215,9 @@ func (s *Service) RestoreIssue(ctx context.Context, a Actor, ref string) (Issue,
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var acc projectAccess
 		var err error
+		if ref, err = s.lockOrder(ctx, q, a, ref); err != nil {
+			return err
+		}
 		if is, acc, err = s.anyIssue(ctx, q, a, ref, canWrite); err != nil || is.DeletedAt == nil {
 			return err
 		}

@@ -132,6 +132,10 @@ func (s *Service) DeleteGitAccount(ctx context.Context, a Actor, id string) erro
 		if err != nil {
 			return err
 		}
+		// Whoever connects one of its repositories shares the workspace.
+		if err := q.Lock(ctx, "workspaces", account.WorkspaceID); err != nil {
+			return err
+		}
 		if err := s.audit(ctx, q, a, "git.account_removed", "git_account", id, map[string]any{"name": account.Name, "kind": account.Kind, "workspace_id": account.WorkspaceID}); err != nil {
 			return err
 		}
@@ -254,6 +258,9 @@ func (s *Service) FinishGitApp(ctx context.Context, a Actor, state, code, cookie
 // longer works or was never installed.
 func (s *Service) addGitApp(ctx context.Context, q *store.Q, a Actor, st gitAppState, app github.NewApp) error {
 	if _, err := s.workspaceRole(ctx, q, a, st.Workspace, canManage); err != nil {
+		return err
+	}
+	if err := q.Lock(ctx, "workspaces", st.Workspace); err != nil {
 		return err
 	}
 	var old []struct {
@@ -387,6 +394,9 @@ func (s *Service) AddGitToken(ctx context.Context, a Actor, workspaceID string, 
 	id, now := store.NewID(), s.clock().UnixMilli()
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canManage); err != nil {
+			return err
+		}
+		if err := q.Lock(ctx, "workspaces", workspaceID); err != nil {
 			return err
 		}
 		if err := q.Insert(ctx, "git_accounts", "id, workspace_id, kind, external_id, name, secret, state, state_at, expires_at, created_by, created_at",
@@ -557,6 +567,9 @@ func (s *Service) checkGitAccount(ctx context.Context, id string, again bool) (s
 		return state, err
 	}
 	return state, s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := q.Lock(ctx, "workspaces", account.WorkspaceID); err != nil {
+			return err
+		}
 		if err := s.adoptRepos(ctx, q, account, repos); err != nil {
 			return err
 		}
@@ -1010,6 +1023,9 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 		if err != nil {
 			return err
 		}
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
+			return err
+		}
 		opened, err := repoStatus(ctx, q, projectID, deref(in.OpenedStatusID))
 		if err != nil {
 			return err
@@ -1125,7 +1141,7 @@ func (s *Service) UpdateProjectRepo(ctx context.Context, a Actor, id string, in 
 	}
 	var out ProjectRepo
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
-		if err := q.Lock(ctx, "project_repos", id); err != nil {
+		if err := lockWork(ctx, q, workspaceID, was.ProjectID); err != nil {
 			return err
 		}
 		now, workspaceID, err := s.managedRepo(ctx, q, a, id, true)
@@ -1217,6 +1233,9 @@ func (s *Service) DisconnectProjectRepo(ctx context.Context, a Actor, id string)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		repo, workspaceID, err := s.managedRepo(ctx, q, a, id, false)
 		if err != nil {
+			return err
+		}
+		if err := lockWork(ctx, q, workspaceID, repo.ProjectID); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE project_repos SET enabled = FALSE, past = CASE WHEN past = 'done' THEN past ELSE 'off' END WHERE id = ?`, id); err != nil {

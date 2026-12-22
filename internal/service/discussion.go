@@ -1280,6 +1280,10 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var from projectAccess
 		var err error
+		// Also keeps the statuses, types and fields as they are until the end.
+		if ref, err = s.lockOrder(ctx, q, a, ref, in.ProjectID); err != nil {
+			return err
+		}
 		if is, from, err = s.issue(ctx, q, a, ref, canWrite); err != nil {
 			return err
 		}
@@ -1298,10 +1302,6 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 			if err := a.Person(); err != nil {
 				return err
 			}
-		}
-		// Keeps the statuses, types and fields as they are until the end.
-		if err := q.Lock(ctx, "projects", to.Project.ID); err != nil {
-			return err
 		}
 		t := transfer{from: from.Project, to: to.Project}
 		if err := q.Select(ctx, &t.statuses, `SELECT * FROM statuses WHERE project_id = ? ORDER BY rank`, t.to.ID); err != nil {

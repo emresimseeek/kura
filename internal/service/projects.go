@@ -489,6 +489,22 @@ func lockProject(ctx context.Context, q *store.Q, id string, others ...string) e
 	return nil
 }
 
+// lockWork makes changes to the issues, releases and sprints of projects in one
+// workspace go one after another in each project, and keeps the workspace as it is
+// until the transaction ends. Call it before anything in the projects is locked:
+// ARCHITECTURE.md has the order. It does not check access.
+func lockWork(ctx context.Context, q *store.Q, workspaceID string, projectIDs ...string) error {
+	if err := q.Share(ctx, "workspaces", workspaceID); err != nil {
+		return err
+	}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(projectIDs))) {
+		if err := q.Lock(ctx, "projects", id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in ProjectInput) (ProjectDetail, error) {
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		// Locked before it is read, because the update writes every column.
@@ -623,6 +639,9 @@ func (s *Service) disconnectLost(ctx context.Context, q *store.Q, p Project, saw
 
 func (s *Service) DeleteProject(ctx context.Context, a Actor, id string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
+		if err := lockProject(ctx, q, id); err != nil {
+			return err
+		}
 		acc, err := s.anyProject(ctx, q, a, id, canManage)
 		if err != nil {
 			return err

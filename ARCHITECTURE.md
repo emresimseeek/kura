@@ -170,7 +170,18 @@ rules of `Normalize`. Matches are parts of a text and never markup.
 - IDs are UUIDv7 strings, timestamps are UTC milliseconds, calendar dates are
   `YYYY-MM-DD` text, fixed value sets are `TEXT` with a `CHECK`.
 - Where two writers could race, `Q.Lock` locks the row on PostgreSQL; SQLite
-  runs one writing transaction at a time.
+  runs one writing transaction at a time. So that nobody waits in a circle,
+  every transaction takes its locks in this order and leaves out what it does
+  not need:
+  1. The workspace: shared (`Q.Share`) by whoever changes something inside it,
+     locked by changes that reach over several projects, such as members,
+     standards and settings. Several go by ID.
+  2. The project, several by ID: `lockWork`, or `lockProject` for its settings.
+     Releases, sprints, the order of issues and the numbers of new ones need it,
+     and so does an issue that changes its status, or more than one issue.
+     `lockOrder` and `issueToChange` take it before the issue.
+  3. Issues, several by ID, then releases. In the wiki the space, then the page.
+  4. Accounts of people.
 - Manual ordering uses a `rank` string (a fractional index), so a move updates
   one row.
 - Migrations only move forward. SQLite is backed up before they run.

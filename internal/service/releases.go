@@ -129,7 +129,7 @@ func (s *Service) release(ctx context.Context, q *store.Q, a Actor, id string, n
 		return Release{}, Project{}, err
 	}
 	if need > canRead {
-		if err := q.Lock(ctx, "projects", projectID); err != nil {
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return Release{}, Project{}, err
 		}
 	}
@@ -282,7 +282,7 @@ func (s *Service) CreateFilledRelease(ctx context.Context, a Actor, projectID st
 		if err != nil {
 			return err
 		}
-		if err := q.Lock(ctx, "projects", projectID); err != nil {
+		if err := lockWork(ctx, q, acc.Project.WorkspaceID, projectID); err != nil {
 			return err
 		}
 		filled, ships := len(in.Add) > 0 || in.AddDone, false
@@ -428,7 +428,7 @@ func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string,
 		}
 		// Two that come at the same time go one after another, so the second
 		// finds what the first made.
-		if err := q.Lock(ctx, "projects", projectID); err != nil {
+		if err := lockWork(ctx, q, p.WorkspaceID, projectID); err != nil {
 			return err
 		}
 		var r Release
