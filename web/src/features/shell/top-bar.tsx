@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, use } from "react";
 import { createPortal } from "react-dom";
 import type { Project } from "@/api/types";
+import { Actions } from "@/components/layout";
 import { ProjectIcon } from "@/components/project-icon";
 import { Line, Waiting } from "@/components/skeletons";
 import { useDocumentTitle } from "@/hooks/use-document-title";
@@ -118,7 +119,19 @@ export function TopBar({
           </nav>,
           slots.breadcrumb,
         )}
-      {slots.actions && actions && createPortal(actions, slots.actions)}
+      {slots.actions &&
+        actions &&
+        createPortal(
+          loading ? (
+            // Outside of the screen that waits, so it does not get this from there.
+            <Actions inert aria-hidden="true">
+              {actions}
+            </Actions>
+          ) : (
+            actions
+          ),
+          slots.actions,
+        )}
     </>
   );
 }

@@ -457,7 +457,7 @@ export function BoardSkeleton({
     return (
       <ColumnHeading status={status} className={className}>
         {create && (
-          <Actions className="text-muted-foreground">
+          <Actions inert aria-hidden="true" className="text-muted-foreground">
             {status.category === "done" && (
               <Button variant="ghost" size="icon-sm">
                 <Ellipsis aria-hidden="true" />
