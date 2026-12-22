@@ -32,7 +32,7 @@ export function TransferPanel({ workspace, projectId }: TransferPanelProps) {
     return <ErrorState error={projects.error} onRetry={() => void projects.refetch()} />;
   }
   return (
-    <div className="grid max-w-lg gap-8">
+    <div className="grid gap-8">
       <Export projects={projects.data} initial={projectId} />
       <WikiExport workspaceId={workspace.id} />
       <Import workspace={workspace} projects={projects.data} initial={projectId} />

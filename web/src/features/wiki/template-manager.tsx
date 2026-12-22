@@ -8,6 +8,7 @@ import { canManageWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
+import { Actions } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { TextField } from "@/components/text-field";
@@ -89,14 +90,14 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
                 <PageIcon icon={template.icon} />
                 <TemplateName template={template} fixed={canWrite && !canChange(template)} />
                 {canChange(template) && (
-                  <>
+                  <Actions>
                     <Button variant="ghost" size="sm" onClick={() => setEditing(template)}>
                       {t("common.edit")}
                     </Button>
                     <Button variant="ghost" size="sm" onClick={() => setRemoving(template)}>
                       {t("common.delete")}
                     </Button>
-                  </>
+                  </Actions>
                 )}
               </>
             )}

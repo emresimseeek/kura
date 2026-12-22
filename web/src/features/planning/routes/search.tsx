@@ -8,6 +8,7 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
+import { Toolbar } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -56,37 +57,39 @@ export default function SearchRoute() {
   return (
     <>
       <TopBar title={t("common.nav.search")} />
-      <search className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-        <Input
-          type="search"
-          autoFocus
-          className="min-w-0 flex-1 basis-56"
-          aria-label={t("common.search")}
-          placeholder={t("planning.search.placeholder")}
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-            change({ q: event.target.value.trim() || undefined });
-          }}
-        />
-        <Choice
-          label={t("planning.search.kind")}
-          value={kind ?? "all"}
-          onChange={(value) => change({ kind: value === "all" ? undefined : value })}
-          options={[
-            { value: "all", label: t("planning.search.allKinds") },
-            ...kinds.map((value) => ({ value, label: t(`planning.search.${value}`) })),
-          ]}
-        />
-        <Choice
-          label={t("planning.project")}
-          value={project?.id ?? "all"}
-          onChange={(value) => change({ project: value === "all" ? undefined : value })}
-          options={[
-            { value: "all", label: t("planning.search.allProjects") },
-            ...(projects.data ?? []).map((item) => ({ value: item.id, label: item.name })),
-          ]}
-        />
+      <search>
+        <Toolbar>
+          <Input
+            type="search"
+            autoFocus
+            className="min-w-0 flex-1 basis-56"
+            aria-label={t("common.search")}
+            placeholder={t("planning.search.placeholder")}
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value);
+              change({ q: event.target.value.trim() || undefined });
+            }}
+          />
+          <Choice
+            label={t("planning.search.kind")}
+            value={kind ?? "all"}
+            onChange={(value) => change({ kind: value === "all" ? undefined : value })}
+            options={[
+              { value: "all", label: t("planning.search.allKinds") },
+              ...kinds.map((value) => ({ value, label: t(`planning.search.${value}`) })),
+            ]}
+          />
+          <Choice
+            label={t("planning.project")}
+            value={project?.id ?? "all"}
+            onChange={(value) => change({ project: value === "all" ? undefined : value })}
+            options={[
+              { value: "all", label: t("planning.search.allProjects") },
+              ...(projects.data ?? []).map((item) => ({ value: item.id, label: item.name })),
+            ]}
+          />
+        </Toolbar>
       </search>
       {!q && (
         <EmptyState

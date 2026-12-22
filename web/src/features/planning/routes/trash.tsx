@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { GroupHeader } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { openIssue } from "@/features/issues";
@@ -83,7 +84,7 @@ export default function TrashRoute() {
         ({ heading, entries, Icon }) =>
           entries.length > 0 && (
             <section key={heading}>
-              <h2 className="border-b bg-muted/40 px-4 py-1 font-medium text-xs">{heading}</h2>
+              <GroupHeader title={heading} />
               <ul className="divide-y border-b">
                 {entries.map((entry) => (
                   <li key={entry.id} className="flex min-h-9 items-center gap-2 px-4 py-1">

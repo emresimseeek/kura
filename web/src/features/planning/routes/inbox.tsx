@@ -9,6 +9,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { Toolbar } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import { ListSkeleton } from "@/components/skeletons";
@@ -141,11 +142,34 @@ export default function InboxRoute() {
           )
         }
       />
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+      <Toolbar
+        end={
+          items.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost">
+                  {t("common.delete")}
+                  <ChevronDown aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={unreadItems.length === items.length}
+                  onSelect={() => setClearing("read")}
+                >
+                  {t("planning.inbox.deleteRead")}
+                </DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onSelect={() => setClearing("all")}>
+                  {t("planning.inbox.deleteAll")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
+        }
+      >
         <ToggleGroup
           type="single"
           variant="outline"
-          size="sm"
           spacing={0}
           value={unreadOnly ? "unread" : "all"}
           onValueChange={(next) => next && setUnreadOnly(next === "unread")}
@@ -154,7 +178,7 @@ export default function InboxRoute() {
           <ToggleGroupItem value="all">{t("planning.inbox.all")}</ToggleGroupItem>
           <ToggleGroupItem value="unread">{t("planning.inbox.unread")}</ToggleGroupItem>
         </ToggleGroup>
-        <Toggle variant="outline" size="sm" pressed={mentions} onPressedChange={setMentions}>
+        <Toggle variant="outline" pressed={mentions} onPressedChange={setMentions}>
           {t("planning.inbox.mentions")}
         </Toggle>
         {workspaces.length > 1 && (
@@ -168,28 +192,7 @@ export default function InboxRoute() {
             ]}
           />
         )}
-        {items.length > 0 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" className="ml-auto">
-                {t("common.delete")}
-                <ChevronDown aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                disabled={unreadItems.length === items.length}
-                onSelect={() => setClearing("read")}
-              >
-                {t("planning.inbox.deleteRead")}
-              </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={() => setClearing("all")}>
-                {t("planning.inbox.deleteAll")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
+      </Toolbar>
       {inbox.isPending && <ListSkeleton />}
       {inbox.isError && <ErrorState error={inbox.error} onRetry={() => void inbox.refetch()} />}
       {inbox.data && items.length === 0 && (
@@ -227,7 +230,7 @@ export default function InboxRoute() {
             <li
               key={item.id}
               data-notification={item.id}
-              className="group flex items-center gap-1 pr-2 hover:bg-muted/60"
+              className="group flex items-center gap-1 pr-4 hover:bg-muted/60"
             >
               <button
                 type="button"
@@ -266,6 +269,7 @@ export default function InboxRoute() {
                 {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
               </IconButton>
               <IconButton
+                edge="end"
                 label={t("planning.inbox.delete")}
                 shortcut="deleteNotification"
                 onClick={() => discard(item.id)}

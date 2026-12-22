@@ -8,6 +8,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { Actions } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { Button } from "@/components/ui/button";
@@ -109,7 +110,7 @@ export default function SprintsRoute() {
                   </div>
                   <IssueProgress done={sprint.done_count} total={sprint.issue_count} />
                   {writable && state !== "closed" && (
-                    <div className="flex items-center gap-1">
+                    <Actions>
                       {state === "planned" && (
                         <Button
                           variant="outline"
@@ -142,7 +143,7 @@ export default function SprintsRoute() {
                       >
                         <Trash2 aria-hidden="true" />
                       </IconButton>
-                    </div>
+                    </Actions>
                   )}
                 </>
               )}

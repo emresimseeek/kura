@@ -99,7 +99,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b px-3">
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b px-4">
         <h2 className="min-w-0 flex-1 truncate font-medium">{t("wiki.tree.title")}</h2>
         <Button variant="ghost" size="icon-sm" asChild>
           <a
@@ -112,12 +112,12 @@ export function PageTree({ currentId }: { currentId?: string }) {
           </a>
         </Button>
         {wiki.canWrite && (
-          <IconButton label={t("wiki.page.new")} onClick={() => setCreating(true)}>
+          <IconButton edge="end" label={t("wiki.page.new")} onClick={() => setCreating(true)}>
             <Plus aria-hidden="true" />
           </IconButton>
         )}
       </div>
-      <nav aria-label={t("wiki.tree.title")} className="min-h-0 flex-1 overflow-y-auto p-2">
+      <nav aria-label={t("wiki.tree.title")} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {pages.isPending && <ListSkeleton rows={6} className="divide-y-0" />}
         {pages.isError && <ErrorState error={pages.error} onRetry={() => void pages.refetch()} />}
         {pages.data?.length === 0 && (
@@ -156,7 +156,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
           </ul>
         </DndContext>
       </nav>
-      <div className="grid shrink-0 gap-2 border-t px-3 py-2">
+      <div className="grid shrink-0 gap-2 border-t px-4 py-2">
         {wiki.standardsOn && (
           <TreeOption
             label={t("standards.filter.pages")}
@@ -221,7 +221,7 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         }}
         {...drag.listeners}
         className={cn(
-          "group relative flex h-8 items-center gap-0.5 rounded-md pr-1 hover:bg-muted",
+          "group relative flex h-8 items-center gap-1 rounded-md pr-1 hover:bg-muted",
           page.id === currentId && "bg-muted font-medium",
           drag.isDragging && "opacity-50",
           zone === "inside" && "outline-2 outline-ring",

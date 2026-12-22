@@ -12,6 +12,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
+import { Actions } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { TextField } from "@/components/text-field";
@@ -103,7 +104,7 @@ export default function ReleasesRoute() {
                 </button>
                 <IssueProgress done={release.done_count} total={release.issue_count} />
                 {writable && (
-                  <div className="flex gap-1">
+                  <Actions>
                     <IconButton
                       label={t("planning.editNamed", { name: release.name })}
                       onClick={() => setOpen({ kind: "edit", release })}
@@ -116,7 +117,7 @@ export default function ReleasesRoute() {
                     >
                       <Trash2 aria-hidden="true" />
                     </IconButton>
-                  </div>
+                  </Actions>
                 )}
               </div>
               {shown && <ReleaseDetail release={release} />}

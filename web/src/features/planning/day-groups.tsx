@@ -1,5 +1,6 @@
 import { addDays } from "date-fns";
 import type { ReactNode } from "react";
+import { GroupHeader } from "@/components/layout";
 import { t } from "@/i18n";
 import { formatDay, toDay } from "@/lib/format";
 import { groupBy } from "./group";
@@ -24,7 +25,7 @@ export function DayGroups<Item>({
 }) {
   return [...groupBy(items, (item) => toDay(new Date(time(item))))].map(([day, group]) => (
     <section key={day}>
-      <h2 className="border-b bg-muted/40 px-4 py-1 font-medium text-xs">{dayName(day)}</h2>
+      <GroupHeader title={dayName(day)} />
       <ul className="divide-y border-b">{group.map(children)}</ul>
     </section>
   ));

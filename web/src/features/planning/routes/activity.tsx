@@ -6,6 +6,7 @@ import { useProjects } from "@/api/projects";
 import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
+import { Toolbar } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { TopBar, useWorkspace } from "@/features/shell";
@@ -35,7 +36,7 @@ export default function ActivityRoute() {
   return (
     <>
       <TopBar title={t("common.nav.activity")} />
-      <div className="flex items-center gap-2 border-b px-4 py-2">
+      <Toolbar>
         <Choice
           label={t("planning.project")}
           value={chosen ?? "all"}
@@ -45,7 +46,7 @@ export default function ActivityRoute() {
             ...(projects.data ?? []).map((item) => ({ value: item.id, label: item.name })),
           ]}
         />
-      </div>
+      </Toolbar>
       {activity.isPending && <ListSkeleton />}
       {activity.isError && (
         <ErrorState error={activity.error} onRetry={() => void activity.refetch()} />
