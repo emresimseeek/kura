@@ -355,6 +355,8 @@ function Board({
         onDrop={onDrop}
         cellName={cellName}
         renderOverlay={(issue) => <CardFace {...itemProps(issue)} />}
+        // Below the headings of the columns and above the bar for selected issues.
+        className="scroll-pt-15 scroll-pb-16"
       >
         {/* As wide as the area, or as the narrowest columns when they need more. */}
         <div className="flex min-h-full min-w-min flex-col">

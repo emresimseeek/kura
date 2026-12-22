@@ -30,7 +30,7 @@ interface IssueCardProps {
 }
 
 /** The usual height of a card in pixels, used until it is measured. */
-export const cardHeight = 92;
+export const cardHeight = 98;
 
 export const IssueCard = memo(function IssueCard(props: IssueCardProps) {
   const { item, link, moving } = useIssueDrag(props.issue, props.lookup.canWrite(props.issue));
@@ -62,28 +62,31 @@ export function CardFace({
     <div
       data-issue-item=""
       className={cn(
-        "group/card relative grid gap-1.5 rounded-lg border bg-card p-3 hover:border-foreground/20 active:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring",
+        "group/card relative grid gap-2 rounded-lg border bg-card p-3 hover:border-foreground/20 active:bg-muted/60 has-[a[data-issue]:focus-visible]:ring-2 has-[a[data-issue]:focus-visible]:ring-ring",
         open && "border-foreground/30 bg-muted/60",
         selected && "border-primary bg-primary/10 hover:border-primary",
       )}
     >
-      <div className="flex h-5 items-center gap-1.5">
+      <div className="flex h-5 items-center gap-2">
         {type && shown.has("type") && <IssueTypeIcon type={type} />}
         {shown.has("key") && (
           <span className="truncate text-muted-foreground text-xs tabular-nums">{issue.key}</span>
         )}
-        <span className="ml-auto flex items-center gap-1.5">
-          <Controls>
-            <Checkbox
-              checked={selected}
-              aria-label={t("issues.select", { key: issue.key })}
-              className="opacity-0 focus-visible:opacity-100 group-hover/card:opacity-100 data-checked:opacity-100 pointer-coarse:opacity-100"
-              onClick={(event) => {
-                event.preventDefault();
-                onSelect(issue.id, event.shiftKey);
-              }}
-            />
-          </Controls>
+        <span className="ml-auto flex items-center gap-2">
+          {link && (
+            // Not on the card that follows the pointer.
+            <Controls>
+              <Checkbox
+                checked={selected}
+                aria-label={t("issues.select", { key: issue.key })}
+                className="opacity-0 focus-visible:opacity-100 group-hover/card:opacity-100 data-checked:opacity-100 pointer-coarse:opacity-100"
+                onClick={(event) => {
+                  event.preventDefault();
+                  onSelect(issue.id, event.shiftKey);
+                }}
+              />
+            </Controls>
+          )}
           {shown.has("priority") && issue.priority !== "none" && (
             <PriorityIcon priority={issue.priority} />
           )}
