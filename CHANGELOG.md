@@ -20,6 +20,10 @@ All notable changes are listed here. The format follows
 - An issue shows when its agent has gone quiet and when it was last heard of, and the person who reported
   it is told once. "Start again" and "Take back" are beside it. A project chooses after how long that
   is, and whether an issue is taken back by itself.
+- "Needs you" in the sidebar lists what cannot go on without you, over all projects and with its number: questions
+  of agents, approvals, agents that did not start or have gone quiet, and issues with a status that waits for a person.
+  Each is answered or settled right there, and leaves only then. Which statuses wait for a person is set in the
+  project; an agent does not count as quiet there.
 - Agents can change a part of a page or description, by passages or by the section below a heading, and
   read only the outline or one section of a page. Nothing is changed when a passage or heading is not
   found or is there more than once.

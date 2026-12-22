@@ -1,0 +1,128 @@
+package service
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+// needs lists the reasons and titles of what waits for a.
+func (e *env) needs(a Actor) []string {
+	e.t.Helper()
+	got := must(e.NeedsYou(e.t.Context(), a, e.ws.ID))(e.t)
+	out := []string{}
+	for _, n := range got.Items {
+		if (n.Question != nil) != (n.Reason == "question") || n.Since == 0 {
+			e.t.Errorf("%s has the question %v since %d", n.Issue.Title, n.Question, n.Since)
+		}
+		out = append(out, n.Reason+" "+n.Issue.Title)
+	}
+	if got.Total != len(out) {
+		e.t.Errorf("%d of %d", len(out), got.Total)
+	}
+	return out
+}
+
+func (e *env) needsAre(a Actor, want ...string) {
+	e.t.Helper()
+	if got := e.needs(a); !slices.Equal(got, want) {
+		e.t.Errorf("for %s waits %q, want %q", a.Name, got, want)
+	}
+}
+
+func TestNeedsYou(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		review := e.p.status("In Review")
+		rep, mia, viewer := e.join("Rob Reporter", "member"), e.join("Mia Member", "member"), e.join("Vera Viewer", "viewer")
+		bot := e.agent(e.owner, "Bot")
+		make := func(a Actor, title, priority string, state string) string {
+			is := must(e.CreateIssue(ctx, a, e.p.ID, IssueInput{Title: &title, Priority: &priority}))(t)
+			if state != "" {
+				must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+				e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, state, is.ID)
+			}
+			return is.ID
+		}
+
+		// The owner of the agent and the reporter see what the agent needs.
+		asked := make(rep, "Asked", "none", agentWorking)
+		x := e.ask(bot, asked)
+		approval := make(rep, "Approval", "none", agentNeedsApproval)
+		make(rep, "Quiet", "low", agentQuiet)
+		make(rep, "Idle", "high", agentNotStarted)
+		make(rep, "Fine", "none", agentWorking)
+		// Nobody but agents had to do with this one.
+		alone := make(bot, "Alone", "none", agentQuiet)
+		looked := make(rep, "Looked at", "none", agentQuiet)
+		must(e.UpdateIssue(ctx, rep, looked, IssueInput{StatusID: &review}))(t)
+
+		e.needsAre(e.owner, "question Asked", "approval Approval", "not_started Idle", "quiet Quiet", "quiet Alone", "quiet Looked at")
+		e.needsAre(rep, "question Asked", "not_started Idle", "quiet Quiet", "quiet Alone", "quiet Looked at")
+		e.needsAre(mia, "quiet Alone")
+		e.needsAre(viewer)
+		e.needsAre(bot)
+
+		// A status that waits for a person takes the place of an agent that stopped.
+		st := must(e.UpdateStatus(ctx, e.owner, review, StatusInput{WaitsForPerson: ptr(true)}))(t)
+		if !st.WaitsForPerson {
+			t.Error("the mark is not saved")
+		}
+		must(e.UpdateIssue(ctx, rep, approval, IssueInput{StatusID: &review}))(t)
+		e.needsAre(e.owner, "question Asked", "approval Approval", "not_started Idle", "quiet Quiet", "quiet Alone")
+		e.needsAre(rep, "question Asked", "not_started Idle", "quiet Quiet", "quiet Alone", "status Looked at", "status Approval")
+		must(e.UpdateIssue(ctx, rep, looked, IssueInput{AssigneeID: &mia.UserID}))(t)
+		e.needsAre(mia, "quiet Alone", "status Looked at")
+
+		// Only what settles an entry takes it away.
+		must(e.AnswerQuestion(ctx, rep, x.ID, "SQLite"))(t)
+		must(e.TakeBackAgent(ctx, mia, alone))(t)
+		must(e.UpdateIssue(ctx, mia, looked, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		e.needsAre(mia)
+		e.needsAre(e.owner, "approval Approval", "not_started Idle", "quiet Quiet")
+
+		// Nothing comes from where the key does not reach, or from an archive.
+		atlas := e.project("Atlas", "ATL")
+		e.needsAre(e.key(e.owner, "", nil, atlas.ID))
+		e.needsAre(e.key(e.owner, "", []string{ScopeRead}, e.p.ID), "approval Approval", "not_started Idle", "quiet Quiet")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Archived: ptr(true)}))(t)
+		e.needsAre(e.owner)
+	})
+}
+
+func TestStatusThatWaits(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		review, done := e.p.status("In Review"), e.p.status("Done")
+		e.refused(skip(e.UpdateStatus(ctx, e.owner, done, StatusInput{WaitsForPerson: ptr(true)})), "invalid")
+		must(e.UpdateStatus(ctx, e.owner, review, StatusInput{WaitsForPerson: ptr(true)}))(t)
+		if st := must(e.UpdateStatus(ctx, e.owner, review, StatusInput{Name: ptr("Review")}))(t); !st.WaitsForPerson {
+			t.Error("another change takes the mark away")
+		}
+
+		// The agent has done its part, so it is not quiet, however long that takes.
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("Work", IssueInput{})
+		must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: &review}))(t)
+		e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, is.ID)
+		at := time.Now()
+		e.ok(e.MarkQuietAgents(ctx, at.Add(24*time.Hour)))
+		if got := e.state(is.ID); got != agentWorking {
+			t.Errorf("while a person looks at it the agent is %s", got)
+		}
+		// Back at work it has the whole time again.
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: ptr(e.p.status("In Progress"))}))(t)
+		e.ok(e.MarkQuietAgents(ctx, at.Add(30*time.Minute)))
+		if got := e.state(is.ID); got != agentWorking {
+			t.Errorf("just sent back the agent is %s", got)
+		}
+		e.ok(e.MarkQuietAgents(ctx, at.Add(2*time.Hour)))
+		if got := e.state(is.ID); got != agentQuiet {
+			t.Errorf("two hours later the agent is %s", got)
+		}
+		if st := must(e.UpdateStatus(ctx, e.owner, review, StatusInput{Category: ptr("done")}))(t); st.WaitsForPerson {
+			t.Error("a done status waits for a person")
+		}
+	})
+}

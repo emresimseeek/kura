@@ -181,7 +181,7 @@ export const issues: Translation<typeof english> = {
   "needs.group.stopped": "Duran agent'lar",
   "needs.group.status": "Bir kişiyi bekleyenler",
   "needs.question": "{name} soruyor",
-  "needs.approval": "{name} henüz başlayamaz",
+  "needs.approval": "{name} onay bekliyor",
   "needs.not_started": "{name} başlamadı",
   "needs.quiet": "{name}: son haber {when}",
   "needs.open": "Aç",

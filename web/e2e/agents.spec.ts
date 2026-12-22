@@ -171,3 +171,32 @@ test("a person answers the question of an agent, which then goes on", async ({ p
   await expect(question).toHaveCount(0);
   await expect(page.getByText("Three thin ones")).toBeVisible();
 });
+
+test("what waits for a person stands under Needs you until it is settled", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const title = `Paint the door of ${project.key}`;
+  const { id, key } = await api.createIssue(project, title);
+  const detail = await api.get<{ statuses: { id: string; name: string }[] }>(
+    `/projects/${project.id}`,
+  );
+  const status = (name: string) => detail.statuses.find((item) => item.name === name)?.id;
+  await page.goto(`/w/${slug}/needs-you`);
+  await expect(page.getByRole("heading", { name: "Needs you" })).toBeVisible();
+
+  // It comes and goes by itself on the open screen.
+  await api.patch(`/statuses/${status("In Review")}`, { waits_for_person: true });
+  await api.patch(`/issues/${id}`, { status_id: status("In Review") });
+  const row = page.getByRole("main").getByRole("listitem").filter({ hasText: title });
+  await expect(row).toContainText("In Review");
+  await expect(
+    page.getByRole("link", { name: /^Needs you \d+ issues? waits? for you/ }),
+  ).toBeVisible();
+  await row.getByRole("button", { name: "Open" }).click();
+  await expect(page.getByRole("complementary", { name: new RegExp(key) })).toBeVisible();
+  await expect(row).toBeVisible();
+  await api.patch(`/issues/${id}`, { status_id: status("Done") });
+  await expect(row).toHaveCount(0);
+});

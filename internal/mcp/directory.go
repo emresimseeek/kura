@@ -32,6 +32,7 @@ type named struct {
 	Type     string `json:"type,omitempty"`
 	Role     string `json:"role,omitempty"`
 	Options  any    `json:"options,omitempty"`
+	Waits    bool   `json:"waits_for_person,omitempty"`
 	Required bool   `json:"required,omitempty"`
 	// What is asked for on tasks of a type, only while something is.
 	Sections []string `json:"required_sections,omitempty"`
@@ -84,7 +85,7 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 	names := map[string]string{}
 	for _, s := range d.Statuses {
 		names[s.ID] = s.Name
-		out.Statuses = append(out.Statuses, named{ID: s.ID, Name: s.Name, Category: s.Category})
+		out.Statuses = append(out.Statuses, named{ID: s.ID, Name: s.Name, Category: s.Category, Waits: s.WaitsForPerson})
 	}
 	for _, t := range d.Transitions {
 		v := transition{From: names[deref(t.FromStatusID)], To: names[t.ToStatusID]}

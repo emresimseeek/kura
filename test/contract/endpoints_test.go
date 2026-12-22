@@ -104,6 +104,7 @@ var endpoints = []endpoint{
 	{method: "DELETE", path: "/workspaces/{id}", area: workspace, level: own,
 		except: also(except(notFound, limitedHere, limitedThere), notFound|sessionRequired, agentKey, weakAgent)},
 	{method: "GET", path: "/workspaces/{id}/home", area: workspace, answer: "Home"},
+	{method: "GET", path: "/workspaces/{id}/needs-you", area: workspace, answer: "NeedsYou"},
 	{method: "GET", path: "/workspaces/{id}/members", area: workspace, answer: "Member[]"},
 	{method: "PATCH", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage, answer: "Member"},
 	{method: "DELETE", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage},

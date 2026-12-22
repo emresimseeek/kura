@@ -181,7 +181,7 @@ export const issues = {
   "needs.group.stopped": "Idle agents",
   "needs.group.status": "Waiting for a person",
   "needs.question": "{name} asks",
-  "needs.approval": "{name} may not start yet",
+  "needs.approval": "{name} waits for approval",
   "needs.not_started": "{name} did not start",
   "needs.quiet": "{name} was last heard of {when}",
   "needs.open": "Open",

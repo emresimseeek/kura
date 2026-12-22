@@ -262,6 +262,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | GET, POST `/workspaces` | `{name, slug?}` | Workspace[] |
 | PATCH, DELETE `/workspaces/{id}` | `{name, slug, description, standards_enabled, dates_required}` | Workspace |
 | GET `/workspaces/{id}/home` | | Home |
+| GET `/workspaces/{id}/needs-you` | | NeedsYou |
 | GET `/workspaces/{id}/members` | | Member[] |
 | PATCH, DELETE `/workspaces/{id}/members/{user_id}` | `{role, limited, project_ids}` | Member |
 | GET `/workspaces/{id}/people` | | Person[] |
@@ -280,6 +281,7 @@ Workspace = {id, slug, name, description, standards_enabled: boolean, dates_from
 Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at}
 Invitation = {id, email, role, limited: boolean, project_ids: string[], invited_by, expires_at, created_at}
 Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: {event, title, key?}[]}
+NeedsYou = {total: number, items: {reason: "question"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
 
@@ -300,6 +302,14 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   that are overdue or whose start or due date is in the week, by due date, at most 50. `next` has the
   others, at most 10: status category `in_progress` first, then `todo`, then `backlog`; within them by
   due date, priority and rank. `activity` is the first 20 entries of `/activity`.
+- `needs-you` has the open issues that cannot go on without the caller, each once with the first `reason` that holds:
+  the agent has an open `question`; it waits for `approval` by the caller, its owner; the issue has a `status` with
+  `waits_for_person`; the agent has `not_started` or is `quiet`. Only a change that settles it takes an issue out of the list.
+  - It is for the assignee and the reporter of the issue, and for the owner of the agent except with the reason `status`. When neither
+    assignee nor reporter is a person who can change the issue, it is for everybody who can. Whoever can only read a project gets nothing from
+    it, and an agent gets an empty list.
+  - Questions come first, then approvals, stopped agents and statuses; within them the most urgent and then the one that has waited longest,
+    `since` a timestamp. `items` holds the first 100, `total` counts all. `question` is there with that reason only.
 - An agent belongs to the person who created it. Its owner or a workspace manager can
   change its role (`member`, `viewer`) or remove it; only the owner can rename it and use
   its keys.
@@ -325,8 +335,8 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 | GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, release_auto, agent_text, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
-| POST `/projects/{id}/statuses` | `{name, category, color, icon}` | Status |
-| PATCH, DELETE `/statuses/{id}` | `{name, category, color, icon, after_id}`; DELETE `?move_to=` | Status |
+| POST `/projects/{id}/statuses` | `{name, category, color, icon, waits_for_person}` | Status |
+| PATCH, DELETE `/statuses/{id}` | `{name, category, color, icon, waits_for_person, after_id}`; DELETE `?move_to=` | Status |
 | POST `/projects/{id}/types`, PATCH, DELETE `/types/{id}` | `{name, icon, level, after_id}`; DELETE `?move_to=` | IssueType |
 | PUT `/projects/{id}/transitions` | `[{from_status_id, to_status_id, min_role}]` | Transition[] |
 | POST `/projects/{id}/fields`, PATCH, DELETE `/fields/{id}` | `{name, type, options, hidden_options, default_value, required, after_id}` | CustomField |
@@ -354,7 +364,8 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
   it: with an API key it is 403 `session_required`, on creating a project too.
-- `waits_for_person` marks a status whose issues need a person.
+- `waits_for_person` marks a status whose issues need a person, such as a review. They are in `needs-you`, and their
+  agent does not become `quiet`. A status of the category `done` cannot have it.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
 - Moving a project needs manage on it and write in the other workspace. When an import credited
   other people with work in it, or in something moved into it since, it needs manage there as well
@@ -695,7 +706,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   changes the issue, written at most once a minute. After `agent_quiet_minutes` without one, `working`
   becomes `quiet`, `agent.quiet` is written, and the reporter is told, or the people who manage the
   project when no person reported it. The next sign makes it `working` again without a word.
-  `waiting` stays until the question is answered or taken back, and the time without a sign starts anew then.
+  `waiting` stays until the question is answered or taken back, and the time without a sign starts anew then. So it does when
+  the issue leaves a status that waits for a person.
 - An agent that needs a decision asks one question on the issue it has, with two to four ready answers
   (`options`, 200 characters each), up to 1,000 characters for the question and 4,000 for the `explanation`, both in Markdown.
   Its state becomes `waiting`, `agent.asked` is written, and those hear of it who are told about a quiet
@@ -1271,6 +1283,7 @@ What has no tool, and why:
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
 | Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |
 | Uploading files, import, export | Large contents do not belong into a tool call. A key can use the API |
+| `/workspaces/{id}/needs-you` | What waits there waits for people, not for an agent |
 | Start page, counts of incomplete work, addresses of an issue, wiki spaces | Other tools say the same: `list_tasks` with `total`, `list_activity`, `get_task`, `list_pages` |
 | `/public/*`, calendar feed, `/instance` | Made for browsers and calendars |
 

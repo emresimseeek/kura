@@ -167,6 +167,10 @@ var cases = map[string]func(x *env) request{
 		x.by.issue(x.t, x.proj, obj{"assignee_id": x.by.id, "due_date": "2020-01-01"})
 		return get(x.wsPath() + "/home")
 	},
+	"GET /workspaces/{id}/needs-you": func(x *env) request {
+		x.question(x.t)
+		return get(x.wsPath() + "/needs-you")
+	},
 	"GET /workspaces/{id}/people":   func(x *env) request { return get(x.wsPath() + "/people") },
 	"GET /workspaces/{id}/activity": func(x *env) request { x.issuePath(); return get(x.wsPath() + "/activity") },
 	"POST /workspaces/{id}/files": func(x *env) request {
