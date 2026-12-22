@@ -203,15 +203,16 @@ export function ReleaseHead({
         name={
           page ? (
             <span className="min-w-0">
-              <h1 className="break-words font-semibold text-lg">{release.name}</h1>
+              {/* As high as the line of the buttons, so that both have one center. */}
+              <h1 className="break-words py-1 font-semibold text-lg">{release.name}</h1>
               {title && <p className="break-words text-muted-foreground">{title}</p>}
             </span>
           ) : (
-            <h2 className="relative flex min-w-0 grow font-semibold text-lg">
+            <h2 className="relative flex min-w-0 grow py-1 font-semibold text-lg">
               <Link
                 to="/w/$slug/p/$projectKey/releases/$releaseId"
                 params={{ slug: workspace.slug, projectKey: project.key, releaseId: release.id }}
-                className="line-clamp-2 break-words rounded-sm pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                className="line-clamp-2 break-words rounded-sm pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {release.name}
               </Link>
@@ -345,7 +346,7 @@ function JoinsByItself() {
     <Link
       to="/settings/w/$slug/p/$projectKey/releases"
       params={{ slug: workspace.slug, projectKey: project.key }}
-      className="text-muted-foreground underline decoration-border underline-offset-4 hover:text-foreground"
+      className={factLinkClass}
     >
       {text}
     </Link>

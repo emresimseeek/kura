@@ -158,7 +158,7 @@ required sections are always the current ones of `template_id`.
 | `watchers` | id, user_id, issue_id / page_id, created_at |
 | `events` | id, workspace_id, project_id, issue_id / page_id, actor_id, api_key_id (no foreign key, so it outlives the key), via (`web`, `api`, `mcp`, `import`, `system`), kind, field, old_value, new_value, created_at |
 | `notifications` | id, user_id, event_id, topic (news of the same topic replaces an unread entry; null = never), mail_waits (not mailed yet), read_at, created_at |
-| `notification_mails` | (user_id, subject_id) PK, mail_at. When someone was last mailed about an issue or page, or will be next |
+| `notification_mails` | (user_id, subject_id) PK, mail_at. When someone was last mailed about an issue, a page or a project as a whole, or will be next |
 | `notification_settings` | user_id (PK), email, kinds, due_reminder_minutes |
 | `notification_rules` | (user_id, workspace_id) PK, enabled, email, project_ids (JSON, null = all) |
 
@@ -177,11 +177,13 @@ thing is renamed.
 |---|---|
 | `git_accounts` | id, workspace_id, kind (`app`, `token`), external_id, name, app_id, app_client_id, app_slug, installation_id (null until the app is installed), secret (encrypted: the key of the app, or the token), message_secret (encrypted, null when no messages are accepted), messages (whether GitHub was told to send them), state (`pending`, `ok`, `expired`, `no_access`, `paused`), state_at, expires_at, warned_at, last_message_at, created_by, created_at |
 | `git_repos` | id, workspace_id, account_id (null once the account is disconnected), external_id, name, private, default_branch, branch (null follows the default one), head, build_state (`running`, `passed`, `failed`), build_url, state (`ok`, `no_access`), etags (JSON), pulls_until, read_at, listed_at, next_read_at, asked_at, locked_until, failures, failing_since, last_error, last_message_at, created_at; unique (workspace_id, external_id) |
+| `git_repo_names` | (workspace_id, name) PK, repo_id. Former names, in lower case, so that old addresses still find it |
 | `project_repos` | id, project_id, repo_id, enabled, known_until, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, follows_issues, issues_from, issues_choice (JSON), issues_past (as past), issues_done, issues_total, issues_until, comments_until, issues_listed_at, created_by, created_at; unique (project_id, repo_id) |
 | `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
-| `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, unreleased, created_at; unique (repo_id, number) and (repo_id, sha) |
+| `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, created_at; unique (repo_id, number) and (repo_id, sha) |
 | `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), due (`opened`, `merged`: the movement that is still to come), refused, removed, created_by, created_at |
 | `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
+| `unreleased_changes` | (project_repo_id, change_id) PK. What is on the branch and in no final release yet, by connection, because one can follow releases and another one tags |
 | `git_people` | (repo_id, external_id) PK, login, writes (whether they may write to the repository), checked_at |
 | `git_issues` | id, project_repo_id, external_id, number, url, place (`coming`, `waiting`, `taken`, `declined`, `duplicate`), issue_id, duplicate_of, follows, title, body, revision, accepted_revision, title_from, text_from (`github`, `own`), author, author_external_id, bot, outside, labels (JSON), milestone, type_name, assignees (JSON), parent_number, parent_used, state (`open`, `closed`), state_reason, closed_at, state_used, refused, gone (`deleted`, `moved`, `hidden`), gone_at, look, comments_read_at, decided_by, decided_at, changed_at, created_at; unique (project_repo_id, external_id) and issue_id |
 | `git_comments` | id, git_issue_id, external_id, url, place (`waiting`, `taken`, `declined`), comment_id, waiting_body, digest, revision, author, author_external_id, bot, outside, decided_by, decided_at, changed_at, created_at; unique (git_issue_id, external_id) |
@@ -202,8 +204,8 @@ thing is renamed.
 - `created_at` of `git_changes` is when the pull request was opened or the commit was made.
 - A release that was made for one at GitHub has the same `created_at` as its row in `git_releases`. That tells
   it from one that somebody planned here.
-- `etags` also has the question that they answer: the connections, the branch and what its code was counted from.
-  `code` there is how the list since the last release ended, as in `git_releases`.
+- `etags` also has the question that they answer: the connections, the branch and, for each connection, what its
+  code was counted from. `code` there is how the list since the last release ended, as in `git_releases`.
 - A repository gives its issues to one project, enforced by a partial unique index. `issues_from` is since when it follows them;
   one opened before comes only when `issues_choice` has it. `issues_until` and `comments_until` say up to which change
   everything was read, and `issues_listed_at` when the complete list was, which finds what is gone.
@@ -219,7 +221,8 @@ thing is renamed.
   text at GitHub, by which a change is noticed.
 - `look` asks for an issue alone in the next round: it may be gone, or it was away here. `comments_read_at` is null while all of its
   comments are still to be read.
-- `labels` and `state_used` are what was carried over last, so only what changed since is.
+- `labels` and `state_used` are what was carried over last, so only what changed since is. An issue whose closing would be refused
+  keeps the old `state_used` for half a minute, and is tried again then.
 - Texts of pull requests and commits are searched for keys of issues and never stored.
 - Access tokens of an app live for an hour, only in memory.
 

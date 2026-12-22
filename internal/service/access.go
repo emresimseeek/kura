@@ -78,8 +78,12 @@ func (a Actor) Person() error {
 // ended, or its account was disabled or deleted. It does not count as a use of
 // the session.
 func (s *Service) StillSignedIn(ctx context.Context, a Actor) error {
+	return stillSignedIn(ctx, s.DB.Q(), a)
+}
+
+func stillSignedIn(ctx context.Context, q *store.Q, a Actor) error {
 	var valid bool
-	if err := s.DB.Q().Get(ctx, &valid, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+	if err := q.Get(ctx, &valid, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = ? AND s.expires_at > ? AND u.disabled_at IS NULL)`, a.SessionID, store.Now()); err != nil {
 		return err
 	}

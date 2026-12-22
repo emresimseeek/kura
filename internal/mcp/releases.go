@@ -59,19 +59,26 @@ type changedRelease struct {
 	Note     string `json:"note,omitempty"`
 }
 
-// published is the answer to a release that came out here.
-func (c *call) published(ctx context.Context, r service.Release, first bool, skipped []string) (any, error) {
-	out := changedRelease{release: releaseView(r), Published: &first, Skipped: skipped}
+// published is the answer to a release that came out. date is the one that was asked for.
+func (c *call) published(ctx context.Context, r service.PublishedRelease, date string) (any, error) {
+	out := changedRelease{release: releaseView(r.Release), Published: &r.Published, Skipped: r.Skipped}
 	if r.Git != nil && !r.Git.Draft && !r.Git.Gone {
+		if date != "" && date != deref(r.ReleaseDate) {
+			out.Note = "release_date was left out, because a version that is on GitHub has the date from there."
+		}
 		return out, nil
 	}
 	repos, err := c.repos(ctx, r.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(repos, func(pr service.ProjectRepo) bool { return pr.FollowsReleases }) {
+	if i := slices.IndexFunc(repos, func(r service.ProjectRepo) bool { return r.FollowsReleases }); i >= 0 {
 		out.OnGitHub = new(false)
-		out.Note = "This version is not on GitHub, as far as Kura has seen. Kura looks there every 5 minutes and publishes nothing itself."
+		looks := "Kura looks there every 5 minutes"
+		if !beingRead(repos[i]) {
+			looks = "Kura cannot look there at the moment"
+		}
+		out.Note = "This version is not on GitHub, as far as Kura has seen. " + looks + " and publishes nothing itself."
 	}
 	return out, nil
 }
@@ -244,7 +251,7 @@ func (t *toolset) releases() {
 		releaseTasks
 		MoveOpenTo string `json:"move_open_to,omitempty" jsonschema:"planned release for unfinished tasks, or none; absent keeps them"`
 	}
-	add(t, "publish_release", changes, "Mark a version as released right after it shipped: finds or makes the release, adds tasks, writes notes, sets the date and tells webhooks. Calling it again changes nothing.",
+	add(t, "publish_release", changes, "Mark a version as released right after it shipped: finds or makes the release, adds tasks, writes notes, sets the date and tells webhooks. Can be repeated, also when GitHub was first.",
 		func(ctx context.Context, c *call, in publish) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -264,74 +271,24 @@ func (t *toolset) releases() {
 					break
 				}
 			}
-			if known == nil {
-				// GitHub can have it under a tag of the same version.
-				id, err := c.s.NamedRelease(ctx, c.a, p.ID, in.Release)
-				if err != nil {
-					return nil, err
-				}
-				if i := slices.IndexFunc(all, func(r service.Release) bool { return r.ID == id }); i >= 0 {
-					known = &all[i]
-				}
-			}
 			if known != nil {
 				in.Release = known.Name
 			}
-			if in.MoveOpenTo != "" && (known == nil || known.State == "planned") {
-				return c.shipAndMove(ctx, p, known, in.Release, in.MoveOpenTo, service.ReleaseInput{Notes: in.Notes, ReleaseDate: in.Date}, in.releaseTasks)
+			openTo := in.MoveOpenTo
+			if strings.EqualFold(openTo, "none") {
+				openTo = "none"
+			} else if openTo != "" {
+				next, err := c.release(ctx, p.ID, openTo)
+				if err != nil {
+					return nil, err
+				}
+				openTo = next.ID
 			}
 			out, err := c.s.PublishRelease(ctx, c.a, p.ID, service.PublishInput{Name: in.Release, Notes: in.Notes, IssueKeys: in.Add,
-				ReleaseDate: in.Date, IncludeDone: in.AddDone})
+				ReleaseDate: in.Date, IncludeDone: in.AddDone, MoveOpenTo: openTo})
 			if err != nil {
 				return nil, err
 			}
-			return c.published(ctx, out.Release, out.Published, out.Skipped)
+			return c.published(ctx, out, deref(in.Date))
 		})
-}
-
-// shipAndMove publishes a release and moves what is open to another one. The
-// service has no single step for all of it. The release itself comes last, so
-// that a refusal before it leaves a planned release, and trying again works.
-func (c *call) shipAndMove(ctx context.Context, p service.Project, r *service.Release, name, openTo string, change service.ReleaseInput, tasks releaseTasks) (any, error) {
-	if strings.EqualFold(openTo, "none") {
-		openTo = "none"
-	} else {
-		next, err := c.release(ctx, p.ID, openTo)
-		if err != nil {
-			return nil, err
-		}
-		if next.State != "planned" || (r != nil && next.ID == r.ID) {
-			return nil, refuse("move_open_to must be another planned release")
-		}
-		openTo = next.ID
-	}
-	var id string
-	if r == nil {
-		change.Name = &name
-		made, err := c.s.CreateRelease(ctx, c.a, p.ID, change)
-		if err != nil {
-			return nil, err
-		}
-		id = made.ID
-	} else {
-		id = r.ID
-		if change != (service.ReleaseInput{}) {
-			if _, err := c.s.UpdateRelease(ctx, c.a, id, change); err != nil {
-				return nil, err
-			}
-		}
-	}
-	var skipped []string
-	if len(tasks.Add) > 0 || tasks.AddDone {
-		changed, err := c.s.SetReleaseIssues(ctx, c.a, id, service.ReleaseIssuesInput{Add: tasks.Add, AddDone: tasks.AddDone})
-		if err != nil {
-			return nil, err
-		}
-		skipped = changed.Skipped
-	}
-	out, err := c.s.ShipRelease(ctx, c.a, id, openTo)
-	if err != nil {
-		return nil, err
-	}
-	return c.published(ctx, out, true, skipped)
 }

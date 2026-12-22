@@ -561,3 +561,27 @@ func TestAskQuestion(t *testing.T) {
 		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"answer":"Green"`, "Both work")
 	})
 }
+
+// A letter that only looks like another one makes another address, so work does not go
+// to the wrong person.
+func TestPersonByEmail(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		member := func(email string) string {
+			u := must(w.AddUser(ctx, "Sam", email, "correct horse battery", false))(t)
+			must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, w.ws, u.ID))(t)
+			return u.ID
+		}
+		lookalike := member("\u017fam@example.com")
+		c := &call{s: w.Service, a: w.owner}
+		if id, err := c.person(ctx, w.ws, "sam@example.com"); err == nil {
+			t.Errorf("sam@example.com is %s", id)
+		}
+		sam := member("sam@example.com")
+		for ref, want := range map[string]string{" SAM@example.com": sam, "\u017fam@example.com": lookalike} {
+			if id := must(c.person(ctx, w.ws, ref))(t); id != want {
+				t.Errorf("%+q is %s, want %s", ref, id, want)
+			}
+		}
+	})
+}

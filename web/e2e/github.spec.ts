@@ -114,10 +114,31 @@ test("connects GitHub, takes over its releases and issues, and decides about tho
   await page.getByRole("option", { name: new RegExp(rounding.key) }).click();
   await expect(change.getByRole("link", { name: rounding.key })).toBeVisible();
 
+  // One of the rows ends with two issues, and the authors stand below each other all the same.
+  const authors = page.getByText(/^(ada|lin)$/);
+  const ends = await authors.evaluateAll((all) =>
+    all.map((author) => author.getBoundingClientRect().right.toFixed(1)),
+  );
+  expect(ends.length).toBeGreaterThan(2);
+  expect(new Set(ends).size).toBe(1);
+
   await page.getByRole("link", { name: "v1.1.0" }).click();
   await expect(page.getByRole("heading", { name: "v1.1.0", level: 1 })).toBeVisible();
-  await expect(page.getByRole("link", { name: "On GitHub", exact: true })).toBeVisible();
+  const there = page.getByRole("link", { name: "On GitHub", exact: true });
+  await expect(there).toBeVisible();
+  expect((await there.boundingBox())?.height).toBeGreaterThanOrEqual(24);
   await expect(page.getByText("Search finds products by their number.")).toBeVisible();
+
+  // The title at GitHub stands below the name and does not move it off the line of the buttons.
+  await expect(page.getByText("Find it by number", { exact: true })).toBeVisible();
+  const centers = await page.locator("[data-release-head]").evaluate((head) =>
+    [...head.querySelectorAll("h1, button")].map((part) => {
+      const { top, height } = part.getBoundingClientRect();
+      return Math.round(top + height / 2);
+    }),
+  );
+  expect(centers.length).toBeGreaterThan(1);
+  expect(new Set(centers).size).toBe(1);
 
   await page.goto(`/settings/w/${slug}/p/ROC/code`);
   await loaded(page);

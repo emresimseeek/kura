@@ -217,6 +217,7 @@ export const planning: Translation<typeof english> = {
   "release.noCode": "Kod yok",
   "release.plannedFor": "{name} için planlı",
   "release.comesWith": "{name} ile çıkıyor",
+  "release.cameWith": "{name} ile çıktı",
 
   "release.notes": "Release notları",
   "release.otherNotes": "GitHub'daki notlar farklı",
@@ -277,6 +278,7 @@ export const planning: Translation<typeof english> = {
   "inbox.reopened": "yeniden açıldı",
   "inbox.assigned": "atama yaptı",
   "inbox.status": "durumu değiştirdi",
+  "inbox.moved": "{count} issue pull request ile ilerledi",
   "inbox.approval": "onayını bekliyor",
   "inbox.quiet": "agent'ından ses çıkmıyor",
   "inbox.asked": "bir soru sordu",

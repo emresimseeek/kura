@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -70,6 +71,45 @@ func TestLockOrder(t *testing.T) {
 			}
 			if err := <-result; err != nil {
 				t.Errorf("%s: whoever waited: %v", c.name, err)
+			}
+		}
+	})
+}
+
+// The reader waits for a workspace without having anything in it, because whoever deletes
+// that takes the repository and its code along.
+func TestReaderWaitsForTheWorkspace(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		is := e.issue("One", IssueInput{})
+		for name, step := range map[string]func(repo *githubtest.Repo){
+			"a pull request": func(repo *githubtest.Repo) { repo.Open(githubtest.Pull{Title: is.Key + " Lists", Branch: "lists"}) },
+			"a commit":       func(repo *githubtest.Repo) { repo.Commit("main", "ada", is.Key+" Repair") },
+		} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			r.look()
+			step(repo)
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			result := make(chan error, 1)
+			err := e.DB.Tx(ctx, func(q *store.Q) error {
+				if err := q.Lock(ctx, "workspaces", e.ws.ID); err != nil {
+					return err
+				}
+				go func() { result <- e.ReadGitRepos(ctx) }()
+				if err := e.someoneWaits(ctx, result); err != nil {
+					return err
+				}
+				return q.Exec(ctx, `SELECT 1 FROM git_repos WHERE id = ? FOR UPDATE NOWAIT`, r.id)
+			})
+			if err != nil {
+				t.Errorf("%s: whoever has the workspace: %v", name, err)
+			}
+			if err := <-result; err != nil || len(r.load(is.ID).Code) != 1 {
+				t.Errorf("%s: the reader: %v", name, err)
 			}
 		}
 	})

@@ -13,6 +13,7 @@ import { Column, ScrollArea } from "@/components/layout";
 import { Allowed } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { releaseHead, useFocusNext, versionLink } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -41,7 +42,6 @@ import {
   versionRowClass,
 } from "../release-parts";
 import { ReleasesSkeleton } from "../skeletons";
-import { releaseHead, useFocusNext, versionLink } from "../use-focus-next";
 
 /** Few enough of each group that the versions before still begin on the first screen. */
 const first = 5;

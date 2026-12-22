@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -49,6 +50,8 @@ type Event struct {
 	// texts it changed when Field does not say so. Only webhooks tell them.
 	Ref   string   `db:"-" json:"-"`
 	Texts []string `db:"-" json:"-"`
+	// Issues are those that repository.moved counts. Whoever follows one hears of it.
+	Issues []string `db:"-" json:"-"`
 }
 
 // systemActor is for scheduled work.
@@ -208,6 +211,9 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
 	case kind == "assigned":
 		users = []string{*e.NewValue}
+	case e.Kind == "repository.moved":
+		err = q.SelectIn(ctx, &users, `SELECT user_id FROM watchers WHERE issue_id IN (?)
+			UNION SELECT assignee_id FROM issues WHERE id IN (?) AND assignee_id IS NOT NULL`, e.Issues, e.Issues)
 	default:
 		err = q.Select(ctx, &users, `SELECT user_id FROM watchers WHERE issue_id = ? OR page_id = ?
 			UNION SELECT assignee_id FROM issues WHERE id = ? AND assignee_id IS NOT NULL`, e.IssueID, e.PageID, e.IssueID)
@@ -229,7 +235,7 @@ func (e Event) notificationKind() string {
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
-	case e.Field == "status_id":
+	case e.Field == "status_id", e.Kind == "repository.moved":
 		return "status"
 	case e.Kind == "issue.due", e.Kind == "issue.overdue":
 		return "due"
@@ -248,12 +254,9 @@ func (e Event) topic() *string {
 	return optional(kind + ":" + e.subject() + ":" + e.Ref + ":" + deref(e.ActorID))
 }
 
-// subject is the ID of the issue or page that e is about.
+// subject is the ID of the issue or page that e is about, or else of the project.
 func (e Event) subject() string {
-	if e.IssueID != nil {
-		return *e.IssueID
-	}
-	return deref(e.PageID)
+	return cmp.Or(deref(e.IssueID), deref(e.PageID), deref(e.ProjectID))
 }
 
 // recipient is someone with the settings that decide what reaches them.
@@ -341,7 +344,7 @@ func addNotification(ctx context.Context, q *store.Q, e Event, userID string, ma
 const mailPause = time.Hour
 
 // plannedMail is the payload of a job of kind "notifications": a mail to one
-// person about what waits for them on one issue or page.
+// person about what waits for them on one issue or page, or on a project as a whole.
 type plannedMail struct {
 	UserID    string `json:"user_id"`
 	SubjectID string `json:"subject_id"`
@@ -378,16 +381,18 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 			Event
 			NotificationID string `db:"notification_id"`
 			Title          string `db:"title"`
-			Key            string `db:"issue_key"`
+			Key            string `db:"subject_key"`
+			Slug           string `db:"slug"`
 		}
-		if err := q.Select(ctx, &waiting, `SELECT e.*, n.id AS notification_id, COALESCE(i.title, pg.title) AS title,
-				COALESCE(p.key || '-' || i.number, '') AS issue_key `+notificationJoins+`
-			WHERE n.user_id = ? AND n.mail_waits AND n.read_at IS NULL AND (e.issue_id = ? OR e.page_id = ?) AND (`+notificationVisible+`) ORDER BY n.id`,
-			n.UserID, n.SubjectID, n.SubjectID); err != nil {
+		if err := q.Select(ctx, &waiting, `SELECT e.*, n.id AS notification_id, `+notificationSubject+`,
+				(SELECT slug FROM workspaces WHERE id = e.workspace_id) AS slug `+notificationJoins+`
+			WHERE n.user_id = ? AND n.mail_waits AND n.read_at IS NULL AND (e.issue_id = ? OR e.page_id = ? OR (e.kind = 'repository.moved' AND e.project_id = ?))
+			AND (`+notificationVisible+`) ORDER BY n.id`, n.UserID, n.SubjectID, n.SubjectID, n.SubjectID); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `UPDATE notifications SET mail_waits = FALSE WHERE id IN (SELECT id FROM notifications WHERE user_id = ? AND mail_waits
-			AND event_id IN (SELECT id FROM events WHERE issue_id = ? OR page_id = ?)`+skipLocked(q)+`)`, n.UserID, n.SubjectID, n.SubjectID); err != nil {
+			AND event_id IN (SELECT id FROM events WHERE issue_id = ? OR page_id = ? OR (kind = 'repository.moved' AND project_id = ?))`+skipLocked(q)+`)`,
+			n.UserID, n.SubjectID, n.SubjectID, n.SubjectID); err != nil {
 			return err
 		}
 		var to recipient
@@ -414,22 +419,26 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 			// Nothing is sent, so the next news need not wait.
 			return q.Exec(ctx, `DELETE FROM notification_mails WHERE user_id = ? AND subject_id = ? AND mail_at <= ?`, n.UserID, n.SubjectID, store.Now())
 		}
-		title, path := strings.TrimSpace(waiting[0].Key+" "+waiting[0].Title), "/p/"
-		if waiting[0].IssueID != nil {
-			path = "/i/"
+		first := waiting[0]
+		title, path := strings.TrimSpace(first.Key+" "+first.Title), "/p/"+n.SubjectID
+		switch {
+		case first.IssueID != nil:
+			path = "/i/" + n.SubjectID
+		case first.PageID == nil:
+			path = "/w/" + first.Slug + "/p/" + first.Key
 		}
 		return s.enqueue(ctx, q, "mail", Mail{To: *to.Address, Subject: title,
-			Text: strings.Join(reasons, "\n") + "\n\n" + title + "\n" + s.Cfg.BaseURL + path + n.SubjectID + "\n"})
+			Text: strings.Join(reasons, "\n") + "\n\n" + title + "\n" + s.Cfg.BaseURL + path + "\n"})
 	})
 }
 
 var mailReasons = map[string]map[string]string{
 	"en": {"assigned": "This was assigned to you.", "mentioned": "You were mentioned.", "commented": "There is a new comment.",
 		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue.", "quiet": "The agent on this has gone quiet.",
-		"asked": "The agent on this has a question and waits for the answer."},
+		"asked": "The agent on this has a question and waits for the answer.", "moved": "Pull requests moved many issues of this project."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
 		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti.", "quiet": "Bunun üzerindeki agent'tan ses çıkmıyor.",
-		"asked": "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor."},
+		"asked": "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor.", "moved": "Pull request'ler bu projede çok sayıda issue'nun durumunu değiştirdi."},
 }
 
 // mailReason says in one sentence why someone is mailed about e.
@@ -442,6 +451,8 @@ func (e Event) mailReason(locale string) string {
 		kind = "quiet"
 	case "agent.asked":
 		kind = "asked"
+	case "repository.moved":
+		kind = "moved"
 	}
 	reasons := mailReasons[locale]
 	if reasons == nil {

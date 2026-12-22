@@ -303,3 +303,30 @@ func TestNextRound(t *testing.T) {
 		}
 	}
 }
+
+func TestIsSettled(t *testing.T) {
+	start := time.UnixMilli(1_700_000_000_000)
+	commit := func(age time.Duration, merge bool, pulls ...github.PullRef) github.Commit {
+		return github.Commit{At: start.Add(-age), Merge: merge, Pulls: pulls}
+	}
+	pull := github.PullRef{Number: 1, Merged: true, Base: "main"}
+	for _, x := range []struct {
+		name    string
+		commits []github.Commit
+		want    bool
+	}{
+		{"nothing", nil, true},
+		{"squashed just now", []github.Commit{commit(time.Second, false)}, false},
+		{"squashed and named", []github.Commit{commit(time.Second, false, pull), commit(time.Hour, false)}, true},
+		{"named by one that is open", []github.Commit{commit(time.Second, false, github.PullRef{Number: 1, Base: "main"})}, false},
+		{"merged just now, and the commits behind it not named", []github.Commit{commit(time.Second, true, pull), commit(time.Hour, false)}, false},
+		{"merged just now, and all named", []github.Commit{commit(time.Second, true, pull), commit(time.Hour, false, pull)}, true},
+		{"alone for a while", []github.Commit{commit(gitSettles, false)}, true},
+		{"made during the round", []github.Commit{commit(-time.Minute, false)}, false},
+		{"a date far ahead", []github.Commit{commit(-time.Hour, false)}, true},
+	} {
+		if got := isSettled(x.commits, "main", start); got != x.want {
+			t.Errorf("%s: got %v", x.name, got)
+		}
+	}
+}

@@ -37,6 +37,10 @@ type Release struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// TagLost tells whether the tag of a draft is one that GitHub made up. It does that when
+// a program changes a draft without naming the tag, and also forgets the one that it had.
+func (r Release) TagLost() bool { return r.Draft && lostTag.MatchString(r.Tag) }
+
 // Changed is when the release was changed last, as far as GitHub tells.
 func (r Release) Changed() time.Time {
 	out := r.CreatedAt

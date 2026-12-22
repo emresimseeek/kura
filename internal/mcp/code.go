@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/github"
@@ -101,12 +103,21 @@ func (c *call) added(ctx context.Context, u service.IssueURL) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range repos {
-		if strings.EqualFold(r.Name, at.Repo) {
-			out.Note = "Kura has not seen this at GitHub yet and looks for it now. get_task with include code shows what it found."
-		}
-	}
+	out.Note = unseen(repos, at.Repo)
 	return out, nil
+}
+
+// unseen says what becomes of an address that Kura knows nothing about yet.
+func unseen(repos []service.ProjectRepo, name string) string {
+	i := slices.IndexFunc(repos, func(r service.ProjectRepo) bool { return strings.EqualFold(r.Name, name) })
+	switch {
+	case i < 0:
+		return ""
+	case !beingRead(repos[i]):
+		return "Kura cannot read this repository at the moment. Tell it with update_task_link when the state of a pull request changes."
+	}
+	return "Kura has not seen this at GitHub yet and looks for it now. get_task with include code shows what it found. " +
+		"A pull request from the fork of somebody who may not write there appears once it is merged."
 }
 
 // maxReleaseCode is how many changes of a release an answer has.
@@ -169,6 +180,9 @@ func releaseCodeView(code service.Code) *releaseCode {
 	out.Changes, out.Related = append(out.Changes, view(code.Changes)...), view(code.Related)
 	if code.State == "listed" && out.Total > maxReleaseCode {
 		out.Note = "Only the newest changes are here. compare_url shows all."
+	}
+	if n := len(code.Related); n > maxReleaseCode {
+		out.Note = strings.TrimSpace(fmt.Sprintf("%s related has %d of %d. get_task with include code shows those of one task.", out.Note, maxReleaseCode, n))
 	}
 	return out
 }

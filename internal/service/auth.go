@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/argon2"
 
@@ -110,8 +111,26 @@ func normalEmail(v string) (string, error) {
 	if err != nil || a.Name != "" || len(a.Address) > 254 || strings.ContainsAny(a.Address, " \t<>\"\\,;") {
 		return "", invalid("Enter a valid email address")
 	}
-	return strings.ToLower(a.Address), nil
+	email := lowerEmail(a.Address)
+	if email == "" {
+		return "", invalid("Enter a valid email address")
+	}
+	return email, nil
 }
+
+// lowerEmail is an address as accounts have it, in lower case. It is empty when that
+// would make an ASCII letter of another one, such as k of the Kelvin sign: to a mail
+// server these are two addresses, so whoever has one does not have the other.
+func lowerEmail(v string) string {
+	if strings.ContainsFunc(v, func(r rune) bool { return r > unicode.MaxASCII && unicode.ToLower(r) <= unicode.MaxASCII }) {
+		return ""
+	}
+	return strings.ToLower(v)
+}
+
+// SameEmail reports whether v is the address of an account, in any case. Unlike
+// strings.EqualFold it does not take a letter for one that only looks like it.
+func SameEmail(account, v string) bool { return account != "" && lowerEmail(v) == account }
 
 // First run and sign-in
 
@@ -273,7 +292,7 @@ func (s *Service) mustVerify(set Settings, u User) bool {
 type LoginInput struct{ Email, Password, Code string }
 
 func (s *Service) Login(ctx context.Context, in LoginInput, ip, agent string) (User, string, error) {
-	email, address := strings.ToLower(strings.TrimSpace(in.Email)), addressKey(ip)
+	email, address := lowerEmail(strings.TrimSpace(in.Email)), addressKey(ip)
 	bad := fail(401, "bad_credentials", "The email or password is not right")
 	if len(email) > 254 {
 		return User{}, "", bad
@@ -727,7 +746,7 @@ func (s *Service) RequestPasswordReset(ctx context.Context, email, ip string) er
 	if s.Cfg.SMTPURL == "" {
 		return fail(409, "no_email", "This server does not send email. Ask an administrator to reset your password")
 	}
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = lowerEmail(strings.TrimSpace(email))
 	if len(email) > 254 {
 		return nil
 	}
@@ -838,7 +857,7 @@ func (s *Service) SetPasswordByEmail(ctx context.Context, email, next string) er
 	hash := s.hashPassword(next)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var id string
-		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, strings.ToLower(strings.TrimSpace(email))); err != nil {
+		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, lowerEmail(strings.TrimSpace(email))); err != nil {
 			return orNotFound(err)
 		}
 		return s.replacePassword(ctx, q, id, hash, "")
@@ -862,7 +881,7 @@ func (s *Service) AddUser(ctx context.Context, name, email, password string, adm
 func (s *Service) DisableTwoFactorByEmail(ctx context.Context, email string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var id string
-		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, strings.ToLower(strings.TrimSpace(email))); err != nil {
+		if err := q.Get(ctx, &id, `SELECT id FROM users WHERE email = ?`, lowerEmail(strings.TrimSpace(email))); err != nil {
 			return orNotFound(err)
 		}
 		return dropTwoFactor(ctx, q, id)

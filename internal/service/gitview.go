@@ -162,21 +162,24 @@ func (s *Service) ReleaseCode(ctx context.Context, a Actor, id string) (out Code
 // unreleased is the code that is on the branch and in no final release.
 func (s *Service) unreleased(ctx context.Context, q *store.Q, projectID string) (Code, error) {
 	out := Code{State: "none"}
-	var repos []gitRepo
-	if err := q.Select(ctx, &repos, `SELECT gr.* FROM git_repos gr JOIN project_repos pr ON pr.repo_id = gr.id WHERE pr.project_id = ? AND pr.enabled AND pr.follows_releases`, projectID); err != nil || len(repos) == 0 {
+	var repos []struct {
+		gitRepo
+		Connection string `db:"connection"`
+	}
+	if err := q.Select(ctx, &repos, `SELECT gr.*, pr.id AS connection FROM git_repos gr JOIN project_repos pr ON pr.repo_id = gr.id WHERE pr.project_id = ? AND pr.enabled AND pr.follows_releases`, projectID); err != nil || len(repos) == 0 {
 		return out, err
 	}
 	repo := repos[0]
-	have := repo.etags()
+	have := repo.etags().Since[repo.Connection]
 	out.State, out.Until, out.BuildState, out.BuildURL = firstNonEmpty(have.Code, "waiting"), new(repo.branch()), repo.BuildState, repo.BuildURL
 	if have.Code == "" {
 		return out, nil
 	}
-	if tag, sha := cutLast(have.Since, "@"); sha != "" {
+	if tag, sha := cutLast(have.From, "@"); sha != "" {
 		out.Since = &tag
 	}
 	out.CompareURL = new(github.CompareURL(repo.Name, deref(out.Since), repo.branch()))
-	return out, q.Select(ctx, &out.Changes, codeSelect+`WHERE c.repo_id = ? AND c.unreleased AND c.state = 'merged'`+codeOrder, repo.ID)
+	return out, q.Select(ctx, &out.Changes, codeSelect+`JOIN unreleased_changes u ON u.change_id = c.id WHERE u.project_repo_id = ? AND c.state = 'merged'`+codeOrder, repo.Connection)
 }
 
 // cutLast parts a text at the last sep, because a tag can have one too.
@@ -308,16 +311,17 @@ func codeHints(ctx context.Context, q *store.Q, projectID string, own releaseFac
 			ReleaseID  *string `db:"release_id"`
 			Unreleased bool    `db:"unreleased"`
 		}
-		if err := q.Select(ctx, &with, `SELECT ci.issue_id, c.unreleased AND NOT EXISTS (SELECT 1 FROM issue_releases o WHERE o.issue_id = ci.issue_id AND o.release_id = ?) AS unreleased, (SELECT r.id FROM release_changes rc JOIN releases r ON r.id = rc.release_id
+		if err := q.Select(ctx, &with, `SELECT ci.issue_id, u.change_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issue_releases o WHERE o.issue_id = ci.issue_id AND o.release_id = ?) AS unreleased, (SELECT r.id FROM release_changes rc JOIN releases r ON r.id = rc.release_id
 				WHERE rc.change_id = c.id AND r.project_id = ? AND r.id <> x.release_id
 				AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease AND g.gone_at IS NULL)
 				AND NOT EXISTS (SELECT 1 FROM issue_releases o WHERE o.issue_id = ci.issue_id AND o.release_id = r.id)
 				ORDER BY r.released_at, r.id LIMIT 1) AS release_id
 			FROM git_change_issues ci JOIN git_changes c ON c.id = ci.change_id JOIN issue_releases x ON x.issue_id = ci.issue_id
+				JOIN project_repos pr ON pr.repo_id = c.repo_id AND pr.project_id = ? AND pr.enabled AND pr.follows_releases
+				LEFT JOIN unreleased_changes u ON u.project_repo_id = pr.id AND u.change_id = c.id
 			WHERE x.release_id = ? AND x.kind = 'fixes' AND ci.moves AND NOT ci.removed AND c.state = 'merged'
-				AND (c.unreleased OR EXISTS (SELECT 1 FROM release_changes rc WHERE rc.change_id = c.id))
-				AND EXISTS (SELECT 1 FROM project_repos pr WHERE pr.repo_id = c.repo_id AND pr.project_id = ? AND pr.enabled AND pr.follows_releases)
-			ORDER BY c.merged_at, c.id`, next, projectID, own.ID, projectID); err != nil {
+				AND (u.change_id IS NOT NULL OR EXISTS (SELECT 1 FROM release_changes rc WHERE rc.change_id = c.id))
+			ORDER BY c.merged_at, c.id`, next, projectID, projectID, own.ID); err != nil {
 			return err
 		}
 		for _, w := range with {

@@ -9,13 +9,13 @@ import { ErrorState } from "@/components/error-state";
 import { Column, ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { releaseHead, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { ReleaseHead } from "../release-head";
 import { ReleaseIssues } from "../release-issues";
 import { ReleaseNotes } from "../release-notes";
 import { readingColumn, releaseBody, releaseColumn } from "../release-parts";
 import { ReleasePageSkeleton } from "../skeletons";
-import { releaseHead, useFocusNext } from "../use-focus-next";
 
 export default function ReleaseRoute() {
   const project = useProject();

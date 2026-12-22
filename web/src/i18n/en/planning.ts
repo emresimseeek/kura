@@ -241,6 +241,7 @@ export const planning = {
   "release.noCode": "No code",
   "release.plannedFor": "Planned for {name}",
   "release.comesWith": "Comes with {name}",
+  "release.cameWith": "Came out with {name}",
 
   "release.notes": "Release notes",
   "release.otherNotes": "GitHub has other notes",
@@ -301,6 +302,10 @@ export const planning = {
   "inbox.reopened": "was reopened",
   "inbox.assigned": "assigned",
   "inbox.status": "changed the status",
+  "inbox.moved": {
+    one: "pull requests moved {count} issue",
+    other: "pull requests moved {count} issues",
+  },
   "inbox.approval": "needs your approval",
   "inbox.quiet": "its agent has gone quiet",
   "inbox.asked": "asked a question",

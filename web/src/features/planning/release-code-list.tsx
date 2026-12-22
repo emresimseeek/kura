@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Link2 } from "lucide-react";
-import { useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useLinkChange, useReleaseCode, useReleaseRepo, useUnlinkChange } from "@/api/git";
 import type { CodeChange, CodeIssue, Issue, Release, ReleaseCode } from "@/api/types";
@@ -9,6 +9,7 @@ import { StatusIcon } from "@/components/issue-icons";
 import { BuildMark, ChangeIcon, changeName } from "@/features/issue-extras";
 import { type IssueChoice, IssuePicker, PanelLink } from "@/features/issues";
 import { useProject } from "@/features/shell";
+import { changeLink, issueGroup, releaseHead, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -16,7 +17,6 @@ import { useKeptState } from "./kept";
 import { type CodeParts, codeParts } from "./release-code";
 import { Fold, ShowAll } from "./release-issue-group";
 import { factLinkClass, issueRowClass } from "./release-parts";
-import { changeLink, issueGroup, useFocusNext } from "./use-focus-next";
 
 /** The code of a release as its screens need it. */
 export interface KnownCode extends CodeParts {
@@ -26,14 +26,17 @@ export interface KnownCode extends CodeParts {
 interface LoadedCode {
   known?: KnownCode;
   waiting: boolean;
+  /** Stays while it is asked for again, so that its button keeps its place and the focus. */
   error: unknown;
+  retrying: boolean;
   retry: () => void;
 }
 
 /**
  * The code of a release, or without one what came since the last. waiting is true until it is known
- * whether there is any, so that nothing comes in between what already stands there. A project
- * without a repository has none and is asked no further.
+ * whether there is any, so that nothing comes in between what already stands there. After that it
+ * stays false for this release, because what stands there must not go away again. A project without
+ * a repository has none and is asked no further.
  */
 export function useCode(
   release: Release | undefined,
@@ -52,11 +55,24 @@ export function useCode(
     () => code && code.state !== "none" && { code, ...codeParts(code, id, leftOut) },
     [code, id, leftOut],
   );
+  const focusNext = useFocusNext();
+  // Undefined until something stands there.
+  const [stands, setStands] = useState<string | null>();
+  const waiting =
+    !ready || (stands !== id && (wanted === undefined || (wanted && query.isPending)));
+  if (!waiting && stands !== id) setStands(id);
+  const [failure, setFailure] = useState<unknown>(null);
+  if (query.error && query.error !== failure) setFailure(query.error);
   return {
     known: known || undefined,
-    waiting: !ready || wanted === undefined || (wanted && query.isPending),
-    error: wanted && query.isError && !query.data ? query.error : undefined,
-    retry: () => void query.refetch(),
+    waiting,
+    error: wanted && !query.data ? (query.error ?? (query.isFetching ? failure : null)) : null,
+    retrying: query.isFetching,
+    retry: () => {
+      // The button goes away once the code is there.
+      focusNext(issueGroup, releaseHead);
+      void query.refetch();
+    },
   };
 }
 
@@ -92,24 +108,34 @@ function ChangeRefs({ changes }: { changes: CodeChange[] }) {
           {changeName(change)}
         </a>
       ))}
-      {more > 0 && (
-        <span className="@max-xl:hidden" title={t("extras.code.more", { count: more })}>
-          +{formatNumber(more)}
-        </span>
-      )}
+      <More count={more} className="@max-xl:hidden" />
+    </span>
+  );
+}
+
+/** How many of them the row leaves out. */
+function More({ count, className }: { count: number; className?: string }) {
+  if (count <= 0) return null;
+  return (
+    <span className={className} title={t("extras.code.more", { count })}>
+      +{formatNumber(count)}
     </span>
   );
 }
 
 /** What the code says about an issue of the release: where it is, or that something does not fit. */
-export function codeFact(known: KnownCode, issue: Issue) {
+export function codeFact(known: KnownCode, issue: Issue, releases: Release[]) {
   const early = known.code.comes_with.find((item) => item.issue_id === issue.id);
   const changes = known.byIssue.get(issue.id);
+  const out =
+    early && releases.some(({ id, state }) => id === early.release.id && state !== "planned");
   return (
     <>
       {early && (
         <span className="shrink-0 text-xs">
-          {t("planning.release.comesWith", { name: early.release.name })}
+          {t(out ? "planning.release.cameWith" : "planning.release.comesWith", {
+            name: early.release.name,
+          })}
         </span>
       )}
       {changes && <ChangeRefs changes={changes} />}
@@ -117,6 +143,25 @@ export function codeFact(known: KnownCode, issue: Issue) {
         <span className="shrink-0 text-xs">{t("planning.release.noCode")}</span>
       )}
     </>
+  );
+}
+
+/** The columns of Changes. With little room the rows have none and are only title and end. */
+const sharedColumns = "@xl:col-span-full @xl:grid @xl:grid-cols-subgrid";
+
+/** Around lists of changes: each part of a row is as wide as the widest of all their rows. */
+function Changes({ ends, children }: { ends: boolean; children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "@xl:grid @xl:gap-x-2 @xl:*:col-span-full",
+        ends
+          ? "@xl:grid-cols-[auto_auto_minmax(0,1fr)_auto_auto]"
+          : "@xl:grid-cols-[auto_auto_minmax(0,1fr)_auto]",
+      )}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -129,7 +174,7 @@ function ChangeRow({
 }: {
   change: CodeChange;
   writable: boolean;
-  /** Whether rows of this list end with an issue, so that the authors stand below each other. */
+  /** Whether rows of this list end with an issue. */
   ends: boolean;
   onLinked: () => void;
 }) {
@@ -153,7 +198,7 @@ function ChangeRow({
     });
   };
   return (
-    <li className={issueRowClass}>
+    <li className={cn(issueRowClass, sharedColumns)}>
       <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground *:size-4">
         <ChangeIcon change={change} plain />
       </span>
@@ -169,7 +214,7 @@ function ChangeRow({
       >
         {change.title}
       </a>
-      <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs @max-xl:hidden">
+      <span className="max-w-32 shrink-0 truncate text-right text-muted-foreground text-xs @max-xl:hidden">
         {change.author}
       </span>
       {ends && (
@@ -179,6 +224,7 @@ function ChangeRow({
               {issue.key}
             </PanelLink>
           ))}
+          <More count={change.issues.length - firstRefs} />
           {writable && change.issues.length === 0 && change.hidden_issues === 0 && (
             <IssuePicker
               label={t("planning.release.linkChange", { name })}
@@ -211,14 +257,15 @@ function ChangeRows({
   changes,
   first,
   writable,
-  ends = writable || changes.some((change) => change.issues.length > 0),
+  ends,
 }: {
   name: string;
   label: string;
   changes: CodeChange[];
   first: number;
   writable: boolean;
-  ends?: boolean;
+  /** As around them. */
+  ends: boolean;
 }) {
   const [all, setAll] = useKeptState(`${name}.all`, false);
   const focusNext = useFocusNext();
@@ -227,7 +274,7 @@ function ChangeRows({
   const nextTo = (at: number) => changes[at + 1] ?? changes[at - 1];
   return (
     <>
-      <ul aria-label={label} className="pt-1">
+      <ul aria-label={label} className={cn("pt-1", sharedColumns)}>
         {(cut ? changes.slice(0, first) : changes).map((change, at) => (
           <ChangeRow
             key={change.id}
@@ -266,7 +313,7 @@ function Updates({
   name: string;
   first: number;
   changes: CodeChange[];
-  /** As in the list above it. */
+  /** As around them. */
   ends: boolean;
 }) {
   const [open, setOpen] = useKeptState(`${name}.updates`, false);
@@ -359,28 +406,34 @@ export function CodeGroups({
             </ul>
           )}
           {hidden.length > 0 && (
-            <ChangeRows
-              name={`${name}.hidden`}
-              label={also}
-              changes={hidden}
-              first={first}
-              writable={false}
-            />
+            <Changes ends={false}>
+              <ChangeRows
+                name={`${name}.hidden`}
+                label={also}
+                changes={hidden}
+                first={first}
+                writable={false}
+                ends={false}
+              />
+            </Changes>
           )}
         </Fold>
       )}
       {loose.length > 0 && (
         <Fold name={`${name}.loose`} title={title} count={loose.length} folded={folded}>
-          <ChangeRows
-            name={`${name}.loose`}
-            label={title}
-            changes={loose}
-            first={first}
-            writable={writable}
-          />
-          {updates.length > 0 && (
-            <Updates name={name} first={first} changes={updates} ends={writable} />
-          )}
+          <Changes ends={writable}>
+            <ChangeRows
+              name={`${name}.loose`}
+              label={title}
+              changes={loose}
+              first={first}
+              writable={writable}
+              ends={writable}
+            />
+            {updates.length > 0 && (
+              <Updates name={name} first={first} changes={updates} ends={writable} />
+            )}
+          </Changes>
         </Fold>
       )}
       {loose.length === 0 && updates.length > 0 && (
@@ -390,13 +443,16 @@ export function CodeGroups({
           count={updates.length}
           folded
         >
-          <ChangeRows
-            name={`${name}.updates`}
-            label={t("planning.release.updates")}
-            changes={updates}
-            first={first}
-            writable={false}
-          />
+          <Changes ends={false}>
+            <ChangeRows
+              name={`${name}.updates`}
+              label={t("planning.release.updates")}
+              changes={updates}
+              first={first}
+              writable={false}
+              ends={false}
+            />
+          </Changes>
         </Fold>
       )}
     </>
@@ -405,7 +461,7 @@ export function CodeGroups({
 
 /** Everything since the last version, while none is planned that it could belong to. */
 export function CodeSince({
-  loaded: { known, error, retry },
+  loaded: { known, error, retrying, retry },
   first,
   writable,
 }: {
@@ -414,7 +470,7 @@ export function CodeSince({
   writable: boolean;
 }) {
   const project = useProject();
-  if (error) return <CodeError error={error} onRetry={retry} />;
+  if (error) return <CodeError error={error} retrying={retrying} onRetry={retry} />;
   if (!known) return null;
   const { code, updates } = known;
   const changes = code.changes.filter((change) => !updates.includes(change));
@@ -422,13 +478,23 @@ export function CodeSince({
     ? t("planning.release.since", { tag: code.since })
     : t("planning.release.sinceStart");
   const name = `releases.${project.id}.since`;
+  const ends = writable || changes.some((change) => change.issues.length > 0);
   if (code.changes.length === 0) return <CodeFacts code={code} />;
   const all = (
     <Fold name={name} title={title} count={code.changes.length}>
-      {changes.length > 0 && (
-        <ChangeRows name={name} label={title} changes={changes} first={first} writable={writable} />
-      )}
-      {updates.length > 0 && <Updates name={name} first={first} changes={updates} ends />}
+      <Changes ends={ends}>
+        {changes.length > 0 && (
+          <ChangeRows
+            name={name}
+            label={title}
+            changes={changes}
+            first={first}
+            writable={writable}
+            ends={ends}
+          />
+        )}
+        {updates.length > 0 && <Updates name={name} first={first} changes={updates} ends={ends} />}
+      </Changes>
     </Fold>
   );
   return (
@@ -471,6 +537,6 @@ export function CodeFacts({ code, counted = true }: { code: ReleaseCode; counted
 }
 
 /** Stands in the place of the code when it cannot be loaded. The issues are there all the same. */
-export function CodeError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  return <ErrorState error={error} onRetry={onRetry} className="py-4" />;
+export function CodeError(props: { error: unknown; retrying: boolean; onRetry: () => void }) {
+  return <ErrorState {...props} className="py-4" />;
 }

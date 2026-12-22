@@ -99,6 +99,7 @@ func (e *env) fill() {
 		{"system_notices", "id, user_id, kind, details, created_at", []any{store.NewID(), e.owner.UserID, noticeBackupGood, `{"place":"disk"}`, now}},
 		{"git_accounts", "id, workspace_id, kind, external_id, name, secret, state_at, created_at", []any{account, e.ws.ID, "token", 1, "nova-works", "sealed", now, now}},
 		{"git_repos", "id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at", []any{repo, e.ws.ID, account, 2, "nova-works/rocket", "main", now, now}},
+		{"git_repo_names", "workspace_id, name, repo_id", []any{e.ws.ID, "nova-works/old", repo}},
 		{"project_repos", "id, project_id, repo_id, enabled_at, merged_status_id, created_at", []any{link, e.p.ID, repo, now, "deleted", now}},
 		{"git_people", "repo_id, external_id, login, writes, checked_at", []any{repo, 5, "ada", true, now}},
 		{"git_issues", "id, project_repo_id, external_id, number, url, place, issue_id, title, body, author, outside, state, changed_at, created_at", []any{gitIssue, link, 6, 7, "https://github.com/nova-works/rocket/issues/7", "taken", first.ID, odd, odd, "ada", false, "open", now, now}},
@@ -107,6 +108,7 @@ func (e *env) fill() {
 		{"git_changes", "id, repo_id, number, title, url, state, changed_at, created_at", []any{change, repo, 4, odd, "https://github.com/nova-works/rocket/pull/4", "merged", now, now}},
 		{"git_change_issues", "change_id, issue_id, found_in, created_at", []any{change, first.ID, "title", now}},
 		{"release_changes", "release_id, change_id", []any{release.ID, change}},
+		{"unreleased_changes", "project_repo_id, change_id", []any{link, change}},
 	} {
 		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

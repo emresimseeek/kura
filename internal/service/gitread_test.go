@@ -24,14 +24,15 @@ type reading struct {
 	link string
 }
 
-// follow connects repo anew, as if nothing had ever been read, since a time.
+// follow connects repo anew, as if nothing had ever been read, right after a time. So
+// what happened at that time is from before.
 func (e *env) follow(fake *githubtest.Fake, app *githubtest.App, repo *githubtest.Repo, since time.Time, past string) *reading {
 	e.t.Helper()
 	for _, table := range []string{"git_repos", "git_accounts", "releases"} {
 		e.sql(`DELETE FROM ` + table)
 	}
 	e.HTTP, e.clock = fake.Client(), fake.Now
-	r := &reading{env: e, fake: fake, app: app, repo: repo, at: since.UnixMilli()}
+	r := &reading{env: e, fake: fake, app: app, repo: repo, at: since.UnixMilli() + 1}
 	_, r.id, r.link = e.connected(app, app.Install(repo), repo)
 	fake.Messages()
 	e.sql(`UPDATE project_repos SET enabled_at = ?, past = ? WHERE id = ?`, r.at, past, r.link)
@@ -70,7 +71,7 @@ func (r *reading) state() string {
 	}
 	slices.Sort(out)
 	var open []string
-	r.ok(r.DB.Q().Select(r.t.Context(), &open, `SELECT title || ' ' || state FROM git_changes WHERE unreleased OR state <> 'merged' ORDER BY title`))
+	r.ok(r.DB.Q().Select(r.t.Context(), &open, `SELECT title || ' ' || state FROM git_changes WHERE id IN (SELECT change_id FROM unreleased_changes) OR state <> 'merged' ORDER BY title`))
 	return strings.Join(append(out, "not released: "+strings.Join(open, ", ")), "\n")
 }
 
@@ -341,7 +342,7 @@ func TestGitReleaseGone(t *testing.T) {
 		}
 
 		// Made anew under the same tag it is the same release here.
-		repo.Release(githubtest.Release{Tag: "v1.1.0", Notes: "Anew"})
+		again := repo.Release(githubtest.Release{Tag: "v1.1.0", Notes: "Anew"})
 		r.look()
 		if got := only(); got.ID != entry.ID || got.Git.Gone || got.Notes != "Anew" {
 			t.Errorf("made anew: %+v", got)
@@ -353,10 +354,15 @@ func TestGitReleaseGone(t *testing.T) {
 		if got := only(); got.ChangeCount != 2 || e.count(`SELECT COUNT(*) FROM events WHERE kind = 'release.updated' AND field = 'commit'`) != 1 {
 			t.Errorf("after moving the tag: %+v", got)
 		}
-		// Somebody deletes the tag first and makes it anew, with a round in between.
+		// Somebody deletes the tag first and makes it anew, with a round in between. The
+		// release is a draft until it is published again.
 		repo.Untag("v1.1.0")
 		r.look()
+		if got := only(); !got.Git.Gone || got.State != "released" {
+			t.Errorf("without its tag: %+v", got)
+		}
 		repo.Tag("v1.1.0", repo.Commit("main", "ada", "Forgotten too"))
+		repo.Publish(again)
 		r.look()
 		if got := only(); got.ChangeCount != 3 {
 			t.Errorf("after making the tag anew: %+v", got)
@@ -473,6 +479,128 @@ func TestGitPastChangesMeanwhile(t *testing.T) {
 	})
 }
 
+// What a round could not save, because the project was archived just then, comes with the
+// next look after that.
+func TestGitArchivedMeanwhile(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		archive := func(archived bool) {
+			must(e.UpdateProject(t.Context(), e.owner, e.p.ID, ProjectInput{Archived: &archived}))(t)
+		}
+		var now bool
+		e.HTTP = &http.Client{Transport: &meddling{fake.Client().Transport, func(path string) {
+			if now && strings.HasSuffix(path, "/releases") {
+				now = false
+				archive(true)
+			}
+		}}}
+		r.look()
+		repo.Release(githubtest.Release{Tag: "v1.1.0"})
+		now = true
+		r.look()
+		came := func() int { return e.count(`SELECT COUNT(*) FROM releases WHERE name = 'v1.1.0'`) }
+		if now || came() != 0 {
+			t.Fatal("the project was not archived in time")
+		}
+		archive(false)
+		if r.look(); came() != 1 {
+			t.Error("what came out meanwhile is missing")
+		}
+	})
+}
+
+// A message can be quicker than the lists. So the look that it causes is made twice.
+func TestGitLooksAgainAfterAMessage(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		r.look()
+		fake.Pass(time.Hour)
+		e.ok(e.askGitRepo(t.Context(), e.DB.Q(), r.id, false))
+		for _, next := range []time.Duration{gitPause, gitRound} {
+			fake.Pass(gitLag / 2)
+			e.ok(e.ReadGitRepos(t.Context()))
+			if e.count(`SELECT COUNT(*) FROM git_repos WHERE next_read_at = ?`, fake.Now().Add(next).UnixMilli()) != 1 {
+				t.Errorf("the next look is not in %s", next)
+			}
+			fake.Pass(next)
+		}
+	})
+}
+
+// GitHub names the pull request of a commit much too late, and the round that hears of the
+// merge breaks off at the branch. The commit does not stay there alone.
+func TestGitMergeIsCountedAnew(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		var before func()
+		e.HTTP = &http.Client{Transport: &meddling{fake.Client().Transport, func(path string) {
+			if do := before; do != nil && strings.Contains(path, "/branches/") {
+				before = nil
+				do()
+			}
+		}}}
+		n := repo.Open(githubtest.Pull{Title: "Lists", Branch: "lists"})
+		r.look()
+		e.clock = func() time.Time { return fake.Now().Add(2 * time.Minute) }
+		before = func() {
+			fake.LatePulls(true)
+			repo.Merge(n, "squash")
+		}
+		r.look()
+		if got := r.state(); !strings.HasSuffix(got, "not released: Lists open, Lists (#1) merged") {
+			t.Fatalf("GitHub was not late:\n%s", got)
+		}
+		fake.LatePulls(false)
+		before = func() { fake.Fail(500) }
+		r.look()
+		if e.count(`SELECT COUNT(*) FROM git_repos WHERE failures = 1`) != 1 {
+			t.Fatal("the round did not break off")
+		}
+		r.look()
+		if got := r.state(); !strings.HasSuffix(got, "not released: Lists merged") {
+			t.Errorf("after another round:\n%s", got)
+		}
+	})
+}
+
+// Some seconds after a merge GitHub says that the pull request is merged, and does not name
+// it yet for the commits. A look at that moment does not take them for commits without one,
+// neither on the branch nor in a release that came out at once.
+func TestGitLooksRightAfterAMerge(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		for _, how := range []string{"squash", "rebase", "merge"} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			is := e.issue("Lists by "+how, IssueInput{})
+			r.look()
+			n := repo.Open(githubtest.Pull{Title: "Lists", Text: "closes " + is.Key, Branch: "lists", Commits: []string{is.Key + " one", is.Key + " two"}})
+			fake.LatePulls(true)
+			repo.Merge(n, how)
+			repo.Release(githubtest.Release{Tag: "v1.1.0"})
+			merged := fake.Now()
+			e.clock = func() time.Time { return fake.Now().Add(-5 * time.Minute) }
+			r.look()
+			if got := e.count(`SELECT COUNT(*) FROM git_changes WHERE sha IS NOT NULL AND (title LIKE '%one' OR title LIKE '%two' OR title LIKE '%#1%')`); got != 0 {
+				t.Errorf("%s: %d commits are taken for ones without a pull request", how, got)
+			}
+			if got := e.count(`SELECT COUNT(*) FROM git_repos WHERE failures = 0 AND next_read_at <= ?`, merged.UnixMilli()); got != 1 {
+				t.Errorf("%s: the next look is not soon", how)
+			}
+			fake.LatePulls(false)
+			r.look()
+			if got := r.state(); !strings.Contains(got, `changes ["Lists"]`) || !strings.HasSuffix(got, "not released: ") {
+				t.Errorf("%s: after the next look:\n%s", how, got)
+			}
+			if got := e.load(is.ID).Code; len(got) != 1 || got[0].Number == nil {
+				t.Errorf("%s: the issue has %s", how, toJSON(got))
+			}
+		}
+	})
+}
+
 // While a long list is read, a deletion can hide another release. So one that seems to be
 // gone from it has the list read again soon, and not a day later.
 func TestGitLongListIsReadAgain(t *testing.T) {
@@ -504,14 +632,21 @@ func TestGitLongListIsReadAgain(t *testing.T) {
 func TestGitAndBuildPublish(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
-		issue := e.issue("Faster lists", IssueInput{})
+		done := e.p.status("Done")
+		issue := e.issue("Faster lists", IssueInput{StatusID: &done})
 		fake, app, repo := newLife()
 		since := fake.Now()
 		repo.Release(githubtest.Release{Tag: "v1.1.0"})
-		in := PublishInput{Name: "1.1.0", Notes: ptr("From the build"), IssueKeys: []string{issue.Key}}
-		result := func(buildFirst bool) (Release, []PublishedRelease) {
+		in := PublishInput{Name: "1.1.0", Notes: ptr("From the build")}
+		result := func(buildFirst bool, planned string) (Release, []PublishedRelease) {
 			r := e.follow(fake, app, repo, since, "off")
 			var answers []PublishedRelease
+			open := e.issue("Not finished", IssueInput{})
+			next := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("Next")}))(t)
+			if planned != "" {
+				must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: &planned}))(t)
+			}
+			in.IssueKeys, in.MoveOpenTo = []string{issue.Key, open.Key}, next.ID
 			publish := func() { answers = append(answers, must(e.PublishRelease(ctx, e.owner, e.p.ID, in))(t)) }
 			if buildFirst {
 				publish()
@@ -519,17 +654,25 @@ func TestGitAndBuildPublish(t *testing.T) {
 			r.look()
 			publish()
 			list := must(e.Releases(ctx, e.owner, e.p.ID))(t)
-			if len(list) != 1 {
+			if len(list) != 2 {
 				t.Fatalf("build first %v: %d releases", buildFirst, len(list))
 			}
-			return list[0], answers
+			if got := e.load(open.ID).ReleaseIDs; !slices.Equal(got, []string{next.ID}) {
+				t.Errorf("build first %v: the open issue is in %v", buildFirst, got)
+			}
+			return list[slices.IndexFunc(list, func(r Release) bool { return r.ID != next.ID })], answers
 		}
-		first, answers := result(true)
+		first, answers := result(true, "")
 		if !answers[0].Published || answers[1].Published {
 			t.Errorf("answers: %+v", answers)
 		}
-		second, _ := result(false)
-		for _, got := range []Release{first, second} {
+		second, _ := result(false, "")
+		third, _ := result(true, "1.1")
+		fourth, _ := result(false, "1.1")
+		if third.Name != "1.1" || fourth.Name != "1.1" {
+			t.Errorf("the planned one is not it: %s, %s", third.Name, fourth.Name)
+		}
+		for _, got := range []Release{first, second, third, fourth} {
 			if got.State != "released" || got.Notes != "From the build" || got.NotesFrom != "own" || got.IssueCount != 1 || *got.ReleasedAt != *got.Git.PublishedAt {
 				t.Errorf("release: %+v", got)
 			}
@@ -571,6 +714,98 @@ func TestGitLease(t *testing.T) {
 	})
 }
 
+// With release_auto a pre-release takes the finished issues once it becomes final, whenever
+// that is seen.
+func TestPromotedReleaseTakesFinishedIssues(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(true)}))(t)
+		is := e.issue("Without code", IssueInput{})
+		for _, between := range []bool{true, false} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			repo.Release(githubtest.Release{Tag: "v1.1.0"})
+			e.sql(`UPDATE issues SET status_id = ?, resolved_at = ? WHERE id = ?`, e.p.status("Done"), fake.Now().Add(time.Second).UnixMilli(), is.ID)
+			id := repo.Release(githubtest.Release{Tag: "v1.2.0", Prerelease: true})
+			if between {
+				if r.look(); len(r.load(is.ID).ReleaseIDs) != 0 {
+					t.Error("the pre-release took it")
+				}
+			}
+			repo.Edit(id, "", "", false)
+			r.look()
+			if got := r.sees(is.ID); !strings.HasSuffix(got, "in v1.2.0") || !strings.Contains(r.state(), is.Key+" Without code") {
+				t.Errorf("seen in between %v: %s\n%s", between, got, r.state())
+			}
+		}
+	})
+}
+
+// A release that was only made for a draft gives its issues to the planned one that the
+// draft means later, unless somebody made it his own.
+func TestDraftMeansAPlannedReleaseLater(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is := e.issue("One", IssueInput{})
+		for _, notes := range []string{"", "Mine"} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			hear := func() {
+				for _, m := range fake.Messages() {
+					r.hear(m)
+				}
+			}
+			draft := repo.Release(githubtest.Release{Tag: "v1.1.0", Draft: true})
+			hear()
+			entry := must(e.Releases(ctx, e.owner, e.p.ID))(t)[0]
+			must(e.SetReleaseIssues(ctx, e.owner, entry.ID, ReleaseIssuesInput{Add: []string{is.Key}}))(t)
+			planned := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.2")}))(t)
+			if notes != "" {
+				must(e.UpdateRelease(ctx, e.owner, entry.ID, ReleaseInput{Notes: &notes}))(t)
+			}
+			repo.Retag(draft, "v1.2.0")
+			hear()
+			var names []string
+			for _, one := range must(e.Releases(ctx, e.owner, e.p.ID))(t) {
+				names = append(names, one.Name)
+			}
+			want, in := []string{"1.2"}, planned.ID
+			if notes != "" {
+				want, in = []string{"v1.2.0", "1.2"}, entry.ID
+			}
+			if got := e.load(is.ID).ReleaseIDs; !slices.Equal(names, want) || !slices.Equal(got, []string{in}) {
+				t.Errorf("notes %q: releases %v, the issue is in %v", notes, names, got)
+			}
+		}
+	})
+}
+
+// A program changes a draft and does not name its tag, so GitHub forgets it.
+func TestDraftKeepsItsTag(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		planned := must(e.CreateRelease(t.Context(), e.owner, e.p.ID, ReleaseInput{Name: ptr("1.1")}))(t)
+		hear := func() []Release {
+			for _, m := range fake.Messages() {
+				r.hear(m)
+			}
+			return must(e.Releases(t.Context(), e.owner, e.p.ID))(t)
+		}
+		draft := repo.Release(githubtest.Release{Tag: "v1.1.0", Title: "Spring", Draft: true})
+		hear()
+		repo.Retag(draft, "untagged-0ae4d098638d2ecff81c")
+		if got := hear(); len(got) != 1 || got[0].ID != planned.ID || got[0].Git == nil || got[0].Git.Tag != "v1.1.0" {
+			t.Errorf("the planned one lost its draft: %+v", got)
+		}
+		// One that was never seen with a tag goes by its title.
+		repo.Release(githubtest.Release{Tag: "untagged-bddc0f9252120e24f8e5", Title: "Summer", Draft: true})
+		if got := hear(); len(got) != 2 || got[1].Name != "Summer" || got[1].Git.Tag != "" {
+			t.Errorf("a draft without a tag: %+v", got)
+		}
+	})
+}
+
 func TestNextPlannedRelease(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -596,7 +831,8 @@ func TestNextPlannedRelease(t *testing.T) {
 	})
 }
 
-// A build or agent that names a version means the release that GitHub shipped under its tag.
+// A build or agent that names a version means the release of that name or version, or the
+// one that GitHub shipped under its tag.
 func TestNamedRelease(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -606,12 +842,15 @@ func TestNamedRelease(t *testing.T) {
 		repo.Release(githubtest.Release{Tag: "v1.1.0"})
 		r.look()
 		shipped := must(e.Releases(ctx, e.owner, e.p.ID))(t)[0]
-		for name, want := range map[string]string{"v1.1.0": shipped.ID, " 1.1 ": shipped.ID, "1.2": ""} {
-			if got := must(e.NamedRelease(ctx, e.owner, e.p.ID, name))(t); got != want {
+		must(e.UpdateRelease(ctx, e.owner, shipped.ID, ReleaseInput{Name: ptr("Spring")}))(t)
+		ids := map[string]string{}
+		for _, name := range []string{"1.3", "2.0", "v2"} {
+			ids[name] = must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: &name}))(t).ID
+		}
+		for name, want := range map[string]string{"v1.1.0": shipped.ID, "1.1": shipped.ID, "Spring": shipped.ID, "1.2": "", "v1.3.0": ids["1.3"], "2.0": ids["2.0"], "2.0.0": ""} {
+			if got := must(namedRelease(ctx, e.DB.Q(), e.p.ID, name))(t); got != want {
 				t.Errorf("%q means %q, want %q", name, got, want)
 			}
 		}
-		_, err := e.NamedRelease(ctx, e.person("Otto Outside"), e.p.ID, "1.1")
-		e.refused(err, "not_found")
 	})
 }

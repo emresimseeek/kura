@@ -990,7 +990,7 @@ func (s *Service) AcceptInvitation(ctx context.Context, a Actor, token string) (
 		if err := q.Get(ctx, &email, `SELECT email FROM users WHERE id = ?`, a.UserID); err != nil {
 			return err
 		}
-		if !strings.EqualFold(email, inv.Email) {
+		if email != inv.Email {
 			return fail(403, "wrong_email", "The invitation was sent to another email address")
 		}
 		if err := s.joinWorkspace(ctx, q, inv, a.UserID); err != nil {

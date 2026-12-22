@@ -481,12 +481,15 @@ func moment(t time.Time) any {
 }
 
 func (r *Repo) releaseJSON(rel *release) map[string]any {
-	at := "tag/" + url.PathEscape(rel.tag)
+	at, created := "tag/"+url.PathEscape(rel.tag), rel.created
 	if rel.draft {
-		at = fmt.Sprintf("tag/untagged-%d", rel.id)
+		at = fmt.Sprintf("tag/untagged-%020x", rel.id)
+	} else if c := r.commits[r.tags[rel.tag]]; c != nil {
+		// Once it is public, it has the time of its commit.
+		created = c.at
 	}
 	return map[string]any{"id": rel.id, "tag_name": rel.tag, "target_commitish": rel.target, "name": rel.title, "body": rel.notes, "draft": rel.draft,
-		"prerelease": rel.prerelease, "created_at": moment(rel.created), "published_at": moment(rel.published), "updated_at": moment(rel.updated),
+		"prerelease": rel.prerelease, "created_at": moment(created), "published_at": moment(rel.published), "updated_at": moment(rel.updated),
 		"html_url": github.RepoURL(r.name) + "/releases/" + at, "author": ownerJSON("ada")}
 }
 
@@ -655,6 +658,9 @@ func (r *Repo) commitGraph(c *commit) map[string]any {
 	}
 	pulls := []any{}
 	for _, n := range c.pulls {
+		if r.f.pullsLate {
+			break
+		}
 		p := r.pulls[n]
 		pulls = append(pulls, map[string]any{"number": n, "merged": p.state == github.Merged, "baseRefName": p.base})
 	}

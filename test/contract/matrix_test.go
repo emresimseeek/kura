@@ -469,6 +469,7 @@ var cases = map[string]func(x *env) request{
 	"GET /projects/{id}/similar":       func(x *env) request { return get(x.projectPath() + "/similar?title=Rocket") },
 	"GET /projects/{id}/code":          func(x *env) request { return get(x.projectPath() + "/code") },
 	"GET /releases/{id}/code":          func(x *env) request { return get("/releases/" + x.release() + "/code") },
+	"GET /releases/{id}/github-form":   func(x *env) request { return get("/releases/" + x.release() + "/github-form") },
 	"GET /projects/{id}/releases": func(x *env) request {
 		x.release()
 		return get(x.projectPath() + "/releases")

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -143,6 +144,45 @@ func TestAddressesFindTheirCode(t *testing.T) {
 		r.look()
 		if d = r.load(is.ID); plain.Kind != "link" || len(d.Code) != 1 {
 			t.Errorf("another repository: %+v", d.Code)
+		}
+	})
+}
+
+// A clone keeps the name that the repository had, and GitHub leads on from that.
+func TestAddressesWithAFormerName(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		known, fresh, foreign := e.issue("Known", IssueInput{}), e.issue("Fresh", IssueInput{}), e.issue("Foreign", IssueInput{})
+		add := func(is IssueDetail, number int) {
+			t.Helper()
+			must(e.AddIssueURL(ctx, e.owner, is.ID, IssueURLInput{URL: fmt.Sprintf("https://github.com/Nova-Works/rocket/pull/%d", number), Kind: "pull_request"}))(t)
+		}
+		first := repo.Open(githubtest.Pull{Title: "Lists", Branch: "lists"})
+		r.look()
+		repo.Rename("nova-works/shuttle")
+		r.look()
+		add(known, 1)
+		if d := r.load(known.ID); len(d.Code) != 1 || d.URLs[0].Title != "Lists" {
+			t.Errorf("a pull request that was read: %+v %+v", d.Code, d.URLs)
+		}
+		second := repo.Open(githubtest.Pull{Title: "More", Branch: "more"})
+		add(fresh, 2)
+		repo.Merge(first, "squash")
+		repo.Merge(second, "squash")
+		r.look()
+		for _, id := range []string{known.ID, fresh.ID} {
+			if d := r.load(id); r.status(id) != "Done" || len(d.URLs) != 1 || deref(d.URLs[0].State) != github.Merged {
+				t.Errorf("%s is %s: %+v", d.Title, r.status(id), d.URLs)
+			}
+		}
+		// Another repository gets the name, and then it leads there.
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error { return takeRepoName(ctx, q, e.ws.ID, "Nova-Works/rocket") }))
+		add(foreign, 1)
+		r.look()
+		if d := r.load(foreign.ID); len(d.Code) != 0 {
+			t.Errorf("the code of another repository: %+v", d.Code)
 		}
 	})
 }
@@ -348,6 +388,74 @@ func TestIssuesFollowTheirCode(t *testing.T) {
 		if out.IssueCount != 1 || out.ChangeCount != 2 {
 			t.Errorf("%d issues and %d changes", out.IssueCount, out.ChangeCount)
 		}
+	})
+}
+
+// A version that repairs an older one comes out while other work waits on the branch. It
+// takes what was finished since the last one, but not what has its code there.
+func TestRepairOfAnOlderVersion(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(true)}))(t)
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		repo.Release(githubtest.Release{Tag: "v1.1.0"})
+		r.look()
+		coded, plain := e.issue("With code", IssueInput{}), e.issue("Without", IssueInput{})
+		repo.Merge(repo.Open(githubtest.Pull{Title: coded.Key + " Work", Branch: "work"}), "squash")
+		r.look()
+		must(e.UpdateIssue(ctx, e.owner, plain.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		// They were finished on the clock of this test, and what comes out next is later.
+		e.sql(`UPDATE issues SET resolved_at = ? WHERE resolved_at IS NOT NULL`, fake.Now().UnixMilli())
+		in := func(id string) (names []string) {
+			for _, one := range must(e.Releases(ctx, e.owner, e.p.ID))(t) {
+				if slices.Contains(r.load(id).ReleaseIDs, one.ID) {
+					names = append(names, one.Name)
+				}
+			}
+			return names
+		}
+		repo.Release(githubtest.Release{Tag: "v1.0.1", Target: "v1.0.0"})
+		r.look()
+		if got := in(plain.ID); !slices.Equal(got, []string{"v1.0.1"}) {
+			t.Errorf("without code it is in %v", got)
+		}
+		if got := in(coded.ID); got != nil {
+			t.Errorf("its code is not in v1.0.1, but it is in %v", got)
+		}
+		repo.Release(githubtest.Release{Tag: "v1.2.0"})
+		r.look()
+		if got := in(coded.ID); !slices.Equal(got, []string{"v1.2.0"}) {
+			t.Errorf("where its code came out, it is in %v", got)
+		}
+	})
+}
+
+// Two projects can follow one repository by different sources. What is not yet released
+// is another thing for each.
+func TestUnreleasedByReleasesAndTags(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		other := e.project("Star", "STAR")
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, release_source, enabled_at, created_at) VALUES (?, ?, ?, 'tags', ?, ?)`, store.NewID(), other.ID, r.id, r.at, r.at)
+		repo.Commit("main", "ada", "In the tag")
+		repo.Tag("v1.1.0", "main")
+		repo.Commit("main", "ada", "After the tag")
+		check := func(projectID, since string, want ...string) {
+			t.Helper()
+			if got := must(e.ProjectCode(ctx, e.owner, projectID))(t); got.State != "listed" || deref(got.Since) != since || !slices.Equal(titles(got.Changes), want) {
+				t.Errorf("since %s: %s, %v", deref(got.Since), got.State, titles(got.Changes))
+			}
+		}
+		r.look()
+		check(e.p.ID, "v1.0.0", "After the tag", "In the tag")
+		check(other.ID, "v1.1.0", "After the tag")
+		repo.Tag("v1.2.0", "main")
+		r.look()
+		check(e.p.ID, "v1.0.0", "After the tag", "In the tag")
+		check(other.ID, "v1.2.0")
 	})
 }
 

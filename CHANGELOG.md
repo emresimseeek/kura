@@ -16,7 +16,7 @@ All notable changes are listed here. The format follows
 - Pull requests and commits find their issues by the key in the title, the branch or behind words such as `fixes`, and
   can be linked and removed by hand. An issue shows its pull requests with their state and build. An opened or merged
   pull request can move its issues on, never back, and always within the rules of the project. When those keep it
-  where it is, the issue says so. A card on the board shows a build that failed.
+  where it is, the issue says so. When very many move at once, there is one message about the project in place of one for each. A card on the board shows a build that failed.
 - A release lists the code that is in it, and the next one what was merged since. Finished issues of that code join the
   release that comes out. Kura also says which finished issue has no code there and which one goes out sooner than planned.
   A change without an issue is linked to one right there. While no version is planned, the list stands on the releases
@@ -50,12 +50,19 @@ All notable changes are listed here. The format follows
 - After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
   button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
 
+### Changed
+
+- A build or agent that publishes a version finds the release also when that is written another way: `1.4`, `v1.4` and
+  `1.4.0` are one version, as they are for releases from GitHub.
+
 ### Fixed
 
-- When an agent is removed from the workspace, or its account is deleted, its open questions are closed and the
-  issues it had not finished are free again. The history of each issue says why.
+- When an agent is removed from the workspace, its account is deleted, or a project moves to a workspace without it,
+  its open questions are closed and the issues it had not finished are free again. The history of each issue says why.
 - A recurring issue without dates counts from today where the person who finished it lives, not where the server is.
 - Finishing a recurring issue at the moment in which its release is published or its sprint is closed no longer fails.
+- With Google and GitHub, nothing is linked to an account once the session that asked for it has ended, and a link that
+  was just removed no longer signs in. Email addresses with letters that only look alike count as different everywhere.
 
 ## [1.3.0] - 2026-12-23
 
