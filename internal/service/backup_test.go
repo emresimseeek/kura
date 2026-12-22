@@ -86,6 +86,7 @@ func (e *env) fill() {
 		values         []any
 	}{
 		{"identities", "id, user_id, provider, subject, email, created_at", []any{store.NewID(), person.ID, "github", "42", "tina@example.com", now}},
+		{"oidc_identities", "id, user_id, issuer, subject, email, created_at", []any{store.NewID(), person.ID, "https://id.example.com", "42", "tina@example.com", now}},
 		{"password_resets", "token_hash, user_id, expires_at", []any{"a", person.ID, now}},
 		{"email_verifications", "token_hash, user_id, email, expires_at", []any{"b", person.ID, "t@example.com", now}},
 		{"recovery_codes", "id, user_id, code_hash", []any{store.NewID(), person.ID, "c"}},

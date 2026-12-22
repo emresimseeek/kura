@@ -354,8 +354,13 @@ func TestOAuthRedirect(t *testing.T) {
 			t.Errorf("%s: the redirect has no state", provider)
 		}
 	}
-	c.send(t, "GET", "/auth/oauth/example", nil).refused(t, 404, "not_found")
-	getWorld(t).callers[signedOut].send(t, "GET", "/auth/oauth/google", nil).refused(t, 404, "not_found")
+	// The browser would show an answer as a page, so a failure leads back too.
+	gone := func(c *client, path string) {
+		t.Helper()
+		same(t, "redirect from "+path, c.send(t, "GET", path, nil).want(t, 302).header.Get("Location"), "/sign-in?error=not_found")
+	}
+	gone(c, "/auth/oauth/example")
+	gone(getWorld(t).callers[signedOut], "/auth/oauth/google")
 
 	// The way back always redirects, also with nonsense.
 	back := c.send(t, "GET", "/auth/oauth/google/callback?state=made-up&code=made-up", nil).want(t, 302)
@@ -366,7 +371,7 @@ func TestOAuthRedirect(t *testing.T) {
 
 	// Switched off is as if it was not there.
 	c.object(t, "PATCH", "/admin/settings", obj{"github": false}, settings)
-	c.send(t, "GET", "/auth/oauth/github", nil).refused(t, 404, "not_found")
+	same(t, "redirect to a provider that is off", c.send(t, "GET", "/auth/oauth/github", nil).want(t, 302).header.Get("Location"), "/settings/account/security?error=not_found")
 	sameSet(t, "providers that are on", texts(c.object(t, "GET", "/instance", nil, instance)["providers"]), []string{"google"})
 }
 

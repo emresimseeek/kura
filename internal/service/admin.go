@@ -69,7 +69,7 @@ type AdminUser struct {
 	EmailVerified bool     `db:"-" json:"email_verified"`
 }
 
-func adminUsers(ctx context.Context, q *store.Q, where string, args ...any) ([]AdminUser, error) {
+func (s *Service) adminUsers(ctx context.Context, q *store.Q, where string, args ...any) ([]AdminUser, error) {
 	var out []AdminUser
 	if err := q.Select(ctx, &out, `SELECT u.*,
 		COALESCE((SELECT MAX(last_seen_at) FROM sessions WHERE user_id = u.id), (SELECT MAX(last_used_at) FROM api_keys WHERE user_id = u.id)) AS last_seen_at,
@@ -78,26 +78,22 @@ func adminUsers(ctx context.Context, q *store.Q, where string, args ...any) ([]A
 		FROM users u WHERE `+where+` ORDER BY LOWER(u.name), u.id`, args...); err != nil {
 		return nil, err
 	}
-	var linked []struct {
-		UserID   string `db:"user_id"`
-		Provider string `db:"provider"`
+	id := ""
+	if len(out) == 1 {
+		id = out[0].ID
 	}
-	if err := q.Select(ctx, &linked, `SELECT i.user_id, i.provider FROM identities i JOIN users u ON u.id = i.user_id WHERE `+where+` ORDER BY i.provider`, args...); err != nil {
+	linked, err := s.providersOf(ctx, q, id)
+	if err != nil {
 		return nil, err
 	}
 	for i := range out {
-		out[i].EmailVerified, out[i].Providers = out[i].VerifiedAt != nil, []string{}
-		for _, l := range linked {
-			if l.UserID == out[i].ID {
-				out[i].Providers = append(out[i].Providers, l.Provider)
-			}
-		}
+		out[i].EmailVerified, out[i].Providers = out[i].VerifiedAt != nil, orEmpty(linked[out[i].ID])
 	}
 	return orEmpty(out), nil
 }
 
-func adminUser(ctx context.Context, q *store.Q, id string) (AdminUser, error) {
-	users, err := adminUsers(ctx, q, "u.id = ?", id)
+func (s *Service) adminUser(ctx context.Context, q *store.Q, id string) (AdminUser, error) {
+	users, err := s.adminUsers(ctx, q, "u.id = ?", id)
 	if err != nil {
 		return AdminUser{}, err
 	}
@@ -112,7 +108,7 @@ func (s *Service) AdminUsers(ctx context.Context, a Actor, search string) ([]Adm
 	if err := a.admin(); err != nil {
 		return nil, err
 	}
-	users, err := adminUsers(ctx, s.DB.Q(), "1 = 1")
+	users, err := s.adminUsers(ctx, s.DB.Q(), "1 = 1")
 	name, email := store.Normalize(search), strings.ToLower(strings.TrimSpace(search))
 	if err != nil || email == "" {
 		return users, err
@@ -206,7 +202,7 @@ func (s *Service) AdminUpdateUser(ctx context.Context, a Actor, id string, in Ad
 			"email_verified": u.VerifiedAt != nil, "name": u.Name}); err != nil {
 			return err
 		}
-		out, err = adminUser(ctx, q, id)
+		out, err = s.adminUser(ctx, q, id)
 		return err
 	})
 	return out, err
@@ -235,7 +231,7 @@ func (s *Service) AdminCreateUser(ctx context.Context, a Actor, name, email stri
 		if err := s.audit(ctx, q, a, "user.created", "user", u.ID, map[string]any{"email": u.Email, "is_admin": isAdmin}); err != nil {
 			return err
 		}
-		out.User, err = adminUser(ctx, q, u.ID)
+		out.User, err = s.adminUser(ctx, q, u.ID)
 		return err
 	})
 	return out, err
@@ -272,7 +268,7 @@ func (s *Service) AdminSessions(ctx context.Context, a Actor, userID string) ([]
 		return nil, err
 	}
 	q := s.DB.Q()
-	if _, err := adminUser(ctx, q, userID); err != nil {
+	if _, err := s.adminUser(ctx, q, userID); err != nil {
 		return nil, err
 	}
 	return sessionsOf(ctx, q, userID, a.SessionID)
@@ -296,7 +292,7 @@ func (s *Service) AdminAPIKeys(ctx context.Context, a Actor, userID string) ([]A
 		return nil, err
 	}
 	q := s.DB.Q()
-	if _, err := adminUser(ctx, q, userID); err != nil {
+	if _, err := s.adminUser(ctx, q, userID); err != nil {
 		return nil, err
 	}
 	return keysOf(ctx, q, userID)
@@ -536,6 +532,9 @@ type SettingsInput struct {
 	GitHub                   *bool   `json:"github,omitempty"`
 	WorkspaceCreation        *string `json:"workspace_creation,omitempty" enum:"everyone,admins"`
 	RequireEmailVerification *bool   `json:"require_email_verification,omitempty"`
+	OIDC                     *bool   `json:"oidc,omitempty"`
+	OIDCJoin                 *bool   `json:"oidc_join,omitempty"`
+	VersionCheck             *bool   `json:"version_check,omitempty"`
 }
 
 func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (Settings, error) {
@@ -565,9 +564,13 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 			key        string
 			value      *bool
 			configured bool
-		}{{"google", in.Google, s.Cfg.Google.Enabled()}, {"github", in.GitHub, s.Cfg.GitHub.Enabled()}} {
+		}{{"google", in.Google, s.Cfg.Google.Enabled()}, {"github", in.GitHub, s.Cfg.GitHub.Enabled()},
+			{"oidc", in.OIDC, s.Cfg.OIDC.Enabled()}, {"oidc_join", in.OIDCJoin, s.Cfg.OIDC.Enabled()}} {
 			if p.value == nil {
 				continue
+			}
+			if *p.value && !p.configured && strings.HasPrefix(p.key, ownProvider) {
+				return invalid("Set KURA_OIDC_ISSUER and the client on the server first")
 			}
 			if *p.value && !p.configured {
 				return invalid("Set the client ID and secret of " + p.key + " on the server first")
@@ -582,6 +585,9 @@ func (s *Service) SetSettings(ctx context.Context, a Actor, in SettingsInput) (S
 				return fail(409, "no_email", "This server does not send email")
 			}
 			values["require_email_verification"] = *in.RequireEmailVerification
+		}
+		if in.VersionCheck != nil {
+			values["version_check"] = *in.VersionCheck
 		}
 		for key, value := range values {
 			raw, ok := value.(string)
@@ -673,8 +679,10 @@ type System struct {
 		Password     bool   `json:"password"`
 		Google       bool   `json:"google"`
 		GitHub       bool   `json:"github"`
+		OIDC         bool   `json:"oidc"`
 		Registration string `json:"registration" enum:"closed,open"`
 	} `json:"sign_in"`
+	Update Update `json:"update"`
 }
 
 // System shows the state of the installation. A part that does not work is
@@ -706,6 +714,10 @@ func (s *Service) System(ctx context.Context, a Actor) (System, error) {
 	}
 	out.Email.Configured = s.Cfg.SMTPURL != ""
 	out.SignIn.Password, out.SignIn.Google, out.SignIn.GitHub, out.SignIn.Registration = true, set.Google, set.GitHub, set.Registration
+	out.SignIn.OIDC = set.OIDC
+	if out.Update, err = s.update(ctx, q, set); err != nil {
+		return out, err
+	}
 
 	if err := q.Get(ctx, &out.Storage.FilesBytes, `SELECT `+filesBytes); err != nil {
 		return out, err

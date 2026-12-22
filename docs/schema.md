@@ -34,6 +34,7 @@ real foreign keys instead of an untyped `target_id`.
 | `password_resets` | token_hash (PK), user_id, expires_at |
 | `email_verifications` | token_hash (PK), user_id, email, expires_at. `email` differs from the user's while a change is pending |
 | `identities` | id, user_id, provider (`google`, `github`), subject, email, created_at; unique (provider, subject) |
+| `oidc_identities` | id, user_id (unique), issuer, subject, email, created_at; unique (issuer, subject). Links to the OpenID Connect server; one with another issuer than the present one does not count |
 | `two_factor` | user_id (PK), secret (encrypted), confirmed_at, last_used_step |
 | `recovery_codes` | id, user_id, code_hash, used_at |
 | `sessions` | id, user_id, token_hash (unique), ip, user_agent, last_seen_at, expires_at, created_at |
@@ -240,7 +241,7 @@ thing is renamed.
 
 | Table | Columns |
 |---|---|
-| `settings` | key (PK), value. Keys: `name`, `registration`, `google`, `github`, `workspace_creation`, `require_email_verification`, `last_backup_at` (written by every backup), `backup_disk` and `backup_s3` (JSON, how the nightly backup to the folder and to the bucket went), `backup_check_disk` and `backup_check_s3` (JSON, what reading it back found), `backup_alarm` (JSON, for each place since when administrators know that something is wrong there), `reminded_until` (how far due reminders have been sent) |
+| `settings` | key (PK), value. Keys: `name`, `registration`, `google`, `github`, `workspace_creation`, `require_email_verification`, `oidc`, `oidc_join`, `version_check`, `version_seen` (JSON, what the last look for a new version found, and which one administrators were told about), `last_backup_at` (written by every backup), `backup_disk` and `backup_s3` (JSON, how the nightly backup to the folder and to the bucket went), `backup_check_disk` and `backup_check_s3` (JSON, what reading it back found), `backup_alarm` (JSON, for each place since when administrators know that something is wrong there), `reminded_until` (how far due reminders have been sent) |
 | `calendar_feeds` | id, user_id (unique), token_hash (unique), project_id (null = all), created_at |
 | `jobs` | id, kind, payload, run_at, attempts, locked_until, last_error, created_at. A job that used up its attempts counts as failed and is kept for 30 days |
 | `webhooks` | id, workspace_id, project_id (nullable), agent_id (nullable), name, url, secret (encrypted), event_kinds, enabled, created_by, created_at |

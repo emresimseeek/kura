@@ -90,7 +90,8 @@ func upkeep(ctx context.Context, s *service.Service) {
 }
 
 // guard looks after the nightly backups from outside, so it also notices one that
-// hangs. It waits first: after a start the backup of today is made or read back.
+// hangs. It waits first: after a start the backup of today is made or read back. For
+// the look for a new version this leaves time to switch it off.
 func guard(ctx context.Context, s *service.Service) {
 	tick := time.NewTicker(guardEvery)
 	defer tick.Stop()
@@ -100,6 +101,7 @@ func guard(ctx context.Context, s *service.Service) {
 			return
 		case <-tick.C:
 			try(ctx, s, "watching backups", s.WatchBackups)
+			try(ctx, s, "looking for a new version", func(ctx context.Context) error { return s.CheckVersion(ctx, time.Now()) })
 		}
 	}
 }

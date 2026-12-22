@@ -420,6 +420,7 @@ func TestAdministration(t *testing.T) {
 	same(t, "name", out["name"], "Example tracker")
 	c.send(t, "POST", "/workspaces", obj{"name": "x"}).refused(t, 403, "forbidden")
 	boss.send(t, "PATCH", "/admin/settings", obj{"google": true}).refused(t, 422, "invalid")
+	boss.send(t, "PATCH", "/admin/settings", obj{"oidc_join": true}).refused(t, 422, "invalid")
 	boss.send(t, "PATCH", "/admin/settings", obj{"require_email_verification": true}).refusedSomehow(t, 409, 422)
 	same(t, "name in /instance", c.object(t, "GET", "/instance", nil, instance)["name"], "Example tracker")
 

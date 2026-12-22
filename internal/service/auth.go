@@ -540,7 +540,8 @@ func (s *Service) Me(ctx context.Context, a Actor) (Account, error) {
 	if out.PendingEmail, err = pendingEmail(ctx, q, out.User); err != nil {
 		return out, err
 	}
-	err = q.Select(ctx, &out.Providers, `SELECT provider FROM identities WHERE user_id = ? ORDER BY provider`, a.UserID)
+	linked, err := s.providersOf(ctx, q, a.UserID)
+	out.Providers = orEmpty(linked[a.UserID])
 	return out, err
 }
 
@@ -825,7 +826,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, next, ip string) err
 // else may have made the account with an address that was not theirs, and left
 // themselves a way back.
 func dropOtherAccess(ctx context.Context, q *store.Q, userID string) error {
-	if err := q.Exec(ctx, `DELETE FROM identities WHERE user_id = ?`, userID); err != nil {
+	if err := dropLinks(ctx, q, userID); err != nil {
 		return err
 	}
 	if err := q.Exec(ctx, `DELETE FROM calendar_feeds WHERE user_id = ?`, userID); err != nil {

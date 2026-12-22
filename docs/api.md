@@ -66,7 +66,7 @@ session is over.
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
 | 429 | `rate_limited`, `too_many_codes` |
-| 500, 502, 503 | `internal`, `oauth_failed`, `mail_failed`, `git_down`, `git_limited`, `busy` |
+| 500, 502, 503 | `internal`, `oauth_failed`, `oauth_unreachable`, `mail_failed`, `git_down`, `git_limited`, `busy` |
 
 ### Limits
 
@@ -131,7 +131,7 @@ session is over.
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET `/instance` | | `{needs_setup, name, registration, workspace_creation, providers: ["google"], email, max_upload_bytes, version, build}` |
+| GET `/instance` | | `{needs_setup, name, registration, workspace_creation, providers: ["google"], oidc_name, email, max_upload_bytes, version, build}` |
 | POST `/setup` | `{name, email, password, workspace, locale, time_zone?}` | Account, sets cookie |
 | POST `/auth/login` | `{email, password, code?}` | Account, sets cookie |
 | POST `/auth/register` | `{name, email, password, invite?, time_zone?}` | Account, sets cookie |
@@ -198,11 +198,15 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   and 15 in a day. `name+anything` counts as `name`. A disabled account is refused
   with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked Google or GitHub account is a sign-in of its own and does not ask for the code.
-- Providers: the callback always redirects, to `/` after sign-in, to
+- Providers are `google`, `github` and `oidc`, which is an OpenID Connect server that is called
+  `oidc_name` in `/instance`. The callback always redirects, to `/` after sign-in, to
   `/settings/account/security?linked=PROVIDER` after linking, or to the same page (signed
-  out: `/sign-in`) with `?error=CODE`. Opened while signed in, the start path links the
+  out: `/sign-in`) with `?error=CODE`. A failure of the start path redirects there too, such as
+  `oauth_unreachable` when the server gives no answer. Opened while signed in, the start path links the
   provider. An invitation counts only when its token was sent as `invite` and the
-  provider's verified email is the invited one. A provider that is switched off is 404.
+  provider's verified email is the invited one. With `oidc_join`, somebody new with a verified email gets an account
+  through `oidc` without an invitation, and no workspace. An account that has the email already is never linked by it: that is
+  `not_linked`, as without an account. A provider that is switched off is `not_found`.
 - Email: opening a mailed link (verification or password reset) or signing in through a
   provider with the same verified address verifies it. An invitation link does not,
   because the person who invites sees it too. A mailed password reset that verifies an
@@ -1445,8 +1449,8 @@ meantime and is still unread.
 
 Administrators also find notices about the installation here, and people who manage a workspace those about
 its GitHub accounts, in a browser session and without `workspace_id` or `kind`. They have `details`, and an `event` whose kind is `backup.failed` or
-`backup.good`, or `git.expires`, `git.expired`, `git.no_access` or `git.paused`, and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
-`System`, or `{name, workspace_id, workspace, expires_at}` of the account. They are marked and deleted like
+`backup.good`, `version.security`, or `git.expires`, `git.expired`, `git.no_access` or `git.paused`, and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
+`System`, `{version, url}` of the newest version, or `{name, workspace_id, workspace, expires_at}` of the account. They are marked and deleted like
 notifications.
 
 A person can be reminded of an issue or a page: `date` and `time` (`2030-01-07`, `09:00`) are those of their time zone, at least a minute
@@ -1573,7 +1577,7 @@ Only administrators, only with a browser session.
 | PUT, DELETE `/admin/workspaces/{id}/members/{user_id}` | `{role}`; Member. PUT also adds someone |
 | GET `/admin/audit?before=&limit=&action=&actor_id=&target_type=&target_id=` | `[{id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at}]` |
 | GET `/admin/system` | see below |
-| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean}` |
+| GET, PATCH `/admin/settings` | `{name, registration: "closed"\|"open", google: boolean, github: boolean, workspace_creation: "everyone"\|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean}` |
 | POST `/admin/test-email` | 204 |
 | GET, POST `/admin/webhooks`; PATCH, DELETE `/admin/webhooks/{id}` | Webhook; POST adds `secret` once |
 | POST `/admin/webhooks/{id}/rotate-secret` | `{secret}`, shown once; the old one stops working |
@@ -1588,7 +1592,8 @@ System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_co
     backups: [{place: "disk"|"s3", name, last_success_at, last_error, last_error_at,
       problem: ""|"failed"|"late"|"damaged"|"unchecked", check: BackupCheck|null}]},
   jobs: {waiting, failed}, webhooks: {waiting, failed},
-  email: {configured}, sign_in: {password, google, github, registration}}
+  email: {configured}, sign_in: {password, google, github, oidc: boolean, registration},
+  update: {state: "off"|"unknown"|"current"|"available", version, url: string, released_at, security: boolean, checked_at: number|null}}
 BackupCheck = {archive, checked_at, state: "good"|"damaged"|"unchecked", error, issues, pages, files,
   skipped: ("rows"|"load")[]}
 Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: WebhookKind[], enabled, created_at}
@@ -1680,8 +1685,13 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 - An administrator can make a member `owner`, for a workspace that lost its own. Being an
   administrator gives no access to the content of a workspace.
 - `google` and `github` can be on only when they are configured, and `providers` in `/instance`
-  has only those that are on. `require_email_verification` needs email. `name` is shown in the
+  has only those that are on. The same holds for `oidc` and `oidc_join`, which lets new people join
+  through it. `require_email_verification` needs email. `name` is shown in the
   page title and in mails, "Kura" when empty. With `workspace_creation: "admins"`, others get 403.
+- `version_check` looks once a day for a newer Kura. `update` compares what was found with the running
+  version: `state` is `off` also for a build without a version, and `unknown` when there was no answer for
+  7 days. `version`, `url` and `released_at` are those of the newest version, and empty unless it is `available`. `security` says that a version since the
+  running one repairs a security fault.
 - `storage` tells where files are kept; `bucket` is empty for `disk`. `ok` means that the data
   folder and the bucket can be written. `free_bytes` is always the space for the data folder.
 - `action` in the audit log also matches a group: `user` finds every `user.*`. The log keeps the

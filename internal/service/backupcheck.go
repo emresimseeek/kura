@@ -401,7 +401,13 @@ func (s *Service) WatchBackups(ctx context.Context) error {
 			return err
 		}
 		for _, n := range all {
-			if err := s.tellAdmins(ctx, q, n.kind, n.place); err != nil {
+			details := map[string]any{"place": n.place.Place, "name": n.place.Name}
+			if n.kind == noticeBackupFailed {
+				details["problem"], details["error"] = n.place.Problem, n.place.reason()
+			}
+			if err := s.tellAdmins(ctx, q, n.kind, details, func(installation string, u User) Mail {
+				return backupMail(installation, *u.Email, u.Locale, s.Cfg.BaseURL+"/settings/admin/system", n.kind, n.place)
+			}); err != nil {
 				return err
 			}
 		}
@@ -409,9 +415,9 @@ func (s *Service) WatchBackups(ctx context.Context) error {
 	})
 }
 
-// tellAdmins puts a notice about a place into the inbox of every administrator
-// and mails it to those whose address is confirmed.
-func (s *Service) tellAdmins(ctx context.Context, q *store.Q, kind string, p BackupPlace) error {
+// tellAdmins puts a notice into the inbox of every administrator and mails it to those
+// whose address is confirmed.
+func (s *Service) tellAdmins(ctx context.Context, q *store.Q, kind string, details map[string]any, mail func(installation string, u User) Mail) error {
 	set, err := s.settings(ctx, q)
 	if err != nil {
 		return err
@@ -420,10 +426,6 @@ func (s *Service) tellAdmins(ctx context.Context, q *store.Q, kind string, p Bac
 	if err := q.Select(ctx, &admins, `SELECT * FROM users WHERE is_admin AND disabled_at IS NULL AND kind = 'human' ORDER BY id`); err != nil {
 		return err
 	}
-	details := map[string]any{"place": p.Place, "name": p.Name}
-	if kind == noticeBackupFailed {
-		details["problem"], details["error"] = p.Problem, p.reason()
-	}
 	for _, u := range admins {
 		if err := s.addNotice(ctx, q, u.ID, kind, details); err != nil {
 			return err
@@ -431,7 +433,7 @@ func (s *Service) tellAdmins(ctx context.Context, q *store.Q, kind string, p Bac
 		if s.Cfg.SMTPURL == "" || u.Email == nil || u.VerifiedAt == nil {
 			continue
 		}
-		if err := s.enqueue(ctx, q, "mail", backupMail(set.title(), *u.Email, u.Locale, s.Cfg.BaseURL+"/settings/admin/system", kind, p)); err != nil {
+		if err := s.enqueue(ctx, q, "mail", mail(set.title(), u)); err != nil {
 			return err
 		}
 	}

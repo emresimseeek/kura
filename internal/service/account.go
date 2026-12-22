@@ -15,6 +15,9 @@ type Settings struct {
 	GitHub                   bool   `json:"github"`
 	WorkspaceCreation        string `json:"workspace_creation" enum:"everyone,admins"`
 	RequireEmailVerification bool   `json:"require_email_verification"`
+	OIDC                     bool   `json:"oidc"`
+	OIDCJoin                 bool   `json:"oidc_join" doc:"New people may join through the OpenID Connect server"`
+	VersionCheck             bool   `json:"version_check"`
 }
 
 // title is the name of the installation in mails.
@@ -39,6 +42,9 @@ func (s *Service) settings(ctx context.Context, q *store.Q) (Settings, error) {
 		GitHub:                   s.Cfg.GitHub.Enabled() && v["github"] != "false",
 		WorkspaceCreation:        firstNonEmpty(v["workspace_creation"], "everyone"),
 		RequireEmailVerification: v["require_email_verification"] == "true",
+		OIDC:                     s.Cfg.OIDC.Enabled() && v["oidc"] != "false",
+		OIDCJoin:                 s.Cfg.OIDC.Enabled() && v["oidc_join"] == "true",
+		VersionCheck:             v["version_check"] != "false",
 	}, nil
 }
 
@@ -62,6 +68,7 @@ type Instance struct {
 	Registration      string   `json:"registration" enum:"closed,open"`
 	WorkspaceCreation string   `json:"workspace_creation" enum:"everyone,admins"`
 	Providers         []string `json:"providers"`
+	OIDCName          string   `json:"oidc_name" doc:"What the provider oidc is called. Empty without one"`
 	Email             bool     `json:"email"`
 	MaxUploadBytes    int64    `json:"max_upload_bytes"`
 	Version           string   `json:"version"`
@@ -82,6 +89,9 @@ func (s *Service) Instance(ctx context.Context) (Instance, error) {
 	}
 	if set.GitHub {
 		out.Providers = append(out.Providers, "github")
+	}
+	if set.OIDC {
+		out.Providers, out.OIDCName = append(out.Providers, ownProvider), s.Cfg.OIDC.Name
 	}
 	out.NeedsSetup, err = s.NeedsSetup(ctx)
 	return out, err

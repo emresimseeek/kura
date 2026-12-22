@@ -618,6 +618,8 @@ var noticeTitles = map[string]string{
 	noticeGitExpired:   "A GitHub token has expired",
 	noticeGitNoAccess:  "Kura has no access to GitHub any more",
 	noticeGitPaused:    "The GitHub app is paused",
+
+	noticeVersionSecurity: "A new version repairs a security fault",
 }
 
 func (n SystemNotice) notification() Notification {

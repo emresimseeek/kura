@@ -42,12 +42,12 @@ func (e endpoint) status() int {
 const (
 	file = "file"
 
-	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github")[], email: boolean, max_upload_bytes: int, version: id, build: string}`
+	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github"|"oidc")[], oidc_name: string, email: boolean, max_upload_bytes: int, version: id, build: string}`
 	issueList    = "{items: Issue[], total: int}"
 	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
 	calendarFeed = "{active: boolean, project_id, url?}"
-	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean}`
+	settings     = `{name, registration, google, github, workspace_creation: "everyone"|"admins", require_email_verification: boolean, oidc: boolean, oidc_join: boolean, version_check: boolean}`
 )
 
 // endpoints holds every endpoint of docs/api.md, in the order of the document.

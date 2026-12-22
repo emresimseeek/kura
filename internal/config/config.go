@@ -40,6 +40,7 @@ type Config struct {
 	SMTPFrom       string
 	MaxUploadBytes int64
 	Google, GitHub OAuthApp
+	OIDC           OIDC
 	// S3 is where files are kept instead of the data folder.
 	S3 S3
 	// TrustProxy makes X-Forwarded-For the client address. Set it only behind
@@ -93,6 +94,9 @@ func Load() (Config, error) {
 		if (app.ClientID == "") != (app.ClientSecret == "") {
 			return c, fmt.Errorf("set both KURA_%[1]s_CLIENT_ID and KURA_%[1]s_CLIENT_SECRET, or neither", name)
 		}
+	}
+	if c.OIDC, err = loadOIDC(); err != nil {
+		return c, err
 	}
 	if c.SMTPURL != "" {
 		// Without a sender one is made from the other settings.

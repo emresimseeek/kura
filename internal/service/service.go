@@ -39,7 +39,7 @@ type Service struct {
 	Version string
 	// Archives keeps backups in a bucket. It is nil unless that is set up.
 	Archives *files.Archives
-	// HTTP calls OAuth providers and GitHub.
+	// HTTP calls providers of sign-ins and GitHub.
 	HTTP *http.Client
 	// Wake receives a value when there is new background work.
 	Wake chan struct{}
@@ -60,6 +60,7 @@ type Service struct {
 	hashMemory uint32
 	calls      callLog
 	git        gitClients
+	oidc       oidcState
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {

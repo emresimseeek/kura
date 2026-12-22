@@ -235,12 +235,26 @@ func (r *router) startOAuth(w http.ResponseWriter, req *http.Request, a service.
 		return nil
 	}
 	target, state, err := r.s.StartOAuth(req.Context(), a, req.PathValue("provider"), req.URL.Query().Get("invite"))
-	if err != nil {
+	if err != nil && a.KeyID != "" {
 		return err
 	}
-	r.setOAuth(w, state, 600)
+	if err != nil {
+		target = r.oauthFailed(a, err)
+	} else {
+		r.setOAuth(w, state, 600)
+	}
 	http.Redirect(w, req, target, http.StatusFound)
 	return nil
+}
+
+// oauthFailed is where a person reads why a sign-in or a link did not work. The browser
+// shows what these addresses answer as a page, so it must not be JSON.
+func (r *router) oauthFailed(a service.Actor, err error) string {
+	target := "/sign-in"
+	if a.UserID != "" {
+		target = "/settings/account/security"
+	}
+	return target + "?error=" + url.QueryEscape(r.failure(err).(*Problem).Code)
 }
 
 // finishOAuth always redirects, because the browser shows its answer as a page.
@@ -255,11 +269,7 @@ func (r *router) finishOAuth(w http.ResponseWriter, req *http.Request, a service
 	target := "/"
 	switch {
 	case err != nil:
-		target = "/sign-in"
-		if a.UserID != "" {
-			target = "/settings/account/security"
-		}
-		target += "?error=" + url.QueryEscape(r.failure(err).(*Problem).Code)
+		target = r.oauthFailed(a, err)
 	case token == "":
 		target = "/settings/account/security?linked=" + url.QueryEscape(provider)
 	default:
