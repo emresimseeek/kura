@@ -91,11 +91,20 @@ func TestCreateFilledRelease(t *testing.T) {
 		if in := e.load(third.ID).ReleaseIDs; len(in) != 0 {
 			t.Errorf("the one left out is in %v", in)
 		}
+		// One that is out at once has notes from its issues.
+		out := must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{ReleaseInput{Name: ptr("0.9"), State: ptr("released")}, ReleaseIssuesInput{Add: []string{third.ID}, AddDone: true}}))(t)
+		if out.State != "released" || out.ReleasedAt == nil || !strings.Contains(out.Notes, "Done but left out") {
+			t.Errorf("released at once: %+v", out)
+		}
+		must(e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{ReleaseInput{Name: ptr("0.8"), State: ptr("released"), Notes: ptr("Own words")}, ReleaseIssuesInput{Add: []string{third.ID}}}))(t)
+		if e.count(`SELECT COUNT(*) FROM releases WHERE name = '0.8' AND notes = 'Own words' AND state = 'released'`) != 1 {
+			t.Error("the notes of the caller are lost")
+		}
 		// All or nothing.
 		if _, err := create("1.2", ReleaseIssuesInput{Add: make([]string, maxReleaseIssues+1)}); err == nil {
 			t.Error("too many issues were taken")
 		}
-		if all := must(e.Releases(ctx, e.owner, e.p.ID))(t); len(all) != 2 {
+		if all := must(e.Releases(ctx, e.owner, e.p.ID))(t); len(all) != 4 {
 			t.Errorf("%d releases", len(all))
 		}
 	})

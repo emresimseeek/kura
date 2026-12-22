@@ -227,18 +227,28 @@ func (s *Service) CreateFilledRelease(ctx context.Context, a Actor, projectID st
 		if err := q.Lock(ctx, "projects", projectID); err != nil {
 			return err
 		}
+		filled, ships := len(in.Add) > 0 || in.AddDone, false
+		if filled && deref(in.State) == "released" {
+			// The issues come first, because the notes are made from them.
+			in.State, ships = nil, true
+		}
 		var created Event
 		if out.Release, created, err = insertRelease(ctx, q, a, acc.Project, in.ReleaseInput); err != nil {
 			return err
 		}
-		if len(in.Add) == 0 && !in.AddDone {
+		if !filled {
 			return s.record(ctx, q, a, created)
 		}
-		var added []Event
+		var added, released []Event
 		if added, out.Skipped, err = s.changeReleaseIssues(ctx, q, a, acc.Project, out.Release, in.ReleaseIssuesInput); err != nil {
 			return err
 		}
-		if err := s.record(ctx, q, a, append([]Event{created}, added...)...); err != nil {
+		if ships {
+			if released, err = saveRelease(ctx, q, a, acc.Project, &out.Release, ReleaseInput{Notes: in.Notes, State: new("released")}); err != nil {
+				return err
+			}
+		}
+		if err := s.record(ctx, q, a, slices.Concat([]Event{created}, added, released)...); err != nil {
 			return err
 		}
 		out.Release, err = loadRelease(ctx, q, out.ID)
