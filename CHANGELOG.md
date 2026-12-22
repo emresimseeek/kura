@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-23
+
 ### Added
 
 - A screen "All issues" with the issues of every project, grouped by project, status, assignee or due
@@ -284,6 +286,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.3.0]: https://github.com/emresimseeek/kura/releases/tag/v1.3.0
 [1.2.0]: https://github.com/emresimseeek/kura/releases/tag/v1.2.0
 [1.1.0]: https://github.com/emresimseeek/kura/releases/tag/v1.1.0
 [1.0.0]: https://github.com/emresimseeek/kura/releases/tag/v1.0.0
