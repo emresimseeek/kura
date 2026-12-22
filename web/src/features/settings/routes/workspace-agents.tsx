@@ -19,7 +19,7 @@ import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { ApiKeys } from "../components/api-keys";
 import { Form, Modal } from "../components/form";
-import { Loaded, Rows, RowText } from "../components/layout";
+import { Loaded, RowActions, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 export default function WorkspaceAgentsRoute() {
@@ -59,36 +59,40 @@ export default function WorkspaceAgentsRoute() {
                     title={member.user.name}
                     meta={data.find((item) => item.user.id === member.user.owner_id)?.user.name}
                   />
-                  {own && (
-                    <>
-                      <Button variant="ghost" size="sm" onClick={() => setKeysOf(member)}>
-                        {t("settings.agents.keys")}
-                      </Button>
-                      <Button variant="ghost" size="sm" onClick={() => setNaming(member)}>
-                        {t("settings.rename")}
-                      </Button>
-                    </>
-                  )}
-                  {manage ? (
-                    <>
-                      <Choice
-                        label={t("settings.members.roleFor", { name: member.user.name })}
-                        value={member.role}
-                        options={(["member", "viewer"] as const).map((value) => ({
-                          value,
-                          label: t(`common.role.${value}`),
-                        }))}
-                        onChange={(role) =>
-                          update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
-                        }
-                      />
-                      <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>
-                        {t("settings.remove")}
-                      </Button>
-                    </>
-                  ) : (
-                    <span className="text-muted-foreground">{t(`common.role.${member.role}`)}</span>
-                  )}
+                  <RowActions>
+                    {own && (
+                      <>
+                        <Button variant="ghost" size="sm" onClick={() => setKeysOf(member)}>
+                          {t("settings.agents.keys")}
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={() => setNaming(member)}>
+                          {t("settings.rename")}
+                        </Button>
+                      </>
+                    )}
+                    {manage ? (
+                      <>
+                        <Choice
+                          label={t("settings.members.roleFor", { name: member.user.name })}
+                          value={member.role}
+                          options={(["member", "viewer"] as const).map((value) => ({
+                            value,
+                            label: t(`common.role.${value}`),
+                          }))}
+                          onChange={(role) =>
+                            update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
+                          }
+                        />
+                        <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>
+                          {t("settings.remove")}
+                        </Button>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">
+                        {t(`common.role.${member.role}`)}
+                      </span>
+                    )}
+                  </RowActions>
                 </>
               );
             }}

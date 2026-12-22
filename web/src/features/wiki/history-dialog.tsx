@@ -185,6 +185,7 @@ function Comparison({ page, revision, previous, onDone }: ComparisonProps) {
           type="single"
           variant="outline"
           size="sm"
+          className="flex-wrap"
           value={mode}
           onValueChange={(value) => value && setMode(value as "previous" | "current")}
           aria-label={t("wiki.history.compare")}

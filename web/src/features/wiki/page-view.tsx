@@ -123,8 +123,8 @@ function LoadedPage({ page }: { page: Page }) {
 
   return (
     <div className="flex flex-col gap-6 p-4 sm:p-6 xl:flex-row xl:items-start">
-      <article className="grid min-w-0 flex-1 gap-4">
-        <div className="mx-auto grid w-full max-w-[72ch] gap-4">
+      <article className="grid min-w-0 flex-1 grid-cols-1 gap-4">
+        <div className="mx-auto grid w-full max-w-[72ch] grid-cols-1 gap-4">
           {trashed && (
             <Notice>
               <p>{t("wiki.page.inTrash")}</p>
@@ -209,7 +209,7 @@ function LoadedPage({ page }: { page: Page }) {
                   {t(page.state === "draft" ? "wiki.page.publish" : "wiki.page.makeDraft")}
                 </Button>
               )}
-              <span className="ml-auto flex items-center gap-1">
+              <span className="ml-auto flex items-center gap-1 *:last:pull-end">
                 <Button
                   variant="ghost"
                   size="xs"

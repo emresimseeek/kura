@@ -37,7 +37,7 @@ export function Toolbar({ children, end }: { children?: ReactNode; end?: ReactNo
 /** One line below the toolbar for what belongs to this view alone, such as its month. */
 export function ViewLine({ children, end }: { children?: ReactNode; end?: ReactNode }) {
   return (
-    <div className="flex h-9 shrink-0 items-center gap-3 border-b px-4">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-3 border-b px-4 py-0.5">
       {children}
       {end && <Actions>{end}</Actions>}
     </div>

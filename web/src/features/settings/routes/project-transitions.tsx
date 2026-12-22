@@ -61,6 +61,7 @@ export default function ProjectTransitionsRoute() {
 
   return (
     <SettingsPage
+      wide
       title={t("settings.page.transitions")}
       description={notice ?? t("settings.transitions.hint")}
     >

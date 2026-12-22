@@ -56,7 +56,7 @@ export default function AdminAuditRoute() {
   };
 
   return (
-    <SettingsPage title={t("settings.page.audit")}>
+    <SettingsPage wide title={t("settings.page.audit")}>
       <div className="flex flex-wrap items-end gap-2">
         <div className="w-56">
           <SelectField
@@ -107,7 +107,7 @@ export default function AdminAuditRoute() {
                     <TableHead>{t("settings.audit.actor")}</TableHead>
                     <TableHead>{t("settings.audit.actionColumn")}</TableHead>
                     <TableHead>{t("settings.audit.target")}</TableHead>
-                    <TableHead>{t("settings.audit.ip")}</TableHead>
+                    <TableHead className="text-right">{t("settings.audit.ip")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -134,7 +134,7 @@ export default function AdminAuditRoute() {
                           onChoose={(chosen) => setTarget({ ...chosen, type: entry.target_type })}
                         />
                       </TableCell>
-                      <TableCell className="tabular-nums">{entry.ip}</TableCell>
+                      <TableCell className="text-right tabular-nums">{entry.ip}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

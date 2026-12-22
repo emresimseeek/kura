@@ -13,7 +13,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { Form, Modal, SelectField } from "../components/form";
-import { Loaded, Rows, RowText } from "../components/layout";
+import { Loaded, RowActions, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 /** An agent never manages a workspace. */
@@ -113,17 +113,19 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
         {(member) => (
           <>
             <RowText title={member.user.name} meta={member.user.email} />
-            <Choice
-              label={t("settings.members.roleFor", { name: member.user.name })}
-              value={member.role}
-              options={roleOptions(member.user.kind)}
-              onChange={(next) =>
-                set.mutate({ userId: member.user.id, role: next as WorkspaceRole })
-              }
-            />
-            <Button variant="ghost" size="sm" onClick={() => setRemoving(member.user)}>
-              {t("settings.remove")}
-            </Button>
+            <RowActions>
+              <Choice
+                label={t("settings.members.roleFor", { name: member.user.name })}
+                value={member.role}
+                options={roleOptions(member.user.kind)}
+                onChange={(next) =>
+                  set.mutate({ userId: member.user.id, role: next as WorkspaceRole })
+                }
+              />
+              <Button variant="ghost" size="sm" onClick={() => setRemoving(member.user)}>
+                {t("settings.remove")}
+              </Button>
+            </RowActions>
           </>
         )}
       </Rows>

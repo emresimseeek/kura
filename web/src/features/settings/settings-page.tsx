@@ -10,11 +10,13 @@ interface SettingsPageProps {
   description?: ReactNode;
   /** The main button of the page. It stands in the top bar, as on every screen. */
   actions?: ReactNode;
+  /** For tables with more columns than fit beside each other in the usual width. */
+  wide?: boolean;
   children: ReactNode;
 }
 
 /** One settings page. Its fields, rows and lines all end at the edges of one column. */
-export function SettingsPage({ title, description, actions, children }: SettingsPageProps) {
+export function SettingsPage({ title, description, actions, wide, children }: SettingsPageProps) {
   const { slug } = useParams({ strict: false });
   const workspace = useWorkspaces().data?.find((item) => item.slug === slug);
   // Says whose settings these are, because several places have a page of the same name.
@@ -30,7 +32,7 @@ export function SettingsPage({ title, description, actions, children }: Settings
         ]}
         actions={actions}
       />
-      <Column>
+      <Column className={wide ? "max-w-4xl" : undefined}>
         {description && <p className="max-w-prose text-muted-foreground">{description}</p>}
         {children}
       </Column>

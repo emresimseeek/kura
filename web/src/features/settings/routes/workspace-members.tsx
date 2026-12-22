@@ -22,7 +22,7 @@ import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { CheckRow, CopyField, Form, Modal, SelectField } from "../components/form";
-import { Loaded, Rows, RowText } from "../components/layout";
+import { Loaded, RowActions, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 const roleOption = (value: WorkspaceRole) => ({ value, label: t(`common.role.${value}`) });
@@ -80,7 +80,7 @@ export default function WorkspaceMembersRoute() {
                   {locked ? (
                     <span className="text-muted-foreground">{t(`common.role.${member.role}`)}</span>
                   ) : (
-                    <>
+                    <RowActions>
                       {limitable(member.role) && (
                         <Button variant="ghost" size="sm" onClick={() => setLimiting(member)}>
                           {t("settings.members.projects")}
@@ -97,7 +97,7 @@ export default function WorkspaceMembersRoute() {
                       <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>
                         {t("settings.remove")}
                       </Button>
-                    </>
+                    </RowActions>
                   )}
                 </>
               );

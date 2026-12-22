@@ -62,7 +62,7 @@ export default function SearchRoute() {
           <Input
             type="search"
             autoFocus
-            className="min-w-0 flex-1 basis-56"
+            className="min-w-0 flex-1 basis-56 @max-xl:basis-full"
             aria-label={t("common.search")}
             placeholder={t("planning.search.placeholder")}
             value={text}

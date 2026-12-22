@@ -74,6 +74,15 @@ export function RowText({ title, meta }: { title: ReactNode; meta?: ReactNode })
   );
 }
 
+/** What can be done with a row, kept together when the row is too narrow for one line. */
+export function RowActions({ children }: { children: ReactNode }) {
+  return (
+    <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1 *:last:pull-end">
+      {children}
+    </div>
+  );
+}
+
 export function Facts({ items }: { items: [label: string, value: ReactNode][] }) {
   return (
     <dl className="divide-y border-b">

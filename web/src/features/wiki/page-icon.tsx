@@ -77,7 +77,7 @@ export function IconPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label={t("wiki.icon.change")}>
+        <Button variant="ghost" size="icon" className="-ml-1.5" aria-label={t("wiki.icon.change")}>
           <PageIcon icon={value} className="size-5" />
         </Button>
       </PopoverTrigger>

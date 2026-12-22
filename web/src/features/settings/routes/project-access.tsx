@@ -10,7 +10,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { CopyField, Form, Modal, SelectField } from "../components/form";
-import { Rows, RowText } from "../components/layout";
+import { RowActions, Rows, RowText } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
@@ -73,7 +73,7 @@ export default function ProjectAccessRoute() {
               <UserAvatar user={userOf(member.user_id)} decorative />
               <RowText title={nameOf(member.user_id)} />
               {manage ? (
-                <>
+                <RowActions>
                   <Choice
                     label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
                     value={member.role}
@@ -85,7 +85,7 @@ export default function ProjectAccessRoute() {
                   <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>
                     {t("settings.remove")}
                   </Button>
-                </>
+                </RowActions>
               ) : (
                 <span className="text-muted-foreground">
                   {t(`settings.projectRole.${member.role}`)}

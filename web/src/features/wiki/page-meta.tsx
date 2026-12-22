@@ -77,7 +77,7 @@ export function PageLabels({ page }: { page: Page }) {
       {editable && (
         <Popover>
           <PopoverTrigger asChild>
-            <Button variant="ghost" size="xs">
+            <Button variant="ghost" size="xs" edge={chosen.length === 0 ? "start" : undefined}>
               <Plus aria-hidden="true" />
               {t("wiki.labels.add")}
             </Button>
@@ -150,6 +150,7 @@ function IssueRow({ pageId, issue, editable }: IssueRowProps) {
       {editable && removable(issue.origin) && (
         <IconButton
           size="icon-xs"
+          edge="end"
           label={t("wiki.issues.unlink", { key: issue.key })}
           onClick={() => link.mutate({ issueId: issue.id, linked: false })}
         >
@@ -171,7 +172,7 @@ function LinkIssue({ page }: { page: Page }) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="xs">
+        <Button variant="ghost" size="xs" edge="end">
           <Plus aria-hidden="true" />
           {t("wiki.issues.link")}
         </Button>
@@ -256,6 +257,7 @@ export function PageFiles({ page }: { page: Page }) {
             <Button
               variant="ghost"
               size="xs"
+              edge="end"
               pending={upload.isPending}
               onClick={() => input.current?.click()}
             >
@@ -284,6 +286,7 @@ export function PageFiles({ page }: { page: Page }) {
             {editable && (
               <IconButton
                 size="icon-xs"
+                edge="end"
                 label={t("wiki.files.remove", { name: file.name })}
                 onClick={() => setRemoving(file)}
               >

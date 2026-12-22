@@ -215,7 +215,10 @@ export default function CalendarRoute() {
             <ChevronRight aria-hidden="true" />
           </IconButton>
         </div>
-        <h2 className="truncate font-medium tabular-nums" aria-live="polite">
+        <h2
+          className="truncate font-medium tabular-nums @max-xl:order-first @max-xl:basis-full @max-xl:pt-1.5"
+          aria-live="polite"
+        >
           {heading}
         </h2>
       </ViewLine>
