@@ -41,14 +41,20 @@ export function useKeyOwners(): KeyOwner[] {
   return [{ ...account, workspaces: [] }, ...byName];
 }
 
-/** A picture and a name. The signed-in person is "You". */
-export function OwnerName({ owner }: { owner?: KeyOwner }) {
+/** The signed-in person is "You". An agent that works nowhere any more has lost its name. */
+export function ownerName(owner?: KeyOwner): string {
   if (!owner) return t("common.agent");
+  return owner.kind === "agent" ? owner.name : t("keys.you");
+}
+
+/** A picture and a name. */
+export function OwnerName({ owner }: { owner?: KeyOwner }) {
+  if (!owner) return ownerName();
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <UserAvatar user={owner} size="xs" decorative />
       <span className="truncate" title={owner.name}>
-        {owner.kind === "agent" ? owner.name : t("keys.you")}
+        {ownerName(owner)}
       </span>
     </span>
   );

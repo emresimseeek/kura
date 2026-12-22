@@ -24,6 +24,7 @@ import {
   keyProjects,
   OwnerName,
   origin,
+  ownerName,
   ScopeBadges,
   useAllProjects,
 } from "./key-parts";
@@ -141,9 +142,7 @@ export function KeyTable({ keys, owners, label }: KeyTableProps) {
                     {key.name}
                   </Link>
                   <div className={quiet}>
-                    <span className="@4xl:hidden">
-                      {owner?.kind === "agent" ? owner.name : t("keys.you")} ·{" "}
-                    </span>
+                    <span className="@4xl:hidden">{ownerName(owner)} · </span>
                     <code>{key.prefix}…</code>
                   </div>
                   <div className="grid gap-0.5 pt-1 @2xl:hidden">
