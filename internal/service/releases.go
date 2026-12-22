@@ -410,7 +410,7 @@ func moveOpenIssues(ctx context.Context, q *store.Q, p Project, id, openTo strin
 }
 
 type PublishInput struct {
-	Name        string   `json:"name" doc:"The planned release with this name, or a new one"`
+	Name        string   `json:"name" doc:"The release with this name, or the only one of the same version, such as 1.4 for v1.4.0. Without any a new one is made"`
 	Notes       *string  `json:"notes,omitempty" doc:"Made from the finished issues when absent and there are none yet"`
 	IssueKeys   []string `json:"issue_keys,omitempty" doc:"Keys or IDs of issues to add, at most 500"`
 	ReleaseDate *string  `json:"release_date,omitempty" doc:"Today when absent and there is none yet"`
@@ -493,19 +493,13 @@ func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string,
 	return out, err
 }
 
-// namedRelease finds the release that a build means: the one with this name, or the
-// one that GitHub has under a tag of the same version.
+// namedRelease finds the release that a build means, as matchRelease does for GitHub, so
+// that both mean the same one whoever comes first. The tags at GitHub are names as well.
 func namedRelease(ctx context.Context, q *store.Q, projectID, name string) (string, error) {
-	var own, tags []releaseName
-	if err := q.Select(ctx, &own, `SELECT id, name FROM releases WHERE project_id = ? AND name = ?`, projectID, name); err != nil {
-		return "", err
-	}
-	if len(own) > 0 {
-		return own[0].ID, nil
-	}
-	err := q.Select(ctx, &tags, `SELECT DISTINCT r.id, g.tag AS name FROM git_releases g JOIN releases r ON r.id = g.release_id
-		WHERE r.project_id = ? AND g.gone_at IS NULL ORDER BY r.id, g.tag`, projectID)
-	return matchRelease(name, "", true, tags), err
+	var names []releaseName
+	err := q.Select(ctx, &names, `SELECT id, name FROM (SELECT id, name, 0 AS tag FROM releases WHERE project_id = ?
+		UNION SELECT r.id, g.tag, 1 FROM git_releases g JOIN releases r ON r.id = g.release_id WHERE r.project_id = ? AND g.gone_at IS NULL) names ORDER BY tag, id, name`, projectID, projectID)
+	return matchRelease(name, "", true, names), err
 }
 
 // completeRelease adds what a build says to a release that GitHub shipped before the

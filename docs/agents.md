@@ -258,8 +258,8 @@ headings are near, and changes nothing.
    of a task afterwards. Where
    `release_auto` is on, finished tasks that are in no release join the next planned one by themselves.
 2. `get_release` shows what is in it and what is still open.
-3. Call `publish_release` when the version is out, not before. It finds the planned
-   release with this name or makes one, adds `add_tasks`, and with `add_done` every finished
+3. Call `publish_release` when the version is out, not before. It finds the
+   release with this name or version (`1.4` is also `v1.4.0`) or makes one, adds `add_tasks`, and with `add_done` every finished
    task that is in no release. `move_open_to` moves what is not finished to
    another planned release. Without `notes` they are made from the finished tasks.
    Calling it again does no harm: a version that was released here stays as it is.

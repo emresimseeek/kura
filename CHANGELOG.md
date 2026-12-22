@@ -29,6 +29,11 @@ All notable changes are listed here. The format follows
 - Search shows the sentence that was found, with the words marked, on its page and in the command menu.
   Agents get it too, so they can tell which result to open.
 
+### Changed
+
+- A build or agent that publishes a version finds the release also when that is written another way: `1.4`, `v1.4` and
+  `1.4.0` are one version, as they are for releases from GitHub.
+
 ### Fixed
 
 - When an agent is removed from the workspace, its account is deleted, or a project moves to a workspace without it,

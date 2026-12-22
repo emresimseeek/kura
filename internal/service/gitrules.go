@@ -111,7 +111,8 @@ type releaseName struct {
 // matchRelease finds the release in Kura that one at GitHub means, or "" for none:
 // the one named like the tag, then the only one of the same version, then the one
 // named like the title. Of two with the same version neither is it. A pre-release
-// does not go by its title, which often names the final version.
+// does not go by its title, which often names the final version. A release can be in
+// own with several names.
 func matchRelease(tag, title string, prerelease bool, own []releaseName) string {
 	named := func(name string) string {
 		name = strings.TrimSpace(name)
@@ -125,7 +126,7 @@ func matchRelease(tag, title string, prerelease bool, own []releaseName) string 
 	}
 	var same []string
 	for _, r := range own {
-		if sameVersion(r.Name, tag) {
+		if sameVersion(r.Name, tag) && !slices.Contains(same, r.ID) {
 			same = append(same, r.ID)
 		}
 	}

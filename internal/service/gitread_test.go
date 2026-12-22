@@ -578,11 +578,14 @@ func TestGitAndBuildPublish(t *testing.T) {
 		since := fake.Now()
 		repo.Release(githubtest.Release{Tag: "v1.1.0"})
 		in := PublishInput{Name: "1.1.0", Notes: ptr("From the build")}
-		result := func(buildFirst bool) (Release, []PublishedRelease) {
+		result := func(buildFirst bool, planned string) (Release, []PublishedRelease) {
 			r := e.follow(fake, app, repo, since, "off")
 			var answers []PublishedRelease
 			open := e.issue("Not finished", IssueInput{})
 			next := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("Next")}))(t)
+			if planned != "" {
+				must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: &planned}))(t)
+			}
 			in.IssueKeys, in.MoveOpenTo = []string{issue.Key, open.Key}, next.ID
 			publish := func() { answers = append(answers, must(e.PublishRelease(ctx, e.owner, e.p.ID, in))(t)) }
 			if buildFirst {
@@ -599,12 +602,17 @@ func TestGitAndBuildPublish(t *testing.T) {
 			}
 			return list[slices.IndexFunc(list, func(r Release) bool { return r.ID != next.ID })], answers
 		}
-		first, answers := result(true)
+		first, answers := result(true, "")
 		if !answers[0].Published || answers[1].Published {
 			t.Errorf("answers: %+v", answers)
 		}
-		second, _ := result(false)
-		for _, got := range []Release{first, second} {
+		second, _ := result(false, "")
+		third, _ := result(true, "1.1")
+		fourth, _ := result(false, "1.1")
+		if third.Name != "1.1" || fourth.Name != "1.1" {
+			t.Errorf("the planned one is not it: %s, %s", third.Name, fourth.Name)
+		}
+		for _, got := range []Release{first, second, third, fourth} {
 			if got.State != "released" || got.Notes != "From the build" || got.NotesFrom != "own" || got.IssueCount != 1 || *got.ReleasedAt != *got.Git.PublishedAt {
 				t.Errorf("release: %+v", got)
 			}
@@ -698,7 +706,8 @@ func TestNextPlannedRelease(t *testing.T) {
 	})
 }
 
-// A build or agent that names a version means the release that GitHub shipped under its tag.
+// A build or agent that names a version means the release of that name or version, or the
+// one that GitHub shipped under its tag.
 func TestNamedRelease(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -708,7 +717,12 @@ func TestNamedRelease(t *testing.T) {
 		repo.Release(githubtest.Release{Tag: "v1.1.0"})
 		r.look()
 		shipped := must(e.Releases(ctx, e.owner, e.p.ID))(t)[0]
-		for name, want := range map[string]string{"v1.1.0": shipped.ID, "1.1": shipped.ID, "1.2": ""} {
+		must(e.UpdateRelease(ctx, e.owner, shipped.ID, ReleaseInput{Name: ptr("Spring")}))(t)
+		ids := map[string]string{}
+		for _, name := range []string{"1.3", "2.0", "v2"} {
+			ids[name] = must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: &name}))(t).ID
+		}
+		for name, want := range map[string]string{"v1.1.0": shipped.ID, "1.1": shipped.ID, "Spring": shipped.ID, "1.2": "", "v1.3.0": ids["1.3"], "2.0": ids["2.0"], "2.0.0": ""} {
 			if got := must(namedRelease(ctx, e.DB.Q(), e.p.ID, name))(t); got != want {
 				t.Errorf("%q means %q, want %q", name, got, want)
 			}

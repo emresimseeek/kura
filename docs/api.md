@@ -872,10 +872,10 @@ A release is a version that you ship, and issues belong to it. An issue can be i
   `release_date` too if it has none: the present day in the caller's time zone. If `notes` are
   neither sent nor there, they become the draft that `/releases/{id}/notes` gives: its finished
   issues, one line each with key and title, below the names of their types.
-- `publish` is for builds and agents, and an API key with the scope `write` may use it. It takes the planned
-  release with exactly this name or creates it, adds the issues, with `include_done` like `add_done`, and
-  releases it. When a release with this name was released before, nothing changes and
-  `published` is `false`, so it can be repeated. One that was archived without being released
+- `publish` is for builds and agents, and an API key with the scope `write` may use it. It takes the
+  release with this name, or else the only one of the same version (`1.4`, `v1.4` and `1.4.0` are one), or
+  creates it, adds the issues, with `include_done` like `add_done`, and releases it. When it was released before,
+  nothing changes and `published` is `false`, so it can be repeated. One that was archived without being released
   answers 409 `wrong_state`.
 - Issues can still be added and removed by hand after the release, to correct it.
 
@@ -893,7 +893,7 @@ Where a project follows the releases of a GitHub repository, they come by themse
   and a PATCH with `notes_from: "github"` takes them. Emptying the notes does the same. 409 `not_on_github` when
   there are none.
 - One that was deleted here does not come back by itself.
-- `publish` also finds the release that GitHub has under a tag of the same version. When GitHub was first,
+- `publish` also finds the release that GitHub has under this tag or one of the same version. When GitHub was first,
   `published` is `false`, and the given issues and notes are still added. The date stays that of GitHub.
 - `change_count` is the number of merged pull requests and commits in a release that came out.
 - `github-form` is the address of GitHub's own form with tag, title, branch and notes filled in, for a planned
