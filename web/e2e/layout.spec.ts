@@ -1,15 +1,6 @@
 import { findOffEdges } from "./edges";
-import { slug } from "./env";
 import { screens } from "./screens";
 import { expect, test } from "./test";
-
-/** Screens that still set edges of their own. They leave this list one by one. */
-const edgesToDo = [
-  // The actions of a person or an agent wrap below the name on a phone.
-  `/settings/w/${slug}/members`,
-  `/settings/w/${slug}/agents`,
-  `/settings/w/${slug}/p/APP/access`,
-];
 
 for (const width of [1440, 375]) {
   test.describe(`${width} px wide`, () => {
@@ -31,7 +22,6 @@ for (const width of [1440, 375]) {
         expect(overflow.page, "the page scrolls sideways").toBeLessThanOrEqual(1);
         expect(overflow.content, "the content scrolls sideways").toBeLessThanOrEqual(1);
 
-        test.fixme(edgesToDo.includes(path), "has edges of its own");
         expect(await page.evaluate(findOffEdges)).toEqual([]);
       });
     }

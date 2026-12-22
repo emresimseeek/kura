@@ -62,7 +62,10 @@ test("moves cards with mouse and keyboard, and a second person sees it", async (
   await card(page, "Taste the new roast").focus();
   await page.keyboard.press("Space");
   await expect(page.getByRole("status").filter({ hasText: key })).toHaveCount(1);
+  // The card is measured in the frames after it was picked up. No person is faster than that.
+  await page.waitForTimeout(100);
   await page.keyboard.press("ArrowRight");
+  await expect(page.getByText(`${key} is over In Progress`)).toBeAttached();
   await page.keyboard.press("Space");
   await expect.poll(status).toBe("In Progress");
   await expect(
@@ -157,7 +160,7 @@ test("works on an issue: text, label, comment, file and history", async ({ page,
   await main.getByRole("textbox", { name: "Write a comment" }).click();
   await page.keyboard.type("Looks **right** to me");
   await main.getByRole("button", { name: "Add comment" }).click();
-  await expect(main.getByText("Looks right to me")).toBeVisible();
+  await expect(main.getByRole("article").getByText("Looks right to me")).toBeVisible();
 
   await main.getByRole("tab", { name: "History" }).click();
   await expect(main.getByRole("tabpanel")).toContainText("changed the title");

@@ -11,6 +11,8 @@ export function findOffEdges(): string[] {
   const tolerance = 1;
   /** A smaller distance is a mistake, a larger one an indentation or free space. */
   const near = 20;
+  /** Things side by side have less between them. The texts of two buttons without border have 22. */
+  const apart = 24;
   const gutter = 16;
   /** Taller things stand beside several lines and are compared alone. */
   const tall = 56;
@@ -136,7 +138,8 @@ export function findOffEdges(): string[] {
         problems.push(`left ${start.toFixed(1)}: ${first.name}`);
       }
       const before = Math.max(left, ...line.filter((item) => item !== last).map((i) => i.right));
-      const loose = (last.ragged || line.every((item) => item.button)) && last.left - before < near;
+      const loose =
+        (last.ragged || line.every((item) => item.button)) && last.left - before < apart;
       const short = end < -tolerance && end > -near && !loose;
       if (!last.cutRight && (end > tolerance || short)) {
         problems.push(`right ${end.toFixed(1)}: ${last.name}`);
