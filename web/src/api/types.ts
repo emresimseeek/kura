@@ -1643,6 +1643,15 @@ export interface NeedsYou {
   /** Of all of them. The answer holds the first ones. */
   total: number;
   items: Need[];
+  /** Projects with a box in which something waits. Not in the total. A stored answer may lack it. */
+  github?: GitNeed[];
+}
+
+export interface GitNeed {
+  project_id: string;
+  issues: number;
+  /** Issues that are here, with a comment or a later text that waits. */
+  later: number;
 }
 
 /** What went to the trash together is one entry. */
