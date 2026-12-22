@@ -94,7 +94,14 @@ jobs:
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
       - run: go build -trimpath -o bin/kura ./cmd/kura
       - run: pnpm -C web exec playwright install --with-deps chromium
-      - run: pnpm -C web e2e
+      - name: Browser tests on SQLite
+        run: pnpm -C web e2e
+      - name: Browser tests on PostgreSQL
+        run: |
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres e2e
+          pnpm -C web e2e
+        env:
+          KURA_E2E_DATABASE_URL: postgres://postgres@localhost:5432/e2e?sslmode=disable
       # What the browser did in a failed test: pnpm -C web exec playwright show-trace trace.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
