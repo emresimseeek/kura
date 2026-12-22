@@ -91,6 +91,8 @@ func TestWorkspaceDates(t *testing.T) {
 		ctx, on, off := t.Context(), true, false
 		old := e.issue("Old", IssueInput{StatusID: ptr(e.p.status("In Progress"))})
 		waits := e.issue("Waits", IssueInput{})
+		// From before a start was set by itself.
+		e.sql(`UPDATE issues SET start_date = NULL WHERE id = ?`, old.ID)
 		e.createdAt(old.ID, 500)
 		e.createdAt(waits.ID, 500)
 		e.refused(skip(e.UpdateWorkspace(ctx, e.key(e.owner, "", nil), e.ws.ID, WorkspaceInput{DatesRequired: &on})), "session_required")

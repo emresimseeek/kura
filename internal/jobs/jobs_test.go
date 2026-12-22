@@ -482,6 +482,7 @@ func (w *world) trash() {
 func (w *world) backups() {
 	dir := w.t.TempDir()
 	// As after a start with the new setting.
+	w.skipTo("06-10 01:30")
 	w.Cfg.BackupDir, w.Started = dir, time.Now()
 	defer func() { w.Cfg.BackupDir = "" }()
 	name := func(day string) string { return "kura-nightly-" + *w.date(day) + ".tar.gz" }

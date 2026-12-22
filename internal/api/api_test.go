@@ -110,6 +110,10 @@ func (w *world) build() {
 	must(invited, err)(t)
 	key, _, err := s.CreateAPIKey(ctx, a, service.APIKeyInput{Name: "Key"})
 	must(key, err)(t)
+	bot := must(s.CreateAgent(ctx, a, w.ws, "Bot"))(t)
+	_, secret, err := s.CreateAPIKey(ctx, a, service.APIKeyInput{UserID: bot.User.ID, Name: "Key of Bot"})
+	asking := must(s.KeyActor(ctx, must(secret, err)(t), "api", ""))(t)
+	asked := must(s.CreateIssue(ctx, a, p.ID, service.IssueInput{Title: ptr("Asked"), AssigneeID: &bot.User.ID}))(t)
 	w.ids = map[string]string{
 		"workspaces": w.ws, "projects": p.ID, "issues": one.ID, "spaces": space, "users": a.UserID, "invitations": invited.ID,
 		"api-keys": key.ID, "sessions": a.SessionID, "statuses": p.Statuses[0].ID, "types": p.Types[1].ID, "webhooks": hook.ID, "deliveries": delivery,
@@ -126,7 +130,8 @@ func (w *world) build() {
 		"fields":      must(s.CreateField(ctx, a, p.ID, service.FieldInput{Name: ptr("Field"), Type: ptr("text")}))(t).ID,
 		"standards":   must(s.CreateStandard(ctx, a, w.ws, service.WorkspaceStandardInput{TypeName: ptr("Incident"), StandardInput: body}))(t).ID,
 		"templates":   must(s.CreateTemplate(ctx, a, w.ws, service.TemplateInput{Name: ptr("Report"), Body: ptr("text")}))(t).ID,
-		"agents":      must(s.CreateAgent(ctx, a, w.ws, "Bot"))(t).User.ID,
+		"agents":      bot.User.ID,
+		"questions":   must(s.AskQuestion(ctx, asking, asked.ID, service.QuestionInput{Body: "Which one?", Options: []string{"This", "That"}}))(t).ID,
 	}
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "provider": "google", "token": invite[strings.LastIndex(invite, "/")+1:]}
@@ -216,7 +221,7 @@ func example(all huma.Registry, s *huma.Schema) any {
 		return out
 	case huma.TypeArray:
 		if s.MinItems != nil && *s.MinItems > 0 {
-			return []any{example(all, s.Items)}
+			return slices.Repeat([]any{example(all, s.Items)}, *s.MinItems)
 		}
 		return []any{}
 	case huma.TypeBoolean:

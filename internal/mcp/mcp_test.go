@@ -109,7 +109,7 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 		w.args = map[string]any{
 			"task_id": one.ID, "ticket_id": "NOVA-1", "target_task_id": two.ID, "relation": "relates", "project": "NOVA", "label": "Urgent",
 			"title": "A title", "name": "A name", "body": "Some text", "query": "One", "url": "https://example.com", "status": "In Progress",
-			"assignee": "me", "due_date": "2026-05-01", "sprint": must(s.Sprints(ctx, a, w.p.ID))(t)[0].ID,
+			"assignee": "me", "due_date": "2031-05-01", "sprint": must(s.Sprints(ctx, a, w.p.ID))(t)[0].ID,
 			"page_id":       must(s.CreatePage(ctx, a, space, service.NewPageInput{Title: "Page"}))(t).ID,
 			"comment_id":    must(s.AddComment(ctx, a, one.ID, "", "A comment", ""))(t).ID,
 			"link_id":       must(s.AddIssueURL(ctx, a, one.ID, service.IssueURLInput{URL: "https://example.com/one"}))(t).ID,
@@ -384,7 +384,7 @@ func TestRequiredDates(t *testing.T) {
 		if text, ok := c.call("update_task_status", begin); ok || !strings.Contains(text, "Give due_date in the same call: today plus an honest estimate.") {
 			t.Errorf("beginning without a due date says %s", text)
 		}
-		if text, ok := c.call("move_task", begin); ok || strings.Contains(text, "in the same call") || !strings.Contains(text, "due_date with update_task, then move it again") {
+		if text, ok := c.call("move_task", begin); ok || strings.Contains(text, "in the same call") || !strings.Contains(text, "Missing fields: due_date. Set the fields with update_task, then move it again") {
 			t.Errorf("moving it without a due date says %s", text)
 		}
 		mine := map[string]any{"project": "NOVA", "assignee": "me"}

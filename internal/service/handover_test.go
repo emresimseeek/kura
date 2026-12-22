@@ -1,7 +1,6 @@
 package service
 
 import (
-	"slices"
 	"strings"
 	"testing"
 )
@@ -69,7 +68,10 @@ func TestAgentTextIsForPeople(t *testing.T) {
 		in := ProjectInput{AgentText: ptr(" Run the checks ")}
 		write := func(a Actor) error { return skip(e.UpdateProject(ctx, a, e.p.ID, in)) }
 		e.refused(write(e.key(e.owner, "", []string{"read", "write", "delete"})), "session_required")
-		e.refused(write(e.agent(e.owner, "Helper")), "session_required")
+		agent := e.agent(e.owner, "Helper")
+		e.refused(write(agent), "forbidden")
+		must(e.SetProjectMember(ctx, e.owner, e.p.ID, agent.UserID, "lead"))(t)
+		e.refused(write(agent), "session_required")
 		e.refused(skip(e.CreateProject(ctx, e.key(e.owner, "", nil), e.ws.ID, ProjectInput{Name: ptr("New"), AgentText: in.AgentText})), "session_required")
 		e.refused(write(e.join("Mia Member", "member")), "forbidden")
 		e.ok(write(e.owner))
@@ -77,8 +79,7 @@ func TestAgentTextIsForPeople(t *testing.T) {
 		if p := must(e.Project(ctx, e.join("Vera Viewer", "viewer"), e.p.ID))(t); p.AgentText != "Run the checks" {
 			t.Errorf("the text is %q", p.AgentText)
 		}
-		history := must(e.Activity(ctx, e.owner, e.ws.ID, ActivityQuery{ProjectID: e.p.ID}))(t)
-		if !slices.ContainsFunc(history, func(a Activity) bool { return a.Event.Field == "agent_text" && a.Event.NewValue == nil }) {
+		if e.count(`SELECT COUNT(*) FROM events WHERE project_id = ? AND field = 'agent_text' AND new_value IS NULL`, e.p.ID) != 1 {
 			t.Error("the history does not say that the text changed")
 		}
 	})
