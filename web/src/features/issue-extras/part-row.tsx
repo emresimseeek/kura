@@ -47,7 +47,7 @@ export function PartRow({ icon, kind, detail, children, end }: PartRowProps) {
       </span>
       <div className="flex min-w-0 flex-1 items-center gap-2 @max-lg:flex-col-reverse @max-lg:items-stretch @max-lg:gap-0">
         <div className="flex min-w-0 shrink-0 gap-2 text-muted-foreground text-xs">
-          <span title={kind} className="w-28 truncate @max-lg:w-auto">
+          <span title={kind} className="w-32 truncate @max-lg:w-auto">
             {kind}
           </span>
           {detail}

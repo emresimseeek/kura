@@ -5,11 +5,11 @@ import { t } from "@/i18n";
 export function IssueProgress({ done, total }: { done: number; total: number }) {
   const text = t("planning.progress", { done, total });
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-muted-foreground text-xs tabular-nums">
+    <div className="flex min-w-0 items-center gap-x-2 text-muted-foreground text-xs tabular-nums">
       <Progress
         aria-label={text}
         value={total ? (done / total) * 100 : 0}
-        className="w-24 shrink-0"
+        className="w-20 min-w-8 @xl:w-24 @xl:shrink-0"
       />
       <span className="shrink-0 @xl:w-28 @xl:text-right">{text}</span>
     </div>
