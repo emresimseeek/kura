@@ -17,6 +17,7 @@ import {
   useReadRepo,
   useUpdateRepo,
 } from "@/api/git";
+import { canWriteProject } from "@/api/projects";
 import type { ProjectRepo, ReleaseSource, RepoChange } from "@/api/types";
 import { canManageWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -181,12 +182,28 @@ function Repo({
   const past = pastOf(repo);
   const fixed = !manage || update.isPending;
   const change = (next: RepoChange) => update.mutate({ id: repo.id, ...next });
+  // Declined issues can still be accepted, so the way there stays while nothing waits.
+  const box = followedIssues(repo) && !repo.private && canWriteProject(project) && (
+    <Link
+      to="/w/$slug/p/$projectKey/from-github"
+      params={{ slug: workspace.slug, projectKey: project.key }}
+    >
+      <Inbox aria-hidden="true" />
+      {t("git.issues.box")}
+    </Link>
+  );
 
   return (
     <Section
       title={name}
       actions={
-        manage && (
+        !manage ? (
+          box && (
+            <Button variant="outline" size="sm" asChild>
+              {box}
+            </Button>
+          )
+        ) : (
           <>
             {gone && onAgain && (
               <Button variant="outline" size="sm" onClick={onAgain}>
@@ -236,17 +253,7 @@ function Repo({
                   {t("git.issues.takeMore")}
                 </DropdownMenuItem>
               )}
-              {followedIssues(repo) && !repo.private && (
-                <DropdownMenuItem asChild>
-                  <Link
-                    to="/w/$slug/p/$projectKey/from-github"
-                    params={{ slug: workspace.slug, projectKey: project.key }}
-                  >
-                    <Inbox aria-hidden="true" />
-                    {t("git.issues.box")}
-                  </Link>
-                </DropdownMenuItem>
-              )}
+              {box && <DropdownMenuItem asChild>{box}</DropdownMenuItem>}
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => setOpen("disconnect")}>
                 <Trash2 aria-hidden="true" />
