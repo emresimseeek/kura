@@ -1340,6 +1340,10 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 				return err
 			}
 		}
+		if err := q.Exec(ctx, `UPDATE spaces SET vouched = TRUE WHERE project_id = ? AND NOT vouched
+			AND EXISTS (SELECT 1 FROM spaces f WHERE f.project_id = ? AND f.vouched)`, t.to.ID, t.from.ID); err != nil {
+			return err
+		}
 		// People looking at the old project learn that the issue left.
 		if err := s.announce(ctx, q, a, issueEvent(t.from, is.ID, "issue.moved")); err != nil {
 			return err

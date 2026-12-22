@@ -34,6 +34,8 @@ export const common: Translation<typeof english> = {
   "error.rate_limited": "Çok fazla deneme yapıldı. Daha sonra tekrar dene.",
   "error.too_many_codes":
     "Bugün çok fazla yanlış kod girildi. Yeni bir parola seç ya da yarın tekrar dene.",
+  "error.imported_work":
+    "Bu projede içe aktarma sırasında başkalarının adına yazılmış kayıtlar var. Projeyi yalnızca iki çalışma alanını da yöneten biri taşıyabilir.",
   "error.bad_credentials": "E-posta ya da parola yanlış.",
   "error.bad_code": "Kod yanlış.",
   "error.bad_password": "Mevcut parola yanlış.",

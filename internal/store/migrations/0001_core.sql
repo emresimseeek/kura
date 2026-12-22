@@ -404,6 +404,7 @@ CREATE TABLE spaces (
   workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
   project_id TEXT UNIQUE REFERENCES projects (id) ON DELETE CASCADE,
   name TEXT NOT NULL,
+  vouched BOOLEAN NOT NULL DEFAULT FALSE,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );

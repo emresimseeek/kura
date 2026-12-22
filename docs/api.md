@@ -57,7 +57,7 @@ session is over.
 |---|---|
 | 400 | `oauth_expired` |
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
-| 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled` |
+| 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
 | 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email` |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
@@ -311,7 +311,9 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
   date among open issues, or `null`.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
-- Moving a project needs manage on it and write in the other workspace. Its wiki, files,
+- Moving a project needs manage on it and write in the other workspace. When an import credited
+  other people with work in it, or in something moved into it since, it needs manage there as well
+  (403 `imported_work`), as crediting them in an import does. Its wiki, files,
   history, filters, templates and own standards move along. Labels are matched by name or created,
   and workspace templates of its pages by name or cleared.
   Assignees, project members and webhooks that do not fit there are removed; `unassigned`

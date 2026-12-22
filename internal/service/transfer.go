@@ -945,8 +945,9 @@ type importer struct {
 	credited, names map[string]string
 	// managed says that someone who manages the workspace imports in the browser.
 	managed bool
-	// withheld says that somebody was not credited because of that.
-	withheld bool
+	// withheld says that somebody was not credited because of that, and vouched
+	// that somebody besides the importer was.
+	withheld, vouched bool
 	// templates does the same for page templates.
 	templates map[string]string
 	keys      *regexp.Regexp
@@ -986,6 +987,11 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.pages, m.discussion, m.marks,
 		} {
 			if err := step(ctx); err != nil {
+				return err
+			}
+		}
+		if m.vouched {
+			if err := q.Exec(ctx, `UPDATE spaces SET vouched = TRUE WHERE project_id = ?`, m.p.ID); err != nil {
 				return err
 			}
 		}
@@ -1029,6 +1035,7 @@ func (m *importer) ref(old *string) *string {
 func (m *importer) credit(old, imported *string) (id, name *string, err error) {
 	if old != nil {
 		if user := m.credited[*old]; user != "" {
+			m.vouched = m.vouched || user != m.a.UserID
 			return &user, nil, nil
 		}
 		m.withheld = m.withheld || m.ids[*old] != "" && m.names[*old] != ""

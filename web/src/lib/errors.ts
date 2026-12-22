@@ -67,6 +67,7 @@ const texts: Record<
   wrong_email: () => t("common.error.wrong_email"),
   not_linked: () => t("common.error.not_linked"),
   disabled: () => t("common.error.disabled"),
+  imported_work: () => t("common.error.imported_work"),
   not_found: () => t("common.error.not_found"),
   stale: () => t("common.error.stale"),
   exists: () => t("common.error.exists"),

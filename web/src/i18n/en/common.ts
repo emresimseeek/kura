@@ -31,6 +31,8 @@ export const common = {
   "error.rate_limited": "Too many attempts. Try again later.",
   "error.too_many_codes":
     "Too many wrong codes today. Choose a new password, or try again tomorrow.",
+  "error.imported_work":
+    "An import credited other people with work in this project. Moving it needs someone who manages both workspaces.",
   "error.bad_credentials": "The email or password is not right.",
   "error.bad_code": "The code is not right.",
   "error.bad_password": "The current password is not right.",

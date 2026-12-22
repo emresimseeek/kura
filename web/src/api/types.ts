@@ -20,6 +20,7 @@ export type ErrorCode =
   | "wrong_email"
   | "not_linked"
   | "disabled"
+  | "imported_work"
   | "not_found"
   | "stale"
   | "exists"

@@ -596,12 +596,23 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 		if err != nil {
 			return err
 		}
-		if _, err := s.workspaceRole(ctx, q, a, in.WorkspaceID, canWrite); err != nil {
+		role, err := s.workspaceRole(ctx, q, a, in.WorkspaceID, canWrite)
+		if err != nil {
 			return err
 		}
 		from, p := acc.Project, acc.Project
 		if from.WorkspaceID == in.WorkspaceID {
 			return invalid("The project is already in this workspace")
+		}
+		if workspaceLevel(role) < canManage {
+			// Importing it there would credit nobody else either.
+			var vouched bool
+			if err := q.Get(ctx, &vouched, `SELECT vouched FROM spaces WHERE project_id = ?`, id); err != nil {
+				return err
+			}
+			if vouched {
+				return fail(403, "imported_work", "An import credited other people with work in this project, so moving it needs someone who manages both workspaces")
+			}
 		}
 		p.WorkspaceID = in.WorkspaceID
 		if deref(in.Key) != "" {

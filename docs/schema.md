@@ -106,12 +106,15 @@ whose field is gone is ignored. docs/api.md, "Standards", has the rules.
 
 | Table | Columns |
 |---|---|
-| `spaces` | id, workspace_id, project_id (nullable, unique), name, created_at, updated_at |
+| `spaces` | id, workspace_id, project_id (nullable, unique), name, vouched (default false), created_at, updated_at |
 | `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), template_id (null when it had none or the template was deleted), standard_missing (as in `issues`), created_by, updated_by, rank, revision, archived_at, deleted_at, created_at, updated_at |
 | `page_revisions` | (page_id, revision) PK, title, body, author_id, imported_name, note, created_at. Holds every version, the current one included |
 | `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_at. `manual` and `created_from` go before `mention` |
 | `page_links` | (from_page_id, to_page_id) PK. Drives the "linked from" list |
 | `page_templates` | id, workspace_id, project_id (null = whole workspace), name, icon, body, required_sections (JSON list of headings), rank, created_by, created_at, updated_at |
+
+`vouched` of a space says that an import credited other people with work in it or in the issues of its
+project. Whatever moves from there marks the new space too. See moving a project in [api.md](api.md).
 
 Every project gets a space, and every workspace has exactly one space without a
 project, for example for a handbook. Mentions in a page body maintain

@@ -125,3 +125,63 @@ func TestImportCredits(t *testing.T) {
 		}
 	})
 }
+
+// TestImportedWorkMoves covers the way around the rule for credits: importing
+// where one manages, and moving the project to where one does not.
+func TestImportedWorkMoves(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		eve, vic := e.join("Eve", "member"), e.join("Vic Victim", "member")
+		own := must(e.CreateWorkspace(ctx, eve, WorkspaceInput{Name: ptr("Of Eve")}))(t)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'viewer', 1)`, own.ID, vic.UserID)
+		is := e.issue("Pay", IssueInput{})
+		must(e.AddComment(ctx, vic, is.ID, "", "I agree to pay", ""))(t)
+		file := []byte(e.export(e.p.ID))
+		move := func(a Actor, id, to string) error {
+			return skip(e.MoveProject(ctx, a, id, MoveProjectInput{WorkspaceID: to}))
+		}
+		project := func(key string) ProjectDetail {
+			t.Helper()
+			return must(e.CreateProject(ctx, eve, own.ID, ProjectInput{Name: ptr("Of Eve " + key), Key: &key}))(t)
+		}
+		space := func(where string, args ...any) string {
+			t.Helper()
+			var id string
+			e.ok(e.DB.Q().Get(ctx, &id, `SELECT id FROM spaces WHERE `+where, args...))
+			return id
+		}
+
+		// Work that people did there moves as before, and so does what only Eve did.
+		plain := project("PLAIN")
+		theirs := must(e.CreateIssue(ctx, eve, plain.ID, IssueInput{Title: ptr("Real")}))(t)
+		e.sql(`INSERT INTO comments (id, issue_id, author_id, body, created_at) VALUES ('real', ?, ?, 'Really mine', 1)`, theirs.ID, vic.UserID)
+		e.ok(move(eve, plain.ID, e.ws.ID))
+		if c := must(e.Comments(ctx, vic, theirs.ID, ""))(t); len(c) != 1 || deref(c[0].AuthorID) != vic.UserID {
+			t.Errorf("a real comment: %+v", c)
+		}
+
+		forged := must(e.Import(ctx, eve, own.ID, ImportInput{Data: file, Key: "FORGED"}))(t)
+		e.refused(move(eve, forged.ProjectID, e.ws.ID), "imported_work")
+		// Somebody who manages both can.
+		max := e.join("Max", "admin")
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'admin', 1)`, own.ID, max.UserID)
+
+		// Neither an issue nor a page takes it to an innocent project, not even by
+		// way of the shared wiki or a third workspace.
+		var id string
+		e.ok(e.DB.Q().Get(ctx, &id, `SELECT id FROM issues WHERE project_id = ?`, forged.ProjectID))
+		byIssue, byPage := project("ISSUE"), project("PAGE")
+		must(e.TransferIssue(ctx, eve, id, TransferInput{ProjectID: byIssue.ID}))(t)
+		e.refused(move(eve, byIssue.ID, e.ws.ID), "imported_work")
+		page := must(e.CreatePage(ctx, eve, space(`project_id = ?`, forged.ProjectID), NewPageInput{Title: "Page"}))(t)
+		for _, to := range []string{space(`workspace_id = ? AND project_id IS NULL`, own.ID), space(`project_id = ?`, byPage.ID)} {
+			must(e.MovePage(ctx, eve, page.ID, MovePageInput{SpaceID: &to}))(t)
+		}
+		e.refused(move(eve, byPage.ID, e.ws.ID), "imported_work")
+		third := must(e.CreateWorkspace(ctx, eve, WorkspaceInput{Name: ptr("Third")}))(t)
+		e.ok(move(eve, forged.ProjectID, third.ID))
+		e.refused(move(eve, forged.ProjectID, e.ws.ID), "imported_work")
+
+		e.ok(move(max, byIssue.ID, e.ws.ID))
+	})
+}

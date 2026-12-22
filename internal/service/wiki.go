@@ -18,6 +18,9 @@ type Space struct {
 	Name        string  `db:"name" json:"name"`
 	CreatedAt   int64   `db:"created_at" json:"-"`
 	UpdatedAt   int64   `db:"updated_at" json:"-"`
+	// Vouched says that an import credited other people with work in this wiki or
+	// its project, for which only the importer vouches.
+	Vouched bool `db:"vouched" json:"-"`
 
 	// access is what the person or agent may do, whatever key they use.
 	access level
@@ -876,6 +879,9 @@ func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageI
 			if err := moveToSpace(ctx, q, ids, to); err != nil {
 				return err
 			}
+			if err := passVouched(ctx, q, from.ID, to.ID); err != nil {
+				return err
+			}
 			var moved filter
 			moved.in("pg.id", ids)
 			if err := markPages(ctx, q, moved.String(), moved.args...); err != nil {
@@ -902,6 +908,11 @@ func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageI
 		return q.Get(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE pg.id = ?`, id)
 	})
 	return out, err
+}
+
+// passVouched marks a space that gets something from a marked one.
+func passVouched(ctx context.Context, q *store.Q, from, to string) error {
+	return q.Exec(ctx, `UPDATE spaces SET vouched = TRUE WHERE id = ? AND NOT vouched AND EXISTS (SELECT 1 FROM spaces f WHERE f.id = ? AND f.vouched)`, to, from)
 }
 
 // moveToSpace takes the search entries and the history along, which belong to a
