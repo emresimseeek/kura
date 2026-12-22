@@ -181,6 +181,32 @@ test("changes several issues at once from the list", async ({ page, api }) => {
   await expect.poll(priorities).toEqual(["urgent", "urgent", "urgent"]);
 });
 
+test("takes a change of several issues back, except where somebody else went on", async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  for (const title of ["First", "Second", "Third"]) await api.createIssue(project, title);
+  await page.goto(view(project, "list"));
+  await page.getByLabel(`Select ${project.key}-1`).click();
+  await page.getByLabel(`Select ${project.key}-3`).click({ modifiers: ["Shift"] });
+  const bar = page.getByLabel("Change the selected issues");
+  await bar.getByRole("button", { name: "Priority" }).click();
+  await page.getByRole("option", { name: "Urgent" }).click();
+  await expect(page.getByText("3 issues changed", { exact: true })).toBeVisible();
+  const second = await api.get<{ id: string }>(`/issues/${project.key}-2`);
+  await api.patch(`/issues/${second.id}`, { priority: "low" });
+
+  await bar.getByRole("button", { name: "Clear selection" }).click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.getByText("2 of 3 changed back")).toBeVisible();
+  await expect(page.getByText(`${project.key}-2: changed by you since`)).toBeVisible();
+  const priorities = await Promise.all(
+    [1, 2, 3].map(async (n) => (await read(api, `${project.key}-${n}`)).priority),
+  );
+  expect(priorities).toEqual(["none", "low", "none"]);
+});
+
 test("filters a list and saves the filter", async ({ page, api }) => {
   const project = await api.createProject();
   await api.createIssue(project, "Loud alarm", { priority: "urgent" });

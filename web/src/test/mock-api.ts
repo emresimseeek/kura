@@ -8,7 +8,7 @@ export interface ApiCall {
   body: unknown;
 }
 
-/** An answer: any JSON value, undefined for 204, or problem(...) for an error. */
+/** An answer: any JSON value, undefined for 204, undoable(...), or problem(...) for an error. */
 type Answer = unknown | ((call: ApiCall) => unknown);
 
 class Problem {
@@ -27,6 +27,19 @@ export function problem(status: number, code: string, detail = code) {
   return new Problem(status, code, detail);
 }
 
+class Undoable {
+  readonly action: string;
+  readonly answer: unknown;
+
+  constructor(action: string, answer: unknown) {
+    this.action = action;
+    this.answer = answer;
+  }
+}
+
+/** An answer that names the change, so that it can be taken back. */
+export const undoable = (action: string, answer: unknown) => new Undoable(action, answer);
+
 /**
  * Replaces fetch for one test. Routes are "METHOD /path" without /api/v1 and the query:
  * mockApi({ "GET /workspaces": [workspace] }). Anything else answers 404. Returns the calls made.
@@ -44,9 +57,14 @@ export function mockApi(routes: Record<string, Answer>): ApiCall[] {
     calls.push(call);
     const name = `${call.method} ${call.path}`;
     const route = name in routes ? routes[name] : problem(404, "not_found");
-    const result = typeof route === "function" ? await route(call) : route;
-    if (result === undefined) return new Response(null, { status: 204 });
-    return Response.json(result, { status: result instanceof Problem ? result.status : 200 });
+    const given = typeof route === "function" ? await route(call) : route;
+    const result = given instanceof Undoable ? given.answer : given;
+    const headers = given instanceof Undoable ? { "Kura-Change": given.action } : undefined;
+    if (result === undefined) return new Response(null, { status: 204, headers });
+    return Response.json(result, {
+      status: result instanceof Problem ? result.status : 200,
+      headers,
+    });
   };
   vi.stubGlobal("fetch", vi.fn(answer));
   return calls;

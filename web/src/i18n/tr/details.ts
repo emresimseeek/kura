@@ -284,6 +284,8 @@ export const details: Record<string, string> = {
   // Changes to a passage or a section of a text. Where in the text it is stays out of the Turkish.
   "Give only one of {x}, edits and section": "{x}, edits ve section'dan yalnızca biri gönderilmeli",
   "Give at most {x} edits": "En fazla {x} değişiklik gönderilebilir",
+  "Give between 1 and 20 changes": "1 ile 20 arasında değişiklik gönderilmeli",
+  "Give a number of days": "Bir gün sayısı gönderilmeli",
   "Edit {x} has no old passage. Nothing was changed":
     "{x}. değişiklikte eski metin yok. Hiçbir şey değiştirilmedi",
   "The old and the new passage of edit {x} are the same. Nothing was changed":

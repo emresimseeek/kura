@@ -43,6 +43,10 @@ All notable changes are listed here. The format follows
   on with a reason, which stands in the history.
 - After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
   button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
+- Cmd+Z or Ctrl+Z takes your last change of issues back, also from the command menu and for an hour. After a change of
+  several issues, archiving and finishing a message offers it. What somebody changed since stays, and Kura says what and why.
+- A project can finish the parent together with its last child, or tell the person responsible for it, archive finished issues
+  after some days, and start the next sprint on its first day. All three are off until someone turns them on.
 
 ### Fixed
 
