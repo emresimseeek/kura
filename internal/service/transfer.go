@@ -122,6 +122,16 @@ type dumpRelease struct {
 	ReleasedAt  *int64  `db:"released_at" json:"released_at"`
 	Rank        string  `db:"rank" json:"rank"`
 	CreatedAt   int64   `db:"created_at" json:"created_at"`
+	// GitHub is only for whoever reads the file. An import connects nothing.
+	GitHub *dumpGitHub `db:"-" json:"github,omitempty"`
+}
+
+// dumpGitHub says where a release is public.
+type dumpGitHub struct {
+	Tag         string `json:"tag"`
+	URL         string `json:"url"`
+	PublishedAt *int64 `json:"published_at"`
+	Prerelease  bool   `json:"prerelease"`
 }
 
 type dumpPerson struct {
@@ -388,6 +398,19 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	} {
 		if err := q.Select(ctx, l.dest, l.query, l.args...); err != nil {
 			return nil, err
+		}
+	}
+
+	shipped := make([]Release, len(d.Releases))
+	for i, r := range d.Releases {
+		shipped[i].ID = r.ID
+	}
+	if err := attachGit(ctx, q, shipped, `JOIN releases r ON r.id = g.release_id WHERE r.project_id = ?`, id); err != nil {
+		return nil, err
+	}
+	for i, r := range shipped {
+		if r.link != nil && r.link.out() {
+			d.Releases[i].GitHub = &dumpGitHub{r.link.Tag, r.link.URL, r.link.PublishedAt, r.link.Prerelease}
 		}
 	}
 

@@ -3,8 +3,12 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/emresimseeek/kura/internal/github/githubtest"
 )
 
 // TestImportCredits covers whose name the work in an imported file gets.
@@ -322,4 +326,49 @@ func TestLeaveStrays(t *testing.T) {
 	if len(d.Links) != 1 || len(d.Comments) != 2 || d.Comments[1].ID != "3" || len(d.TimeEntries) != 1 || len(d.Handovers) != 1 || len(d.Questions) != 1 {
 		t.Errorf("left are %s", toJSON(d))
 	}
+}
+
+// An export says where a release is public, and nothing about how Kura gets there. An
+// import connects nothing.
+func TestExportWithGitHub(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		r.look()
+		repo.Release(githubtest.Release{Tag: "v1.1.0-rc.1", Prerelease: true})
+		repo.Release(githubtest.Release{Tag: "v1.2.0", Draft: true})
+		r.look()
+		must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("Planned here")}))(t)
+
+		file := e.export(e.p.ID)
+		var d dump
+		e.ok(json.Unmarshal([]byte(file), &d))
+		public := map[string]string{}
+		for _, one := range d.Releases {
+			if g := one.GitHub; g != nil {
+				public[one.Name] = fmt.Sprint(g.Tag, " ", g.Prerelease, " ", strings.HasPrefix(g.URL, "https://github.com/nova-works/rocket/"), " ", g.PublishedAt != nil)
+			}
+		}
+		if len(public) != 1 || public["v1.1.0-rc.1"] != "v1.1.0-rc.1 true true true" {
+			t.Errorf("public are %v", public)
+		}
+		var sealed string
+		e.ok(e.DB.Q().Get(ctx, &sealed, `SELECT secret FROM git_accounts`))
+		for _, secret := range []string{sealed, app.Secret(), r.id, r.link, "git_accounts", "external_id"} {
+			if strings.Contains(file, secret) {
+				t.Errorf("the export has %q", secret)
+			}
+		}
+
+		res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(file), Key: "COPY"}))(t)
+		if n := e.count(`SELECT COUNT(*) FROM project_repos WHERE project_id = ?`, res.ProjectID); n != 0 {
+			t.Errorf("the copy has %d repositories", n)
+		}
+		for _, one := range must(e.Releases(ctx, e.owner, res.ProjectID))(t) {
+			if one.Git != nil || one.NotesFrom != "own" {
+				t.Errorf("the copy of %s follows GitHub: %s", one.Name, toJSON(one))
+			}
+		}
+	})
 }

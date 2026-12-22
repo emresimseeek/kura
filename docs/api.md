@@ -1156,6 +1156,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, imported_name, note,
   created_at}]`. Issues are in their releases as if somebody had chosen them.
+  Each of `releases` that is public at GitHub has `github: {tag, url, published_at, prerelease}`. That is only for
+  the reader: an import connects nothing and leaves it out. Accounts and connected repositories are never in a file.
   `project` carries `release_auto`, `standards`, `dates` and `dates_since`, the time from which that holds, and `standards: [{type_id, body, sections, fields, asks_from}]` are the
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
