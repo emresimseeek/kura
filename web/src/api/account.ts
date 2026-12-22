@@ -37,8 +37,12 @@ export const accountQuery = queryOptions({
     const account = await api.get<Account>("/me", undefined, signal);
     const before = client.getQueryData<Account>(keys.account);
     sessionStarted(account.id);
-    // Somebody else signed in with this browser. Nothing of the page is theirs.
-    if (before && before.id !== account.id) window.location.reload();
+    if (before && before.id !== account.id) {
+      // Somebody else signed in with this browser. Nothing of the page is theirs, and their account
+      // must not get into this cache, or the data in it would be stored as theirs.
+      window.location.reload();
+      return new Promise<never>(() => {});
+    }
     setLocale(account.locale);
     return account;
   },

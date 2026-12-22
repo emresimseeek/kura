@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { queryClient } from "@/api/query-client";
 import { markedAccount } from "@/api/session";
-import { keepStored } from "@/api/stored";
+import { forgetStored, keepStored } from "@/api/stored";
 import { loadLocale } from "@/i18n";
 import { loadAhead, loadFirstScreen } from "./ahead";
 import { App } from "./app";
@@ -13,6 +13,9 @@ import "./index.css";
 watchSession(queryClient, router);
 loadFirstScreen(router);
 loadAhead(router, queryClient);
+
+// Signing out does not wait long for the browser to empty its store, so this makes sure of it.
+if (markedAccount() === null) void forgetStored();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The page has no #root element");
