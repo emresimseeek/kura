@@ -15,8 +15,8 @@ export const planning = {
   "calendar.month": "Month",
   "calendar.week": "Week",
   "calendar.moved": "{key} moved to {date}",
-  "calendar.hint":
-    "Drag an issue to another day, or an end of its bar to change that date. With the keyboard: Shift and arrow moves, Alt, Shift and arrow changes the due date, Ctrl, Shift and arrow the start date.",
+  "dates.keys":
+    "Shift and an arrow key moves the dates, Alt and Shift with an arrow key the due date, Ctrl and Shift with an arrow key the start date.",
   "calendar.more": "+{count} more",
   "calendar.bar": "{key} {title}, {start} to {end}",
   "calendar.less": "Show less",
@@ -31,9 +31,7 @@ export const planning = {
   "timeline.week": "Week",
   "timeline.month": "Month",
   "timeline.quarter": "Quarter",
-  "timeline.undated": "Show issues without dates",
-  "timeline.hint":
-    "Drag a bar to move it or its ends to resize. With the keyboard: Shift and arrow moves, Alt, Shift and arrow changes the end.",
+  "timeline.undated": "Show without dates",
   "timeline.bar": "{key} {title}, {start} to {end}",
   "timeline.emptyTitle": "Nothing on the timeline",
   "timeline.emptyDescription": "Give an issue or epic a start or due date to see it here.",

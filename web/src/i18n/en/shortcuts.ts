@@ -11,6 +11,7 @@ export const shortcuts = {
   "group.general": "Everywhere",
   "group.go": "Go to",
   "group.issues": "Issues",
+  "group.dates": "Calendar and timeline",
   "group.inbox": "Inbox",
   "group.writing": "Writing",
 
@@ -51,6 +52,9 @@ export const shortcuts = {
   moveDown: "Move down",
   moveLeft: "Move to the column on the left",
   moveRight: "Move to the column on the right",
+  moveDates: "Move both dates of a bar",
+  moveDue: "Move the due date",
+  moveStart: "Move the start date",
 
   nextNotification: "Next notification",
   previousNotification: "Previous notification",

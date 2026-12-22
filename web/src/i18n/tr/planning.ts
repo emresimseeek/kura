@@ -18,8 +18,8 @@ export const planning: Translation<typeof english> = {
   "calendar.month": "Ay",
   "calendar.week": "Hafta",
   "calendar.moved": "{key}, {date} tarihine taşındı",
-  "calendar.hint":
-    "Issue'yu başka bir güne, tarihini değiştirmek için çubuğun ucunu sürükle. Klavyede: Shift ve ok taşır, Alt, Shift ve ok bitiş tarihini, Ctrl, Shift ve ok başlangıç tarihini değiştirir.",
+  "dates.keys":
+    "Shift ve ok tuşu tarihleri, Alt, Shift ve ok tuşu bitiş tarihini, Ctrl, Shift ve ok tuşu başlangıç tarihini kaydırır.",
   "calendar.more": "+{count} tane daha",
   "calendar.bar": "{key} {title}, {start} – {end}",
   "calendar.less": "Daha az göster",
@@ -35,9 +35,7 @@ export const planning: Translation<typeof english> = {
   "timeline.week": "Hafta",
   "timeline.month": "Ay",
   "timeline.quarter": "Çeyrek",
-  "timeline.undated": "Tarihsiz issue'ları göster",
-  "timeline.hint":
-    "Çubuğu taşımak için sürükle, boyutlandırmak için ucundan çek. Klavyede Shift ve ok taşır; Alt, Shift ve ok bitişi değiştirir.",
+  "timeline.undated": "Tarihsizleri göster",
   "timeline.bar": "{key} {title}, {start} – {end}",
   "timeline.emptyTitle": "Zaman çizelgesinde bir şey yok",
   "timeline.emptyDescription":

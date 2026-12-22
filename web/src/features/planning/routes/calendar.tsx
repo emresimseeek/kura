@@ -19,7 +19,7 @@ import {
   startOfWeek,
 } from "date-fns";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { useIssues, useUpdateIssue } from "@/api/issues";
 import { canWriteProject } from "@/api/projects";
 import type { Issue, Status } from "@/api/types";
@@ -50,7 +50,9 @@ import type { DateChange } from "../dates-dialog";
 import { type Mode, shifted } from "../timeline-model";
 
 type View = "month" | "week";
-const storedView = persisted<string>("calendar-view", "month");
+const storedView = persisted<string>("calendar-view", "");
+/** A month does not fit on a phone, so a week comes first there. */
+const small = window.matchMedia("(width < 40rem)").matches;
 /** How many bars a day of the month shows before "show more". */
 const limit = 3;
 const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
@@ -94,7 +96,7 @@ const rangeText = (start: string, end: string) =>
 export default function CalendarRoute() {
   const workspace = useWorkspace();
   const project = useProject();
-  const view: View = storedView.use() === "week" ? "week" : "month";
+  const view: View = (storedView.use() || (small ? "week" : "month")) === "week" ? "week" : "month";
   const weekStartsOn = useWeekStart();
   const today = useToday();
   const [cursor, setCursor] = useState(() => new Date());
@@ -105,6 +107,8 @@ export default function CalendarRoute() {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [over, setOver] = useState<string>();
   const focusNext = useRef<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const keysId = useId();
   const { filters, setFilters } = useIssueFilters();
   const issues = useIssues(workspace.id, { ...filters, project_id: project.id });
   const reschedule = useUpdateIssue();
@@ -125,6 +129,16 @@ export default function CalendarRoute() {
     days.slice(index * 7, index * 7 + 7),
   );
   const items = issues.data?.items ?? [];
+
+  // Where the days need more room than there is, today comes into view.
+  const loaded = issues.data !== undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another week or month starts again
+  useEffect(() => {
+    const box = scroller.current;
+    const day = box?.querySelector<HTMLElement>(`[data-day="${today}"]`);
+    if (box) box.scrollLeft = day ? day.offsetLeft + (day.offsetWidth - box.clientWidth) / 2 : 0;
+  }, [loaded, view, cursor, today]);
+
   const undated = items.filter((item) => !daySpan(item) && item.resolved_at === null);
 
   // Where the dragged bar would end up.
@@ -163,6 +177,7 @@ export default function CalendarRoute() {
 
   const shared = {
     writable,
+    keysId,
     statuses: project.statuses,
     onKeyDown,
     focus: focusNext,
@@ -170,10 +185,14 @@ export default function CalendarRoute() {
 
   const shift = (amount: number) =>
     setCursor(view === "month" ? addMonths(cursor, amount) : addDays(cursor, amount * 7));
-  const heading =
+  const year = last.getFullYear() === parseDay(today).getFullYear() ? undefined : "numeric";
+  const heading = (month: "long" | "short") =>
     view === "month"
-      ? cursor.toLocaleDateString(getLocale(), { month: "long", year: "numeric" })
-      : rangeText(toDay(first), toDay(last));
+      ? cursor.toLocaleDateString(getLocale(), { month, year: "numeric" })
+      : new Intl.DateTimeFormat(getLocale(), { month, day: "numeric", year }).formatRange(
+          first,
+          last,
+        );
 
   return (
     <div className="flex min-h-full flex-col">
@@ -200,7 +219,7 @@ export default function CalendarRoute() {
           </ToggleGroup>
         }
       >
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <IconButton
             edge="start"
             label={t("planning.calendar.previous")}
@@ -214,20 +233,18 @@ export default function CalendarRoute() {
           <IconButton label={t("planning.calendar.next")} onClick={() => shift(1)}>
             <ChevronRight aria-hidden="true" />
           </IconButton>
+          <h2 className="ml-1 min-w-0 truncate font-medium tabular-nums" aria-live="polite">
+            <span className="@max-xl:hidden">{heading("long")}</span>
+            <span className="@xl:hidden">{heading("short")}</span>
+          </h2>
         </div>
-        <h2
-          className="truncate font-medium tabular-nums @max-xl:order-first @max-xl:basis-full @max-xl:pt-1.5"
-          aria-live="polite"
-        >
-          {heading}
-        </h2>
       </ViewLine>
       <p className="sr-only" aria-live="polite">
         {announcement}
       </p>
       {writable && (
-        <p className="px-(--gutter) pt-2 text-muted-foreground text-xs">
-          {t("planning.calendar.hint")}
+        <p id={keysId} hidden>
+          {t("planning.dates.keys")}
         </p>
       )}
       <CutOffNotice list={issues.data} />
@@ -266,7 +283,10 @@ export default function CalendarRoute() {
             />
           )}
           {/* Relative, so hidden texts scroll along and do not widen the page. */}
-          <div className="relative mx-(--gutter) mt-3 overflow-x-auto rounded-lg border">
+          <div
+            ref={scroller}
+            className="relative mx-(--gutter) mt-(--gutter) overflow-x-auto rounded-lg border"
+          >
             <div className="min-w-2xl">
               <div className="grid grid-cols-7">
                 {days.slice(0, 7).map((day) => (
@@ -309,7 +329,7 @@ export default function CalendarRoute() {
               <h2 className="mb-2 font-medium">
                 {t("planning.calendar.noDue", { count: undated.length })}
               </h2>
-              <div className="grid max-h-60 gap-1 overflow-auto sm:grid-cols-3 lg:grid-cols-4">
+              <div className="grid max-h-60 gap-1 overflow-auto @xl:grid-cols-3 @4xl:grid-cols-4">
                 {undated.map((issue) => (
                   <Undated key={issue.id} issue={issue} {...shared} />
                 ))}
@@ -324,6 +344,8 @@ export default function CalendarRoute() {
 
 interface Shared {
   writable: boolean;
+  /** The text that explains the keys of a bar. */
+  keysId: string;
   statuses: Status[];
   onKeyDown: (event: KeyboardEvent, issue: Issue) => void;
   /** The bar that takes the focus when it appears: ID, first and last day. */
@@ -392,7 +414,8 @@ function Week({
               key={toDay(day)}
               variant="ghost"
               size="xs"
-              className="z-10 mx-1 min-w-0 justify-start"
+              // Its text stands below the number of the day.
+              className="z-10 mx-0.5 min-w-0 justify-start px-1.25"
               style={{ gridColumn: column + 1, gridRow: rows + 2 }}
               aria-expanded={open}
               aria-label={`${formatDay(toDay(day))}: ${t(
@@ -469,6 +492,7 @@ function IssueBar({
   bar: { issue, lane, from, to, before, after },
   first,
   writable,
+  keysId,
   statuses,
   onKeyDown,
   focus,
@@ -487,7 +511,7 @@ function IssueBar({
   });
   return (
     <div
-      className={cn("group relative z-10 min-w-0", !before && "pl-1", !after && "pr-1")}
+      className="group relative z-10 min-w-0 px-1"
       style={{ gridColumn: `${from + 1} / ${to + 2}`, gridRow: lane + 2 }}
     >
       <button
@@ -505,6 +529,7 @@ function IssueBar({
         // A bar that goes on from the week above is one stop for the keyboard, not two.
         tabIndex={before && !first ? -1 : 0}
         aria-label={label}
+        aria-describedby={writable ? keysId : undefined}
         title={label}
         className={cn(
           barClass,

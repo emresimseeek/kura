@@ -12,7 +12,7 @@ interface Shortcut {
   repeat?: boolean;
 }
 
-export const shortcutGroups = ["general", "go", "issues", "inbox", "writing"] as const;
+export const shortcutGroups = ["general", "go", "issues", "dates", "inbox", "writing"] as const;
 export type ShortcutGroup = (typeof shortcutGroups)[number];
 
 /**
@@ -60,6 +60,11 @@ const catalog = {
   moveLeft: { keys: "shift+left", group: "issues" },
   moveRight: { keys: "shift+right", group: "issues" },
 
+  // The bars of the calendar and the timeline answer these.
+  moveDates: { keys: "shift+arrows", group: "dates" },
+  moveDue: { keys: "alt+shift+arrows", group: "dates" },
+  moveStart: { keys: "ctrl+shift+arrows", group: "dates" },
+
   nextNotification: { keys: "j", group: "inbox", repeat: true },
   previousNotification: { keys: "k", group: "inbox", repeat: true },
   toggleRead: { keys: "u", group: "inbox" },
@@ -97,6 +102,8 @@ export function isCharacterKey(id: ShortcutId): boolean {
 const names: Record<string, string> = {
   mod: modKey,
   shift: isApple ? "⇧" : "Shift",
+  alt: isApple ? "⌥" : "Alt",
+  ctrl: isApple ? "⌃" : "Ctrl",
   escape: "Esc",
   enter: "↵",
   delete: isApple ? "⌫" : "Del",
@@ -104,6 +111,7 @@ const names: Record<string, string> = {
   down: "↓",
   left: "←",
   right: "→",
+  arrows: "← →",
 };
 
 /** The keys as they are shown, one text for each press: ["⌘ K"] or ["G", "B"]. */

@@ -6,9 +6,18 @@ import {
   eachWeekOfInterval,
   max,
   min,
+  startOfWeek,
 } from "date-fns";
 import { CalendarCog, ChartNoAxesGantt } from "lucide-react";
-import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useIssues, useUpdateIssue } from "@/api/issues";
 import { canWriteProject } from "@/api/projects";
 import type { Issue } from "@/api/types";
@@ -43,6 +52,8 @@ const zooms = { week: 32, month: 12, quarter: 4 };
 type Zoom = keyof typeof zooms;
 
 const storedZoom = persisted<string>("timeline-zoom", "month");
+/** Finished issues lie in the past, so they would fill the first screen with empty rows. */
+const showDone = persisted("timeline-done", false);
 const rowHeight = 36;
 
 export default function TimelineRoute() {
@@ -52,7 +63,12 @@ export default function TimelineRoute() {
   const zoom: Zoom = stored in zooms ? (stored as Zoom) : "month";
   const dayWidth = zooms[zoom];
   const { filters, setFilters } = useIssueFilters();
-  const issues = useIssues(workspace.id, { ...filters, project_id: project.id });
+  const done = showDone.use();
+  const issues = useIssues(workspace.id, {
+    ...filters,
+    project_id: project.id,
+    ...(!done && !filters.category && !filters.status_id && { category: ["!done"] }),
+  });
   const reschedule = useUpdateIssue();
   const [undated, setUndated] = useState(false);
   const [editing, setEditing] = useState<Issue | null>(null);
@@ -60,6 +76,7 @@ export default function TimelineRoute() {
   const scroller = useRef<HTMLDivElement>(null);
   const writable = canWriteProject(project);
   const weekStartsOn = useWeekStart();
+  const keysId = useId();
 
   const items = issues.data?.items ?? [];
   const rows = timelineRows(items, undated);
@@ -72,6 +89,8 @@ export default function TimelineRoute() {
   const offset = (day: Date) => differenceInCalendarDays(day, from) * dayWidth;
   const width = offset(to) + dayWidth;
   const todayLeft = offset(today) + dayWidth / 2;
+  /** The view opens at the start of last week, so that its first date is not cut off. */
+  const home = offset(startOfWeek(addDays(today, -7), { weekStartsOn }));
 
   const virtual = useVirtualizer({
     count: rows.length,
@@ -84,7 +103,7 @@ export default function TimelineRoute() {
   const loaded = issues.data !== undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: later edits must not move the view
   useEffect(() => {
-    if (loaded) scroller.current?.scrollTo({ left: Math.max(0, todayLeft - 7 * dayWidth) });
+    if (loaded) scroller.current?.scrollTo({ left: home });
   }, [loaded, dayWidth]);
 
   const save = (change: DateChange) => {
@@ -112,6 +131,11 @@ export default function TimelineRoute() {
         onChange={setFilters}
         display={
           <DisplayMenu>
+            <DisplaySwitch
+              label={t("issues.display.done")}
+              checked={done}
+              onChange={showDone.set}
+            />
             <DisplaySwitch
               label={t("planning.timeline.undated")}
               checked={undated}
@@ -141,9 +165,7 @@ export default function TimelineRoute() {
           variant="ghost"
           size="sm"
           edge="start"
-          onClick={() =>
-            scroller.current?.scrollTo({ left: Math.max(0, todayLeft - 7 * dayWidth) })
-          }
+          onClick={() => scroller.current?.scrollTo({ left: home })}
         >
           {t("planning.today")}
         </Button>
@@ -152,8 +174,8 @@ export default function TimelineRoute() {
         {announcement}
       </p>
       {writable && (
-        <p className="px-(--gutter) pt-2 text-muted-foreground text-xs">
-          {t("planning.timeline.hint")}
+        <p id={keysId} hidden>
+          {t("planning.dates.keys")}
         </p>
       )}
       <CutOffNotice list={issues.data} />
@@ -171,10 +193,16 @@ export default function TimelineRoute() {
                   {t("planning.timeline.undated")}
                 </Button>
               )}
-              {hasFilters(filters) && (
+              {hasFilters(filters) ? (
                 <Button variant="outline" onClick={() => setFilters({})}>
                   {t("planning.clearFilters")}
                 </Button>
+              ) : (
+                !done && (
+                  <Button variant="outline" onClick={() => showDone.set(true)}>
+                    {t("issues.display.done")}
+                  </Button>
+                )
               )}
             </>
           }
@@ -183,9 +211,10 @@ export default function TimelineRoute() {
       {rows.length > 0 && (
         <div
           ref={scroller}
-          className="mx-(--gutter) mt-3 mb-(--gutter) min-h-64 flex-1 overflow-auto rounded-lg border"
+          className="m-(--gutter) min-h-64 flex-1 overflow-auto rounded-lg border"
         >
-          <div className="relative w-max [--names:9rem] sm:[--names:20rem]">
+          {/* The names take at most two fifths of the box, which ends a gutter before the area. */}
+          <div className="relative w-max [--names:min(20rem,40cqw-1rem)]">
             <div className="sticky top-0 z-20 flex h-10 border-b bg-background">
               <div className="sticky left-0 z-10 w-(--names) shrink-0 border-r bg-background" />
               <div className="relative shrink-0 overflow-hidden" style={{ width }}>
@@ -228,6 +257,7 @@ export default function TimelineRoute() {
                     offset={offset}
                     type={project.types.find((type) => type.id === row.issue.type_id)}
                     writable={writable}
+                    keysId={keysId}
                     onSave={save}
                     onEdit={() => setEditing(row.issue)}
                   />
@@ -250,6 +280,8 @@ interface TimelineRowProps {
   offset: (day: Date) => number;
   type: Parameters<typeof IssueTypeIcon>[0]["type"] | undefined;
   writable: boolean;
+  /** The text that explains the keys of a bar. */
+  keysId: string;
   onSave: (change: DateChange) => void;
   onEdit: () => void;
 }
@@ -262,6 +294,7 @@ function TimelineRow({
   offset,
   type,
   writable,
+  keysId,
   onSave,
   onEdit,
 }: TimelineRowProps) {
@@ -299,7 +332,7 @@ function TimelineRow({
     const by = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
     if (!by || !event.shiftKey || !writable) return;
     event.preventDefault();
-    onSave(shifted(issue, event.altKey ? "end" : "move", by));
+    onSave(shifted(issue, event.altKey ? "end" : event.ctrlKey ? "start" : "move", by));
   };
   const handlers = (mode: Mode) => ({
     onPointerDown: onPointerDown(mode),
@@ -310,27 +343,34 @@ function TimelineRow({
 
   return (
     <div className="group absolute left-0 flex h-9 border-b" style={{ top }}>
-      <div
-        className="sticky left-0 z-10 flex w-(--names) shrink-0 items-center gap-1.5 border-r bg-background pr-1"
-        style={{ paddingLeft: 12 + Math.min(depth, 4) * 14 }}
-      >
-        {type && <IssueTypeIcon type={type} className="max-sm:hidden" />}
+      <div className="sticky left-0 z-10 flex w-(--names) shrink-0 items-center gap-2 border-r bg-background px-3">
         <button
           type="button"
           onClick={() => openIssue(issue.key)}
-          title={issue.title}
-          className="flex min-w-0 flex-1 gap-1.5 rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          title={`${issue.key} ${issue.title}`}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <span className="shrink-0 text-muted-foreground tabular-nums max-sm:hidden">
+          <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-2xl:hidden">
             {issue.key}
           </span>
-          <span className={cn("truncate", issue.resolved_at && "line-through")}>{issue.title}</span>
+          {/* Only the title is indented, so that the keys stay in one column. */}
+          <span
+            className="flex min-w-0 flex-1 items-center gap-2 pl-[calc(var(--depth)*1.5rem)] @max-xl:pl-[calc(var(--depth)*0.75rem)]"
+            style={{ "--depth": Math.min(depth, 4) } as CSSProperties}
+          >
+            {type && <IssueTypeIcon type={type} className="@max-xl:hidden" />}
+            <span className={cn("truncate", issue.resolved_at && "line-through")}>
+              {issue.title}
+            </span>
+          </span>
         </button>
         {writable && (
           <IconButton
             label={t("planning.dates.title", { key: issue.key })}
             size="icon-xs"
-            className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 max-sm:opacity-100"
+            edge="end"
+            // Lies over the end of the title. Fingers have no hover, so there it takes its place.
+            className="bg-background not-pointer-coarse:absolute not-pointer-coarse:right-3 not-pointer-coarse:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
             onClick={onEdit}
           >
             <CalendarCog aria-hidden="true" />
@@ -350,6 +390,7 @@ function TimelineRow({
               start: formatDay(start),
               end: formatDay(end),
             })}
+            aria-describedby={writable ? keysId : undefined}
             title={`${formatDay(start)} – ${formatDay(end)}`}
             className={cn(
               "absolute top-2 flex h-5 rounded-sm border border-foreground/30 bg-muted outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring",

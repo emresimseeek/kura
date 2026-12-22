@@ -14,6 +14,7 @@ export const shortcuts: Translation<typeof english> = {
   "group.general": "Her yerde",
   "group.go": "Git",
   "group.issues": "Issue'lar",
+  "group.dates": "Takvim ve zaman çizelgesi",
   "group.inbox": "Gelen kutusu",
   "group.writing": "Yazarken",
 
@@ -54,6 +55,9 @@ export const shortcuts: Translation<typeof english> = {
   moveDown: "Aşağı taşı",
   moveLeft: "Soldaki sütuna taşı",
   moveRight: "Sağdaki sütuna taşı",
+  moveDates: "Çubuğun iki tarihini de kaydır",
+  moveDue: "Bitiş tarihini kaydır",
+  moveStart: "Başlangıç tarihini kaydır",
 
   nextNotification: "Sonraki bildirim",
   previousNotification: "Önceki bildirim",
