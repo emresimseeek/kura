@@ -681,6 +681,45 @@ func TestPromotedReleaseTakesFinishedIssues(t *testing.T) {
 	})
 }
 
+// A release that was only made for a draft gives its issues to the planned one that the
+// draft means later, unless somebody made it his own.
+func TestDraftMeansAPlannedReleaseLater(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is := e.issue("One", IssueInput{})
+		for _, notes := range []string{"", "Mine"} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			hear := func() {
+				for _, m := range fake.Messages() {
+					r.hear(m)
+				}
+			}
+			draft := repo.Release(githubtest.Release{Tag: "v1.1.0", Draft: true})
+			hear()
+			entry := must(e.Releases(ctx, e.owner, e.p.ID))(t)[0]
+			must(e.SetReleaseIssues(ctx, e.owner, entry.ID, ReleaseIssuesInput{Add: []string{is.Key}}))(t)
+			planned := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.2")}))(t)
+			if notes != "" {
+				must(e.UpdateRelease(ctx, e.owner, entry.ID, ReleaseInput{Notes: &notes}))(t)
+			}
+			repo.Retag(draft, "v1.2.0")
+			hear()
+			var names []string
+			for _, one := range must(e.Releases(ctx, e.owner, e.p.ID))(t) {
+				names = append(names, one.Name)
+			}
+			want, in := []string{"1.2"}, planned.ID
+			if notes != "" {
+				want, in = []string{"v1.2.0", "1.2"}, entry.ID
+			}
+			if got := e.load(is.ID).ReleaseIDs; !slices.Equal(names, want) || !slices.Equal(got, []string{in}) {
+				t.Errorf("notes %q: releases %v, the issue is in %v", notes, names, got)
+			}
+		}
+	})
+}
+
 func TestNextPlannedRelease(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

@@ -321,6 +321,17 @@ func (g gitRelease) made(r Release) bool { return g.CreatedAt == r.CreatedAt }
 // wanted, and settles that. known is what row was before, or nil.
 func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known *gitRelease, row gitRelease, wanted, quiet bool) (events []Event, err error) {
 	var created *Event
+	// left is the release that a draft was linked to until now, and parted what happened to it.
+	var left *Release
+	var parted []Event
+	if known != nil && known.Draft && known.ReleaseID != nil && (known.Tag != row.Tag || known.Title != row.Title) {
+		if left, err = leavesRelease(ctx, q, p, *known, row); err != nil {
+			return nil, err
+		}
+		if left != nil {
+			row.ReleaseID, wanted = nil, true
+		}
+	}
 	if row.ReleaseID == nil {
 		free, err := freeReleases(ctx, q, p.ID, row.Tag)
 		if err != nil {
@@ -360,7 +371,11 @@ func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known
 	if err != nil || row.ReleaseID == nil {
 		return nil, err
 	}
-	if known != nil && known.ReleaseID != nil && known.Tag != row.Tag {
+	if left != nil {
+		if parted, err = s.leaveDraft(ctx, q, p, *known, *left, *row.ReleaseID); err != nil {
+			return nil, err
+		}
+	} else if known != nil && known.ReleaseID != nil && known.Tag != row.Tag {
 		if events, err = s.renameDraft(ctx, q, p, *known, row); err != nil {
 			return nil, err
 		}
@@ -397,9 +412,9 @@ func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known
 	if created != nil {
 		// What it began with is no change.
 		settled = slices.DeleteFunc(settled, func(e Event) bool { return e.Kind == "release.updated" })
-		return append([]Event{*created}, settled...), nil
+		return slices.Concat(parted, []Event{*created}, settled), nil
 	}
-	return append(events, settled...), nil
+	return slices.Concat(parted, events, settled), nil
 }
 
 // freeReleases are the releases that one with this tag can mean: all to which no
@@ -424,6 +439,60 @@ func unusedName(ctx context.Context, q *store.Q, projectID string, g gitRelease,
 		}
 		name = fmt.Sprintf("%s (%d)", gitLine(g.entryName(), 70), i)
 	}
+}
+
+// leavesRelease returns the release that a draft was linked to, when its new tag and title
+// mean another one, or that one no longer. Then it is placed as if it had been read only
+// now. One that somebody gave another name, or filled after it was made for the draft,
+// keeps it.
+func leavesRelease(ctx context.Context, q *store.Q, p Project, known, row gitRelease) (*Release, error) {
+	own, err := loadRelease(ctx, q, *known.ReleaseID)
+	if err != nil {
+		return nil, err
+	}
+	free, err := freeReleases(ctx, q, p.ID, row.Tag)
+	if err != nil {
+		return nil, err
+	}
+	id := matchRelease(row.Tag, row.Title, row.Prerelease, free)
+	switch {
+	case id == own.ID:
+		return nil, nil
+	case known.made(own):
+		untouched := own.State == "planned" && own.Name == known.entryName() && own.ReleaseDate == nil && (own.NotesFrom != "own" || strings.TrimSpace(own.Notes) == "")
+		if id == "" || !untouched {
+			return nil, nil
+		}
+	case id == "" && matchRelease(known.Tag, known.Title, known.Prerelease, []releaseName{{own.ID, own.Name}}) == "":
+		return nil, nil
+	}
+	return &own, nil
+}
+
+// leaveDraft puts a release back to what it was without the draft that now belongs to
+// another one. One that was only made for the draft goes, and its issues move along.
+func (s *Service) leaveDraft(ctx context.Context, q *store.Q, p Project, known gitRelease, own Release, to string) ([]Event, error) {
+	if !known.made(own) {
+		if own.State != "planned" || own.NotesFrom != "github" {
+			return nil, nil
+		}
+		return []Event{releaseEvent(p, own.ID, "release.updated").changed("notes", nil, nil)},
+			q.Exec(ctx, `UPDATE releases SET notes = '', notes_from = 'own' WHERE id = ?`, own.ID)
+	}
+	var f filter
+	f.add("i.id IN (SELECT issue_id FROM issue_releases WHERE release_id = ?)", own.ID)
+	ids, err := lockIssues(ctx, q, p, f)
+	if err != nil {
+		return nil, err
+	}
+	events, err := changeReleases(ctx, q, p, ids, func() error {
+		if err := q.Exec(ctx, `UPDATE issue_releases SET release_id = ? WHERE release_id = ? AND NOT EXISTS
+			(SELECT 1 FROM issue_releases o WHERE o.issue_id = issue_releases.issue_id AND o.kind = issue_releases.kind AND o.release_id = ?)`, to, own.ID, to); err != nil {
+			return err
+		}
+		return q.Exec(ctx, `DELETE FROM releases WHERE id = ?`, own.ID)
+	})
+	return append(events, projectEvent(p, "release.deleted").changed("", &own.Name, nil)), err
 }
 
 // renameDraft gives a release that was made for a draft the new tag as its name, as

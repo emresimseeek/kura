@@ -884,7 +884,8 @@ Where a project follows the releases of a GitHub repository, they come by themse
 - One that is published at GitHub releases the planned release that it means: the one named like its tag, then the
   only one of the same version (`1.4`, `v1.4` and `1.4.0` are one), then the one named like its title. Otherwise
   it becomes a release of its own, named by its tag. With `release_auto` such a one gets the issues that were
-  finished since the release before and are in none. A draft is a `planned` release.
+  finished since the release before and are in none. A draft is a `planned` release. When it gets another
+  tag or title, it is matched anew, and the one that it no longer means stays planned.
 - `git` is what GitHub says, or `null`. `gone` means that it is no longer there, and nothing else changes here
   then. A pre-release never collects finished issues. `compare_url` is `null` until the code was read.
 - The date is that of GitHub, in UTC. Another `release_date` is refused with 409 `from_github`.

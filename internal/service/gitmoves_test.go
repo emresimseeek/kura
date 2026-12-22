@@ -352,6 +352,13 @@ func TestReleasesWheneverTheyAreSeen(t *testing.T) {
 	merge := func(w world, title, branch string) func() {
 		return func() { w.repo.Merge(w.repo.Open(githubtest.Pull{Title: title, Branch: branch}), "squash") }
 	}
+	// drafted is a draft that gets another version before it comes out, as tools do that
+	// write them.
+	drafted := func(w world) []func() {
+		var id int64
+		return []func(){merge(w, w.key+" Lists", "a"), func() { id = w.repo.Release(githubtest.Release{Tag: "v1.1.0", Notes: "Soon", Draft: true}) },
+			func() { w.repo.Retag(id, "v1.2.0") }, func() { w.repo.Publish(id) }}
+	}
 	release := func(w world, tag string) func() { return func() { w.repo.Release(githubtest.Release{Tag: tag}) } }
 	for _, x := range []struct {
 		name  string
@@ -368,6 +375,9 @@ func TestReleasesWheneverTheyAreSeen(t *testing.T) {
 				merge(w, "Last repair", "b"), func() { id = w.repo.Release(githubtest.Release{Tag: "v1.1.0", Prerelease: true}) },
 				func() { w.repo.Edit(id, "", "", false) }}
 		}, []string{`changes ["Last repair" "NOVA-1 Lists"]`, "compare/v1.0.0...v1.1.0\"", "One is Done", "\n  in v1.1.0"}},
+		{"a draft that means another planned one", []string{"1.1", "1.2"}, drafted, []string{`1.1 planned  0 "" from own`, "1.2 released", "\n  in 1.2"}},
+		{"a draft that means a planned one no longer", []string{"1.1"}, drafted, []string{`1.1 planned  0 "" from own`, "v1.2.0 released", "\n  in v1.2.0"}},
+		{"a draft that means a planned one now", []string{"1.2"}, drafted, []string{"1.2 released", "\n  in 1.2"}},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			each(t, func(t *testing.T, e *env) {

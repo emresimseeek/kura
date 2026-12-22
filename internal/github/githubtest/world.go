@@ -562,6 +562,15 @@ func (r *Repo) Edit(id int64, title, notes string, prerelease bool) {
 	r.tellRelease("edited", rel)
 }
 
+// Retag gives a draft another tag.
+func (r *Repo) Retag(id int64, tag string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	rel := r.release(id)
+	rel.tag, rel.updated = tag, r.f.tick()
+	r.tellRelease("edited", rel)
+}
+
 // TakeBack makes a draft of a published release again.
 func (r *Repo) TakeBack(id int64) {
 	r.f.mu.Lock()
