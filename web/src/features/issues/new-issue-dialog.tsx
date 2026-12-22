@@ -65,6 +65,7 @@ import {
   StatusPicker,
   TypePicker,
 } from "./property-pickers";
+import { type CloseSimilar, SimilarIssues } from "./similar-issues";
 import { StandardOffer, useStartingText } from "./starting-text";
 import { whenOf } from "./when";
 import { WhenField } from "./when-field";
@@ -105,6 +106,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
   );
   // With "create more" the dialog answers when it is closed.
   const [created, setCreated] = useState<Issue | null>(null);
+  const closeSimilar: CloseSimilar = useRef(null);
   const failed = projects.isError ? projects : project.isError ? project : null;
   const problem = failed && (
     <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />
@@ -113,7 +115,11 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
 
   return (
     <Dialog open onOpenChange={(open) => !open && onDone(created)}>
-      <DialogContent instant className="sm:max-w-2xl">
+      <DialogContent
+        instant
+        className="sm:max-w-2xl"
+        onEscapeKeyDown={(event) => closeSimilar.current?.() && event.preventDefault()}
+      >
         <DialogHeader>
           <DialogTitle>{t("issues.create.title")}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -128,6 +134,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
             standards={asked}
             loading={shown.project.id !== projectId}
             problem={problem}
+            closeSimilar={closeSimilar}
             onCreated={(issue, more) => {
               lastProject.set(issue.project_id);
               setCreated(issue);
@@ -208,6 +215,7 @@ function NewIssueForm({
   loading,
   problem,
   picker,
+  closeSimilar,
   onCreated,
 }: {
   options: NewIssueOptions;
@@ -219,6 +227,7 @@ function NewIssueForm({
   problem: ReactNode;
   /** Chooses the project. */
   picker: ReactNode;
+  closeSimilar: CloseSimilar;
   onCreated: (issue: Issue, more: boolean) => void;
 }) {
   const workspace = useWorkspace();
@@ -431,18 +440,28 @@ function NewIssueForm({
         </div>
         {problem}
         <div className="grid gap-1">
-          <Input
+          <SimilarIssues
             key={round}
-            ref={title}
-            autoFocus
-            maxLength={limits.title}
-            aria-label={t("issues.field.title")}
-            placeholder={t("issues.field.title")}
-            aria-invalid={tried && !text.title.trim()}
-            value={text.title}
-            className="font-medium"
-            onChange={(event) => setText({ title: event.target.value })}
-          />
+            project={project}
+            title={text.title}
+            except={values.parent_id}
+            closer={closeSimilar}
+          >
+            {(room) => (
+              <Input
+                ref={title}
+                data-title
+                autoFocus
+                maxLength={limits.title}
+                aria-label={t("issues.field.title")}
+                placeholder={t("issues.field.title")}
+                aria-invalid={tried && !text.title.trim()}
+                value={text.title}
+                className={cn("font-medium", room)}
+                onChange={(event) => setText({ title: event.target.value })}
+              />
+            )}
+          </SimilarIssues>
           {tried && !text.title.trim() && (
             <p role="alert" className="text-destructive text-xs">
               {t("issues.draft.titleRequired")}

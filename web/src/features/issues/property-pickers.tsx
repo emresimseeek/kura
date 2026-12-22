@@ -227,15 +227,22 @@ export function ReleasePicker(props: {
   );
 }
 
+/** What is known of every issue that can be chosen. */
+export type IssueChoice = Pick<Issue, "id" | "key" | "title">;
+
 interface IssuePickerProps extends PopupProps {
   label: string;
+  /** Stands in the empty field instead of the usual text. */
+  placeholder?: string;
+  /** Likely ones, above the others until something is typed. Undefined items are on their way. */
+  first?: { label: string; rest: string; items: IssueChoice[] | undefined };
   /** Limits the choice, for example to one project. */
   query?: IssueQuery;
   /** IDs that cannot be chosen, such as the issue itself. */
   exclude?: string[];
   /** Offers "none" with this text, which answers null. */
   noneLabel?: string;
-  onSelect: (issue: Issue | null) => void;
+  onSelect: (issue: IssueChoice | null) => void;
   trigger: ReactElement;
   /** The side of the trigger that the list is in line with. */
   align?: "start" | "end";
@@ -270,6 +277,8 @@ function IssueSearch({
   query = {},
   exclude = [],
   noneLabel,
+  placeholder = t("issues.picker.searchIssues"),
+  first,
   onSelect,
   onDone,
 }: Omit<IssuePickerProps, "trigger" | keyof PopupProps> & { onDone: () => void }) {
@@ -282,45 +291,57 @@ function IssueSearch({
     sort: "updated",
     limit: 20 + exclude.length,
   });
-  const found = issues.data?.items.filter((issue) => !exclude.includes(issue.id)) ?? [];
+  const likely = (!q && first?.items) || [];
+  const found =
+    issues.data?.items.filter(
+      (issue) => !exclude.includes(issue.id) && !likely.some(({ id }) => id === issue.id),
+    ) ?? [];
+  // All at once, so that nothing moves under the pointer.
+  const waits = issues.isPending || (!q && first !== undefined && first.items === undefined);
 
   const withNone = noneLabel !== undefined && !q;
-  const active = useActiveItem([...(withNone ? ["none"] : []), ...found.map((issue) => issue.id)]);
+  const active = useActiveItem([
+    ...(withNone ? ["none"] : []),
+    ...(waits ? [] : [...likely, ...found].map((issue) => issue.id)),
+  ]);
 
-  const choose = (issue: Issue | null) => {
+  const choose = (issue: IssueChoice | null) => {
     onSelect(issue);
     onDone();
   };
+
+  const item = (issue: IssueChoice) => (
+    <CommandItem key={issue.id} value={issue.id} onSelect={() => choose(issue)}>
+      <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{issue.key}</span>
+      <span className="truncate">{issue.title}</span>
+    </CommandItem>
+  );
 
   return (
     <Command {...active} shouldFilter={false} loop>
       <CommandInput
         value={text}
         onValueChange={setText}
-        placeholder={t("issues.picker.searchIssues")}
+        placeholder={placeholder}
         aria-label={label}
       />
       <CommandList>
-        {issues.isPending && <ListSkeleton rows={4} />}
+        {waits && <ListSkeleton rows={4} />}
         {issues.isError && (
           <ErrorState error={issues.error} onRetry={() => void issues.refetch()} className="py-4" />
         )}
-        {issues.data && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
-        <CommandGroup>
+        {!waits && likely.length > 0 && (
+          <CommandGroup heading={first?.label}>{likely.map(item)}</CommandGroup>
+        )}
+        {issues.data && !waits && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
+        <CommandGroup heading={likely.length > 0 && found.length > 0 ? first?.rest : undefined}>
           {withNone && (
             <CommandItem value="none" onSelect={() => choose(null)}>
               <CircleSlash aria-hidden="true" className="text-muted-foreground" />
               {noneLabel}
             </CommandItem>
           )}
-          {found.map((issue) => (
-            <CommandItem key={issue.id} value={issue.id} onSelect={() => choose(issue)}>
-              <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                {issue.key}
-              </span>
-              <span className="truncate">{issue.title}</span>
-            </CommandItem>
-          ))}
+          {!waits && found.map(item)}
         </CommandGroup>
       </CommandList>
     </Command>

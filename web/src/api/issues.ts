@@ -58,6 +58,7 @@ import type {
   ProjectLink,
   Question,
   SavedFilter,
+  SimilarIssue,
   StoredFile,
   TimeEntry,
   TimeEntryInput,
@@ -520,6 +521,32 @@ export function useAddIssueLink() {
   return useIssueAction((input: { id: string; kind: IssueLinkKind; target: string }) =>
     api.post<IssueLink>(`/issues/${input.id}/links`, { kind: input.kind, target: input.target }),
   );
+}
+
+/** Links an issue to the one that says the same and goes on, and finishes it in the same step. */
+export function useCloseDuplicate() {
+  return useIssueAction((input: { id: string; of: string }) =>
+    api.post<IssueLink>(`/issues/${input.id}/links`, {
+      kind: "duplicates",
+      target: input.of,
+      close: true,
+    }),
+  );
+}
+
+/**
+ * Up to three open issues with a title like this one. It is only a hint, so a failure stays silent,
+ * and the previous ones stay while the title changes.
+ */
+export function useSimilarIssues(projectId: string, title: string, except?: string) {
+  return useQuery({
+    queryKey: keys.similar(projectId, title, except),
+    queryFn: ({ signal }) =>
+      api.get<SimilarIssue[]>(`/projects/${projectId}/similar`, { title, except }, signal),
+    enabled: title.length > 2,
+    placeholderData: (previous, query) =>
+      title.length > 2 && query?.queryKey[1] === projectId ? previous : undefined,
+  });
 }
 
 export function useDeleteIssueLink() {

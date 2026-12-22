@@ -9,7 +9,7 @@ export { BlockedMark, DueMark, PanelLink } from "./marks";
 export { type NewIssueOptions, openNewIssue } from "./new-issue";
 export { openIssue } from "./open-issue";
 export { IssuePanelHost } from "./panel";
-export { IssuePicker } from "./property-pickers";
+export { type IssueChoice, IssuePicker } from "./property-pickers";
 export { CutOffNotice } from "./screen";
 export {
   daysOf,

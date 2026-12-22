@@ -7,7 +7,7 @@ import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
 import { BuildMark, ChangeIcon, changeName } from "@/features/issue-extras";
-import { IssuePicker, PanelLink } from "@/features/issues";
+import { type IssueChoice, IssuePicker, PanelLink } from "@/features/issues";
 import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
@@ -137,7 +137,7 @@ function ChangeRow({
   const linkChange = useLinkChange();
   const unlink = useUnlinkChange();
   const name = changeName(change);
-  const choose = (issue: Issue | null) => {
+  const choose = (issue: IssueChoice | null) => {
     if (!issue) return;
     const input = { change: change.id, issue: issue.id };
     linkChange.mutate(input, {

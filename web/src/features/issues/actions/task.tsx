@@ -1,13 +1,22 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { type ComponentProps, useRef, useState } from "react";
 import { toast } from "sonner";
-import { useBulkIssues, useDeleteIssue, useRestoreIssue, useUpdateIssue } from "@/api/issues";
+import {
+  useBulkIssues,
+  useCloseDuplicate,
+  useDeleteIssue,
+  useRestoreIssue,
+  useSimilarIssues,
+  useUpdateIssue,
+} from "@/api/issues";
 import type { Issue } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { reportFailed, useTrashIssues } from "../bulk-result";
+import { openIssue } from "../open-issue";
+import { IssuePicker } from "../property-pickers";
 import { ChangePicker, type IssueChange } from "./change-picker";
 import { followIssue } from "./current";
 import { type ChangeAction, sharedProject } from "./list";
@@ -17,7 +26,7 @@ import { TransferForm } from "./transfer-form";
 
 /** An action that asks for something first. */
 export interface IssueTask {
-  action: ChangeAction | "transfer" | "trash";
+  action: ChangeAction | "duplicateOf" | "transfer" | "trash";
   /** Only issues that the person can change. */
   issues: Issue[];
   at: Place;
@@ -56,6 +65,7 @@ export default function IssueTaskView({
       </Dialog>
     );
   }
+  if (action === "duplicateOf") return <DuplicateTask issue={first} at={at} onDone={onDone} />;
   return <ChangeTask action={action} issues={issues} at={at} onDone={onDone} />;
 }
 
@@ -109,14 +119,53 @@ function ChangeTask({
       onChange={change}
       defaultOpen
       onOpenChange={(open) => !open && onDone()}
-      trigger={
-        // Holds the place for the list. Nothing can be done with it.
-        <span
-          aria-hidden="true"
-          className="pointer-events-none invisible fixed"
-          style={{ left: at.x, top: at.y, width: at.width, height: at.height }}
-        />
-      }
+      trigger={<PlaceHolder at={at} />}
+    />
+  );
+}
+
+/** Holds the place for a list. Nothing can be done with it. */
+function PlaceHolder({ at, ...props }: { at: Place } & ComponentProps<"span">) {
+  return (
+    <span
+      {...props}
+      aria-hidden="true"
+      className="pointer-events-none invisible fixed"
+      style={{ left: at.x, top: at.y, width: at.width, height: at.height }}
+    />
+  );
+}
+
+/** Asks for the issue that goes on. The other one is linked to it and finished. */
+function DuplicateTask({ issue, at, onDone }: { issue: Issue; at: Place; onDone: () => void }) {
+  const similar = useSimilarIssues(issue.project_id, issue.title, issue.id);
+  const close = useCloseDuplicate();
+  return (
+    <IssuePicker
+      label={t("issues.duplicateOf.choose")}
+      placeholder={t("issues.duplicateOf.choose")}
+      exclude={[issue.id]}
+      first={{
+        label: t("issues.similar.title"),
+        rest: t("issues.duplicateOf.latest"),
+        // Without them the others still do.
+        items: similar.isLoading ? undefined : (similar.data ?? []),
+      }}
+      onSelect={(other) => {
+        if (!other) return;
+        followIssue(issue.id);
+        // A failure is shown as a toast by the query client.
+        close.mutateAsync({ id: issue.id, of: other.id }).then(
+          () =>
+            toast.success(t("issues.duplicateOf.done", { key: issue.key, other: other.key }), {
+              action: { label: t("issues.create.open"), onClick: () => openIssue(other.key) },
+            }),
+          () => {},
+        );
+      }}
+      defaultOpen
+      onOpenChange={(open) => !open && onDone()}
+      trigger={<PlaceHolder at={at} />}
     />
   );
 }

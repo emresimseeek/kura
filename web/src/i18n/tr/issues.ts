@@ -260,6 +260,13 @@ export const issues: Translation<typeof english> = {
   "action.unwatch": "Takibi bırak",
   "action.transfer": "Başka projeye taşı",
   "action.undo": "Geri al",
+  "action.duplicateOf": "Şunun kopyası…",
+  "duplicateOf.choose": "Hangi issue'nun kopyası?",
+  "duplicateOf.latest": "Son değişenler",
+  "duplicateOf.done": "{key}, {other} kopyası olarak bitirildi",
+  "similar.title": "Benzer açık issue'lar",
+  "similar.count": "{count} benzer",
+  "similar.newTab": "Yeni sekmede açılır",
   "trash.title": "{key} çöp kutusuna taşınsın mı?",
   "trash.description":
     "Alt görevler de birlikte gider. 30 gün boyunca hepsini çöp kutusundan geri yükleyebilirsin.",

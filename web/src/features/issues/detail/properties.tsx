@@ -4,7 +4,7 @@ import { Fragment, type ReactNode, useState } from "react";
 import type { IssueUpdate } from "@/api/issues";
 import { useReleases, useSprints } from "@/api/planning";
 import { checksIssues, useProjectStandards } from "@/api/standards";
-import type { Issue, IssueDetail, IssueInput, ProjectDetail } from "@/api/types";
+import type { IssueDetail, IssueInput, ProjectDetail } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
@@ -23,6 +23,7 @@ import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
 import { factGroupClass, factsClass } from "../measures";
 import {
+  type IssueChoice,
   IssuePicker,
   LabelPicker,
   PriorityPicker,
@@ -461,7 +462,7 @@ function ParentProperty({
   project: ProjectDetail;
   required: boolean;
   editable: boolean;
-  onChange: (parent: Issue | null) => void;
+  onChange: (parent: IssueChoice | null) => void;
 }) {
   const label = t("issues.field.parent");
   const value = (

@@ -6,6 +6,7 @@ import {
   CircleDashed,
   CircleUserRound,
   Copy,
+  CopyCheck,
   FileText,
   GitBranch,
   Hash,
@@ -30,6 +31,7 @@ export type IssueActionId =
   | ChangeAction
   | CopyAction
   | "duplicate"
+  | "duplicateOf"
   | "transfer"
   | "archive"
   | "unarchive"
@@ -90,6 +92,7 @@ export function issueActions(issues: Issue[], find: FindProject): IssueAction[][
       label: t("issues.action.sprint"),
       icon: IterationCw,
     },
+    single && { id: "duplicateOf", label: t("issues.action.duplicateOf"), icon: CopyCheck },
   ];
   const copy: (IssueAction | false)[] = [
     { id: "copyLink", label: t("issues.action.copyLink"), icon: Link2 },

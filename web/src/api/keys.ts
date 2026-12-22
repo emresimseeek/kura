@@ -73,6 +73,12 @@ export const keys = {
   releaseForm: (releaseId: string) => ["release-form", releaseId],
   projectStandards: (projectId: string) => ["project", projectId, "standards"],
   projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],
+  similar: (projectId: string, title: string, except?: string) => [
+    "project",
+    projectId,
+    "similar",
+    { title, except },
+  ],
   velocity: (projectId: string) => ["project", projectId, "velocity"],
   burndown: (sprintId: string) => ["sprint", sprintId, "burndown"],
 
