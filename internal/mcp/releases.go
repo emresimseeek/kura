@@ -264,6 +264,16 @@ func (t *toolset) releases() {
 					break
 				}
 			}
+			if known == nil {
+				// GitHub can have it under a tag of the same version.
+				id, err := c.s.NamedRelease(ctx, c.a, p.ID, in.Release)
+				if err != nil {
+					return nil, err
+				}
+				if i := slices.IndexFunc(all, func(r service.Release) bool { return r.ID == id }); i >= 0 {
+					known = &all[i]
+				}
+			}
 			if known != nil {
 				in.Release = known.Name
 			}

@@ -595,3 +595,23 @@ func TestNextPlannedRelease(t *testing.T) {
 		}
 	})
 }
+
+// A build or agent that names a version means the release that GitHub shipped under its tag.
+func TestNamedRelease(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		r.look()
+		repo.Release(githubtest.Release{Tag: "v1.1.0"})
+		r.look()
+		shipped := must(e.Releases(ctx, e.owner, e.p.ID))(t)[0]
+		for name, want := range map[string]string{"v1.1.0": shipped.ID, " 1.1 ": shipped.ID, "1.2": ""} {
+			if got := must(e.NamedRelease(ctx, e.owner, e.p.ID, name))(t); got != want {
+				t.Errorf("%q means %q, want %q", name, got, want)
+			}
+		}
+		_, err := e.NamedRelease(ctx, e.person("Otto Outside"), e.p.ID, "1.1")
+		e.refused(err, "not_found")
+	})
+}

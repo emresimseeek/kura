@@ -491,6 +491,16 @@ func namedRelease(ctx context.Context, q *store.Q, projectID, name string) (stri
 	return matchRelease(name, "", true, tags), err
 }
 
+// NamedRelease returns the ID of the release that PublishRelease would find by a name,
+// or nothing when it would make one.
+func (s *Service) NamedRelease(ctx context.Context, a Actor, projectID, name string) (string, error) {
+	q := s.DB.Q()
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+		return "", err
+	}
+	return namedRelease(ctx, q, projectID, strings.TrimSpace(name))
+}
+
 // completeRelease adds what a build says to a release that GitHub shipped before the
 // build could, so that it does not matter which of the two comes first. It can be
 // repeated. Any other release that is out stays as it is.
