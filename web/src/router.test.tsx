@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { keys } from "@/api/keys";
 import { safePath } from "@/router";
 import {
   instance,
@@ -180,5 +181,26 @@ describe("safePath", () => {
     for (const bad of ["//evil.example", "/\\evil.example", "https://evil.example", "", 3]) {
       expect(safePath(bad)).toBeUndefined();
     }
+  });
+});
+
+describe("the text for the agents of a project", () => {
+  it("follows what others save until somebody types", async () => {
+    mockApi({ ...signedIn, "GET /projects/project-1": makeProjectDetail({ agent_text: "Old" }) });
+    const { queryClient } = renderApp("/settings/w/acme/p/WEB/agents");
+    const text = await screen.findByRole("textbox", { name: "What agents have to know here" });
+    await waitFor(() => expect(text).toHaveValue("Old"));
+    const save = screen.getByRole("button", { name: "Save text" });
+
+    const saved = (agent_text: string) =>
+      queryClient.setQueryData(keys.project("project-1"), makeProjectDetail({ agent_text }));
+    saved("New");
+    await waitFor(() => expect(text).toHaveValue("New"));
+    expect(save).toBeDisabled();
+
+    await userEvent.type(text, " and mine");
+    saved("Newer");
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(text).toHaveValue("New and mine");
   });
 });
