@@ -276,6 +276,41 @@ func TestWebhookDelivery(t *testing.T) {
 	})
 }
 
+func TestAgentTakesWhatItStarts(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		one, two := e.agent(e.owner, "One"), e.agent(e.owner, "Two")
+		progress := ptr(e.p.status("In Progress"))
+		expect := func(what, id, want string) {
+			t.Helper()
+			if got := deref(e.load(id).AssigneeID); got != want {
+				t.Errorf("%s: assigned to %q, want %q", what, got, want)
+			}
+		}
+		is := e.issue("Work", IssueInput{})
+		must(e.UpdateIssue(ctx, one, is.ID, IssueInput{Priority: ptr("high")}))(t)
+		expect("another change", is.ID, "")
+		must(e.MoveIssue(ctx, one, is.ID, MoveInput{StatusID: progress}))(t)
+		expect("starting", is.ID, one.UserID)
+		if got := deref(e.load(is.ID).AgentState); got != "working" {
+			t.Errorf("agent state %q, want working", got)
+		}
+		must(e.MoveIssue(ctx, one, is.ID, MoveInput{StatusID: ptr(e.p.status("Todo"))}))(t)
+		must(e.MoveIssue(ctx, two, is.ID, MoveInput{StatusID: progress}))(t)
+		expect("starting what another has", is.ID, one.UserID)
+
+		free := e.issue("Free", IssueInput{})
+		must(e.UpdateIssue(ctx, one, free.ID, IssueInput{StatusID: progress, AssigneeID: ptr("")}))(t)
+		expect("starting for nobody", free.ID, "")
+		person := e.issue("Person", IssueInput{})
+		must(e.MoveIssue(ctx, e.owner, person.ID, MoveInput{StatusID: progress}))(t)
+		expect("started by a person", person.ID, "")
+
+		expect("created as started", must(e.CreateIssue(ctx, one, e.p.ID, IssueInput{Title: ptr("New"), StatusID: progress}))(t).ID, one.UserID)
+		expect("created as planned", must(e.CreateIssue(ctx, one, e.p.ID, IssueInput{Title: ptr("Later")}))(t).ID, "")
+	})
+}
+
 func TestAgentHooks(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

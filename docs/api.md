@@ -600,6 +600,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   `after_id` the place stays, `""` is the front of the project, and an ID means directly
   after that issue, whatever its status. If that issue is gone, the rest of the move is
   still done.
+- An issue without an assignee is assigned to the agent that gives it a status of the category
+  `in_progress`, on creating too, unless the request has `assignee_id` (`""` for nobody).
 - Transfer needs write access to both projects, in the same workspace. Without `status_id`
   and `type_id` the ones with the same name are used, then the first of the same category
   or level. Subtasks move along; an epic that has children is refused (409 `in_use`).

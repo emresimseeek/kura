@@ -31,6 +31,8 @@ All notable changes are listed here. The format follows
   `list_tasks` finds them by release, saved filter and time of change.
 - The MCP server tells agents how to work in Kura: what backlog, sprint, release, wiki and
   comments are for, what to do when work starts, ends or is blocked, and to plan new tasks with honest dates.
+- An issue without an assignee goes to the agent that starts it, by setting a status of the category
+  "in progress". Nobody loses an issue this way.
 - The timeline shows which issue blocks which, for the row under the pointer or always, in red when
   the blocked one begins too early. The links of a project have an address in the API.
 - Issues without dates stand on the timeline too. A click on the days beside one sets its start and

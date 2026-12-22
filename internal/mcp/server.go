@@ -32,13 +32,14 @@ Where things belong
 
 Work on a task
 1. Read get_task and list_task_comments, and once per project get_project: statuses, rules, open sprints, planned releases.
-2. Before you start, assign it to yourself and set an in_progress status.
+2. Before you start, assign it to yourself and set an in_progress status. Leave it when somebody else has it.
 3. Put the pull request on it with add_task_link. Comment what you did, how you checked it and what is open.
 4. Then set the review status if there is one. Set done only when nothing is left to do, merging included.
 5. Blocked by another task: create_task_relation blocked_by. Otherwise ask in a comment that mentions who can answer. Never set done to get rid of a task.
 
 New tasks
 - Search first. Write a title that says the result, and a description that is clear without your context.
+- Assign it to yourself when you will do it. Leave it unassigned when anyone can take it.
 - What nobody has planned gets the backlog status; without a status a task counts as planned.
 - Where get_project requires start_date and due_date, give both to every new task: the day work can begin, and that day plus an honest estimate. Move them when the plan changes.
 - missing in an answer names what the project still asks for and next how to add it. Do that at once. Ask for what you do not know, never invent it.

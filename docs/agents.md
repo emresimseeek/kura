@@ -158,7 +158,9 @@ have to repeat it in your own instructions. Add only what is special to your tea
    statuses, the changes of status it allows, what a new task must have, open sprints
    and planned releases.
 2. Assign the task to yourself and set a status of the category `in_progress` before
-   you start, so that nobody else does.
+   you start, so that nobody else does. A task without an assignee becomes yours when you
+   set such a status, unless the same call names an assignee or `none`. Leave a task that
+   somebody else has.
 3. Put the pull request on the task as soon as it is open. When you stop, comment what you did,
    how you checked it and what is still open.
 4. Set the review status when others can look at it. Set `done` when it is merged and nothing
@@ -171,6 +173,8 @@ have to repeat it in your own instructions. Add only what is special to your tea
 
 - Search first. Two tasks for one thing cost more than one that is a little too large.
 - The title says the result, and the description is clear to somebody who was not there.
+- Assign a task to yourself when you will do it. Leave it without an assignee when anyone can
+  take it.
 - What nobody has planned belongs in the backlog. Name that status: without one, a complete
   task counts as planned.
 - Give a start and a due date. A project can require both; `get_project` then has

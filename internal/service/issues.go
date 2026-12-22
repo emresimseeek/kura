@@ -1113,6 +1113,10 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 			now := store.Now()
 			is.ResolvedAt = &now
 		}
+		// Work that an agent starts is its own, so that others see who has it.
+		if category == "in_progress" && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
+			is.AssigneeID = &a.UserID
+		}
 	}
 	if in.Description != nil && is.Description != "" {
 		// Files of the standard have other addresses in is by now.
