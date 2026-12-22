@@ -375,7 +375,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   history, filters, templates and own standards move along. Labels are matched by name or created,
   and workspace templates of its pages by name or cleared.
   Assignees, project members and webhooks that do not fit there are removed; `unassigned`
-  counts the issues that lost their assignee. 409 `exists` when the key is taken.
+  counts the issues that lost their assignee. What an agent had not finished is taken back. 409 `exists` when the key is taken.
 - Deleting a status or type that issues use needs `move_to` (409 `in_use`). A project keeps
   at least one open status, one `done` status and one `standard` type (409 `needed`).
 - Transitions: `from_status_id: null` means any status, and `admin` means people who manage
@@ -732,7 +732,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
   system does it when an agent has been silent for twice the time, and `quiet` for at least once the time. Any other approve, resend or
   take-back answers 409 `wrong_state`.
-- When an agent leaves the workspace, also with its owner or a deleted account, every issue it had not finished is taken
+- When an agent leaves the workspace, also with its owner or a deleted account, or a project moves to a workspace without it, every issue it had not finished is taken
   back in the same way, and `agent.removed` is written before that with the agent as `old_value`.
 - Time: an entry has 1 second to 31 days and ends at most a day from now. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and

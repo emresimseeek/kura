@@ -298,7 +298,8 @@ When an agent or nobody reported it, those who manage the project get it. The ne
 
 - "Start again" asks the agent once more, through its webhook if it has one.
 - "Take back" removes the agent and puts an issue in progress back to the first planned status, so that
-  anybody can take it. The same happens to all its unfinished issues when an agent is removed from the workspace.
+  anybody can take it. The same happens to all its unfinished issues when an agent is removed from the workspace,
+  and to those of a project that moves to a workspace without it.
 
 The settings of a project say after how long that is: 30 minutes, 1 hour (at first), 2 or 4 hours, or never.
 There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long. After a time in which the server was

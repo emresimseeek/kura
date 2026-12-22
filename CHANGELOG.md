@@ -31,8 +31,8 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
-- When an agent is removed from the workspace, or its account is deleted, its open questions are closed and the
-  issues it had not finished are free again. The history of each issue says why.
+- When an agent is removed from the workspace, its account is deleted, or a project moves to a workspace without it,
+  its open questions are closed and the issues it had not finished are free again. The history of each issue says why.
 - A recurring issue without dates counts from today where the person who finished it lives, not where the server is.
 - Finishing a recurring issue at the moment in which its release is published or its sprint is closed no longer fails.
 

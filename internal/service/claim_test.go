@@ -329,6 +329,35 @@ func TestTakenFrom(t *testing.T) {
 	})
 }
 
+// A project that moves to a workspace without the agent leaves it behind, and its work is
+// free again there.
+func TestProjectMovesAwayFromAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		mia := e.join("Mia Member", "member")
+		bot := e.agent(mia, "Bot")
+		working, finished, hers := e.issue("Working", IssueInput{}), e.issue("Finished", IssueInput{}), e.issue("Hers", IssueInput{AssigneeID: &mia.UserID, StatusID: ptr(e.p.status("In Progress"))})
+		for _, is := range []IssueDetail{working, finished} {
+			must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		}
+		must(e.UpdateIssue(ctx, bot, finished.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		other := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Other")}))(t)
+		if moved := must(e.MoveProject(ctx, e.owner, e.p.ID, MoveProjectInput{WorkspaceID: other.ID}))(t); moved.Unassigned != 3 {
+			t.Errorf("%d issues lost their assignee", moved.Unassigned)
+		}
+		for _, x := range []struct {
+			is     IssueDetail
+			status string
+			told   int
+		}{{working, "Todo", 1}, {finished, "Done", 0}, {hers, "In Progress", 0}} {
+			d := e.load(x.is.ID)
+			if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND kind = 'agent.removed'`, x.is.ID); d.AssigneeID != nil || d.AgentState != nil || d.StatusID != e.p.status(x.status) || n != x.told {
+				t.Errorf("%s: %+v, told %d times", x.is.Title, d.Issue, n)
+			}
+		}
+	})
+}
+
 // An agent that is gone holds nothing any more, whichever way it left.
 func TestRemovedAgent(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

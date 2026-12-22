@@ -871,21 +871,36 @@ func moveLabels(ctx context.Context, q *store.Q, projectID, from, to string) err
 }
 
 // unassignOthers takes issues from people without access to their project, and
-// ends their watching. It returns how many issues lost their assignee.
+// ends their watching. Agents give back what they have not finished. The workspace
+// must be locked. It returns how many issues lost their assignee.
 func (s *Service) unassignOthers(ctx context.Context, q *store.Q, a Actor, p Project, see map[string]bool) (int, error) {
-	var issues []struct {
+	type held struct {
 		ID         string `db:"id"`
 		AssigneeID string `db:"assignee_id"`
 	}
-	if err := q.Select(ctx, &issues, `SELECT id, assignee_id FROM issues WHERE project_id = ? AND assignee_id IS NOT NULL ORDER BY id`, p.ID); err != nil {
+	lost := func() (out []held, err error) {
+		err = q.Select(ctx, &out, `SELECT id, assignee_id FROM issues WHERE project_id = ? AND assignee_id IS NOT NULL ORDER BY id`, p.ID)
+		return slices.DeleteFunc(out, func(is held) bool { return see[is.AssigneeID] }), err
+	}
+	issues, err := lost()
+	if err != nil {
 		return 0, err
 	}
-	n := 0
+	n, left := len(issues), map[string]bool{}
 	for _, is := range issues {
-		if see[is.AssigneeID] {
+		if left[is.AssigneeID] {
 			continue
 		}
-		n++
+		left[is.AssigneeID] = true
+		if err := s.giveBack(ctx, q, a, "i.project_id = ? AND i.assignee_id = ?", p.ID, is.AssigneeID); err != nil {
+			return n, err
+		}
+	}
+	// The rest belongs to people, or is finished.
+	if issues, err = lost(); err != nil {
+		return n, err
+	}
+	for _, is := range issues {
 		if err := q.Exec(ctx, `UPDATE issues SET assignee_id = NULL, agent_state = NULL, agent_state_at = NULL, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL,
 			updated_at = ? WHERE id = ?`, store.Now(), is.ID); err != nil {
 			return n, err
