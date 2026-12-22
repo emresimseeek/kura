@@ -62,7 +62,7 @@ const (
 )
 
 // of returns the name and version of the program that sent req, or what its user
-// agent begins with.
+// agent says.
 func (p *programs) of(a service.Actor, agent string, req sdk.Request) string {
 	agent = agent[:min(len(agent), maxProgram)]
 	key := a.KeyID + " " + a.IP + " " + agent
@@ -83,6 +83,5 @@ func (p *programs) of(a service.Actor, agent string, req sdk.Request) string {
 	if name := p.names[key]; name != "" {
 		return name
 	}
-	first, _, _ := strings.Cut(agent, " ")
-	return strings.Replace(first, "/", " ", 1)
+	return service.ProgramOf(agent)
 }

@@ -216,7 +216,7 @@ func (srv *Server) recorded(next http.Handler, w http.ResponseWriter, r *http.Re
 	// Unless the handler comes back, it panicked.
 	status := "internal"
 	defer func() {
-		srv.s.RecordCall(r.Context(), x.actor, service.Call{Action: actionOf(r), Status: status, Client: programOf(x.agent),
+		srv.s.RecordCall(r.Context(), x.actor, service.Call{Action: actionOf(r), Status: status, Client: service.ProgramOf(x.agent),
 			Writes: r.Method != http.MethodGet && r.Method != http.MethodHead})
 	}()
 	next.ServeHTTP(answer, r)
@@ -259,16 +259,6 @@ func actionOf(r *http.Request) string {
 		return r.Method + " (unknown)"
 	}
 	return "(unknown)"
-}
-
-// programOf shortens a user agent to its first product, such as curl 8.7.1. All
-// browsers begin with the same one, so theirs stays as it is.
-func programOf(agent string) string {
-	first, _, _ := strings.Cut(agent, " ")
-	if strings.HasPrefix(first, "Mozilla/") {
-		return agent
-	}
-	return strings.Replace(first, "/", " ", 1)
 }
 
 // setSession signs the browser in, or out with an empty token. The server

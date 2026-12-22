@@ -229,6 +229,16 @@ func (l *callLog) use(keyID string, u keyUse) {
 	l.used[keyID] = u
 }
 
+// ProgramOf shortens a user agent to its first product, such as curl 8.7.1. All
+// browsers begin with the same one, so theirs stays as it is.
+func ProgramOf(agent string) string {
+	first, _, _ := strings.Cut(agent, " ")
+	if strings.HasPrefix(first, "Mozilla/") {
+		return agent
+	}
+	return strings.Replace(first, "/", " ", 1)
+}
+
 // clientName makes one short line of what a program says about itself.
 func clientName(value string) string {
 	value, _ = line("Client", value, 0, math.MaxInt)
