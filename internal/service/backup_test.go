@@ -105,6 +105,7 @@ func (e *env) fill() {
 		{"git_changes", "id, repo_id, number, title, url, state, changed_at, created_at", []any{change, repo, 4, odd, "https://github.com/nova-works/rocket/pull/4", "merged", now, now}},
 		{"git_change_issues", "change_id, issue_id, found_in, created_at", []any{change, first.ID, "title", now}},
 		{"release_changes", "release_id, change_id", []any{release.ID, change}},
+		{"unreleased_changes", "project_repo_id, change_id", []any{link, change}},
 	} {
 		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))

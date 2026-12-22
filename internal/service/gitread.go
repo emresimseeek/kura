@@ -186,7 +186,7 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 		v.etags = gitEtags{Repo: v.etags.Repo, Asked: asked}
 	}
 	if branch := v.repo.branch(); branch != v.etags.Branch {
-		v.etags.Branch, v.etags.Head, v.etags.Since = branch, "", ""
+		v.etags.Branch, v.etags.Head, v.etags.Since = branch, "", nil
 	}
 	v.full = v.renewed || v.repo.ListedAt == nil || v.start.Sub(time.UnixMilli(*v.repo.ListedAt)) >= gitListTime || slices.ContainsFunc(v.projects, ProjectRepo.takesPast)
 	if err := s.readReleases(ctx, v); err != nil {

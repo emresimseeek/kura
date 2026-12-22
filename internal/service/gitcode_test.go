@@ -391,6 +391,34 @@ func TestIssuesFollowTheirCode(t *testing.T) {
 	})
 }
 
+// Two projects can follow one repository by different sources. What is not yet released
+// is another thing for each.
+func TestUnreleasedByReleasesAndTags(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off")
+		other := e.project("Star", "STAR")
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, release_source, enabled_at, created_at) VALUES (?, ?, ?, 'tags', ?, ?)`, store.NewID(), other.ID, r.id, r.at, r.at)
+		repo.Commit("main", "ada", "In the tag")
+		repo.Tag("v1.1.0", "main")
+		repo.Commit("main", "ada", "After the tag")
+		check := func(projectID, since string, want ...string) {
+			t.Helper()
+			if got := must(e.ProjectCode(ctx, e.owner, projectID))(t); got.State != "listed" || deref(got.Since) != since || !slices.Equal(titles(got.Changes), want) {
+				t.Errorf("since %s: %s, %v", deref(got.Since), got.State, titles(got.Changes))
+			}
+		}
+		r.look()
+		check(e.p.ID, "v1.0.0", "After the tag", "In the tag")
+		check(other.ID, "v1.1.0", "After the tag")
+		repo.Tag("v1.2.0", "main")
+		r.look()
+		check(e.p.ID, "v1.0.0", "After the tag", "In the tag")
+		check(other.ID, "v1.2.0")
+	})
+}
+
 func TestCodeWithoutCommonGround(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

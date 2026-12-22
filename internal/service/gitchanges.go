@@ -135,7 +135,7 @@ func (s *Service) storePull(ctx context.Context, v *gitVisit, p github.Pull) (id
 		case err != nil:
 			return err
 		default:
-			id, now.ID, now.Was, now.Unreleased = known.ID, known.ID, known.State, known.Unreleased
+			id, now.ID, now.Was = known.ID, known.ID, known.State
 			if known.ChangedAt > now.ChangedAt {
 				// The other list was read a moment later.
 				return nil
@@ -191,8 +191,8 @@ func forgetHead(ctx context.Context, q *store.Q, repoID string) error {
 }
 
 func insertChange(ctx context.Context, q *store.Q, c Change) error {
-	return q.Insert(ctx, "git_changes", "id, repo_id, number, sha, title, url, author, bot, outside, branch, base, head, state, build_state, build_url, merged_at, changed_at, unreleased, created_at",
-		c.ID, c.RepoID, c.Number, c.SHA, c.Title, c.URL, c.Author, c.Bot, c.Outside, c.Branch, c.Base, c.Head, c.State, c.BuildState, c.BuildURL, c.MergedAt, c.ChangedAt, c.Unreleased, c.CreatedAt)
+	return q.Insert(ctx, "git_changes", "id, repo_id, number, sha, title, url, author, bot, outside, branch, base, head, state, build_state, build_url, merged_at, changed_at, created_at",
+		c.ID, c.RepoID, c.Number, c.SHA, c.Title, c.URL, c.Author, c.Bot, c.Outside, c.Branch, c.Base, c.Head, c.State, c.BuildState, c.BuildURL, c.MergedAt, c.ChangedAt, c.CreatedAt)
 }
 
 // Commits
@@ -406,21 +406,20 @@ func (s *Service) saveList(ctx context.Context, v *gitVisit, pr ProjectRepo, g g
 // readBranch finds what is on the branch and in no final release yet. That is counted
 // anew when the branch moved, also backwards, and when another release came out.
 func (s *Service) readBranch(ctx context.Context, v *gitVisit) error {
-	following := v.following()
-	last, base := "", ""
-	if len(following) > 0 {
-		rows, err := s.gitReleases(ctx, following[0].ID)
+	following, etag := v.following(), v.etags.Head
+	last, from := make([]string, len(following)), make([]string, len(following))
+	for i, pr := range following {
+		rows, err := s.gitReleases(ctx, pr.ID)
 		if err != nil {
 			return err
 		}
-		if last = lastFinal(shippedRows(rows, func(gitRelease) bool { return true })); last != "" {
-			i := slices.IndexFunc(rows, func(g gitRelease) bool { return g.Tag == last && g.SHA != nil && !g.Draft })
-			base = last + "@" + *rows[i].SHA
+		if last[i] = lastFinal(shippedRows(rows, func(gitRelease) bool { return true })); last[i] != "" {
+			at := slices.IndexFunc(rows, func(g gitRelease) bool { return g.Tag == last[i] && g.SHA != nil && !g.Draft })
+			from[i] = last[i] + "@" + *rows[at].SHA
 		}
-	}
-	etag := v.etags.Head
-	if base != v.etags.Since || len(following) > 0 && v.etags.Code == "" {
-		etag = ""
+		if have := v.etags.Since[pr.ID]; have.Code == "" || have.From != from[i] {
+			etag = ""
+		}
 	}
 	sha, etag, err := v.client.Head(ctx, v.repo.Name, v.repo.branch(), etag)
 	switch kind := github.KindOf(err); {
@@ -433,38 +432,48 @@ func (s *Service) readBranch(ctx context.Context, v *gitVisit) error {
 	case err != nil:
 		return err
 	}
-	if v.head = sha; len(following) > 0 {
-		found, err := s.readRange(ctx, v, last, v.repo.branch(), "refs/heads/"+v.repo.branch())
-		if err != nil {
+	v.head, v.etags.Since = sha, map[string]sinceRelease{}
+	type list struct {
+		ids  []string
+		code string
+	}
+	// Most projects of a repository count from the same tag.
+	lists := map[string]list{}
+	for i, pr := range following {
+		l, ok := lists[last[i]]
+		if !ok {
+			found, err := s.readRange(ctx, v, last[i], v.repo.branch(), "refs/heads/"+v.repo.branch())
+			if err != nil {
+				return err
+			}
+			if found.Head != "" && found.Head != sha {
+				// It moved in between. The next round looks again.
+				v.head, etag = found.Head, ""
+			}
+			if l.ids, err = s.storeRange(ctx, v, found.Commits); err != nil {
+				return err
+			}
+			switch l.code = "listed"; {
+			case found.Unrelated:
+				l.code = "unrelated"
+			case found.More:
+				l.code = "cut"
+			}
+			lists[last[i]] = l
+		}
+		if err := s.saveUnreleased(ctx, v, pr, l.ids, sinceRelease{from[i], l.code}); err != nil {
 			return err
-		}
-		if found.Head != "" && found.Head != sha {
-			// It moved in between. The next round looks again.
-			v.head, etag = found.Head, ""
-		}
-		ids, err := s.storeRange(ctx, v, found.Commits)
-		if err != nil {
-			return err
-		}
-		if err := s.saveUnreleased(ctx, v, ids); err != nil {
-			return err
-		}
-		switch v.etags.Code = "listed"; {
-		case found.Unrelated:
-			v.etags.Code = "unrelated"
-		case found.More:
-			v.etags.Code = "cut"
 		}
 	}
-	v.etags.Head, v.etags.Since = etag, base
+	v.etags.Head = etag
 	return nil
 }
 
-func (s *Service) saveUnreleased(ctx context.Context, v *gitVisit, ids []string) error {
-	return s.DB.Tx(ctx, func(q *store.Q) error {
+func (s *Service) saveUnreleased(ctx context.Context, v *gitVisit, pr ProjectRepo, ids []string, since sinceRelease) error {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		var before []string
-		if err := q.Select(ctx, &before, `SELECT id FROM git_changes WHERE repo_id = ? AND unreleased`, v.repo.ID); err != nil {
-			return err
+		if err := q.Select(ctx, &before, `SELECT change_id FROM unreleased_changes WHERE project_repo_id = ?`, pr.ID); err != nil {
+			return nil, true, err
 		}
 		had, has := map[string]bool{}, map[string]bool{}
 		for _, id := range before {
@@ -472,23 +481,27 @@ func (s *Service) saveUnreleased(ctx context.Context, v *gitVisit, ids []string)
 		}
 		for _, id := range ids {
 			has[id] = true
-		}
-		set := func(list []string, other map[string]bool, value bool) error {
-			list = slices.DeleteFunc(slices.Clone(list), func(id string) bool { return other[id] })
-			for part := range slices.Chunk(list, 500) {
-				v.touchAll()
-				var f filter
-				f.in("id", part)
-				if err := q.Exec(ctx, `UPDATE git_changes SET unreleased = ? WHERE `+f.String(), append([]any{value}, f.args...)...); err != nil {
-					return err
-				}
+			if had[id] {
+				continue
 			}
-			return nil
+			had[id] = true
+			v.touch(p.ID)
+			if err := q.Insert(ctx, "unreleased_changes", "project_repo_id, change_id", pr.ID, id); err != nil {
+				return nil, true, err
+			}
 		}
-		if err := set(before, has, false); err != nil {
-			return err
+		for part := range slices.Chunk(slices.DeleteFunc(before, func(id string) bool { return has[id] }), 500) {
+			v.touch(p.ID)
+			var f filter
+			f.add("project_repo_id = ?", pr.ID)
+			f.in("change_id", part)
+			if err := q.Exec(ctx, `DELETE FROM unreleased_changes WHERE `+f.String(), f.args...); err != nil {
+				return nil, true, err
+			}
 		}
-		return set(ids, had, true)
+		// Without this the next round counts it again.
+		v.etags.Since[pr.ID] = since
+		return nil, true, nil
 	})
 }
 

@@ -170,8 +170,6 @@ CREATE TABLE git_changes (
   -- For a commit when it was made.
   merged_at BIGINT,
   changed_at BIGINT NOT NULL,
-  -- On the branch, but in no final release yet.
-  unreleased BOOLEAN NOT NULL DEFAULT FALSE,
   -- When it was opened, or for a commit when it was made.
   created_at BIGINT NOT NULL,
   UNIQUE (repo_id, number),
@@ -179,7 +177,6 @@ CREATE TABLE git_changes (
   CHECK ((number IS NULL) <> (sha IS NULL)),
   CHECK (number IS NOT NULL OR state = 'merged')
 );
-CREATE INDEX git_changes_unreleased ON git_changes (repo_id, merged_at) WHERE unreleased;
 CREATE INDEX git_changes_open ON git_changes (repo_id) WHERE state IN ('open', 'draft');
 
 CREATE TABLE git_change_issues (
@@ -210,6 +207,15 @@ CREATE TABLE release_changes (
   PRIMARY KEY (release_id, change_id)
 );
 CREATE INDEX release_changes_change ON release_changes (change_id);
+
+-- What is on the branch and in no final release yet. Each connection has its own, because
+-- one can follow releases and another one tags.
+CREATE TABLE unreleased_changes (
+  project_repo_id TEXT NOT NULL REFERENCES project_repos (id) ON DELETE CASCADE,
+  change_id TEXT NOT NULL REFERENCES git_changes (id) ON DELETE CASCADE,
+  PRIMARY KEY (project_repo_id, change_id)
+);
+CREATE INDEX unreleased_changes_change ON unreleased_changes (change_id);
 
 -- When a project came back from the archive, because pull requests from before that move
 -- no issues.

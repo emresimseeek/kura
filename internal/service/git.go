@@ -261,12 +261,18 @@ type gitEtags struct {
 	Pulls    string `json:"pulls,omitempty"`
 	Head     string `json:"head,omitempty"`
 	// Asked, Branch and Since are the question: which connections there were, which
-	// branch was read, and what its code was counted from.
-	Asked  string `json:"asked,omitempty"`
-	Branch string `json:"branch,omitempty"`
-	Since  string `json:"since,omitempty"`
-	// Code says how the list since the last release ended: listed, cut or unrelated.
-	// It is empty while there is none.
+	// branch was read, and what its code was counted from, by connection.
+	Asked  string                  `json:"asked,omitempty"`
+	Branch string                  `json:"branch,omitempty"`
+	Since  map[string]sinceRelease `json:"since,omitempty"`
+}
+
+// sinceRelease is how the code since the last release of a connection was counted.
+type sinceRelease struct {
+	// From is the tag with its commit, or empty for the beginning.
+	From string `json:"from,omitempty"`
+	// Code says how the list ended: listed, cut or unrelated. It is empty while there is
+	// none.
 	Code string `json:"code,omitempty"`
 }
 
@@ -437,7 +443,6 @@ type Change struct {
 	BuildURL   *string `db:"build_url" json:"build_url"`
 	MergedAt   *int64  `db:"merged_at" json:"merged_at"`
 	ChangedAt  int64   `db:"changed_at" json:"-"`
-	Unreleased bool    `db:"unreleased" json:"-"`
 	// CreatedAt is when it was opened, or made.
 	CreatedAt int64 `db:"created_at" json:"-"`
 }

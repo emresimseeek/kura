@@ -71,7 +71,7 @@ func (r *reading) state() string {
 	}
 	slices.Sort(out)
 	var open []string
-	r.ok(r.DB.Q().Select(r.t.Context(), &open, `SELECT title || ' ' || state FROM git_changes WHERE unreleased OR state <> 'merged' ORDER BY title`))
+	r.ok(r.DB.Q().Select(r.t.Context(), &open, `SELECT title || ' ' || state FROM git_changes WHERE id IN (SELECT change_id FROM unreleased_changes) OR state <> 'merged' ORDER BY title`))
 	return strings.Join(append(out, "not released: "+strings.Join(open, ", ")), "\n")
 }
 

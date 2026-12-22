@@ -180,9 +180,10 @@ thing is renamed.
 | `git_repo_names` | (workspace_id, name) PK, repo_id. Former names, in lower case, so that old addresses still find it |
 | `project_repos` | id, project_id, repo_id, enabled, known_until, enabled_at, follows_releases, release_source (`releases`, `tags`), opened_status_id, merged_status_id, past (`off`, `waiting`, `running`, `done`), past_done, past_total, created_by, created_at; unique (project_id, repo_id) |
 | `git_releases` | id, project_repo_id, release_id (null when it was deleted in Kura), external_id (null for a tag without a release), tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, build_state, build_url, since_tag, code (`waiting`, `listed`, `cut`, `unrelated`, `none`), created_at; unique (project_repo_id, external_id) |
-| `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, unreleased, created_at; unique (repo_id, number) and (repo_id, sha) |
+| `git_changes` | id, repo_id, number (of a pull request) or sha (of a commit that came without one), title, url, author, bot, outside, branch, base, head, state (`open`, `draft`, `merged`, `closed`), build_state, build_url, merged_at, changed_at, created_at; unique (repo_id, number) and (repo_id, sha) |
 | `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), due (`opened`, `merged`: the movement that is still to come), refused, removed, created_by, created_at |
 | `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
+| `unreleased_changes` | (project_repo_id, change_id) PK. What is on the branch and in no final release yet, by connection, because one can follow releases and another one tags |
 
 - Nothing that was read is deleted when a repository is disconnected: `enabled` becomes false. Other projects can go on
   reading it, so `known_until` has the last `changed_at` of a pull request until then, and what changed later is not
@@ -200,8 +201,8 @@ thing is renamed.
 - `created_at` of `git_changes` is when the pull request was opened or the commit was made.
 - A release that was made for one at GitHub has the same `created_at` as its row in `git_releases`. That tells
   it from one that somebody planned here.
-- `etags` also has the question that they answer: the connections, the branch and what its code was counted from.
-  `code` there is how the list since the last release ended, as in `git_releases`.
+- `etags` also has the question that they answer: the connections, the branch and, for each connection, what its
+  code was counted from. `code` there is how the list since the last release ended, as in `git_releases`.
 - Texts of pull requests and commits are searched for keys of issues and never stored.
 - Access tokens of an app live for an hour, only in memory.
 
