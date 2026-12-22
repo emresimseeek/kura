@@ -353,8 +353,9 @@ StandardMissing = {kind: "section"|"field", name}
 - `fields` can be `assignee_id`, `priority`, `due_date`, `start_date`, `estimate`, `label_ids` and custom
   fields: `field:ID` in a project, `field:NAME` in a workspace. In a ProjectStandard they are always
   `field:ID`, and workspace fields that the project does not have are left out.
-- With standards on or off, clients put `body` into the editor of a new issue. The server never
-  adds it to a description itself.
+- While standards are on, clients offer `body` as the starting text of a new issue. While they are
+  off, a new issue starts empty. The server never adds `body` to a description itself, and a
+  description that is still exactly `body` counts as no text: while standards are on it is saved as `""`.
 
 **What is complete**
 
@@ -641,7 +642,7 @@ SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
   `committed` are the sum at the start, `completed` the sum of what was resolved in the
   sprint when it closed, each with the estimate at that moment.
 - `days` runs from `start_date` to `end_date`, or to the day it closed if that is later, in the
-  server's time zone. `remaining` is the open sum at the end of the day, so issues added
+  caller's time zone. `remaining` is the open sum at the end of the day, so issues added
   later raise it, and `null` for days to come. `ideal` falls evenly from `total` to 0.
 - Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
   the issues that stayed in it.
@@ -810,7 +811,7 @@ System = {checked_at, version, go_version, uptime_seconds, memory_bytes, live_co
   jobs: {waiting, failed}, webhooks: {waiting, failed},
   email: {configured}, sign_in: {password, google, github, registration}}
 Webhook = {id, workspace_id, project_id, agent_id, name, url, event_kinds: WebhookKind[], enabled, created_at}
-Delivery = {id, webhook_id, event_id, state, attempts, status_code, last_error, created_at, delivered_at}
+Delivery = {id, webhook_id, event_id, kind, state, attempts, status_code, last_error, created_at, delivered_at}
 ```
 
 ### Webhooks

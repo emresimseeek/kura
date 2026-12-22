@@ -56,7 +56,7 @@ export const standards = {
   "switch.inheritOff": "Follow the workspace (off)",
   "switch.on": "On",
   "switch.off": "Off",
-  "switch.offNote": "Standards are off here: they only give new issues their starting text.",
+  "switch.offNote": "Standards are off here: nothing is asked for, and new issues start empty.",
   "switch.confirmTitle": "Turn on standards?",
   "switch.confirm": "Turn on standards",
   "switch.counting": "Counting what is incomplete",

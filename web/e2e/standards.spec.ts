@@ -46,3 +46,19 @@ test("asks for what a standard misses before an issue leaves the backlog", async
   await expect(main.getByText("The queue blocks the door.")).toBeVisible();
   await expect(main.getByText("Still missing:")).toHaveCount(0);
 });
+
+test("offers the text of the standard and does not save it untouched", async ({ page, api }) => {
+  const project = await api.createProject({ standards: "on" });
+  await page.goto(`/w/${slug}/p/${project.key}/board`);
+  await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
+  await page.keyboard.press("c");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await expect(dialog.getByRole("heading", { name: "What to do" })).toBeVisible();
+  await dialog.getByLabel("Title").fill("Only an idea");
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(dialog).toHaveCount(0);
+  const issue = await api.get<{ description: string; checklist_total: number }>(
+    `/issues/${project.key}-1`,
+  );
+  expect(issue).toMatchObject({ description: "", checklist_total: 0 });
+});

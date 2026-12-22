@@ -42,7 +42,6 @@ import {
   jumpTo,
   missingFields,
   missingSections,
-  noStandard,
 } from "@/features/standards";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
@@ -84,7 +83,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
   const [chosen, setChosen] = useState(options.projectId ?? lastProject.get());
   const projectId = (writable.find((project) => project.id === chosen) ?? writable[0])?.id;
   const project = useProjectDetail(projectId);
-  // The text starts with the standard of the type, so the form waits for it.
+  // While standards are on, the text starts with the one of the type, so the form waits for it.
   const standards = useProjectStandards(projectId);
   // Choosing another project keeps the form and what is in it until that project is loaded.
   const [shown, setShown] = useState<{ project: ProjectDetail; standards?: ProjectStandard[] }>();
@@ -117,7 +116,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
           <NewIssueForm
             options={options}
             project={shown.project}
-            standards={shown.standards ?? noStandards}
+            standards={(shown.project.standards_enabled && shown.standards) || noStandards}
             loading={shown.project.id !== projectId}
             problem={problem}
             onCreated={(issue, more) => {
@@ -278,7 +277,7 @@ function NewIssueForm({
   const type = project.types.find((item) => item.id === values.type_id);
   const labels = lookup.labels({ label_ids: values.label_ids ?? [] });
   const required = project.fields.filter((field) => field.required);
-  const asked = project.standards_enabled ? body.standard : noStandard;
+  const asked = body.standard;
   const shownFields = project.fields.filter(
     (field) => field.required || asked.fields.includes(`field:${field.id}`),
   );
@@ -335,7 +334,7 @@ function NewIssueForm({
         parent_id: type?.level === "epic" ? undefined : values.parent_id,
         projectId: project.id,
         title: text.title.trim(),
-        description: body.text,
+        description: body.written,
         estimate: estimate.trim() ? points : undefined,
         fields,
         page_id: options.pageId,
@@ -578,6 +577,11 @@ function NewIssueForm({
                 ...missing.map((field) => field.name),
               ].join(", "),
             })}
+          </p>
+        )}
+        {estimateInvalid && (
+          <p role="alert" className="text-destructive">
+            {`${t("issues.field.estimate")}: ${t("issues.fields.invalid.number")}`}
           </p>
         )}
         {datesInvalid && (

@@ -56,6 +56,8 @@ export function useStartingText({
   return {
     standard,
     text,
+    /** What to save. The text of the standard alone counts as no text. */
+    written: text.trim() === standard.body.trim() ? "" : text,
     setText,
     /** Call it when another type is chosen. */
     changeType: (id: string) => {

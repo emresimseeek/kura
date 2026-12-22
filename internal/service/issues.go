@@ -1072,6 +1072,18 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 			is.ResolvedAt = &now
 		}
 	}
+	if in.Description != nil && is.Description != "" {
+		// Files of the standard have other addresses in is by now.
+		sent, err := body(*in.Description)
+		if err != nil {
+			return err
+		}
+		if untouched, err := isStartingText(ctx, q, is.TypeID, sent); err != nil {
+			return err
+		} else if untouched {
+			is.Description = ""
+		}
+	}
 	return nil
 }
 

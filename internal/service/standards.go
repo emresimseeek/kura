@@ -456,33 +456,46 @@ func (b *ruleBook) issues(ctx context.Context, typeID string) (*rule, error) {
 	if r, ok := b.types[typeID]; ok {
 		return r, nil
 	}
+	st, fields, err := typeStandard(ctx, b.q, typeID, b.always)
+	if err != nil {
+		return nil, err
+	}
+	b.types[typeID] = newRule(st, fields)
+	return b.types[typeID], nil
+}
+
+// typeStandard returns what holds for issues of a type and the custom fields of
+// its project. It is empty while standards are off, unless always is set.
+func typeStandard(ctx context.Context, q *store.Q, typeID string, always bool) (st Standard, fields []CustomField, err error) {
 	var at struct {
 		IssueType
 		WorkspaceID string `db:"workspace_id"`
 		On          bool   `db:"standards_on"`
 	}
-	if err := b.q.Get(ctx, &at, `SELECT t.*, p.workspace_id, `+standardsOnSQL+` AS standards_on FROM issue_types t JOIN projects p ON p.id = t.project_id
+	if err := q.Get(ctx, &at, `SELECT t.*, p.workspace_id, `+standardsOnSQL+` AS standards_on FROM issue_types t JOIN projects p ON p.id = t.project_id
 		WHERE t.id = ?`, typeID); err != nil {
-		return nil, orNotFound(err)
+		return st, nil, orNotFound(err)
 	}
-	b.types[typeID] = nil
-	if !at.On && !b.always {
-		return nil, nil
+	if !at.On && !always {
+		return st, nil, nil
 	}
 	var rows []standardRow
-	if err := b.q.Select(ctx, &rows, `SELECT * FROM issue_standards WHERE type_id = ? OR (workspace_id = ? AND type_key = ?)`,
-		typeID, at.WorkspaceID, typeKey(at.Name)); err != nil {
-		return nil, err
+	if err := q.Select(ctx, &rows, `SELECT * FROM issue_standards WHERE type_id = ? OR (workspace_id = ? AND type_key = ?)`,
+		typeID, at.WorkspaceID, typeKey(at.Name)); err != nil || len(rows) == 0 {
+		return st, nil, err
 	}
-	if len(rows) == 0 {
-		return nil, nil
+	if fields, err = projectFields(ctx, q, at.ProjectID); err != nil {
+		return st, nil, err
 	}
-	fields, err := projectFields(ctx, b.q, at.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	b.types[typeID] = newRule(standardFor(at.IssueType, rows, rows, fields).Standard, fields)
-	return b.types[typeID], nil
+	return standardFor(at.IssueType, rows, rows, fields).Standard, fields, nil
+}
+
+// isStartingText reports whether a description is only the text that new issues
+// of the type are offered. It counts as no text.
+func isStartingText(ctx context.Context, q *store.Q, typeID, description string) (bool, error) {
+	st, _, err := typeStandard(ctx, q, typeID, false)
+	start := strings.TrimSpace(st.Body)
+	return err == nil && start != "" && start == strings.TrimSpace(description), err
 }
 
 // pages returns the rule for pages of a space that were made with a template.

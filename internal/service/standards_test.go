@@ -41,6 +41,9 @@ func TestStandardsOff(t *testing.T) {
 		ctx := t.Context()
 		is := e.issue("Bug", IssueInput{TypeID: ptr(e.p.kind("Bug")), StatusID: ptr(e.p.status("In Progress"))})
 		e.gaps(is.StandardMissing)
+		if start := e.startingText("Bug"); e.issue("Copied", IssueInput{TypeID: ptr(e.p.kind("Bug")), Description: &start}).Description != start {
+			t.Error("a text was dropped although standards are off")
+		}
 		must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
 		bot := e.agent(e.owner, "Bot")
 		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &bot.UserID, StatusID: ptr(e.p.status("Todo"))}))(t)
@@ -51,8 +54,42 @@ func TestStandardsOff(t *testing.T) {
 			}
 		}
 		// The counts tell what the switch would mark.
-		if n := must(e.WorkspaceIncomplete(ctx, e.owner, e.ws.ID))(t); n.Issues != 1 || n.Pages != 4 || len(n.Projects) != 1 {
+		if n := must(e.WorkspaceIncomplete(ctx, e.owner, e.ws.ID))(t); n.Issues != 2 || n.Pages != 4 || len(n.Projects) != 1 {
 			t.Errorf("counted %+v", n)
+		}
+	})
+}
+
+func (e *env) startingText(typeName string) string {
+	e.t.Helper()
+	for _, st := range must(e.WorkspaceStandards(e.t.Context(), e.owner, e.ws.ID))(e.t) {
+		if st.TypeName == typeName {
+			return st.Body
+		}
+	}
+	e.t.Fatalf("no standard for %s", typeName)
+	return ""
+}
+
+// The text that a new issue is offered is no text until someone changes it.
+func TestStartingTextIsNoText(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		start, bug := e.startingText("Bug"), ptr(e.p.kind("Bug"))
+		is := e.issue("Offered", IssueInput{TypeID: bug, Description: ptr("\n" + start + "\n")})
+		if is.Description != "" || is.ChecklistTotal != 0 {
+			t.Errorf("saved %q", is.Description)
+		}
+		if now := must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: &start}))(t); now.Description != "" || now.Revision != is.Revision {
+			t.Errorf("a change saved %q as revision %d", now.Description, now.Revision)
+		}
+		if now := must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{Description: ptr(start + "\nMore")}))(t); now.Description != start+"\nMore" {
+			t.Errorf("a written text became %q", now.Description)
+		}
+		// The text of another type is not what was offered.
+		if other := e.issue("Other", IssueInput{TypeID: ptr(e.p.kind("Task")), Description: &start}); other.Description != start {
+			t.Errorf("the text of another type became %q", other.Description)
 		}
 	})
 }

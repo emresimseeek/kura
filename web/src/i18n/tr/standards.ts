@@ -53,7 +53,7 @@ export const standards: Translation<typeof english> = {
   "switch.inheritOff": "Workspace'e uy (kapalı)",
   "switch.on": "Açık",
   "switch.off": "Kapalı",
-  "switch.offNote": "Standartlar burada kapalı: yalnızca yeni issue'ların başlangıç metnini verir.",
+  "switch.offNote": "Standartlar burada kapalı: hiçbir şey istenmez ve yeni issue'lar boş başlar.",
   "switch.confirmTitle": "Standartlar açılsın mı?",
   "switch.confirm": "Standartları aç",
   "switch.counting": "Eksikler sayılıyor",

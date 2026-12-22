@@ -188,7 +188,7 @@ a type or go its own way with the switch.
   The app asks for what is missing and then makes the change.
 - Turning them on changes no status. What is incomplete is marked and needs
   completing at its next status change. Turning them off removes the marks.
-- While they are off, a standard only gives new issues their starting text.
+- While they are off, nothing is asked for, and new issues start empty.
 
 ## Agents and MCP
 
