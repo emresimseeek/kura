@@ -101,7 +101,7 @@ type part struct {
 }
 
 // fit shortens t to about limit bytes of JSON. Everything small stays whole, and
-// the rest share what is left. What was asked for alone goes before all others.
+// the rest share what is left. What was asked for alone gets most of it.
 func (t *taskDetail) fit(limit int, wanted []string) {
 	base, all := *t, *t
 	base.Description, base.Handover, base.Comments, base.Blockers, base.Pages = "", nil, nil, nil, nil
@@ -113,33 +113,33 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 			t.Description = cutText(all.Description, room)
 			return fmt.Sprintf("description: %d of %d characters. %s", utf8.RuneCountInString(t.Description), utf8.RuneCountInString(all.Description), whole)
 		}},
-		"comments": {jsonSize(all.Comments), func(room int) string {
+		"comments": {listSize(all.Comments), func(room int) string {
 			slices.Reverse(t.Comments)
 			t.Comments = keep(t.Comments, room, func(m *comment) *string { return &m.Body })
 			slices.Reverse(t.Comments)
 			return fmt.Sprintf("comments: the newest %d of %d, long ones only begin here. list_task_comments has all", len(t.Comments), len(all.Comments))
 		}},
-		"blockers": {jsonSize(all.Blockers), func(room int) string {
+		"blockers": {listSize(all.Blockers), func(room int) string {
 			t.Blockers = keep(t.Blockers, room, func(b *blocker) *string { return &b.Description })
 			return fmt.Sprintf("blockers: %d of %d, long ones only begin here. get_task_relations has all, get_task reads one", len(t.Blockers), len(all.Blockers))
 		}},
-		"pages": {jsonSize(all.Pages), func(room int) string {
+		"pages": {listSize(all.Pages), func(room int) string {
 			t.Pages = keep(t.Pages, room, func(p *pageRef) *string { return &p.Body })
 			return fmt.Sprintf("pages: %d of %d, long ones only begin here. get_page reads a whole one", len(t.Pages), len(all.Pages))
 		}},
-		"children": {jsonSize(all.Children), func(room int) string {
+		"children": {listSize(all.Children), func(room int) string {
 			t.Children = keep(t.Children, room, nil)
 			return fmt.Sprintf("children: %d of %d. list_tasks with parent has all", len(t.Children), len(all.Children))
 		}},
-		"relations": {jsonSize(all.Relations), func(room int) string {
+		"relations": {listSize(all.Relations), func(room int) string {
 			t.Relations = keep(t.Relations, room, nil)
 			return fmt.Sprintf("relations: %d of %d. get_task_relations has all", len(t.Relations), len(all.Relations))
 		}},
-		"urls": {jsonSize(all.URLs), func(room int) string {
+		"urls": {listSize(all.URLs), func(room int) string {
 			t.URLs = keep(t.URLs, room, nil)
 			return fmt.Sprintf("urls: %d of %d. %s", len(t.URLs), len(all.URLs), whole)
 		}},
-		"files": {jsonSize(all.Files), func(room int) string {
+		"files": {listSize(all.Files), func(room int) string {
 			t.Files = keep(t.Files, room, nil)
 			return fmt.Sprintf("files: %d of %d. %s", len(t.Files), len(all.Files), whole)
 		}},
@@ -170,6 +170,9 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 		}}
 	}
 
+	if len(all.Fields) == 0 {
+		delete(parts, "custom_fields")
+	}
 	names := slices.Sorted(maps.Keys(parts))
 	room, total := limit-jsonSize(base), 0
 	for _, name := range names {
@@ -183,11 +186,9 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 	room -= notesRoom
 	if len(wanted) == 1 {
 		first := parts[wanted[0]]
-		if n := min(first.need, room); n < first.need {
+		n := min(first.need, room*4/5)
+		if room -= n; n < first.need {
 			t.Cut = append(t.Cut, first.cut(n))
-			room = 0
-		} else {
-			room -= n
 		}
 		names = slices.DeleteFunc(names, func(name string) bool { return name == wanted[0] })
 	}
@@ -242,6 +243,14 @@ func keep[T any](items []T, room int, text func(*T) *string) []T {
 		out, room = append(out, item), room-size
 	}
 	return out
+}
+
+// listSize is the size of items within JSON. A list without any is left out.
+func listSize[T any](items []T) int {
+	if len(items) == 0 {
+		return 0
+	}
+	return jsonSize(items)
 }
 
 func jsonSize(v any) int {
