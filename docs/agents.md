@@ -10,13 +10,14 @@ its owner.
 ## Create an agent and a key
 
 1. Under Settings, Workspace, Agents, add an agent.
-2. Open its keys there and create one. Choose its scopes, and all projects or,
+2. Choose "Create API key" beside it. Choose its access, and all projects or,
    better, only those it needs.
-3. Copy the key. It is shown once.
+3. Copy the key, or the MCP configuration or command that has it already. They are
+   shown once. The dialog says when the first call with the key arrives.
 
-The keys of your agents are also listed under your own API keys. Name, projects and
-expiry of a key can be changed later without a new secret. Its scopes cannot: make
-another key and revoke the old one.
+The keys of your agents are listed together with your own under API keys in your settings, and
+below the agents of a workspace. Name, projects and expiry of a key can be changed later without
+a new secret. Its access cannot: make another key and revoke the old one.
 
 | Scope | Allows |
 |---|---|
@@ -35,7 +36,9 @@ Kura keeps a record for you of every call made with your keys and those of your 
 the time, the tool or endpoint, the issue or page it was about, whether it worked, the
 address it came from, and the name of the program. Arguments, texts and search words are not
 kept. The record goes back 30 days and holds the newest 5000 calls of a key. Nobody else can
-read it, and neither can the key itself.
+read it, and neither can the key itself. The table of your keys shows the last call of each. A click
+on a key opens its record, where equal calls that follow each other are one line. Revoked keys are
+listed when you tick the box above the table.
 
 A call or an address you do not know is a reason to revoke the key. The record
 stays for 30 days after that. Behind a reverse proxy the address is only right when Kura

@@ -14,10 +14,14 @@ All notable changes are listed here. The format follows
 - A project can let finished issues join the next planned release by themselves. This is off until
   someone turns it on.
 - Issues can be filtered by `release_id=none`.
-- A record of what each API key did in the last 30 days: when, which tool or endpoint, about which
+- A record of what each API key did in the last 30 days, in plain words: when, what, about which
   issue or page, with what result, from which address and program. Only the person the key belongs to
-  can read it, and nothing that was sent or answered is kept. It is in the API for now.
-- Name, projects and expiry of an API key can be changed without a new secret, in the API.
+  can read it, and nothing that was sent or answered is kept. A click on a key opens it.
+- One table for your own API keys and those of all your agents, with what each did last and from
+  where. The page of the agents in a workspace shows theirs too.
+- A new API key comes with the MCP configuration and a command to copy, and the dialog says when the
+  first call arrives.
+- Name, projects and expiry of an API key can be changed without a new secret.
 - MCP tools for releases, several tasks at once, saved filters, sprint reports, page versions,
   page templates, activity, watching, files, the trash and restoring. Tasks take `releases`, and
   `list_tasks` finds them by release, saved filter and time of change.
