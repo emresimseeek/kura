@@ -16,17 +16,21 @@ const (
 	remindEvery  = time.Minute
 	cleanEvery   = time.Hour
 	guardEvery   = time.Hour
+	// Which repository is due stands in the database. This only finds out.
+	readEvery = 10 * time.Second
 )
 
 // Run does due work until ctx ends, and returns when nothing runs any more.
 // Mails and webhooks go out at once when something is queued. The upkeep has a
-// loop of its own, because a backup can take long.
+// loop of its own, because a backup can take long, and so have repositories,
+// because the other side can be slow.
 func Run(ctx context.Context, s *service.Service) {
 	var running sync.WaitGroup
 	running.Go(func() { deliver(ctx, s) })
 	running.Go(func() { upkeep(ctx, s) })
 	running.Go(func() { record(ctx, s) })
 	running.Go(func() { guard(ctx, s) })
+	running.Go(func() { read(ctx, s) })
 	running.Wait()
 }
 
@@ -72,6 +76,7 @@ func upkeep(ctx context.Context, s *service.Service) {
 		if time.Since(cleaned) >= cleanEvery {
 			cleaned = time.Now()
 			try(ctx, s, "cleaning", s.CleanUp)
+			try(ctx, s, "accounts of repositories", s.WatchGitAccounts)
 			try(ctx, s, "backup", s.NightlyBackup)
 		}
 		select {
@@ -92,6 +97,21 @@ func guard(ctx context.Context, s *service.Service) {
 			return
 		case <-tick.C:
 			try(ctx, s, "watching backups", s.WatchBackups)
+		}
+	}
+}
+
+// read looks at the repositories that are due, and at once when there is a message
+// or somebody asks.
+func read(ctx context.Context, s *service.Service) {
+	tick := time.NewTicker(readEvery)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		try(ctx, s, "repositories", s.ReadGitRepos)
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		case <-s.WakeGit:
 		}
 	}
 }

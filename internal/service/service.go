@@ -39,12 +39,14 @@ type Service struct {
 	Version string
 	// Archives keeps backups in a bucket. It is nil unless that is set up.
 	Archives *files.Archives
-	// HTTP calls OAuth providers.
+	// HTTP calls OAuth providers and GitHub.
 	HTTP *http.Client
 	// Wake receives a value when there is new background work.
 	Wake chan struct{}
 	// WakeCalls receives one when calls of API keys wait to be written.
 	WakeCalls chan struct{}
+	// WakeGit receives one when a repository should be read soon.
+	WakeGit chan struct{}
 
 	// clock tells the time where a day follows from it. Tests set it.
 	clock func() time.Time
@@ -57,6 +59,7 @@ type Service struct {
 	// hashMemory is what a new password hash needs, in KiB.
 	hashMemory uint32
 	calls      callLog
+	git        gitClients
 }
 
 func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Service, error) {
@@ -83,7 +86,7 @@ func New(db *store.DB, cfg config.Config, log *slog.Logger, version string) (*Se
 	return &Service{
 		DB: db, Cfg: cfg, Live: live.NewHub(), Files: blobs, Archives: archives, Log: log, Started: time.Now(), Version: version,
 		HTTP: &http.Client{Timeout: 15 * time.Second},
-		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1),
+		Wake: make(chan struct{}, 1), WakeCalls: make(chan struct{}, 1), WakeGit: make(chan struct{}, 1),
 		clock: time.Now, aead: aead, hooks: webhook.NewClient(cfg.AllowPrivateWebhooks), limits: newLimiter(15 * time.Minute), daily: newLimiter(24 * time.Hour), hashing: make(chan struct{}, 2),
 		importing: make(chan struct{}, 1), hashMemory: argonMemory,
 	}, nil

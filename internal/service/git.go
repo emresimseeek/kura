@@ -1,0 +1,396 @@
+package service
+
+import (
+	"context"
+	"sync"
+
+	"github.com/emresimseeek/kura/internal/github"
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+// This file has what all work with repositories shares. gitrules.go decides,
+// gitaccounts.go connects, gitread.go and gitreleases.go read releases, and
+// gitcode.go reads pull requests and commits.
+//
+// GitHub is never called inside a transaction, and nothing is written there.
+
+// Accounts
+
+// GitAccount is how a workspace signs in at GitHub. It never has a secret.
+type GitAccount struct {
+	ID          string `db:"id" json:"id"`
+	WorkspaceID string `db:"workspace_id" json:"workspace_id"`
+	Kind        string `db:"kind" json:"kind" enum:"app,token"`
+	Name        string `db:"name" json:"name" doc:"The person or organization at GitHub"`
+	State       string `db:"state" json:"state" enum:"pending,ok,expired,no_access,paused" doc:"pending is an app that is not installed yet"`
+	StateAt     int64  `db:"state_at" json:"state_at"`
+	ExpiresAt   *int64 `db:"expires_at" json:"expires_at" doc:"When a token ends. null is never or unknown"`
+	// Messages says whether GitHub was told to send messages.
+	Messages      bool    `db:"messages" json:"messages" doc:"False when GitHub cannot reach this server or it is a token. Kura then looks every 5 minutes"`
+	LastMessageAt *int64  `db:"last_message_at" json:"last_message_at"`
+	RepoCount     int     `db:"repo_count" json:"repo_count" doc:"Connected repositories"`
+	URL           *string `db:"-" json:"url" doc:"The page of the app, where it can be removed. null for a token"`
+	CreatedBy     *string `db:"created_by" json:"created_by"`
+	CreatedAt     int64   `db:"created_at" json:"created_at"`
+
+	ExternalID     int64   `db:"external_id" json:"-"`
+	AppID          *int64  `db:"app_id" json:"-"`
+	AppClientID    *string `db:"app_client_id" json:"-"`
+	AppSlug        *string `db:"app_slug" json:"-"`
+	InstallationID *int64  `db:"installation_id" json:"-"`
+	WarnedAt       *int64  `db:"warned_at" json:"-"`
+}
+
+// gitAccountSelect leaves the secrets in the database. Only gitClient and
+// gitMessageSecret read them.
+const gitAccountSelect = `SELECT ga.id, ga.workspace_id, ga.kind, ga.external_id, ga.name, ga.app_id, ga.app_client_id, ga.app_slug, ga.installation_id,
+	ga.messages, ga.state, ga.state_at, ga.expires_at, ga.warned_at, ga.last_message_at, ga.created_by, ga.created_at,
+	(SELECT COUNT(*) FROM git_repos gr WHERE gr.account_id = ga.id AND EXISTS (SELECT 1 FROM project_repos pr WHERE pr.repo_id = gr.id AND pr.enabled)) AS repo_count
+	FROM git_accounts ga `
+
+func selectGitAccounts(ctx context.Context, q *store.Q, rest string, args ...any) ([]GitAccount, error) {
+	out := []GitAccount{}
+	err := q.Select(ctx, &out, gitAccountSelect+rest, args...)
+	for i := range out {
+		if slug := deref(out[i].AppSlug); slug != "" {
+			out[i].URL = new(github.AppURL(slug))
+		}
+	}
+	return out, err
+}
+
+// The secrets of an account are sealed for one use and one account, so that a row
+// cannot borrow those of another one.
+func (s *Service) sealGitKey(accountID, key string) string { return s.seal("git:"+accountID, key) }
+
+func (s *Service) sealGitMessageSecret(accountID, secret string) string {
+	return s.seal("git-message:"+accountID, secret)
+}
+
+// gitMessageSecret is what the messages for an account are signed with. It is empty
+// for an unknown account and for one without messages, and then no signature is right.
+func (s *Service) gitMessageSecret(ctx context.Context, accountID string) (string, error) {
+	var sealed *string
+	err := s.DB.Q().Get(ctx, &sealed, `SELECT message_secret FROM git_accounts WHERE id = ?`, accountID)
+	if store.NotFound(err) || err == nil && sealed == nil {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return s.unseal("git-message:"+accountID, *sealed)
+}
+
+// github is the way to GitHub. Tests replace HTTP and the clock.
+func (s *Service) github() github.API { return github.API{HTTP: s.HTTP, Now: s.clock} }
+
+// gitClients keeps a client for each account, because it remembers the token of an
+// hour and how long GitHub wants to be left alone.
+type gitClients struct {
+	mu   sync.Mutex
+	byID map[string]gitClientEntry
+}
+
+type gitClientEntry struct {
+	// sealed and installation are what the client was made of.
+	sealed       string
+	installation int64
+	client       *github.Client
+}
+
+// gitClient reads as an account. An error of the kind SignIn means that nobody can
+// for now, because the app is not installed.
+func (s *Service) gitClient(ctx context.Context, accountID string) (*github.Client, error) {
+	var row struct {
+		Kind         string  `db:"kind"`
+		Secret       string  `db:"secret"`
+		AppID        *int64  `db:"app_id"`
+		ClientID     *string `db:"app_client_id"`
+		Installation *int64  `db:"installation_id"`
+	}
+	if err := s.DB.Q().Get(ctx, &row, `SELECT kind, secret, app_id, app_client_id, installation_id FROM git_accounts WHERE id = ?`, accountID); err != nil {
+		s.dropGitClient(accountID)
+		return nil, orNotFound(err)
+	}
+	var installation int64
+	if row.Kind == "app" {
+		if row.Installation == nil {
+			return nil, &github.Error{Kind: github.SignIn, Message: "the app is not installed"}
+		}
+		installation = *row.Installation
+	}
+	s.git.mu.Lock()
+	defer s.git.mu.Unlock()
+	if have, ok := s.git.byID[accountID]; ok && have.sealed == row.Secret && have.installation == installation {
+		return have.client, nil
+	}
+	client, err := s.newGitClient(accountID, row.Kind, row.Secret, row.AppID, deref(row.ClientID), installation)
+	if err != nil {
+		return nil, err
+	}
+	if s.git.byID == nil {
+		s.git.byID = map[string]gitClientEntry{}
+	}
+	s.git.byID[accountID] = gitClientEntry{row.Secret, installation, client}
+	return client, nil
+}
+
+func (s *Service) newGitClient(accountID, kind, sealed string, appID *int64, clientID string, installation int64) (*github.Client, error) {
+	key, err := s.unseal("git:"+accountID, sealed)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "token" {
+		return s.github().Token(key), nil
+	}
+	var id int64
+	if appID != nil {
+		id = *appID
+	}
+	app, err := s.github().App(id, clientID, key)
+	if err != nil {
+		return nil, err
+	}
+	return app.Client(installation), nil
+}
+
+// gitApp signs in as the app of an account itself, to ask where it is installed.
+func (s *Service) gitApp(ctx context.Context, accountID string) (*github.App, error) {
+	var row struct {
+		Secret   string  `db:"secret"`
+		AppID    int64   `db:"app_id"`
+		ClientID *string `db:"app_client_id"`
+	}
+	if err := s.DB.Q().Get(ctx, &row, `SELECT secret, app_id, app_client_id FROM git_accounts WHERE id = ? AND kind = 'app'`, accountID); err != nil {
+		return nil, orNotFound(err)
+	}
+	key, err := s.unseal("git:"+accountID, row.Secret)
+	if err != nil {
+		return nil, err
+	}
+	return s.github().App(row.AppID, deref(row.ClientID), key)
+}
+
+// dropGitClient forgets the tokens of an account that is gone.
+func (s *Service) dropGitClient(accountID string) {
+	s.git.mu.Lock()
+	defer s.git.mu.Unlock()
+	delete(s.git.byID, accountID)
+}
+
+// Repositories
+
+// gitRepo is a row of git_repos.
+type gitRepo struct {
+	ID            string  `db:"id"`
+	WorkspaceID   string  `db:"workspace_id"`
+	AccountID     *string `db:"account_id"`
+	ExternalID    int64   `db:"external_id"`
+	Name          string  `db:"name"`
+	Private       bool    `db:"private"`
+	DefaultBranch string  `db:"default_branch"`
+	Branch        *string `db:"branch"`
+	Head          *string `db:"head"`
+	BuildState    *string `db:"build_state"`
+	BuildURL      *string `db:"build_url"`
+	State         string  `db:"state"`
+	EtagsRaw      string  `db:"etags"`
+	PullsUntil    *int64  `db:"pulls_until"`
+	ReadAt        *int64  `db:"read_at"`
+	ListedAt      *int64  `db:"listed_at"`
+	NextReadAt    int64   `db:"next_read_at"`
+	AskedAt       *int64  `db:"asked_at"`
+	LockedUntil   *int64  `db:"locked_until"`
+	Failures      int     `db:"failures"`
+	FailingSince  *int64  `db:"failing_since"`
+	LastError     string  `db:"last_error"`
+	LastMessageAt *int64  `db:"last_message_at"`
+	CreatedAt     int64   `db:"created_at"`
+}
+
+// branch is the one that is read.
+func (r gitRepo) branch() string { return firstNonEmpty(deref(r.Branch), r.DefaultBranch) }
+
+// gitEtags are what a repository was read with last, so that asking again costs
+// nothing while nothing changed. They count only for the same question: whoever
+// changes the branch empties Head.
+type gitEtags struct {
+	Repo     string `json:"repo,omitempty"`
+	Releases string `json:"releases,omitempty"`
+	Tags     string `json:"tags,omitempty"`
+	Pulls    string `json:"pulls,omitempty"`
+	Head     string `json:"head,omitempty"`
+}
+
+func (r gitRepo) etags() gitEtags { return fromJSON[gitEtags](r.EtagsRaw) }
+
+// ProjectRepo is the connection of a project to a repository.
+type ProjectRepo struct {
+	ID        string `db:"id" json:"id"`
+	ProjectID string `db:"project_id" json:"project_id"`
+	RepoID    string `db:"repo_id" json:"repo_id"`
+	Enabled   bool   `db:"enabled" json:"-"`
+	EnabledAt int64  `db:"enabled_at" json:"connected_at"`
+
+	Name          string  `db:"name" json:"name" doc:"With its owner, such as nova-works/rocket"`
+	URL           string  `db:"-" json:"url"`
+	Private       bool    `db:"private" json:"private"`
+	DefaultBranch string  `db:"default_branch" json:"default_branch"`
+	Branch        *string `db:"branch" json:"branch" doc:"null follows the default branch. All projects of the repository share it"`
+
+	FollowsReleases bool    `db:"follows_releases" json:"follows_releases" doc:"Only one repository of a project can"`
+	ReleaseSource   string  `db:"release_source" json:"release_source" enum:"releases,tags"`
+	OpenedStatusID  *string `db:"opened_status_id" json:"opened_status_id" doc:"Where an opened pull request moves its issues. null leaves them"`
+	MergedStatusID  *string `db:"merged_status_id" json:"merged_status_id" doc:"Where a merged pull request moves its issues. null leaves them"`
+	// The two below are for a status that was deleted.
+	OpenedStatusGone bool `db:"opened_status_gone" json:"opened_status_gone"`
+	MergedStatusGone bool `db:"merged_status_gone" json:"merged_status_gone"`
+
+	Past      string `db:"past" json:"past" enum:"off,waiting,running,done" doc:"Taking over the releases from before"`
+	PastDone  int    `db:"past_done" json:"past_done"`
+	PastTotal int    `db:"past_total" json:"past_total"`
+
+	State        string  `db:"state" json:"state" enum:"ok,no_access" doc:"no_access is also a deleted repository"`
+	AccountState *string `db:"account_state" json:"account_state" enum:"pending,ok,expired,no_access,paused" doc:"null when the account is disconnected"`
+	AccountKind  *string `db:"account_kind" json:"account_kind" enum:"app,token" doc:"Only apps get build results"`
+	Messages     bool    `db:"messages" json:"messages" doc:"Whether GitHub was told to send messages. Kura looks every 5 minutes with and without them"`
+	// LastMessageAt stays null when a firewall keeps the messages away.
+	LastMessageAt *int64  `db:"last_message_at" json:"last_message_at"`
+	ReadAt        *int64  `db:"read_at" json:"read_at" doc:"The last round that worked"`
+	FailingSince  *int64  `db:"failing_since" json:"failing_since"`
+	LastError     string  `db:"last_error" json:"last_error"`
+	BuildState    *string `db:"build_state" json:"build_state" enum:"running,passed,failed" doc:"Of the newest commit of the branch"`
+	BuildURL      *string `db:"build_url" json:"build_url"`
+}
+
+const projectRepoSelect = `SELECT pr.id, pr.project_id, pr.repo_id, pr.enabled, pr.enabled_at, pr.follows_releases, pr.release_source,
+	pr.opened_status_id, pr.merged_status_id, pr.past, pr.past_done, pr.past_total,
+	pr.opened_status_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = pr.opened_status_id AND st.project_id = pr.project_id) AS opened_status_gone,
+	pr.merged_status_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM statuses st WHERE st.id = pr.merged_status_id AND st.project_id = pr.project_id) AS merged_status_gone,
+	gr.name, gr.private, gr.default_branch, gr.branch, gr.state, gr.read_at, gr.failing_since, gr.last_error, gr.build_state, gr.build_url,
+	gr.last_message_at, COALESCE(ga.messages, FALSE) AS messages, ga.state AS account_state, ga.kind AS account_kind
+	FROM project_repos pr JOIN git_repos gr ON gr.id = pr.repo_id LEFT JOIN git_accounts ga ON ga.id = gr.account_id `
+
+func selectProjectRepos(ctx context.Context, q *store.Q, rest string, args ...any) ([]ProjectRepo, error) {
+	out := []ProjectRepo{}
+	err := q.Select(ctx, &out, projectRepoSelect+rest, args...)
+	for i := range out {
+		out[i].URL = github.RepoURL(out[i].Name)
+	}
+	return out, err
+}
+
+// GitRepoChoice is a repository that an account can read.
+type GitRepoChoice struct {
+	ExternalID    int64  `json:"external_id" doc:"Its number at GitHub"`
+	Name          string `json:"name"`
+	Private       bool   `json:"private"`
+	Archived      bool   `json:"archived"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+// RepoPreview is what connecting a repository would do.
+type RepoPreview struct {
+	ReleaseSource string `json:"release_source" enum:"releases,tags"`
+	Releases      int    `json:"releases"`
+	Matched       int    `json:"matched" doc:"Of them, those that the project has already"`
+	Added         int    `json:"added"`
+	Drafts        int    `json:"drafts"`
+	Prereleases   int    `json:"prereleases"`
+	// WiderReaders warns before titles of a private repository are shown to more people.
+	WiderReaders bool `json:"wider_readers" doc:"The repository is private, and everybody who can read the project will see titles of its pull requests and commits"`
+	// OpenedStatusID is what is offered for an opened pull request.
+	OpenedStatusID *string `json:"opened_status_id" doc:"The first status in progress"`
+}
+
+// Asking for a look
+
+// askGitRepo has a repository read soon, at most every 10 seconds. While reading
+// fails, only somebody who asks with urgent brings the next try forward. The reader
+// compares asked_at with the start of its round, so nothing is lost when a message
+// comes while it reads.
+func (s *Service) askGitRepo(ctx context.Context, q *store.Q, repoID string, urgent bool) error {
+	now := s.clock().UnixMilli()
+	err := q.Exec(ctx, `UPDATE git_repos SET asked_at = ?,
+		next_read_at = CASE WHEN failures = 0 OR ? THEN CASE WHEN read_at + ? > ? THEN read_at + ? ELSE ? END ELSE next_read_at END WHERE id = ?`,
+		now, urgent, gitPause.Milliseconds(), now, gitPause.Milliseconds(), now, repoID)
+	if err != nil {
+		return err
+	}
+	q.AfterCommit(func() {
+		select {
+		case s.WakeGit <- struct{}{}:
+		default:
+		}
+	})
+	return nil
+}
+
+// Releases
+
+// gitRelease is a row of git_releases.
+type gitRelease struct {
+	ID            string  `db:"id"`
+	ProjectRepoID string  `db:"project_repo_id"`
+	ReleaseID     *string `db:"release_id"`
+	ExternalID    *int64  `db:"external_id"`
+	Tag           string  `db:"tag"`
+	SHA           *string `db:"sha"`
+	Title         string  `db:"title"`
+	Notes         string  `db:"notes"`
+	URL           string  `db:"url"`
+	Draft         bool    `db:"draft"`
+	Prerelease    bool    `db:"prerelease"`
+	PublishedAt   *int64  `db:"published_at"`
+	ChangedAt     int64   `db:"changed_at"`
+	GoneAt        *int64  `db:"gone_at"`
+	BuildState    *string `db:"build_state"`
+	BuildURL      *string `db:"build_url"`
+	SinceTag      *string `db:"since_tag"`
+	Code          string  `db:"code"`
+	CreatedAt     int64   `db:"created_at"`
+}
+
+// ReleaseGit is what GitHub says about a release.
+type ReleaseGit struct {
+	Tag         string  `json:"tag"`
+	Title       string  `json:"title"`
+	URL         string  `json:"url"`
+	Draft       bool    `json:"draft"`
+	Prerelease  bool    `json:"prerelease"`
+	PublishedAt *int64  `json:"published_at"`
+	Gone        bool    `json:"gone" doc:"No longer on GitHub. Here it stays"`
+	OtherNotes  *string `json:"other_notes" doc:"The notes at GitHub, when somebody wrote others here"`
+	BuildState  *string `json:"build_state" enum:"running,passed,failed"`
+	BuildURL    *string `json:"build_url"`
+	CompareURL  *string `json:"compare_url" doc:"What is new in it, at GitHub"`
+}
+
+// Code
+
+// Change is a merged pull request, or a commit that came without one. The table has
+// open pull requests as well.
+type Change struct {
+	ID         string  `db:"id" json:"id"`
+	RepoID     string  `db:"repo_id" json:"repo_id"`
+	Number     *int64  `db:"number" json:"number" doc:"Of the pull request. null for a commit"`
+	SHA        *string `db:"sha" json:"sha" doc:"Of the commit. null for a pull request"`
+	Title      string  `db:"title" json:"title"`
+	URL        string  `db:"url" json:"url"`
+	Author     string  `db:"author" json:"author" doc:"The name at GitHub"`
+	Bot        bool    `db:"bot" json:"bot"`
+	Outside    bool    `db:"outside" json:"-"`
+	Branch     string  `db:"branch" json:"-"`
+	Base       string  `db:"base" json:"-"`
+	Head       *string `db:"head" json:"-"`
+	State      string  `db:"state" json:"state" enum:"open,draft,merged,closed"`
+	BuildState *string `db:"build_state" json:"build_state" enum:"running,passed,failed"`
+	BuildURL   *string `db:"build_url" json:"build_url"`
+	MergedAt   *int64  `db:"merged_at" json:"merged_at"`
+	ChangedAt  int64   `db:"changed_at" json:"-"`
+	Unreleased bool    `db:"unreleased" json:"-"`
+	CreatedAt  int64   `db:"created_at" json:"-"`
+}
+
+// errGitLater is for what a later part of this work brings.
+var errGitLater = fail(501, "not_built", "This version of Kura cannot do this yet")
