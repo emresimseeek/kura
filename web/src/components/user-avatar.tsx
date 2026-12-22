@@ -30,6 +30,7 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
   if (!user) {
     return (
       <CircleUserRound
+        data-slot="user-avatar"
         role={decorative ? undefined : "img"}
         aria-hidden={decorative}
         aria-label={decorative ? undefined : t("common.userPicker.unassigned")}
@@ -44,6 +45,7 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
   const name = agent ? `${user.name} (${t("common.agent")})` : user.name;
   return (
     <span
+      data-slot="user-avatar"
       {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": name, title: name })}
       className={cn("relative inline-flex", box)}
     >

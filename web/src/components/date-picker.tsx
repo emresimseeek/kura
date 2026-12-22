@@ -127,7 +127,7 @@ function QuickDates({
     { label: t("common.date.twoWeeks"), date: addDays(now, 14) },
   ];
   return (
-    <div className="flex min-w-44 flex-col gap-0.5 border-b p-1 sm:border-r sm:border-b-0">
+    <div className="flex min-w-44 flex-col gap-0.5 border-b p-2 sm:border-r sm:border-b-0">
       {options.map((option) => {
         const next = toDay(option.date);
         return (

@@ -16,6 +16,27 @@
 @custom-variant data-horizontal (&:where([data-orientation="horizontal"]));
 @custom-variant data-vertical (&:where([data-orientation="vertical"]));
 
+/*
+ * What is seen meets the edge, not the box around it. A button without border or fill says in
+ * --pull how far its icon or text stands inside its box. Everything else has no --pull.
+ */
+@utility pull-start {
+  margin-left: calc(var(--pull, 0px) * -1);
+}
+@utility pull-end {
+  margin-right: calc(var(--pull, 0px) * -1);
+}
+
+/* A menu beside something, wider than the room there, moves over it instead of out of the window. */
+@utility stay-in-window {
+  &[data-side="left"] {
+    translate: max(0px, 100% - var(--radix-popper-available-width) + 0.5rem);
+  }
+  &[data-side="right"] {
+    translate: min(0px, var(--radix-popper-available-width) - 100% - 0.5rem);
+  }
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
 

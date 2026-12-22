@@ -9,15 +9,16 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80",
+        default:
+          "bg-clip-border bg-primary text-primary-foreground hover:bg-primary/90 active:bg-primary/80",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground active:bg-foreground/10 aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50 dark:active:bg-input",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] active:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_10%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+          "bg-clip-border bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] active:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_10%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:
-          "hover:bg-muted hover:text-foreground active:bg-foreground/10 aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 dark:active:bg-muted",
+          "hover:bg-muted hover:text-foreground active:bg-foreground/10 data-[state=open]:bg-muted data-[state=open]:text-foreground dark:hover:bg-muted/50 dark:active:bg-muted",
         destructive:
-          "bg-destructive/10 text-destructive hover:bg-destructive/15 active:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/15 dark:hover:bg-destructive/20 dark:active:bg-destructive/25 dark:focus-visible:ring-destructive/40",
+          "bg-clip-border bg-destructive/10 text-destructive hover:bg-destructive/15 active:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/15 dark:hover:bg-destructive/20 dark:active:bg-destructive/25 dark:focus-visible:ring-destructive/40",
         link: "text-primary underline decoration-primary/50 underline-offset-4 hover:decoration-primary",
       },
       size: {
@@ -27,11 +28,28 @@ const buttonVariants = cva(
         sm: "h-7 gap-1 px-2.5 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
         icon: "size-8",
-        "icon-xs": "size-6 [&_svg:not([class*='size-'])]:size-3",
+        "icon-xs": "size-6",
         "icon-sm": "size-7",
         "icon-lg": "size-9",
       },
+      /** The side where the button ends a line. Its icon or text then stands on the edge. */
+      edge: {
+        start: "pull-start",
+        end: "pull-end",
+      },
     },
+    compoundVariants: [
+      { variant: ["ghost", "link"], size: ["default", "sm", "lg"], class: "[--pull:11px]" },
+      { variant: ["ghost", "link"], size: "xs", class: "[--pull:9px]" },
+      { variant: "ghost", size: "icon", class: "[--pull:8px]" },
+      { variant: "ghost", size: "icon-lg", class: "[--pull:10px]" },
+      { variant: "ghost", size: "icon-sm", class: "[--pull:6px]" },
+      {
+        variant: "ghost",
+        size: "icon-xs",
+        class: "[--pull:4px] has-data-[slot=user-avatar]:[--pull:2px]",
+      },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",
@@ -43,6 +61,7 @@ function Button({
   className,
   variant = "default",
   size = "default",
+  edge,
   asChild = false,
   pending = false,
   disabled,
@@ -61,7 +80,7 @@ function Button({
       data-slot="button"
       data-variant={variant}
       data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
+      className={cn(buttonVariants({ variant, size, edge, className }))}
       disabled={disabled || pending}
       {...props}
     >

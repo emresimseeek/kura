@@ -29,9 +29,9 @@ export function ListSkeleton({ rows = 8, className }: { rows?: number; className
 
 export function BoardSkeleton({ columns = 4 }: { columns?: number }) {
   return (
-    <Loading className="flex h-full gap-3 overflow-hidden p-4">
+    <Loading className="flex h-full gap-2 overflow-hidden p-4">
       {range(columns).map((column) => (
-        <div key={column} className="flex w-72 shrink-0 flex-col gap-2">
+        <div key={column} className="flex min-w-70 max-w-100 flex-1 flex-col gap-2">
           <Skeleton className="mb-1 h-4 w-24" />
           {range(4 - (column % 3)).map((card) => (
             <Skeleton key={card} className="h-20 w-full rounded-lg" />
@@ -44,7 +44,7 @@ export function BoardSkeleton({ columns = 4 }: { columns?: number }) {
 
 export function FormSkeleton({ fields = 4 }: { fields?: number }) {
   return (
-    <Loading className="flex max-w-lg flex-col gap-5">
+    <Loading className="flex flex-col gap-5">
       {range(fields).map((field) => (
         <div key={field} className="flex flex-col gap-2">
           <Skeleton className="h-3 w-24" />
