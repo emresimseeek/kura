@@ -39,7 +39,7 @@ export function BoxIssueSkeleton() {
 export function PagerSkeleton() {
   return (
     <div inert aria-hidden="true" className="flex items-center gap-1">
-      <Waiting className="mr-2">
+      <Waiting className="mr-2 @max-xl:hidden">
         <Line width={40} />
       </Waiting>
       <Button variant="ghost" size="icon">

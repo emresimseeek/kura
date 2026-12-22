@@ -77,7 +77,7 @@ export default function FromGitHubRoute() {
           ) : (
             issue && (
               <>
-                <span className="mr-2 text-muted-foreground tabular-nums">
+                <span className="mr-2 text-muted-foreground tabular-nums @max-xl:sr-only">
                   {t("git.box.position", { index: index + 1, total })}
                 </span>
                 <IconButton

@@ -344,6 +344,8 @@ function Repo({
         onOpenChange={close}
         title={t(followedIssues(repo) ? "git.issues.takeMore" : "git.issues.take")}
         description={t("git.take.hint")}
+        // Held at the top, so what one chooses from stays in place when the numbers arrive.
+        className="top-4 translate-y-0 sm:top-[8dvh] sm:max-h-[84dvh]"
       >
         <TakeIssuesForm repo={repo} onDone={close} />
       </Modal>

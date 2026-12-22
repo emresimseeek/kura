@@ -47,7 +47,11 @@ export function TakeIssuesForm({ repo, onDone }: { repo: ProjectRepo; onDone: ()
         });
         onDone();
       }}
-      submitLabel={count > 0 ? t("git.take.submit", { count }) : t("git.take.followNew")}
+      submitLabel={
+        count > 0
+          ? t("git.take.submit", { count })
+          : t(past && !found ? "git.issues.take" : "git.take.followNew")
+      }
       pending={take.isPending}
       error={take.error}
       // With nothing to take over and the new ones coming already, there is nothing to do.
