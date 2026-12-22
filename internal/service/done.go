@@ -10,11 +10,11 @@ import (
 // What a standard can ask for before an issue is finished. All are off at first and hold
 // only while standards do.
 const (
-	// DoneChecked wants to read in the description how the work was checked.
+	// DoneChecked wants a section in the description that says how the work was checked.
 	DoneChecked = "checked"
 	// DoneBoxes wants every box of the description ticked.
 	DoneBoxes = "boxes"
-	// DoneCode wants a pull request or commit, in a project with a connected repository.
+	// DoneCode wants merged code whose build did not fail, in a project with a repository.
 	DoneCode = "code"
 	// DoneOther wants somebody else than the agent that did the work.
 	DoneOther = "other"

@@ -88,7 +88,7 @@ type Standard struct {
 	Body     string            `json:"body" doc:"Markdown that a new issue starts with"`
 	Sections []StandardSection `json:"sections" doc:"All headings of the body, in their order"`
 	Fields   []string          `json:"fields" doc:"assignee_id, priority, due_date, start_date, estimate, label_ids, or field:ID in a project and field:NAME in a workspace"`
-	Done     []string          `json:"done" enum:"checked,boxes,code,other" doc:"What is asked for before an issue is finished: its description says how it was checked, every box is ticked, it has a pull request or commit, somebody else than the agent that did the work finishes it"`
+	Done     []string          `json:"done" enum:"checked,boxes,code,other" doc:"What is asked for before an issue is finished: its description says how it was checked, every box is ticked, it has merged code whose build did not fail, somebody else than the agent that did the work finishes it"`
 	// AsksFrom leaves out issues that were created before it.
 	AsksFrom *int64 `json:"asks_from" doc:"Only issues created from this time on are checked. Null for all"`
 }

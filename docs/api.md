@@ -522,9 +522,9 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 
 | Rule | The issue needs |
 |---|---|
-| `checked` | A section `How it was checked` in its description that is complete as above. When the standard has it as a section, the text counts that is not guidance |
+| `checked` | A section `How it was checked`, or `Nasıl kontrol edildi`, in its description that is complete as above |
 | `boxes` | No unticked box in its description |
-| `code` | A pull request or commit in `code` or `urls`. Asked for only while a repository is connected to the project |
+| `code` | A merged pull request or a commit in `code`, or a merged pull request in `urls`, and none of them with a build that failed. Asked for only while a repository is connected to the project |
 | `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, holds it or had it in progress cannot do that itself. A person always can |
 
 - They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, for a new issue, in
