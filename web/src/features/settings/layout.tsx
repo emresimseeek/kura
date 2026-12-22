@@ -16,6 +16,7 @@ import {
   ProjectGroupSkeleton,
   SettingsBack,
   settingsNav,
+  showOpenPage,
   WorkspaceGroupSkeleton,
 } from "./menu-group";
 import { accountPages, adminPages, projectPages, workspacePages } from "./nav";
@@ -26,13 +27,6 @@ export default function SettingsLayout() {
       <Outlet />
     </Frame>
   );
-}
-
-/** The menu can be longer than the window. On a phone it is there twice, one of them hidden. */
-function showOpenPage() {
-  for (const link of document.querySelectorAll("[data-settings-menu] [data-status=active]")) {
-    link.scrollIntoView({ block: "nearest" });
-  }
 }
 
 function SettingsMenu() {

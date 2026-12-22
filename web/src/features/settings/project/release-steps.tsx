@@ -9,7 +9,7 @@ import { t } from "@/i18n";
 export const workflowFile = ".github/workflows/kura-release.yml";
 
 /** The workflow for GitHub Actions, with the address of this server and the project. */
-export function workflowOf(project: Project) {
+export function workflowOf(project: Pick<Project, "id" | "key">) {
   const address = new URL(apiUrl(`/projects/${project.id}/releases/publish`), window.location.href);
   return releaseWorkflow(address.href, project.key);
 }

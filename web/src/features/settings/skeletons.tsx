@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
 import { limits } from "@/api/limits";
@@ -81,6 +81,7 @@ import {
   ProjectGroupSkeleton,
   SettingsBack,
   settingsNav,
+  showOpenPage,
   WorkspaceGroupSkeleton,
 } from "./menu-group";
 import { accountPages, adminPages } from "./nav";
@@ -101,18 +102,23 @@ export function SettingsSidebarSkeleton() {
   const workspace = openWorkspace(workspaces, slug, lastSlug);
   const isAdmin = useKnownAccount()?.is_admin;
   const slugOf = workspace?.slug ?? slug ?? lastSlug;
+  // As the menu itself does, so that it does not move when it comes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the group of administrators comes later
+  useEffect(showOpenPage, [isAdmin]);
   return (
     <>
       <SettingsBack />
       <SidebarNav label={t("settings.menu")} className={settingsNav}>
-        <MenuGroup id="account" pages={accountPages} />
-        <WorkspaceGroupSkeleton slug={slugOf}>
-          {workspaces.length > 1 && (
-            <ChoiceSkeleton className={menuChoiceClass}>{workspace?.name}</ChoiceSkeleton>
-          )}
-        </WorkspaceGroupSkeleton>
-        <ProjectGroupSkeleton slug={slugOf} projectKey={projectKey} />
-        {isAdmin && <MenuGroup id="admin" pages={adminPages} />}
+        <div data-settings-menu="" className="contents">
+          <MenuGroup id="account" pages={accountPages} />
+          <WorkspaceGroupSkeleton slug={slugOf}>
+            {workspaces.length > 1 && (
+              <ChoiceSkeleton className={menuChoiceClass}>{workspace?.name}</ChoiceSkeleton>
+            )}
+          </WorkspaceGroupSkeleton>
+          <ProjectGroupSkeleton slug={slugOf} projectKey={projectKey} />
+          {isAdmin && <MenuGroup id="admin" pages={adminPages} />}
+        </div>
       </SidebarNav>
     </>
   );
@@ -1084,11 +1090,14 @@ export function ProjectReleasesScreenSkeleton() {
       />
       <WorkflowSteps projectKey={projectKey}>
         <div className="grid min-w-0 gap-2">
-          <div className="flex items-end gap-2">
+          <div className="flex items-center gap-2">
             <h3 className="min-w-0 flex-1 font-medium">{workflowFile}</h3>
             {copy}
           </div>
-          {project && <pre className={cn(codeClass, codeLinesClass)}>{workflowOf(project)}</pre>}
+          {/* It has as many lines for every project. */}
+          <pre className={cn(codeClass, codeLinesClass, !project && "text-transparent")}>
+            {workflowOf(project ?? { id: "", key: projectKey })}
+          </pre>
         </div>
       </WorkflowSteps>
       <Section title={t("settings.releases.agent")}>

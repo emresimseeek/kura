@@ -13,6 +13,13 @@ import { projectPages, type SettingsPage, workspacePages } from "./nav";
 
 export const settingsNav = "grid grid-cols-1 content-start gap-3 [&_a]:scroll-my-2";
 
+/** The menu can be longer than the window. On a phone it is there twice, one of them hidden. */
+export function showOpenPage() {
+  for (const link of document.querySelectorAll("[data-settings-menu] [data-status=active]")) {
+    link.scrollIntoView({ block: "nearest" });
+  }
+}
+
 export function SettingsBack() {
   return (
     <div className="flex h-11 shrink-0 items-center px-3">

@@ -545,7 +545,7 @@ export default function CalendarRoute() {
           </div>
           {sideShown && (
             <aside aria-label={t("planning.calendar.undated")} className={calendarSideClass}>
-              {loaded ? sideList(true) : <CalendarSideSkeleton />}
+              {issues.isPending ? <CalendarSideSkeleton /> : loaded && sideList(true)}
             </aside>
           )}
         </div>
