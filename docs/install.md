@@ -27,7 +27,7 @@ the version and system):
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf kura_1.3.0_linux_amd64.tar.gz
+tar -xzf kura_1.4.0_linux_amd64.tar.gz
 ./kura serve
 ```
 
