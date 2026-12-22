@@ -162,6 +162,11 @@
     scrollbar-color: --alpha(var(--foreground) / 25%) transparent;
   }
 
+  /* No blue flash under a finger. What is pressed shows it itself. */
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
   /* The window never scrolls. What does not fit scrolls in its own area, see ScrollArea. */
   html,
   body,
@@ -200,6 +205,43 @@
     @apply focus-visible:ring-2 focus-visible:ring-ring;
     /* Scrolled into view it leaves room for the ring. */
     scroll-margin-block: 0.25rem;
+  }
+
+  /*
+   * What is pressed, not read: a double click or a drag marks no words there. Everything that
+   * people may want to copy stays selectable.
+   */
+  button,
+  summary,
+  [role="tab"],
+  [role="option"],
+  [role^="menuitem"] {
+    user-select: none;
+  }
+
+  /* The clear button and the arrows of browsers. SearchField has a button of its own. */
+  ::-webkit-search-cancel-button,
+  ::-webkit-inner-spin-button,
+  ::-webkit-outer-spin-button {
+    appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    appearance: textfield;
+  }
+
+  /* What the browser fills in keeps the look of the field, without its yellow or blue ground. */
+  input:autofill,
+  textarea:autofill,
+  select:autofill {
+    background-clip: text;
+    -webkit-text-fill-color: var(--foreground);
+    box-shadow: var(--tw-ring-shadow), var(--tw-shadow);
+
+    /* The ground of a field in the dark, drawn as a shadow, since the one below shows no more. */
+    @variant dark {
+      --tw-shadow: inset 0 0 0 100vmax --alpha(var(--input) / 30%);
+    }
   }
 
   button:not(:disabled),

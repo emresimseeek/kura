@@ -66,6 +66,9 @@ All notable changes are listed here. The format follows
 - Only those who walk through Kura with Tab, the arrow keys or J and K see a ring around what has the focus.
   It is no longer there after a click, Escape or a shortcut, and it is one thin grey line everywhere that
   is never cut off. A text field in use has a slightly stronger border.
+- Kura feels less like a web page: a double click or a drag marks no words of buttons, menus and the
+  sidebar, links there leave no ghost behind the pointer, a tap does not flash blue, and fields that the
+  browser fills in keep their color.
 - While a screen loads it already looks like itself. The title, the tools, and the headings of columns
   and days stand at once, only what is not known yet is grey, and nothing moves when the data comes. A
   short wait shows no grey at all.

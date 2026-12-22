@@ -30,8 +30,6 @@ export function SearchField({ label, value, onChange, className, ...input }: Sea
         placeholder={label}
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        // Browsers draw a clear button of their own, each in its own color.
-        className="[&::-webkit-search-cancel-button]:appearance-none"
         {...input}
       />
       {value !== "" && (

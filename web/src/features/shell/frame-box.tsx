@@ -1,10 +1,20 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type DragEvent, type ReactNode, useMemo, useState } from "react";
 import { Actions } from "@/components/layout";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
+import { cn } from "@/lib/utils";
 import { TopBarContext } from "./top-bar";
 
 export const sidebarOpen = persisted("sidebar", true);
+
+/**
+ * A sidebar is there to press, not to read: nothing in it can be marked, and a link or a picture that
+ * is dragged leaves no ghost at the pointer. Moving pages and filters does not need the browser for it.
+ */
+export const sidebarSurface = {
+  className: "select-none",
+  onDragStart: (event: DragEvent) => event.preventDefault(),
+};
 
 interface FrameBoxProps {
   sidebar: ReactNode;
@@ -31,13 +41,21 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
       <div className="flex h-full gap-(--frame) bg-sidebar p-(--frame)">
         <a
           href="#content"
-          className="sr-only z-50 bg-background px-3 py-2 focus:not-sr-only focus:absolute"
+          className="sr-only z-50 bg-background px-3 py-2 focus:not-sr-only focus:absolute focus-visible:ring-inset"
         >
           {t("common.nav.skip")}
         </a>
         {open && (
           // Its rows bring the free room at both sides along, so its ends lie on the panel and the window.
-          <div className="-mx-(--frame) flex w-60 shrink-0 flex-col max-md:hidden">{sidebar}</div>
+          <div
+            {...sidebarSurface}
+            className={cn(
+              sidebarSurface.className,
+              "-mx-(--frame) flex w-60 shrink-0 flex-col max-md:hidden",
+            )}
+          >
+            {sidebar}
+          </div>
         )}
         <div className="panel content-area flex min-w-0 flex-1 flex-col">
           <header

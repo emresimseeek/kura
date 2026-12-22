@@ -13,7 +13,8 @@ import {
 import { RunningTimer } from "@/features/issue-extras/running-timer";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
-import { FrameBox, sidebarOpen } from "./frame-box";
+import { cn } from "@/lib/utils";
+import { FrameBox, sidebarOpen, sidebarSurface } from "./frame-box";
 import { ShortcutList, serveShortcuts } from "./shortcut-list";
 
 interface FrameProps {
@@ -73,7 +74,12 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
         {children}
       </FrameBox>
       <Sheet open={drawerPath === path} onOpenChange={(next) => setDrawerPath(next ? path : null)}>
-        <SheetContent side="left" showCloseButton={false} className="w-72 gap-0 bg-sidebar p-0">
+        <SheetContent
+          {...sidebarSurface}
+          side="left"
+          showCloseButton={false}
+          className={cn(sidebarSurface.className, "w-72 gap-0 bg-sidebar p-0")}
+        >
           <SheetHeader className="sr-only">
             <SheetTitle>{t("common.nav.main")}</SheetTitle>
             <SheetDescription>{t("common.nav.main")}</SheetDescription>
