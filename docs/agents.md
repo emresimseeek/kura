@@ -195,6 +195,7 @@ instruction.
   `start_date` and `due_date` in `required_fields` of the type. Choose them honestly: the
   start is the day work can begin, the due date is that day plus a real
   estimate. Both days count. When the plan changes, move the dates instead of letting them pass.
+- `list_tasks` with yourself as assignee has a `note` when some of your open tasks lack dates.
 - `missing` in an answer names what the project still asks for, and `next` says how to add it.
 
 **Pages or comments**
@@ -243,8 +244,13 @@ A standard often asks for nothing but dates: a new task then needs `start_date` 
 `due_date`. Choose them as you would tell a colleague: when the work really starts,
 and the day on which it will be done. Both days count, so a task for one day has the
 same date twice. Move the dates when the plan changes. A standard can hold for new
-tasks only; older ones are then never refused for what they lack, and
+tasks only; older ones are then not refused for what they lack, and
 `for_tasks_created_from` in the answers says from when on it holds.
+
+One thing is asked for older tasks as well: where dates are required, a key cannot begin work
+on a task without a due date. Give `due_date` together with the status in
+`update_task_status`, `update_task` or `update_tasks`: today plus an honest estimate. Subtasks are left out. The
+start date needs no thought: in every project, a task without one starts on the day it is first in progress.
 
 1. `get_project` names what each type requires. Read `get_project_standards` before
    you write a description or page. For each type it has the text to start from (`body`), the sections with their guidance, and
@@ -262,6 +268,7 @@ tasks only; older ones are then never refused for what they lack, and
 | Create a task without `status` | Puts it into the backlog and tells what is `missing` |
 | Create it in, or move it to, a status outside the backlog | Refuses |
 | Assign it to an agent, yourself included | Refuses, also in the backlog |
+| Begin work on a task without a due date, where dates are required | Refuses, also for tasks from before |
 | Change a task outside the backlog | Refuses only what leaves something new missing, so old tasks can be repaired step by step |
 | Create a page without `state` | Makes a draft |
 | Publish a page, or take a required section out of a published one | Refuses |

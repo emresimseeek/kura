@@ -25,6 +25,13 @@ All notable changes are listed here. The format follows
   key. The setting "Agent approval" has moved to the same page.
 - Agents get the handover note, comments, blockers and linked pages of an issue in one answer
   of limited size.
+- An issue without a start date gets one by itself on the day its work begins, however that happens. The
+  history says so, and a date that is there stays.
+- In projects that ask for dates, agents and other API keys have to give a due date when they begin an
+  issue, also one from before dates were asked for. People are asked for it and can go on without.
+- Finished issues show how long they took, from the first time in progress until they were done, beside the
+  planned duration. The API and `get_task` have it as `seconds_taken`.
+- An agent that lists its own tasks is told how many of them lack dates.
 
 ## [1.2.0] - 2026-12-22
 

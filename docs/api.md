@@ -421,7 +421,8 @@ StandardMissing = {kind: "section"|"field", name}
 - A standard may have fields only, with an empty `body`.
 - `new_only: true` checks only issues that are created from now on, and `asks_from` is that time;
   `null` means all issues. Older issues are never marked or held back, whatever is changed on them
-  and wherever they move. The time stays when the standard is saved again, and starts anew when it
+  and wherever they move, with one exception: the due date that a key has to give when work begins, see
+  below. The time stays when the standard is saved again, and starts anew when it
   asks for a section or field more, and when standards are turned off and on again: issues made in
   between are not new. An imported issue counts with the time in its file, a copy, a row of a CSV
   file and the next one of a recurring issue as new. `new_only: false` asks for all, and left out
@@ -463,6 +464,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 | Any other change of an issue outside the backlog, or assigned to an agent | The list of what is missing must not get a new entry. So an old incomplete issue can be repaired step by step |
 | Change of type | Like any other change, against the standard of the new type |
 | Any other change in the backlog | Free |
+| An API key gives a status of the category `in_progress`, where the standard asks for `due_date` | Needs a due date, whatever `asks_from` says. Subtasks are free. The same request can have it. People are not refused; the app asks them afterwards |
 
 - The backlog is every status of the category `backlog`. Sprints do not count: adding issues to a
   sprint and starting it change no status and are free. Before a start, the app shows how many
@@ -593,7 +595,7 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   standard_missing: StandardMissing[]}
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
-  handover: Handover|null, handover_count: number}
+  seconds_taken: number|null, handover: Handover|null, handover_count: number}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
 IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
@@ -622,6 +624,15 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   still done.
 - An issue without an assignee is assigned to the agent that gives it a status of the category
   `in_progress`, on creating too, unless the request has `assignee_id` (`""` for nobody).
+- An issue without a start date that enters the category `in_progress` from another one starts that day,
+  in whatever way it gets there: a change, a move, in bulk, on creating, as a copy, in another project, or
+  because its status changed category. The day is that of the caller's time zone, and for an agent that of its
+  owner. The history names it as an event `start_date` of `via: "system"`. A start date that is there stays,
+  and leaving `in_progress` takes nothing away. An import leaves the start date empty.
+- `seconds_taken` is the time from when an issue was `in_progress` for the first time until `resolved_at`,
+  by the clock and taken from the history. It is `null` for open issues, for those that were never in
+  progress, and where the history does not tell: after an import of finished work, through a status that is
+  deleted, or when a status of the project has come into or left the category `in_progress` since.
 - Transfer needs write access to both projects, in the same workspace. Without `status_id`
   and `type_id` the ones with the same name are used, then the first of the same category
   or level. Subtasks move along; an epic that has children is refused (409 `in_use`).
@@ -1135,7 +1146,10 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while standards are on
   `required_sections` and `required_fields` for each type.
-- `whoami` has `today`, the date in the time zone of the user.
+- `whoami` has `today`, the date in the time zone of the user, and for an agent in that of its owner.
+- `update_task_status` takes `due_date` too, because work cannot begin without one where a project asks for dates.
+- `list_tasks` with only the caller as assignee has a `note` when open tasks in the answer lack dates that
+  their project asks for. `get_task` has `seconds_taken` once a task is finished and that is known.
 - `save_release`, `save_filter` and `save_page_template` change what `release`, `filter` or
   `template` names, and make a new one without it.
 - `publish_release` answers `published: false` when the version was released before; then nothing
@@ -1165,6 +1179,12 @@ standard_unmet: The task is not complete. Missing sections: "Steps to reproduce"
 
 - A new task without `status` that is incomplete is created in the backlog, and `missing` tells what to
   add before it can move on.
+- When nothing but the due date is missing to begin work, the refusal is one sentence:
+
+```text
+standard_unmet: The task has no due date. Give due_date in the same call: today plus an honest estimate.
+```
+
 - Other refusals start with the code from the table of errors and say what to do next.
 
 What has no tool, and why:

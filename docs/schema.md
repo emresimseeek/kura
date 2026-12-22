@@ -11,7 +11,7 @@ full-text search differs.
 |---|---|
 | Primary keys | `id TEXT`, UUIDv7. Imported rows get new IDs too. |
 | Timestamps | `BIGINT`, UTC milliseconds since 1970. |
-| Calendar dates | `TEXT` as `YYYY-MM-DD`. They have no time zone; `users.time_zone` says when a day ends for a person. |
+| Calendar dates | `TEXT` as `YYYY-MM-DD`. They have no time zone; `users.time_zone` says when a day ends for a person, and for the agents a person owns. |
 | Booleans, JSON | `BOOLEAN`, and JSON as `TEXT` that Go encodes and validates. |
 | Fixed value sets | `TEXT` with a `CHECK`, no database enums. |
 | Manual ordering | `rank TEXT`, a fractional index compared byte by byte, so a move updates one row. |
