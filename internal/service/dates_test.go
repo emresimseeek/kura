@@ -207,6 +207,27 @@ func TestProjectWithoutDates(t *testing.T) {
 	})
 }
 
+// A file of a project says since when it asks for dates. A key cannot bring the
+// switch along.
+func TestImportedDates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
+		e.sql(`UPDATE projects SET dates_since = 1000 WHERE id = ?`, e.p.ID)
+		data := []byte(e.export(e.p.ID))
+		for key, want := range map[string]string{"BYME": "1000", "BYKEY": "null"} {
+			a := e.owner
+			if want == "null" {
+				a = e.key(e.owner, "", nil)
+			}
+			res := must(e.Import(ctx, a, e.ws.ID, ImportInput{Key: key, Data: data}))(t)
+			if p := must(e.Project(ctx, e.owner, res.ProjectID))(t); toJSON(p.DatesFrom) != want {
+				t.Errorf("%s asks from %s, want %s", key, toJSON(p.DatesFrom), want)
+			}
+		}
+	})
+}
+
 // Issues that were made before a project came into the workspace are not new
 // there.
 func TestMovedProjectDates(t *testing.T) {

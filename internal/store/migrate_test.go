@@ -178,3 +178,80 @@ func TestMigrateAgentStates(t *testing.T) {
 		})
 	}
 }
+
+// The switch for dates used to write empty standards. Only those become the new
+// switch, and nothing that a person wrote is touched.
+func TestMigrateDates(t *testing.T) {
+	const dates, gap = `["start_date","due_date"]`, `[{"kind":"field","name":"due_date"}]`
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0008_agents"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			insert := func(table, columns string, args ...any) {
+				t.Helper()
+				if err := q.Insert(ctx, table, columns, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, w := range []string{"off", "on"} {
+				insert("workspaces", "id, slug, name, standards_enabled, created_at, updated_at", w, w, w, w == "on", 1, 1)
+				insert("issue_standards", "id, workspace_id, type_name, type_key, body, created_at, updated_at", w, w, "Task", "task", "## Why", 1, 1)
+			}
+			cases := []struct {
+				id, workspace, body, fields string
+				asks                        any
+				created                     int
+				// What is there afterwards, and how many standards of its own.
+				dates, standards string
+				own              int
+			}{
+				{"switched", "off", "", dates, 100, 100, "on", "inherit", 0},
+				{"checks", "on", "", dates, 100, 100, "on", "off", 0},
+				{"text", "off", "## Mine", dates, 100, 100, "inherit", "on", 2},
+				{"more", "off", "", `["priority","start_date","due_date"]`, 100, 100, "inherit", "on", 2},
+				{"all", "off", "", dates, nil, 100, "inherit", "on", 2},
+				{"later", "off", "", dates, 300, 300, "inherit", "on", 2},
+			}
+			for _, c := range cases {
+				insert("projects", "id, workspace_id, key, name, rank, standards, standards_from, created_at, updated_at", c.id, c.workspace, c.id, c.id, "a", "on", 101, 1, 1)
+				insert("statuses", "id, project_id, name, slug, category, rank", c.id, c.id, "Todo", "todo", "todo", "a")
+				insert("issue_types", "id, project_id, name, level, rank", c.id, c.id, "Task", "standard", "a")
+				insert("issue_types", "id, project_id, name, level, rank", c.id+"-part", c.id, "Subtask", "subtask", "b")
+				insert("issue_standards", "id, type_id, body, required_fields, asks_from, created_at, updated_at", c.id, c.id, c.body, c.fields, c.asks, c.created, c.created)
+				insert("issue_standards", "id, type_id, body, asks_from, created_at, updated_at", c.id+"-part", c.id+"-part", "", 100, 100, 100)
+				insert("issues", "id, project_id, number, type_id, status_id, title, standard_missing, rank, created_at, updated_at", c.id, c.id, 1, c.id, c.id, "New", gap, "a", 400, 1)
+				insert("spaces", "id, workspace_id, project_id, name, created_at, updated_at", c.id, c.workspace, c.id, c.id, 1, 1)
+				insert("pages", "id, space_id, title, body, standard_missing, rank, created_at, updated_at", c.id, c.id, "Plan", "", `[{"kind":"section","name":"Goal"}]`, "a", 1, 1)
+			}
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range cases {
+				var got struct {
+					Dates     string
+					Since     *int64
+					Standards string
+					Own       int
+					Issues    int
+					Pages     int
+				}
+				if err := q.Get(ctx, &got, `SELECT p.dates, p.dates_since AS since, p.standards,
+					(SELECT COUNT(*) FROM issue_standards st JOIN issue_types t ON t.id = st.type_id WHERE t.project_id = p.id) AS own,
+					(SELECT COUNT(*) FROM issues i WHERE i.project_id = p.id AND i.standard_missing IS NOT NULL) AS issues,
+					(SELECT COUNT(*) FROM pages pg WHERE pg.space_id = p.id AND pg.standard_missing IS NOT NULL) AS pages
+					FROM projects p WHERE p.id = ?`, c.id); err != nil {
+					t.Fatal(err)
+				}
+				moved := c.dates == "on"
+				if got.Dates != c.dates || got.Standards != c.standards || got.Own != c.own || got.Issues != 1 || (got.Pages == 0) != moved ||
+					(got.Since != nil) != moved || (moved && *got.Since != 101) {
+					t.Errorf("%s: %+v", c.id, got)
+				}
+			}
+		})
+	}
+}

@@ -57,6 +57,9 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- Asking for the dates of new issues in a project no longer turns on standards and hides the texts and
+  sections of the workspace from agents, and pages are not checked because of it. Projects where that had
+  happened are repaired by the update and go on asking for dates since the same time.
 - Picking a start date and opening the end date at once no longer closes the end date again. The same
   holds for all lists and pickers that open one after the other.
 

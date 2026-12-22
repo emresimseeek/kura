@@ -59,7 +59,7 @@ name of a tool or the pattern of a path, never a path itself, and no arguments o
 
 | Table | Columns |
 |---|---|
-| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), agent_quiet_minutes (default 60, 0 is off), agent_take_back (default false), agent_text, standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), dates (`inherit`, or `off` when the project is left out of the workspace's `dates_from`), dates_since, rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
+| `projects` | id, workspace_id, key, name, description, icon, visibility (`workspace`, `private`, `public`), next_issue_number, sprints_enabled (default false), agent_approval (default false), release_auto (default false), agent_quiet_minutes (default 60, 0 is off), agent_take_back (default false), agent_text, standards (`inherit`, `on`, `off`), standards_from (null until they are turned on), dates (`inherit`, `on` when the project asks for dates by itself, `off` when it is left out of the workspace's `dates_from`), dates_since (since when that is so, null for always), rank, archived_at, created_at, updated_at; unique (workspace_id, key) |
 | `project_keys` | (workspace_id, key) PK, project_id. Former keys, so old links keep working |
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), rank |
 | `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), asks_from (null for all issues), created_at, updated_at; unique (workspace_id, type_key) |
@@ -81,7 +81,7 @@ A standard with `asks_from` holds for issues with `created_at` at or after it. `
 project is when standards were turned on the last time, by its own switch or that of its workspace;
 the later of the two counts, because issues made while standards were off are not new. In the same way
 the later of the workspace's `dates_from` and the project's `dates_since` counts, which is when the project
-came back in or from another workspace. `dates_from` does not depend on `standards`.
+came back in or from another workspace. With `dates` `on`, `dates_since` counts alone. Neither depends on `standards`.
 
 ## Issues and planning
 

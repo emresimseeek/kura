@@ -26,12 +26,11 @@ marked or held back.
 The calendar and the timeline can place an issue only when it has dates. To have them on every
 new issue, open Settings, your project, Standards, and turn on "New issues need a start and a
 due date". Issues that are there already stay as they are, and nothing else is
-asked for.
+asked for: standards stay on or off, and their texts stay as they are.
 
 The same switch is under Settings, Workspace, Standards, for people who manage the
 workspace. There it holds for every project, also for those made later, and says before you
-turn it on for which projects that is new. It asks for the two dates only: standards of the
-workspace stay on or off as they are. A project shows that this is "Set for the whole
+turn it on for which projects that is new. A project shows that this is "Set for the whole
 workspace", and who manages the project can leave it out with the switch there. When the
 workspace stops asking, projects that turned it on themselves go on.
 

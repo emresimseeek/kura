@@ -356,8 +356,14 @@ func TestRequireDates(t *testing.T) {
 		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
 
 		p := must(e.Project(ctx, e.owner, e.p.ID))(t)
-		if !p.StandardsEnabled || !slices.Equal(p.RequiredFields[task], []string{"start_date", "due_date"}) || p.RequiredFields[p.kind("Subtask")] != nil {
+		if p.StandardsEnabled || p.Dates != "on" || !slices.Equal(p.RequiredFields[task], []string{"start_date", "due_date"}) || p.RequiredFields[p.kind("Subtask")] != nil {
 			t.Fatalf("required are %v", p.RequiredFields)
+		}
+		// The text of the workspace stays the suggestion that it was.
+		for _, st := range must(e.ProjectStandards(ctx, e.owner, e.p.ID))(t) {
+			if st.TypeID == task && (deref(st.Source) != "workspace" || st.Body == "" || len(st.Sections) == 0 || len(st.Holding(false).Sections) != len(st.Sections)) {
+				t.Errorf("the standard of the workspace is gone: %+v", st)
+			}
 		}
 		// Only dates are asked for, not what the standards of the workspace say.
 		e.gaps(e.load(old.ID).StandardMissing)

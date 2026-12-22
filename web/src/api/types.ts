@@ -380,11 +380,11 @@ export interface Project {
   standards: ProjectStandardsSetting;
   /** What holds in the end. When false, nothing is checked or marked, apart from dates_from. */
   standards_enabled: boolean;
-  /** "off" leaves the project out where the workspace asks for dates. */
-  dates: "inherit" | "off";
+  /** "on" asks for dates in this project, "off" leaves it out where the workspace asks for them. */
+  dates: "inherit" | "on" | "off";
   /**
-   * Issues created from this time on need a start and a due date because the workspace asks for
-   * them. Null when it does not.
+   * Issues created from this time on need a start and a due date because the project or its
+   * workspace asks for them. Null when neither does.
    */
   dates_from: number | null;
   rank: string;

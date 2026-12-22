@@ -71,7 +71,6 @@ test("asks for dates on new issues and leaves older ones alone", async ({ page, 
   await page.goto(`/settings/w/${slug}/p/${project.key}/standards`);
   const dates = page.getByRole("switch", { name: /^New issues need a start and a due date/ });
   await dates.click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Ask for dates" }).click();
   await expect(dates).toBeChecked();
 
   await page.goto(`/w/${slug}/p/${project.key}/board`);

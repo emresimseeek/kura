@@ -75,19 +75,8 @@ export const standards = {
   "dates.label": "New issues need a start and a due date",
   "dates.hint":
     "Without them a new issue waits in the backlog. Issues that are there already stay as they are, but an agent has to give a due date when it begins one. Subtasks are left out.",
-  "dates.confirmTitle": "Ask for dates on new issues?",
   "dates.confirm": "Ask for dates",
-  "dates.turnsOn":
-    "This turns on standards in this project. They ask only for the two dates, and only on issues created from now on.",
-  "dates.pages": {
-    one: "{count} wiki page lacks a section that its template requires. It is marked and stays as it is.",
-    other:
-      "{count} wiki pages lack sections that their templates require. They are marked and stay as they are.",
-  },
-  "dates.ownToo": "What the project's own standards require is asked for on new issues as well.",
-  "dates.narrows":
-    "The standards of this project then hold only for issues created from now on. Older ones lose their marks.",
-  "dates.shared": "Set for the whole workspace. A project can be left out.",
+  "dates.shared": "Set for the whole workspace. Turn it off to leave this project out.",
   "dates.left": "The workspace asks for this. This project is left out.",
   "dates.every":
     "It holds for every project, also for new ones. A project can be left out in its own settings.",

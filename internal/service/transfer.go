@@ -81,11 +81,14 @@ type dumpProject struct {
 	AgentTakeBack     bool   `db:"agent_take_back" json:"agent_take_back"`
 	AgentText         string `db:"agent_text" json:"agent_text"`
 	Standards         string `db:"standards" json:"standards"`
-	Rank              string `db:"rank" json:"rank"`
-	NextIssueNumber   int64  `db:"next_issue_number" json:"next_issue_number"`
-	ArchivedAt        *int64 `db:"archived_at" json:"archived_at"`
-	CreatedAt         int64  `db:"created_at" json:"created_at"`
-	UpdatedAt         int64  `db:"updated_at" json:"updated_at"`
+	// Dates is empty in files from before there was such a switch.
+	Dates           string `db:"dates" json:"dates"`
+	DatesSince      *int64 `db:"dates_since" json:"dates_since"`
+	Rank            string `db:"rank" json:"rank"`
+	NextIssueNumber int64  `db:"next_issue_number" json:"next_issue_number"`
+	ArchivedAt      *int64 `db:"archived_at" json:"archived_at"`
+	CreatedAt       int64  `db:"created_at" json:"created_at"`
+	UpdatedAt       int64  `db:"updated_at" json:"updated_at"`
 }
 
 type dumpLabel struct {
@@ -314,7 +317,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
 		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Handovers: []Handover{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, Standards: []dumpStandard{}}
 	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto,
-		agent_quiet_minutes, agent_take_back, agent_text, standards, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
+		agent_quiet_minutes, agent_take_back, agent_text, standards, dates, dates_since, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
 	if err != nil {
 		return nil, orNotFound(err)
 	}
@@ -1145,6 +1148,16 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 			return err
 		}
 	}
+	if m.p.Dates = firstNonEmpty(m.d.Project.Dates, "inherit"); !oneOf(m.p.Dates, "inherit", "on", "off") {
+		return errBadExport
+	}
+	if m.p.Dates != "inherit" {
+		since := now
+		if src.DatesSince != nil {
+			since = min(*src.DatesSince, now)
+		}
+		m.p.DatesSince = &since
+	}
 	m.p.ArchivedAt = src.ArchivedAt
 	m.ids[src.ID] = m.p.ID
 	if m.p.Key != src.Key && keyRe.MatchString(src.Key) {
@@ -1176,8 +1189,8 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		next = max(next, is.Number+1)
 	}
 	if err := m.q.Insert(ctx, "projects", `id, workspace_id, key, name, description, icon, visibility, next_issue_number, sprints_enabled,
-		agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agent_text, standards, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
-		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.ReleaseAuto, m.p.AgentQuietMinutes, m.p.AgentTakeBack, m.p.AgentText, m.p.Standards, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
+		agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
+		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.ReleaseAuto, m.p.AgentQuietMinutes, m.p.AgentTakeBack, m.p.AgentText, m.p.Standards, m.p.Dates, m.p.DatesSince, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
 		return orConflict(err, keyTaken)
 	}
 	if err := m.q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at",
@@ -1196,8 +1209,8 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 // never have.
 func (m *importer) leaveStandards() {
 	src := &m.d.Project
-	found := !oneOf(src.Standards, "", "inherit") || len(m.d.Standards) > 0
-	src.Standards, m.d.Standards = "", nil
+	found := !oneOf(src.Standards, "", "inherit") || !oneOf(src.Dates, "", "inherit") || len(m.d.Standards) > 0
+	src.Standards, src.Dates, m.d.Standards = "", "", nil
 	for i := range m.d.Templates {
 		for j := range m.d.Templates[i].Sections {
 			sec := &m.d.Templates[i].Sections[j]

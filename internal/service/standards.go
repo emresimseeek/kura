@@ -57,11 +57,11 @@ func (g StandardGaps) MarshalJSON() ([]byte, error) {
 // standardsOnSQL says whether standards are checked in project p.
 const standardsOnSQL = `(p.standards = 'on' OR (p.standards = 'inherit' AND EXISTS (SELECT 1 FROM workspaces sw WHERE sw.id = p.workspace_id AND sw.standards_enabled)))`
 
-// datesFromSQL is since when the workspace asks new issues of project p for a
-// start and a due date, or null when it does not or the project is left out. It
-// has nothing to do with the switches of standards.
-const datesFromSQL = `(SELECT CASE WHEN p.dates_since > dw.dates_from THEN p.dates_since ELSE dw.dates_from END
-	FROM workspaces dw WHERE dw.id = p.workspace_id AND p.dates = 'inherit')`
+// datesFromSQL is since when new issues of project p are asked for a start and
+// a due date, by the project itself or by its workspace, or null when they are
+// not. It has nothing to do with the switches of standards.
+const datesFromSQL = `(CASE p.dates WHEN 'on' THEN p.dates_since WHEN 'inherit' THEN
+	(SELECT CASE WHEN p.dates_since > dw.dates_from THEN p.dates_since ELSE dw.dates_from END FROM workspaces dw WHERE dw.id = p.workspace_id) END)`
 
 // typeDatesSQL is datesFromSQL for issues of type t. Subtasks are left out,
 // because they happen within the dates of their parent.
@@ -115,13 +115,12 @@ type ProjectStandard struct {
 	Standard
 	TypeID string  `json:"type_id"`
 	Source *string `json:"source" enum:"project,workspace" doc:"Null when nothing is asked for"`
-	// DatesFrom is apart from Standard, which people edit and which the switch
-	// of the project belongs to.
-	DatesFrom *int64 `json:"dates_from" doc:"Issues created from this time on need start_date and due_date because the workspace asks for them, also while standards are off. Null when it does not"`
+	// DatesFrom is apart from Standard, which people edit.
+	DatesFrom *int64 `json:"dates_from" doc:"Issues created from this time on need start_date and due_date because the project or workspace asks for dates, also while standards are off. Null when neither does"`
 }
 
 // Holding returns what is checked. on tells whether standards are: without them
-// only the dates that the workspace asks for are left. The text and its
+// only the dates of the switch are left. The text and its
 // headings stay as a suggestion.
 func (st ProjectStandard) Holding(on bool) ProjectStandard {
 	if !on {
@@ -418,7 +417,7 @@ func (r *rule) ask(name string, from int64) {
 }
 
 // asks tells whether new issues need a field, whoever asks for it: a standard,
-// the switch for dates of the project or that of the workspace.
+// or the switch for dates of the project or workspace.
 func (r *rule) asks(name string) bool {
 	return r != nil && slices.ContainsFunc(r.fields, func(f askedField) bool { return f.name == name })
 }
@@ -591,8 +590,8 @@ func (b *ruleBook) issues(ctx context.Context, typeID string) (*rule, error) {
 }
 
 // typeStandard returns what holds for issues of a type and the custom fields of
-// its project. While standards are off it has only the dates that the workspace
-// asks for, unless always is set. Then it says what would hold for the issues
+// its project. While standards are off it has only the dates of the switch,
+// unless always is set. Then it says what would hold for the issues
 // there are, so a standard that asks only for new issues stays out.
 func typeStandard(ctx context.Context, q *store.Q, typeID string, always bool) (st ProjectStandard, fields []CustomField, err error) {
 	var at struct {
@@ -1401,16 +1400,18 @@ func (s *Service) setOwnStandard(ctx context.Context, q *store.Q, a Actor, p Pro
 }
 
 // RequireDates makes a start and a due date required for new issues of a
-// project, or stops that. It does so through the standards of its types and is
-// for those who want dates and nothing else: where standards were off, they are
-// turned on, but only what the project itself had written down holds then.
-// Subtasks are left out, because they happen within the dates of their parent.
+// project, or stops that. It asks for nothing else: standards stay on or off as
+// they are, and their text and sections stay what they were. Subtasks are left
+// out, because they happen within the dates of their parent.
 //
-// Where the workspace asks for them, the project follows it or is left out, and
-// its standards only change when they ask for dates as well and shall not.
+// Where the workspace asks for dates, the project goes along or is left out. To
+// stop also takes them out of the standards that hold in the project.
 func (s *Service) RequireDates(ctx context.Context, a Actor, projectID string, required bool) ([]ProjectStandard, error) {
 	var out []ProjectStandard
 	err := s.changeProject(ctx, a, projectID, func(q *store.Q, p Project) (events changes, err error) {
+		if out, err = projectStandards(ctx, q, p); err != nil {
+			return nil, err
+		}
 		on, err := standardsHold(ctx, q, projectID)
 		if err != nil {
 			return nil, err
@@ -1419,13 +1420,18 @@ func (s *Service) RequireDates(ctx context.Context, a Actor, projectID string, r
 		if err := q.Get(ctx, &shared, `SELECT dates_from IS NOT NULL FROM workspaces WHERE id = ?`, p.WorkspaceID); err != nil {
 			return nil, err
 		}
-		e, newOnly := projectEvent(p, "project.updated"), true
 		dates := p.Dates
-		if required {
+		switch {
+		case required && shared && dates == "off":
 			dates = "inherit"
-		} else if shared {
+		case required && !shared:
+			dates = "on"
+		case !required && shared:
 			dates = "off"
+		case !required && dates == "on":
+			dates = "inherit"
 		}
+		e := projectEvent(p, "project.updated")
 		if dates != p.Dates {
 			now := store.Now()
 			if err := q.Exec(ctx, `UPDATE projects SET dates = ?, dates_since = ?, updated_at = ? WHERE id = ?`, dates, now, now, projectID); err != nil {
@@ -1433,56 +1439,26 @@ func (s *Service) RequireDates(ctx context.Context, a Actor, projectID string, r
 			}
 			events.add(e, "dates", p.Dates, dates)
 		}
-		if required && shared || !required && !on {
-			// The standards of the project have nothing to do with it.
-			if out, err = projectStandards(ctx, q, p); err != nil || len(events) == 0 {
-				return nil, err
+		if on && !required {
+			for _, st := range out {
+				in, change := st.withoutDates()
+				if !change {
+					continue
+				}
+				_, changed, err := s.setOwnStandard(ctx, q, a, p, st.TypeID, in)
+				if err != nil {
+					return nil, err
+				}
+				if changed {
+					events = append(events, e.changed("standard", nil, &st.TypeID))
+				}
 			}
-			return events, markIssues(ctx, q, "i.project_id = ?", projectID)
 		}
-		before, err := projectStandards(ctx, q, p)
-		if err != nil {
+		if len(events) == 0 {
+			return nil, nil
+		}
+		if err := markIssues(ctx, q, "i.project_id = ?", projectID); err != nil {
 			return nil, err
-		}
-		var types []IssueType
-		if err := q.Select(ctx, &types, `SELECT * FROM issue_types WHERE project_id = ?`, projectID); err != nil {
-			return nil, err
-		}
-		for _, st := range before {
-			i := slices.IndexFunc(types, func(t IssueType) bool { return t.ID == st.TypeID })
-			if i < 0 {
-				continue
-			}
-			in, change := StandardInput{}, false
-			if required {
-				in, change = st.withDates(types[i].Level != "subtask", on)
-				in.NewOnly = &newOnly
-			} else {
-				in, change = st.withoutDates()
-			}
-			if !change {
-				continue
-			}
-			_, changed, err := s.setOwnStandard(ctx, q, a, p, st.TypeID, in)
-			if err != nil {
-				return nil, err
-			}
-			if changed {
-				events = append(events, e.changed("standard", nil, &st.TypeID))
-			}
-		}
-		if required && !on {
-			now := store.Now()
-			if err := q.Exec(ctx, `UPDATE projects SET standards = 'on', standards_from = ?, updated_at = ? WHERE id = ?`, now, now, projectID); err != nil {
-				return nil, err
-			}
-			events.add(e, "standards", p.Standards, "on")
-			p.Standards, p.StandardsFrom = "on", &now
-		}
-		if len(events) > 0 {
-			if err := markProject(ctx, q, projectID); err != nil {
-				return nil, err
-			}
 		}
 		out, err = projectStandards(ctx, q, p)
 		return events, err
@@ -1492,38 +1468,16 @@ func (s *Service) RequireDates(ctx context.Context, a Actor, projectID string, r
 
 var dateFields = []string{"start_date", "due_date"}
 
-// input is a request that would store what holds now.
-func (st ProjectStandard) input() StandardInput {
+// withoutDates returns a request that stores what holds now, but does not ask
+// for dates, and whether that is a change.
+func (st ProjectStandard) withoutDates() (StandardInput, bool) {
 	sections := make([]SectionInput, len(st.Sections))
 	for i, sec := range st.Sections {
 		sections[i] = SectionInput{sec.Heading, sec.Required}
 	}
-	fields := slices.Clone(st.Fields)
-	return StandardInput{Body: &st.Body, Sections: &sections, Fields: &fields}
-}
-
-// withDates returns the standard that a type needs so that its new issues have
-// dates, and whether that is a change. on tells whether standards hold already:
-// if not, nobody was asked for what the workspace wants, and that stays so.
-func (st ProjectStandard) withDates(dates, on bool) (StandardInput, bool) {
-	if !on && deref(st.Source) == "workspace" {
-		st.Standard = Standard{}
-	}
-	in, change := st.input(), !on && st.Source != nil
-	for _, name := range dateFields {
-		if dates && !slices.Contains(*in.Fields, name) {
-			*in.Fields, change = append(*in.Fields, name), true
-		}
-	}
-	return in, change
-}
-
-// withoutDates is the way back.
-func (st ProjectStandard) withoutDates() (StandardInput, bool) {
-	in, newOnly := st.input(), st.AsksFrom != nil
-	in.NewOnly = &newOnly
-	*in.Fields = slices.DeleteFunc(*in.Fields, func(name string) bool { return slices.Contains(dateFields, name) })
-	return in, len(*in.Fields) < len(st.Fields)
+	fields := slices.DeleteFunc(slices.Clone(st.Fields), func(name string) bool { return slices.Contains(dateFields, name) })
+	newOnly := st.AsksFrom != nil
+	return StandardInput{Body: &st.Body, Sections: &sections, Fields: &fields, NewOnly: &newOnly}, len(fields) < len(st.Fields)
 }
 
 // DeleteProjectStandard lets the standard of the workspace hold again.

@@ -378,7 +378,7 @@ func TestStandards(t *testing.T) {
 	early := c.issue(t, d, obj{"title": "From before"})
 	w.admin.call(t, "PUT", "/projects/"+str(d, "id")+"/standards/dates", obj{"required": true}, "ProjectStandard[]")
 	d = c.object(t, "GET", "/projects/"+str(d, "id"), nil, "ProjectDetail")
-	same(t, "standards", d["standards"], "on")
+	same(t, "switches", []any{d["standards"], d["standards_enabled"], d["dates"]}, []any{"inherit", false, "on"})
 	same(t, "required", d["required_fields"].(obj)[issueType(d, "standard")], []string{"start_date", "due_date"})
 	same(t, "an older issue", c.object(t, "GET", issuePath(early), nil, "IssueDetail")["standard_missing"], []any{})
 

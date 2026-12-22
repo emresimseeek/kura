@@ -145,7 +145,7 @@ func (c *call) fieldName(ctx context.Context, projectID, id string) (string, err
 func checked(p service.Project) bool { return p.StandardsEnabled || p.DatesFrom != nil }
 
 // datesFrom is empty unless the dates have a time of their own, because the
-// workspace asks for them and the standard for something else.
+// switch for dates and the standard ask for different things.
 func datesFrom(st service.ProjectStandard) string {
 	if st.DatesFrom == nil || st.AsksFrom != nil && *st.AsksFrom == *st.DatesFrom {
 		return ""
@@ -374,7 +374,7 @@ func (t *toolset) standards() {
 			for _, t := range templates {
 				v := pageTemplate{t.ID, t.Name, deref(t.ProjectID), t.Body, sectionViews(t.Sections)}
 				if checked(p) && !p.StandardsEnabled {
-					// The workspace asks for dates, and pages have none.
+					// Only dates are asked for, and pages have none.
 					for i := range v.Sections {
 						v.Sections[i].Required = false
 					}

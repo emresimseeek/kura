@@ -35,12 +35,11 @@ type Project struct {
 	StandardsEnabled bool `db:"standards_enabled" json:"standards_enabled"`
 	// StandardsFrom is when they began to hold the last time.
 	StandardsFrom *int64 `db:"standards_from" json:"-"`
-	// Dates tells whether the project goes along when the workspace asks for dates.
-	Dates string `db:"dates" json:"dates" enum:"inherit,off" doc:"off leaves the project out where the workspace asks for dates"`
-	// DatesSince is when it began to, the last time.
+	Dates         string `db:"dates" json:"dates" enum:"inherit,on,off" doc:"on asks for dates in this project, off leaves it out where the workspace asks for them"`
+	// DatesSince is since when it has been so.
 	DatesSince *int64 `db:"dates_since" json:"-"`
 	// DatesFrom is what holds in the end, see datesFromSQL.
-	DatesFrom  *int64 `db:"dates_from" json:"dates_from" doc:"Issues created from this time on need a start and a due date because the workspace asks for them. Null when it does not"`
+	DatesFrom  *int64 `db:"dates_from" json:"dates_from" doc:"Issues created from this time on need a start and a due date because the project or its workspace asks for them. Null when neither does"`
 	Rank       string `db:"rank" json:"rank"`
 	ArchivedAt *int64 `db:"archived_at" json:"archived_at"`
 	CreatedAt  int64  `db:"created_at" json:"created_at"`

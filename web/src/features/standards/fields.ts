@@ -16,7 +16,7 @@ const withDates = <S extends Standard>(standard: S): S => ({
 
 /**
  * What holds for an issue that exists. A standard for new issues leaves older ones alone, and so do
- * the dates that the workspace asks for, also while standards are off.
+ * the switch for dates, which also holds while standards are off.
  */
 export function standardOf(
   issue: Pick<Issue, "type_id" | "created_at">,

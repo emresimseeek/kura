@@ -72,25 +72,17 @@ export const standards: Translation<typeof english> = {
   "dates.label": "Yeni issue'ların başlangıç ve bitiş tarihi olsun",
   "dates.hint":
     "Tarihi olmayan yeni issue backlog'da bekler. Var olan issue'lar olduğu gibi kalır, ama bir agent birine başlarken bitiş tarihi vermek zorundadır. Alt görevlerden tarih istenmez.",
-  "dates.confirmTitle": "Yeni issue'larda tarih istensin mi?",
   "dates.confirm": "Tarih iste",
-  "dates.turnsOn":
-    "Bu projede standartlar açılır. Yalnızca iki tarih istenir ve yalnızca bundan sonra oluşturulan issue'larda.",
-  "dates.pages":
-    "{count} wiki sayfasında şablonunun zorunlu bölümleri eksik. İşaretlenir, başka bir şey değişmez.",
-  "dates.ownToo": "Projenin kendi standartlarında zorunlu olanlar da yeni issue'larda istenir.",
-  "dates.narrows":
-    "Bu projenin standartları yalnızca bundan sonra oluşturulan issue'lar için geçerli olur. Eskilerin işaretleri kalkar.",
-  "dates.shared": "Bütün workspace için ayarlandı. Bir proje bunun dışında kalabilir.",
+  "dates.shared": "Bütün workspace için ayarlandı. Bu projeyi dışında bırakmak için kapatın.",
   "dates.left": "Workspace bunu istiyor. Bu proje bunun dışında.",
   "dates.every":
     "Yeni açılanlar dahil bütün projelerde geçerlidir. Bir proje kendi ayarlarından bunun dışında kalabilir.",
   "dates.leftOut": "Dışında kalanlar: {names}.",
   "dates.everyTitle": "Bütün projelerde tarih istensin mi?",
   "dates.newly":
-    "Şu projelerde yeni geçerli olur: {names}. Sonradan açılan her projede de geçerlidir. Yalnızca bundan sonra oluşturulan issue'lardan tarih istenir, başka bir şey istenmez.",
+    "Bundan sonra şu projelerde de tarih istenir: {names}. Sonradan açılan her projede de istenir. Yalnızca bundan sonra oluşturulan issue'lar için geçerlidir ve başka bir şey istenmez.",
   "dates.newlyNone":
-    "Var olan projeler zaten tarih istiyor ya da bunun dışında, bu yüzden yalnızca sonradan açılan projelerde yeni geçerli olur.",
+    "Var olan projeler zaten tarih istiyor ya da bunun dışında, bu yüzden yalnızca sonradan açılan projeler için bir şey değişir.",
   "dates.stopTitle": "Bütün projelerde tarih istemek kapatılsın mı?",
   "dates.stops":
     "Yeni issue'lardan artık tarih istenmez ve eksik tarih işaretleri kalkar. Tarihi kendi ayarıyla isteyen projeler istemeye devam eder.",

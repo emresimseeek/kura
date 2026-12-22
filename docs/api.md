@@ -333,7 +333,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
-  agent_quiet_minutes, agent_take_back, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
+  agent_quiet_minutes, agent_take_back, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
   next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
@@ -346,8 +346,8 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 `after_id` moves an item directly after another one; `""` moves it to the front.
 
 - `required_fields` says which fields a new issue of each type needs, such as `start_date` and
-  `due_date`, named as in Standards. While standards are off it has only the dates that the workspace
-  asks for, or is `{}`.
+  `due_date`, named as in Standards. While standards are off it has only the dates that the project or
+  workspace asks for, or is `{}`.
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
   date among open issues, or `null`.
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
@@ -428,24 +428,21 @@ StandardMissing = {kind: "section"|"field", name}
   between are not new. An imported issue counts with the time in its file, a copy, a row of a CSV
   file and the next one of a recurring issue as new. `new_only: false` asks for all, and left out
   nothing changes.
-- PUT `/projects/{id}/standards/dates` with `required: true` is the short way to `start_date` and
-  `due_date` in the standards of a project, for new issues only. Every type but those of the level `subtask` asks for them; a
-  subtask happens within the dates of its parent. Where standards were off they are turned on, and
-  the project gets standards of its own, so that nothing the workspace asks for joins in; what the
-  project had written down itself holds too, for new issues. Where they were on already, the
-  dates are added to what holds, which is then for new issues only. `required: false` takes both
-  fields out again and leaves the switch as it is.
-- PATCH `/workspaces/{id}` with `dates_required: true` asks for the same two dates in every project of
-  the workspace, also in those made later, and for nothing else: `standards_enabled`, sections and page
-  templates stay as they are. `Workspace.dates_from` is the time from which it holds, `null` while it is off. Turning it
+- PUT `/projects/{id}/standards/dates` with `required: true` asks for `start_date` and `due_date` on issues of a
+  project that are created from now on, and for nothing else: `standards`, their text and sections, and page
+  templates stay as they are. Every type but those of the level `subtask` needs them; a subtask happens within
+  the dates of its parent. `required: false` stops that, and while standards are on it also takes both fields out of
+  the standards that hold in the project.
+- PATCH `/workspaces/{id}` with `dates_required: true` does the same for every project of the workspace, also for
+  those made later. `Workspace.dates_from` is the time from which it holds, `null` while it is off. Turning it
   off and on again starts anew.
-- `Project.dates_from` is that time for one project, `null` when nobody asks or the project is left out
-  (`dates: "off"`). It is later than that of the workspace when the project came back in or from another
+- While the workspace asks, PUT `/projects/{id}/standards/dates` decides whether the project goes
+  along: `required: false` leaves it out, `required: true` takes it back in. `Project.dates` is `inherit`, `on` for a
+  project that asks by itself, also when the workspace stops, or `off` for one that is left out.
+- `Project.dates_from` is since when new issues of the project need dates, whoever asks, and `null` when nobody
+  does or the project is left out. It is later than that of the workspace when the project came back in or from another
   workspace. A ProjectStandard has it too, `null` for subtasks. There `fields` and `asks_from` are
   only those of the standard, and issues created at or after `dates_from` need both dates as well, also while standards are off.
-- While the workspace asks, PUT `/projects/{id}/standards/dates` decides whether the project goes
-  along: `required: false` leaves it out and takes the dates out of its own standards, `required: true` takes
-  it back in without giving it any. What a project asked for itself before stays when the workspace turns its switch off.
 - While standards are on, clients offer `body` as the starting text of a new issue. While they are
   off, a new issue starts empty. The server never adds `body` to a description itself, and a
   description that is still exactly `body` counts as no text: while standards are on it is saved as `""`.
@@ -463,7 +460,7 @@ StandardMissing = {kind: "section"|"field", name}
 - A field is complete when it has a value: `priority` other than `none`, at least one label, a custom
   field that is not empty, a checkbox that is checked.
 
-**What is checked** when standards are on and the type has one, or the workspace asks for dates. The rules look at the result of
+**What is checked** when standards are on and the type has one, or the project or workspace asks for dates. The rules look at the result of
 the whole request, so one PATCH can add what is missing and change the status.
 
 | Change | Rule |
@@ -476,7 +473,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 | Any other change of an issue outside the backlog, or assigned to an agent | The list of what is missing must not get a new entry. So an old incomplete issue can be repaired step by step |
 | Change of type | Like any other change, against the standard of the new type |
 | Any other change in the backlog | Free |
-| An API key gives a status of the category `in_progress`, where the standard or the workspace asks for `due_date` | Needs a due date, whatever `asks_from` and `dates_from` say. Subtasks are free. The same request can have it, and with or without a standard it is not before the start date that the change sets. People are not refused; the app asks them afterwards |
+| An API key gives a status of the category `in_progress`, where the standard, the project or the workspace asks for `due_date` | Needs a due date, whatever `asks_from` and `dates_from` say. Subtasks are free. The same request can have it, and with or without a standard it is not before the start date that the change sets. People are not refused; the app asks them afterwards |
 | An API key clears that due date, or gives such an issue without one a type that needs it | Refused, unless the issue had none before |
 
 - The backlog is every status of the category `backlog`. Sprints do not count: adding issues to a
@@ -519,7 +516,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 - `standard_missing` of issues and pages is stored and kept current in the same transaction when
   a text, field, type, standard, template or switch changes, in the backlog and for done, archived
   and trashed ones too. This changes neither `updated_at` nor `revision` and writes no history. The checks
-  above never use the stored value. While standards are off it has at most the dates that the workspace asks for.
+  above never use the stored value. While standards are off it has at most the two dates, where the project or workspace asks for them.
 - The two counts tell what would be marked with standards on, whatever the switch says, without
   archived and trashed issues and pages. The workspace's leaves out archived projects. `projects` has only projects that are set to `inherit`; the
   shared wiki is only in the total. The app shows the count before someone turns standards on.
@@ -976,10 +973,10 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, imported_name, note,
   created_at}]`. Issues are in their releases as if somebody had chosen them.
-  `project` carries `release_auto` and `standards`, and `standards: [{type_id, body, sections, fields, asks_from}]` are the
+  `project` carries `release_auto`, `standards`, `dates` and `dates_since`, the time from which that holds, and `standards: [{type_id, body, sections, fields, asks_from}]` are the
   project's own ones. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
-  the switch, own standards and required sections in their file are left out, and `failed` says so.
+  the switches, own standards and required sections in their file are left out, and `failed` says so.
 - `handovers: [{id, issue_id, author_id, imported_name, done, not_done, location, watch_out, created_at}]` are the
   handover notes of the issues, and `questions: [{id, issue_id, asked_by, imported_name, body, explanation,
   options: string[], state, answer, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
@@ -1217,7 +1214,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   `update_task` one of `description`, `edits` and `section`. All edits apply or none. No match, several
   matches and edits that overlap are `invalid`. With `revision`, a text that has changed is `stale`. A change of a part
   makes a new version like any other. Only the tools have these; `PATCH` takes the whole text.
-- In the tools, `standards_enabled` and `enabled` are also true when only the workspace asks for dates. Then nothing
+- In the tools, `standards_enabled` and `enabled` are also true when only dates are asked for. Then nothing
   but `start_date` and `due_date` is required. `dates_for_tasks_created_from` is there when the dates hold from
   another time than the rest.
 - `get_project_standards` answers `{enabled, standards: [{type, body, sections: [{heading, required,
