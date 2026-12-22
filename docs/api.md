@@ -397,12 +397,13 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   it: with an API key it is 403 `session_required`, on creating a project too.
 - `plan_first` of a type makes agents hand in a plan first, see Issues. `plan_first_at` says since when. Subtasks have no such switch.
 - `parent_done` is what happens when the last open child of an issue is finished. `tell` lets the assignee of the parent know, or
-  the reporter when an agent has it. `finish` gives the parent the first `done` status, and tells instead, with the reason, when transitions,
-  standards or the rules before done refuse that or an agent works on it. Reopening a child changes nothing above it.
+  the reporter when an agent or nobody has it, and who manages the project when that is no person either. `finish` gives the parent the first `done` status, and tells instead, with the reason, when transitions,
+  standards or the rules before done refuse that or an agent works on it. An archived parent is left alone. Reopening a child changes nothing above it.
 - `archive_after_days` is 0 for never, or 7, 14, 30 or 90. Finished issues are archived that long after `resolved_at`, except those in the active sprint or
   a planned release, and those with an open child.
 - `sprints_auto` begins the next planned sprint on its first day, in the time zone of who turned it on (`sprints_auto_by`). A sprint whose
-  last day is over is closed before that, and its open issues move along. While one is not over, the next one waits.
+  last day is over is closed before that, and its open issues move along. While one is not over, the next one waits. A sprint without both dates,
+  or whose last day has passed too, never begins by itself.
 - `waits_for_person` marks a status whose issues need a person, such as a review. They are in `needs-you`, and their
   agent does not become `quiet`. A status of the category `done` cannot have it.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
@@ -631,6 +632,7 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | POST `/issues/{issue}/transfer` | `{project_id, status_id?, type_id?, done_reason?}` | Issue |
 | POST `/issues/{issue}/duplicate` | `{title?}` | IssueDetail |
 | POST `/issues/bulk` | `{ids, change: IssueInput}` or `{ids, action: "delete"\|"restore"\|"archive"}` | `{changed, failed: [{id, code, detail, missing?}]}` |
+| GET `/projects/{id}/issues/archive-done?after_days=` | | `{count}`, how many issues `archive_after_days` would archive now with that value |
 | POST `/projects/{id}/issues/archive-done` | `{status_id?, resolved_before?}` | as bulk |
 | POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id, done_reason?}` | as bulk |
 | POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target, close?}`, target an ID or key | IssueLink |
@@ -850,7 +852,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - `/undo` takes back what the caller changed within the last hour, by up to 20 values of the header `Kura-Change`: status, priority, assignee, sprint, dates,
   labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. A field is skipped with a `reason`: `changed`
   again since (`by` says by whom), what it was is `gone`, an agent has `begun`, the next issue of a series is there (`repeated`), or
-  `no_access`. An unknown value is ignored. Transitions, standards and the rules before done are not asked again. An
+  `no_access`, which also counts for an archived project. `id` and `key` are empty for an issue that the caller can no longer see. The fields have the
+  names of the history, such as `archived_at`. Labels go back one by one, so a skipped field can be in `changed` too. An unknown value is ignored. Transitions, standards and the rules before done are not asked again. An
   undo is a change like any other in the history and for webhooks, cannot be undone itself, and is refused with a key.
 - Time: an entry has 1 second to 31 days and ends at most a day from now. Starting a timer stops the caller's running one. A running entry has
   `ended_at: null` and is not in `seconds_spent`. `ended_at` follows from `started_at` and

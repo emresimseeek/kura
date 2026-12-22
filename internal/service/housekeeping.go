@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -116,6 +117,26 @@ func ripe(days string, now time.Time) filter {
 	f.add("NOT EXISTS (SELECT 1 FROM issue_releases ir JOIN releases r ON r.id = ir.release_id WHERE ir.issue_id = i.id AND ir.kind = 'fixes' AND r.state = 'planned')")
 	f.add("NOT EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = i.id AND c.resolved_at IS NULL AND c.deleted_at IS NULL)")
 	return f
+}
+
+// ArchiveCount is how many issues a project would archive at once.
+type ArchiveCount struct {
+	Count int `json:"count"`
+}
+
+// CountRipe says how many issues ArchiveFinished would archive now if a project did that
+// after so many days.
+func (s *Service) CountRipe(ctx context.Context, a Actor, projectID string, days int64) (out ArchiveCount, err error) {
+	q := s.DB.Q()
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+		return out, err
+	}
+	if days < 1 || days > 3650 {
+		return out, invalid("Give a number of days")
+	}
+	f := ripe(strconv.FormatInt(days, 10), s.clock())
+	f.add("i.project_id = ?", projectID)
+	return out, q.Get(ctx, &out.Count, `SELECT COUNT(*) FROM issues i WHERE `+f.String(), f.args...)
 }
 
 // ArchiveFinished archives the issues that were finished long enough ago by the given

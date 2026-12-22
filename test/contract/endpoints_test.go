@@ -181,6 +181,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/issues/{issue}/duplicate", area: project, level: write, answer: "IssueDetail"},
 	// Whoever is signed in gets an answer; what they may not change is in failed, see TestBulk.
 	{method: "POST", path: "/issues/bulk", area: account, answer: bulkResult, keys: true},
+	{method: "GET", path: "/projects/{id}/issues/archive-done", area: project, answer: "{count: int}"},
 	{method: "POST", path: "/projects/{id}/issues/archive-done", area: project, level: write, answer: bulkResult},
 	{method: "POST", path: "/projects/{id}/issues/move-all", area: project, level: write, answer: bulkResult},
 	{method: "POST", path: "/issues/{issue}/links", area: project, level: write, answer: "IssueLink"},

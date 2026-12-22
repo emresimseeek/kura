@@ -152,6 +152,7 @@ const paths: Record<string, Words> = {
   "PATCH /fields/{id}": ["change", "settings"],
   "DELETE /fields/{id}": ["change", "settings"],
   "POST /projects/{id}/issues": ["create", "item"],
+  "GET /projects/{id}/issues/archive-done": ["read", "issues"],
   "POST /projects/{id}/issues/archive-done": ["archive", "doneIssues"],
   "POST /projects/{id}/issues/move-all": ["change", "someIssues"],
   "POST /issues/bulk": ["change", "someIssues"],

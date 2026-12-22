@@ -324,6 +324,7 @@ var cases = map[string]func(x *env) request{
 	"POST /issues/{issue}/duplicate": func(x *env) request {
 		return request{path: x.issuePath() + "/duplicate", body: obj{"title": "Copy"}, watch: x.projectPath()}
 	},
+	"GET /projects/{id}/issues/archive-done": func(x *env) request { return get(x.projectPath() + "/issues/archive-done?after_days=7") },
 	"POST /projects/{id}/issues/archive-done": func(x *env) request {
 		x.by.issue(x.t, x.proj, obj{"status_id": status(x.proj, "done")})
 		return request{path: x.projectPath() + "/issues/archive-done", body: obj{}, watch: x.wsPath() + "/issues?category=done&project_id=" + str(x.proj, "id")}

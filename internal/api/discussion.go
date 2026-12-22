@@ -244,6 +244,12 @@ func registerIssueActions(r *router) {
 	route(r, "POST", "/issues/bulk", "Change many issues", func(ctx context.Context, a service.Actor, in *struct{ Body service.BulkInput }) (service.BulkResult, error) {
 		return r.s.BulkIssues(ctx, a, in.Body)
 	})
+	route(r, "GET", "/projects/{id}/issues/archive-done", "Count what archive_after_days would archive now", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		AfterDays int64 `query:"after_days" minimum:"1" maximum:"3650" doc:"A value for archive_after_days"`
+	}) (service.ArchiveCount, error) {
+		return r.s.CountRipe(ctx, a, in.ID, in.AfterDays)
+	})
 	route(r, "POST", "/projects/{id}/issues/archive-done", "Archive finished issues", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body service.ArchiveDone
