@@ -52,8 +52,11 @@ func registerPlanning(r *router) {
 	route(r, "GET", "/projects/{id}/releases", "List releases", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Release, error) {
 		return r.s.Releases(ctx, a, in.ID)
 	})
-	route(r, "POST", "/projects/{id}/releases", "Create a release", func(ctx context.Context, a service.Actor, in *releaseBody) (service.Release, error) {
-		return r.s.CreateRelease(ctx, a, in.ID, in.Body)
+	route(r, "POST", "/projects/{id}/releases", "Create a release", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.NewReleaseInput
+	}) (service.ChangedRelease, error) {
+		return r.s.CreateFilledRelease(ctx, a, in.ID, in.Body)
 	})
 	route(r, "PATCH", "/releases/{id}", "Update a release", func(ctx context.Context, a service.Actor, in *releaseBody) (service.Release, error) {
 		return r.s.UpdateRelease(ctx, a, in.ID, in.Body)

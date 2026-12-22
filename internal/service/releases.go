@@ -204,8 +204,21 @@ func todayOf(ctx context.Context, q *store.Q, a Actor) (*string, error) {
 	return optional(dayIn(time.Now(), zone)), err
 }
 
+// NewReleaseInput is a release that starts with issues in it. What it removes is
+// left out of the finished issues that it would start with.
+type NewReleaseInput struct {
+	ReleaseInput
+	ReleaseIssuesInput
+}
+
 func (s *Service) CreateRelease(ctx context.Context, a Actor, projectID string, in ReleaseInput) (Release, error) {
-	var r Release
+	r, err := s.CreateFilledRelease(ctx, a, projectID, NewReleaseInput{ReleaseInput: in})
+	return r.Release, err
+}
+
+// CreateFilledRelease creates a release and puts issues into it in one step.
+func (s *Service) CreateFilledRelease(ctx context.Context, a Actor, projectID string, in NewReleaseInput) (ChangedRelease, error) {
+	out := ChangedRelease{Skipped: []string{}}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		acc, err := s.project(ctx, q, a, projectID, canWrite)
 		if err != nil {
@@ -215,12 +228,23 @@ func (s *Service) CreateRelease(ctx context.Context, a Actor, projectID string, 
 			return err
 		}
 		var created Event
-		if r, created, err = insertRelease(ctx, q, a, acc.Project, in); err != nil {
+		if out.Release, created, err = insertRelease(ctx, q, a, acc.Project, in.ReleaseInput); err != nil {
 			return err
 		}
-		return s.record(ctx, q, a, created)
+		if len(in.Add) == 0 && !in.AddDone {
+			return s.record(ctx, q, a, created)
+		}
+		var added []Event
+		if added, out.Skipped, err = s.changeReleaseIssues(ctx, q, a, acc.Project, out.Release, in.ReleaseIssuesInput); err != nil {
+			return err
+		}
+		if err := s.record(ctx, q, a, append([]Event{created}, added...)...); err != nil {
+			return err
+		}
+		out.Release, err = loadRelease(ctx, q, out.ID)
+		return err
 	})
-	return r, err
+	return out, err
 }
 
 func (s *Service) UpdateRelease(ctx context.Context, a Actor, id string, in ReleaseInput) (Release, error) {

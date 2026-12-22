@@ -72,6 +72,35 @@ func TestReleaseJoinsByItself(t *testing.T) {
 	})
 }
 
+func TestCreateFilledRelease(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		done := ptr(e.p.status("Done"))
+		first, second := e.issue("Done one", IssueInput{StatusID: done}), e.issue("Done two", IssueInput{StatusID: done})
+		third := e.issue("Done but left out", IssueInput{StatusID: done})
+		open := e.issue("Not yet", IssueInput{})
+		create := func(name string, issues ReleaseIssuesInput) (ChangedRelease, error) {
+			return e.CreateFilledRelease(ctx, e.owner, e.p.ID, NewReleaseInput{ReleaseInput{Name: &name}, issues})
+		}
+		if r := must(create("1.0", ReleaseIssuesInput{Add: []string{first.Key, open.Key, "NONE-1"}}))(t); r.IssueCount != 2 || r.DoneCount != 1 || !slices.Equal(r.Skipped, []string{"NONE-1"}) {
+			t.Errorf("chosen issues: %+v", r)
+		}
+		if r := must(create("1.1", ReleaseIssuesInput{Remove: []string{third.ID}, AddDone: true}))(t); r.IssueCount != 1 || !slices.Equal(e.load(second.ID).ReleaseIDs, []string{r.ID}) {
+			t.Errorf("finished issues in no release: %+v", r)
+		}
+		if in := e.load(third.ID).ReleaseIDs; len(in) != 0 {
+			t.Errorf("the one left out is in %v", in)
+		}
+		// All or nothing.
+		if _, err := create("1.2", ReleaseIssuesInput{Add: make([]string, maxReleaseIssues+1)}); err == nil {
+			t.Error("too many issues were taken")
+		}
+		if all := must(e.Releases(ctx, e.owner, e.p.ID))(t); len(all) != 2 {
+			t.Errorf("%d releases", len(all))
+		}
+	})
+}
+
 func TestShipRelease(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

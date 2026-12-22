@@ -762,7 +762,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 | PATCH, DELETE `/sprints/{id}` | same, `after_id` | Sprint |
 | POST `/sprints/{id}/start` | `{start_date, end_date}` | Sprint |
 | POST `/sprints/{id}/close` | `{move_open_to: sprint ID or ""}` | Sprint |
-| GET, POST `/projects/{id}/releases` | `{name, notes, release_date}` | Release[] |
+| GET, POST `/projects/{id}/releases` | `{name, notes, release_date, add?: string[], remove?: string[], add_done?: boolean}` | Release[], `Release & {skipped: string[]}` |
 | GET, PATCH, DELETE `/releases/{id}` | `{..., state, after_id}` | Release |
 | POST `/releases/{id}/issues` | `{add: string[], remove: string[], add_done: boolean}` | `Release & {skipped: string[]}` |
 | GET `/releases/{id}/notes` | | `{notes}` |
@@ -809,7 +809,8 @@ PinnedFilter = SavedFilter & {count: number|null}
 A release is a version that you ship, and issues belong to it. An issue can be in several.
 
 - Issues get into a release in three ways: with `release_ids` of the issue, with `/releases/{id}/issues`
-  or `publish`, and by themselves.
+  or `publish`, and by themselves. A new release can start with some: `add` and `add_done` mean the same
+  when it is created, and `remove` leaves finished issues out that `add_done` would take.
 - By themselves only where the project has `release_auto`, which is off at first. Then an issue that
   becomes done, whatever way that happens, and is in no release joins the next planned one: the one with the
   earliest `release_date`, then the first in the list. Reopening it takes it out again, unless
@@ -839,7 +840,7 @@ curl -fsS https://kura.example.com/api/v1/projects/PROJECT_ID/releases/publish \
   -d '{"name": "1.4.0", "issue_keys": ["NOVA-12", "NOVA-15"]}'
 ```
 
-The releases screen of a project has a complete GitHub Actions workflow with this call to copy.
+The release settings of a project have a complete GitHub Actions workflow with this call to copy.
 
 ## Wiki
 
