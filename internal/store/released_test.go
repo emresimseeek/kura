@@ -58,6 +58,7 @@ func TestReleasedMigrations(t *testing.T) {
 var releases = []struct{ version, migration string }{
 	{"1.2", "0007_fonts"},
 	{"1.3", "0009_dates"},
+	{"1.4", "0010_git"},
 }
 
 // TestUpgrade brings a filled server of each release to the present version. No
