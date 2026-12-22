@@ -83,7 +83,7 @@ function Properties({ project, issue, issues, lookup }: PartProps) {
   const labels = lookup.labels(issue);
   const parent = issues.find((item) => item.id === issue.parent_id);
   return (
-    <dl className="grid gap-1 border-y py-2">
+    <dl className="grid grid-cols-1 gap-1 border-y py-2">
       {status && (
         <Property label={t("planning.public.status")}>
           <StatusIcon status={status} decorative />
