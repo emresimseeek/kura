@@ -56,3 +56,42 @@ test("an assigned agent is called through a signed webhook", async ({ page, api 
     receiver.close();
   }
 });
+
+test("makes a key of an agent for all projects or for chosen ones", async ({ page, api }) => {
+  const project = await api.createProject();
+  const name = `Agent ${project.key}`;
+  const workspace = await api.workspaceId();
+  const agent = await api.post<{ id: string }>(`/workspaces/${workspace}/agents`, { name });
+  // People look for the keys of an agent beside their own.
+  await page.goto("/settings/api-keys");
+  await page.getByRole("button", { name: `API keys of ${name}` }).click();
+  const keys = page.getByRole("dialog", { name: `API keys of ${name}` });
+  const form = page.getByRole("dialog", { name: "Create API key" });
+  const create = async (key: string, chosen?: string) => {
+    await keys.getByRole("button", { name: "Create API key" }).click();
+    await expect(form.getByRole("radio", { name: "All projects" })).toBeChecked();
+    await form.getByLabel("Name").fill(key);
+    if (chosen) {
+      await form.getByRole("radio", { name: "Only chosen projects" }).click();
+      await expect(form.getByRole("button", { name: "Create API key" })).toBeDisabled();
+      await form.getByRole("checkbox", { name: chosen }).click();
+    }
+    await form.getByRole("button", { name: "Create API key" }).click();
+    await expect(form.getByRole("textbox", { name: "Your new key" })).toHaveValue(/^kura_/);
+    await form.getByRole("button", { name: "Done" }).click();
+  };
+  await create("Everything");
+  await create("One project", `${project.name} (${project.key})`);
+
+  const row = (key: string) => keys.getByRole("listitem").filter({ hasText: key });
+  await expect(row("Everything")).toContainText("All projects");
+  await expect(row("One project")).toContainText(project.name);
+  const saved = await api.get<{ name: string; limited: boolean; project_ids: string[] }[]>(
+    `/me/api-keys?user_id=${agent.id}`,
+  );
+  expect(saved.find((key) => key.name === "Everything")).toMatchObject({ limited: false });
+  expect(saved.find((key) => key.name === "One project")).toMatchObject({
+    limited: true,
+    project_ids: [project.id],
+  });
+});

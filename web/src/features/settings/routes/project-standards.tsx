@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
 import {
@@ -12,9 +13,9 @@ import type { IssueType, ProjectStandard, ProjectStandardsSetting } from "@/api/
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Markdown } from "@/components/editor";
 import { FormError } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
 import { IssueTypeIcon } from "@/components/issue-icons";
-import { Section } from "@/components/layout";
-import { Button } from "@/components/ui/button";
+import { Actions, Section } from "@/components/layout";
 import { useProject, useWorkspace } from "@/features/shell";
 import { noStandard, sectionKey } from "@/features/standards";
 import { t } from "@/i18n";
@@ -23,7 +24,7 @@ import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 import { StandardForm } from "../standards/standard-form";
-import { standardSummary, TemplatesHint } from "../standards/summary";
+import { PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
 import { TurnOnDialog } from "../standards/turn-on-dialog";
 
 interface TypeStandard {
@@ -164,15 +165,13 @@ function TypeRow({
         <EditDelete name={type.name} onEdit={onOpen} onDelete={onRemove} />
       )}
       {manage && standard.source !== "project" && (
-        <Button variant="ghost" size="sm" edge="end" onClick={onOpen}>
-          {t("standards.source.own")}
-        </Button>
+        <Actions className="text-muted-foreground">
+          <IconButton label={t("standards.source.replace", { name: type.name })} onClick={onOpen}>
+            <Plus aria-hidden="true" />
+          </IconButton>
+        </Actions>
       )}
-      {!manage && standard.body && (
-        <Button variant="ghost" size="sm" edge="end" onClick={onOpen}>
-          {t("standards.form.preview")}
-        </Button>
-      )}
+      {!manage && standard.body && <PreviewButton name={type.name} onClick={onOpen} />}
     </>
   );
 }

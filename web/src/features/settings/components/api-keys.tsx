@@ -10,10 +10,11 @@ import { IconButton } from "@/components/icon-button";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { FieldLegend, FieldSet } from "@/components/ui/field";
+import { RadioGroup } from "@/components/ui/radio-group";
 import { TopBarActions } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
-import { CheckRow, CopyField, DoneFooter, Form, Modal, SelectField } from "./form";
+import { CheckRow, CopyField, DoneFooter, Form, Modal, RadioRow, SelectField } from "./form";
 import { Loaded, Rows, RowText } from "./layout";
 
 /** Every project the signed-in person can see, across workspaces. */
@@ -37,8 +38,8 @@ export function ApiKeys({ userId }: { userId?: string }) {
     </Button>
   );
   const projectNames = (key: ApiKey) => {
-    if (!key.limited) return t("settings.all");
-    const names = key.project_ids.map((id) => projects.find((item) => item.id === id)?.key ?? id);
+    if (!key.limited) return t("settings.keys.allProjects");
+    const names = key.project_ids.map((id) => projects.find((item) => item.id === id)?.name ?? id);
     return names.join(", ") || t("settings.keys.noProjects");
   };
 
@@ -75,7 +76,7 @@ export function ApiKeys({ userId }: { userId?: string }) {
                       <>
                         {key.scopes.map((scope) => t(`settings.keys.scope.${scope}`)).join(", ")}
                         {" · "}
-                        {t("settings.keys.projects")}: {projectNames(key)}
+                        {projectNames(key)}
                         {" · "}
                         {t("settings.lastUsed")}:{" "}
                         {key.last_used_at ? formatDateTime(key.last_used_at) : t("settings.never")}
@@ -129,6 +130,7 @@ function NewKey({
   const create = useCreateApiKey();
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<ApiKeyScope[]>(["read", "write"]);
+  const [all, setAll] = useState(true);
   const [chosen, setChosen] = useState<string[]>([]);
   const [days, setDays] = useState("90");
 
@@ -150,13 +152,15 @@ function NewKey({
           user_id: userId,
           name,
           scopes,
-          project_ids: chosen,
+          // None means all, also those made later.
+          project_ids: all ? [] : chosen,
           expires_at: days ? Date.now() + Number(days) * 86_400_000 : undefined,
         })
       }
       submitLabel={t("settings.keys.create")}
       pending={create.isPending}
       error={create.error}
+      disabled={!all && chosen.length === 0}
     >
       <TextField
         label={t("settings.name")}
@@ -178,20 +182,38 @@ function NewKey({
           />
         ))}
       </FieldSet>
-      {projects.length > 0 && (
-        <FieldSet className="max-h-40 gap-2 overflow-y-auto">
-          <FieldLegend variant="label">{t("settings.keys.projects")}</FieldLegend>
-          <p className="text-muted-foreground">{t("settings.keys.projectsHint")}</p>
-          {projects.map((project) => (
-            <CheckRow
-              key={project.id}
-              label={`${project.name} (${project.key})`}
-              checked={chosen.includes(project.id)}
-              onChange={(on) => setChosen(toggle(chosen, project.id, on))}
-            />
-          ))}
-        </FieldSet>
-      )}
+      <FieldSet className="gap-2">
+        <FieldLegend variant="label">{t("settings.keys.projects")}</FieldLegend>
+        <RadioGroup
+          aria-label={t("settings.keys.projects")}
+          value={all ? "all" : "chosen"}
+          onValueChange={(value) => setAll(value === "all")}
+        >
+          <RadioRow
+            value="all"
+            label={t("settings.keys.allProjects")}
+            description={t("settings.keys.allProjectsHint")}
+          />
+          <RadioRow
+            value="chosen"
+            label={t("settings.members.limit")}
+            description={!all && chosen.length === 0 ? t("settings.keys.chooseProject") : undefined}
+            disabled={projects.length === 0}
+          />
+        </RadioGroup>
+        {!all && (
+          <div className="ml-6 grid max-h-40 gap-2 overflow-y-auto">
+            {projects.map((project) => (
+              <CheckRow
+                key={project.id}
+                label={`${project.name} (${project.key})`}
+                checked={chosen.includes(project.id)}
+                onChange={(on) => setChosen(toggle(chosen, project.id, on))}
+              />
+            ))}
+          </div>
+        )}
+      </FieldSet>
       <SelectField
         label={t("settings.keys.expiry")}
         value={days}

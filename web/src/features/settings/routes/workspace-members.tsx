@@ -23,6 +23,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
+import { AgentsHint } from "../components/agents";
 import { CheckRow, CopyField, DoneFooter, Form, Modal, SelectField } from "../components/form";
 import { Loaded, NoMenu, Rows, RowText } from "../components/layout";
 import { FixedRole, RoleChoice } from "../components/role";
@@ -51,7 +52,12 @@ export default function WorkspaceMembersRoute() {
   return (
     <SettingsPage
       title={t("settings.page.members")}
-      description={manage ? undefined : t("settings.readOnly")}
+      description={
+        <>
+          {!manage && `${t("settings.readOnly")} `}
+          <AgentsHint workspace={workspace} />
+        </>
+      }
       actions={
         manage && <Button onClick={() => setInviting(true)}>{t("settings.members.invite")}</Button>
       }

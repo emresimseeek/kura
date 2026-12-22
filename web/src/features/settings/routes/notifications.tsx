@@ -155,14 +155,14 @@ function RuleForm({
       error={save.error}
       disabled={enabled && chosen?.length === 0}
     >
-      <SwitchRow
+      <CheckRow
         label={t("settings.notifications.enabled")}
         checked={enabled}
         onChange={setEnabled}
       />
       {enabled && (
         <>
-          <SwitchRow
+          <CheckRow
             label={t("settings.notifications.ruleEmail")}
             description={canMail ? undefined : t("settings.notifications.noEmail")}
             checked={email}

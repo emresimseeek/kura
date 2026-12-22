@@ -12,6 +12,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
 import { t } from "@/i18n";
+import { AgentsHint } from "../components/agents";
 import { Form, Modal, SelectField } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
@@ -34,7 +35,7 @@ export default function AdminWorkspacesRoute() {
   const [removing, setRemoving] = useState<AdminWorkspace | null>(null);
 
   return (
-    <SettingsPage title={t("settings.page.workspaces")}>
+    <SettingsPage title={t("settings.page.workspaces")} description={<AgentsHint />}>
       <Loaded query={workspaces}>
         {(data) => (
           <Rows

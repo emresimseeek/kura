@@ -108,7 +108,7 @@ export default function ProjectGeneralRoute() {
             title={t("settings.project.delete")}
             description={t("settings.project.deleteHint")}
           >
-            <Button variant="destructive" onClick={() => setAsking("delete")}>
+            <Button variant="outline" onClick={() => setAsking("delete")}>
               {t("settings.project.delete")}
             </Button>
           </Section>

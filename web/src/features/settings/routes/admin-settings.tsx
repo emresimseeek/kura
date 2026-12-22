@@ -6,7 +6,7 @@ import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { FieldGroup } from "@/components/ui/field";
 import { t } from "@/i18n";
-import { Form, SelectField, SwitchRow } from "../components/form";
+import { CheckRow, Form, SelectField } from "../components/form";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
@@ -46,24 +46,24 @@ function Fields({ settings }: { settings: AdminSettings }) {
           value={draft.name}
           onChange={(event) => change({ name: event.target.value })}
         />
-        <SwitchRow
+        <CheckRow
           label={t("settings.instance.openSignUp")}
           checked={draft.registration === "open"}
           onChange={(open) => change({ registration: open ? "open" : "closed" })}
         />
-        <SwitchRow
+        <CheckRow
           label={t("settings.instance.google")}
           description={t("settings.instance.providerHint")}
           checked={draft.google}
           onChange={(google) => change({ google })}
         />
-        <SwitchRow
+        <CheckRow
           label={t("settings.instance.github")}
           description={t("settings.instance.providerHint")}
           checked={draft.github}
           onChange={(github) => change({ github })}
         />
-        <SwitchRow
+        <CheckRow
           label={t("settings.instance.verify")}
           description={email ? undefined : t("settings.notifications.noEmail")}
           disabled={!email && !draft.require_email_verification}

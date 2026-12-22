@@ -203,7 +203,7 @@ function DeleteAccount() {
   const [password, setPassword] = useState("");
   return (
     <Section title={t("settings.profile.delete")} description={t("settings.profile.deleteHint")}>
-      <Button variant="destructive" onClick={() => setOpen(true)}>
+      <Button variant="outline" onClick={() => setOpen(true)}>
         {t("settings.profile.delete")}
       </Button>
       <ConfirmDialog

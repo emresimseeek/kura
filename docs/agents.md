@@ -10,8 +10,11 @@ its owner.
 ## Create an agent and a key
 
 1. Under Settings, Workspace, Agents, add an agent.
-2. Open its keys there and create one, choosing scopes and, ideally, projects.
+2. Open its keys there and create one. Choose its scopes, and all projects or,
+   better, only those it needs.
 3. Copy the key. It is shown once.
+
+The keys of your agents are also listed under your own API keys.
 
 | Scope | Allows |
 |---|---|

@@ -85,7 +85,7 @@ export function RowText({ title, meta }: { title: ReactNode; meta?: ReactNode })
 
 /** Keeps the place of a RowMenu free, so that what stands before it does not move. */
 export function NoMenu() {
-  return <span className="size-7 shrink-0" />;
+  return <span className="size-7 shrink-0 [--pull:6px]" />;
 }
 
 /** Edit and delete, as icons at the end of a row. */

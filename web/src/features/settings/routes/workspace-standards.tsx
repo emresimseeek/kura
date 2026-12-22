@@ -22,7 +22,7 @@ import { Modal, SwitchRow } from "../components/form";
 import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { StandardForm } from "../standards/standard-form";
-import { standardSummary, TemplatesHint } from "../standards/summary";
+import { PreviewButton, standardSummary, TemplatesHint } from "../standards/summary";
 import { TurnOnDialog } from "../standards/turn-on-dialog";
 
 export default function WorkspaceStandardsRoute() {
@@ -82,9 +82,7 @@ export default function WorkspaceStandardsRoute() {
                       onDelete={() => setRemoving(standard)}
                     />
                   ) : (
-                    <Button variant="ghost" size="sm" edge="end" onClick={() => setOpen(standard)}>
-                      {t("standards.form.preview")}
-                    </Button>
+                    <PreviewButton name={standard.type_name} onClick={() => setOpen(standard)} />
                   )}
                 </>
               )}

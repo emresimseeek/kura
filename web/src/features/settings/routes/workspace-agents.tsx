@@ -1,4 +1,4 @@
-import { Bot, KeyRound, Pencil, Trash2 } from "lucide-react";
+import { Bot, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount } from "@/api/account";
 import {
@@ -19,7 +19,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdow
 import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { ApiKeys } from "../components/api-keys";
+import { AgentKeysButton, AgentKeysDialog } from "../components/agents";
 import { Form, Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { RoleChoice } from "../components/role";
@@ -32,7 +32,7 @@ export default function WorkspaceAgentsRoute() {
   const update = useUpdateMember(workspace.id);
   const remove = useRemoveMember(workspace.id);
   const [naming, setNaming] = useState<Member | "new" | null>(null);
-  const [keysOf, setKeysOf] = useState<Member | null>(null);
+  const [keysOf, setKeysOf] = useState<Member["user"] | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
   const access = useWorkspaceAccess(workspace);
   const create = access.writeShared && (
@@ -69,6 +69,13 @@ export default function WorkspaceAgentsRoute() {
                   />
                   {manage ? (
                     <Actions className="text-muted-foreground">
+                      {own && (
+                        <AgentKeysButton
+                          named
+                          agent={member.user}
+                          onOpen={() => setKeysOf(member.user)}
+                        />
+                      )}
                       <RoleChoice
                         label={t("settings.members.roleFor", { name: member.user.name })}
                         value={member.role}
@@ -83,10 +90,6 @@ export default function WorkspaceAgentsRoute() {
                       <RowMenu label={t("settings.actionsFor", { name: member.user.name })}>
                         {own && (
                           <>
-                            <DropdownMenuItem onSelect={() => setKeysOf(member)}>
-                              <KeyRound aria-hidden="true" />
-                              {t("settings.agents.keys")}
-                            </DropdownMenuItem>
                             <DropdownMenuItem onSelect={() => setNaming(member)}>
                               <Pencil aria-hidden="true" />
                               {t("settings.rename")}
@@ -121,14 +124,7 @@ export default function WorkspaceAgentsRoute() {
           <NameForm agent={naming === "new" ? null : naming} onDone={() => setNaming(null)} />
         )}
       </Modal>
-      <Modal
-        open={keysOf !== null}
-        onOpenChange={() => setKeysOf(null)}
-        title={t("settings.agents.keysOf", { name: keysOf?.user.name ?? "" })}
-        className="sm:max-w-lg"
-      >
-        {keysOf && <ApiKeys userId={keysOf.user.id} />}
-      </Modal>
+      <AgentKeysDialog agent={keysOf} onClose={() => setKeysOf(null)} />
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={() => setRemoving(null)}

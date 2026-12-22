@@ -1,3 +1,4 @@
+import { LogOut } from "lucide-react";
 import { useState } from "react";
 import {
   useAccount,
@@ -11,6 +12,7 @@ import { useInstance } from "@/api/instance";
 import type { ErrorCode, Provider, Session } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
 import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -132,6 +134,9 @@ function Providers() {
   );
 }
 
+const device = (session: Session) =>
+  deviceName(session.user_agent) || t("settings.security.unknownDevice");
+
 function Sessions() {
   const sessions = useSessions();
   const end = useEndSession();
@@ -157,7 +162,7 @@ function Sessions() {
             {data.map((session) => (
               <Row key={session.id}>
                 <RowText
-                  title={deviceName(session.user_agent) || t("settings.security.unknownDevice")}
+                  title={device(session)}
                   meta={
                     <>
                       {session.ip}
@@ -175,9 +180,14 @@ function Sessions() {
                     {t("settings.security.thisSession")}
                   </span>
                 ) : (
-                  <Button variant="ghost" size="sm" edge="end" onClick={() => setEnding(session)}>
-                    {t("settings.security.endSession")}
-                  </Button>
+                  <IconButton
+                    edge="end"
+                    className="text-muted-foreground"
+                    label={t("settings.security.endSessionOf", { name: device(session) })}
+                    onClick={() => setEnding(session)}
+                  >
+                    <LogOut aria-hidden="true" />
+                  </IconButton>
                 )}
               </Row>
             ))}

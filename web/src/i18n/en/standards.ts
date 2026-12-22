@@ -83,7 +83,6 @@ export const standards = {
   "source.project": "Own standard",
   "source.none": "No standard",
   "source.replace": "Give {name} its own standard",
-  "source.own": "Write its own",
   "source.follow": "Use the workspace standard",
   "source.followTitle": "Use the workspace standard for {name}?",
   "source.followHint": "The project's own standard for this type is deleted.",
@@ -99,6 +98,7 @@ export const standards = {
   "form.body": "Text",
   "form.edit": "Edit",
   "form.preview": "Preview",
+  "form.previewItem": "Show the standard for {name}",
   "form.previewEmpty": "The text is empty.",
   "form.sections": "Required sections",
   "form.sectionsHint":

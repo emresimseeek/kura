@@ -80,7 +80,6 @@ export const standards: Translation<typeof english> = {
   "source.project": "Kendi standardı",
   "source.none": "Standart yok",
   "source.replace": "Projeye özel standart yaz: {name}",
-  "source.own": "Projeye özel yaz",
   "source.follow": "Workspace standardını kullan",
   "source.followTitle": "{name} için workspace standardı kullanılsın mı?",
   "source.followHint": "Projenin bu tür için yazdığı standart silinir.",
@@ -96,6 +95,7 @@ export const standards: Translation<typeof english> = {
   "form.body": "Metin",
   "form.edit": "Düzenle",
   "form.preview": "Önizleme",
+  "form.previewItem": "Standardı göster: {name}",
   "form.previewEmpty": "Metin boş.",
   "form.sections": "Zorunlu bölümler",
   "form.sectionsHint":

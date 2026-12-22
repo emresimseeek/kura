@@ -1,4 +1,4 @@
-import { useParams } from "@tanstack/react-router";
+import { useLocation, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useWorkspaces } from "@/api/workspaces";
 import { Column } from "@/components/layout";
@@ -20,7 +20,11 @@ export function SettingsPage({ title, description, actions, wide, children }: Se
   const { slug } = useParams({ strict: false });
   const workspace = useWorkspaces().data?.find((item) => item.slug === slug);
   // Says whose settings these are, because several places have a page of the same name.
-  const place = useOptionalProject()?.name ?? workspace?.name;
+  const { pathname } = useLocation();
+  const place =
+    useOptionalProject()?.name ??
+    workspace?.name ??
+    (pathname.startsWith("/settings/admin") ? t("settings.group.admin") : undefined);
   return (
     <>
       <TopBar

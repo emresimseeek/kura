@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
@@ -71,6 +72,40 @@ export function CheckRow({ label, description, checked, onChange, disabled }: To
         {label}
         {description && <span className="block text-muted-foreground">{description}</span>}
       </label>
+    </div>
+  );
+}
+
+/** One choice of a RadioGroup. */
+export function RadioRow({
+  value,
+  label,
+  description,
+  disabled,
+}: {
+  value: string;
+  label: ReactNode;
+  description?: ReactNode;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-start gap-2">
+      <RadioGroupItem
+        id={id}
+        value={value}
+        disabled={disabled}
+        aria-describedby={description ? `${id}-hint` : undefined}
+        className="mt-0.5"
+      />
+      <div className="min-w-0">
+        <label htmlFor={id}>{label}</label>
+        {description && (
+          <p id={`${id}-hint`} className="text-muted-foreground">
+            {description}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

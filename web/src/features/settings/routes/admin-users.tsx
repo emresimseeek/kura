@@ -12,6 +12,7 @@ import type { AdminUser } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { Actions } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
 import { UserAccess } from "../admin/user-access";
+import { AgentKeysButton, AgentKeysDialog, AgentsHint } from "../components/agents";
 import { CheckRow, CopyField, DoneFooter, Form, Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
@@ -28,6 +30,8 @@ export default function AdminUsersRoute() {
   const [search, setSearch] = useState("");
   const users = useAdminUsers(useDebounced(search.trim(), 300));
   const [editing, setEditing] = useState<AdminUser | "new" | null>(null);
+  const account = useAccount();
+  const [keysOf, setKeysOf] = useState<AdminUser | null>(null);
   // What was changed in the dialog shows there too, unless the search no longer finds the user.
   const current =
     editing === "new" ? null : (users.data?.find((user) => user.id === editing?.id) ?? editing);
@@ -35,6 +39,7 @@ export default function AdminUsersRoute() {
   return (
     <SettingsPage
       title={t("settings.page.users")}
+      description={<AgentsHint />}
       actions={<Button onClick={() => setEditing("new")}>{t("settings.users.create")}</Button>}
     >
       <div className="grid grid-cols-1 gap-4">
@@ -60,20 +65,24 @@ export default function AdminUsersRoute() {
                       .filter(Boolean)
                       .join(" · ")}
                   />
-                  <IconButton
-                    edge="end"
-                    className="text-muted-foreground"
-                    label={t("settings.users.manage", { name: user.name })}
-                    onClick={() => setEditing(user)}
-                  >
-                    <Pencil aria-hidden="true" />
-                  </IconButton>
+                  <Actions className="text-muted-foreground">
+                    {user.owner_id === account.id && (
+                      <AgentKeysButton agent={user} onOpen={() => setKeysOf(user)} />
+                    )}
+                    <IconButton
+                      label={t("settings.users.manage", { name: user.name })}
+                      onClick={() => setEditing(user)}
+                    >
+                      <Pencil aria-hidden="true" />
+                    </IconButton>
+                  </Actions>
                 </>
               )}
             </Rows>
           )}
         </Loaded>
       </div>
+      <AgentKeysDialog agent={keysOf} onClose={() => setKeysOf(null)} />
       <Modal
         open={editing !== null}
         onOpenChange={() => setEditing(null)}
@@ -228,7 +237,7 @@ function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
           >
             {disabled ? t("settings.users.enable") : t("settings.users.disable")}
           </Button>
-          <Button variant="destructive" onClick={() => setAsking("delete")}>
+          <Button variant="outline" onClick={() => setAsking("delete")}>
             {t("common.delete")}
           </Button>
         </div>

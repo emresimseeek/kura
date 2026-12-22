@@ -64,7 +64,7 @@ function Feed({ feed }: { feed: CalendarFeed }) {
           title={t("settings.calendar.delete")}
           description={t("settings.calendar.deleteHint")}
         >
-          <Button variant="destructive" onClick={() => setAsking("delete")}>
+          <Button variant="outline" onClick={() => setAsking("delete")}>
             {t("settings.calendar.delete")}
           </Button>
         </Section>

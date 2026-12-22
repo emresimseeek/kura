@@ -1,4 +1,4 @@
-import { Trash2 } from "lucide-react";
+import { LogOut, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useEndUserSession, useRevokeUserKey, useUserKeys, useUserSessions } from "@/api/admin";
 import type { AdminUser } from "@/api/types";
@@ -58,10 +58,12 @@ export function UserAccess({ user }: { user: AdminUser }) {
                     title={deviceName(session.user_agent) || t("settings.security.unknownDevice")}
                     meta={`${session.ip} · ${formatDateTime(session.last_seen_at)}`}
                   />
-                  <Button
-                    variant="ghost"
-                    size="sm"
+                  <IconButton
                     edge="end"
+                    className="text-muted-foreground"
+                    label={t("settings.security.endSessionOf", {
+                      name: deviceName(session.user_agent) || t("settings.security.unknownDevice"),
+                    })}
                     onClick={() =>
                       setAsking({
                         label: t("settings.security.endSession"),
@@ -69,8 +71,8 @@ export function UserAccess({ user }: { user: AdminUser }) {
                       })
                     }
                   >
-                    {t("settings.security.endSession")}
-                  </Button>
+                    <LogOut aria-hidden="true" />
+                  </IconButton>
                 </>
               )}
             </Rows>
@@ -83,7 +85,12 @@ export function UserAccess({ user }: { user: AdminUser }) {
             <Rows items={data} rowKey={(key) => key.id} empty={{ title: t("settings.keys.empty") }}>
               {(key) => (
                 <>
-                  <RowText title={key.name} meta={`${key.prefix}…`} />
+                  <RowText
+                    title={key.name}
+                    meta={`${key.prefix}… · ${t(
+                      key.limited ? "settings.members.limit" : "settings.keys.allProjects",
+                    )}`}
+                  />
                   <IconButton
                     edge="end"
                     className="text-muted-foreground"

@@ -83,7 +83,7 @@ export default function WorkspaceGeneralRoute() {
           title={t("settings.workspace.delete")}
           description={t("settings.workspace.deleteHint")}
         >
-          <Button variant="destructive" onClick={() => setAsking("delete")}>
+          <Button variant="outline" onClick={() => setAsking("delete")}>
             {t("settings.workspace.delete")}
           </Button>
         </Section>

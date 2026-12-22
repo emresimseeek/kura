@@ -1,5 +1,7 @@
 import { Link } from "@tanstack/react-router";
+import { Eye } from "lucide-react";
 import type { CustomField, Standard } from "@/api/types";
+import { IconButton } from "@/components/icon-button";
 import { Section } from "@/components/layout";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -15,6 +17,20 @@ export function standardSummary(standard: Standard, customFields?: CustomField[]
     ...(names ? [t("standards.list.fields", { names })] : []),
   ];
   return parts.join(" · ") || t("standards.list.nothing");
+}
+
+/** Shows a standard to those who cannot change it. */
+export function PreviewButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return (
+    <IconButton
+      edge="end"
+      className="text-muted-foreground"
+      label={t("standards.form.previewItem", { name })}
+      onClick={onClick}
+    >
+      <Eye aria-hidden="true" />
+    </IconButton>
+  );
 }
 
 /** Pages have their standards in the templates. */
