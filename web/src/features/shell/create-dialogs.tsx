@@ -8,6 +8,7 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -70,6 +71,9 @@ function WorkspaceForm({ onDone }: { onDone: () => void }) {
       />
       <FormError error={create.error} />
       <DialogFooter>
+        <DialogClose asChild>
+          <Button variant="outline">{t("common.cancel")}</Button>
+        </DialogClose>
         <Button type="submit" pending={create.isPending}>
           {t("common.workspace.create")}
         </Button>
@@ -137,6 +141,9 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
       />
       <FormError error={create.error} messages={{ exists: t("common.project.keyTaken") }} />
       <DialogFooter>
+        <DialogClose asChild>
+          <Button variant="outline">{t("common.cancel")}</Button>
+        </DialogClose>
         <Button type="submit" pending={create.isPending}>
           {t("common.project.create")}
         </Button>

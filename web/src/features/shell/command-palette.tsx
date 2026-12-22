@@ -168,12 +168,11 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                   }}
                 >
                   <Icon aria-label={t(`common.palette.${result.kind}`)} />
-                  {result.key && (
-                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                      {result.key}
-                    </span>
-                  )}
-                  <span className="truncate">{result.title}</span>
+                  {/* The place of the key stays free for a page, so that the titles line up. */}
+                  <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+                    {result.key}
+                  </span>
+                  <span className="min-w-0 truncate">{result.title}</span>
                 </CommandItem>
               );
             })}

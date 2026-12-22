@@ -9,10 +9,11 @@ import { canManageWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
-import { IconButton } from "@/components/icon-button";
-import { GroupHeader } from "@/components/layout";
+import { Actions, GroupHeader } from "@/components/layout";
+import { RowMenu } from "@/components/row-menu";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
@@ -29,6 +30,9 @@ interface Entry extends TrashItem {
 
 /** The server removes trashed items after this many days. */
 const keptDays = 30;
+
+const titleClass =
+  "max-w-full truncate rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring";
 
 export default function TrashRoute() {
   const workspace = useWorkspace();
@@ -66,6 +70,7 @@ export default function TrashRoute() {
     ...rights(spaces.data?.find((space) => space.id === page.space_id)?.project_id),
   }));
 
+  const canPurge = [...issues, ...pages].some((entry) => entry.purge);
   const daysLeft = (deletedAt: number) =>
     Math.max(0, differenceInCalendarDays(addDays(deletedAt, keptDays), new Date()));
 
@@ -90,62 +95,80 @@ export default function TrashRoute() {
             <section key={heading}>
               <GroupHeader title={heading} />
               <ul className="divide-y border-b">
-                {entries.map((entry) => (
-                  <li key={entry.id} className="flex min-h-9 items-center gap-2 px-(--gutter) py-1">
-                    <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                    {entry.key ? (
-                      <button
-                        type="button"
-                        onClick={() => openIssue(entry.id)}
-                        className="flex min-w-0 gap-2 rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <span className="shrink-0 text-muted-foreground tabular-nums">
+                {entries.map((entry) => {
+                  const left =
+                    entry.deletedAt !== null &&
+                    t("planning.trash.daysLeft", { count: daysLeft(entry.deletedAt) });
+                  const below =
+                    entry.below > 0 &&
+                    t(
+                      entry.kind === "issue"
+                        ? "planning.trash.subtasks"
+                        : "planning.trash.subpages",
+                      { count: entry.below },
+                    );
+                  return (
+                    <li
+                      key={entry.id}
+                      className="flex min-h-9 items-center gap-2 px-(--gutter) py-1 @max-xl:py-2"
+                    >
+                      <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                      {entry.key && (
+                        <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
                           {entry.key}
                         </span>
-                        <span className="truncate">{entry.title}</span>
-                      </button>
-                    ) : (
-                      <Link
-                        to="/p/$id"
-                        params={{ id: entry.id }}
-                        className="truncate hover:underline"
-                      >
-                        {entry.title}
-                      </Link>
-                    )}
-                    {entry.below > 0 && (
-                      <span className="shrink-0 text-muted-foreground text-xs">
-                        {entry.kind === "issue"
-                          ? t("planning.trash.subtasks", { count: entry.below })
-                          : t("planning.trash.subpages", { count: entry.below })}
+                      )}
+                      <div className="grid min-w-0 flex-1 justify-items-start">
+                        {entry.kind === "issue" ? (
+                          <button
+                            type="button"
+                            onClick={() => openIssue(entry.id)}
+                            className={titleClass}
+                          >
+                            {entry.title}
+                          </button>
+                        ) : (
+                          <Link to="/p/$id" params={{ id: entry.id }} className={titleClass}>
+                            {entry.title}
+                          </Link>
+                        )}
+                        <span className="text-muted-foreground text-xs tabular-nums @xl:hidden">
+                          {[entry.key, below, left].filter(Boolean).join(" · ")}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+                        {[below, left].filter(Boolean).join(" · ")}
                       </span>
-                    )}
-                    <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums max-sm:hidden">
-                      {entry.deletedAt !== null &&
-                        t("planning.trash.daysLeft", { count: daysLeft(entry.deletedAt) })}
-                    </span>
-                    <span className="flex shrink-0 gap-1 max-sm:ml-auto">
-                      {entry.restore && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => restore.mutate({ kind: entry.kind, id: entry.id })}
-                        >
-                          <RotateCcw aria-hidden="true" />
-                          {t("planning.trash.restore")}
-                        </Button>
-                      )}
-                      {entry.purge && (
-                        <IconButton
-                          label={t("planning.trash.purgeNamed", { name: entry.title })}
-                          onClick={() => setRemoving(entry)}
-                        >
-                          <Trash2 aria-hidden="true" />
-                        </IconButton>
-                      )}
-                    </span>
-                  </li>
-                ))}
+                      <Actions className="text-muted-foreground">
+                        {entry.restore && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-foreground"
+                            onClick={() => restore.mutate({ kind: entry.kind, id: entry.id })}
+                          >
+                            <RotateCcw aria-hidden="true" />
+                            {t("planning.trash.restore")}
+                          </Button>
+                        )}
+                        {entry.purge ? (
+                          <RowMenu label={t("settings.actionsFor", { name: entry.title })}>
+                            <DropdownMenuItem
+                              variant="destructive"
+                              onSelect={() => setRemoving(entry)}
+                            >
+                              <Trash2 aria-hidden="true" />
+                              {t("planning.trash.purge")}
+                            </DropdownMenuItem>
+                          </RowMenu>
+                        ) : (
+                          // Keeps the buttons of all rows below each other.
+                          entry.restore && canPurge && <span className="size-7" />
+                        )}
+                      </Actions>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           ),

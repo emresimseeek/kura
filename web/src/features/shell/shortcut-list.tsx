@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { SearchField } from "@/components/search-field";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
   Dialog,
@@ -7,7 +8,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import {
@@ -80,26 +80,20 @@ function Content() {
         <DialogTitle>{t("shortcuts.title")}</DialogTitle>
         <DialogDescription className="sr-only">{t("shortcuts.description")}</DialogDescription>
       </DialogHeader>
-      <Input
-        type="search"
-        value={text}
-        placeholder={t("shortcuts.search")}
-        aria-label={t("shortcuts.search")}
-        onChange={(event) => setText(event.target.value)}
-      />
+      <SearchField label={t("shortcuts.search")} value={text} onChange={setText} />
       {/* Focusable, so that the arrow keys can scroll it. */}
       <section
         aria-label={t("shortcuts.title")}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs the keyboard
         tabIndex={0}
-        className="-mx-(--gutter) grid content-start gap-5 overflow-y-auto px-(--gutter) outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="-mx-(--gutter) grid content-start gap-8 overflow-y-auto px-(--gutter) outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
         {groups.map(({ group, ids }) => (
           <div key={group}>
-            <h3 className="pb-1 font-medium">{t(`shortcuts.group.${group}`)}</h3>
-            <dl className="divide-y">
+            <h3 className="pb-2 font-medium">{t(`shortcuts.group.${group}`)}</h3>
+            <dl className="divide-y border-b">
               {ids.map((id) => (
-                <div key={id} className="flex min-h-8 items-center justify-between gap-4 py-1">
+                <div key={id} className="flex min-h-9 items-center justify-between gap-4 py-1">
                   <dt className="text-muted-foreground">{t(`shortcuts.${id}`)}</dt>
                   <dd>
                     <ShortcutKeys id={id} always />

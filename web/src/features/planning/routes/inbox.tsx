@@ -275,7 +275,7 @@ export default function InboxRoute() {
               {/* Takes the place of the time. */}
               <Actions
                 className={cn(
-                  "absolute inset-y-0 right-4 text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
+                  "absolute inset-y-0 right-(--gutter) text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
                   wideOnly,
                 )}
               >
@@ -294,7 +294,7 @@ export default function InboxRoute() {
                   <Trash2 aria-hidden="true" />
                 </IconButton>
               </Actions>
-              <Actions className={cn("pr-4 text-muted-foreground", smallOnly)}>
+              <Actions className={cn("pr-(--gutter) text-muted-foreground", smallOnly)}>
                 <RowMenu label={t("settings.actionsFor", { name: item.title })}>
                   <DropdownMenuItem onSelect={() => toggleRead(item)}>
                     {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}

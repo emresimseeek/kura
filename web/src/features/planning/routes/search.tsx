@@ -8,14 +8,15 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
-import { Toolbar } from "@/components/layout";
+import { rowClass, Toolbar } from "@/components/layout";
+import { SearchField } from "@/components/search-field";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { openIssue } from "@/features/issues";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 import type { PlanningSearch } from "../search";
 
 const kinds: SearchKind[] = ["issue", "page", "comment"];
@@ -59,16 +60,15 @@ export default function SearchRoute() {
       <TopBar title={t("common.nav.search")} />
       <search>
         <Toolbar>
-          <Input
-            type="search"
+          <SearchField
             autoFocus
-            className="min-w-0 flex-1 basis-56 @max-xl:basis-full"
-            aria-label={t("common.search")}
+            className="w-auto min-w-0 flex-1 basis-56 @max-xl:basis-full"
+            label={t("common.search")}
             placeholder={t("planning.search.placeholder")}
             value={text}
-            onChange={(event) => {
-              setText(event.target.value);
-              change({ q: event.target.value.trim() || undefined });
+            onChange={(next) => {
+              setText(next);
+              change({ q: next.trim() || undefined });
             }}
           />
           <Choice
@@ -120,30 +120,39 @@ export default function SearchRoute() {
         />
       )}
       {q && (
-        <ul className="divide-y">
+        <ul className="divide-y not-empty:border-b">
           {results.data?.map((hit) => {
             const Icon = icons[hit.kind];
             const inProject = projects.data?.find((item) => item.id === hit.project_id);
+            const place =
+              inProject?.name ??
+              (hit.project_id === undefined ? t("common.nav.workspaceWiki") : undefined);
             const status = inProject?.statuses.find((item) => item.id === hit.status_id);
             return (
               <li key={`${hit.kind}-${hit.id}`}>
                 <button
                   type="button"
                   onClick={() => open(hit)}
-                  className="flex h-9 w-full items-center gap-2 px-(--gutter) text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                  className={cn(rowClass, "@max-xl:py-2")}
                 >
                   <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                   <span className="sr-only">{t(`planning.search.${hit.kind}`)}</span>
-                  {hit.key && (
-                    <span className="shrink-0 text-muted-foreground tabular-nums">{hit.key}</span>
-                  )}
-                  {status && <StatusIcon status={status} />}
-                  <span className="truncate">{hit.title}</span>
-                  {(inProject || hit.project_id === undefined) && (
-                    <span className="ml-auto max-w-32 shrink-0 truncate text-muted-foreground text-xs max-sm:hidden">
-                      {inProject?.name ?? t("common.nav.workspaceWiki")}
+                  {/* A page has no key and no status. Their places stay, so that titles line up. */}
+                  <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+                    {hit.key}
+                  </span>
+                  <span className="flex size-4 shrink-0">
+                    {status && <StatusIcon status={status} />}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{hit.title}</span>
+                    <span className="block truncate text-muted-foreground text-xs tabular-nums @xl:hidden">
+                      {[hit.key, place].filter(Boolean).join(" · ")}
                     </span>
-                  )}
+                  </span>
+                  <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs @max-xl:hidden">
+                    {place}
+                  </span>
                 </button>
               </li>
             );
