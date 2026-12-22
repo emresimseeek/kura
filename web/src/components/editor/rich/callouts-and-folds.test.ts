@@ -193,6 +193,27 @@ describe("folded parts", () => {
     );
   });
 
+  it("keeps its label plain, and in one line", () => {
+    open("<details>\n<summary>Label</summary>\n\nText\n\n</details>");
+    cursorAfter("Label");
+    editor.commands.toggleBold();
+    type(" more");
+    editor.view.dispatch(editor.state.tr.insertText(" one\n\n- **two**"));
+    expect(editor.view.dom.querySelector("summary strong")).toBeNull();
+    expect(value).toBe(
+      "<details>\n<summary>Label more one - **two**</summary>\n\nText\n\n</details>",
+    );
+  });
+
+  it("deletes a whole sign of its label", () => {
+    open("<details>\n<summary>Go 👩‍💻🚀</summary>\n\nText\n\n</details>");
+    cursorAfter("👩‍💻🚀");
+    press("Backspace");
+    expect(value).toContain("<summary>Go 👩‍💻</summary>");
+    press("Backspace");
+    expect(value).toContain("<summary>Go</summary>");
+  });
+
   it("is not offered in lists, quotes and other folded parts", () => {
     for (const [text, place] of [
       ["Text", true],

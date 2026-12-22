@@ -1,7 +1,24 @@
-import table from "../../../internal/refs/testdata/ticks.json";
 import { moveTicks, onlyBoxesDiffer, saveTicks } from "./ticks";
 
-/** The server reads the same table, see internal/refs/shared_test.go. */
+interface Example {
+  name: string;
+  before: string;
+  after: string;
+  only: boolean;
+}
+
+/** The server reads the same table, see internal/refs/shared_test.go. The image is built without it. */
+const { default: table = [] } =
+  Object.values(
+    import.meta.glob<{ default: Example[] }>("../../../internal/refs/testdata/ticks.json", {
+      eager: true,
+    }),
+  )[0] ?? {};
+
+it("has the table", () => {
+  expect(table.length).toBeGreaterThan(5);
+});
+
 it.each(table)("only boxes differ: $name", ({ before, after, only }) => {
   expect(onlyBoxesDiffer(before, after)).toBe(only);
 });
@@ -195,6 +212,18 @@ describe("saveTicks", () => {
     expect(page.moves).toEqual([]);
     // Still on the old version, which is what makes it a conflict.
     expect(page.draft()).toEqual({ text: "- [x] a\n- [ ] b more", revision: 1 });
+  });
+
+  it("asks about a title that was typed when somebody else saved, also without a tick left", async () => {
+    const page = stage(start);
+    Object.assign(page.server, { text: "Other", revision: 5 });
+    page.type("- [x] a\n- [ ] b");
+    const done = page.run();
+    page.type(start, "New title");
+    await page.next();
+    await done;
+    expect(page.moves).toEqual([]);
+    expect(page.draft()).toEqual({ text: start, title: "New title", revision: 1 });
   });
 
   it("gives up after some rounds against somebody who keeps saving", async () => {

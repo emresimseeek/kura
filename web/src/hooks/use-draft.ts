@@ -109,7 +109,8 @@ export function useTextDraft({ name, current, save, reload, ticks }: TextDraftOp
       })
       .catch((error: unknown) => {
         setTickError(error);
-        if (read()?.text === run.base) writeDraft(key, null);
+        const left = read();
+        if (left?.title === undefined && left?.text === run.base) writeDraft(key, null);
       })
       .finally(() => {
         ticking.current = null;

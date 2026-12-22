@@ -122,8 +122,9 @@ export async function saveTicks(start: Version, place: TickPlace): Promise<void>
       const newer = await place.load();
       const latest = ticked();
       if (latest === null) {
-        // Taken back meanwhile, or words were typed, about which the person is asked.
-        if (place.read()?.text === base.text) place.move(null, false);
+        // Taken back meanwhile, or words or a title were typed, about which the person is asked.
+        const left = place.read();
+        if (left?.title === undefined && left?.text === base.text) place.move(null, false);
         return;
       }
       const { text: moved, lost } = moveTicks(base.text, latest, newer.text);

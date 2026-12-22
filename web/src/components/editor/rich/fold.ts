@@ -18,6 +18,22 @@ const Fold = Details.extend({
       renderHTML: ({ startsOpen }) => (startsOpen ? { open: "" } : {}),
     },
   }),
+  addKeyboardShortcuts() {
+    const own = this.parent?.() ?? {};
+    return {
+      ...own,
+      // The extension deletes half of a sign that is made of several, such as an emoji.
+      Backspace: (props) => {
+        const { empty, $from } = props.editor.state.selection;
+        if (!empty || $from.parent.type.name !== "detailsSummary" || $from.parentOffset === 0) {
+          return own.Backspace?.(props) ?? false;
+        }
+        const before = $from.parent.textBetween(0, $from.parentOffset);
+        const sign = [...new Intl.Segmenter().segment(before)].at(-1)?.segment ?? "";
+        return props.editor.commands.deleteRange({ from: $from.pos - sign.length, to: $from.pos });
+      },
+    };
+  },
   addNodeView() {
     const draw = this.parent?.();
     if (!draw) return null;
@@ -60,6 +76,9 @@ export const folds: Extensions = [
     },
   }),
   DetailsSummary.extend({
+    // A label is written as it is typed: without marks, lists of people and commands, and in one line.
+    code: true,
+    marks: "",
     renderHTML({ HTMLAttributes }) {
       return ["summary", { ...HTMLAttributes, "data-placeholder": t("editor.fold") }, 0];
     },

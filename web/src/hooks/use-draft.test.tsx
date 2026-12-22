@@ -3,7 +3,10 @@ import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ApiError } from "@/api/client";
 import { keys } from "@/api/keys";
+import { clearDrafts } from "@/lib/drafts";
 import { type TextChange, type TextVersion, useTextDraft } from "./use-draft";
+
+afterEach(clearDrafts);
 
 /** A text on a server that answers only when the test says so. */
 function open(text: string) {
@@ -13,7 +16,7 @@ function open(text: string) {
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
   const server: TextVersion = { title: "Title", text, revision: 1 };
-  const requests: { by: "ticks" | "save"; answer: () => void }[] = [];
+  const requests: { by: "ticks" | "save"; answer: () => void; fail: () => void }[] = [];
   const told: string[] = [];
   const show = () => view.rerender({ ...server });
 
@@ -31,6 +34,7 @@ function open(text: string) {
           show();
           resolve({ revision: server.revision });
         },
+        fail: () => reject(new Error("no answer")),
       });
     });
   const load = async () => {
@@ -63,6 +67,7 @@ function open(text: string) {
       act(async () => change(view.result.current)),
     /** Answers the oldest request, and lets everything that follows from it happen. */
     answer: () => act(async () => requests.shift()?.answer()),
+    fail: () => act(async () => requests.shift()?.fail()),
   };
 }
 
@@ -167,4 +172,13 @@ it("keeps a tick unsaved while there is no connection", async () => {
   } finally {
     onlineManager.setOnline(true);
   }
+});
+
+it("keeps a title that was typed while a tick failed that had been taken back", async () => {
+  const page = open(none);
+  await page.do((draft) => draft.setText(first));
+  await page.do((draft) => draft.setTitle("New title"));
+  await page.do((draft) => draft.setText(none));
+  await page.fail();
+  expect(page.now()).toMatchObject({ title: "New title", text: none, dirty: true, quiet: false });
 });
