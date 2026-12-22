@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { admin, onPostgres, password, slug, workspaceName } from "./env";
 import { test as base, expect, loaded, signedOut } from "./test";
@@ -13,11 +13,15 @@ const test = base.extend<{ github: string }>({
     // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the names from here.
     async ({}, use) => {
       const folder = mkdtempSync(join(tmpdir(), "kura-e2e-github-"));
-      const binary = join(folder, "kura-github");
-      execFileSync("go", ["build", "-o", binary, "./test/github"], {
-        cwd: join(import.meta.dirname, "..", ".."),
-        stdio: ["ignore", "ignore", "inherit"],
-      });
+      // KURA_E2E_GITHUB names a finished build of test/github, for where there is no Go or web app.
+      const built = process.env.KURA_E2E_GITHUB;
+      const binary = built ? resolve(built) : join(folder, "kura-github");
+      if (!built) {
+        execFileSync("go", ["build", "-o", binary, "./test/github"], {
+          cwd: join(import.meta.dirname, "..", ".."),
+          stdio: ["ignore", "ignore", "inherit"],
+        });
+      }
       const server = spawn(binary, {
         cwd: folder,
         stdio: ["ignore", "pipe", process.env.KURA_E2E_LOG ? "inherit" : "ignore"],

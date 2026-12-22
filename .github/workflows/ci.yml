@@ -67,8 +67,8 @@ jobs:
       - run: pnpm -C web check
       - run: pnpm -C web test
       - run: pnpm -C web build
-      - name: Build Kura with the web app inside, and the seeder
-        run: go build -trimpath -o bin/ ./cmd/kura ./test/seed
+      - name: Build Kura with the web app inside, the seeder, and Kura beside an invented GitHub
+        run: go build -trimpath -o bin/ ./cmd/kura ./test/seed ./test/github
         env:
           CGO_ENABLED: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -111,7 +111,7 @@ jobs:
           out="$(gofmt -l $(git ls-files '*.go'))"
           if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: make test-go
         env:
           KURA_TEST_POSTGRES_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
 
@@ -176,13 +176,14 @@ jobs:
           name: programs
           path: bin
       # An artifact does not keep that a file is a program.
-      - run: chmod +x bin/kura bin/seed
+      - run: chmod +x bin/kura bin/seed bin/github
       - run: pnpm -C web install --frozen-lockfile
       - run: pnpm -C web exec playwright install --with-deps --only-shell chromium
       # On PostgreSQL without the tests of the layout, see web/playwright.config.ts.
       - run: pnpm -C web e2e
         env:
           KURA_E2E_SEEDER: ${{ github.workspace }}/bin/seed
+          KURA_E2E_GITHUB: ${{ github.workspace }}/bin/github
           KURA_E2E_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgres://postgres@localhost:5432/postgres?sslmode=disable' || '' }}
       # What the browser did in a failed test: pnpm -C web exec playwright show-trace trace.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
