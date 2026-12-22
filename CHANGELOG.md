@@ -4,6 +4,14 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- More room at the edges of every screen, of dialogs and of the sidebar. It grows
+  with the width of the window.
+- Calendar and timeline stand in a frame, and reports use the full width.
+
 ## [1.0.0] - 2026-12-22
 
 ### Added

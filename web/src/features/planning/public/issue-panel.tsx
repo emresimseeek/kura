@@ -35,7 +35,7 @@ export function PublicIssuePanel({
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
       <SheetContent className="gap-0 overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
-        <div className="flex h-12 shrink-0 items-center px-(--gutter) text-muted-foreground text-xs">
+        <div className="flex h-13 shrink-0 items-center px-(--gutter) text-muted-foreground text-xs">
           <SheetDescription className="text-xs tabular-nums">
             {issue?.key ?? issueRef}
           </SheetDescription>
