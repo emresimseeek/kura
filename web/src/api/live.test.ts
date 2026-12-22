@@ -1,6 +1,9 @@
 import { QueryClient } from "@tanstack/react-query";
+import { makeDetail, makeIssue } from "@/test/fixtures";
+import { mockApi } from "@/test/mock-api";
 import { keys } from "./keys";
 import { connectLive, reconnectDelay, staleKeys } from "./live";
+import type { IssueList } from "./types";
 
 describe("reconnectDelay", () => {
   it("grows, stays below a limit and is spread out", () => {
@@ -56,8 +59,12 @@ describe("connectLive", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it("refetches matching queries once for a burst of messages", () => {
+  it("asks once for an issue after a burst of messages and changes it in the lists", async () => {
+    const issue = makeIssue({ id: "i" });
+    const calls = mockApi({ "GET /issues/i": { ...makeDetail(issue), title: "New name" } });
     const client = new QueryClient();
+    const list = keys.issueList("w", { project_id: issue.project_id });
+    client.setQueryData(list, { items: [issue], total: 1 });
     const invalidate = vi.spyOn(client, "invalidateQueries");
     const disconnect = connectLive(client);
     expect(sockets[0]?.url.pathname).toBe("/api/v1/live");
@@ -67,11 +74,9 @@ describe("connectLive", () => {
     const data = JSON.stringify({ kind: "issue.updated", workspace_id: "w", issue_id: "i" });
     sockets[0]?.onmessage?.({ data });
     sockets[0]?.onmessage?.({ data });
-    vi.advanceTimersByTime(200);
-    const issueLists = invalidate.mock.calls.filter(
-      ([filter]) => JSON.stringify(filter?.queryKey) === JSON.stringify(keys.issues("w")),
-    );
-    expect(issueLists).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(calls).toHaveLength(1);
+    expect(client.getQueryData<IssueList>(list)?.items[0]?.title).toBe("New name");
     disconnect();
   });
 

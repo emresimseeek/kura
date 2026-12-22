@@ -17,6 +17,12 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- The app shows at once what it has loaded before. A reload starts with the last state and
+  refreshes it behind, and signing out removes all of it from the browser, in every tab.
+- The other screens of a project load while nothing else happens, an issue when the pointer rests
+  on it. It opens with what the list knows, and nothing moves when the rest arrives.
+- A change by somebody else updates that one issue instead of loading every list again, and
+  boards with many cards scroll without stutter.
 - A release gets the day as its date and a list of its finished issues as its notes when it is
   released without them.
 - The content stands as a panel beside the sidebar. The window itself never scrolls: toolbars, tabs

@@ -197,8 +197,15 @@ export function DragArea({
 }: DragAreaProps) {
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const [layout, setLayout] = useState(0);
-  const [observer] = useState(() => new ResizeObserver(() => setLayout((value) => value + 1)));
   const [cells] = useState(() => new Map<string, Cell>());
+  const [observer] = useState(
+    () =>
+      new ResizeObserver(() => {
+        // Side by side no cell moves another, and measured cards change the size while scrolling.
+        const isBelow = (cell: Cell) => cell.row > 0;
+        if ([...cells.values()].some(isBelow)) setLayout((value) => value + 1);
+      }),
+  );
   const [active, setActive] = useState<Issue | null>(null);
   const [moving, setMoving] = useState<Issue[]>([]);
   const [target, setTarget] = useState<Target | null>(null);
@@ -519,12 +526,14 @@ export function IssueCell({
     },
   });
 
+  // Not after scrolling, which moves nothing in the area and renders this many times a second.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another area or list moves the cell
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list || !scroller) return;
     const top = list.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     setMargin(Math.round(top + scroller.scrollTop));
-  });
+  }, [scroller, area, items]);
 
   useLayoutEffect(() => {
     const places = virtualizer.measurementsCache;

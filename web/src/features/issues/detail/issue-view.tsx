@@ -51,6 +51,7 @@ export function IssueView({ workspaceId, issueRef }: IssueViewProps) {
         workspaceId={workspaceId}
         issue={issue.data}
         project={project.data}
+        complete={!issue.isPlaceholderData}
       />
     );
   }
@@ -72,10 +73,13 @@ function Loaded({
   workspaceId,
   issue,
   project,
+  complete,
 }: {
   workspaceId: string;
   issue: IssueDetail;
   project: ProjectDetail;
+  /** False for the moment in which only the title and the facts are known, from a list. */
+  complete: boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const update = useUpdateIssue();
@@ -93,6 +97,8 @@ function Loaded({
   return (
     <SplitPage
       ref={root}
+      // Looks as it will, so that nothing moves, but nobody can change what is not all there.
+      inert={!complete}
       // The panel says so itself, around its bar too.
       {...surfaceOf(page ? issue.id : undefined)}
       head={
@@ -118,6 +124,40 @@ function Loaded({
         />
       }
     >
+      {complete ? (
+        <Rest
+          workspaceId={workspaceId}
+          issue={issue}
+          project={project}
+          lookup={lookup}
+          texts={texts}
+          editable={editable}
+        />
+      ) : (
+        <TextSkeleton heading={false} className="p-0" />
+      )}
+    </SplitPage>
+  );
+}
+
+/** What only the issue itself holds. The lists know nothing of it. */
+function Rest({
+  workspaceId,
+  issue,
+  project,
+  lookup,
+  texts,
+  editable,
+}: {
+  workspaceId: string;
+  issue: IssueDetail;
+  project: ProjectDetail;
+  lookup: Lookup;
+  texts: ReturnType<typeof useIssueTexts>;
+  editable: boolean;
+}) {
+  return (
+    <>
       <DescriptionField issue={issue} texts={texts} editable={editable} workspaceId={workspaceId} />
       <Parts issue={issue} project={project} lookup={lookup} editable={editable} />
       <Tabs defaultValue="comments" className="gap-3">
@@ -147,7 +187,7 @@ function Loaded({
           <History issue={issue} project={project} lookup={lookup} />
         </TabsContent>
       </Tabs>
-    </SplitPage>
+    </>
   );
 }
 

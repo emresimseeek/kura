@@ -11,6 +11,7 @@ import { setLocale } from "@/i18n";
 import { clearDrafts } from "@/lib/drafts";
 import { api } from "./client";
 import { keys } from "./keys";
+import { sessionLeft, sessionStarted } from "./session";
 import type {
   Account,
   ApiKey,
@@ -32,8 +33,12 @@ import { useAction } from "./use-action";
 
 export const accountQuery = queryOptions({
   queryKey: keys.account,
-  queryFn: async ({ signal }) => {
+  queryFn: async ({ client, signal }) => {
     const account = await api.get<Account>("/me", undefined, signal);
+    const before = client.getQueryData<Account>(keys.account);
+    sessionStarted(account.id);
+    // Somebody else signed in with this browser. Nothing of the page is theirs.
+    if (before && before.id !== account.id) window.location.reload();
     setLocale(account.locale);
     return account;
   },
@@ -47,6 +52,7 @@ export function useAccount(): Account {
 /** Call after setup, sign-in or registration, before leaving for a page that needs an account. */
 export function startSession(queryClient: QueryClient, account: Account) {
   queryClient.clear();
+  sessionStarted(account.id);
   queryClient.setQueryData(keys.account, account);
   setLocale(account.locale);
 }
@@ -75,14 +81,18 @@ export function useUpdateAccount() {
   });
 }
 
+/** Nothing of the person stays in the browser. The other tabs do the same. */
+async function leave() {
+  clearDrafts();
+  await sessionLeft();
+  // A full load drops everything the page holds in memory.
+  window.location.assign("/sign-in");
+}
+
 export function useSignOut() {
   return useMutation({
     mutationFn: () => api.post("/auth/logout"),
-    onSuccess: () => {
-      clearDrafts();
-      // A full load drops everything the page holds in memory.
-      window.location.assign("/sign-in");
-    },
+    onSuccess: leave,
   });
 }
 
@@ -111,10 +121,7 @@ export function useResendVerification() {
 export function useDeleteAccount() {
   return useMutation({
     mutationFn: (password: string) => api.post("/me/delete", { password }),
-    onSuccess: () => {
-      clearDrafts();
-      window.location.assign("/sign-in");
-    },
+    onSuccess: leave,
     meta: { silent: true },
   });
 }

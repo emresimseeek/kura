@@ -242,6 +242,9 @@ export function PanelLink({
       to="."
       search={(previous) => ({ ...previous, issue: issueKey })}
       draggable={false}
+      // The screen stays the same. The panel looks at this name and loads the issue ahead.
+      preload={false}
+      data-issue-key={issueKey}
       {...props}
     />
   );

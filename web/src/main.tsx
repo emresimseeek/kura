@@ -1,18 +1,30 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { queryClient } from "@/api/query-client";
+import { markedAccount } from "@/api/session";
+import { keepStored } from "@/api/stored";
 import { loadLocale } from "@/i18n";
+import { loadAhead, loadFirstScreen } from "./ahead";
 import { App } from "./app";
 import { router } from "./router";
 import { watchSession } from "./session";
 import "./index.css";
 
 watchSession(queryClient, router);
+loadFirstScreen(router);
+loadAhead(router, queryClient);
 
 const root = document.getElementById("root");
 if (!root) throw new Error("The page has no #root element");
 
-await loadLocale();
+// Screens without a session show nothing of the person who was here before.
+const isGuest =
+  /^\/(sign-in|register|forgot-password|reset-password|invite|verify-email|setup|public)\b/;
+const owner = isGuest.test(window.location.pathname) ? null : markedAccount();
+// The address of this file is another one for every version of the app.
+const kept = keepStored({ queryClient, owner, version: import.meta.url });
+
+await Promise.all([loadLocale(), kept]);
 
 createRoot(root).render(
   <StrictMode>

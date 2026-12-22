@@ -5,9 +5,12 @@ import { cn } from "@/lib/utils";
 
 const range = (count: number) => Array.from({ length: count }, (_, index) => index);
 
+/** Keeps what only says that something loads out of sight at first. Most of it is there sooner. */
+export const lateClass = "fade-in animate-in fill-mode-both delay-200 duration-150";
+
 function Loading({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div role="status" aria-label={t("common.loading")} className={className}>
+    <div role="status" aria-label={t("common.loading")} className={cn(lateClass, className)}>
       {children}
     </div>
   );
@@ -56,10 +59,17 @@ export function FormSkeleton({ fields = 4 }: { fields?: number }) {
   );
 }
 
-export function TextSkeleton({ lines = 6, className }: { lines?: number; className?: string }) {
+interface TextSkeletonProps {
+  lines?: number;
+  /** False for a text without a title of its own. */
+  heading?: boolean;
+  className?: string;
+}
+
+export function TextSkeleton({ lines = 6, heading = true, className }: TextSkeletonProps) {
   return (
     <Loading className={cn("flex flex-col gap-3 px-(--gutter) py-6", className)}>
-      <Skeleton className="mb-2 h-6 w-1/2" />
+      {heading && <Skeleton className="mb-2 h-6 w-1/2" />}
       {range(lines).map((line) => (
         <Skeleton key={line} className="h-3" style={{ width: `${70 + ((line * 13) % 30)}%` }} />
       ))}

@@ -16,17 +16,31 @@ import type { ReactNode } from "react";
 import { accountQuery } from "@/api/account";
 import { ApiError, isApiError } from "@/api/client";
 import { instanceQuery } from "@/api/instance";
-import { queryClient } from "@/api/query-client";
+import { atHand, queryClient } from "@/api/query-client";
+import { markedAccount } from "@/api/session";
 import type { Account } from "@/api/types";
 import { workspacesQuery } from "@/api/workspaces";
 import { isOwnPath } from "@/components/editor/references";
 import { ErrorState } from "@/components/error-state";
 import { Spinner } from "@/components/ui/spinner";
-import { parseIssueSearch } from "@/features/issues/search";
+import { loadIssuePanel } from "@/features/issues/lazy";
+import { type IssueSearch, parseIssueSearch } from "@/features/issues/search";
 import { parsePlanningSearch } from "@/features/planning/search";
 import { LiveUpdates } from "@/features/shell/live-updates";
 import { NotFound } from "@/features/shell/not-found";
 import { lastWorkspace } from "@/features/shell/scope";
+import {
+  activityData,
+  issueData,
+  type Place,
+  type ProjectView,
+  pageData,
+  projectData,
+  viewData,
+  type WorkspaceView,
+  workspaceData,
+  workspaceViewData,
+} from "./first-data";
 
 /** Loads a screen when it is first opened. The fixed type keeps screens out of the router's type. */
 function screen(load: () => Promise<{ default: () => ReactNode }>): RouteComponent {
@@ -41,10 +55,54 @@ export function safePath(value: unknown): string | undefined {
   return path && isOwnPath(path) ? path : undefined;
 }
 
+/** How long the screen before stays when the next one has nothing to show yet. */
+const holdTime = 250;
+
+interface LoaderContext {
+  context: { queryClient: QueryClient; account: Account };
+  params: object;
+  location: { search: object };
+}
+
+/** What the address says about the screen. */
+interface Address extends IssueSearch {
+  slug?: string;
+  projectKey?: string;
+  key?: string;
+  pageId?: string;
+  project?: string;
+}
+
+/**
+ * Loads what a screen shows first, before it opens. After a moment it opens anyway and shows that
+ * it loads. A failure is shown by the screen, which asks again.
+ */
+async function first(
+  { context, params, location }: LoaderContext,
+  load: (place: Place, address: Address) => unknown,
+): Promise<void> {
+  const search = location.search as Record<string, unknown>;
+  const address: Address = {
+    ...params,
+    ...parseIssueSearch(search),
+    project: text(search.project),
+  };
+  const { slug = "", projectKey, filters } = address;
+  const { queryClient: client, account } = context;
+  const place = { client, account, slug, projectKey, filters };
+  const loading = Promise.resolve(load(place, address)).catch(() => {});
+  await Promise.race([loading, new Promise((resolve) => setTimeout(resolve, holdTime))]);
+}
+
+const view = (from: LoaderContext, name: ProjectView) =>
+  first(from, (place) => viewData(name, place));
+const workspaceView = (from: LoaderContext, name: WorkspaceView) =>
+  first(from, (place) => workspaceViewData(name, place));
+
 /** The account, or null without a session. */
 async function loadAccount(client: QueryClient): Promise<Account | null> {
   try {
-    return await client.ensureQueryData(accountQuery);
+    return await atHand(client, accountQuery);
   } catch (error) {
     if (isApiError(error, "unauthenticated")) return null;
     throw error;
@@ -54,7 +112,13 @@ async function loadAccount(client: QueryClient): Promise<Account | null> {
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Outlet,
   beforeLoad: async ({ context, location }) => {
-    const instance = await context.queryClient.ensureQueryData(instanceQuery);
+    const { queryClient } = context;
+    // Someone is signed in, so these are needed next. Asked for together, not one after another.
+    if (markedAccount()) {
+      atHand(queryClient, accountQuery).catch(() => {});
+      atHand(queryClient, workspacesQuery).catch(() => {});
+    }
+    const instance = await atHand(queryClient, instanceQuery);
     const atSetup = location.pathname === "/setup";
     if (instance.needs_setup && !atSetup) throw redirect({ to: "/setup" });
     if (!instance.needs_setup && atSetup) throw redirect({ to: "/" });
@@ -153,7 +217,7 @@ const startRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/",
   beforeLoad: async ({ context }) => {
-    const workspaces = await context.queryClient.ensureQueryData(workspacesQuery);
+    const workspaces = await atHand(context.queryClient, workspacesQuery);
     const last = workspaces.find((workspace) => workspace.slug === lastWorkspace.get());
     const workspace = last ?? workspaces[0];
     if (workspace) throw redirect({ to: "/w/$slug", params: { slug: workspace.slug } });
@@ -184,12 +248,18 @@ const workspaceRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/w/$slug",
   validateSearch: parseIssueSearch,
+  loader: (from) =>
+    first(from, (place, { issue }) => {
+      if (issue) void loadIssuePanel();
+      return Promise.all([workspaceData(place), issue && issueData(place, issue)]);
+    }),
   component: screen(() => import("@/features/shell/workspace-layout")),
 });
 
 const workspaceHomeRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/",
+  loader: (from) => workspaceView(from, "home"),
   component: screen(() => import("@/features/planning/routes/home")),
 });
 
@@ -202,12 +272,14 @@ const projectsRoute = createRoute({
 const inboxRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/inbox",
+  loader: (from) => workspaceView(from, "inbox"),
   component: screen(() => import("@/features/planning/routes/inbox")),
 });
 
 const myIssuesRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/my-issues",
+  loader: (from) => workspaceView(from, "myIssues"),
   component: screen(() => import("@/features/issues/routes/my-issues")),
 });
 
@@ -222,24 +294,31 @@ const activityRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/activity",
   validateSearch: (search): { project?: string } => ({ project: text(search.project) }),
+  loader: (from) => first(from, (place, { project }) => activityData(place, project)),
   component: screen(() => import("@/features/planning/routes/activity")),
 });
 
 const trashRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/trash",
+  loader: (from) => workspaceView(from, "trash"),
   component: screen(() => import("@/features/planning/routes/trash")),
 });
 
 const issueRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/issue/$key",
+  loader: (from) => first(from, (place, { key = "" }) => issueData(place, key)),
   component: screen(() => import("@/features/issues/routes/issue")),
 });
 
 const workspaceWikiRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "/wiki/{-$pageId}",
+  loader: (from) =>
+    first(from, (place, { pageId }) =>
+      Promise.all([workspaceViewData("wiki", place), pageId && pageData(place, pageId)]),
+    ),
   component: screen(() => import("@/features/wiki/routes/wiki")),
 });
 
@@ -252,6 +331,7 @@ const projectRoute = createRoute({
     if (key === params.projectKey) return;
     throw redirect({ href: location.href.replace(`/p/${params.projectKey}`, `/p/${key}`) });
   },
+  loader: (from) => first(from, projectData),
   component: screen(() => import("@/features/shell/project-layout")),
 });
 
@@ -267,54 +347,66 @@ const projectHomeRoute = createRoute({
 const boardRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/board",
+  loader: (from) => view(from, "board"),
   component: screen(() => import("@/features/issues/routes/board")),
 });
 
 const listRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/list",
+  loader: (from) => view(from, "list"),
   component: screen(() => import("@/features/issues/routes/list")),
 });
 
 const backlogRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/backlog",
+  loader: (from) => view(from, "backlog"),
   component: screen(() => import("@/features/issues/routes/backlog")),
 });
 
 const calendarRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/calendar",
+  loader: (from) => view(from, "calendar"),
   component: screen(() => import("@/features/planning/routes/calendar")),
 });
 
 const timelineRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/timeline",
+  loader: (from) => view(from, "timeline"),
   component: screen(() => import("@/features/planning/routes/timeline")),
 });
 
 const sprintsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/sprints",
+  loader: (from) => view(from, "sprints"),
   component: screen(() => import("@/features/planning/routes/sprints")),
 });
 
 const releasesRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/releases",
+  loader: (from) => view(from, "releases"),
   component: screen(() => import("@/features/planning/routes/releases")),
 });
 
 const reportsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/reports",
+  loader: (from) => view(from, "reports"),
   component: screen(() => import("@/features/planning/routes/reports")),
 });
 
 const projectWikiRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/wiki/{-$pageId}",
+  loader: (from) =>
+    first(from, (place, { pageId }) =>
+      Promise.all([viewData("wiki", place), pageId && pageData(place, pageId)]),
+    ),
   component: screen(() => import("@/features/wiki/routes/wiki")),
 });
 
@@ -382,6 +474,7 @@ const apiKeysRoute = createRoute({
 const workspaceSettingsRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "/w/$slug",
+  loader: (from) => first(from, workspaceData),
   component: screen(() => import("@/features/settings/workspace-scope")),
 });
 
@@ -430,6 +523,7 @@ const workspaceTransferRoute = createRoute({
 const projectSettingsRoute = createRoute({
   getParentRoute: () => workspaceSettingsRoute,
   path: "/p/$projectKey",
+  loader: (from) => first(from, projectData),
   component: screen(() => import("@/features/shell/project-layout")),
 });
 
@@ -621,6 +715,10 @@ export function createAppRouter(client: QueryClient, history?: RouterHistory) {
     history,
     context: { queryClient: client },
     defaultPreload: "intent",
+    // The cache of the queries knows what is fresh.
+    defaultPreloadStaleTime: 0,
+    defaultPendingMs: 300,
+    defaultPendingMinMs: 300,
     defaultPendingComponent: () => (
       <div className="flex min-h-40 items-center justify-center">
         <Spinner className="text-muted-foreground" />

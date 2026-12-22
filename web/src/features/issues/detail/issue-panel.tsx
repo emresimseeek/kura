@@ -28,7 +28,7 @@ export default function IssuePanel({
   onClose: () => void;
 }) {
   const workspace = useWorkspace();
-  const issue = useIssue(workspace.id, issueRef).data;
+  const { data: issue, isPlaceholderData: partial } = useIssue(workspace.id, issueRef);
   const project = useProjectDetail(issue?.project_id).data;
   const panel = useRef<HTMLElement>(null);
   const opened = useRef<string>(undefined);
@@ -57,7 +57,7 @@ export default function IssuePanel({
         // As wide as its content needs for a gutter of 24 px, and its own lines.
         // From 1420 px on it takes a place of its own beside the screen, where it leaves that enough
         // for its medium layout. Below that it lies above it, and on a phone it fills the window.
-        className="panel content-area fixed inset-y-(--frame) right-(--frame) z-40 flex w-full flex-col shadow-lg focus-visible:ring-0 md:w-[calc(36rem+2px)] min-[1420px]:static min-[1420px]:z-auto min-[1420px]:shrink-0 min-[1420px]:shadow-none"
+        className="panel content-area fade-in slide-in-from-right-2 fixed animate-in duration-150 inset-y-(--frame) right-(--frame) z-40 flex w-full flex-col shadow-lg focus-visible:ring-0 md:w-[calc(36rem+2px)] min-[1420px]:static min-[1420px]:z-auto min-[1420px]:shrink-0 min-[1420px]:shadow-none"
       >
         <div data-edges="" className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter)">
           {project && <ProjectIcon project={project} />}
@@ -67,7 +67,7 @@ export default function IssuePanel({
           <Actions>
             {issue && (
               <>
-                <IssueActions issue={issue} />
+                <IssueActions issue={issue} disabled={partial} />
                 {/* What concerns the panel stands apart from what concerns the issue. */}
                 <Button asChild variant="ghost" size="icon-sm" className="ml-3">
                   <Link

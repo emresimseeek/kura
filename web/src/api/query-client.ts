@@ -1,4 +1,10 @@
-import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
+import {
+  type FetchQueryOptions,
+  MutationCache,
+  QueryCache,
+  QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage, isErrorShown } from "@/lib/errors";
 import { ApiError } from "./client";
@@ -49,6 +55,40 @@ export function createQueryClient(): QueryClient {
     defaultOptions: { queries: { staleTime, gcTime: keepTime, retry: shouldRetry } },
     queryCache,
     mutationCache,
+  });
+}
+
+/**
+ * What is known, or the answer of the server. Known data that was marked as stale, such as that kept
+ * by the browser, is loaded again behind.
+ */
+export async function atHand<T, Key extends QueryKey>(
+  client: QueryClient,
+  query: FetchQueryOptions<T, Error, T, Key>,
+): Promise<T> {
+  const state = client.getQueryState<T>(query.queryKey);
+  if (state?.data === undefined) return client.fetchQuery(query);
+  if (state.isInvalidated) void client.prefetchQuery(query);
+  return state.data;
+}
+
+const always = new Set(["instance", "account", "workspaces"]);
+
+/**
+ * For the lists of workspaces and projects. When one of them is gone, or closed to the person, what
+ * was loaded from it and is not on screen is dropped. It would show for a moment otherwise.
+ */
+export function dropVanished(
+  client: QueryClient,
+  queryKey: QueryKey,
+  answer: readonly { id: string }[],
+) {
+  const left = new Set(answer.map((item) => item.id));
+  const before = client.getQueryData<{ id: string }[]>(queryKey);
+  if (!before?.some((item) => !left.has(item.id))) return;
+  client.removeQueries({
+    type: "inactive",
+    predicate: (query) => !always.has(String(query.queryKey[0])),
   });
 }
 

@@ -4,6 +4,7 @@ import { useLabels } from "@/api/labels";
 import { useFindUser } from "@/api/members";
 import { canWriteProject, projectQuery } from "@/api/projects";
 import type { Issue, IssueType, Label, Person, ProjectDetail, Sprint, Status } from "@/api/types";
+import { sameList, useKept } from "@/hooks/use-kept";
 import { useToday } from "@/hooks/use-today";
 
 /** Turns the IDs on an issue into what they stand for. Undefined while loading, or when deleted. */
@@ -27,12 +28,33 @@ function byId<T extends { id: string }>(items: T[] = []): Map<string, T> {
   return new Map(items.map((item) => [item.id, item]));
 }
 
-/** Stays the same object until something in it changes, so memoized cards and rows stay put. */
+const same = <T extends object>(kept: T, next: T, without: readonly (keyof T)[]) =>
+  (Object.keys(next) as (keyof T)[]).every(
+    (name) => kept[name] === next[name] || without.includes(name),
+  );
+// Every change of an issue changes some of the counts, and no card or row shows them.
+const sameProjects = sameList<ProjectDetail>((kept, next) =>
+  same(kept, next, ["issue_count", "done_count", "next_due_date", "updated_at"]),
+);
+const sameSprints = sameList<Sprint>((kept, next) =>
+  same(kept, next, ["issue_count", "done_count", "points", "done_points"]),
+);
+const sameParents = sameList<Issue>(
+  (kept, next) => kept.id === next.id && kept.key === next.key && kept.title === next.title,
+);
+
+/**
+ * Stays the same object until something in it changes that a card or row shows, so memoized ones
+ * stay put. The counts of projects and sprints in it can be old.
+ */
 export function useLookup(
   workspaceId: string,
-  projects: ProjectDetail[],
-  { sprints, parents }: { sprints?: Sprint[]; parents?: Issue[] } = {},
+  given: ProjectDetail[],
+  planning: { sprints?: Sprint[]; parents?: Issue[] } = {},
 ): Lookup {
+  const projects = useKept(given, sameProjects);
+  const sprints = useKept(planning.sprints, sameSprints);
+  const parents = useKept(planning.parents, sameParents);
   const { data: labels } = useLabels(workspaceId);
   const user = useFindUser(workspaceId);
   const today = useToday();
@@ -69,13 +91,14 @@ export function useLookup(
 
 const none: Issue[] = [];
 
-/** The issues that can be the parent of others. Undefined while nothing on screen needs them. */
+/** The parents of the first issues, from any of the lists. Undefined while no field shows them. */
 export function useParents(needed: boolean, ...lists: (Issue[] | undefined)[]) {
   const [first = none, second = none, third = none] = lists;
-  return useMemo(
-    () => (needed ? [...first, ...second, ...third] : undefined),
-    [needed, first, second, third],
-  );
+  return useMemo(() => {
+    if (!needed) return undefined;
+    const wanted = new Set(first.map((issue) => issue.parent_id));
+    return [...first, ...second, ...third].filter((issue) => wanted.has(issue.id));
+  }, [needed, first, second, third]);
 }
 
 /** For lists over several projects: loads each project once. */

@@ -1,6 +1,7 @@
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
+import { dropVanished } from "./query-client";
 import type {
   Color,
   CustomField,
@@ -36,8 +37,12 @@ export function canManageProject(project: Pick<Project, "access">): boolean {
 export function projectsQuery(workspaceId: string) {
   return queryOptions({
     queryKey: keys.projects(workspaceId),
-    queryFn: ({ signal }) =>
-      api.get<Project[]>(`/workspaces/${workspaceId}/projects`, { archived: true }, signal),
+    queryFn: async ({ client, queryKey, signal }) => {
+      const path = `/workspaces/${workspaceId}/projects`;
+      const projects = await api.get<Project[]>(path, { archived: true }, signal);
+      dropVanished(client, queryKey, projects);
+      return projects;
+    },
   });
 }
 

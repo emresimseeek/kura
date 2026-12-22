@@ -814,7 +814,9 @@ separated, with the meaning they have in the notification settings. `unread` alw
 kinds.
 
 A change of many issues at once, such as closing a sprint, sends one message for the project, without `issue_id`.
-After any live message the client refetches what it shows. It reconnects with a
+A client can keep what it has loaded for as long as the connection is open, because each change
+sends a message. The web app then loads the one issue a message names and puts it into the lists it
+holds. For other kinds, or many issues at once, it refetches what it shows. It reconnects with a
 growing delay and refetches everything after reconnecting.
 
 `kind` is an event kind, or one that is not in the history: `issue.moved` (new place),

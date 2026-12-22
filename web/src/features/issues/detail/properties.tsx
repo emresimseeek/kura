@@ -204,7 +204,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   if (type?.level !== "epic") {
     planning.push({
       name: "parent_id",
-      empty: !issue.parent,
+      empty: !issue.parent_id,
       required: type?.level === "subtask",
       content: (
         <ParentProperty
@@ -411,7 +411,12 @@ function ParentProperty({
   const value = (
     <Value
       label={label}
-      text={issue.parent && `${issue.parent.key} ${issue.parent.title}`}
+      text={
+        issue.parent
+          ? `${issue.parent.key} ${issue.parent.title}`
+          : // It is on its way.
+            issue.parent_id && ""
+      }
       editable={editable}
     />
   );

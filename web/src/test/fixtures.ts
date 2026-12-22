@@ -2,6 +2,7 @@ import type {
   Account,
   Instance,
   Issue,
+  IssueDetail,
   Project,
   ProjectDetail,
   Status,
@@ -170,6 +171,25 @@ export function makeIssue(values: Partial<Issue> = {}): Issue {
     checklist_done: 0,
     pull_request_state: null,
     standard_missing: [],
+    ...values,
+  };
+}
+
+/** An issue as it is opened, with nothing around it. */
+export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
+  return {
+    ...makeIssue(values),
+    description: "",
+    imported_name: null,
+    urls: [],
+    release_ids: [],
+    links: [],
+    children: [],
+    parent: null,
+    pages: [],
+    files: [],
+    watching: false,
+    seconds_spent: 0,
     ...values,
   };
 }

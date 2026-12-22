@@ -3,11 +3,16 @@ import { useAccount } from "./account";
 import { api } from "./client";
 import { useInstance } from "./instance";
 import { keys } from "./keys";
+import { dropVanished } from "./query-client";
 import type { Workspace, WorkspaceRole } from "./types";
 
 export const workspacesQuery = queryOptions({
   queryKey: keys.workspaces,
-  queryFn: ({ signal }) => api.get<Workspace[]>("/workspaces", undefined, signal),
+  queryFn: async ({ client, queryKey, signal }) => {
+    const workspaces = await api.get<Workspace[]>("/workspaces", undefined, signal);
+    dropVanished(client, queryKey, workspaces);
+    return workspaces;
+  },
 });
 
 export function useWorkspaces() {

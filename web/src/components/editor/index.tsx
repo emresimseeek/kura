@@ -12,6 +12,9 @@ const RichEditor = lazyRouteComponent(() =>
   import("./rich/rich-editor").catch(() => import("./plain-editor")),
 );
 
+/** Asks for the code of the editor. Without effect once it is there. */
+export const loadEditor = async () => RichEditor.preload?.();
+
 /** The Markdown editor of issues, comments and pages. Its code loads when it is first shown. */
 export function Editor(props: EditorProps) {
   const { value, workspaceId, readOnly, compact, placeholder } = props;

@@ -7,7 +7,14 @@ import { useCurrentIssue } from "../actions/current";
 import { openIssueMenu, placeOf, runIssueAction } from "../actions/request";
 
 /** Watch, copy link and the menu with everything else that can be done with the open issue. */
-export function IssueActions({ issue }: { issue: IssueDetail }) {
+export function IssueActions({
+  issue,
+  disabled,
+}: {
+  issue: IssueDetail;
+  /** While only what a list holds is known. */
+  disabled: boolean;
+}) {
   const watch = useWatch(issue.id);
   useCurrentIssue(issue);
 
@@ -16,7 +23,9 @@ export function IssueActions({ issue }: { issue: IssueDetail }) {
       <IconButton
         label={t(issue.watching ? "issues.action.unwatch" : "issues.action.watch")}
         aria-pressed={issue.watching}
-        disabled={watch.isPending}
+        disabled={disabled || watch.isPending}
+        // For so short a time it does not turn grey.
+        className={disabled ? "disabled:opacity-100" : undefined}
         onClick={() => watch.mutate(!issue.watching)}
       >
         {issue.watching ? <Bell aria-hidden="true" /> : <BellOff aria-hidden="true" />}

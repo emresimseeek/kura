@@ -11,7 +11,7 @@ import { SurfaceContext } from "../detail/parts";
 export default function IssueRoute() {
   const workspace = useWorkspace();
   const { key = "" } = useParams({ strict: false });
-  const issue = useIssue(workspace.id, key).data;
+  const { data: issue, isPlaceholderData: partial } = useIssue(workspace.id, key);
   const project = useProjectDetail(issue?.project_id).data;
 
   const crumbs = [
@@ -56,7 +56,7 @@ export default function IssueRoute() {
         title={issue?.key ?? t("common.nav.issue")}
         heading={false}
         crumbs={crumbs}
-        actions={issue && <IssueActions issue={issue} />}
+        actions={issue && <IssueActions issue={issue} disabled={partial} />}
       />
       <IssueView workspaceId={workspace.id} issueRef={key} />
     </SurfaceContext>

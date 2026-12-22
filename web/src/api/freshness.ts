@@ -15,8 +15,8 @@ export function isLive(): boolean {
 const settling = 1_000;
 /** How long data counts as fresh while no message would tell about a change. */
 const untold = 30_000;
-/** People change their names without a message. */
-const peopleTime = 5 * 60_000;
+/** The own account, and people, who change their names without a message. */
+const slowTime = 5 * 60_000;
 
 const day = 24 * 60 * 60_000;
 /** How long data is kept, in memory and in the browser. */
@@ -42,8 +42,9 @@ const toldHere = new Set(["labels", "projects", "filters", "spaces", "templates"
 export function staleTime({ queryKey, state }: Query): number {
   if (since === null || state.dataUpdatedAt < since + settling) return untold;
   const [kind, , part] = queryKey;
+  if (kind === "account" && queryKey.length === 1) return slowTime;
   if (kind === "workspace") {
-    if (part === "people" || part === "members") return peopleTime;
+    if (part === "people" || part === "members") return slowTime;
     return toldHere.has(String(part)) ? Number.POSITIVE_INFINITY : untold;
   }
   return told.has(String(kind)) ? Number.POSITIVE_INFINITY : untold;

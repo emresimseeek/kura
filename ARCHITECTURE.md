@@ -202,8 +202,16 @@ into the binary.
 | `lib/`, `test/` | Small helpers and test setup |
 
 Routing is TanStack Router and server data is TanStack Query. Query keys are
-defined in `api/keys.ts`, and `api/live.ts` maps a live message to the keys that
-became stale. `make dev` runs the server on port 8080 and the app with hot
+defined in `api/keys.ts`. While the live connection is up, cached data counts as
+fresh: `api/live.ts` puts a changed issue into every list that holds it and marks
+the rest as stale. `first-data.ts` says what each screen shows first. The router
+loads it with the code of the screen, on hover or with the click, and `ahead.ts`
+loads the other screens of a project while nothing else happens.
+
+`api/stored.ts` keeps the cache in IndexedDB for 24 hours, so that a reload shows
+the last state. It belongs to one person and one version of the app, and
+`isStored` lists what may be in it. `api/session.ts` tells the other tabs when a
+session ends, which empties it. `make dev` runs the server on port 8080 and the app with hot
 reload on http://localhost:5173.
 
 ---
