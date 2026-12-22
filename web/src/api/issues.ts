@@ -36,6 +36,8 @@ import type {
   ArchiveDone,
   BulkIssues,
   BulkResult,
+  Handover,
+  HandoverInput,
   HistoryEvent,
   Issue,
   IssueCreate,
@@ -269,6 +271,8 @@ function fromLists(
     files: [],
     watching: false,
     seconds_spent: 0,
+    handover: null,
+    handover_count: 0,
     ...found,
     parent: parent || null,
   };
@@ -603,6 +607,22 @@ export function useUploadFile(issueId: string) {
 
 export function useDeleteFile() {
   return useIssueChange((id: string) => api.delete(`/files/${id}`), { silent: true });
+}
+
+/** Newest first. */
+export function useHandovers(issueId: string) {
+  return useQuery({
+    queryKey: keys.issueHandovers(issueId),
+    queryFn: ({ signal }) => api.get<Handover[]>(`/issues/${issueId}/handovers`, undefined, signal),
+  });
+}
+
+/** The form shows the error. */
+export function useAddHandover(issueId: string) {
+  return useIssueChange(
+    (handover: HandoverInput) => api.patch<IssueDetail>(`/issues/${issueId}`, { handover }),
+    { silent: true },
+  );
 }
 
 export function useWatch(issueId: string) {

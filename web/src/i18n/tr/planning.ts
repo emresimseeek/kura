@@ -358,6 +358,7 @@ export const planning: Translation<typeof english> = {
   "activity.urls": "{actor} web bağlantılarını değiştirdi",
   "activity.fileAdded": "{actor} dosya ekledi: {name}",
   "activity.fileDeleted": "{actor} dosyayı kaldırdı: {name}",
+  "activity.handover": "{actor} devir notu yazdı",
   "activity.archived": "{actor} arşivledi",
   "activity.unarchived": "{actor} arşivden çıkardı",
   "activity.icon": "{actor} simgeyi değiştirdi",

@@ -656,6 +656,27 @@ export interface IssueDetail extends Issue {
   files: StoredFile[];
   watching: boolean;
   seconds_spent: number;
+  /** The newest note. */
+  handover: Handover | null;
+  handover_count: number;
+}
+
+/** What somebody leaves for whoever goes on. At least one part has a text. */
+export interface HandoverInput {
+  done?: string;
+  not_done?: string;
+  /** Branch, pull request and files. */
+  location?: string;
+  watch_out?: string;
+}
+
+export interface Handover extends Required<HandoverInput> {
+  id: string;
+  issue_id: string;
+  author_id: string | null;
+  /** The author in an imported file, when author_id is null. */
+  imported_name: string | null;
+  created_at: number;
 }
 
 /**

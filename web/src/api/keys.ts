@@ -83,6 +83,7 @@ export const keys = {
   issueHistory: (id: string) => ["issue", id, "history"],
   issueUrls: (id: string) => ["issue", id, "urls"],
   issueTime: (id: string) => ["issue", id, "time"],
+  issueHandovers: (id: string) => ["issue", id, "handovers"],
 
   pages: (spaceId: string) => ["pages", spaceId],
   archivedPages: (spaceId: string) => ["pages", spaceId, "archived"],

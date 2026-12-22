@@ -49,6 +49,7 @@ export const workspacePages = [
 export const projectPages = [
   { to: "/settings/w/$slug/p/$projectKey/general", label: "settings.page.general", icon: Settings },
   { to: "/settings/w/$slug/p/$projectKey/access", label: "settings.page.access", icon: Users },
+  { to: "/settings/w/$slug/p/$projectKey/agents", label: "settings.page.forAgents", icon: Bot },
   {
     to: "/settings/w/$slug/p/$projectKey/workflow",
     label: "settings.page.workflow",

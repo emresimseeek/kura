@@ -23,6 +23,7 @@ export const settings: Translation<typeof english> = {
   "page.templates": "Sayfa şablonları",
   "page.transfer": "İçe ve dışa aktarma",
   "page.access": "Erişim",
+  "page.forAgents": "Agent'lar için",
   "page.workflow": "Türler ve durumlar",
   "page.transitions": "Geçişler",
   "page.fields": "Özel alanlar",
@@ -248,6 +249,13 @@ export const settings: Translation<typeof english> = {
   "project.save": "Projeyi kaydet",
   "project.approval": "Agent onayı",
   "project.approvalHint": "Agent'ı başkası atarsa, başlamadan önce sahibi onaylar.",
+  "agentText.label": "Agent'ların burada bilmesi gerekenler",
+  "agentText.hint":
+    "Her agent bu metni projeyle birlikte alır ve ona uyar. Yalnızca projeyi yönetenler yazabilir, API key ile yazılamaz. Buraya parola ya da key koyma.",
+  "agentText.length": "{used} / {limit} karakter.",
+  "agentText.example":
+    "Hangi repository, nasıl build ve kontrol edilir, neye dokunulmaz, ne zaman sorulur.",
+  "agentText.save": "Metni kaydet",
   "project.archive": "Projeyi arşivle",
   "project.unarchive": "Arşivden çıkar",
   "project.archiveHint": "Arşivlenmiş proje salt okunurdur.",

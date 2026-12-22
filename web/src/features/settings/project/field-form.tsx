@@ -2,12 +2,12 @@ import { useState } from "react";
 import { useSaveField } from "@/api/projects";
 import type { CustomField, CustomFieldType, FieldValue } from "@/api/types";
 import { DatePicker } from "@/components/date-picker";
-import { TextField } from "@/components/text-field";
+import { TextAreaField, TextField } from "@/components/text-field";
 import { Field, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { UserPicker } from "@/components/user-picker";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { CheckRow, Form, SelectField, TextAreaField } from "../components/form";
+import { CheckRow, Form, SelectField } from "../components/form";
 
 const types: CustomFieldType[] = [
   "text",

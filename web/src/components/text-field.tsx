@@ -1,6 +1,7 @@
 import { type ComponentProps, type ReactNode, useId } from "react";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 
 interface TextFieldProps extends ComponentProps<"input"> {
   label: ReactNode;
@@ -26,6 +27,23 @@ export function TextField({ label, description, error, id, className, ...input }
         <FieldDescription id={`${inputId}-description`}>{description}</FieldDescription>
       )}
       {error && <FieldError id={`${inputId}-error`}>{error}</FieldError>}
+    </Field>
+  );
+}
+
+/** The same for a text of several lines. */
+export function TextAreaField({
+  label,
+  description,
+  ...props
+}: ComponentProps<"textarea"> & { label: string; description?: ReactNode }) {
+  const id = useId();
+  const hint = `${id}-description`;
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Textarea id={id} aria-describedby={description ? hint : undefined} {...props} />
+      {description && <FieldDescription id={hint}>{description}</FieldDescription>}
     </Field>
   );
 }

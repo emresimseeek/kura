@@ -13,6 +13,7 @@ import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { surfaceOf } from "../actions/current";
 import { type Lookup, useLookup, useProjectDetails } from "../lookup";
+import { useHandoverPart } from "./handover";
 import { History } from "./history";
 import { Notices } from "./notices";
 import { SurfaceContext } from "./parts";
@@ -209,6 +210,7 @@ function Parts({
     { name: "urls", ...useUrlsPart(props.issue.id, props.editable) },
     { name: "files", ...files },
     { name: "time", ...useTimePart(props) },
+    { name: "handover", ...useHandoverPart(props) },
   ];
   const some = parts.some((part) => part.add);
   if (!some && !parts.some((part) => part.section)) return files.extra;

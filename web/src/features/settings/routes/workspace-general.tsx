@@ -5,11 +5,11 @@ import { useRemoveMember } from "@/api/members";
 import { canManageWorkspace, useDeleteWorkspace, useUpdateWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Section } from "@/components/layout";
-import { TextField } from "@/components/text-field";
+import { TextAreaField, TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { Form, TextAreaField } from "../components/form";
+import { Form } from "../components/form";
 
 import { SettingsPage } from "../settings-page";
 

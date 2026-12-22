@@ -18,7 +18,6 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
 
@@ -33,19 +32,6 @@ export function SelectField({
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
       <Choice id={id} className="w-full" {...choice} />
       {description && <FieldDescription>{description}</FieldDescription>}
-    </Field>
-  );
-}
-
-export function TextAreaField({
-  label,
-  ...props
-}: ComponentProps<typeof Textarea> & { label: string }) {
-  const id = useId();
-  return (
-    <Field>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Textarea id={id} {...props} />
     </Field>
   );
 }

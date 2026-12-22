@@ -20,6 +20,7 @@ export const settings = {
   "page.templates": "Page templates",
   "page.transfer": "Import and export",
   "page.access": "Access",
+  "page.forAgents": "For agents",
   "page.workflow": "Types and statuses",
   "page.transitions": "Transitions",
   "page.fields": "Custom fields",
@@ -244,6 +245,13 @@ export const settings = {
   "project.approval": "Agent approval",
   "project.approvalHint":
     "When someone else assigns an agent, its owner approves before it starts.",
+  "agentText.label": "What agents have to know here",
+  "agentText.hint":
+    "Every agent gets this text with the project and follows it. Only people who manage the project can write it, never an API key. Put no passwords or keys here.",
+  "agentText.length": "{used} of {limit} characters.",
+  "agentText.example":
+    "Which repository, how to build and check, what must not be touched, when to ask.",
+  "agentText.save": "Save text",
   "project.archive": "Archive project",
   "project.unarchive": "Restore from archive",
   "project.archiveHint": "An archived project is read-only.",

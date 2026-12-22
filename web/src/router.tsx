@@ -562,6 +562,12 @@ const projectAccessRoute = createRoute({
   component: screen(() => import("@/features/settings/routes/project-access")),
 });
 
+const projectAgentsRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/agents",
+  component: screen(() => import("@/features/settings/routes/project-agents")),
+});
+
 const projectWorkflowRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/workflow",
@@ -706,6 +712,7 @@ const routeTree = rootRoute.addChildren([
         projectSettingsRoute.addChildren([
           projectGeneralRoute,
           projectAccessRoute,
+          projectAgentsRoute,
           projectWorkflowRoute,
           projectTransitionsRoute,
           projectFieldsRoute,

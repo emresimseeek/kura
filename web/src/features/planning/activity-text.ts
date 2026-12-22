@@ -66,6 +66,8 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
         return after
           ? t("planning.activity.fileAdded", { actor, name: after })
           : t("planning.activity.fileDeleted", { actor, name: before ?? "" });
+      case "handover":
+        return t("planning.activity.handover", { actor });
       case "archived_at":
         return t(after ? "planning.activity.archived" : "planning.activity.unarchived", { actor });
       case "icon":

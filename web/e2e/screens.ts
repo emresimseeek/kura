@@ -20,7 +20,7 @@ export const screens = [
   ...under(settings, "general members agents labels standards templates transfer"),
   ...under(
     `${settings}/p/APP`,
-    "general access workflow transitions fields standards sprints releases",
+    "general access agents workflow transitions fields standards sprints releases",
   ),
   ...under("/settings/admin", "overview users workspaces audit system settings webhooks"),
 ];

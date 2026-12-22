@@ -6,11 +6,11 @@ import { useDeleteProject, useMoveProject, useUpdateProject } from "@/api/projec
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Section } from "@/components/layout";
 import { projectIcons } from "@/components/project-icon";
-import { TextField } from "@/components/text-field";
+import { TextAreaField, TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { Form, SelectField, SwitchRow, TextAreaField } from "../components/form";
+import { Form, SelectField } from "../components/form";
 import { IconField } from "../components/icon-field";
 
 import { useManage } from "../project/use-manage";
@@ -76,13 +76,6 @@ export default function ProjectGeneralRoute() {
         />
         {!locked && <IconField value={icon} onChange={setIcon} icons={projectIcons} />}
       </Form>
-      <SwitchRow
-        label={t("settings.project.approval")}
-        description={t("settings.project.approvalHint")}
-        checked={project.agent_approval}
-        disabled={locked || update.isPending}
-        onChange={(agent_approval) => update.mutate({ agent_approval })}
-      />
       {manage && (
         <>
           <MoveProject />
