@@ -58,6 +58,7 @@ type taskDetail struct {
 	Relations    []relation     `json:"relations,omitempty"`
 	Pages        []pageRef      `json:"pages,omitempty"`
 	URLs         []taskLink     `json:"urls,omitempty"`
+	GitHub       *taskAtGitHub  `json:"github,omitempty"`
 	Files        []file         `json:"files,omitempty"`
 	// HandoverAt says that there is a note where it was not asked for.
 	HandoverAt string    `json:"handover_at,omitempty"`
@@ -68,6 +69,34 @@ type taskDetail struct {
 	Code       []change  `json:"code,omitempty"`
 	// Cut names what include left out, and how to read it.
 	Cut []string `json:"cut,omitempty"`
+}
+
+// taskAtGitHub says where a task is from, and that its words can be those of strangers.
+type taskAtGitHub struct {
+	From   string `json:"from"`
+	Repo   string `json:"repo"`
+	Number int64  `json:"number"`
+	URL    string `json:"url"`
+	State  string `json:"state"`
+	Note   string `json:"note,omitempty"`
+}
+
+func originView(g *service.IssueGitHub, done bool) *taskAtGitHub {
+	if g == nil {
+		return nil
+	}
+	out := &taskAtGitHub{From: fromGitHub, Repo: g.Repo, Number: g.Number, URL: g.URL, State: g.State}
+	switch {
+	case g.Gone != nil && *g.Gone == "hidden":
+		out.Note = "It can no longer be seen at GitHub"
+	case g.Gone != nil:
+		out.Note = "It was " + *g.Gone + " at GitHub"
+	case g.State == "closed" && !done && g.Refused != nil:
+		out.Note = "It was closed at GitHub, but could not be finished here: " + *g.Refused
+	case g.State == "closed" && !done:
+		out.Note = "It was closed at GitHub, so ask whether there is still something to do"
+	}
+	return out
 }
 
 type relation struct {
@@ -259,7 +288,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		return nil, err
 	}
 	out := taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
-		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken}
+		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil)}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}
