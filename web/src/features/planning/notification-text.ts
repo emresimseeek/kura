@@ -11,6 +11,7 @@ const byKind: Record<string, MessageKey> = {
   "agent.assigned": "planning.inbox.assigned",
   "agent.approval_needed": "planning.inbox.approval",
   "agent.quiet": "planning.inbox.quiet",
+  "agent.asked": "planning.inbox.asked",
 };
 
 /** The title of the issue or page, or of a notice about the installation. */

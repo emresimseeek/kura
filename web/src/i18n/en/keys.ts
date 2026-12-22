@@ -136,6 +136,8 @@ export const keys = {
   "what.versions": "earlier versions of {itemOf}",
   "what.watching": "whether to watch {itemOf}",
   "what.comment": "a comment on {itemTo}",
+  "what.question": "a question on {itemTo}",
+  "what.answer": "an answer on {itemTo}",
   "what.comments": "the comments on {itemOf}",
   "what.aComment": "a comment on {itemOf}",
   "what.timeTo": "time to {itemTo}",

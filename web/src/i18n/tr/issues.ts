@@ -176,6 +176,9 @@ export const issues: Translation<typeof english> = {
   "agent.takeBack": "Geri al",
   "agent.takeBackHint": "Issue kimsede kalmaz ve yeniden başlamaya hazır olur.",
   "agent.lastSeen": "Son haber {when}",
+  "question.asks": "{name} soruyor ve cevap bekliyor",
+  "question.own": "Ya da kendi cümlenle",
+  "question.send": "Cevapla",
 
   // Drag and drop
   "drag.instructions":
@@ -419,6 +422,9 @@ export const issues: Translation<typeof english> = {
   "history.agentStarted": "{name} başlaması için çağrıldı",
   "history.agentWaiting": "{name} başlamak için onay bekliyor",
   "history.agentQuiet": "{name} sessiz kaldı",
+  "history.agentAsked": "{actor} bir soru sordu",
+  "history.agentAnswered": "{actor} agent'ın sorusunu cevapladı",
+  "history.agentWithdrew": "{actor} sorusunu geri aldı",
 
   // Board, sprint and backlog
   "board.add": "{status} sütununda yeni issue",

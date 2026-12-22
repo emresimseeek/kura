@@ -19,6 +19,8 @@ export const limits = {
   icon: 40,
   /** Each part of a handover note. */
   handoverPart: 2_000,
+  /** The answer to a question of an agent. */
+  answer: 4_000,
   /** The text of a project for its agents. */
   agentText: 4_000,
   bulkIssues: 500,

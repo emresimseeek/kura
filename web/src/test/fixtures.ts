@@ -207,6 +207,7 @@ export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
     seconds_taken: null,
     handover: null,
     handover_count: 0,
+    question: null,
     ...values,
   };
 }

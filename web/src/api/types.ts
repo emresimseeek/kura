@@ -677,6 +677,30 @@ export interface IssueDetail extends Issue {
   /** The newest note. */
   handover: Handover | null;
   handover_count: number;
+  /** The newest one, whatever became of it. */
+  question: Question | null;
+}
+
+/** What the agent of an issue needs to know from a person. While it is open the agent waits. */
+export interface Question {
+  id: string;
+  issue_id: string;
+  asked_by: string | null;
+  /** The agent in an imported file, when asked_by is null. */
+  imported_name: string | null;
+  body: string;
+  explanation: string;
+  /** Two to four ready answers. */
+  options: string[];
+  /** Closed ones had no answer when the issue was finished or taken back. */
+  state: "open" | "answered" | "withdrawn" | "closed";
+  answer: string | null;
+  answered_by: string | null;
+  answered_name: string | null;
+  /** The answer in the thread. */
+  comment_id: string | null;
+  created_at: number;
+  closed_at: number | null;
 }
 
 /** What somebody leaves for whoever goes on. At least one part has a text. */

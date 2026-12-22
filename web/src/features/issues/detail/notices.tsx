@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { formatRelative } from "@/lib/format";
 import type { Lookup } from "../lookup";
+import { OpenQuestion, OpenQuestionSkeleton } from "./question";
 
 function Notice({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
@@ -26,10 +27,12 @@ interface NoticesProps {
   issue: IssueDetail;
   project: ProjectDetail;
   lookup: Lookup;
+  /** False while only what a list knows of the issue is there. */
+  complete: boolean;
 }
 
 /** What stands in the way of working on the issue, with the button that changes it. */
-export function Notices({ issue, project, lookup }: NoticesProps) {
+export function Notices({ issue, project, lookup, complete }: NoticesProps) {
   const restore = useRestoreIssue();
   const update = useUpdateIssue();
   const writable = canWriteProject(project);
@@ -68,7 +71,13 @@ export function Notices({ issue, project, lookup }: NoticesProps) {
           )}
         </Notice>
       )}
-      {issue.agent_state && <AgentNotice issue={issue} lookup={lookup} writable={writable} />}
+      {issue.question?.state === "open" ? (
+        <OpenQuestion question={issue.question} lookup={lookup} writable={writable} />
+      ) : issue.agent_state === "waiting" && !complete ? (
+        <OpenQuestionSkeleton />
+      ) : (
+        issue.agent_state && <AgentNotice issue={issue} lookup={lookup} writable={writable} />
+      )}
     </>
   );
 }
@@ -77,7 +86,7 @@ function AgentNotice({
   issue,
   lookup,
   writable,
-}: Omit<NoticesProps, "project"> & { writable: boolean }) {
+}: Omit<NoticesProps, "project" | "complete"> & { writable: boolean }) {
   const account = useAccount();
   const members = useMembers(lookup.workspaceId).data;
   const agent = members?.find((member) => member.user.id === issue.assignee_id)?.user;

@@ -168,6 +168,7 @@ export function patchFromAnswer(answer: Issue | IssueDetail): Patch {
     seconds_taken,
     handover,
     handover_count,
+    question,
     ...issue
   } = answer;
   const detail = {
@@ -184,6 +185,7 @@ export function patchFromAnswer(answer: Issue | IssueDetail): Patch {
     seconds_taken,
     handover,
     handover_count,
+    question,
   };
   return { id: answer.id, issue, detail };
 }

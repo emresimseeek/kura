@@ -56,6 +56,7 @@ import type {
   PinnedFilter,
   ProjectDetail,
   ProjectLink,
+  Question,
   SavedFilter,
   StoredFile,
   TimeEntry,
@@ -297,6 +298,7 @@ function fromLists(
     seconds_taken: null,
     handover: null,
     handover_count: 0,
+    question: null,
     ...found,
     parent: parent || null,
   };
@@ -534,6 +536,13 @@ export function useAgentAction() {
     completed<IssueInput, Issue>({ kind: "issue", id }, (filled) =>
       afterFilling(id, filled, () => api.post<Issue>(`/issues/${id}/agent/${action}`)),
     ),
+  );
+}
+
+/** Answers the question of an agent, which then goes on. The answer becomes a comment too. */
+export function useAnswerQuestion() {
+  return useIssueAction(({ id, answer }: { id: string; answer: string }) =>
+    api.post<Question>(`/questions/${id}/answer`, { answer }),
   );
 }
 

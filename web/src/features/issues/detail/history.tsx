@@ -207,6 +207,12 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return t("issues.history.agentWaiting", { name: person(event.new_value ?? "") });
       case "agent.quiet":
         return t("issues.history.agentQuiet", { name: person(event.new_value ?? "") });
+      case "agent.asked":
+        return t("issues.history.agentAsked", { actor });
+      case "agent.answered":
+        return t("issues.history.agentAnswered", { actor });
+      case "agent.withdrew":
+        return t("issues.history.agentWithdrew", { actor });
       default:
         return null;
     }

@@ -134,6 +134,8 @@ export const keys: Translation<typeof english> = {
   "what.versions": "{itemOf} önceki sürümlerini",
   "what.watching": "{itemOf} takibini",
   "what.comment": "{itemTo} yorum",
+  "what.question": "{itemTo} soru",
+  "what.answer": "{itemTo} cevap",
   "what.comments": "{itemOf} yorumlarını",
   "what.aComment": "{itemOf} bir yorumunu",
   "what.timeTo": "{itemTo} süre",

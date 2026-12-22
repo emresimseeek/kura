@@ -133,6 +133,12 @@ export function useActivityText(workspaceId: string): (event: HistoryEvent) => s
         return t("planning.activity.approval", { name: person(event.new_value) });
       case "agent.quiet":
         return t("planning.activity.quiet", { name: person(event.new_value) });
+      case "agent.asked":
+        return t("planning.activity.asked", { actor });
+      case "agent.answered":
+        return t("planning.activity.answered", { actor });
+      case "agent.withdrew":
+        return t("planning.activity.withdrew", { actor });
       default:
         return t("planning.activity.changed", { actor });
     }

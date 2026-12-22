@@ -104,7 +104,7 @@ function Loaded({
       {...surfaceOf(page ? issue.id : undefined)}
       head={
         <>
-          <Notices issue={issue} project={project} lookup={lookup} />
+          <Notices issue={issue} project={project} lookup={lookup} complete={complete} />
           <TitleField issue={issue} texts={texts} editable={editable} />
           <StandardCheck
             issue={issue}

@@ -176,6 +176,9 @@ export const issues = {
   "agent.takeBack": "Take back",
   "agent.takeBackHint": "Nobody has it then, and it is ready to start.",
   "agent.lastSeen": "Last heard of {when}",
+  "question.asks": "{name} asks and waits for an answer",
+  "question.own": "Or in your own words",
+  "question.send": "Answer",
 
   // Drag and drop
   "drag.instructions":
@@ -450,6 +453,9 @@ export const issues = {
   "history.agentStarted": "{name} was asked to start",
   "history.agentWaiting": "{name} waits for approval to start",
   "history.agentQuiet": "{name} has gone quiet",
+  "history.agentAsked": "{actor} asked a question",
+  "history.agentAnswered": "{actor} answered the question of the agent",
+  "history.agentWithdrew": "{actor} took the question back",
 
   // Board, sprint and backlog
   "board.add": "New issue in {status}",
