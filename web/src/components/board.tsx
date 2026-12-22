@@ -19,8 +19,14 @@ export const boardClass =
 /** The surface of a column or, with lanes, of a cell. */
 export const columnClass = "min-h-0 min-w-0 rounded-lg bg-muted/50";
 
+/**
+ * The free room at both sides of a column: 8 px, or more where a scroll bar takes room and has to
+ * fit into it. --scrollbar is its width.
+ */
+export const columnSides = "px-[max(0.5rem,calc(var(--scrollbar,0px)+1px))]";
+
 /** The room around the cards of a column. The upper 4 px lie below the end of its heading. */
-export const cardsClass = "px-2 pt-1";
+export const cardsClass = `${columnSides} pt-1`;
 
 /** The heading of a column, which stays while its cards scroll. */
 export function ColumnHeading({
@@ -36,7 +42,7 @@ export function ColumnHeading({
   children?: ReactNode;
 }) {
   return (
-    <div className={cn("flex h-9 min-w-0 shrink-0 items-center gap-2 px-2", className)}>
+    <div className={cn("flex h-9 min-w-0 shrink-0 items-center gap-2", columnSides, className)}>
       <StatusIcon status={status} decorative />
       <h2 className="truncate font-medium">{status.name}</h2>
       <span className="text-muted-foreground text-xs tabular-nums">{formatNumber(count)}</span>

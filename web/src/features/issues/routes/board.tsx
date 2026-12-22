@@ -18,6 +18,7 @@ import {
   ColumnHeading,
   cardsClass,
   columnClass,
+  columnSides,
 } from "@/components/board";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -621,7 +622,7 @@ function BoardCell({ id, itemProps, head, scrolls = true, ...cell }: BoardCellPr
         "data-over:ring-2 data-over:ring-ring",
         !head && "min-h-20",
         !head && !allowed && "opacity-40",
-        !scrolls && "p-2",
+        !scrolls && ["py-2", columnSides],
       )}
       scrollerClassName={cn(
         head
@@ -630,7 +631,9 @@ function BoardCell({ id, itemProps, head, scrolls = true, ...cell }: BoardCellPr
             "scroll-py-2 overscroll-auto",
         head && !allowed && "opacity-40",
       )}
-      contentClassName={head ? cn(cardsClass, "pb-[max(0.5rem,var(--bar))]") : "p-2"}
+      contentClassName={
+        head ? cn(cardsClass, "pb-[max(0.5rem,var(--bar))]") : cn(columnSides, "py-2")
+      }
     />
   );
 }

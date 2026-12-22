@@ -36,6 +36,7 @@ import { createPortal } from "react-dom";
 import type { Issue } from "@/api/types";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
+import { scrollbarWidth } from "@/lib/scrollbar";
 import { cn } from "@/lib/utils";
 import { followIssue } from "./actions/current";
 import { holdTolerance } from "./actions/item-menu";
@@ -719,17 +720,6 @@ export function DragArea({
       )}
     </DndContext>
   );
-}
-
-/** The room that a box keeps free for its scroll bar, or 0 where it lies above the content. */
-function scrollbarWidth(): number {
-  const probe = document.createElement("div");
-  probe.style.cssText =
-    "position: absolute; width: 5rem; overflow-y: auto; scrollbar-gutter: stable";
-  document.body.append(probe);
-  const width = probe.offsetWidth - probe.clientWidth;
-  probe.remove();
-  return width;
 }
 
 /**

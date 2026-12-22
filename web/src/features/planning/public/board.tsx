@@ -1,4 +1,5 @@
 import { CalendarDays } from "lucide-react";
+import { type CSSProperties, useState } from "react";
 import type { PublicIssue, PublicProject } from "@/api/types";
 import {
   boardClass,
@@ -11,6 +12,7 @@ import { IssueTypeIcon, PriorityIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
+import { scrollbarWidth } from "@/lib/scrollbar";
 import { cn } from "@/lib/utils";
 import { groupBy } from "../group";
 import { VirtualList } from "../virtual-list";
@@ -25,9 +27,13 @@ interface PublicViewProps {
 
 /** The same columns and cards as on the board of the project, only to read. */
 export function PublicBoard({ project, issues, lookup }: PublicViewProps) {
+  const [scrollbar] = useState(scrollbarWidth);
   const columns = groupBy(issues, (issue) => issue.status_id);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]">
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]"
+      style={{ "--scrollbar": `${scrollbar}px` } as CSSProperties}
+    >
       <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-contain">
         <div className={boardClass} style={boardColumns(project.statuses.length)}>
           {project.statuses.map((status) => {

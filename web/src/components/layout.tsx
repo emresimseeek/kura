@@ -29,7 +29,7 @@ interface ScrollAreaProps {
    * is full of links or buttons that take the focus themselves.
    */
   tabIndex?: number;
-  /** Leaves room for the bar of selected issues, which lies above the end of a list. */
+  /** Leaves room for the bar of selected issues above the end of a list. Narrow, it has two lines. */
   belowBar?: boolean;
   children?: ReactNode;
 }
@@ -49,14 +49,14 @@ export function ScrollArea({ ref, className, tabIndex = 0, belowBar, children }:
         tabIndex={tabIndex}
         className={cn(
           "relative flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain rounded-none focus-visible:ring-inset",
-          belowBar && "scroll-pb-16",
+          belowBar && "scroll-pb-16 @max-3xl:scroll-pb-27",
         )}
       >
         {/* At least as high as the area, so that an empty state stands in its middle. */}
         <div
           className={cn(
             "beside-scrollbar flex shrink-0 grow flex-col",
-            belowBar && "pb-16",
+            belowBar && "pb-16 @max-3xl:pb-27",
             className,
           )}
         >

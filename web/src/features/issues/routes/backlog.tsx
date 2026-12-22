@@ -237,9 +237,9 @@ function Backlog({
             <CardFace {...itemProps(issue)} />
           </div>
         )}
-        className="scroll-pt-9 scroll-pb-16 overflow-x-hidden"
+        className="scroll-pt-9 scroll-pb-16 @max-3xl:scroll-pb-27 overflow-x-hidden"
       >
-        <div className="beside-scrollbar pb-16">
+        <div className="beside-scrollbar pb-16 @max-3xl:pb-27">
           {sections.map((section, row) => (
             <section key={section.id} aria-label={nameOf(section.id)}>
               <SectionHeading
