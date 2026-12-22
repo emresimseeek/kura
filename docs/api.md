@@ -686,7 +686,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   need write, and otherwise work like bulk: each issue on its own, with transitions, standards and history.
 - `similar` has up to three open issues of the project whose title is close to a new one, the closest first. It is a hint
   while somebody writes, and nothing is refused because of it. Two words in common make a good part of one of the titles, or one
-  that hardly any other issue has. Words count as the same when they begin alike, so `page` finds `pages` and `sayfa` finds
+  that hardly any other issue has. A word counts less the more open issues have it, and words such as `add` or `fix` next to nothing, so
+  `Fix the login page` and `Fix the settings page` are not similar. Words count as the same when they begin alike, so `page` finds `pages` and `sayfa` finds
   `sayfası`; accents, dotted and dotless i and words such as `the` do not matter. Titles with different numbers are not similar.
   `except` is the ID of an issue to leave out.
 - `close: true` with the kind `duplicates` or `duplicated_by` also finishes the duplicate, in the same step: with the first `done`
