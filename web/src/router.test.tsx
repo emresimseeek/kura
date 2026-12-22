@@ -23,6 +23,12 @@ const signedIn = {
   "GET /projects/project-1": makeProjectDetail(),
 };
 
+/** The sidebar of the workspace, not the one that stands while it loads. */
+async function findSidebar() {
+  await screen.findByRole("button", { name: /^Switch workspace/ });
+  return screen.getByRole("navigation", { name: "Main navigation" });
+}
+
 describe("guards", () => {
   it("lead to setup on a new server, and only there", async () => {
     mockApi({ "GET /instance": { ...instance, needs_setup: true } });
@@ -48,7 +54,7 @@ describe("guards", () => {
   it("return to sign-in when the session ends", async () => {
     const calls = mockApi(signedIn);
     const { router, queryClient } = renderApp("/w/acme/inbox");
-    await screen.findByRole("navigation", { name: "Main navigation" });
+    await findSidebar();
     expect(calls.length).toBeGreaterThan(0);
     mockApi({
       "GET /instance": instance,
@@ -76,11 +82,23 @@ describe("guards", () => {
   });
 });
 
+describe("a screen that loads", () => {
+  it("looks like itself from the first moment", async () => {
+    // The workspaces never come.
+    mockApi({ ...signedIn, "GET /workspaces": () => new Promise(() => {}) });
+    renderApp("/w/acme/inbox");
+    expect(await screen.findByRole("heading", { level: 1, name: "Inbox" })).toBeInTheDocument();
+    const sidebar = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(within(sidebar).getByRole("link", { name: "My issues" })).toBeInTheDocument();
+    expect(screen.getAllByRole("status", { name: "Loading" })).not.toHaveLength(0);
+  });
+});
+
 describe("shell", () => {
   it("opens the last workspace and lists projects without archived ones", async () => {
     mockApi(signedIn);
     const { router } = renderApp("/");
-    const sidebar = await screen.findByRole("navigation", { name: "Main navigation" });
+    const sidebar = await findSidebar();
     expect(router.state.location.pathname).toBe("/w/acme");
     expect(await within(sidebar).findByRole("link", { name: "Website" })).toBeInTheDocument();
     expect(within(sidebar).queryByText("Old site")).not.toBeInTheDocument();
@@ -107,9 +125,8 @@ describe("shell", () => {
   it("shows the four groups of settings to an administrator", async () => {
     mockApi({ ...signedIn, "GET /me": makeAccount({ is_admin: true }) });
     renderApp("/settings/w/acme/p/WEB/fields");
-    const menu = await screen.findByRole("navigation", { name: "Settings menu" });
     for (const name of ["Account", "Workspace", "Project", "Administration"]) {
-      expect(await within(menu).findByRole("region", { name })).toBeInTheDocument();
+      expect(await screen.findByRole("region", { name })).toBeInTheDocument();
     }
     expect(
       await screen.findByRole("heading", { level: 1, name: "Custom fields" }),
@@ -126,12 +143,15 @@ describe("shell", () => {
   it("expands the open project and shows sprints only when they are on", async () => {
     mockApi(signedIn);
     renderApp("/w/acme/p/web/list");
-    const sidebar = await screen.findByRole("navigation", { name: "Main navigation" });
+    const sidebar = await findSidebar();
     const list = await within(sidebar).findByRole("link", { name: "List" });
     expect(list).toHaveAttribute("aria-current", "page");
     expect(within(sidebar).queryByRole("link", { name: "Sprints" })).not.toBeInTheDocument();
-    const breadcrumb = await screen.findByRole("navigation", { name: "Breadcrumb" });
-    expect(breadcrumb).toHaveTextContent("WebsiteList");
+    await waitFor(() =>
+      expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent(
+        "WebsiteList",
+      ),
+    );
   });
 
   it("creates a project and opens its board", async () => {
@@ -141,7 +161,7 @@ describe("shell", () => {
       "POST /workspaces/workspace-1/projects": created,
     });
     const { router } = renderApp("/w/acme");
-    const sidebar = await screen.findByRole("navigation", { name: "Main navigation" });
+    const sidebar = await findSidebar();
     const user = userEvent.setup();
     await user.click(within(sidebar).getByRole("button", { name: "New project" }));
     await user.click(screen.getByRole("button", { name: "Create project" }));

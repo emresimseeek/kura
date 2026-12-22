@@ -34,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useProject, useWorkspace } from "@/features/shell";
+import { useRemember } from "@/hooks/use-remember";
 import { t } from "@/i18n";
 import { formatDay, parseDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -64,6 +65,7 @@ import {
   type LaneBy,
   projectSorts,
   type Sort,
+  sprintBefore,
 } from "../views";
 import { ArchiveDoneDialog } from "../whole-status";
 
@@ -88,6 +90,10 @@ export default function BoardRoute() {
   const sort = known(boardSort.use(), projectSorts);
   const sprints = useSprints(project.sprints_enabled ? project.id : undefined);
   const active = sprints.data?.find((sprint) => sprint.state === "active");
+
+  const sprintsKnown = !project.sprints_enabled || sprints.data !== undefined;
+  const address = `${workspace.slug}/${project.key}`;
+  useRemember(sprintBefore, address, sprintsKnown ? active !== undefined : undefined);
 
   const query = boardQuery(project, filters, sort);
   const hasBoard = !project.sprints_enabled || active !== undefined;
@@ -167,7 +173,7 @@ export default function BoardRoute() {
       }
     >
       {active && <SprintBar sprint={active} today={lookup.today} />}
-      {project.sprints_enabled && sprints.isPending && <SprintBarSkeleton />}
+      {project.sprints_enabled && sprints.isPending && <SprintBarSkeleton project={project} />}
       {content}
     </IssueScreen>
   );

@@ -1,12 +1,13 @@
 import { Link, useLocation, useSearch } from "@tanstack/react-router";
 import { Bookmark, Pencil } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { usePinnedFilters } from "@/api/issues";
 import { useProjects } from "@/api/projects";
 import type { PinnedFilter, Project } from "@/api/types";
 import { IconButton } from "@/components/icon-button";
 import { ProjectIcon } from "@/components/project-icon";
 import { filterText, pinnedFilters } from "@/features/issues/filter-values";
+import { useRemember } from "@/hooks/use-remember";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { PinnedSkeleton, pinnedBefore, projectsHead } from "./main-nav";
@@ -55,13 +56,7 @@ export function PinnedList() {
   const projects = useProjects(id);
   const pins = usePins();
   const [editing, setEditing] = useState(false);
-  const count = filters.data && projects.data ? pins.length : undefined;
-  useEffect(() => {
-    const before = pinnedBefore.get();
-    if (count !== undefined && count !== (before[slug] ?? 0)) {
-      pinnedBefore.set({ ...before, [slug]: count });
-    }
-  }, [slug, count]);
+  useRemember(pinnedBefore, slug, filters.data && projects.data ? pins.length : undefined);
   if (filters.isPending || projects.isPending) return <PinnedSkeleton slug={slug} />;
   if (pins.length === 0 && !editing) return null;
 

@@ -38,6 +38,9 @@ export const ownGroupings = ["category", "project", "priority", "due", "none"] a
 export const boardLanes = ["none", "epic", "assignee", "priority"] as const;
 export type LaneBy = (typeof boardLanes)[number];
 
+/** Whether the board had an active sprint last time, by the address of the project. */
+export const sprintBefore = persisted<Record<string, boolean>>("board-sprint", {});
+
 export const listGroup = persisted<string>("list-group", "none");
 export const listNested = persisted("list-nested", true);
 export const allGroupings = ["project", "category", "assignee", "due", "none"] as const;

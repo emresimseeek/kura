@@ -1,4 +1,4 @@
-import { useSearch } from "@tanstack/react-router";
+import { useParams, useSearch } from "@tanstack/react-router";
 import {
   Bell,
   Bookmark,
@@ -87,6 +87,7 @@ import {
   ownGroup,
   ownGroupings,
   ownWithout,
+  sprintBefore,
 } from "./views";
 
 const nothing = () => {};
@@ -484,8 +485,11 @@ export function BoardSkeleton({
   );
 }
 
-/** The line of the active sprint. */
-export function SprintBarSkeleton() {
+/** The line of the active sprint, if the board had one last time or can have one. */
+export function SprintBarSkeleton({ project }: { project?: Project }) {
+  const { slug, projectKey } = useParams({ strict: false });
+  const before = sprintBefore.use()[`${slug}/${projectKey}`];
+  if (!(before ?? project?.sprints_enabled)) return null;
   return (
     <ViewLine>
       <Waiting className="flex items-center gap-3">
@@ -507,7 +511,7 @@ export function BoardScreenSkeleton() {
         <IssueToolbarSkeleton project={project} without={project ? boardWithout(project) : []} />
       }
     >
-      {project?.sprints_enabled && <SprintBarSkeleton />}
+      <SprintBarSkeleton project={project} />
       <BoardSkeleton project={project} create={canWrite} />
     </IssueScreenSkeleton>
   );

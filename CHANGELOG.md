@@ -53,6 +53,9 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- While a screen loads it already looks like itself. The title, the tools, and the headings of columns
+  and days stand at once, only what is not known yet is grey, and nothing moves when the data comes. A
+  short wait shows no grey at all.
 - Reports show in a project only while it uses sprints, because they are about them.
 
 ### Fixed
