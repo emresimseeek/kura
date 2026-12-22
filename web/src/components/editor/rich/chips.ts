@@ -78,9 +78,11 @@ export const IssueChips = Extension.create({
         if (!transactions.some((one) => one.docChanged) || !selection.empty) return null;
         const { $from, from } = selection;
         const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "\ufffc");
-        return /(?<![#A-Z0-9])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\u00a0$/.test(before)
-          ? tr.insertText(" ", from - 1, from)
-          : null;
+        // Firefox does it one letter later.
+        const found = /(?<![#A-Z0-9])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\u00a0(\S?)$/.exec(before);
+        if (!found) return null;
+        const end = from - (found[1]?.length ?? 0);
+        return tr.insertText(" ", end - 1, end);
       },
     }),
   ],
