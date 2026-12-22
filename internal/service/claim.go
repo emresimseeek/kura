@@ -78,7 +78,8 @@ func (s *Service) ClaimIssue(ctx context.Context, a Actor, ref string, in ClaimI
 const maxClaims = 50
 
 // ClaimNext takes the issue of a project that is ready and comes first: by
-// priority, then due date, then place.
+// priority, then due date, then place. When only its due date stands in the way,
+// the caller hears that at once instead of getting less urgent work.
 func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in ClaimInput) (Claim, error) {
 	q := s.DB.Q()
 	acc, err := s.project(ctx, q, a, projectID, canWrite)
@@ -87,6 +88,11 @@ func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in C
 	}
 	if a.Kind == "agent" && acc.Project.AgentApproval {
 		return Claim{}, errApproval
+	}
+	if deref(in.DueDate) != "" {
+		if err := date("Due date", *in.DueDate); err != nil {
+			return Claim{}, err
+		}
 	}
 	visible, err := s.visibleProjects(ctx, q, a, acc.Project.WorkspaceID)
 	if err != nil {
@@ -103,8 +109,11 @@ func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in C
 			again.in("i.id", tried)
 			f.add("NOT "+again.String(), again.args...)
 		}
-		var id string
-		err := q.Get(ctx, &id, `SELECT i.id FROM issues i WHERE `+f.String()+` ORDER BY `+urgency+` DESC,
+		var next struct {
+			ID     string `db:"id"`
+			Number int64  `db:"number"`
+		}
+		err := q.Get(ctx, &next, `SELECT i.id, i.number FROM issues i WHERE `+f.String()+` ORDER BY `+urgency+` DESC,
 			CASE WHEN i.due_date IS NULL THEN 1 ELSE 0 END, i.due_date, i.rank, i.id LIMIT 1`, f.args...)
 		if store.NotFound(err) {
 			break
@@ -112,13 +121,18 @@ func (s *Service) ClaimNext(ctx context.Context, a Actor, projectID string, in C
 		if err != nil {
 			return Claim{}, err
 		}
-		tried = append(tried, id)
-		_, _, err = s.claim(ctx, a, id, in, true)
+		tried = append(tried, next.ID)
+		_, _, err = s.claim(ctx, a, next.ID, in, true)
 		if err == nil {
-			d, err := s.Issue(ctx, a, id)
+			d, err := s.Issue(ctx, a, next.ID)
 			return Claim{Issue: d}, err
 		}
-		if status, _, _ := StatusOf(err); status != http.StatusConflict && status != http.StatusUnprocessableEntity && !errors.Is(err, errNotFound) {
+		status, code, message := StatusOf(err)
+		// Nothing but the date of the request can be invalid in a claim.
+		if onlyDue(err) || (code == "invalid" && deref(in.DueDate) != "") {
+			return Claim{}, &Error{status, code, issueKey(acc.Project.Key, next.Number) + ": " + message, MissingOf(err)}
+		}
+		if status != http.StatusConflict && status != http.StatusUnprocessableEntity && !errors.Is(err, errNotFound) {
 			return Claim{}, err
 		}
 		if !errors.Is(err, errTaken) && !errors.Is(err, errNotFound) && refused == nil {
@@ -185,12 +199,20 @@ func (s *Service) claim(ctx context.Context, a Actor, ref string, with ClaimInpu
 		if is.DueDate == nil {
 			in.DueDate = with.DueDate
 		}
+		if category != inProgress {
+			status, err := startStatus(ctx, q, acc, is.StatusID)
+			if err != nil {
+				return err
+			}
+			in.StatusID = optional(status)
+		}
 		if mine && is.begunBy(a, category) {
 			quiet := deref(is.AgentState) == agentQuiet
 			if held, err = is.heldBefore(ctx, q, a); err != nil {
 				return err
 			}
-			if in.DueDate != nil {
+			// An agent can have worked on it, or written a comment, without starting it.
+			if in.DueDate != nil || in.StatusID != nil {
 				if err := s.changeIssue(ctx, q, a, acc, &is, in); err != nil {
 					return err
 				}
@@ -204,13 +226,6 @@ func (s *Service) claim(ctx context.Context, a Actor, ref string, with ClaimInpu
 				return err
 			}
 			return s.announce(ctx, q, a, issueEvent(acc.Project, is.ID, "issue.updated"))
-		}
-		if category != "in_progress" {
-			status, err := startStatus(ctx, q, acc, is.StatusID)
-			if err != nil {
-				return err
-			}
-			in.StatusID = optional(status)
 		}
 		return s.changeIssue(ctx, q, a, acc, &is, in)
 	})

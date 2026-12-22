@@ -94,6 +94,51 @@ func TestClaimNext(t *testing.T) {
 	})
 }
 
+// Only the due date is missing: the agent hears of which issue instead of getting
+// less urgent work.
+func TestClaimNextAsksForDueDate(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.at("2027-03-01T12:00:00Z")
+		bot := e.agent(e.owner, "Bot")
+		first := e.issue("First", IssueInput{Priority: ptr("urgent")})
+		second := e.issue("Second", IssueInput{DueDate: ptr("2027-03-05")})
+		e.aged()
+		must(e.RequireDates(ctx, e.owner, e.p.ID, true))(t)
+
+		err := skip(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{}))
+		if e.lacks(err, "due_date"); !strings.HasPrefix(err.Error(), first.Key+": ") {
+			t.Errorf("%q does not name the issue", err)
+		}
+		e.refused(skip(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{DueDate: ptr("2027-02-28")})), "invalid")
+		e.refused(skip(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{DueDate: ptr("tomorrow")})), "invalid")
+		if e.load(first.ID).AssigneeID != nil || e.load(second.ID).AssigneeID != nil {
+			t.Error("a refused claim took an issue")
+		}
+		c := must(e.ClaimNext(ctx, bot, e.p.ID, ClaimInput{DueDate: ptr("2027-03-02")}))(t)
+		if c.Issue.ID != first.ID || deref(c.Issue.StartDate) != "2027-03-01" || deref(c.Issue.DueDate) != "2027-03-02" {
+			t.Errorf("claimed %s from %v to %v", c.Issue.Key, c.Issue.StartDate, c.Issue.DueDate)
+		}
+	})
+}
+
+// A comment makes an agent look busy, but only the claim starts the issue.
+func TestClaimAfterComment(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("Work", IssueInput{AssigneeID: &bot.UserID})
+		must(e.AddComment(ctx, bot, is.ID, "", "I will look at it", ""))(t)
+		if got := e.state(is.ID); got != agentWorking {
+			t.Fatalf("after a comment the agent is %s", got)
+		}
+		c := must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		if c.AlreadyHeld == nil || c.Issue.StatusID != e.p.status("In Progress") || c.Issue.StartDate == nil {
+			t.Errorf("the claim left it in %s, held %+v", c.Issue.StatusID, c.AlreadyHeld)
+		}
+	})
+}
+
 // Whatever the order, each of many claims at once gets an issue of its own.
 func TestClaimsAtOnce(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

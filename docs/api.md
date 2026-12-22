@@ -698,9 +698,12 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   `in_progress` that the transitions allow, in one step, so that of two calls at once only one gets
   the issue. That of a project takes the issue that is `ready` and first by priority, due date and
   `rank`, or answers 409 `none_ready`. `due_date` is set where the issue has none.
+  When the first one lacks nothing but a due date that the key has to give, or cannot have the given one, the
+  answer is 422 and `detail` begins with its key.
   - An issue that somebody else has is 409 `held`, with their name and since when in `detail`. One
     that the caller's account already works on is no error: `already_held` says since when and
-    through which key, because another session of the same account can be at it.
+    through which key, because another session of the same account can be at it. If it is not in
+    progress yet, it is now.
   - In a project with `agent_approval` an agent can claim only what was approved for it, otherwise
     409 `approval_needed`. A claim of a finished or archived issue is 409 `wrong_state`.
 - `agent_seen_at` is the agent's last sign of life: any call through one of its keys that reads or
