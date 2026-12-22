@@ -16,7 +16,8 @@ import { cn } from "@/lib/utils";
  * SplitPage and SettingsPage bring theirs along. At most one area scrolls where they would lie above
  * each other, and content has the gutter above and below it too.
  *
- * e2e/layout.spec.ts measures all of this. An element with data-edges sets the edges with its padding.
+ * e2e/look.ts measures all of this on every screen. An element with data-edges sets the edges with
+ * its padding.
  */
 
 interface ScrollAreaProps {

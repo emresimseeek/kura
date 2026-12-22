@@ -32,6 +32,7 @@ export const forms: { name: string; tag: string[]; sizes: [Size, ...Size[]] }[] 
 /**
  * Opens an address and says for every size where the window scrolls, a panel is off, or something
  * misses the edges that all share. A mistake in one size does not hide those in the others.
+ * Screens without a content area, such as the one to sign in, have no such edges to compare.
  * A layout is the same on every database, so on PostgreSQL the screen only has to open.
  */
 export async function look(
