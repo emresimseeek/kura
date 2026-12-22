@@ -54,9 +54,10 @@ export default function IssuePanel({
         {...surfaceOf(issue?.id)}
         tabIndex={-1}
         aria-label={t("issues.panel.label", { key: issue?.key ?? issueRef })}
-        // As wide as its content needs for a gutter of 24 px, and its own line.
-        // From 1400 px on it takes a place of its own beside the screen, below that it lies above it.
-        className="content-area fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l bg-background shadow-lg focus-visible:ring-0 md:w-[calc(36rem+1px)] min-[1400px]:static min-[1400px]:z-auto min-[1400px]:shrink-0 min-[1400px]:shadow-none"
+        // As wide as its content needs for a gutter of 24 px, and its own lines.
+        // From 1420 px on it takes a place of its own beside the screen, where it leaves that enough
+        // for its medium layout. Below that it lies above it, and on a phone it fills the window.
+        className="panel content-area fixed inset-y-(--frame) right-(--frame) z-40 flex w-full flex-col shadow-lg focus-visible:ring-0 md:w-[calc(36rem+2px)] min-[1420px]:static min-[1420px]:z-auto min-[1420px]:shrink-0 min-[1420px]:shadow-none"
       >
         <div data-edges="" className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter)">
           {project && <ProjectIcon project={project} />}
@@ -85,9 +86,7 @@ export default function IssuePanel({
             </IconButton>
           </Actions>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-8">
-          <IssueView workspaceId={workspace.id} issueRef={issueRef} />
-        </div>
+        <IssueView workspaceId={workspace.id} issueRef={issueRef} />
       </aside>
     </SurfaceContext>
   );

@@ -6,6 +6,7 @@ import { FormError } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -66,45 +67,47 @@ function MoveForm({ page, onClose }: { page: PageNode; onClose: () => void }) {
   };
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <LabeledChoice
-        label={t("wiki.move.space")}
-        value={spaceId}
-        onChange={(value) => {
-          setSpaceId(value);
-          setParent(top);
-          setPosition(last);
-        }}
-        options={(spaces.data ?? []).map((space) => ({ value: space.id, label: space.name }))}
-      />
-      <LabeledChoice
-        label={t("wiki.move.parent")}
-        value={parent}
-        onChange={(value) => {
-          setParent(value);
-          setPosition(last);
-        }}
-        options={[
-          { value: top, label: t("wiki.move.topLevel") },
-          ...parents.map((item) => ({
-            value: item.page.id,
-            label: `${"– ".repeat(item.depth)}${item.page.title}`,
-          })),
-        ]}
-      />
-      <LabeledChoice
-        label={t("wiki.move.position")}
-        value={position}
-        onChange={setPosition}
-        options={[
-          { value: last, label: t("wiki.move.last") },
-          { value: first, label: t("wiki.move.first") },
-          ...siblings.map((item) => ({
-            value: item.id,
-            label: t("wiki.move.after", { title: item.title }),
-          })),
-        ]}
-      />
+    <form onSubmit={submit} className="contents">
+      <DialogBody>
+        <LabeledChoice
+          label={t("wiki.move.space")}
+          value={spaceId}
+          onChange={(value) => {
+            setSpaceId(value);
+            setParent(top);
+            setPosition(last);
+          }}
+          options={(spaces.data ?? []).map((space) => ({ value: space.id, label: space.name }))}
+        />
+        <LabeledChoice
+          label={t("wiki.move.parent")}
+          value={parent}
+          onChange={(value) => {
+            setParent(value);
+            setPosition(last);
+          }}
+          options={[
+            { value: top, label: t("wiki.move.topLevel") },
+            ...parents.map((item) => ({
+              value: item.page.id,
+              label: `${"– ".repeat(item.depth)}${item.page.title}`,
+            })),
+          ]}
+        />
+        <LabeledChoice
+          label={t("wiki.move.position")}
+          value={position}
+          onChange={setPosition}
+          options={[
+            { value: last, label: t("wiki.move.last") },
+            { value: first, label: t("wiki.move.first") },
+            ...siblings.map((item) => ({
+              value: item.id,
+              label: t("wiki.move.after", { title: item.title }),
+            })),
+          ]}
+        />
+      </DialogBody>
       <FormError error={spaces.error ?? pages.error ?? move.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>

@@ -27,7 +27,10 @@ interface FrameProps {
   children: ReactNode;
 }
 
-/** Sidebar, top bar and content. The workspace and the settings both use it. */
+/**
+ * Sidebar, top bar and content. The workspace and the settings both use it. The window is the surface
+ * of the sidebar, and the content lies on it as a panel with the same free room on all sides.
+ */
 export function Frame({ sidebar, aside, children }: FrameProps) {
   const open = sidebarOpen.use();
   const path = useLocation({ select: (location) => location.pathname });
@@ -46,7 +49,7 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
 
   return (
     <TopBarContext value={slots}>
-      <div className="flex h-full">
+      <div className="flex h-full gap-(--frame) bg-sidebar p-(--frame)">
         <a
           href="#content"
           className="sr-only z-50 bg-background px-3 py-2 focus:not-sr-only focus:absolute"
@@ -54,9 +57,8 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
           {t("common.nav.skip")}
         </a>
         {open && (
-          <div className="flex w-60 shrink-0 flex-col border-r bg-sidebar max-md:hidden">
-            {sidebar}
-          </div>
+          // Its rows bring the free room at both sides along, so its ends lie on the panel and the window.
+          <div className="-mx-(--frame) flex w-60 shrink-0 flex-col max-md:hidden">{sidebar}</div>
         )}
         <Sheet
           open={drawerPath === path}
@@ -70,7 +72,7 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
             {sidebar}
           </SheetContent>
         </Sheet>
-        <div className="content-area flex min-w-0 flex-1 flex-col">
+        <div className="panel content-area flex min-w-0 flex-1 flex-col">
           <header
             data-edges=""
             className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter)"
@@ -101,8 +103,8 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
           <main
             id="content"
             tabIndex={-1}
-            // Room below the last line, except where a screen fills the height and scrolls by itself.
-            className="min-h-0 flex-1 overflow-y-auto outline-none not-has-[>.h-full]:pb-8"
+            // A column that never scrolls: the fixed parts of a screen, then its ScrollArea.
+            className="relative flex min-h-0 flex-1 flex-col overflow-clip rounded-none outline-none"
           >
             {children}
           </main>

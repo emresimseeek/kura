@@ -18,3 +18,14 @@ export const screens = [
   ...under(`${settings}/p/APP`, "general access workflow transitions fields standards sprints"),
   ...under("/settings/admin", "overview users workspaces audit system settings webhooks"),
 ];
+
+/** Those for people without a session. */
+export const guestScreens = [
+  "/sign-in",
+  "/register",
+  "/forgot-password",
+  "/reset-password?token=none",
+  "/verify-email?token=none",
+  "/invite/none",
+  "/public/none",
+];

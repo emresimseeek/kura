@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -182,30 +183,32 @@ function SaveForm({
   };
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form onSubmit={submit} className="contents">
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>
           {t(edited ? "issues.saved.editDescription" : "issues.saved.saveDescription")}
         </DialogDescription>
       </DialogHeader>
-      <TextField
-        label={t("issues.saved.name")}
-        maxLength={limits.name}
-        value={name}
-        autoComplete="off"
-        description={!edited && existing && t("issues.saved.replaces", { name: existing.name })}
-        error={missing && !name.trim() ? t("common.required") : undefined}
-        onChange={(event) => setName(event.target.value)}
-      />
-      <div className="flex items-center gap-2">
-        <Checkbox
-          id={sharedId}
-          checked={shared}
-          onCheckedChange={(checked) => setShared(checked === true)}
+      <DialogBody>
+        <TextField
+          label={t("issues.saved.name")}
+          maxLength={limits.name}
+          value={name}
+          autoComplete="off"
+          description={!edited && existing && t("issues.saved.replaces", { name: existing.name })}
+          error={missing && !name.trim() ? t("common.required") : undefined}
+          onChange={(event) => setName(event.target.value)}
         />
-        <Label htmlFor={sharedId}>{t("issues.saved.share")}</Label>
-      </div>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id={sharedId}
+            checked={shared}
+            onCheckedChange={(checked) => setShared(checked === true)}
+          />
+          <Label htmlFor={sharedId}>{t("issues.saved.share")}</Label>
+        </div>
+      </DialogBody>
       <FormError error={save.error} />
       <DialogFooter>
         <Button type="submit" pending={save.isPending}>

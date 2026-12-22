@@ -17,6 +17,7 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -198,27 +199,29 @@ function TemplateForm({ workspaceId, projectId, canManage, template, onDone }: T
   };
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <div className="flex items-end gap-2 *:first:pull-start">
-        <IconPicker value={icon} onChange={setIcon} />
-        <div className="min-w-0 flex-1">
-          <TextField
-            label={t("wiki.templates.name")}
-            value={name}
-            maxLength={limits.name}
-            required
-            onChange={(event) => setName(event.target.value)}
-          />
+    <form onSubmit={submit} className="contents">
+      <DialogBody>
+        <div className="flex items-end gap-2 *:first:pull-start">
+          <IconPicker value={icon} onChange={setIcon} />
+          <div className="min-w-0 flex-1">
+            <TextField
+              label={t("wiki.templates.name")}
+              value={name}
+              maxLength={limits.name}
+              required
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
         </div>
-      </div>
-      <BodyField
-        label={t("wiki.templates.body")}
-        value={body}
-        onChange={setDraft}
-        onUpload={upload}
-        workspaceId={workspaceId}
-      />
-      {canManage && <RequiredSections body={body} required={required} onChange={setRequired} />}
+        <BodyField
+          label={t("wiki.templates.body")}
+          value={body}
+          onChange={setDraft}
+          onUpload={upload}
+          workspaceId={workspaceId}
+        />
+        {canManage && <RequiredSections body={body} required={required} onChange={setRequired} />}
+      </DialogBody>
       <FormError error={save.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={discard}>

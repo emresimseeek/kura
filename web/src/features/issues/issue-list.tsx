@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { type Ref, useImperativeHandle, useMemo, useState } from "react";
-import { GroupHeader } from "@/components/layout";
+import { GroupHeader, ScrollArea } from "@/components/layout";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import type { DragAreaHandle } from "./drag";
@@ -65,7 +65,7 @@ export function IssueList({
   };
 
   return (
-    <div ref={setScroller} className="min-h-0 flex-1 scroll-pb-16 overflow-y-auto pb-16">
+    <ScrollArea ref={setScroller} tabIndex={-1} belowBar>
       <ul aria-label={label} className="relative" style={{ height: virtualizer.getTotalSize() }}>
         {virtualizer.getVirtualItems().map((item) => {
           const row = rows[item.index];
@@ -94,7 +94,7 @@ export function IssueList({
           );
         })}
       </ul>
-    </div>
+    </ScrollArea>
   );
 }
 

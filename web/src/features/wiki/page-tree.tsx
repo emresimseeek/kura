@@ -18,6 +18,7 @@ import { useMovePage, usePages } from "@/api/wiki";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { ScrollArea } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -108,50 +109,52 @@ export function PageTree({ currentId }: { currentId?: string }) {
           </IconButton>
         )}
       </div>
-      <nav
-        aria-label={t("wiki.tree.title")}
-        data-edges=""
-        className="min-h-0 flex-1 overflow-y-auto px-(--gutter) pt-2 pb-6 *:[--gutter:0px]"
-      >
-        {pages.isPending && <ListSkeleton rows={6} className="divide-y-0" />}
-        {pages.isError && <ErrorState error={pages.error} onRetry={() => void pages.refetch()} />}
-        {pages.data && list.length === 0 && (
-          <EmptyState
-            title={t("wiki.tree.empty")}
-            description={t("wiki.tree.emptyDescription")}
-            action={
-              wiki.canWrite ? (
-                <Button variant="outline" onClick={() => setCreating(true)}>
-                  {t("wiki.page.create")}
-                </Button>
-              ) : undefined
-            }
-          />
-        )}
-        {filtered && list.length > 0 && incomplete.length === 0 && (
-          <p className="py-1 text-muted-foreground">{t("standards.filter.noPages")}</p>
-        )}
-        <DndContext
-          sensors={sensors}
-          collisionDetection={pointerWithin}
-          onDragMove={(event) => setTarget(allowed(String(event.active.id), dropTarget(event)))}
-          onDragCancel={() => setTarget(null)}
-          onDragEnd={drop}
+      <ScrollArea tabIndex={-1}>
+        <nav
+          aria-label={t("wiki.tree.title")}
+          data-edges=""
+          className="flex grow flex-col px-(--gutter) py-2 *:[--gutter:0px]"
         >
-          {/* The arrows stand on the edge, the fill of the open page 8 px outside. */}
-          <ul className="-mx-2 grid grid-cols-1 gap-px">
-            {tree.map((node) => (
-              <TreeItem
-                key={node.page.id}
-                node={node}
-                currentId={currentId}
-                openByDefault={openByDefault}
-                target={target}
-              />
-            ))}
-          </ul>
-        </DndContext>
-      </nav>
+          {pages.isPending && <ListSkeleton rows={6} className="divide-y-0" />}
+          {pages.isError && <ErrorState error={pages.error} onRetry={() => void pages.refetch()} />}
+          {pages.data && list.length === 0 && (
+            <EmptyState
+              title={t("wiki.tree.empty")}
+              description={t("wiki.tree.emptyDescription")}
+              action={
+                wiki.canWrite ? (
+                  <Button variant="outline" onClick={() => setCreating(true)}>
+                    {t("wiki.page.create")}
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
+          {filtered && list.length > 0 && incomplete.length === 0 && (
+            <p className="py-1 text-muted-foreground">{t("standards.filter.noPages")}</p>
+          )}
+          <DndContext
+            sensors={sensors}
+            collisionDetection={pointerWithin}
+            onDragMove={(event) => setTarget(allowed(String(event.active.id), dropTarget(event)))}
+            onDragCancel={() => setTarget(null)}
+            onDragEnd={drop}
+          >
+            {/* The arrows stand on the edge, the fill of the open page 8 px outside. */}
+            <ul className="-mx-2 grid grid-cols-1 gap-px">
+              {tree.map((node) => (
+                <TreeItem
+                  key={node.page.id}
+                  node={node}
+                  currentId={currentId}
+                  openByDefault={openByDefault}
+                  target={target}
+                />
+              ))}
+            </ul>
+          </DndContext>
+        </nav>
+      </ScrollArea>
       {(wiki.standardsOn || someArchived) && (
         <div data-edges="" className="grid shrink-0 gap-2 border-t px-(--gutter) py-2">
           {wiki.standardsOn && (

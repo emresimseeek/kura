@@ -1,5 +1,6 @@
 import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { SquareKanban } from "lucide-react";
+import type { ReactNode } from "react";
 import { isApiError } from "@/api/client";
 import { usePublicIssues, usePublicProject } from "@/api/public";
 import type { PublicProject } from "@/api/types";
@@ -26,7 +27,7 @@ export default function PublicProjectRoute() {
 
   if (project.data) return <Project project={project.data} />;
   return (
-    <main className="content-area h-full">
+    <Page>
       {project.isPending ? (
         <BoardSkeleton />
       ) : isApiError(project.error, "not_found") ? (
@@ -37,7 +38,16 @@ export default function PublicProjectRoute() {
       ) : (
         <ErrorState error={project.error} onRetry={() => void project.refetch()} />
       )}
-    </main>
+    </Page>
+  );
+}
+
+/** The same panel on the window as in the app, only without a sidebar. */
+function Page({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex h-full bg-sidebar p-(--frame)">
+      <main className="panel content-area flex min-w-0 flex-1 flex-col">{children}</main>
+    </div>
   );
 }
 
@@ -54,7 +64,7 @@ function Project({ project }: { project: PublicProject }) {
     void navigate({ to: route, params: { projectId: project.id }, search });
 
   return (
-    <main className="content-area flex h-full flex-col">
+    <Page>
       <header className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 border-b px-(--gutter) py-3 @xl:gap-x-6">
         <Logo className="h-5 @xl:row-span-2" />
         <h1 className="flex min-w-0 items-center gap-2 font-semibold text-lg tracking-tight">
@@ -101,6 +111,6 @@ function Project({ project }: { project: PublicProject }) {
           onClose={() => show({ view })}
         />
       )}
-    </main>
+    </Page>
   );
 }

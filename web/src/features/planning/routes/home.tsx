@@ -9,7 +9,7 @@ import { canWriteWorkspace } from "@/api/workspaces";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { PriorityIcon, StatusIcon } from "@/components/issue-icons";
-import { innerRowClass, Section } from "@/components/layout";
+import { innerRowClass, ScrollArea, Section } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -60,25 +60,27 @@ export default function HomeRoute() {
           )
         }
       />
-      {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
-      {!failed && noProjects && (
-        <EmptyState
-          icon={FolderKanban}
-          title={t("common.project.emptyTitle")}
-          description={t(
-            access.limited ? "common.project.emptyLimited" : "common.project.emptyDescription",
-          )}
-          action={
-            access.writeShared && (
-              <Button onClick={() => setCreating(true)}>
-                <Plus aria-hidden="true" />
-                {t("common.project.new")}
-              </Button>
-            )
-          }
-        />
-      )}
-      {!failed && !noProjects && <Overview data={projects.data && home.data} />}
+      <ScrollArea>
+        {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
+        {!failed && noProjects && (
+          <EmptyState
+            icon={FolderKanban}
+            title={t("common.project.emptyTitle")}
+            description={t(
+              access.limited ? "common.project.emptyLimited" : "common.project.emptyDescription",
+            )}
+            action={
+              access.writeShared && (
+                <Button onClick={() => setCreating(true)}>
+                  <Plus aria-hidden="true" />
+                  {t("common.project.new")}
+                </Button>
+              )
+            }
+          />
+        )}
+        {!failed && !noProjects && <Overview data={projects.data && home.data} />}
+      </ScrollArea>
       <CreateProjectDialog open={creating} onOpenChange={setCreating} />
     </>
   );
@@ -99,7 +101,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
   const describe = useActivityText(workspace.id);
 
   return (
-    <div className="grid grid-cols-1 gap-8 px-(--gutter) py-6 *:[--gutter:0px] @4xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+    <div className="grid grid-cols-1 gap-8 p-(--gutter) *:[--gutter:0px] @4xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div data-edges="" className={column}>
         <Section
           title={t("planning.home.week")}

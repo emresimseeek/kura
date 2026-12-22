@@ -16,6 +16,7 @@ import { FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { IssueTypeIcon } from "@/components/issue-icons";
 import { Actions, Section } from "@/components/layout";
+import { DialogBody } from "@/components/ui/dialog";
 import { useProject, useWorkspace } from "@/features/shell";
 import { noStandard, sectionKey } from "@/features/standards";
 import { t } from "@/i18n";
@@ -130,7 +131,11 @@ export default function ProjectStandardsRoute() {
         description={t("standards.form.description")}
       >
         {open && manage && <EditStandard item={open} onDone={() => setOpen(null)} />}
-        {open && !manage && <Markdown value={open.standard.body} workspaceId={workspace.id} />}
+        {open && !manage && (
+          <DialogBody>
+            <Markdown value={open.standard.body} workspaceId={workspace.id} />
+          </DialogBody>
+        )}
       </Modal>
       <RemoveDialog
         item={removing}

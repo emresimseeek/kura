@@ -2,12 +2,13 @@ import { CircleDashed, Plus, SearchX } from "lucide-react";
 import type { ReactNode } from "react";
 import type { IssueList } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
+import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { TopBar } from "@/features/shell";
 import { t } from "@/i18n";
 import { type NewIssueOptions, openNewIssue, useNewIssueDefaults } from "./new-issue";
 
-/** The frame of the board, the lists and the backlog. Their content scrolls by itself. */
+/** The frame of the board, the lists and the backlog. Below the tools stands one area that scrolls. */
 export function IssueScreen({
   title,
   tools,
@@ -23,7 +24,7 @@ export function IssueScreen({
 }) {
   useNewIssueDefaults(create);
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
+    <>
       <TopBar
         title={title}
         actions={
@@ -37,7 +38,7 @@ export function IssueScreen({
       />
       {tools}
       {children}
-    </div>
+    </>
   );
 }
 
@@ -57,31 +58,35 @@ export function NoIssues({
 }) {
   if (filtered) {
     return (
-      <EmptyState
-        icon={SearchX}
-        title={t("issues.empty.filtered")}
-        description={t("issues.empty.filteredDescription")}
-        action={
-          <Button variant="outline" onClick={onClear}>
-            {t("issues.filter.clear")}
-          </Button>
-        }
-      />
+      <ScrollArea>
+        <EmptyState
+          icon={SearchX}
+          title={t("issues.empty.filtered")}
+          description={t("issues.empty.filteredDescription")}
+          action={
+            <Button variant="outline" onClick={onClear}>
+              {t("issues.filter.clear")}
+            </Button>
+          }
+        />
+      </ScrollArea>
     );
   }
   return (
-    <EmptyState
-      icon={CircleDashed}
-      title={title}
-      description={description}
-      action={
-        create && (
-          <Button variant="outline" onClick={() => void openNewIssue(create)}>
-            {t("issues.create.submit")}
-          </Button>
-        )
-      }
-    />
+    <ScrollArea>
+      <EmptyState
+        icon={CircleDashed}
+        title={title}
+        description={description}
+        action={
+          create && (
+            <Button variant="outline" onClick={() => void openNewIssue(create)}>
+              {t("issues.create.submit")}
+            </Button>
+          )
+        }
+      />
+    </ScrollArea>
   );
 }
 

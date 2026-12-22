@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogBody,
   DialogClose,
   DialogContent,
   DialogDescription,
@@ -168,7 +169,10 @@ interface FormDialogProps {
   children: ReactNode;
 }
 
-/** A dialog whose content is built anew each time it opens, so forms start fresh. */
+/**
+ * A dialog whose content is built anew each time it opens, so forms start fresh. Give it a Form, or a
+ * DialogBody for content that can be long.
+ */
 export function Modal({
   open,
   onOpenChange,
@@ -225,8 +229,8 @@ export function Form({
     </Button>
   );
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      {children}
+    <form onSubmit={submit} className={inline ? "grid gap-4" : "contents"}>
+      {inline ? children : <DialogBody>{children}</DialogBody>}
       <FormError error={error} />
       {inline ? (
         <div>{button}</div>

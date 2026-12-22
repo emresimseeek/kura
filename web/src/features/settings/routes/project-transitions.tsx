@@ -65,11 +65,12 @@ export default function ProjectTransitionsRoute() {
   return (
     <SettingsPage
       wide
+      fill
       title={t("settings.page.transitions")}
       description={notice ?? t("settings.transitions.hint")}
     >
-      <div className="grid grid-cols-1 gap-4">
-        <Table>
+      <div className="flex min-h-0 flex-col gap-4">
+        <Table boxClassName="min-h-0">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead scope="col" className={fixed}>
@@ -112,7 +113,7 @@ export default function ProjectTransitionsRoute() {
           </TableBody>
         </Table>
         {manage && (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex shrink-0 flex-wrap gap-2">
             <Button disabled={!draft} pending={save.isPending} onClick={submit}>
               {t("settings.transitions.save")}
             </Button>

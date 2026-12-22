@@ -13,6 +13,7 @@ import { FormError } from "@/components/error-state";
 import { Actions } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
 import { Button } from "@/components/ui/button";
+import { DialogBody } from "@/components/ui/dialog";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { Deliveries } from "../admin/deliveries";
@@ -127,7 +128,7 @@ export default function AdminWebhooksRoute() {
         title={t("settings.webhooks.deliveriesOf", { name: showing?.name ?? "" })}
         className="sm:max-w-lg"
       >
-        {showing && <Deliveries webhookId={showing.id} />}
+        <DialogBody>{showing && <Deliveries webhookId={showing.id} />}</DialogBody>
       </Modal>
       <Modal
         open={rotate.data !== undefined}

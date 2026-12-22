@@ -34,7 +34,7 @@ export function PublicList({
       itemKey={(row) => ("issue" in row ? row.issue.id : row.status.id)}
       height={() => 36}
       label={project.name}
-      className="flex-1"
+      className="pb-(--gutter)"
     >
       {(row) =>
         "issue" in row ? (

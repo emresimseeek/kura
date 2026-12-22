@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { DialogBody } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
@@ -77,24 +78,28 @@ function ConfirmContent({
   };
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form onSubmit={submit} className="contents">
       <AlertDialogHeader>
         <AlertDialogTitle>{title}</AlertDialogTitle>
         <AlertDialogDescription asChild>
           <div>{description}</div>
         </AlertDialogDescription>
       </AlertDialogHeader>
-      {children}
-      {confirmText !== undefined && (
-        <div className="grid gap-2">
-          <Label htmlFor={inputId}>{t("common.confirm.type", { text: confirmText })}</Label>
-          <Input
-            id={inputId}
-            value={typed}
-            autoComplete="off"
-            onChange={(event) => setTyped(event.target.value)}
-          />
-        </div>
+      {(children || confirmText !== undefined) && (
+        <DialogBody>
+          {children}
+          {confirmText !== undefined && (
+            <div className="grid gap-2">
+              <Label htmlFor={inputId}>{t("common.confirm.type", { text: confirmText })}</Label>
+              <Input
+                id={inputId}
+                value={typed}
+                autoComplete="off"
+                onChange={(event) => setTyped(event.target.value)}
+              />
+            </div>
+          )}
+        </DialogBody>
       )}
       <FormError error={error} messages={messages} />
       <AlertDialogFooter>

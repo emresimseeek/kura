@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { ScrollArea } from "@/components/layout";
 import { Logo } from "@/components/logo";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -21,18 +22,24 @@ export function AuthShell({
   children: ReactNode;
 }) {
   return (
-    <main className="mx-auto flex min-h-full w-full max-w-sm flex-col justify-center gap-6 p-6">
-      {picture}
-      <div className="text-center">
-        <h1 className="font-semibold text-lg tracking-tight">{title}</h1>
-        {description && <p className="mt-1 text-balance text-muted-foreground">{description}</p>}
-        {failure !== undefined && failure !== null && (
-          <p role="alert" className="mt-1 text-balance text-muted-foreground">
-            {errorMessage(failure)}
-          </p>
-        )}
-      </div>
-      {children}
+    <main className="flex h-full flex-col">
+      <ScrollArea tabIndex={-1}>
+        <div className="m-auto flex w-full max-w-sm flex-col gap-6 p-6">
+          {picture}
+          <div className="text-center">
+            <h1 className="font-semibold text-lg tracking-tight">{title}</h1>
+            {description && (
+              <p className="mt-1 text-balance text-muted-foreground">{description}</p>
+            )}
+            {failure !== undefined && failure !== null && (
+              <p role="alert" className="mt-1 text-balance text-muted-foreground">
+                {errorMessage(failure)}
+              </p>
+            )}
+          </div>
+          {children}
+        </div>
+      </ScrollArea>
     </main>
   );
 }

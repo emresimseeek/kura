@@ -64,7 +64,12 @@ export default function IssueLinkRoute() {
     return <ErrorState error={matches.error} onRetry={() => void matches.refetch()} />;
   }
   const [first, ...others] = matches.data;
-  if (!first) return <NotFound />;
+  if (!first)
+    return (
+      <main className="flex min-h-0 flex-1 flex-col">
+        <NotFound />
+      </main>
+    );
   if (others.length === 0) {
     return (
       <Navigate

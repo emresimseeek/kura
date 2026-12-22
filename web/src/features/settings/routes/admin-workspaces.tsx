@@ -11,6 +11,7 @@ import type { AdminWorkspace, AdminWorkspaceDetail, UserKind, WorkspaceRole } fr
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
+import { DialogBody } from "@/components/ui/dialog";
 import { t } from "@/i18n";
 import { AgentsHint } from "../components/agents";
 import { Form, Modal, SelectField } from "../components/form";
@@ -82,7 +83,7 @@ export default function AdminWorkspacesRoute() {
         title={t("settings.workspaces.manage", { name: open?.name ?? "" })}
         className="sm:max-w-lg"
       >
-        {open && <Members id={open.id} />}
+        <DialogBody>{open && <Members id={open.id} />}</DialogBody>
       </Modal>
       <ConfirmDialog
         open={removing !== null}

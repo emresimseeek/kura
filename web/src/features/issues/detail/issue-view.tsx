@@ -121,17 +121,20 @@ function Loaded({
       <DescriptionField issue={issue} texts={texts} editable={editable} workspaceId={workspaceId} />
       <Parts issue={issue} project={project} lookup={lookup} editable={editable} />
       <Tabs defaultValue="comments" className="gap-3">
-        <TabsList variant="line">
-          <TabsTrigger value="comments">
-            {t("issues.comments.title")}
-            {issue.comment_count > 0 && (
-              <span className="text-muted-foreground text-xs tabular-nums">
-                {formatNumber(issue.comment_count)}
-              </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="history">{t("issues.history.title")}</TabsTrigger>
-        </TabsList>
+        {/* Stays in view above a long discussion. */}
+        <div className="sticky top-0 z-10 bg-background">
+          <TabsList variant="line">
+            <TabsTrigger value="comments">
+              {t("issues.comments.title")}
+              {issue.comment_count > 0 && (
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {formatNumber(issue.comment_count)}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="history">{t("issues.history.title")}</TabsTrigger>
+          </TabsList>
+        </div>
         <TabsContent value="comments">
           <Comments
             owner={{ kind: "issue", id: issue.id }}

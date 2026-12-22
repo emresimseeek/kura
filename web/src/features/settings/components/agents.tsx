@@ -9,6 +9,7 @@ import { useWorkspaces } from "@/api/workspaces";
 import { IconButton } from "@/components/icon-button";
 import { Actions, Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
+import { DialogBody } from "@/components/ui/dialog";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { ApiKeys } from "./api-keys";
@@ -30,7 +31,7 @@ export function AgentKeysDialog({
       title={t("settings.agents.keysOf", { name: agent?.name ?? "" })}
       className="sm:max-w-lg"
     >
-      {agent && <ApiKeys userId={agent.id} />}
+      <DialogBody>{agent && <ApiKeys userId={agent.id} />}</DialogBody>
     </Modal>
   );
 }

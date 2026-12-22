@@ -15,10 +15,7 @@ export function findOffEdges(): string[] {
   const apart = 24;
   /** Content and the open issue are areas of their own, each with the gutter that fits its width. */
   function gutterOf(element: Element): number {
-    let area: Element | null = element;
-    while (area && getComputedStyle(area).containerType !== "inline-size")
-      area = area.parentElement;
-    const width = area?.clientWidth ?? window.innerWidth;
+    const width = element.closest(".content-area")?.clientWidth ?? window.innerWidth;
     return width < 576 ? 16 : width < 896 ? 24 : 32;
   }
   /** Taller things stand beside several lines and are compared alone. */
@@ -60,14 +57,11 @@ export function findOffEdges(): string[] {
       if (style.overflowX === "visible") continue;
       const edge = box.getBoundingClientRect();
       const scrolls = style.overflowX !== "hidden" && box.scrollWidth > box.clientWidth + 1;
-      if (left < edge.left - 0.5) {
-        left = edge.left;
-        cutLeft ||= scrolls;
-      }
-      if (right > edge.right + 0.5) {
-        right = edge.right;
-        cutRight ||= scrolls;
-      }
+      left = Math.max(left, edge.left);
+      right = Math.min(right, edge.right);
+      // It goes on there, so nothing has to end at that edge.
+      cutLeft ||= scrolls && box.scrollLeft > 0;
+      cutRight ||= scrolls && box.scrollLeft + box.clientWidth < box.scrollWidth - 1;
     }
     if (right - left < 2 || bottom - top < 2) return [];
     return [{ left, right, top, bottom, name, ragged, button: false, cutLeft, cutRight }];
@@ -175,6 +169,38 @@ export function findOffEdges(): string[] {
   const content = document.querySelector("#content");
   if (content && !scopes.some((scope) => content.contains(scope))) {
     check(content, { left: gutterOf(content), right: gutterOf(content) });
+  }
+  return problems;
+}
+
+/**
+ * Runs in the page. Says where the window or a part of its frame would have to scroll to show all of
+ * it, and where a panel does not keep the same distance from the window as the others.
+ */
+export function findOffFrame(): string[] {
+  const problems: string[] = [];
+  const panels = [...document.querySelectorAll(".panel")];
+  const still = [document.documentElement, document.body, document.querySelector("#root")];
+  for (const element of [...still, ...document.querySelectorAll("main"), ...panels]) {
+    if (!element) continue;
+    const name = element.id || element.localName;
+    const down = element.scrollHeight - element.clientHeight;
+    const aside = element.scrollWidth - element.clientWidth;
+    if (down > 1) problems.push(`${name} is ${down} px too high`);
+    if (aside > 1) problems.push(`${name} is ${aside} px too wide`);
+  }
+  for (const area of document.querySelectorAll("[data-slot=scroll-area]")) {
+    const aside = area.scrollWidth - area.clientWidth;
+    if (aside > 1) problems.push(`an area cuts ${aside} px off at the side`);
+  }
+  const free = window.innerWidth < 768 ? 0 : 12;
+  const boxes = panels.map((panel) => panel.getBoundingClientRect());
+  const distances = boxes.flatMap((box) => [box.top, window.innerHeight - box.bottom]);
+  if (boxes.length > 0) {
+    distances.push(window.innerWidth - Math.max(...boxes.map((box) => box.right)));
+  }
+  for (const distance of distances) {
+    if (Math.abs(distance - free) > 0.5) problems.push(`a panel is ${distance} px from the window`);
   }
   return problems;
 }

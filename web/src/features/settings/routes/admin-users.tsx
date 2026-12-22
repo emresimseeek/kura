@@ -16,6 +16,7 @@ import { Actions } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { DialogBody } from "@/components/ui/dialog";
 import { UserAvatar } from "@/components/user-avatar";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
@@ -92,7 +93,11 @@ export default function AdminUsersRoute() {
         {editing === "new" ? (
           <NewUser onDone={() => setEditing(null)} />
         ) : (
-          current && <EditUser user={current} onDone={() => setEditing(null)} />
+          current && (
+            <DialogBody>
+              <EditUser user={current} onDone={() => setEditing(null)} />
+            </DialogBody>
+          )
         )}
       </Modal>
     </SettingsPage>

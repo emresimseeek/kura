@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -97,40 +98,46 @@ function NewPageForm({ parentId, onClose }: { parentId: string; onClose: () => v
   };
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <TextField
-        label={t("wiki.page.title")}
-        value={title}
-        maxLength={limits.title}
-        autoFocus
-        required
-        onChange={(event) => setTitle(event.target.value)}
-      />
-      <div className="grid gap-2">
-        <Label htmlFor={templateFieldId}>{t("wiki.page.template")}</Label>
-        <Select value={template?.id ?? blank} onValueChange={setChosen}>
-          <SelectTrigger id={templateFieldId} className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={blank}>{t("wiki.page.blank")}</SelectItem>
-            {available?.map((item) => (
-              <SelectItem key={item.id} value={item.id}>
-                {item.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <FormError error={templates.error} />
-      </div>
-      {startsAsDraft ? (
-        <p className="text-muted-foreground">{t("standards.new.pageDraft")}</p>
-      ) : (
-        <div className="flex items-center gap-2">
-          <Checkbox id={draftId} checked={draft} onCheckedChange={(on) => setDraft(on === true)} />
-          <Label htmlFor={draftId}>{t("wiki.page.asDraft")}</Label>
+    <form onSubmit={submit} className="contents">
+      <DialogBody>
+        <TextField
+          label={t("wiki.page.title")}
+          value={title}
+          maxLength={limits.title}
+          autoFocus
+          required
+          onChange={(event) => setTitle(event.target.value)}
+        />
+        <div className="grid gap-2">
+          <Label htmlFor={templateFieldId}>{t("wiki.page.template")}</Label>
+          <Select value={template?.id ?? blank} onValueChange={setChosen}>
+            <SelectTrigger id={templateFieldId} className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={blank}>{t("wiki.page.blank")}</SelectItem>
+              {available?.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <FormError error={templates.error} />
         </div>
-      )}
+        {startsAsDraft ? (
+          <p className="text-muted-foreground">{t("standards.new.pageDraft")}</p>
+        ) : (
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id={draftId}
+              checked={draft}
+              onCheckedChange={(on) => setDraft(on === true)}
+            />
+            <Label htmlFor={draftId}>{t("wiki.page.asDraft")}</Label>
+          </div>
+        )}
+      </DialogBody>
       <FormError error={create.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>

@@ -125,7 +125,7 @@ export default function TimelineRoute() {
     zoom === "quarter" ? [] : eachWeekOfInterval({ start: from, end: to }, { weekStartsOn });
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <>
       <TopBar title={t("common.nav.timeline")} />
       <IssueToolbar
         workspaceId={workspace.id}
@@ -214,7 +214,7 @@ export default function TimelineRoute() {
       {rows.length > 0 && (
         <div
           ref={scroller}
-          className="m-(--gutter) min-h-64 flex-1 overflow-auto rounded-lg border"
+          className="m-(--gutter) min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg border"
         >
           {/* The names take at most two fifths of the box, which ends a gutter before the area. */}
           <div className="relative w-max [--names:min(20rem,40cqw-1rem)]">
@@ -277,7 +277,7 @@ export default function TimelineRoute() {
         </div>
       )}
       <DatesDialog issue={editing} onClose={() => setEditing(null)} onSave={save} />
-    </div>
+    </>
   );
 }
 

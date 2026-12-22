@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollArea } from "@/components/layout";
 import { cn } from "@/lib/utils";
 
 /**
@@ -17,8 +17,8 @@ export function SidebarNav({
 }) {
   return (
     <nav aria-label={label} className="flex min-h-0 flex-1 flex-col">
-      <ScrollArea className="min-h-0 flex-1">
-        <div className={cn("px-3 pt-2 pb-6 [--gutter:0.5rem]", className)}>{children}</div>
+      <ScrollArea tabIndex={-1}>
+        <div className={cn("px-3 py-2 [--gutter:0.5rem]", className)}>{children}</div>
       </ScrollArea>
     </nav>
   );

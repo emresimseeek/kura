@@ -1,9 +1,10 @@
 import { useLocation, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useWorkspaces } from "@/api/workspaces";
-import { Column } from "@/components/layout";
+import { Column, ScrollArea } from "@/components/layout";
 import { TopBar, useOptionalProject } from "@/features/shell";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 interface SettingsPageProps {
   title: string;
@@ -12,11 +13,23 @@ interface SettingsPageProps {
   actions?: ReactNode;
   /** For tables with more columns than fit beside each other in the usual width. */
   wide?: boolean;
+  /**
+   * For a page that is mostly one long table, which scrolls by itself below its head. Give what holds
+   * it min-h-0. Where the area is too low for that, the whole page scrolls instead.
+   */
+  fill?: boolean;
   children: ReactNode;
 }
 
-/** One settings page. Its fields, rows and lines all end at the edges of one column. */
-export function SettingsPage({ title, description, actions, wide, children }: SettingsPageProps) {
+/** One settings page. Its fields, rows and lines all end at the edges of one column, which scrolls. */
+export function SettingsPage({
+  title,
+  description,
+  actions,
+  wide,
+  fill,
+  children,
+}: SettingsPageProps) {
   const { slug } = useParams({ strict: false });
   const workspace = useWorkspaces().data?.find((item) => item.slug === slug);
   // Says whose settings these are, because several places have a page of the same name.
@@ -36,12 +49,19 @@ export function SettingsPage({ title, description, actions, wide, children }: Se
         ]}
         actions={actions}
       />
-      <Column className={wide ? "max-w-[calc(54rem+2*var(--gutter))]" : undefined}>
-        {description && (
-          <p className="max-w-prose text-muted-foreground empty:hidden">{description}</p>
-        )}
-        {children}
-      </Column>
+      <ScrollArea>
+        <Column
+          className={cn(
+            wide && "max-w-[calc(54rem+2*var(--gutter))]",
+            fill && "flex flex-col [@container(min-height:24rem)]:h-[100cqh]",
+          )}
+        >
+          {description && (
+            <p className="max-w-prose shrink-0 text-muted-foreground empty:hidden">{description}</p>
+          )}
+          {children}
+        </Column>
+      </ScrollArea>
     </>
   );
 }

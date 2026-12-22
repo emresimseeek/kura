@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/sheet";
 import { TopBar, useOptionalProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { useLastPage } from "../last-page";
 import { wikiName } from "../page-bar";
 import { PageTree } from "../page-tree";
@@ -70,23 +71,16 @@ export default function WikiRoute() {
   return (
     <WikiContext value={value}>
       {!pageId && <TopBar title={title} />}
-      <div className="flex h-full min-h-0">
+      <div className="flex min-h-0 flex-1">
         <div
-          className={
-            pageId
-              ? "flex w-[calc(14rem+2*var(--gutter))] shrink-0 flex-col border-r max-lg:hidden"
-              : "flex w-[calc(14rem+2*var(--gutter))] shrink-0 flex-col border-r max-lg:w-full max-lg:border-r-0"
-          }
+          className={cn(
+            "flex w-[calc(14rem+2*var(--gutter))] shrink-0 flex-col border-r",
+            pageId ? "max-lg:hidden" : "max-lg:w-full max-lg:border-r-0",
+          )}
         >
           <PageTree currentId={pageId} />
         </div>
-        <div
-          className={
-            pageId
-              ? "@container relative min-w-0 flex-1 overflow-y-auto"
-              : "min-w-0 flex-1 max-lg:hidden"
-          }
-        >
+        <div className={cn("flex min-w-0 flex-1 flex-col", !pageId && "max-lg:hidden")}>
           {pageId ? (
             <PageView
               pageId={pageId}

@@ -16,6 +16,7 @@ import { FormSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -353,7 +354,7 @@ function CompleteForm({
   return (
     <form
       ref={focusFirstField}
-      className="grid min-w-0 gap-4"
+      className="contents"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
         event.stopPropagation();
@@ -365,46 +366,48 @@ function CompleteForm({
         <p>{reason}</p>
         {base.fromDraft && <p>{t("standards.complete.fromDraft")}</p>}
       </Head>
-      {gaps.map((item, index) => (
-        <Gap
-          key={`${item.kind}:${item.name}`}
-          name={missingName(item, project?.fields)}
-          guidance={
-            item.kind === "section"
-              ? standard.sections.find(
-                  (section) => sectionKey(section.heading) === sectionKey(item.name),
-                )?.guidance
-              : undefined
-          }
-          problem={
-            tried && isEmpty(item)
-              ? t(
-                  item.kind === "section"
-                    ? "standards.complete.sectionEmpty"
-                    : "standards.complete.fieldEmpty",
-                )
-              : undefined
-          }
-        >
-          {item.kind === "section" ? (
-            <Editor
-              compact
-              autoFocus={index === 0}
-              value={texts[item.name] ?? ""}
-              onChange={(text) => {
-                const next = { ...texts, [item.name]: text };
-                setDraft(Object.values(next).some((part) => part.trim()) ? next : null);
-              }}
-              onSubmit={() => void submit()}
-              onUpload={upload}
-              workspaceId={workspace.id}
-              placeholder={item.name}
-            />
-          ) : (
-            renderField(item.name)
-          )}
-        </Gap>
-      ))}
+      <DialogBody>
+        {gaps.map((item, index) => (
+          <Gap
+            key={`${item.kind}:${item.name}`}
+            name={missingName(item, project?.fields)}
+            guidance={
+              item.kind === "section"
+                ? standard.sections.find(
+                    (section) => sectionKey(section.heading) === sectionKey(item.name),
+                  )?.guidance
+                : undefined
+            }
+            problem={
+              tried && isEmpty(item)
+                ? t(
+                    item.kind === "section"
+                      ? "standards.complete.sectionEmpty"
+                      : "standards.complete.fieldEmpty",
+                  )
+                : undefined
+            }
+          >
+            {item.kind === "section" ? (
+              <Editor
+                compact
+                autoFocus={index === 0}
+                value={texts[item.name] ?? ""}
+                onChange={(text) => {
+                  const next = { ...texts, [item.name]: text };
+                  setDraft(Object.values(next).some((part) => part.trim()) ? next : null);
+                }}
+                onSubmit={() => void submit()}
+                onUpload={upload}
+                workspaceId={workspace.id}
+                placeholder={item.name}
+              />
+            ) : (
+              renderField(item.name)
+            )}
+          </Gap>
+        ))}
+      </DialogBody>
       <FormError error={error} />
       <DialogFooter className="items-center">
         {count > 1 && (

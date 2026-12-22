@@ -129,7 +129,7 @@ export function Sidebar({ onSearch, onNewIssue }: SidebarProps) {
         </ul>
         <ProjectList />
       </SidebarNav>
-      <div className="grid shrink-0 gap-0.5 border-t p-3">
+      <div className="mx-3 grid shrink-0 gap-0.5 border-t py-3">
         <Link to="/w/$slug/trash" params={params} className={navItem}>
           <Trash2 aria-hidden="true" />
           {t("common.nav.trash")}

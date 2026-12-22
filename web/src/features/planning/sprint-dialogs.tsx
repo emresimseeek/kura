@@ -10,6 +10,7 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -70,7 +71,7 @@ function SprintForm({
 
   return (
     <form
-      className="grid gap-4"
+      className="contents"
       onSubmit={(event) => {
         event.preventDefault();
         const done = { onSuccess: onClose };
@@ -85,35 +86,37 @@ function SprintForm({
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
-      {!start && (
-        <>
-          <TextField
-            label={t("planning.name")}
-            value={name}
-            maxLength={80}
-            required
-            onChange={(event) => setName(event.target.value)}
-          />
-          <Label className="grid gap-2">
-            {t("planning.sprint.goal")}
-            <Textarea value={goal} onChange={(event) => setGoal(event.target.value)} />
-          </Label>
-        </>
-      )}
-      <div className="grid grid-cols-2 gap-4">
-        <DateField label={t("planning.startDate")} value={from} onChange={setFrom} />
-        <DateField label={t("planning.endDate")} value={to} onChange={setTo} />
-      </div>
-      {invalid && (
-        <p role="alert" className="text-destructive">
-          {t("planning.dates.order")}
-        </p>
-      )}
-      {start && standardsOn && Boolean(incomplete) && (
-        <p className="text-muted-foreground">
-          {t("standards.sprint.incomplete", { count: incomplete ?? 0 })}
-        </p>
-      )}
+      <DialogBody>
+        {!start && (
+          <>
+            <TextField
+              label={t("planning.name")}
+              value={name}
+              maxLength={80}
+              required
+              onChange={(event) => setName(event.target.value)}
+            />
+            <Label className="grid gap-2">
+              {t("planning.sprint.goal")}
+              <Textarea value={goal} onChange={(event) => setGoal(event.target.value)} />
+            </Label>
+          </>
+        )}
+        <div className="grid grid-cols-2 gap-4">
+          <DateField label={t("planning.startDate")} value={from} onChange={setFrom} />
+          <DateField label={t("planning.endDate")} value={to} onChange={setTo} />
+        </div>
+        {invalid && (
+          <p role="alert" className="text-destructive">
+            {t("planning.dates.order")}
+          </p>
+        )}
+        {start && standardsOn && Boolean(incomplete) && (
+          <p className="text-muted-foreground">
+            {t("standards.sprint.incomplete", { count: incomplete ?? 0 })}
+          </p>
+        )}
+      </DialogBody>
       <FormError error={start ? begin.error : save.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>

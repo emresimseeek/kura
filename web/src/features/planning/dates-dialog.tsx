@@ -5,6 +5,7 @@ import { DatePicker } from "@/components/date-picker";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -37,7 +38,7 @@ function DatesForm({ issue, onClose, onSave }: DatesDialogProps & { issue: Issue
   const invalid = start !== null && due !== null && start > due;
   return (
     <form
-      className="grid gap-4"
+      className="contents"
       onSubmit={(event) => {
         event.preventDefault();
         onSave({ id: issue.id, start_date: start ?? "", due_date: due ?? "" });
@@ -48,21 +49,23 @@ function DatesForm({ issue, onClose, onSave }: DatesDialogProps & { issue: Issue
         <DialogTitle>{t("planning.dates.title", { key: issue.key })}</DialogTitle>
         <DialogDescription>{issue.title}</DialogDescription>
       </DialogHeader>
-      <div className="flex flex-wrap gap-4">
-        <div className="grid gap-1.5">
-          <span aria-hidden="true">{t("planning.startDate")}</span>
-          <DatePicker value={start} onChange={setStart} label={t("planning.startDate")} />
+      <DialogBody>
+        <div className="flex flex-wrap gap-4">
+          <div className="grid gap-1.5">
+            <span aria-hidden="true">{t("planning.startDate")}</span>
+            <DatePicker value={start} onChange={setStart} label={t("planning.startDate")} />
+          </div>
+          <div className="grid gap-1.5">
+            <span aria-hidden="true">{t("planning.dates.due")}</span>
+            <DatePicker value={due} onChange={setDue} label={t("planning.dates.due")} />
+          </div>
         </div>
-        <div className="grid gap-1.5">
-          <span aria-hidden="true">{t("planning.dates.due")}</span>
-          <DatePicker value={due} onChange={setDue} label={t("planning.dates.due")} />
-        </div>
-      </div>
-      {invalid && (
-        <p role="alert" className="text-destructive">
-          {t("planning.dates.order")}
-        </p>
-      )}
+        {invalid && (
+          <p role="alert" className="text-destructive">
+            {t("planning.dates.order")}
+          </p>
+        )}
+      </DialogBody>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
           {t("common.cancel")}

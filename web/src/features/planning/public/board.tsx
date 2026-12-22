@@ -43,7 +43,7 @@ export function PublicBoard({ project, issues, lookup }: PublicViewProps) {
                 height={() => 98}
                 gap={8}
                 label={status.name}
-                className="flex-1 px-2"
+                className="px-2"
               >
                 {(issue) => <Card projectId={project.id} issue={issue} lookup={lookup} />}
               </VirtualList>

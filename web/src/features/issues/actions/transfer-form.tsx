@@ -6,7 +6,13 @@ import type { Issue } from "@/api/types";
 import { FormError } from "@/components/error-state";
 import { ProjectIcon } from "@/components/project-icon";
 import { Button } from "@/components/ui/button";
-import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { OptionPicker } from "../picker";
@@ -34,7 +40,7 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
 
   return (
     <form
-      className="grid gap-4"
+      className="contents"
       onSubmit={(event) => {
         event.preventDefault();
         send();
@@ -44,33 +50,35 @@ export function TransferForm({ issue, onDone }: TransferFormProps) {
         <DialogTitle>{t("issues.transfer.title", { key: issue.key })}</DialogTitle>
         <DialogDescription>{t("issues.transfer.description")}</DialogDescription>
       </DialogHeader>
-      {projects.data && others.length === 0 ? (
-        <p>{t("issues.transfer.empty")}</p>
-      ) : (
-        <OptionPicker
-          label={t("issues.field.project")}
-          options={others.map((project) => ({
-            value: project.id,
-            label: project.name,
-            icon: <ProjectIcon project={project} />,
-          }))}
-          value={[target]}
-          onChange={([next = ""]) => {
-            transfer.reset();
-            setTarget(next);
-          }}
-          trigger={
-            <Button
-              variant="outline"
-              className="justify-start font-normal"
-              aria-label={`${t("issues.field.project")}: ${chosen?.name ?? t("common.none")}`}
-            >
-              {chosen && <ProjectIcon project={chosen} />}
-              <span className="truncate">{chosen?.name ?? t("issues.transfer.choose")}</span>
-            </Button>
-          }
-        />
-      )}
+      <DialogBody>
+        {projects.data && others.length === 0 ? (
+          <p>{t("issues.transfer.empty")}</p>
+        ) : (
+          <OptionPicker
+            label={t("issues.field.project")}
+            options={others.map((project) => ({
+              value: project.id,
+              label: project.name,
+              icon: <ProjectIcon project={project} />,
+            }))}
+            value={[target]}
+            onChange={([next = ""]) => {
+              transfer.reset();
+              setTarget(next);
+            }}
+            trigger={
+              <Button
+                variant="outline"
+                className="justify-start font-normal"
+                aria-label={`${t("issues.field.project")}: ${chosen?.name ?? t("common.none")}`}
+              >
+                {chosen && <ProjectIcon project={chosen} />}
+                <span className="truncate">{chosen?.name ?? t("issues.transfer.choose")}</span>
+              </Button>
+            }
+          />
+        )}
+      </DialogBody>
       <FormError
         error={projects.error ?? transfer.error}
         messages={{ in_use: t("issues.transfer.hasChildren") }}

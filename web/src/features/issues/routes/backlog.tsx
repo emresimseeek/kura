@@ -245,53 +245,55 @@ function Backlog({
             <CardFace {...itemProps(issue)} />
           </div>
         )}
-        className="scroll-pt-9 scroll-pb-16 pb-16"
+        className="scroll-pt-9 scroll-pb-16 overflow-x-hidden"
       >
-        {sections.map((section, row) => (
-          <section key={section.id} aria-label={nameOf(section.id)}>
-            <SectionHeading
-              section={section}
-              name={nameOf(section.id)}
-              open={!collapsed.has(section.id)}
-              onToggle={() => toggle(section.id)}
-              create={
-                create && {
-                  ...create,
-                  sprintId: section.sprint?.id,
-                  statusId: section.sprint ? undefined : backlogStatus(project)?.id,
+        <div className="beside-scrollbar pb-16">
+          {sections.map((section, row) => (
+            <section key={section.id} aria-label={nameOf(section.id)}>
+              <SectionHeading
+                section={section}
+                name={nameOf(section.id)}
+                open={!collapsed.has(section.id)}
+                onToggle={() => toggle(section.id)}
+                create={
+                  create && {
+                    ...create,
+                    sprintId: section.sprint?.id,
+                    statusId: section.sprint ? undefined : backlogStatus(project)?.id,
+                  }
                 }
-              }
-              menu={
-                canEmpty(section) && (
-                  <SectionMenu
-                    name={nameOf(section.id)}
-                    label={
-                      active
-                        ? t("issues.moveAll.toSprint", { name: active.name })
-                        : t("issues.moveAll.action")
-                    }
-                    onMoveAll={() => (active ? setEmptying(section) : setMovingAll(true))}
+                menu={
+                  canEmpty(section) && (
+                    <SectionMenu
+                      name={nameOf(section.id)}
+                      label={
+                        active
+                          ? t("issues.moveAll.toSprint", { name: active.name })
+                          : t("issues.moveAll.action")
+                      }
+                      onMoveAll={() => (active ? setEmptying(section) : setMovingAll(true))}
+                    />
+                  )
+                }
+              />
+              {!collapsed.has(section.id) && (
+                <div className={cn("relative", section.items.length === 0 && "border-b")}>
+                  {section.items.length === 0 && <EmptySection cell={section.id} />}
+                  <IssueCell
+                    id={section.id}
+                    row={row}
+                    column={0}
+                    label={nameOf(section.id)}
+                    items={section.items}
+                    estimate={rowHeight}
+                    render={(issue) => <DraggableRow {...itemProps(issue)} />}
+                    className={cn(section.items.length === 0 && "min-h-9")}
                   />
-                )
-              }
-            />
-            {!collapsed.has(section.id) && (
-              <div className={cn("relative", section.items.length === 0 && "border-b")}>
-                {section.items.length === 0 && <EmptySection cell={section.id} />}
-                <IssueCell
-                  id={section.id}
-                  row={row}
-                  column={0}
-                  label={nameOf(section.id)}
-                  items={section.items}
-                  estimate={rowHeight}
-                  render={(issue) => <DraggableRow {...itemProps(issue)} />}
-                  className={cn(section.items.length === 0 && "min-h-9")}
-                />
-              </div>
-            )}
-          </section>
-        ))}
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
       </DragArea>
       <BulkBar selection={selection} lookup={lookup} />
       <MoveAllDialog project={project} open={movingAll} onOpenChange={setMovingAll} />

@@ -1,9 +1,20 @@
 import { cn } from "cn";
 import type * as React from "react";
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+/** The box around it scrolls. With a limited height the head stays in place. */
+function Table({
+  className,
+  boxClassName,
+  ...props
+}: React.ComponentProps<"table"> & {
+  /** Limits the height: max-h-80, or min-h-0 in a column. */
+  boxClassName?: string;
+}) {
   return (
-    <div data-slot="table-container" className="relative w-full overflow-x-auto">
+    <div
+      data-slot="table-container"
+      className={cn("relative w-full overflow-auto overscroll-contain", boxClassName)}
+    >
       <table
         data-slot="table"
         className={cn("w-full caption-bottom text-sm", className)}
@@ -14,7 +25,16 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
 }
 
 function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
-  return <thead data-slot="table-header" className={cn("[&_tr]:border-b", className)} {...props} />;
+  return (
+    <thead
+      data-slot="table-header" // A border does not move along with a head that stays, a shadow does.
+      className={cn(
+        "sticky top-0 z-20 bg-background [&_tr]:border-0 [&_th]:shadow-[inset_0_-1px_var(--border)]",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {

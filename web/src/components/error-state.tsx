@@ -29,7 +29,7 @@ export function ErrorState({
 }: ErrorStateProps) {
   if (missing && isApiError(error, "not_found")) {
     return (
-      <div role="alert">
+      <div role="alert" className="flex grow flex-col">
         <NotFound title={missing} description={messages?.not_found} />
       </div>
     );
@@ -38,7 +38,7 @@ export function ErrorState({
     <div
       role="alert"
       className={cn(
-        "flex flex-col items-center justify-center gap-1 px-(--gutter) py-12 text-center",
+        "flex grow flex-col items-center justify-center gap-1 px-(--gutter) py-12 text-center",
         className,
       )}
     >

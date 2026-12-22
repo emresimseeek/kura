@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { type ReactNode, useRef } from "react";
-import { cn } from "@/lib/utils";
+import { ScrollArea } from "@/components/layout";
 
 interface VirtualListProps<Item> {
   items: Item[];
@@ -10,11 +10,12 @@ interface VirtualListProps<Item> {
   /** Pixels between items and below the last one. */
   gap?: number;
   label: string;
+  /** Of the content, for example the room at its sides. */
   className?: string;
   children: (item: Item) => ReactNode;
 }
 
-/** A scrolling list that renders only what is in view. */
+/** A ScrollArea with a list that renders only what is in view. */
 export function VirtualList<Item>({
   items,
   itemKey,
@@ -36,7 +37,7 @@ export function VirtualList<Item>({
   });
 
   return (
-    <div ref={scroller} className={cn("min-h-0 overflow-y-auto", className)}>
+    <ScrollArea ref={scroller} tabIndex={-1} className={className}>
       <ul aria-label={label} className="relative" style={{ height: virtual.getTotalSize() }}>
         {virtual.getVirtualItems().map((row) => (
           <li
@@ -52,6 +53,6 @@ export function VirtualList<Item>({
           </li>
         ))}
       </ul>
-    </div>
+    </ScrollArea>
   );
 }

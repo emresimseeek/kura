@@ -426,7 +426,10 @@ export function DragArea({
       <WhenMeasured run={() => keys.current?.ready()} />
       <AreaContext value={area}>
         <MovingContext value={movingIds}>
-          <div ref={setScroller} className={cn("relative min-h-0 flex-1 overflow-auto", className)}>
+          <div
+            ref={setScroller}
+            className={cn("relative min-h-0 flex-1 overflow-auto overscroll-contain", className)}
+          >
             {children}
           </div>
         </MovingContext>

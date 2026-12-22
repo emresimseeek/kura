@@ -5,7 +5,7 @@ import { Markdown } from "@/components/editor";
 import { ErrorState } from "@/components/error-state";
 import { IssueTypeIcon, PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { LabelBadge } from "@/components/label-badge";
-import { innerRowClass, Section } from "@/components/layout";
+import { innerRowClass, ScrollArea, Section } from "@/components/layout";
 import { TextSkeleton } from "@/components/skeletons";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { t } from "@/i18n";
@@ -36,14 +36,14 @@ export function PublicIssuePanel({
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
       {/* The same order and distances as in the panel of an issue in the app. */}
-      <SheetContent className="@container gap-0 *:data-[slot=sheet-close]:top-2 data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
+      <SheetContent className="@container gap-0 overflow-clip *:data-[slot=sheet-close]:top-2 data-[side=right]:w-full data-[side=right]:sm:max-w-xl">
         <div className="flex h-11 shrink-0 items-center border-b px-(--gutter)">
           <SheetDescription className="font-medium text-foreground tabular-nums">
             {issue?.key ?? issueRef}
           </SheetDescription>
         </div>
         {issue ? (
-          <div className="grid min-h-0 grid-cols-1 content-start gap-6 overflow-y-auto px-(--gutter) pt-6 pb-8">
+          <ScrollArea className="grid grid-cols-1 content-start gap-6 p-(--gutter)">
             <SheetTitle className="break-words text-lg tracking-tight">{issue.title}</SheetTitle>
             <Properties project={project} issue={issue} issues={issues} lookup={lookup} />
             {detail.data?.description && <Markdown value={detail.data.description} />}
@@ -52,7 +52,7 @@ export function PublicIssuePanel({
               <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
             )}
             <Children project={project} issue={issue} issues={issues} lookup={lookup} />
-          </div>
+          </ScrollArea>
         ) : (
           <>
             <SheetTitle className="sr-only">{issueRef}</SheetTitle>

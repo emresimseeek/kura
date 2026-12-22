@@ -6,6 +6,7 @@ import type { OwnInvitation } from "@/api/types";
 import { useCanCreateWorkspace } from "@/api/workspaces";
 import { EmptyState } from "@/components/empty-state";
 import { FormError } from "@/components/error-state";
+import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { useDocumentTitle } from "@/hooks/use-document-title";
 import { t } from "@/i18n";
@@ -20,29 +21,37 @@ export default function Start() {
   useDocumentTitle("");
 
   return (
-    <main className="mx-auto flex min-h-full max-w-lg flex-col justify-center px-(--gutter) py-12">
-      <EmptyState
-        icon={Building2}
-        title={t("common.workspace.emptyTitle")}
-        description={t(
-          canCreate ? "common.workspace.emptyDescription" : "common.workspace.emptyInviteOnly",
-        )}
-        className="px-0 py-6"
-        action={
-          <>
-            {canCreate && (
-              <Button onClick={() => setCreating(true)}>{t("common.workspace.new")}</Button>
+    <main className="flex h-full flex-col">
+      <ScrollArea tabIndex={-1}>
+        <div className="m-auto flex w-full max-w-lg flex-col px-(--gutter) py-12">
+          <EmptyState
+            icon={Building2}
+            title={t("common.workspace.emptyTitle")}
+            description={t(
+              canCreate ? "common.workspace.emptyDescription" : "common.workspace.emptyInviteOnly",
             )}
-            <Button asChild variant="outline">
-              <Link to="/settings/profile">{t("common.user.settings")}</Link>
-            </Button>
-            <Button variant="outline" pending={signOut.isPending} onClick={() => signOut.mutate()}>
-              {t("common.user.signOut")}
-            </Button>
-          </>
-        }
-      />
-      {invitations.length > 0 && <Invitations invitations={invitations} />}
+            className="px-0 py-6"
+            action={
+              <>
+                {canCreate && (
+                  <Button onClick={() => setCreating(true)}>{t("common.workspace.new")}</Button>
+                )}
+                <Button asChild variant="outline">
+                  <Link to="/settings/profile">{t("common.user.settings")}</Link>
+                </Button>
+                <Button
+                  variant="outline"
+                  pending={signOut.isPending}
+                  onClick={() => signOut.mutate()}
+                >
+                  {t("common.user.signOut")}
+                </Button>
+              </>
+            }
+          />
+          {invitations.length > 0 && <Invitations invitations={invitations} />}
+        </div>
+      </ScrollArea>
       <CreateWorkspaceDialog open={creating} onOpenChange={setCreating} />
     </main>
   );

@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { type ComponentProps, type ReactNode, useId } from "react";
+import { type ComponentProps, type ReactNode, type Ref, useId } from "react";
 import { cn } from "@/lib/utils";
 
 /*
@@ -11,8 +11,61 @@ import { cn } from "@/lib/utils";
  * (896 px). Frame and the issue panel are such areas (content-area in index.css). Inside a page with
  * a column of its own the gutter is used up and therefore 0.
  *
- * e2e/layout.spec.ts measures the edges. An element with data-edges sets them with its padding.
+ * Height: neither the window nor main ever scrolls. main is a column. A screen puts its fixed parts
+ * into it, such as Toolbar and ViewLine, and then one ScrollArea, which takes the rest of the height.
+ * SplitPage and SettingsPage bring theirs along. At most one area scrolls where they would lie above
+ * each other, and content has the gutter above and below it too.
+ *
+ * e2e/layout.spec.ts measures all of this. An element with data-edges sets the edges with its padding.
  */
+
+interface ScrollAreaProps {
+  /** The box that scrolls, for a virtual list. */
+  ref?: Ref<HTMLDivElement>;
+  /** Of the content, for example its padding. */
+  className?: string;
+  /**
+   * The area takes the focus, so that the keys for a page and an arrow scroll it. Give -1 where it
+   * is full of links or buttons that take the focus themselves.
+   */
+  tabIndex?: number;
+  /** Leaves room for the bar of selected issues, which lies above the end of a list. */
+  belowBar?: boolean;
+  children?: ReactNode;
+}
+
+/**
+ * The part of a screen, a column or a panel that scrolls. It takes the height that is left beside
+ * its siblings in a column. A scroll bar never moves the content. Inside, 100cqw and 100cqh are the
+ * size of the area.
+ */
+export function ScrollArea({ ref, className, tabIndex = 0, belowBar, children }: ScrollAreaProps) {
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]">
+      {/* Relative, so that hidden texts scroll along. */}
+      <div
+        ref={ref}
+        data-slot="scroll-area"
+        tabIndex={tabIndex}
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain rounded-none focus-visible:ring-inset",
+          belowBar && "scroll-pb-16",
+        )}
+      >
+        {/* At least as high as the area, so that an empty state stands in its middle. */}
+        <div
+          className={cn(
+            "beside-scrollbar flex shrink-0 grow flex-col",
+            belowBar && "pb-16",
+            className,
+          )}
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** Buttons at the right end of a line. The last one meets the edge with what is seen of it. */
 export function Actions({ className, ...props }: ComponentProps<"div">) {
@@ -159,7 +212,7 @@ export function Column({ className, ...props }: ComponentProps<"div">) {
     <div
       data-edges=""
       className={cn(
-        "mx-auto grid w-full max-w-[calc(48rem+2*var(--gutter))] grid-cols-1 content-start gap-8 px-(--gutter) py-6 *:[--gutter:0px] *:data-[slot=button]:justify-self-start",
+        "mx-auto grid w-full max-w-[calc(48rem+2*var(--gutter))] grid-cols-1 content-start gap-8 p-(--gutter) *:[--gutter:0px] *:data-[slot=button]:justify-self-start",
         className,
       )}
       {...props}
@@ -178,37 +231,42 @@ interface SplitPageProps extends ComponentProps<"div"> {
 
 /**
  * Text with a column of facts beside it. Where there is no room for both, the facts stand between
- * the head and the text.
+ * the head and the text. It scrolls by itself, and the facts beside the text stay in place.
  */
 export function SplitPage({ head, side, sideWhenWide, children, ...props }: SplitPageProps) {
   return (
-    <div
-      className={cn(
-        "mx-auto grid w-full max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-x-8 gap-y-6 px-(--gutter) py-6 *:[--gutter:0px]",
-        side &&
-          "@4xl:max-w-[calc(72ch+20rem+2*var(--gutter))] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]",
-      )}
-      {...props}
-    >
-      {head && (
-        <div data-edges="" className="grid grid-cols-1 content-start gap-3">
-          {head}
+    <ScrollArea>
+      <div
+        className={cn(
+          "mx-auto grid w-full max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-x-8 gap-y-6 p-(--gutter) *:[--gutter:0px]",
+          side &&
+            "@4xl:max-w-[calc(72ch+20rem+2*var(--gutter))] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]",
+        )}
+        {...props}
+      >
+        {head && (
+          <div data-edges="" className="grid grid-cols-1 content-start gap-3">
+            {head}
+          </div>
+        )}
+        {side && (
+          <div
+            className={cn(
+              // As high as the area less the gutter above and below. Facts that do not fit scroll,
+              // with 12 px around them for what reaches over their edges and for the scroll bar.
+              "@4xl:sticky @4xl:top-5 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1 @4xl:-m-3 @4xl:max-h-[calc(100cqh-2.5rem)] @4xl:self-start @4xl:overflow-y-auto @4xl:overflow-x-hidden @4xl:overscroll-contain @4xl:p-3",
+              sideWhenWide && "@max-4xl:hidden",
+            )}
+          >
+            <div data-edges="" className="@4xl:w-72">
+              {side}
+            </div>
+          </div>
+        )}
+        <div data-edges="" className="grid grid-cols-1 content-start gap-8 @4xl:col-start-1">
+          {children}
         </div>
-      )}
-      {side && (
-        <div
-          data-edges=""
-          className={cn(
-            "@4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1",
-            sideWhenWide && "@max-4xl:hidden",
-          )}
-        >
-          {side}
-        </div>
-      )}
-      <div data-edges="" className="grid grid-cols-1 content-start gap-8 @4xl:col-start-1">
-        {children}
       </div>
-    </div>
+    </ScrollArea>
   );
 }

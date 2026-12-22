@@ -50,11 +50,13 @@ export default function PageLinkRoute() {
   const failed = [page, workspaces, ...spaces, projects].find((result) => result.isError);
   if (failed) {
     return (
-      <ErrorState
-        error={failed.error}
-        onRetry={() => void failed.refetch()}
-        missing={t("common.notFound.title")}
-      />
+      <main className="flex min-h-0 flex-1 flex-col">
+        <ErrorState
+          error={failed.error}
+          onRetry={() => void failed.refetch()}
+          missing={t("common.notFound.title")}
+        />
+      </main>
     );
   }
   const searching =
@@ -62,5 +64,11 @@ export default function PageLinkRoute() {
     workspaces.isPending ||
     spaces.some((result) => result.isPending) ||
     (Boolean(space?.project_id) && projects.isPending);
-  return searching ? <ListSkeleton /> : <NotFound />;
+  return searching ? (
+    <ListSkeleton />
+  ) : (
+    <main className="flex min-h-0 flex-1 flex-col">
+      <NotFound />
+    </main>
+  );
 }

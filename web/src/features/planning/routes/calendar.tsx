@@ -27,7 +27,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
-import { ViewLine } from "@/components/layout";
+import { ScrollArea, ViewLine } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -195,7 +195,7 @@ export default function CalendarRoute() {
         );
 
   return (
-    <div className="flex min-h-full flex-col">
+    <>
       <TopBar title={t("common.nav.calendar")} />
       <IssueToolbar
         workspaceId={workspace.id}
@@ -248,97 +248,101 @@ export default function CalendarRoute() {
         </p>
       )}
       <CutOffNotice list={issues.data} />
-      {issues.isPending && <ListSkeleton />}
-      {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}
-      {issues.data && (
-        <DndContext
-          sensors={sensors}
-          collisionDetection={pointerWithin}
-          onDragStart={(event) => {
-            const data = event.active.data.current as { issueId: string; mode: Mode };
-            const issue = items.find((item) => item.id === data.issueId);
-            if (issue) setDrag({ issue, mode: data.mode, origin: dayUnder(event) });
-          }}
-          onDragOver={(event) => setOver(event.over ? String(event.over.id) : undefined)}
-          onDragCancel={() => setDrag(null)}
-          onDragEnd={(event) => {
-            const next = drag && event.over ? dropped(drag, String(event.over.id)) : null;
-            if (drag && next) save(drag.issue, next);
-            setDrag(null);
-            setOver(undefined);
-          }}
-        >
-          {items.length === 0 && (
-            <EmptyState
-              icon={CalendarDays}
-              title={t("planning.calendar.emptyTitle")}
-              description={t("planning.calendar.emptyDescription")}
-              action={
-                hasFilters(filters) && (
-                  <Button variant="outline" onClick={() => setFilters({})}>
-                    {t("planning.clearFilters")}
-                  </Button>
-                )
-              }
-            />
-          )}
-          {/* Relative, so hidden texts scroll along and do not widen the page. */}
-          <div
-            ref={scroller}
-            className="relative mx-(--gutter) mt-(--gutter) overflow-x-auto rounded-lg border"
+      <ScrollArea className="pb-(--gutter)">
+        {issues.isPending && <ListSkeleton />}
+        {issues.isError && (
+          <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />
+        )}
+        {issues.data && (
+          <DndContext
+            sensors={sensors}
+            collisionDetection={pointerWithin}
+            onDragStart={(event) => {
+              const data = event.active.data.current as { issueId: string; mode: Mode };
+              const issue = items.find((item) => item.id === data.issueId);
+              if (issue) setDrag({ issue, mode: data.mode, origin: dayUnder(event) });
+            }}
+            onDragOver={(event) => setOver(event.over ? String(event.over.id) : undefined)}
+            onDragCancel={() => setDrag(null)}
+            onDragEnd={(event) => {
+              const next = drag && event.over ? dropped(drag, String(event.over.id)) : null;
+              if (drag && next) save(drag.issue, next);
+              setDrag(null);
+              setOver(undefined);
+            }}
           >
-            <div className="min-w-2xl">
-              <div className="grid grid-cols-7">
-                {days.slice(0, 7).map((day) => (
-                  <div
-                    key={day.getDay()}
-                    className="border-b px-2 py-1 text-muted-foreground text-xs"
-                  >
-                    {day.toLocaleDateString(getLocale(), { weekday: "short" })}
-                  </div>
-                ))}
+            {items.length === 0 && (
+              <EmptyState
+                icon={CalendarDays}
+                title={t("planning.calendar.emptyTitle")}
+                description={t("planning.calendar.emptyDescription")}
+                action={
+                  hasFilters(filters) && (
+                    <Button variant="outline" onClick={() => setFilters({})}>
+                      {t("planning.clearFilters")}
+                    </Button>
+                  )
+                }
+              />
+            )}
+            {/* Relative, so hidden texts scroll along and do not widen the page. */}
+            <div
+              ref={scroller}
+              className="relative mx-(--gutter) mt-(--gutter) overflow-x-auto rounded-lg border"
+            >
+              <div className="min-w-2xl">
+                <div className="grid grid-cols-7">
+                  {days.slice(0, 7).map((day) => (
+                    <div
+                      key={day.getDay()}
+                      className="border-b px-2 py-1 text-muted-foreground text-xs"
+                    >
+                      {day.toLocaleDateString(getLocale(), { weekday: "short" })}
+                    </div>
+                  ))}
+                </div>
+                {weeks.map((weekDays) => {
+                  const keys = weekDays.map(toDay);
+                  const id = keys[0] as string;
+                  return (
+                    <Week
+                      key={id}
+                      days={weekDays}
+                      bars={weekBars(items, keys)}
+                      month={view === "month" ? cursor.getMonth() : undefined}
+                      today={today}
+                      preview={preview}
+                      expanded={expanded.has(id)}
+                      pinned={pinned}
+                      first={id === toDay(first)}
+                      onToggle={() => {
+                        const next = new Set(expanded);
+                        if (!next.delete(id)) next.add(id);
+                        setPinned(undefined);
+                        setExpanded(next);
+                      }}
+                      {...shared}
+                    />
+                  );
+                })}
               </div>
-              {weeks.map((weekDays) => {
-                const keys = weekDays.map(toDay);
-                const id = keys[0] as string;
-                return (
-                  <Week
-                    key={id}
-                    days={weekDays}
-                    bars={weekBars(items, keys)}
-                    month={view === "month" ? cursor.getMonth() : undefined}
-                    today={today}
-                    preview={preview}
-                    expanded={expanded.has(id)}
-                    pinned={pinned}
-                    first={id === toDay(first)}
-                    onToggle={() => {
-                      const next = new Set(expanded);
-                      if (!next.delete(id)) next.add(id);
-                      setPinned(undefined);
-                      setExpanded(next);
-                    }}
-                    {...shared}
-                  />
-                );
-              })}
             </div>
-          </div>
-          {undated.length > 0 && (
-            <section className="px-(--gutter) pt-6">
-              <h2 className="mb-2 font-medium">
-                {t("planning.calendar.noDue", { count: undated.length })}
-              </h2>
-              <div className="grid max-h-60 gap-1 overflow-auto @xl:grid-cols-3 @4xl:grid-cols-4">
-                {undated.map((issue) => (
-                  <Undated key={issue.id} issue={issue} {...shared} />
-                ))}
-              </div>
-            </section>
-          )}
-        </DndContext>
-      )}
-    </div>
+            {undated.length > 0 && (
+              <section className="px-(--gutter) pt-(--gutter)">
+                <h2 className="mb-2 font-medium">
+                  {t("planning.calendar.noDue", { count: undated.length })}
+                </h2>
+                <div className="grid max-h-60 gap-1 overflow-auto @xl:grid-cols-3 @4xl:grid-cols-4">
+                  {undated.map((issue) => (
+                    <Undated key={issue.id} issue={issue} {...shared} />
+                  ))}
+                </div>
+              </section>
+            )}
+          </DndContext>
+        )}
+      </ScrollArea>
+    </>
   );
 }
 

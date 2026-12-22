@@ -11,11 +11,12 @@ interface EmptyStateProps {
   className?: string;
 }
 
+/** Stands in the middle of the area it is alone in. */
 export function EmptyState({ icon: Icon, title, description, action, className }: EmptyStateProps) {
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center gap-1 px-(--gutter) py-12 text-center",
+        "flex grow flex-col items-center justify-center gap-1 px-(--gutter) py-12 text-center",
         className,
       )}
     >

@@ -40,6 +40,10 @@ function DialogOverlay({
   );
 }
 
+/**
+ * A column of DialogHeader, DialogBody and DialogFooter. A form around some of them is `contents`, so
+ * that they stay parts of the column. Inside, 100cqw is the width of the content.
+ */
 function DialogContent({
   className,
   children,
@@ -60,7 +64,7 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-(--gutter) text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none [--gutter:1rem] sm:max-w-md sm:[--gutter:1.5rem] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "@container fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-(--gutter) text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none [--gutter:1rem] sm:max-w-md sm:[--gutter:1.5rem] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           instant && "duration-0",
           className,
         )}
@@ -87,7 +91,33 @@ function DialogContent({
 
 function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
-    <div data-slot="dialog-header" className={cn("flex flex-col gap-2", className)} {...props} />
+    <div
+      data-slot="dialog-header"
+      className={cn("flex shrink-0 flex-col gap-2", className)}
+      {...props}
+    />
+  );
+}
+
+/**
+ * What lies between the head and the foot. It scrolls when it does not fit, while they stay. In a
+ * very low window the whole dialog scrolls instead.
+ */
+function DialogBody({ className, children, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="dialog-body"
+      // Over the free room at the sides, and 4 px of it above and below, for the rings of the fields.
+      // Relative, so that hidden fields scroll along.
+      className="relative -mx-(--gutter) -my-1 flex min-h-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-(--gutter) py-1 [@media(max-height:22rem)]:shrink-0"
+      {...props}
+    >
+      <div
+        className={cn("beside-scrollbar grid shrink-0 grid-cols-1 content-start gap-4", className)}
+      >
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -103,7 +133,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-(--gutter) -mb-(--gutter) flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 px-(--gutter) py-4 sm:flex-row sm:justify-end",
+        "-mx-(--gutter) -mb-(--gutter) flex shrink-0 flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 px-(--gutter) py-4 sm:flex-row sm:justify-end",
         className,
       )}
       {...props}
@@ -146,6 +176,7 @@ function DialogDescription({
 
 export {
   Dialog,
+  DialogBody,
   DialogClose,
   DialogContent,
   DialogDescription,

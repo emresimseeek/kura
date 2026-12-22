@@ -19,6 +19,9 @@ All notable changes are listed here. The format follows
 
 - A release gets the day as its date and a list of its finished issues as its notes when it is
   released without them.
+- The content stands as a panel beside the sidebar. The window itself never scrolls: toolbars, tabs
+  and the header and buttons of dialogs stay, and only the lists and texts between them move.
+- An open issue is a panel of its own beside the list on wide windows.
 
 ## [1.1.0] - 2026-12-22
 

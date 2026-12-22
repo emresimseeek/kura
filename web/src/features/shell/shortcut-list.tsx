@@ -3,6 +3,7 @@ import { SearchField } from "@/components/search-field";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -46,10 +47,7 @@ export function ShortcutList({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        instant
-        className="max-h-[min(40rem,calc(100dvh-2rem))] grid-rows-[auto_auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-lg"
-      >
+      <DialogContent instant className="max-h-[min(40rem,calc(100dvh-2rem))] sm:max-w-lg">
         <Content />
       </DialogContent>
     </Dialog>
@@ -82,12 +80,7 @@ function Content() {
       </DialogHeader>
       <SearchField label={t("shortcuts.search")} value={text} onChange={setText} />
       {/* Focusable, so that the arrow keys can scroll it. */}
-      <section
-        aria-label={t("shortcuts.title")}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region needs the keyboard
-        tabIndex={0}
-        className="-mx-(--gutter) grid content-start gap-8 overflow-y-auto px-(--gutter) outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-      >
+      <DialogBody role="region" aria-label={t("shortcuts.title")} tabIndex={0} className="gap-8">
         {groups.map(({ group, ids }) => (
           <div key={group}>
             <h3 className="pb-2 font-medium">{t(`shortcuts.group.${group}`)}</h3>
@@ -108,8 +101,8 @@ function Content() {
             {t("shortcuts.none")}
           </p>
         )}
-      </section>
-      <div className="flex items-center justify-between gap-4 border-t pt-4">
+      </DialogBody>
+      <div className="flex shrink-0 items-center justify-between gap-4 border-t pt-4">
         <div>
           <label htmlFor={switchId} className="font-medium">
             {t("shortcuts.character")}

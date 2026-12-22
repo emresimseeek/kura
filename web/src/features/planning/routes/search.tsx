@@ -8,7 +8,7 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
-import { rowClass, Toolbar } from "@/components/layout";
+import { rowClass, ScrollArea, Toolbar } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -91,74 +91,76 @@ export default function SearchRoute() {
           />
         </Toolbar>
       </search>
-      {!q && (
-        <EmptyState
-          icon={Search}
-          title={t("planning.search.startTitle")}
-          description={t("planning.search.startDescription")}
-        />
-      )}
-      {q && results.isPending && <ListSkeleton />}
-      {q && results.isError && (
-        <ErrorState error={results.error} onRetry={() => void results.refetch()} />
-      )}
-      {q && results.data?.length === 0 && (
-        <EmptyState
-          icon={Search}
-          title={t("common.noResults")}
-          description={t("planning.search.noneDescription")}
-          action={
-            filtered && (
-              <Button
-                variant="outline"
-                onClick={() => change({ kind: undefined, project: undefined })}
-              >
-                {t("planning.clearFilters")}
-              </Button>
-            )
-          }
-        />
-      )}
-      {q && (
-        <ul className="divide-y not-empty:border-b">
-          {results.data?.map((hit) => {
-            const Icon = icons[hit.kind];
-            const inProject = projects.data?.find((item) => item.id === hit.project_id);
-            const place =
-              inProject?.name ??
-              (hit.project_id === undefined ? t("common.nav.workspaceWiki") : undefined);
-            const status = inProject?.statuses.find((item) => item.id === hit.status_id);
-            return (
-              <li key={`${hit.kind}-${hit.id}`}>
-                <button
-                  type="button"
-                  onClick={() => open(hit)}
-                  className={cn(rowClass, "@max-xl:py-2")}
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        {!q && (
+          <EmptyState
+            icon={Search}
+            title={t("planning.search.startTitle")}
+            description={t("planning.search.startDescription")}
+          />
+        )}
+        {q && results.isPending && <ListSkeleton />}
+        {q && results.isError && (
+          <ErrorState error={results.error} onRetry={() => void results.refetch()} />
+        )}
+        {q && results.data?.length === 0 && (
+          <EmptyState
+            icon={Search}
+            title={t("common.noResults")}
+            description={t("planning.search.noneDescription")}
+            action={
+              filtered && (
+                <Button
+                  variant="outline"
+                  onClick={() => change({ kind: undefined, project: undefined })}
                 >
-                  <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="sr-only">{t(`planning.search.${hit.kind}`)}</span>
-                  {/* A page has no key and no status. Their places stay, so that titles line up. */}
-                  <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
-                    {hit.key}
-                  </span>
-                  <span className="flex size-4 shrink-0">
-                    {status && <StatusIcon status={status} />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{hit.title}</span>
-                    <span className="block truncate text-muted-foreground text-xs tabular-nums @xl:hidden">
-                      {[hit.key, place].filter(Boolean).join(" · ")}
+                  {t("planning.clearFilters")}
+                </Button>
+              )
+            }
+          />
+        )}
+        {q && (
+          <ul className="divide-y not-empty:border-b">
+            {results.data?.map((hit) => {
+              const Icon = icons[hit.kind];
+              const inProject = projects.data?.find((item) => item.id === hit.project_id);
+              const place =
+                inProject?.name ??
+                (hit.project_id === undefined ? t("common.nav.workspaceWiki") : undefined);
+              const status = inProject?.statuses.find((item) => item.id === hit.status_id);
+              return (
+                <li key={`${hit.kind}-${hit.id}`}>
+                  <button
+                    type="button"
+                    onClick={() => open(hit)}
+                    className={cn(rowClass, "@max-xl:py-2")}
+                  >
+                    <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="sr-only">{t(`planning.search.${hit.kind}`)}</span>
+                    {/* A page has no key and no status. Their places stay, so that titles line up. */}
+                    <span className="min-w-16 shrink-0 text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+                      {hit.key}
                     </span>
-                  </span>
-                  <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs @max-xl:hidden">
-                    {place}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                    <span className="flex size-4 shrink-0">
+                      {status && <StatusIcon status={status} />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{hit.title}</span>
+                      <span className="block truncate text-muted-foreground text-xs tabular-nums @xl:hidden">
+                        {[hit.key, place].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                    <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs @max-xl:hidden">
+                      {place}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </ScrollArea>
     </>
   );
 }

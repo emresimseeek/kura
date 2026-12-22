@@ -14,6 +14,7 @@ import { Markdown } from "@/components/editor";
 import { FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
+import { DialogBody } from "@/components/ui/dialog";
 import { useProjectDetails } from "@/features/issues/lookup";
 import { useWorkspace } from "@/features/shell";
 import { noStandard, sectionKey } from "@/features/standards";
@@ -116,7 +117,9 @@ export default function WorkspaceStandardsRoute() {
           />
         )}
         {open && open !== "new" && !manage && (
-          <Markdown value={open.body} workspaceId={workspace.id} />
+          <DialogBody>
+            <Markdown value={open.body} workspaceId={workspace.id} />
+          </DialogBody>
         )}
       </Modal>
       <ConfirmDialog

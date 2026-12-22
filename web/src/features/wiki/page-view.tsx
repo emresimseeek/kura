@@ -284,24 +284,22 @@ function Outline({ headings, onJump }: { headings: Heading[]; onJump: (index: nu
   // The top level stands on the edge, whichever level a text starts with.
   const top = Math.min(...headings.map((heading) => heading.level));
   return (
-    <div className="sticky top-6 max-h-[80dvh] overflow-y-auto">
-      <Section title={t("wiki.outline.title")}>
-        <ul>
-          {headings.map((heading) => (
-            <li key={heading.index} style={{ paddingLeft: (heading.level - top) * 24 }}>
-              <button
-                type="button"
-                title={heading.text}
-                onClick={() => onJump(heading.index)}
-                className="w-full truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              >
-                {heading.text}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </Section>
-    </div>
+    <Section title={t("wiki.outline.title")}>
+      <ul>
+        {headings.map((heading) => (
+          <li key={heading.index} style={{ paddingLeft: (heading.level - top) * 24 }}>
+            <button
+              type="button"
+              title={heading.text}
+              onClick={() => onJump(heading.index)}
+              className="w-full truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              {heading.text}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }
 

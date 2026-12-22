@@ -8,6 +8,7 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogClose,
   DialogContent,
   DialogDescription,
@@ -57,18 +58,20 @@ function WorkspaceForm({ onDone }: { onDone: () => void }) {
   });
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form onSubmit={submit} className="contents">
       <DialogHeader>
         <DialogTitle>{t("common.workspace.new")}</DialogTitle>
         <DialogDescription>{t("common.workspace.createDescription")}</DialogDescription>
       </DialogHeader>
-      <TextField
-        label={t("common.workspace.name")}
-        placeholder={t("common.workspace.namePlaceholder")}
-        autoComplete="off"
-        error={form.formState.errors.name?.message}
-        {...form.register("name", nameRules())}
-      />
+      <DialogBody>
+        <TextField
+          label={t("common.workspace.name")}
+          placeholder={t("common.workspace.namePlaceholder")}
+          autoComplete="off"
+          error={form.formState.errors.name?.message}
+          {...form.register("name", nameRules())}
+        />
+      </DialogBody>
       <FormError error={create.error} />
       <DialogFooter>
         <DialogClose asChild>
@@ -117,28 +120,30 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
   });
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
+    <form onSubmit={submit} className="contents">
       <DialogHeader>
         <DialogTitle>{t("common.project.new")}</DialogTitle>
         <DialogDescription>{t("common.project.createDescription")}</DialogDescription>
       </DialogHeader>
-      <TextField
-        label={t("common.project.name")}
-        placeholder={t("common.project.namePlaceholder")}
-        autoComplete="off"
-        error={form.formState.errors.name?.message}
-        {...form.register("name", nameRules())}
-      />
-      <TextField
-        label={t("common.project.key")}
-        description={t("common.project.keyHint", { example: "WEB-12" })}
-        autoComplete="off"
-        spellCheck={false}
-        error={form.formState.errors.key?.message}
-        {...form.register("key", {
-          validate: (key) => isKey(key.trim().toUpperCase()) || t("common.project.keyInvalid"),
-        })}
-      />
+      <DialogBody>
+        <TextField
+          label={t("common.project.name")}
+          placeholder={t("common.project.namePlaceholder")}
+          autoComplete="off"
+          error={form.formState.errors.name?.message}
+          {...form.register("name", nameRules())}
+        />
+        <TextField
+          label={t("common.project.key")}
+          description={t("common.project.keyHint", { example: "WEB-12" })}
+          autoComplete="off"
+          spellCheck={false}
+          error={form.formState.errors.key?.message}
+          {...form.register("key", {
+            validate: (key) => isKey(key.trim().toUpperCase()) || t("common.project.keyInvalid"),
+          })}
+        />
+      </DialogBody>
       <FormError error={create.error} messages={{ exists: t("common.project.keyTaken") }} />
       <DialogFooter>
         <DialogClose asChild>

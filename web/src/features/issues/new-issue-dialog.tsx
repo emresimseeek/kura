@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -108,7 +109,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
 
   return (
     <Dialog open onOpenChange={(open) => !open && onDone(created)}>
-      <DialogContent instant className="grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl">
+      <DialogContent instant className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t("issues.create.title")}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -385,9 +386,9 @@ function NewIssueForm({
         event.preventDefault();
         submit();
       }}
-      className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-4"
+      className="contents"
     >
-      <div className="-mx-(--gutter) grid content-start gap-3 overflow-y-auto px-(--gutter)">
+      <DialogBody className="gap-3">
         <div className="flex min-w-0 gap-2">
           {picker}
           <TypePicker
@@ -631,8 +632,8 @@ function NewIssueForm({
         )}
         {/* The checklist says what a standard misses. */}
         {!(refused && gaps.length > 0) && <FormError error={create.error} />}
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
+      </DialogBody>
+      <div className="flex shrink-0 flex-wrap items-center gap-3">
         <div className="mr-auto flex items-center gap-2">
           <Checkbox
             id={moreId}

@@ -291,32 +291,30 @@ function DataTable({
   series,
 }: Pick<ChartProps, "labels" | "labelHeading" | "series">) {
   return (
-    <div className="max-h-80 overflow-auto">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>{labelHeading}</TableHead>
+    <Table boxClassName="max-h-80">
+      <TableHeader>
+        <TableRow>
+          <TableHead>{labelHeading}</TableHead>
+          {series.map((item) => (
+            <TableHead key={item.name} className="text-right">
+              {item.name}
+            </TableHead>
+          ))}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {labels.map((label, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
+          <TableRow key={index}>
+            <TableCell>{label}</TableCell>
             {series.map((item) => (
-              <TableHead key={item.name} className="text-right">
-                {item.name}
-              </TableHead>
+              <TableCell key={item.name} className="text-right tabular-nums">
+                {shown(item.values[index] ?? null)}
+              </TableCell>
             ))}
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {labels.map((label, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
-            <TableRow key={index}>
-              <TableCell>{label}</TableCell>
-              {series.map((item) => (
-                <TableCell key={item.name} className="text-right tabular-nums">
-                  {shown(item.values[index] ?? null)}
-                </TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+        ))}
+      </TableBody>
+    </Table>
   );
 }

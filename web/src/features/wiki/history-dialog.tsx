@@ -35,7 +35,7 @@ interface HistoryDialogProps {
 export function HistoryDialog({ page, open, onOpenChange }: HistoryDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-4xl">
+      <DialogContent className="sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>{t("wiki.history.title")}</DialogTitle>
           <DialogDescription>{t("wiki.history.description")}</DialogDescription>

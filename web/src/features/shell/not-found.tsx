@@ -1,3 +1,4 @@
+import { ScrollArea } from "@/components/layout";
 import { NotFound as Missing } from "@/components/not-found";
 import { t } from "@/i18n";
 import { TopBar } from "./top-bar";
@@ -7,7 +8,9 @@ export function NotFound() {
   return (
     <>
       <TopBar title={t("common.notFound.bar")} inProject={false} />
-      <Missing />
+      <ScrollArea>
+        <Missing />
+      </ScrollArea>
     </>
   );
 }

@@ -9,7 +9,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
-import { Actions, Toolbar } from "@/components/layout";
+import { Actions, ScrollArea, Toolbar } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
 import { ShortcutKeys } from "@/components/shortcut-keys";
@@ -184,136 +184,140 @@ export default function InboxRoute() {
           />
         )}
       </Toolbar>
-      {inbox.isPending && <ListSkeleton />}
-      {inbox.isError && <ErrorState error={inbox.error} onRetry={() => void inbox.refetch()} />}
-      {inbox.data && items.length === 0 && (
-        <EmptyState
-          icon={Inbox}
-          title={t(
-            mentions
-              ? "planning.inbox.noMentions"
-              : unreadOnly
-                ? "planning.inbox.noUnread"
-                : "planning.inbox.emptyTitle",
-          )}
-          description={t("planning.inbox.emptyDescription")}
-          action={
-            filtered && (
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setView("all");
-                  setFilter(undefined);
-                }}
+      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
+        {inbox.isPending && <ListSkeleton />}
+        {inbox.isError && <ErrorState error={inbox.error} onRetry={() => void inbox.refetch()} />}
+        {inbox.data && items.length === 0 && (
+          <EmptyState
+            icon={Inbox}
+            title={t(
+              mentions
+                ? "planning.inbox.noMentions"
+                : unreadOnly
+                  ? "planning.inbox.noUnread"
+                  : "planning.inbox.emptyTitle",
+            )}
+            description={t("planning.inbox.emptyDescription")}
+            action={
+              filtered && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setView("all");
+                    setFilter(undefined);
+                  }}
+                >
+                  {t("planning.clearFilters")}
+                </Button>
+              )
+            }
+          />
+        )}
+        <DayGroups items={items} time={(item) => item.created_at}>
+          {(item) => {
+            const isUnread = item.read_at === null;
+            const from = workspaces.find((other) => other.id === item.event.workspace_id);
+            return (
+              <li
+                key={item.id}
+                data-notification={item.id}
+                className="group relative flex items-center hover:bg-muted/60"
               >
-                {t("planning.clearFilters")}
-              </Button>
-            )
-          }
-        />
-      )}
-      <DayGroups items={items} time={(item) => item.created_at}>
-        {(item) => {
-          const isUnread = item.read_at === null;
-          const from = workspaces.find((other) => other.id === item.event.workspace_id);
-          return (
-            <li
-              key={item.id}
-              data-notification={item.id}
-              className="group relative flex items-center hover:bg-muted/60"
-            >
-              <button
-                type="button"
-                onClick={() => open(item)}
-                className="flex min-w-0 flex-1 items-center gap-2 px-(--gutter) py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @max-xl:pr-2 pointer-coarse:pr-2"
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-2 shrink-0 rounded-full border",
-                    isUnread && "border-primary bg-primary",
-                  )}
-                />
-                <UserAvatar user={item.actor} size="sm" decorative />
-                <span className="min-w-0 flex-1">
-                  <span className={cn("block truncate", isUnread && "font-semibold")}>
-                    {item.title}
-                  </span>
-                  <span className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
-                    <span className="truncate">
-                      {[
-                        item.key,
-                        [item.actor?.name, notificationText(item.event)].filter(Boolean).join(" "),
-                        !filter && workspaces.length > 1 && from?.name,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+                <button
+                  type="button"
+                  onClick={() => open(item)}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-(--gutter) py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @max-xl:pr-2 pointer-coarse:pr-2"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "size-2 shrink-0 rounded-full border",
+                      isUnread && "border-primary bg-primary",
+                    )}
+                  />
+                  <UserAvatar user={item.actor} size="sm" decorative />
+                  <span className="min-w-0 flex-1">
+                    <span className={cn("block truncate", isUnread && "font-semibold")}>
+                      {item.title}
                     </span>
-                    <span className={cn("shrink-0 whitespace-pre", smallOnly)}>
-                      {" · "}
-                      <RelativeTime value={item.created_at} />
+                    <span className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
+                      <span className="truncate">
+                        {[
+                          item.key,
+                          [item.actor?.name, notificationText(item.event)]
+                            .filter(Boolean)
+                            .join(" "),
+                          !filter && workspaces.length > 1 && from?.name,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                      <span className={cn("shrink-0 whitespace-pre", smallOnly)}>
+                        {" · "}
+                        <RelativeTime value={item.created_at} />
+                      </span>
                     </span>
                   </span>
-                </span>
-                {isUnread && <span className="sr-only">{t("planning.inbox.unread")}</span>}
-                <RelativeTime
-                  value={item.created_at}
+                  {isUnread && <span className="sr-only">{t("planning.inbox.unread")}</span>}
+                  <RelativeTime
+                    value={item.created_at}
+                    className={cn(
+                      "min-w-16 shrink-0 text-right text-muted-foreground text-xs tabular-nums group-focus-within:invisible group-hover:invisible",
+                      wideOnly,
+                    )}
+                  />
+                </button>
+                {/* Takes the place of the time. */}
+                <Actions
                   className={cn(
-                    "min-w-16 shrink-0 text-right text-muted-foreground text-xs tabular-nums group-focus-within:invisible group-hover:invisible",
+                    "absolute inset-y-0 right-(--gutter) text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
                     wideOnly,
                   )}
-                />
-              </button>
-              {/* Takes the place of the time. */}
-              <Actions
-                className={cn(
-                  "absolute inset-y-0 right-(--gutter) text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
-                  wideOnly,
-                )}
-              >
-                <IconButton
-                  label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
-                  shortcut="toggleRead"
-                  onClick={() => toggleRead(item)}
                 >
-                  {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
-                </IconButton>
-                <IconButton
-                  label={t("planning.inbox.delete")}
-                  shortcut="deleteNotification"
-                  onClick={() => discard(item.id)}
-                >
-                  <Trash2 aria-hidden="true" />
-                </IconButton>
-              </Actions>
-              <Actions className={cn("pr-(--gutter) text-muted-foreground", smallOnly)}>
-                <RowMenu label={t("common.actionsFor", { name: item.title })}>
-                  <DropdownMenuItem onSelect={() => toggleRead(item)}>
+                  <IconButton
+                    label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
+                    shortcut="toggleRead"
+                    onClick={() => toggleRead(item)}
+                  >
                     {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
-                    {t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem variant="destructive" onSelect={() => discard(item.id)}>
+                  </IconButton>
+                  <IconButton
+                    label={t("planning.inbox.delete")}
+                    shortcut="deleteNotification"
+                    onClick={() => discard(item.id)}
+                  >
                     <Trash2 aria-hidden="true" />
-                    {t("planning.inbox.delete")}
-                  </DropdownMenuItem>
-                </RowMenu>
-              </Actions>
-            </li>
-          );
-        }}
-      </DayGroups>
-      {inbox.hasNextPage && (
-        <div className="flex justify-center p-3">
-          <Button
-            variant="outline"
-            pending={inbox.isFetchingNextPage}
-            onClick={() => void inbox.fetchNextPage()}
-          >
-            {t("planning.inbox.more")}
-          </Button>
-        </div>
-      )}
+                  </IconButton>
+                </Actions>
+                <Actions className={cn("pr-(--gutter) text-muted-foreground", smallOnly)}>
+                  <RowMenu label={t("common.actionsFor", { name: item.title })}>
+                    <DropdownMenuItem onSelect={() => toggleRead(item)}>
+                      {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
+                      {t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" onSelect={() => discard(item.id)}>
+                      <Trash2 aria-hidden="true" />
+                      {t("planning.inbox.delete")}
+                    </DropdownMenuItem>
+                  </RowMenu>
+                </Actions>
+              </li>
+            );
+          }}
+        </DayGroups>
+        {inbox.hasNextPage && (
+          <div className="flex justify-center p-3">
+            <Button
+              variant="outline"
+              pending={inbox.isFetchingNextPage}
+              onClick={() => void inbox.fetchNextPage()}
+            >
+              {t("planning.inbox.more")}
+            </Button>
+          </div>
+        )}
+      </ScrollArea>
       <ConfirmDialog
         open={clearing !== null}
         onOpenChange={() => setClearing(null)}
