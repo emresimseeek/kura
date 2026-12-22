@@ -170,24 +170,15 @@ func TestEveryTool(t *testing.T) {
 				t.Errorf("%s is offered to a key that may not delete", tool.Name)
 			}
 		}
-		for _, tool := range all {
-			args := w.argsFor(tool)
-			if !tool.Annotations.ReadOnlyHint {
-				if strings.HasPrefix(tool.Name, "delete_") {
-					continue // Not offered.
-				}
-				if text, ok := read.call(tool.Name, args); ok || !strings.Contains(text, "forbidden") {
-					t.Errorf("a read key: %s says %s", tool.Name, text)
-				}
+		// All of these are refused, so they can run side by side.
+		t.Run("refused", func(t *testing.T) {
+			for _, tool := range all {
+				t.Run(tool.Name, func(t *testing.T) {
+					t.Parallel()
+					w.refuses(t, tool, client{t, read.ClientSession}, client{t, limited.ClientSession})
+				})
 			}
-			if len(args) > 0 && tool.Name != "search" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
-				text, ok := limited.call(tool.Name, args)
-				// A change of several tasks says for each what is wrong with it.
-				if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
-					t.Errorf("a key for another project: %s says %s", tool.Name, text)
-				}
-			}
-		}
+		})
 		for _, name := range []string{"list_tasks", "list_pages", "list_projects"} {
 			if text, ok := limited.call(name, map[string]any{}); !ok || strings.Contains(text, "NOVA") || strings.Contains(text, "Nova") && name == "list_projects" {
 				t.Errorf("a key for another project: %s says %s", name, text)
@@ -208,6 +199,28 @@ func TestEveryTool(t *testing.T) {
 			}
 		}
 	})
+}
+
+// refuses checks that a tool does nothing for a key that reads and for one of
+// another project.
+func (w *world) refuses(t *testing.T, tool *sdk.Tool, read, limited client) {
+	t.Helper()
+	args := w.argsFor(tool)
+	if !tool.Annotations.ReadOnlyHint {
+		if strings.HasPrefix(tool.Name, "delete_") {
+			return // Not offered.
+		}
+		if text, ok := read.call(tool.Name, args); ok || !strings.Contains(text, "forbidden") {
+			t.Errorf("a read key: %s says %s", tool.Name, text)
+		}
+	}
+	if len(args) > 0 && tool.Name != "search" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
+		text, ok := limited.call(tool.Name, args)
+		// A change of several tasks says for each what is wrong with it.
+		if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
+			t.Errorf("a key for another project: %s says %s", tool.Name, text)
+		}
+	}
 }
 
 // last orders the tools so that everything is still there when it is needed.
