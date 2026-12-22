@@ -154,7 +154,7 @@ export const settings: Translation<typeof english> = {
   "security.passwordSaved": "Parola değişti. Diğer oturumlar kapatıldı.",
   "security.twoFactor": "İki adımlı doğrulama",
   "security.twoFactorHint":
-    "Paroladan sonra authenticator uygulamasından bir kod ister. Bağlı Google veya GitHub hesabıyla girişte kod istenmez.",
+    "Paroladan sonra authenticator uygulamasından bir kod ister. Bağlı bir hesapla girişte kod istenmez.",
   "security.turnOn": "İki adımlı doğrulamayı aç",
   "security.turnOff": "İki adımlı doğrulamayı kapat",
   "security.scan": "Kodu authenticator uygulamanla tara ya da anahtarı elle gir.",

@@ -541,7 +541,7 @@ An invited person can register even while sign-up is closed.
 ### Email verification
 
 An address is verified by opening a mailed verification or password reset link,
-or by signing in with Google or GitHub with the same verified address. An
+or by signing in through a provider with the same verified address. An
 invitation link does not verify it, because the inviter sees that link too.
 
 Unverified addresses get no notifications by mail and see no list of

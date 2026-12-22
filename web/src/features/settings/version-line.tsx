@@ -28,18 +28,21 @@ export function VersionLine({ update }: { update: VersionUpdate }) {
             version,
             date: formatDay(toDay(new Date(released))),
           })}{" "}
-      <a href={update.url} target="_blank" rel="noreferrer" className={link}>
-        {t("settings.version.news")}
-      </a>
-      {" · "}
-      <a
-        href={`https://github.com/emresimseeek/kura/blob/v${version}/docs/install.md#upgrading`}
-        target="_blank"
-        rel="noreferrer"
-        className={link}
-      >
-        {t("settings.version.howTo")}
-      </a>
+      <span className="whitespace-nowrap">
+        {" "}
+        <a href={update.url} target="_blank" rel="noreferrer" className={link}>
+          {t("settings.version.news")}
+        </a>
+        {" · "}
+        <a
+          href={`https://github.com/emresimseeek/kura/blob/v${version}/docs/install.md#upgrading`}
+          target="_blank"
+          rel="noreferrer"
+          className={link}
+        >
+          {t("settings.version.howTo")}
+        </a>
+      </span>
     </span>
   );
 }

@@ -151,7 +151,7 @@ export const settings = {
   "security.passwordSaved": "The password is changed. Other sessions were signed out.",
   "security.twoFactor": "Two-factor sign-in",
   "security.twoFactorHint":
-    "Asks for a code from your authenticator app after the password. A linked Google or GitHub account is not asked for the code.",
+    "Asks for a code from your authenticator app after the password. A sign-in through a linked account does not ask for the code.",
   "security.turnOn": "Turn on two-factor",
   "security.turnOff": "Turn off two-factor",
   "security.scan": "Scan the code with your authenticator app, or enter the key by hand.",
