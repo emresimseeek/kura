@@ -288,6 +288,21 @@ func TestRecurring(t *testing.T) {
 	})
 }
 
+// Without a date the next one counts from today, where the person lives.
+func TestRecurringCountsFromToday(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.at("2027-03-01T22:30:00Z")
+		e.sql(`UPDATE users SET time_zone = 'Europe/Istanbul' WHERE id = ?`, e.owner.UserID)
+		is := e.issue("Water the plants", IssueInput{Recurrence: ptr("1d")})
+		must(e.MoveIssue(ctx, e.owner, is.ID, MoveInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		next := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{Category: []string{"todo"}}))(t).Items
+		if len(next) != 1 || deref(next[0].DueDate) != "2027-03-03" {
+			t.Errorf("next: %+v", next)
+		}
+	})
+}
+
 func TestTrash(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

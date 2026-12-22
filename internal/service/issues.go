@@ -1769,7 +1769,11 @@ func (s *Service) repeatIssue(ctx context.Context, q *store.Q, a Actor, p Projec
 			done.StartDate = nil
 		}
 	}
-	today := time.Now().Format(time.DateOnly)
+	zone, err := zoneOf(ctx, q, a)
+	if err != nil {
+		return err
+	}
+	today := dayIn(s.clock(), zone)
 	from := firstNonEmpty(done.repeatsFrom(), today)
 	if day == nil {
 		day = new(int)
