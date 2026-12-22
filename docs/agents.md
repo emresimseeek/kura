@@ -1,6 +1,7 @@
 # Agents
 
-An agent is a user of kind `agent`. It has a name, can be assigned and mentioned
+An agent is a program, usually an AI assistant, that works in Kura. In Kura it is
+a user of kind `agent`. It has a name, can be assigned and mentioned
 like anyone else, and appears in history as itself. It has no password, cannot
 sign in to the web app and works only through its API keys. The person who
 creates it owns it and manages those keys. An agent never has more access than
@@ -42,8 +43,11 @@ bearer token:
 
 The exact configuration file and field names differ between clients.
 
-A client that only starts local programs can run `kura mcp`. It speaks MCP over
-stdio and passes every call to your server, so it needs no database:
+A client that only starts local programs can run `kura mcp`. Put the `kura`
+program from [Releases](https://github.com/emresimseeek/kura/releases) on that
+computer, and give its full path as `command` if it is not on the `PATH`. It
+speaks MCP over stdio (standard input and output) and passes every call to your
+server, so it needs no database:
 
 ```json
 {
@@ -59,6 +63,9 @@ stdio and passes every call to your server, so it needs no database:
   }
 }
 ```
+
+To check the connection, ask the client to call `whoami`. It answers with the
+agent's name.
 
 ### Tools
 
@@ -248,6 +255,11 @@ resend it.
 
 - The URL must use `https` and resolve to a public address. Set
   `KURA_ALLOW_PRIVATE_WEBHOOKS=true` to allow local addresses and `http`.
+- With Compose, `127.0.0.1` in a webhook URL means the Kura container itself. For
+  a receiver on the same machine, use `http://host.docker.internal:PORT`. On
+  Linux, also give the `kura` service
+  `extra_hosts: ["host.docker.internal:host-gateway"]`, and let the receiver
+  listen on an address the container can reach.
 - Redirects are not followed and no HTTP proxy is used. Answer with a 2xx status
   within 10 seconds and do the work afterwards.
 - A failed delivery is retried up to six times, after 10 seconds, 1 minute,
@@ -278,18 +290,39 @@ receiver rejects in between are retried.
 request body, keyed with the whole secret string, including its `whsec_` prefix. Check it against the bytes received, before
 parsing them, with a constant-time comparison.
 
+This complete receiver checks the signature and prints what arrived. Save it as
+`receiver.py`, then run
+`KURA_WEBHOOK_SECRET=whsec_... python3 receiver.py`:
+
 ```python
-import hashlib, hmac
+import hashlib, hmac, json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SECRET = os.environ["KURA_WEBHOOK_SECRET"]
 
 def is_from_kura(secret: str, body: bytes, header: str) -> bool:
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected.encode(), header.encode())
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        ok = is_from_kura(SECRET, body, self.headers.get("X-Kura-Signature", ""))
+        self.send_response(204 if ok else 401)
+        self.end_headers()
+        if ok:
+            event = json.loads(body)
+            print(event["kind"], event["issue_key"], flush=True)
+
+HTTPServer(("127.0.0.1", 9000), Receiver).serve_forever()
 ```
 
 ## Start work on your computer
 
-Use a tool that can run a task when a webhook arrives. If it gives you a public
-URL through a relay, your computer needs no open port or tunnel.
+Kura only sends the request. To start work, you need a tool that runs a task
+when a webhook arrives, or a receiver of your own like the one above. If the tool
+gives you a public URL through a relay, your computer needs no open port or
+tunnel.
 
 1. Connect the tool to Kura over MCP with the agent's key.
 2. Create a webhook-triggered task and copy its URL.

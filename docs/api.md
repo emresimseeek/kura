@@ -837,7 +837,7 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 ```
 
 - Every body has all of these. What does not apply is `null`, `project_key` and `issue_key` are `""`,
-  and `fields` is `[]`. The first line is unchanged from earlier versions, and more may be added.
+  and `fields` is `[]`. More fields may be added.
 - `X-Kura-Event` is the event ID, the same as `event_id`, and stays the same when a delivery is
   repeated; `X-Kura-Delivery` is the delivery ID. `assignee`, `actor` and `mentioned` are user IDs, `actor`
   is `null` for the system, and `sent_at` is a timestamp. `assignee`, `status_id` and `status_category` are

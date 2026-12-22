@@ -34,6 +34,9 @@ Kura is an open source issue tracker and wiki in one program, with boards,
 backlog, sprints, epics and nested pages. It runs as a single binary or
 container and stores data in SQLite or PostgreSQL. People use it in the browser,
 and programs and agents use the same data through a REST API and an MCP server.
+An agent is a program, usually an AI assistant, with an account of its own. MCP
+(Model Context Protocol) is the standard way for such a program to use another
+one.
 
 ### What Kura does not do
 
@@ -92,21 +95,26 @@ The port is open to this machine only. To let others in, put a
 ### Binary
 
 Download the archive for your system and `SHA256SUMS` from
-[Releases](https://github.com/emresimseeek/kura/releases). Check and unpack it
-(replace the version and system):
+[Releases](https://github.com/emresimseeek/kura/releases). The names are
+`kura_VERSION_SYSTEM_CPU`, with `linux`, `macos` or `windows`, and `amd64` (most
+PCs) or `arm64` (Apple silicon, most ARM boards). Check and unpack it (replace
+the version and system):
 
 ```sh
 sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
-tar -xzf kura_0.1.0_linux_amd64.tar.gz
+tar -xzf kura_1.0.0_linux_amd64.tar.gz
 ./kura serve
 ```
 
-Open http://127.0.0.1:8080. Data is written to `./data`. On Windows, unzip the
-archive and run `kura.exe serve`.
+Open http://127.0.0.1:8080. Data is written to `./data`, in the folder you start
+it from. On Windows, unzip the archive and run `kura.exe serve`. The programs are
+not signed: if macOS refuses to start one that you downloaded with a browser and
+whose checksum matched, run `xattr -d com.apple.quarantine kura`.
 
 ### Source
 
-With Go, Node.js 26 and pnpm 12 installed:
+With Git, Make, Go (the version in `go.mod`), Node.js 26.15 or newer and pnpm 12
+installed:
 
 ```sh
 git clone https://github.com/emresimseeek/kura.git
@@ -115,8 +123,8 @@ make build
 ./bin/kura serve
 ```
 
-To build the container image instead, uncomment `build: .` in `compose.yaml` and
-run `docker compose up -d --build`.
+To build the container image instead, uncomment `build: .` in the `compose.yaml`
+of the clone and run `docker compose up -d --build`.
 
 ### Backup and update
 
@@ -152,8 +160,8 @@ and similar choices are under Settings, Administration.
 | `KURA_DATA_DIR` | `./data` (image: `/data`) | Database, files and secret key |
 | `KURA_DATABASE_URL` | empty, meaning SQLite in the data folder | `postgres://...` to use [PostgreSQL](docs/install.md#postgresql) |
 | `KURA_BASE_URL` | derived from the address (Compose: `http://localhost:8080`) | The address people type into the browser, without a path |
-| `KURA_SMTP_URL` | empty, meaning no email | `smtp://user:password@host:587` (STARTTLS) or `smtps://user:password@host:465` |
-| `KURA_SMTP_FROM` | empty | Sender address, needed for email |
+| `KURA_SMTP_URL` | empty, meaning no email | `smtp://user:password@host:587` (STARTTLS) or `smtps://user:password@host:465`, see [email](docs/install.md#email) |
+| `KURA_SMTP_FROM` | the SMTP user if it is an address, else `kura@` and the host of `KURA_BASE_URL` | Sender address |
 | `KURA_GOOGLE_CLIENT_ID`, `KURA_GOOGLE_CLIENT_SECRET` | empty, meaning no Google sign-in | [Setup](docs/install.md#google-sign-in) |
 | `KURA_GITHUB_CLIENT_ID`, `KURA_GITHUB_CLIENT_SECRET` | empty, meaning no GitHub sign-in | [Setup](docs/install.md#github-sign-in) |
 | `KURA_SECRET_KEY` | generated in the data folder | 64 hexadecimal characters; encrypts stored secrets |

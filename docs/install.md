@@ -1,7 +1,8 @@
 # Installation
 
 Start with the quick start in the [README](../README.md). This page covers what
-comes after: [reverse proxy](#reverse-proxy), [PostgreSQL](#postgresql),
+comes after: [reverse proxy](#reverse-proxy), [email](#email),
+[PostgreSQL](#postgresql), [object storage](#object-storage),
 [sizing](#sizing), [backups](#backups), [upgrading](#upgrading),
 [commands](#commands), [accounts](#accounts),
 [sign-in providers](#google-and-github-sign-in),
@@ -10,8 +11,10 @@ and the [calendar feed](#calendar-feed).
 
 ## Reverse proxy
 
-Kura serves plain HTTP. Run a proxy on the same machine to add HTTPS. Then tell Kura its public address
-and that the proxy can be trusted for client addresses:
+A reverse proxy is a web server that receives the requests and passes them on.
+Kura serves plain HTTP, so run a proxy on the same machine to add HTTPS. Then
+tell Kura its public address and that the proxy can be trusted for client
+addresses:
 
 ```sh
 KURA_BASE_URL=https://kura.example.com
@@ -24,6 +27,10 @@ Set `KURA_TRUST_PROXY=true` only if every request comes through the proxy and
 the proxy sets `X-Forwarded-For` or appends to it. Kura takes the last address
 in the header. If clients can reach Kura directly, they can fake their address
 and get around sign-in rate limits.
+
+The two examples are for a proxy installed on the machine itself. A proxy in a
+container cannot reach `127.0.0.1:8080` of the machine; give it the address under
+which its network reaches Kura.
 
 ### Caddy
 
@@ -39,7 +46,7 @@ kura.example.com {
 ### nginx
 
 Live updates use a WebSocket at `/api/v1/live`, which needs the `Upgrade`
-headers.
+headers. Get the certificate first; the example does not do that.
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -68,6 +75,23 @@ server {
 }
 ```
 
+## Email
+
+Email is optional. It is used for invitations, address verification, password
+links and notifications. Set:
+
+```sh
+KURA_SMTP_URL=smtp://user:password@mail.example.com:587
+KURA_SMTP_FROM=kura@example.com
+```
+
+- `smtp://` needs a server that offers STARTTLS; only a server on `localhost`
+  may do without. `smtps://` uses TLS from the start, usually on port 465.
+- In the user name and password, write `@` as `%40`, `:` as `%3A`, `/` as `%2F`
+  and `#` as `%23`.
+- To check the settings, sign in as the administrator and press "Send test email"
+  under Settings, Administration, System.
+
 ## PostgreSQL
 
 SQLite needs no setup. To use PostgreSQL instead, it is simplest to choose it
@@ -83,7 +107,14 @@ echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> .env
 docker compose up -d
 ```
 
-With your own server, create a database and a user that owns it:
+With your own server, create a user and a database that it owns. In `psql`:
+
+```sql
+CREATE ROLE kura LOGIN PASSWORD 'PASSWORD';
+CREATE DATABASE kura OWNER kura;
+```
+
+Then start Kura with its address:
 
 ```sh
 KURA_DATABASE_URL='postgres://kura:PASSWORD@db.example.com:5432/kura?sslmode=verify-full' ./kura serve
@@ -343,7 +374,7 @@ With PostgreSQL, it holds only files and the secret key. Dump the
 database at the same time, with Kura stopped:
 
 ```sh
-docker compose exec db pg_dump -U kura -Fc kura > kura-db.dump
+docker compose exec -T db pg_dump -U kura -Fc kura > kura-db.dump
 
 # restore
 docker compose exec -T db pg_restore -U kura -d kura --clean --if-exists < kura-db.dump
@@ -354,7 +385,7 @@ docker compose exec -T db pg_restore -U kura -d kura --clean --if-exists < kura-
 1. Read the [changelog](../CHANGELOG.md).
 2. [Back up](#backups), and check that you have the secret key.
 3. Compose: `docker compose pull && docker compose up -d`. To stay on one
-   version, set `KURA_VERSION` in `.env` (for example `0.1.0`) and raise it when
+   version, set `KURA_VERSION` in `.env` (for example `1.0.0`) and raise it when
    you update. Binary: stop, replace the file, start.
 
 Database changes run at startup and only move forward. `kura migrate` applies
@@ -368,7 +399,9 @@ backup made before the update.
 ## Commands
 
 Run these on the server with the same settings as Kura. With Compose, put
-`docker compose exec kura /usr/local/bin/kura` in place of `./kura`.
+`docker compose exec kura /usr/local/bin/kura` in place of `./kura`. For
+`restore` and `files copy`, use `docker compose run --rm kura` instead, as shown
+in their sections.
 
 | Command | What it does |
 |---|---|
