@@ -9,14 +9,18 @@ import { t } from "@/i18n";
 export function NotFound({
   title = t("common.notFound.title"),
   description = t("common.notFound.description"),
+  heading,
 }: {
   title?: string;
   description?: ReactNode;
+  /** See EmptyState. */
+  heading?: boolean;
 }) {
   return (
     <EmptyState
       icon={Compass}
       title={title}
+      heading={heading}
       description={description}
       action={
         <Button asChild variant="outline">

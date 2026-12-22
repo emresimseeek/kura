@@ -13,7 +13,10 @@ export interface TopBarSlots {
   actions: HTMLElement | null;
 }
 
-export const TopBarContext = createContext<TopBarSlots>({ breadcrumb: null, actions: null });
+/** What a screen without the frame finds, such as a link that has yet to find its workspace. */
+export const noTopBar: TopBarSlots = { breadcrumb: null, actions: null };
+
+export const TopBarContext = createContext(noTopBar);
 
 interface Crumb {
   id: string;

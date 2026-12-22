@@ -32,6 +32,7 @@ export default function PublicProjectRoute() {
         <BoardSkeleton />
       ) : isApiError(project.error, "not_found") ? (
         <NotFound
+          heading
           title={t("planning.public.missingTitle")}
           description={t("planning.public.missingDescription")}
         />

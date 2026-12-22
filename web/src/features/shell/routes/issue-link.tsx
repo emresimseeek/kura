@@ -61,15 +61,14 @@ export default function IssueLinkRoute() {
 
   if (matches.isPending) return <TextSkeleton />;
   if (matches.isError) {
-    return <ErrorState error={matches.error} onRetry={() => void matches.refetch()} />;
-  }
-  const [first, ...others] = matches.data;
-  if (!first)
     return (
-      <main className="flex min-h-0 flex-1 flex-col">
-        <NotFound />
+      <main className="flex h-full flex-col">
+        <ErrorState error={matches.error} onRetry={() => void matches.refetch()} />
       </main>
     );
+  }
+  const [first, ...others] = matches.data;
+  if (!first) return <NotFound />;
   if (others.length === 0) {
     return (
       <Navigate

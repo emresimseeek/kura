@@ -1,12 +1,12 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Navigate, useParams } from "@tanstack/react-router";
+import { isApiError } from "@/api/client";
 import { projectsQuery } from "@/api/projects";
 import { spacesQuery, usePage } from "@/api/wiki";
 import { useWorkspaces } from "@/api/workspaces";
 import { ErrorState } from "@/components/error-state";
 import { ListSkeleton } from "@/components/skeletons";
 import { NotFound } from "@/features/shell/not-found";
-import { t } from "@/i18n";
 
 /** /p/$id: finds the workspace and project of a page and opens it there. */
 export default function PageLinkRoute() {
@@ -49,13 +49,10 @@ export default function PageLinkRoute() {
 
   const failed = [page, workspaces, ...spaces, projects].find((result) => result.isError);
   if (failed) {
+    if (isApiError(failed.error, "not_found")) return <NotFound />;
     return (
-      <main className="flex min-h-0 flex-1 flex-col">
-        <ErrorState
-          error={failed.error}
-          onRetry={() => void failed.refetch()}
-          missing={t("common.notFound.title")}
-        />
+      <main className="flex h-full flex-col">
+        <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />
       </main>
     );
   }
@@ -64,11 +61,5 @@ export default function PageLinkRoute() {
     workspaces.isPending ||
     spaces.some((result) => result.isPending) ||
     (Boolean(space?.project_id) && projects.isPending);
-  return searching ? (
-    <ListSkeleton />
-  ) : (
-    <main className="flex min-h-0 flex-1 flex-col">
-      <NotFound />
-    </main>
-  );
+  return searching ? <ListSkeleton /> : <NotFound />;
 }
