@@ -122,10 +122,13 @@ export function codeFact(known: KnownCode, issue: Issue) {
 function ChangeRow({
   change,
   writable,
+  ends,
   onLinked,
 }: {
   change: CodeChange;
   writable: boolean;
+  /** Whether rows of this list end with an issue, so that the authors stand below each other. */
+  ends: boolean;
   onLinked: () => void;
 }) {
   const project = useProject();
@@ -167,34 +170,32 @@ function ChangeRow({
       <span className="max-w-32 shrink-0 truncate text-muted-foreground text-xs @max-xl:hidden">
         {change.author}
       </span>
-      {change.issues.length > 0 && (
-        <span className={cn(quiet, "flex min-w-16 justify-end gap-2")}>
+      {ends && (
+        <span className={cn(quiet, "flex justify-end gap-2 @xl:min-w-16")}>
           {change.issues.slice(0, firstRefs).map((issue) => (
             <PanelLink key={issue.id} issueKey={issue.key} title={issue.title} className={link}>
               {issue.key}
             </PanelLink>
           ))}
-        </span>
-      )}
-      {writable && change.issues.length === 0 && change.hidden_issues === 0 && (
-        <span className="flex min-w-6 shrink-0 justify-end">
-          <IssuePicker
-            label={t("planning.release.linkChange", { name })}
-            query={{ project_id: project.id }}
-            onSelect={choose}
-            trigger={
-              <IconButton
-                size="icon-xs"
-                edge="end"
-                label={t("planning.release.linkToIssue")}
-                aria-label={t("planning.release.linkChange", { name })}
-                disabled={linkChange.isPending}
-                className="relative z-1 text-muted-foreground hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-2.75"
-              >
-                <Link2 aria-hidden="true" />
-              </IconButton>
-            }
-          />
+          {writable && change.issues.length === 0 && change.hidden_issues === 0 && (
+            <IssuePicker
+              label={t("planning.release.linkChange", { name })}
+              query={{ project_id: project.id }}
+              onSelect={choose}
+              trigger={
+                <IconButton
+                  size="icon-xs"
+                  edge="end"
+                  label={t("planning.release.linkToIssue")}
+                  aria-label={t("planning.release.linkChange", { name })}
+                  disabled={linkChange.isPending}
+                  className="relative z-1 text-muted-foreground hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-2.75"
+                >
+                  <Link2 aria-hidden="true" />
+                </IconButton>
+              }
+            />
+          )}
         </span>
       )}
     </li>
@@ -207,12 +208,14 @@ function ChangeRows({
   changes,
   first,
   writable,
+  ends = writable || changes.some((change) => change.issues.length > 0),
 }: {
   name: string;
   label: string;
   changes: CodeChange[];
   first: number;
   writable: boolean;
+  ends?: boolean;
 }) {
   const [all, setAll] = useKeptState(`${name}.all`, false);
   const focusNext = useFocusNext();
@@ -227,6 +230,7 @@ function ChangeRows({
             key={change.id}
             change={change}
             writable={writable}
+            ends={ends}
             onLinked={() => {
               const next = nextTo(at);
               focusNext(...(next ? [changeLink(next.id)] : []), issueGroup);
@@ -250,7 +254,18 @@ function ChangeRows({
 }
 
 /** Bots change much and say little, so their changes stay folded below the others. */
-function Updates({ name, first, changes }: { name: string; first: number; changes: CodeChange[] }) {
+function Updates({
+  name,
+  first,
+  changes,
+  ends,
+}: {
+  name: string;
+  first: number;
+  changes: CodeChange[];
+  /** As in the list above it. */
+  ends: boolean;
+}) {
   const [open, setOpen] = useKeptState(`${name}.updates`, false);
   const title = t("planning.release.updates");
   const Chevron = open ? ChevronDown : ChevronRight;
@@ -273,6 +288,7 @@ function Updates({ name, first, changes }: { name: string; first: number; change
           changes={changes}
           first={first}
           writable={false}
+          ends={ends}
         />
       )}
     </>
@@ -359,7 +375,9 @@ export function CodeGroups({
             first={first}
             writable={writable}
           />
-          {updates.length > 0 && <Updates name={name} first={first} changes={updates} />}
+          {updates.length > 0 && (
+            <Updates name={name} first={first} changes={updates} ends={writable} />
+          )}
         </Fold>
       )}
       {loose.length === 0 && updates.length > 0 && (
@@ -407,7 +425,7 @@ export function CodeSince({
       {changes.length > 0 && (
         <ChangeRows name={name} label={title} changes={changes} first={first} writable={writable} />
       )}
-      {updates.length > 0 && <Updates name={name} first={first} changes={updates} />}
+      {updates.length > 0 && <Updates name={name} first={first} changes={updates} ends />}
     </Fold>
   );
   return (
