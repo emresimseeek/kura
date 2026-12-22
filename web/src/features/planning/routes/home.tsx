@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { FolderKanban, Plus } from "lucide-react";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useHome, useUnreadHere } from "@/api/home";
 import { useFindUser, useWorkspaceAccess } from "@/api/members";
 import { useProjects } from "@/api/projects";
@@ -9,6 +9,7 @@ import { canWriteWorkspace } from "@/api/workspaces";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { PriorityIcon, StatusIcon } from "@/components/issue-icons";
+import { innerRowClass, Section } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
@@ -28,11 +29,11 @@ import { EntryRow } from "../entry-row";
 import { notificationText } from "../notification-text";
 import { useOpenNotification } from "../use-open-notification";
 
-/** How many rows the two lists on the side show before their full page is needed. */
+/** How many rows the two lists of news show before their full page is needed. */
 const unreadShown = 5;
-const activityShown = 10;
+const activityShown = 5;
 
-const linkClass = "rounded-sm underline underline-offset-4";
+const linkClass = "rounded-sm text-xs underline underline-offset-4";
 
 /** /w/$slug: where a workspace starts. */
 export default function HomeRoute() {
@@ -60,7 +61,6 @@ export default function HomeRoute() {
         }
       />
       {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
-      {!failed && (home.isPending || projects.isPending) && <ListSkeleton />}
       {!failed && noProjects && (
         <EmptyState
           icon={FolderKanban}
@@ -78,17 +78,18 @@ export default function HomeRoute() {
           }
         />
       )}
-      {!failed && !noProjects && projects.data && home.data && <Overview data={home.data} />}
+      {!failed && !noProjects && <Overview data={projects.data && home.data} />}
       <CreateProjectDialog open={creating} onOpenChange={setCreating} />
     </>
   );
 }
 
-function Overview({ data }: { data: NonNullable<ReturnType<typeof useHome>["data"]> }) {
+/** What is due, then what comes after, then the news. Without data every part shows that it loads. */
+function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
   const workspace = useWorkspace();
   const params = { slug: workspace.slug };
   const projectIds = useMemo(
-    () => [...data.next, ...data.this_week].map((issue) => issue.project_id),
+    () => [...(data?.next ?? []), ...(data?.this_week ?? [])].map((issue) => issue.project_id),
     [data],
   );
   const lookup = useLookup(workspace.id, useProjectDetails(projectIds));
@@ -96,170 +97,159 @@ function Overview({ data }: { data: NonNullable<ReturnType<typeof useHome>["data
   const open = useOpenNotification();
   const findUser = useFindUser(workspace.id);
   const describe = useActivityText(workspace.id);
-  const myIssues = (
-    <Link to="/w/$slug/my-issues" params={params} className={linkClass}>
-      {t("common.nav.myIssues")}
-    </Link>
-  );
 
   return (
-    <div className="grid items-start gap-x-8 gap-y-6 py-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <div className="grid min-w-0 gap-6">
-        <Section title={t("planning.home.next")} aside={myIssues}>
-          {data.next.length === 0 ? (
-            <Nothing>{t("planning.home.noNext")}</Nothing>
-          ) : (
-            <IssueRows issues={data.next} lookup={lookup} />
-          )}
-        </Section>
+    <div className="grid grid-cols-1 gap-y-8 py-6 @4xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div data-edges="" className={column}>
         <Section
           title={t("planning.home.week")}
-          aside={
-            <span className="text-muted-foreground tabular-nums">
-              {formatDay(data.week_from)} – {formatDay(data.week_to)}
-            </span>
+          detail={data && `${formatDay(data.week_from)} – ${formatDay(data.week_to)}`}
+        >
+          <IssueRows issues={data?.this_week} lookup={lookup} empty={t("planning.home.noWeek")} />
+        </Section>
+        <Section
+          title={t("planning.home.next")}
+          actions={
+            <Link to="/w/$slug/my-issues" params={params} className={linkClass}>
+              {t("common.nav.myIssues")}
+            </Link>
           }
         >
-          {data.this_week.length === 0 ? (
-            <Nothing>{t("planning.home.noWeek")}</Nothing>
-          ) : (
-            <IssueRows issues={data.this_week} lookup={lookup} />
-          )}
+          <IssueRows issues={data?.next} lookup={lookup} empty={t("planning.home.noNext")} />
         </Section>
       </div>
-      <div className="grid min-w-0 gap-6">
+      <div data-edges="" className={column}>
         <Section
           title={t("planning.home.unread")}
-          aside={
+          actions={
             <Link to="/w/$slug/inbox" params={params} className={linkClass}>
               {t("common.nav.inbox")}
             </Link>
           }
         >
-          {unread.isError && (
+          {unread.isError ? (
             <ErrorState error={unread.error} onRetry={() => void unread.refetch()} />
-          )}
-          {unread.isPending && <ListSkeleton rows={2} />}
-          {unread.data?.items.length === 0 && <Nothing>{t("planning.home.noUnread")}</Nothing>}
-          <ul className="divide-y">
-            {unread.data?.items.map((item) => (
-              <li key={item.id}>
+          ) : (
+            <Rows
+              items={unread.data?.items}
+              rowKey={(item) => item.id}
+              empty={t("planning.home.noUnread")}
+            >
+              {(item) => (
                 <button
                   type="button"
                   onClick={() => open(item)}
-                  className="flex w-full min-w-0 items-center gap-3 px-(--gutter) py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted"
+                  className={cn(innerRowClass, "py-2")}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">
-                      {item.key && (
-                        <span className="mr-1.5 text-muted-foreground tabular-nums">
-                          {item.key}
-                        </span>
-                      )}
-                      {item.title}
-                    </span>
-                    <span className="block truncate text-muted-foreground text-xs">
-                      {item.actor?.name ?? t("planning.inbox.system")} ·{" "}
-                      {notificationText(item.event)}
+                    <span className="block truncate">{item.title}</span>
+                    <span className="block truncate text-muted-foreground text-xs tabular-nums">
+                      {[
+                        item.key,
+                        [item.actor?.name, notificationText(item.event)].filter(Boolean).join(" "),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </span>
                   </span>
                   <RelativeTime
                     value={item.created_at}
-                    className="shrink-0 text-muted-foreground text-xs"
+                    className="shrink-0 text-muted-foreground text-xs tabular-nums"
                   />
                 </button>
-              </li>
-            ))}
-          </ul>
+              )}
+            </Rows>
+          )}
         </Section>
         <Section
           title={t("planning.home.activity")}
-          aside={
+          actions={
             <Link to="/w/$slug/activity" params={params} className={linkClass}>
               {t("common.nav.activity")}
             </Link>
           }
         >
-          {data.activity.length === 0 && (
-            <Nothing>{t("planning.activity.emptyDescription")}</Nothing>
-          )}
-          <ul className="divide-y">
-            {data.activity.slice(0, activityShown).map((entry) => (
-              <li key={entry.event.id}>
-                <EntryRow
-                  entry={entry}
-                  actor={findUser(entry.event.actor_id)}
-                  text={describe(entry.event)}
-                />
-              </li>
-            ))}
-          </ul>
+          <Rows
+            items={data?.activity.slice(0, activityShown)}
+            rowKey={(entry) => entry.event.id}
+            empty={t("planning.activity.emptyDescription")}
+          >
+            {(entry) => (
+              <EntryRow
+                inner
+                entry={entry}
+                actor={findUser(entry.event.actor_id)}
+                text={describe(entry.event)}
+              />
+            )}
+          </Rows>
         </Section>
       </div>
     </div>
   );
 }
 
-function Section({
-  title,
-  aside,
+const column = "grid min-w-0 grid-cols-1 content-start gap-8 px-(--gutter)";
+
+/** The rows of one part, how it loads, or that it has none. */
+function Rows<Item>({
+  items,
+  rowKey,
+  empty,
   children,
 }: {
-  title: string;
-  aside: ReactNode;
-  children: ReactNode;
+  items: Item[] | undefined;
+  rowKey: (item: Item) => string;
+  empty: string;
+  children: (item: Item) => ReactNode;
 }) {
-  const id = useId();
+  if (!items) return <ListSkeleton rows={4} />;
+  if (items.length === 0) return <p className="text-muted-foreground">{empty}</p>;
   return (
-    <section aria-labelledby={id} className="min-w-0">
-      <div className="flex items-baseline justify-between gap-3 border-b px-(--gutter) pb-1">
-        <h2 id={id} className="font-medium">
-          {title}
-        </h2>
-        <span className="text-xs">{aside}</span>
-      </div>
-      {children}
-    </section>
+    <ul className="divide-y border-b">
+      {items.map((item) => (
+        <li key={rowKey(item)}>{children(item)}</li>
+      ))}
+    </ul>
   );
 }
 
-function Nothing({ children }: { children: ReactNode }) {
-  return <p className="px-(--gutter) py-2 text-muted-foreground">{children}</p>;
-}
-
-function IssueRows({ issues, lookup }: { issues: Issue[]; lookup: Lookup }) {
+function IssueRows({
+  issues,
+  lookup,
+  empty,
+}: {
+  issues: Issue[] | undefined;
+  lookup: Lookup;
+  empty: string;
+}) {
   return (
-    <ul className="divide-y">
-      {issues.map((issue) => {
+    <Rows items={issues} rowKey={(issue) => issue.id} empty={empty}>
+      {(issue) => {
         const status = lookup.status(issue);
         const overdue = lookup.isOverdue(issue);
         return (
-          <li key={issue.id}>
-            <PanelLink
-              issueKey={issue.key}
-              className="flex h-9 min-w-0 items-center gap-2 px-(--gutter) outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted"
-            >
-              <PriorityIcon priority={issue.priority} className="size-4" />
-              {status ? <StatusIcon status={status} /> : <span className="size-4 shrink-0" />}
-              <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums max-sm:hidden">
-                {issue.key}
+          <PanelLink issueKey={issue.key} className={innerRowClass}>
+            <PriorityIcon priority={issue.priority} className="size-4" />
+            {status ? <StatusIcon status={status} /> : <span className="size-4 shrink-0" />}
+            <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums @max-xl:hidden">
+              {issue.key}
+            </span>
+            <span className="min-w-0 flex-1 truncate">{issue.title}</span>
+            {issue.due_date && (
+              <span
+                className={cn(
+                  "shrink-0 text-xs tabular-nums",
+                  overdue ? "text-destructive" : "text-muted-foreground",
+                )}
+              >
+                {overdue && <span className="sr-only">{t("issues.mark.overdue")} </span>}
+                {formatDay(issue.due_date)}
               </span>
-              <span className="min-w-0 flex-1 truncate">{issue.title}</span>
-              {issue.due_date && (
-                <span
-                  className={cn(
-                    "shrink-0 text-xs tabular-nums",
-                    overdue ? "text-destructive" : "text-muted-foreground",
-                  )}
-                >
-                  {overdue && <span className="sr-only">{t("issues.mark.overdue")} </span>}
-                  {formatDay(issue.due_date)}
-                </span>
-              )}
-            </PanelLink>
-          </li>
+            )}
+          </PanelLink>
         );
-      })}
-    </ul>
+      }}
+    </Rows>
   );
 }

@@ -199,7 +199,7 @@ function TemplateForm({ workspaceId, projectId, canManage, template, onDone }: T
 
   return (
     <form onSubmit={submit} className="grid gap-4">
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-2 *:first:pull-start">
         <IconPicker value={icon} onChange={setIcon} />
         <div className="min-w-0 flex-1">
           <TextField

@@ -1,24 +1,27 @@
 import { Link } from "@tanstack/react-router";
 import { FileText, SquareCheck } from "lucide-react";
 import type { ActivityEntry, Person } from "@/api/types";
+import { innerRowClass, rowClass } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { UserAvatar } from "@/components/user-avatar";
 import { openIssue } from "@/features/issues";
-
-const rowClass =
-  "flex w-full min-w-0 items-center gap-3 rounded-none px-(--gutter) py-2 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted";
+import { cn } from "@/lib/utils";
 
 /** One thing that happened, which opens the issue or page. */
 export function EntryRow({
   entry,
   actor,
   text,
+  inner,
 }: {
   entry: ActivityEntry;
   actor: Person | undefined;
   text: string;
+  /** In a section, whose edges it shares. Otherwise it is as wide as the screen. */
+  inner?: boolean;
 }) {
   const { event } = entry;
+  const className = cn(inner ? innerRowClass : rowClass, "py-2");
   const Icon = event.page_id ? FileText : SquareCheck;
   const content = (
     <>
@@ -39,7 +42,7 @@ export function EntryRow({
   );
   if (event.page_id) {
     return (
-      <Link to="/p/$id" params={{ id: event.page_id }} className={rowClass}>
+      <Link to="/p/$id" params={{ id: event.page_id }} className={className}>
         {content}
       </Link>
     );
@@ -48,7 +51,7 @@ export function EntryRow({
     <button
       type="button"
       onClick={() => event.issue_id && openIssue(event.issue_id)}
-      className={rowClass}
+      className={className}
     >
       {content}
     </button>

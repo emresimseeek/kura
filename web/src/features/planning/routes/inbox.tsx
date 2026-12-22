@@ -1,4 +1,4 @@
-import { CheckCheck, ChevronDown, Inbox, Mail, MailOpen, Trash2 } from "lucide-react";
+import { CheckCheck, Inbox, Mail, MailOpen, MailX, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
 import { useDeleteNotifications, useInbox, useMarkRead } from "@/api/planning";
@@ -9,20 +9,15 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
-import { Toolbar } from "@/components/layout";
+import { Actions, Toolbar } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
+import { RowMenu } from "@/components/row-menu";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { UserAvatar } from "@/components/user-avatar";
 import { TopBar } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
@@ -41,6 +36,10 @@ function focusedNotification(): string | undefined {
 function focusNotification(id: string) {
   document.querySelector<HTMLElement>(`[data-notification="${CSS.escape(id)}"] button`)?.focus();
 }
+
+// Nothing can hover on a touch screen, and a narrow one has no room for a column of times.
+const wideOnly = "@max-xl:hidden pointer-coarse:hidden";
+const smallOnly = "@xl:pointer-fine:hidden";
 
 export default function InboxRoute() {
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -126,61 +125,60 @@ export default function InboxRoute() {
       <TopBar
         title={t("common.nav.inbox")}
         actions={
-          canMarkAll && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button variant="outline" aria-keyshortcuts={ariaKeys("readAll")} onClick={markAll}>
-                  <CheckCheck aria-hidden="true" />
-                  {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
-                <ShortcutKeys id="readAll" decorative />
-              </TooltipContent>
-            </Tooltip>
-          )
+          <RowMenu label={t("planning.inbox.actions")}>
+            <DropdownMenuItem
+              disabled={!canMarkAll}
+              aria-keyshortcuts={ariaKeys("readAll")}
+              onSelect={markAll}
+            >
+              <CheckCheck aria-hidden="true" />
+              {t(narrowed ? "planning.inbox.markShown" : "planning.inbox.markAll")}
+              <ShortcutKeys id="readAll" decorative className="ml-auto" />
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              disabled={unreadItems.length === items.length}
+              onSelect={() => setClearing("read")}
+            >
+              <MailX aria-hidden="true" />
+              {t("planning.inbox.deleteRead")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              variant="destructive"
+              disabled={items.length === 0}
+              onSelect={() => setClearing("all")}
+            >
+              <Trash2 aria-hidden="true" />
+              {t("planning.inbox.deleteAll")}
+            </DropdownMenuItem>
+          </RowMenu>
         }
       />
-      <Toolbar
-        end={
-          items.length > 0 && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost">
-                  {t("common.delete")}
-                  <ChevronDown aria-hidden="true" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  disabled={unreadItems.length === items.length}
-                  onSelect={() => setClearing("read")}
-                >
-                  {t("planning.inbox.deleteRead")}
-                </DropdownMenuItem>
-                <DropdownMenuItem variant="destructive" onSelect={() => setClearing("all")}>
-                  {t("planning.inbox.deleteAll")}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )
-        }
-      >
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          spacing={0}
-          value={unreadOnly ? "unread" : "all"}
-          onValueChange={(next) => next && setUnreadOnly(next === "unread")}
-          aria-label={t("planning.inbox.filter")}
-        >
-          <ToggleGroupItem value="all">{t("planning.inbox.all")}</ToggleGroupItem>
-          <ToggleGroupItem value="unread">{t("planning.inbox.unread")}</ToggleGroupItem>
-        </ToggleGroup>
-        <Toggle variant="outline" pressed={mentions} onPressedChange={setMentions}>
-          {t("planning.inbox.mentions")}
-        </Toggle>
+      <Toolbar>
+        {/* Looks like one choice of three, but mentions can be all of them or the unread ones. */}
+        <div className="flex">
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            spacing={0}
+            value={unreadOnly ? "unread" : "all"}
+            onValueChange={(next) => next && setUnreadOnly(next === "unread")}
+            aria-label={t("planning.inbox.filter")}
+          >
+            <ToggleGroupItem value="all">{t("planning.inbox.all")}</ToggleGroupItem>
+            <ToggleGroupItem value="unread" className="rounded-r-none!">
+              {t("planning.inbox.unread")}
+            </ToggleGroupItem>
+          </ToggleGroup>
+          <Toggle
+            variant="outline"
+            className="rounded-l-none border-l-0 px-2 focus-visible:z-10"
+            pressed={mentions}
+            onPressedChange={setMentions}
+          >
+            {t("planning.inbox.mentions")}
+          </Toggle>
+        </div>
         {workspaces.length > 1 && (
           <Choice
             label={t("planning.inbox.workspace")}
@@ -230,52 +228,85 @@ export default function InboxRoute() {
             <li
               key={item.id}
               data-notification={item.id}
-              className="group flex items-center gap-1 pr-(--gutter) hover:bg-muted/60"
+              className="group relative flex items-center hover:bg-muted/60"
             >
               <button
                 type="button"
                 onClick={() => open(item)}
-                className="flex min-w-0 flex-1 items-center gap-3 px-(--gutter) py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                className="flex min-w-0 flex-1 items-center gap-2 px-(--gutter) py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @max-xl:pr-2 pointer-coarse:pr-2"
               >
                 <span
                   aria-hidden="true"
-                  className={cn("size-2 shrink-0 rounded-full", isUnread && "bg-primary")}
+                  className={cn(
+                    "size-2 shrink-0 rounded-full border",
+                    isUnread && "border-primary bg-primary",
+                  )}
                 />
                 <UserAvatar user={item.actor} size="sm" decorative />
                 <span className="min-w-0 flex-1">
                   <span className={cn("block truncate", isUnread && "font-semibold")}>
-                    {item.key && (
-                      <span className="mr-1.5 text-muted-foreground tabular-nums">{item.key}</span>
-                    )}
                     {item.title}
                   </span>
-                  <span className="block truncate text-muted-foreground text-xs">
-                    {item.actor?.name ?? t("planning.inbox.system")} ·{" "}
-                    {notificationText(item.event)}
-                    {!filter && workspaces.length > 1 && from && ` · ${from.name}`}
+                  <span className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
+                    <span className="truncate">
+                      {[
+                        item.key,
+                        [item.actor?.name, notificationText(item.event)].filter(Boolean).join(" "),
+                        !filter && workspaces.length > 1 && from?.name,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                    <span className={cn("shrink-0 whitespace-pre", smallOnly)}>
+                      {" · "}
+                      <RelativeTime value={item.created_at} />
+                    </span>
                   </span>
                 </span>
                 {isUnread && <span className="sr-only">{t("planning.inbox.unread")}</span>}
                 <RelativeTime
                   value={item.created_at}
-                  className="shrink-0 text-muted-foreground text-xs"
+                  className={cn(
+                    "min-w-16 shrink-0 text-right text-muted-foreground text-xs tabular-nums group-focus-within:invisible group-hover:invisible",
+                    wideOnly,
+                  )}
                 />
               </button>
-              <IconButton
-                label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
-                shortcut="toggleRead"
-                onClick={() => toggleRead(item)}
+              {/* Takes the place of the time. */}
+              <Actions
+                className={cn(
+                  "absolute inset-y-0 right-4 text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
+                  wideOnly,
+                )}
               >
-                {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
-              </IconButton>
-              <IconButton
-                edge="end"
-                label={t("planning.inbox.delete")}
-                shortcut="deleteNotification"
-                onClick={() => discard(item.id)}
-              >
-                <Trash2 aria-hidden="true" />
-              </IconButton>
+                <IconButton
+                  label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
+                  shortcut="toggleRead"
+                  onClick={() => toggleRead(item)}
+                >
+                  {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
+                </IconButton>
+                <IconButton
+                  label={t("planning.inbox.delete")}
+                  shortcut="deleteNotification"
+                  onClick={() => discard(item.id)}
+                >
+                  <Trash2 aria-hidden="true" />
+                </IconButton>
+              </Actions>
+              <Actions className={cn("pr-4 text-muted-foreground", smallOnly)}>
+                <RowMenu label={t("settings.actionsFor", { name: item.title })}>
+                  <DropdownMenuItem onSelect={() => toggleRead(item)}>
+                    {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
+                    {t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" onSelect={() => discard(item.id)}>
+                    <Trash2 aria-hidden="true" />
+                    {t("planning.inbox.delete")}
+                  </DropdownMenuItem>
+                </RowMenu>
+              </Actions>
             </li>
           );
         }}
