@@ -50,7 +50,7 @@ body:
     attributes:
       label: Kura Version / Commit
       description: The version shown under Settings, Administration, System, by `kura version`, a release tag, or a git commit SHA.
-      placeholder: "1.0.0"
+      placeholder: "1.1.0"
     validations:
       required: true
 

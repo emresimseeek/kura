@@ -4,7 +4,7 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-22
 
 ### Changed
 
@@ -51,7 +51,8 @@ All notable changes are listed here. The format follows
 - Long names of projects, sprints and people no longer push other things out of
   the sidebar, the reports and the issue page, and long issue keys are shown in full.
 - After an update, a page that was still open showed an error when an issue was
-  opened there. From now on it loads itself again.
+  opened there. From now on it loads itself again; pages still open from 1.0.0
+  have to be reloaded by hand once.
 
 ## [1.0.0] - 2026-12-22
 
@@ -102,4 +103,5 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.1.0]: https://github.com/emresimseeek/kura/releases/tag/v1.1.0
 [1.0.0]: https://github.com/emresimseeek/kura/releases/tag/v1.0.0
