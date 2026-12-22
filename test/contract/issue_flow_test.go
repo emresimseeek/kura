@@ -244,8 +244,13 @@ func TestTrash(t *testing.T) {
 	c.send(t, "POST", path+"/comments", obj{"body": "x"}).refused(t, 409, "deleted")
 	c.send(t, "POST", subPath+"/restore", nil).refused(t, 409, "parent_deleted")
 	trash := c.object(t, "GET", "/workspaces/"+w.ws+"/trash", nil, answerOf("GET /workspaces/{id}/trash"))
-	if find(objects(trash["issues"]), "id", str(issue, "id")) == nil {
+	if entry := find(objects(trash["issues"]), "id", str(issue, "id")); entry == nil {
 		t.Error("the issue is not in the trash")
+	} else {
+		same(t, "issues that went together", num(entry, "count"), 2)
+	}
+	if find(objects(trash["issues"]), "id", str(sub, "id")) != nil {
+		t.Error("the subtask has an entry of its own in the trash")
 	}
 	same(t, "deleted_at after restoring", c.object(t, "POST", path+"/restore", nil, "Issue")["deleted_at"], nil)
 	same(t, "deleted_at of the subtask", c.getIssue(t, str(sub, "id"))["deleted_at"], nil)

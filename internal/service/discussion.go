@@ -1145,6 +1145,16 @@ func (s *Service) BulkIssues(ctx context.Context, a Actor, in BulkInput) (BulkRe
 			return out, invalid("The title, description, revision and page cannot be changed in bulk")
 		}
 	}
+	if in.Action == "delete" {
+		// Parents first: chosen subtasks go to the trash with them, not on their own.
+		var subtasks []string
+		if err := s.DB.Q().SelectIn(ctx, &subtasks, `SELECT i.id FROM issues i JOIN issue_types t ON t.id = i.type_id
+			WHERE t.level = 'subtask' AND i.id IN (?)`, in.IDs); err != nil {
+			return out, err
+		}
+		others := slices.DeleteFunc(slices.Clone(in.IDs), func(id string) bool { return slices.Contains(subtasks, id) })
+		in.IDs = append(others, subtasks...)
+	}
 	seen := map[string]bool{}
 	for _, id := range in.IDs {
 		if seen[id] {

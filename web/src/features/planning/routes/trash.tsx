@@ -21,6 +21,8 @@ interface Entry extends TrashItem {
   key?: string;
   title: string;
   deletedAt: number | null;
+  /** How many subtasks or pages below went to the trash with it and come back with it. */
+  below: number;
   restore: boolean;
   purge: boolean;
 }
@@ -52,6 +54,7 @@ export default function TrashRoute() {
     key: issue.key,
     title: issue.title,
     deletedAt: issue.deleted_at,
+    below: issue.count - 1,
     ...rights(issue.project_id),
   }));
   const pages: Entry[] = (trash.data?.pages ?? []).map((page) => ({
@@ -59,6 +62,7 @@ export default function TrashRoute() {
     id: page.id,
     title: page.title,
     deletedAt: page.deleted_at,
+    below: page.count - 1,
     ...rights(spaces.data?.find((space) => space.id === page.space_id)?.project_id),
   }));
 
@@ -109,6 +113,13 @@ export default function TrashRoute() {
                         {entry.title}
                       </Link>
                     )}
+                    {entry.below > 0 && (
+                      <span className="shrink-0 text-muted-foreground text-xs">
+                        {entry.kind === "issue"
+                          ? t("planning.trash.subtasks", { count: entry.below })
+                          : t("planning.trash.subpages", { count: entry.below })}
+                      </span>
+                    )}
                     <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums max-sm:hidden">
                       {entry.deletedAt !== null &&
                         t("planning.trash.daysLeft", { count: daysLeft(entry.deletedAt) })}
@@ -143,7 +154,11 @@ export default function TrashRoute() {
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}
         title={t("planning.trash.purgeNamed", { name: removing?.title ?? "" })}
-        description={t("planning.trash.purgeDescription")}
+        description={
+          removing && removing.below > 0
+            ? t("planning.trash.purgeTogether", { count: removing.below })
+            : t("planning.trash.purgeDescription")
+        }
         confirmLabel={t("planning.trash.purge")}
         onConfirm={() => removing && purge.mutateAsync({ kind: removing.kind, id: removing.id })}
       />

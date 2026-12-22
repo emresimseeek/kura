@@ -175,6 +175,32 @@ test("nests, moves, trashes and restores pages", async ({ page, api }) => {
   await expect(row("Guide")).toBeVisible();
 });
 
+test("lists what was deleted together once in the trash", async ({ page, api }) => {
+  const project = await api.createProject();
+  const manual = await createPage(api, project, `Manual ${project.key}`);
+  const chapter = await createPage(api, project, `Chapter ${project.key}`, {
+    parent_id: manual.id,
+  });
+  const section = await createPage(api, project, `Section ${project.key}`, {
+    parent_id: chapter.id,
+  });
+  await api.send("DELETE", `/pages/${manual.id}`);
+  await page.goto(`/w/${slug}/trash`);
+  const entry = page.getByRole("main").getByRole("listitem").filter({ hasText: project.key });
+  await expect(entry).toHaveCount(1);
+  await expect(entry).toContainText(`Manual ${project.key}`);
+  await expect(entry).toContainText("with 2 pages below");
+
+  await entry.getByRole("button", { name: "Delete Manual" }).click();
+  await expect(page.getByText("2 items below go with it.")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await entry.getByRole("button", { name: "Restore" }).click();
+  await expect(entry).toHaveCount(0);
+  const back = await api.get<WikiPage & { deleted_at: number | null }>(`/pages/${section.id}`);
+  expect([back.parent_id, back.deleted_at]).toEqual([chapter.id, null]);
+});
+
 test("keeps the text of two people who write at once", async ({ page, api, browser }) => {
   const project = await api.createProject();
   const wikiPage = await createPage(api, project, "Shared", { body: "First.\n\nSecond." });

@@ -516,14 +516,60 @@ func (s *Service) DeleteNotifications(ctx context.Context, a Actor, ids []string
 // Trash
 
 type Trash struct {
-	Issues []Issue    `json:"issues"`
-	Pages  []PageNode `json:"pages"`
+	Issues []TrashedIssue `json:"issues"`
+	Pages  []TrashedPage  `json:"pages"`
 }
 
-// Trash lists what the caller can read among the removed issues and pages,
-// last removed first.
+// TrashedIssue stands for the subtasks that went to the trash with it as well.
+type TrashedIssue struct {
+	Issue
+	Count int `json:"count" doc:"How many issues went together, this one included"`
+}
+
+// TrashedPage stands for the pages below that went to the trash with it as well.
+type TrashedPage struct {
+	PageNode
+	Count int `json:"count" doc:"How many pages went together, this one included"`
+}
+
+// together finds for each item the one it went to the trash with: the topmost
+// of its parents that has the same time. The result has one entry for each of
+// those, with their number. What the caller cannot read is not in items, so the
+// parts of it stand on their own.
+func together[T any](items []T, node func(T) (id, parent string, deletedAt int64)) (tops []T, counts []int) {
+	type place struct {
+		parent string
+		at     int64
+	}
+	places := map[string]place{}
+	for _, item := range items {
+		id, parent, at := node(item)
+		places[id] = place{parent, at}
+	}
+	number := map[string]int{}
+	for id := range places {
+		top := id
+		for {
+			up, ok := places[places[top].parent]
+			if !ok || up.at != places[top].at {
+				break
+			}
+			top = places[top].parent
+		}
+		number[top]++
+	}
+	for _, item := range items {
+		if id, _, _ := node(item); number[id] > 0 {
+			tops, counts = append(tops, item), append(counts, number[id])
+		}
+	}
+	return tops, counts
+}
+
+// Trash lists what the caller can read among the removed issues and pages, last
+// removed first. What went together is one entry, as it comes back together.
 func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash, error) {
-	out := Trash{Issues: []Issue{}, Pages: []PageNode{}}
+	out := Trash{Issues: []TrashedIssue{}, Pages: []TrashedPage{}}
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return out, err
@@ -535,11 +581,28 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 	var issues filter
 	issues.in("i.project_id", visible)
 	issues.add("i.deleted_at IS NOT NULL")
-	if out.Issues, err = selectIssues(ctx, q, "WHERE "+issues.String()+" ORDER BY i.deleted_at DESC, i.id", issues.args...); err != nil {
+	found, err := selectIssues(ctx, q, "WHERE "+issues.String()+" ORDER BY i.deleted_at DESC, i.id", issues.args...)
+	if err != nil {
 		return out, err
 	}
-	if err := s.checkBlocked(ctx, q, a, out.Issues); err != nil {
+	// Only subtasks go with their parent. The children of an epic went on their own.
+	var subtaskTypes []string
+	if err := q.Select(ctx, &subtaskTypes, `SELECT t.id FROM issue_types t JOIN projects p ON p.id = t.project_id
+		WHERE t.level = 'subtask' AND p.workspace_id = ?`, workspaceID); err != nil {
 		return out, err
+	}
+	top, counts := together(found, func(is Issue) (string, string, int64) {
+		parent := ""
+		if slices.Contains(subtaskTypes, is.TypeID) {
+			parent = deref(is.ParentID)
+		}
+		return is.ID, parent, *is.DeletedAt
+	})
+	if err := s.checkBlocked(ctx, q, a, top); err != nil {
+		return out, err
+	}
+	for i, is := range top {
+		out.Issues = append(out.Issues, TrashedIssue{is, counts[i]})
 	}
 	pages := filter{args: []any{a.UserID}}
 	pages.add("sp.workspace_id = ?", workspaceID)
@@ -549,6 +612,13 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 	if a.limited() {
 		pages.in("sp.project_id", a.Projects)
 	}
-	err = q.Select(ctx, &out.Pages, `SELECT `+nodeColumns+` FROM pages pg `+pageJoins+` WHERE `+pages.String()+` ORDER BY pg.deleted_at DESC, pg.id`, pages.args...)
-	return out, err
+	var nodes []PageNode
+	if err := q.Select(ctx, &nodes, `SELECT `+nodeColumns+` FROM pages pg `+pageJoins+` WHERE `+pages.String()+` ORDER BY pg.deleted_at DESC, pg.id`, pages.args...); err != nil {
+		return out, err
+	}
+	topPages, counts := together(nodes, func(p PageNode) (string, string, int64) { return p.ID, deref(p.ParentID), *p.DeletedAt })
+	for i, p := range topPages {
+		out.Pages = append(out.Pages, TrashedPage{p, counts[i]})
+	}
+	return out, nil
 }

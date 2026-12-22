@@ -134,6 +134,12 @@ export const planning = {
   "trash.purge": "Delete for good",
   "trash.purgeNamed": "Delete {name} for good",
   "trash.purgeDescription": "This cannot be undone.",
+  "trash.purgeTogether": {
+    one: "{count} item below goes with it. This cannot be undone.",
+    other: "{count} items below go with it. This cannot be undone.",
+  },
+  "trash.subtasks": { one: "with {count} subtask", other: "with {count} subtasks" },
+  "trash.subpages": { one: "with {count} page below", other: "with {count} pages below" },
   "trash.daysLeft": { one: "{count} day left", other: "{count} days left" },
   "trash.emptyTitle": "The trash is empty",
   "trash.emptyDescription": {

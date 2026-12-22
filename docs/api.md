@@ -710,8 +710,18 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
-| GET `/workspaces/{id}/trash` | `{issues: Issue[], pages: PageNode[]}` |
+| GET `/workspaces/{id}/trash` | `{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}` |
 | GET `/live` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id}` |
+
+The trash has one entry for what went there together: the page or issue that was deleted, with
+`count` for itself and all pages below or subtasks that went along and are not listed. Restoring or
+removing it does the same to all of them.
+
+While a notification is unread, the next change of the same sort by the same person takes its place, at
+the top and with a new `id`: another status or assignee of an issue, or another mention in one
+text. Comments, approvals and reminders are always entries of their own. About one issue or page
+a person gets at most one mail an hour; the next one tells of everything that came in the
+meantime and is still unread.
 
 `kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
 separated, with the meaning they have in the notification settings. `unread` always counts all

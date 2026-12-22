@@ -250,7 +250,7 @@ var endpoints = []endpoint{
 		answer: "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at}[]}"},
 	{method: "POST", path: "/me/notifications/read", area: account},
 	{method: "DELETE", path: "/me/notifications", area: account},
-	{method: "GET", path: "/workspaces/{id}/trash", area: workspace, answer: "{issues: Issue[], pages: PageNode[]}"},
+	{method: "GET", path: "/workspaces/{id}/trash", area: workspace, answer: "{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}"},
 	{method: "GET", path: "/live", area: account, answer: file, flow: "TestLiveReachesOnlyPeopleWithAccess"},
 
 	// Import, export, calendar

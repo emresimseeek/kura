@@ -299,6 +299,61 @@ func TestTrash(t *testing.T) {
 		if got := e.load(task.ID); deref(got.ParentID) != epic.ID {
 			t.Error("the child did not get its epic back")
 		}
+		// The trash has one entry for what went together, and restoring brings all back.
+		trash := func(want ...string) {
+			t.Helper()
+			list := must(e.Trash(ctx, e.owner, e.ws.ID))(t)
+			var got []string
+			for _, is := range list.Issues {
+				got = append(got, fmt.Sprint(is.Title, " ", is.Count))
+			}
+			for _, p := range list.Pages {
+				got = append(got, fmt.Sprint(p.Title, " ", p.Count))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the trash has %q, want %q", got, want)
+			}
+		}
+		trash("Earlier 1")
+		out := must(e.BulkIssues(ctx, e.owner, BulkInput{IDs: []string{part.ID, task.ID, epic.ID}, Action: "delete"}))(t)
+		if out.Changed != 3 {
+			t.Errorf("%d issues were deleted: %+v", out.Changed, out.Failed)
+		}
+		// The epic and the task went on their own, even at the same time.
+		e.sql(`UPDATE issues SET deleted_at = ? WHERE id IN (?, ?, ?)`, store.Now()+1000, part.ID, task.ID, epic.ID)
+		trash("Epic 1", "Task 2", "Earlier 1")
+		must(e.RestoreIssue(ctx, e.owner, task.ID))(t)
+		must(e.RestoreIssue(ctx, e.owner, epic.ID))(t)
+		if e.load(part.ID).DeletedAt != nil {
+			t.Error("the subtask did not come back")
+		}
+		e.sql(`DELETE FROM issues WHERE id = ?`, earlier.ID)
+
+		page := func(title, parent string) string {
+			t.Helper()
+			return must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: title, ParentID: optional(parent)}))(t).ID
+		}
+		top := page("Top", "")
+		middle := page("Middle", top)
+		below, gone := page("Below", middle), page("Gone", middle)
+		e.ok(e.DeletePage(ctx, e.owner, gone, false))
+		time.Sleep(2 * time.Millisecond)
+		e.ok(e.DeletePage(ctx, e.owner, top, false))
+		trash("Top 3", "Gone 1")
+		must(e.RestorePage(ctx, e.owner, top, nil))(t)
+		trash("Gone 1")
+		if got := must(e.Page(ctx, e.owner, below))(t); deref(got.ParentID) != middle || got.DeletedAt != nil {
+			t.Error("the lowest page did not come back to its place")
+		}
+		// Who cannot see a draft gets what is below it.
+		must(e.UpdatePage(ctx, e.owner, top, PageInput{State: ptr("draft")}))(t)
+		time.Sleep(2 * time.Millisecond)
+		e.ok(e.DeletePage(ctx, e.owner, top, false))
+		vera := e.join("Vera Viewer", "viewer")
+		if list := must(e.Trash(ctx, vera, e.ws.ID))(t); len(list.Pages) != 2 || list.Pages[0].ID != middle || list.Pages[0].Count != 2 {
+			t.Errorf("the viewer sees %+v", list.Pages)
+		}
+
 		// Nothing can be below itself.
 		other := e.issue("Other", IssueInput{ParentID: &task.ID})
 		e.refused(skip(e.UpdateIssue(ctx, e.owner, task.ID, IssueInput{ParentID: &other.ID})), "invalid")

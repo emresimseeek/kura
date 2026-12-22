@@ -966,9 +966,10 @@ export interface Home {
   activity: ActivityEntry[];
 }
 
+/** What went to the trash together is one entry. */
 export interface Trash {
-  issues: Issue[];
-  pages: PageNode[];
+  issues: (Issue & { count: number })[];
+  pages: (PageNode & { count: number })[];
 }
 
 export interface LiveMessage {
