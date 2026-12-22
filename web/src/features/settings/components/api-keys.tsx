@@ -52,7 +52,7 @@ function lastAction(key: ApiKey, projects: Project[]) {
 }
 
 /** A click on a row does the same as its link, unless it was meant for something else in it. */
-export function onRowClick(open: () => void) {
+function onRowClick(open: () => void) {
   return (event: MouseEvent) => {
     const inside = (event.target as Element).closest("a, button, [role=menu], [role=menuitem]");
     if (inside || event.defaultPrevented || window.getSelection()?.toString()) return;

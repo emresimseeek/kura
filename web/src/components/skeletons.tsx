@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 const range = (count: number) => Array.from({ length: count }, (_, index) => index);
 
 /** Keeps what only says that something loads out of sight at first. Most of it is there sooner. */
-export const lateClass = "fade-in animate-in fill-mode-both delay-200 duration-150";
+const lateClass = "fade-in animate-in fill-mode-both delay-200 duration-150";
 
 function Loading({ className, children }: { className?: string; children: ReactNode }) {
   return (

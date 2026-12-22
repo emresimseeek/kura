@@ -79,6 +79,13 @@ All notable changes are listed here. The format follows
   bars with their title and the progress of what is below them, epics as brackets that fold, an
   arrow to bars out of sight, and a zoom from weeks to quarters that keeps the day under the pointer
   in place (Ctrl and the wheel, or two fingers).
+- Which of several toggles or tabs is chosen can be seen at once, in the dark too.
+
+### Fixed
+
+- The focus goes back to the button when a dialog closes that starts in a field, such as the one for
+  a new issue, or when the sidebar of a phone closes.
+- The menu of the settings opens at the page you are on, on a phone too.
 
 ## [1.1.0] - 2026-12-22
 
