@@ -751,8 +751,10 @@ func (f *filter) blocked(want bool, visible []string) {
 	if !want {
 		not = "NOT "
 	}
-	f.add(not+`EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
-		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND `+by.String()+`)`, by.args...)
+	// SQLite keeps the order of a CROSS JOIN. With another one it reads all issues of the
+	// project for every issue, because it finds them by their project.
+	f.add(not+`EXISTS (SELECT 1 FROM issue_links l CROSS JOIN issues b
+		WHERE b.id = l.source_id AND l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL AND `+by.String()+`)`, by.args...)
 }
 
 // fieldConditions adds the filters on custom fields. A field the caller cannot

@@ -41,6 +41,8 @@ All notable changes are listed here. The format follows
 
 - A release from GitHub has the day on which it came out where the person lives who connected the repository, and no
   longer the day in UTC, which around midnight was the one before or after. Dates that stand wrong are corrected after the update.
+- On SQLite, lists of what is ready to start and the next task for an agent no longer take many seconds in a project with
+  thousands of open issues.
 
 ## [1.4.0] - 2026-12-23
 
