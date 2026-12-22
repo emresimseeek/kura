@@ -1,6 +1,9 @@
 package contract
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestNoGitHub: the server of this suite reaches no GitHub, so nothing is connected.
 // What needs an account is refused, and the ways back from GitHub lead somewhere.
@@ -24,7 +27,13 @@ func TestNoGitHub(t *testing.T) {
 		{"DELETE", "/changes/" + unknownID + "/issues/" + unknownID, nil},
 	} {
 		c.send(t, r.method, r.path, r.body).refused(t, 404, "not_found")
-		nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
+		// Issues and projects ask first who is there. An account or a connection that
+		// does not exist is not found for everybody, as with sprints and releases.
+		if strings.HasPrefix(r.path, "/git-accounts/") || strings.HasPrefix(r.path, "/project-repos/") {
+			nobody.send(t, r.method, r.path, r.body).refused(t, 404, "not_found")
+		} else {
+			nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
+		}
 	}
 
 	tokens := "/workspaces/" + w.ws + "/git-accounts/token"

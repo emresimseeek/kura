@@ -548,7 +548,7 @@ var fieldTypes = map[string]string{
 	"github": "boolean", "enabled": "boolean", "asks_from": "time|null",
 
 	"number": "int", "revision": "int", "size": "int", "seconds": "int", "seconds_spent": "int", "seconds_taken": "int|null",
-	"issue_count": "int", "done_count": "int", "comment_count": "int", "child_count": "int", "child_done_count": "int",
+	"issue_count": "int", "done_count": "int", "comment_count": "int", "child_count": "int", "child_done_count": "int", "change_count": "int",
 	"estimate": "number|null", "points": "number", "done_points": "number", "uptime_seconds": "number",
 	"memory_bytes": "int", "live_connections": "int", "size_bytes": "int", "files_bytes": "int", "free_bytes": "int",
 	"latency_ms": "number", "migrations": "int", "waiting": "int", "failed": "int", "attempts": "int",
