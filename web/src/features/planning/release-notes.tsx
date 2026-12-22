@@ -1,41 +1,51 @@
-import { ChevronDown, ChevronUp, ListPlus, Pencil } from "lucide-react";
+import { ListPlus, Pencil } from "lucide-react";
 import { useState } from "react";
 import { useDraftReleaseNotes, useSaveRelease } from "@/api/planning";
 import type { Release } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, Markdown } from "@/components/editor";
 import { FormError } from "@/components/error-state";
-import { Section } from "@/components/layout";
+import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
-import { cn } from "@/lib/utils";
+import { BlockHead } from "./release-parts";
 
-/** Longer notes are cut off, so that the issues below them stay near. */
-const longText = 1_200;
-const longLines = 14;
+/** Unsaved notes survive leaving the page. Null while nobody writes. */
+const useNotesDraft = (release: Release) => useDraft<string>(`release.${release.id}`);
+
+/** Opens the notes of a release for writing, from beside its name. */
+export function EditNotes({ release }: { release: Release }) {
+  const [draft, setDraft] = useNotesDraft(release);
+  return (
+    <IconButton
+      label={t(release.notes ? "planning.release.notesEdit" : "planning.release.notesWrite")}
+      disabled={draft !== null}
+      onClick={() => setDraft(release.notes)}
+    >
+      <Pencil aria-hidden="true" />
+    </IconButton>
+  );
+}
 
 /** The notes of a release: written by hand, drafted from its issues, or left to releasing it. */
 export function ReleaseNotes({ release, writable }: { release: Release; writable: boolean }) {
-  // Survives leaving the page. Null while nobody writes.
-  const [draft, setDraft, sentDraft] = useDraft<string>(`release.${release.id}`);
-  const [unfolded, setUnfolded] = useState(false);
+  const [draft, setDraft, sentDraft] = useNotesDraft(release);
   const [asking, setAsking] = useState(false);
   const project = useProject();
   const save = useSaveRelease(project.workspace_id, project.id);
   const suggest = useDraftReleaseNotes();
   const editing = writable && draft !== null;
+  const planned = release.state === "planned";
   const text = draft ?? release.notes;
-  const long = release.notes.length > longText || release.notes.split("\n").length > longLines;
 
   const fill = async () => setDraft(await suggest.mutateAsync(release.id));
   const suggestion = writable && release.done_count > 0 && (
     <Button
       type="button"
       variant="outline"
-      className={cn(editing && "sm:ml-auto")}
-      size={editing ? "default" : "sm"}
+      className="sm:ml-auto"
       pending={suggest.isPending}
       onClick={() => (text.trim() ? setAsking(true) : void fill().catch(() => {}))}
     >
@@ -44,19 +54,8 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
     </Button>
   );
 
-  return (
-    <Section
-      title={t("planning.release.notes")}
-      actions={
-        writable &&
-        !editing && (
-          <Button variant="outline" size="sm" onClick={() => setDraft(release.notes)}>
-            <Pencil aria-hidden="true" />
-            {t(release.notes ? "planning.release.notesEdit" : "planning.release.notesWrite")}
-          </Button>
-        )
-      }
-    >
+  const content = (
+    <div className="grid min-w-0 max-w-[72ch] grid-cols-1 gap-3">
       {editing ? (
         <form
           className="grid grid-cols-1 gap-3"
@@ -95,35 +94,13 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
           </div>
         </form>
       ) : release.notes ? (
-        <>
-          <div className={cn(long && !unfolded && "max-h-72 overflow-hidden border-b")}>
-            <Markdown value={release.notes} workspaceId={project.workspace_id} />
-          </div>
-          {long && (
-            <Button
-              variant="ghost"
-              size="sm"
-              edge="start"
-              className="text-muted-foreground"
-              aria-expanded={unfolded}
-              onClick={() => setUnfolded(!unfolded)}
-            >
-              {unfolded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-              {t(unfolded ? "planning.release.notesLess" : "planning.release.notesMore")}
-            </Button>
-          )}
-        </>
+        <div className="release-notes min-w-0">
+          <Markdown value={release.notes} workspaceId={project.workspace_id} />
+        </div>
       ) : (
-        <>
-          <p className="text-muted-foreground">
-            {t(
-              release.state === "planned"
-                ? "planning.release.notesLater"
-                : "planning.release.noNotes",
-            )}
-          </p>
-          {suggestion}
-        </>
+        <p className="text-muted-foreground">
+          {t(planned ? "planning.release.notesLater" : "planning.release.noNotes")}
+        </p>
       )}
       {asking && (
         <ConfirmDialog
@@ -136,6 +113,25 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
           onConfirm={fill}
         />
       )}
-    </Section>
+    </div>
+  );
+  // What is out is its text. No heading says so.
+  if (!planned) return <section aria-label={t("planning.release.notes")}>{content}</section>;
+  return (
+    <section className="grid grid-cols-1 gap-3">
+      <BlockHead
+        title={t("planning.release.notes")}
+        actions={
+          writable &&
+          !editing && (
+            <Button variant="ghost" size="sm" onClick={() => setDraft(release.notes)}>
+              <Pencil aria-hidden="true" />
+              {t(release.notes ? "planning.release.notesEdit" : "planning.release.notesWrite")}
+            </Button>
+          )
+        }
+      />
+      {content}
+    </section>
   );
 }

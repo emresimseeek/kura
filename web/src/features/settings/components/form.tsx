@@ -20,7 +20,8 @@ import { RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
-import { checkRowClass, switchRowClass } from "./measures";
+import { cn } from "@/lib/utils";
+import { checkRowClass, codeClass, codeLinesClass, switchRowClass } from "./measures";
 
 export function SelectField({
   label,
@@ -152,10 +153,13 @@ export function CopyBlock({
   label,
   value,
   description,
+  keepLines = false,
 }: {
   label: string;
   value: string;
   description?: ReactNode;
+  /** Long lines are not broken, and the box scrolls to their end. For code. */
+  keepLines?: boolean;
 }) {
   const id = useId();
   const [copied, setCopied] = useState(false);
@@ -178,7 +182,11 @@ export function CopyBlock({
           <span aria-live="polite">{copied ? t("settings.copied") : t("settings.copy")}</span>
         </Button>
       </div>
-      <pre className="whitespace-pre-wrap break-all rounded-lg border bg-muted/50 px-3 py-2 font-mono text-xs">
+      <pre
+        // Takes the focus, so that the arrow keys scroll it.
+        tabIndex={keepLines ? 0 : undefined}
+        className={cn(codeClass, keepLines ? codeLinesClass : "whitespace-pre-wrap break-all")}
+      >
         {value}
       </pre>
     </section>

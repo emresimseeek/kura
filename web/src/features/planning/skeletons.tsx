@@ -4,25 +4,27 @@ import {
   ChevronDown,
   Download,
   Ellipsis,
-  Package,
   Plus,
   RotateCcw,
   Search,
+  Settings2,
   Table2,
 } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { limits } from "@/api/limits";
+import { useReleases } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
+import type { Release } from "@/api/types";
 import { canWriteWorkspace, useWorkspaces } from "@/api/workspaces";
 import { EmptyState } from "@/components/empty-state";
 import {
   Actions,
+  Column,
   GroupHeader,
   innerRowClass,
   rowClass,
   ScrollArea,
   Section,
-  SplitPage,
   Toolbar,
 } from "@/components/layout";
 import { Logo } from "@/components/logo";
@@ -43,7 +45,6 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { BoardSkeleton, IssueToolbarSkeleton } from "@/features/issues/skeletons";
@@ -69,13 +70,17 @@ import { WeekDays } from "./calendar/week-days";
 import { WeekdayNames } from "./calendar/weekday-names";
 import { DateNav } from "./date-nav";
 import {
-  fromMedium,
-  fromSmall,
-  ReleasesAbout,
-  ReleaseTableHead,
-  releaseRowClass,
-  releaseTableClass,
-} from "./release-table";
+  BlockHead,
+  Head,
+  issueCountClass,
+  issueRowClass,
+  mainAction,
+  readingColumn,
+  releaseBody,
+  releaseColumn,
+  releasedRowClass,
+  versionDayClass,
+} from "./release-parts";
 import { TimeLead } from "./time-lead";
 
 const nothing = () => {};
@@ -439,54 +444,103 @@ export function SprintsScreenSkeleton() {
 
 // Releases
 
-export function ReleaseTableSkeleton({ writable }: { writable: boolean }) {
+/** Compare Head as ReleaseHead fills it. What is known of the release stands at once. */
+function ReleaseHeadSkeleton({
+  release,
+  canWrite,
+}: {
+  release?: Release;
+  canWrite: boolean | undefined;
+}) {
+  const planned = !release || release.state === "planned";
+  const menu = (
+    <Blank className={cn("[--pull:6px]", planned && "@max-xl:pull-end")}>
+      <Button size="icon-sm" />
+    </Blank>
+  );
   return (
-    <>
-      <ReleasesAbout />
-      <Table boxClassName="overflow-visible border-b" className={releaseTableClass}>
-        <ReleaseTableHead writable={writable} />
-        <TableBody>
-          {range(5).map((row) => (
-            <TableRow key={row} className={releaseRowClass}>
-              <TableCell>
-                <Waiting className="flex min-h-8 flex-col justify-center">
-                  <span className="flex items-center gap-2">
-                    <Package aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                    <Line width={widthOf(row, 25, 55)} className="flex-1" />
-                  </span>
-                  <Line small width="60%" className="pl-6 @xl:hidden" />
-                </Waiting>
-              </TableCell>
-              <TableCell className={fromSmall}>
-                <Waiting>
-                  <Skeleton className="h-5 w-16 rounded-full" />
-                </Waiting>
-              </TableCell>
-              <TableCell className={fromSmall}>
-                <EndLine width={72} />
-              </TableCell>
-              <TableCell className={cn("pl-6", fromMedium)}>
-                <Waiting>
-                  <Skeleton className="h-1 w-24" />
-                </Waiting>
-              </TableCell>
-              <TableCell className={fromSmall}>
-                <EndLine width={80} />
-              </TableCell>
-              {writable && <TableCell />}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </>
+    <Head
+      stacked={planned && canWrite !== false}
+      name={
+        release ? (
+          <span className="min-w-0 break-words font-semibold text-lg">{release.name}</span>
+        ) : (
+          <Waiting>
+            <Line width={56} className="h-7" />
+          </Waiting>
+        )
+      }
+      facts={
+        <Waiting className="flex gap-x-6">
+          <Line width={planned ? 178 : 108} />
+          <Line width={planned ? 168 : 56} className={cn(planned && "@max-xl:*:max-w-20")} />
+        </Waiting>
+      }
+      actions={
+        canWrite !== false && (
+          <>
+            {menu}
+            {planned ? (
+              <Blank className={mainAction}>
+                <Button className="w-full">
+                  {t("planning.release.shipNamed", { name: "v1.0.0" })}
+                </Button>
+              </Blank>
+            ) : (
+              menu
+            )}
+          </>
+        )
+      }
+    />
   );
 }
 
-function EndLine({ width }: { width: number }) {
+/** The open issues of a release. Its other groups are lines, and nobody knows yet which there are. */
+export function ReleaseIssuesSkeleton() {
   return (
-    <Waiting>
-      <Line width={width} className="justify-end" />
-    </Waiting>
+    <Loading>
+      <BlockHead title={<Line width={88} className="h-8 pointer-coarse:h-11" />} />
+      <div className="pt-1">
+        {range(5).map((row) => (
+          <div key={row} className={issueRowClass}>
+            <Skeleton className="size-4 shrink-0 rounded-full" />
+            <span className="min-w-16 shrink-0 @max-xl:hidden">
+              <Line small width={44} />
+            </span>
+            <Line width={widthOf(row)} className="flex-1" />
+            <Skeleton className="size-5 shrink-0 rounded-full" />
+          </div>
+        ))}
+      </div>
+    </Loading>
+  );
+}
+
+/** The next version and what was before it. */
+export function ReleasesSkeleton({ writable }: { writable: boolean | undefined }) {
+  return (
+    <Column className={releaseColumn}>
+      <div className={releaseBody}>
+        <ReleaseHeadSkeleton canWrite={writable} />
+        <ReleaseIssuesSkeleton />
+      </div>
+      <Waiting>
+        <BlockHead title={<Line width={80} className="h-8" />} />
+        <div className="pt-1">
+          {range(4).map((row) => (
+            <div key={row} className={releasedRowClass}>
+              <span className="min-w-0 flex-1">
+                <Line width={48} />
+                <Line width={widthOf(row, 60, 95)} />
+              </span>
+              <Line width={56} className={cn(issueCountClass, "justify-end")} />
+              <Line width={44} className={cn(versionDayClass, "justify-end")} />
+            </div>
+          ))}
+        </div>
+      </Waiting>
+    </Column>
   );
 }
 
@@ -498,57 +552,37 @@ export function ReleasesScreenSkeleton() {
       <TopBar
         title={t("planning.release.title")}
         actions={
-          (writable ?? true) && (
-            <Blank>
-              <Button>
-                <Plus aria-hidden="true" />
-                {t("planning.release.create")}
-              </Button>
-            </Blank>
-          )
+          <Allowed when={writable}>
+            <Button variant="ghost" size="icon">
+              <Settings2 aria-hidden="true" />
+            </Button>
+          </Allowed>
         }
       />
-      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        <ReleaseTableSkeleton writable={writable ?? true} />
+      <ScrollArea tabIndex={-1}>
+        <ReleasesSkeleton writable={writable} />
       </ScrollArea>
     </>
   );
 }
 
-export const factClass = "flex min-h-8 items-center gap-2";
-export const factLabelClass = "w-28 shrink-0 truncate text-muted-foreground";
-/** The heading of a status in a release. */
-export const releaseGroupClass = "flex h-9 items-center gap-2 border-b font-medium";
-
-export function ReleaseIssuesSkeleton() {
-  return (
-    <Loading>
-      <div className={releaseGroupClass}>
-        <Skeleton className="size-4 rounded-full" />
-        <Line width={80} />
-      </div>
-      {range(5).map((row) => (
-        <div key={row} className={innerRowClass}>
-          <Skeleton className="size-4 shrink-0" />
-          <span className="min-w-16 shrink-0">
-            <Line small width={44} />
-          </span>
-          <Line width={widthOf(row)} className="flex-1" />
-          <Skeleton className="size-5 shrink-0 rounded-full" />
-        </div>
-      ))}
-    </Loading>
-  );
-}
-
-/** Compare ReleasePage. */
-export function ReleasePageSkeleton({ canWrite }: { canWrite: boolean | undefined }) {
+/** Compare ReleasePage. On the way from the list the release is known, and only the rest is grey. */
+export function ReleasePageSkeleton({
+  release,
+  canWrite,
+}: {
+  release?: Release;
+  canWrite: boolean | undefined;
+}) {
   const { slug = "", projectKey = "" } = useParams({ strict: false });
+  const planned = !release || release.state === "planned";
   return (
     <>
       <TopBar
-        title={t("planning.release.title")}
-        unnamed
+        title={release?.name ?? t("planning.release.title")}
+        heading={false}
+        unnamed={!release}
+        back
         crumbs={[
           {
             id: "releases",
@@ -559,45 +593,24 @@ export function ReleasePageSkeleton({ canWrite }: { canWrite: boolean | undefine
             ),
           },
         ]}
-        actions={
-          canWrite !== false && (
-            <>
-              <Blank>
-                <Button size="icon-sm" />
-              </Blank>
-              <Blank>
-                <Button>{t("planning.release.ship")}</Button>
-              </Blank>
-            </>
-          )
-        }
       />
-      <SplitPage
-        side={
-          <div>
-            {(["state", "date", "progress"] as const).map((name) => (
-              <div key={name} className={factClass}>
-                <span className={factLabelClass}>{t(`planning.release.${name}`)}</span>
-                <Waiting>
-                  <Line width={96} />
-                </Waiting>
-              </div>
-            ))}
+      <ScrollArea>
+        <Column className={planned ? releaseColumn : readingColumn}>
+          <div className={releaseBody}>
+            <ReleaseHeadSkeleton release={release} canWrite={canWrite} />
+            {planned ? <ReleaseIssuesSkeleton /> : <TextSkeleton lines={10} />}
           </div>
-        }
-      >
-        <Section title={t("planning.release.notes")}>
-          <TextSkeleton lines={4} />
-        </Section>
-        <ReleaseIssuesSkeleton />
-      </SplitPage>
+        </Column>
+      </ScrollArea>
     </>
   );
 }
 
 export function ReleaseScreenSkeleton() {
   const project = useKnownProject();
-  return <ReleasePageSkeleton canWrite={project && canWriteProject(project)} />;
+  const { releaseId } = useParams({ strict: false });
+  const release = useReleases(project?.id).data?.find((item) => item.id === releaseId);
+  return <ReleasePageSkeleton release={release} canWrite={project && canWriteProject(project)} />;
 }
 
 // Reports

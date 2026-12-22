@@ -324,8 +324,21 @@ export const settings = {
 
   "releases.auto": "Finished issues join the next release by themselves",
   "releases.autoHint":
-    "An issue that is done and in no release joins the next planned one, the one with the earliest date. Reopening takes it out again. Issues that were done before stay out. Add them on the page of a release.",
+    "An issue that is done and in no release joins the next planned one, the one with the earliest date. Reopening takes it out again. Issues that were done before stay out. The releases screen offers them.",
   "releases.open": "Open releases",
+  "releases.ci": "Release from GitHub Actions",
+  "releases.ciHint":
+    "A pushed tag such as v1.4.0 releases the version of that name in {project}, with all finished issues that are in no release.",
+  "releases.ciKey": "Create an API key that may write to this project.",
+  "releases.ciKeyLink": "API keys",
+  "releases.ciSecret":
+    "Save it on GitHub as a secret named {secret}, under Settings, Secrets and variables, Actions.",
+  "releases.ciFile":
+    "Add this file to the repository, or only its step to a workflow that already runs on tags. GitHub must be able to reach this server.",
+  "releases.agent": "Release with an agent",
+  "releases.agentLabel": "What to tell it",
+  "releases.agentText": "Add the finished issues of {project} to {name} and release it.",
+  "releases.agentLink": "Agents and their keys",
   "admin.users": "Users",
   "admin.agents": "Agents",
   "admin.workspaces": "Workspaces",

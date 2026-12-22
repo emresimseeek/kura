@@ -13,11 +13,13 @@ export function ReleaseMenu({
   release,
   releases,
   onDeleted,
+  className,
 }: {
   release: Release;
   /** All of the project, in their own order. */
   releases: Release[];
   onDeleted?: () => unknown;
+  className?: string;
 }) {
   const project = useProject();
   const save = useSaveRelease(project.workspace_id, project.id);
@@ -40,7 +42,7 @@ export function ReleaseMenu({
 
   return (
     <>
-      <RowMenu label={t("common.actionsFor", { name: release.name })}>
+      <RowMenu label={t("common.actionsFor", { name: release.name })} className={className}>
         <DropdownMenuItem onSelect={() => setOpen("edit")}>
           <Pencil aria-hidden="true" />
           {t("common.edit")}
@@ -48,13 +50,13 @@ export function ReleaseMenu({
         {before && (
           <DropdownMenuItem onSelect={moveUp}>
             <ArrowUp aria-hidden="true" />
-            {t("planning.release.earlier")}
+            {t("planning.release.up")}
           </DropdownMenuItem>
         )}
         {after && (
           <DropdownMenuItem onSelect={() => reorder.mutate({ id: release.id, afterId: after.id })}>
             <ArrowDown aria-hidden="true" />
-            {t("planning.release.later")}
+            {t("planning.release.down")}
           </DropdownMenuItem>
         )}
         {release.state === "released" && (

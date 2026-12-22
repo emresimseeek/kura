@@ -1,11 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import {
-  useChangeReleaseIssues,
-  useDeleteRelease,
-  useSaveRelease,
-  useShipRelease,
-} from "@/api/planning";
+import { useDeleteRelease, useReleases, useSaveRelease, useShipRelease } from "@/api/planning";
 import type { Release } from "@/api/types";
 import { LabeledChoice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -16,7 +11,6 @@ import {
   Dialog,
   DialogBody,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -25,7 +19,7 @@ import { useProject } from "@/features/shell";
 import { useToday } from "@/hooks/use-today";
 import { t } from "@/i18n";
 import { DateField } from "./date-field";
-import { sortReleases } from "./release-data";
+import { nextName, sortReleases } from "./release-data";
 
 interface ReleaseDialogProps {
   /** Null for a new one. */
@@ -38,7 +32,7 @@ interface ReleaseDialogProps {
 export function ReleaseDialog(props: ReleaseDialogProps) {
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
-      <DialogContent {...(props.release ? { "aria-describedby": undefined } : {})}>
+      <DialogContent aria-describedby={undefined}>
         <ReleaseForm {...props} />
       </DialogContent>
     </Dialog>
@@ -48,7 +42,9 @@ export function ReleaseDialog(props: ReleaseDialogProps) {
 function ReleaseForm({ release, onSaved, onClose }: ReleaseDialogProps) {
   const project = useProject();
   const save = useSaveRelease(project.workspace_id, project.id);
-  const [name, setName] = useState(release?.name ?? "");
+  const today = useToday();
+  const names = useReleases(project.id).data?.map((item) => item.name) ?? [];
+  const [name, setName] = useState(release?.name ?? nextName(names, Number(today.slice(0, 4))));
   const [date, setDate] = useState(release?.release_date ?? null);
   const submit = release ? t("planning.release.save") : t("planning.release.create");
   return (
@@ -69,21 +65,16 @@ function ReleaseForm({ release, onSaved, onClose }: ReleaseDialogProps) {
     >
       <DialogHeader>
         <DialogTitle>{release ? t("planning.release.editTitle") : submit}</DialogTitle>
-        {!release && <DialogDescription>{t("planning.release.about")}</DialogDescription>}
       </DialogHeader>
       <DialogBody>
         <TextField
           label={t("planning.name")}
-          description={release ? undefined : t("planning.release.nameHint")}
           value={name}
           maxLength={80}
           required
           onChange={(event) => setName(event.target.value)}
         />
-        <div className="grid gap-2">
-          <DateField label={t("planning.release.date")} value={date} onChange={setDate} />
-          {!release && <p className="text-muted-foreground">{t("planning.release.dateHint")}</p>}
-        </div>
+        <DateField label={t("planning.release.date")} value={date} onChange={setDate} />
       </DialogBody>
       <FormError error={save.error} />
       <DialogFooter>
@@ -183,35 +174,6 @@ export function DeleteReleaseDialog({
       onConfirm={async () => {
         await remove.mutateAsync(release.id);
         await onDeleted?.();
-      }}
-    />
-  );
-}
-
-/** Puts every finished issue that is in no release into this one, however many there are. */
-export function AddFinishedDialog({
-  release,
-  count,
-  onClose,
-}: {
-  release: Release;
-  count: number;
-  onClose: () => void;
-}) {
-  const project = useProject();
-  const change = useChangeReleaseIssues(project.workspace_id, project.id);
-  return (
-    <ConfirmDialog
-      open
-      onOpenChange={(next) => !next && onClose()}
-      title={t("planning.release.addFinishedTitle", { count, name: release.name })}
-      description={t("planning.release.addFinishedDescription")}
-      confirmLabel={t("planning.release.addCount", { count })}
-      destructive={false}
-      onConfirm={async () => {
-        const changed = await change.mutateAsync({ id: release.id, add_done: true });
-        const added = changed.issue_count - release.issue_count;
-        toast.success(t("planning.release.added", { count: added }));
       }}
     />
   );

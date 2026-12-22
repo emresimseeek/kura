@@ -5,7 +5,7 @@ export { DisplayMenu, DisplaySwitch } from "./display-menu";
 export { IssueToolbar } from "./filter-bar";
 export { hasFilters, type IssueFilters, useIssueFilters } from "./filters";
 export { type Lookup, useLookup, useProjectDetails } from "./lookup";
-export { PanelLink } from "./marks";
+export { BlockedMark, DueMark, PanelLink } from "./marks";
 export { type NewIssueOptions, openNewIssue } from "./new-issue";
 export { openIssue } from "./open-issue";
 export { IssuePanelHost } from "./panel";

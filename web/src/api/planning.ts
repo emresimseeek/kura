@@ -147,6 +147,16 @@ export function useChangeReleaseIssues(workspaceId: string, projectId: string) {
   );
 }
 
+/** Plans a release that starts with issues in it. Those to remove are left out of add_done. */
+export function usePlanRelease(workspaceId: string, projectId: string) {
+  return usePlanningChange(
+    workspaceId,
+    projectId,
+    (input: ReleaseInput & Omit<ReleaseIssuesInput, "id">) =>
+      api.post<ChangedRelease>(`/projects/${projectId}/releases`, input),
+  );
+}
+
 /**
  * Releases a planned release. Its open issues move to another planned one, or out of it with "none".
  * They stay when moveOpenTo is left out. A date replaces the planned one.

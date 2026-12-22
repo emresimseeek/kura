@@ -1,176 +1,295 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Package, Plus } from "lucide-react";
-import { useState } from "react";
+import { Plus, Settings2 } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { useIssues } from "@/api/issues";
 import { useReleases } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
-import type { Release } from "@/api/types";
-import { EmptyState } from "@/components/empty-state";
+import type { Issue, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
-import { Actions, ScrollArea } from "@/components/layout";
-import { Blank } from "@/components/skeletons";
+import { IconButton } from "@/components/icon-button";
+import { Column, ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { nextRelease, sortReleases } from "../release-data";
-import { ReleaseDialog } from "../release-dialogs";
-import { ReleaseMenu } from "../release-menu";
-import { ReleaseStateBadge } from "../release-state";
 import {
-  fromMedium,
-  fromSmall,
-  ReleasesAbout,
-  ReleaseTableHead,
-  releaseRowClass,
-  releaseTableClass,
-} from "../release-table";
-import { ReleaseWays } from "../release-ways";
-import { ReleaseTableSkeleton } from "../skeletons";
+  finishedQuery,
+  firstWords,
+  nextRelease,
+  releasesByYear,
+  sortReleases,
+} from "../release-data";
+import { ReleaseDialog } from "../release-dialogs";
+import { NewVersion, ReleaseHead } from "../release-head";
+import { IssueGroup, ShowAll } from "../release-issue-group";
+import { ReleaseIssues } from "../release-issues";
+import {
+  BlockHead,
+  issueCountClass,
+  releaseBody,
+  releaseColumn,
+  releasedRowClass,
+  versionDayClass,
+  versionRowClass,
+} from "../release-parts";
+import { ReleasesSkeleton } from "../skeletons";
+
+/** Few enough of each group that the versions before still begin on the first screen. */
+const first = 5;
+/** So many versions that are out show until the others are wanted. */
+const firstVersions = 10;
 
 export default function ReleasesRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const navigate = useNavigate();
   const releases = useReleases(project.id);
+  const finished = useIssues(project.workspace_id, finishedQuery(project.id));
   const [creating, setCreating] = useState(false);
   const writable = canWriteProject(project);
-  const list = releases.data ?? [];
+  const params = { slug: workspace.slug, projectKey: project.key };
 
-  const create = writable && (
-    <Button variant={list.length > 0 ? "default" : "outline"} onClick={() => setCreating(true)}>
-      <Plus aria-hidden="true" />
-      {t("planning.release.create")}
-    </Button>
-  );
-  // Its page is where the next step is, to put issues into it.
-  const show = (release: Release) =>
-    void navigate({
-      to: "/w/$slug/p/$projectKey/releases/$releaseId",
-      params: { slug: workspace.slug, projectKey: project.key, releaseId: release.id },
-    });
+  const list = sortReleases(releases.data ?? []);
+  const next = nextRelease(list);
+  const later = list.filter((release) => release.state === "planned" && release !== next);
+  const released = list.filter((release) => release.state === "released");
+  const archived = list.filter((release) => release.state === "archived");
+  const failed = [releases, finished].find((query) => query.isError && !query.data);
 
   return (
     <>
       <TopBar
         title={t("planning.release.title")}
-        actions={list.length > 0 ? create : releases.isPending && create && <Blank>{create}</Blank>}
+        actions={
+          writable && (
+            <>
+              <IconButton
+                label={t("planning.release.settings")}
+                size="icon"
+                onClick={() =>
+                  void navigate({ to: "/settings/w/$slug/p/$projectKey/releases", params })
+                }
+              >
+                <Settings2 aria-hidden="true" />
+              </IconButton>
+              {next && (
+                <Button variant="outline" onClick={() => setCreating(true)}>
+                  <Plus aria-hidden="true" />
+                  {t("planning.release.new")}
+                </Button>
+              )}
+            </>
+          )
+        }
       />
-      <ScrollArea tabIndex={-1} className="pb-(--gutter)">
-        {releases.isPending && <ReleaseTableSkeleton writable={writable} />}
-        {releases.isError && !releases.data && (
-          <ErrorState error={releases.error} onRetry={() => void releases.refetch()} />
-        )}
-        {releases.data?.length === 0 && (
-          <EmptyState
-            icon={Package}
-            title={t("planning.release.emptyTitle")}
-            description={t("planning.release.about")}
-            action={create}
-            className="mt-auto grow-0"
-          />
-        )}
-        {list.length > 0 && (
-          <>
-            <ReleasesAbout />
-            <ReleaseTable releases={list} writable={writable} />
-          </>
-        )}
-        {releases.data && (
-          <div className={cn("px-(--gutter)", list.length > 0 ? "mt-8" : "mb-auto pt-8")}>
-            <ReleaseWays wide />
-          </div>
+      <ScrollArea tabIndex={-1}>
+        {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
+        {!failed && !(releases.data && finished.data) && <ReleasesSkeleton writable={writable} />}
+        {releases.data && finished.data && (
+          <Column className={releaseColumn}>
+            {next ? (
+              <div className={releaseBody}>
+                <ReleaseHead key={next.id} release={next} releases={releases.data} />
+                <ReleaseIssues
+                  key={`${next.id}.issues`}
+                  release={next}
+                  writable={writable}
+                  first={first}
+                />
+              </div>
+            ) : (
+              <NextUnplanned
+                releases={releases.data}
+                finished={finished.data.items}
+                writable={writable}
+              />
+            )}
+            {later.length > 0 && (
+              <section>
+                <BlockHead title={t("planning.release.later")} count={later.length} />
+                <Versions label={t("planning.release.later")} releases={later} />
+              </section>
+            )}
+            {(released.length > 0 || archived.length > 0) && (
+              <Released releases={released} archived={archived} />
+            )}
+          </Column>
         )}
       </ScrollArea>
       {creating && (
-        <ReleaseDialog release={null} onSaved={show} onClose={() => setCreating(false)} />
+        <ReleaseDialog
+          release={null}
+          onSaved={(release) =>
+            // Its page is where the next step is, to put issues into it.
+            void navigate({
+              to: "/w/$slug/p/$projectKey/releases/$releaseId",
+              params: { ...params, releaseId: release.id },
+            })
+          }
+          onClose={() => setCreating(false)}
+        />
       )}
     </>
   );
 }
 
-function ReleaseTable({ releases, writable }: { releases: Release[]; writable: boolean }) {
+/** No version is planned: the next one is a name away, with what is finished already. */
+function NextUnplanned({
+  releases,
+  finished,
+  writable,
+}: {
+  releases: Release[];
+  finished: Issue[];
+  writable: boolean;
+}) {
+  const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
+  const change = (id: string) => {
+    const next = new Set(leftOut);
+    if (!next.delete(id)) next.add(id);
+    setLeftOut(next);
+  };
+  // Some can have gone into a release elsewhere in the meantime.
+  const without = finished.filter((issue) => leftOut.has(issue.id)).map((issue) => issue.id);
+  return (
+    <div className={releaseBody}>
+      {writable && <NewVersion releases={releases} finished={finished.length} without={without} />}
+      {finished.length > 0 ? (
+        <IssueGroup
+          title={t("planning.release.leftOut", { count: finished.length })}
+          counted
+          issues={finished}
+          first={first}
+          onRemove={writable ? change : undefined}
+          removal="always"
+          leftOut={leftOut}
+        />
+      ) : (
+        (writable || releases.length === 0) && (
+          <p className="text-muted-foreground">
+            {t(
+              releases.length > 0
+                ? "planning.release.noneLeftOut"
+                : writable
+                  ? "planning.release.nothingDone"
+                  : "planning.release.nothingReleased",
+            )}
+          </p>
+        )
+      )}
+    </div>
+  );
+}
+
+/** What is out, by its year once there are several, and what was put away when it is wanted. */
+function Released({ releases, archived }: { releases: Release[]; archived: Release[] }) {
+  const [all, setAll] = useState(false);
+  const [showsArchived, setShowsArchived] = useState(false);
+  const title = t("planning.release.released");
+  // One or two more are no reason to ask.
+  const cut = !all && releases.length > firstVersions + 2;
+  const years = releasesByYear(cut ? releases.slice(0, firstVersions) : releases);
+  const several = releasesByYear(releases).length > 1;
+  return (
+    <section>
+      <BlockHead title={title} count={releases.length} />
+      {!several && releases.length > 0 && (
+        <Versions label={title} releases={years.flatMap((part) => part.releases)} />
+      )}
+      {several &&
+        years.map(({ year, releases }) => (
+          <Part key={year} title={String(year)}>
+            <Versions label={`${title} ${year}`} releases={releases} year={year} />
+          </Part>
+        ))}
+      {cut && <ShowAll count={releases.length} onShow={() => setAll(true)} />}
+      {showsArchived && (
+        <Part title={t("planning.release.archived")}>
+          <Versions label={t("planning.release.archived")} releases={archived} />
+        </Part>
+      )}
+      {archived.length > 0 && !showsArchived && !cut && (
+        <div className="flex h-9 items-center pointer-coarse:h-11">
+          <Button
+            variant="ghost"
+            size="sm"
+            edge="start"
+            className="text-muted-foreground"
+            onClick={() => setShowsArchived(true)}
+          >
+            {t("planning.release.showArchived", { count: archived.length })}
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** A quiet heading within the versions that are out. */
+function Part({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="pt-3">
+      <h3 className="flex h-5 items-center text-muted-foreground text-xs tabular-nums">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function Versions({
+  label,
+  releases,
+  year,
+}: {
+  label: string;
+  releases: Release[];
+  /** Stands above them. */
+  year?: number;
+}) {
+  return (
+    <ul aria-label={label} className="pt-1">
+      {releases.map((release) => (
+        <Version key={release.id} release={release} year={year} />
+      ))}
+    </ul>
+  );
+}
+
+function Fact({ children, className }: { children: ReactNode; className?: string }) {
+  return <span className={cn("text-muted-foreground tabular-nums", className)}>{children}</span>;
+}
+
+/** One version as a line: its name, what it brought, and when. */
+function Version({ release, year }: { release: Release; year?: number }) {
   const workspace = useWorkspace();
   const project = useProject();
-  const next = project.release_auto ? nextRelease(releases)?.id : undefined;
+  const planned = release.state === "planned";
+  const words = planned ? "" : firstWords(release.notes);
+  const quiet = release.state === "archived";
   return (
-    <Table
-      // The page scrolls, not the table, and its head stays at the top of it.
-      boxClassName="overflow-visible border-b"
-      className={releaseTableClass}
-    >
-      <ReleaseTableHead writable={writable} />
-      <TableBody>
-        {sortReleases(releases).map((release) => {
-          const date = release.release_date
-            ? formatDay(release.release_date)
-            : t("planning.release.noDate");
-          const issues = t("planning.progress", {
-            done: release.done_count,
-            total: release.issue_count,
-          });
-          return (
-            <TableRow key={release.id} className={cn("relative", releaseRowClass)}>
-              <TableCell>
-                <div className="flex min-h-8 min-w-0 flex-col justify-center">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Package aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                    <Link
-                      to="/w/$slug/p/$projectKey/releases/$releaseId"
-                      params={{
-                        slug: workspace.slug,
-                        projectKey: project.key,
-                        releaseId: release.id,
-                      }}
-                      // Covers the whole row, below the menu.
-                      className="min-w-0 truncate font-medium outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
-                    >
-                      {release.name}
-                    </Link>
-                    {release.id === next && (
-                      <span className="shrink-0 text-muted-foreground text-xs @max-4xl:hidden">
-                        {t("planning.release.next")}
-                      </span>
-                    )}
-                  </span>
-                  <span className="truncate pl-6 text-muted-foreground text-xs tabular-nums @xl:hidden">
-                    {[t(`planning.release.${release.state}`), date, issues].join(" · ")}
-                  </span>
-                </div>
-              </TableCell>
-              <TableCell className={fromSmall}>
-                <ReleaseStateBadge state={release.state} />
-              </TableCell>
-              <TableCell
-                className={cn(
-                  "text-right tabular-nums",
-                  !release.release_date && "text-muted-foreground",
-                  fromSmall,
-                )}
-              >
-                {date}
-              </TableCell>
-              <TableCell className={cn("pl-6", fromMedium)}>
-                <Progress
-                  aria-label={issues}
-                  value={release.issue_count ? (release.done_count / release.issue_count) * 100 : 0}
-                  className="w-24"
-                />
-              </TableCell>
-              <TableCell className={cn("text-right tabular-nums", fromSmall)}>{issues}</TableCell>
-              {writable && (
-                <TableCell>
-                  <Actions className="relative z-1 justify-end">
-                    <ReleaseMenu release={release} releases={releases} />
-                  </Actions>
-                </TableCell>
-              )}
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+    <li className={planned ? versionRowClass : releasedRowClass}>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <Link
+          to="/w/$slug/p/$projectKey/releases/$releaseId"
+          params={{ slug: workspace.slug, projectKey: project.key, releaseId: release.id }}
+          className={cn(
+            "truncate outline-none after:absolute after:inset-0 after:rounded-md focus-visible:ring-0 focus-visible:after:ring-2 focus-visible:after:ring-ring",
+            quiet ? "text-muted-foreground" : "font-medium",
+          )}
+        >
+          {release.name}
+          {quiet && <span className="sr-only">, {t("planning.release.archived")}</span>}
+        </Link>
+        {words && <span className="truncate text-muted-foreground">{words}</span>}
+      </span>
+      <Fact className={issueCountClass}>
+        {t("planning.release.issueCount", { count: release.issue_count })}
+      </Fact>
+      <Fact className={versionDayClass}>
+        {release.release_date
+          ? formatDay(release.release_date, year)
+          : t("planning.release.noDate")}
+      </Fact>
+    </li>
   );
 }

@@ -1,5 +1,5 @@
 import { Link, useParams } from "@tanstack/react-router";
-import { ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, use } from "react";
 import { createPortal } from "react-dom";
 import type { Project } from "@/api/types";
@@ -39,6 +39,8 @@ interface TopBarProps {
   inProject?: boolean;
   /** The title is the h1 of the screen. Off when the screen has its own, such as an issue. */
   heading?: boolean;
+  /** Narrow, the last crumb takes the place of the title, which the content starts with. */
+  back?: boolean;
   /** Buttons on the right. */
   actions?: ReactNode;
   /** What is open has a name that is not known yet. The title says what kind of thing it is. */
@@ -53,6 +55,7 @@ export function TopBar({
   crumbs = [],
   inProject = true,
   heading = true,
+  back = false,
   actions,
   unnamed = false,
   unplaced = false,
@@ -90,14 +93,23 @@ export function TopBar({
                   <ProjectCrumb project={project} />
                 </Step>
               )}
-              {(waits ? [] : crumbs).map((crumb) => (
-                <Step key={crumb.id} className={crumb.className}>
+              {(waits ? crumbs.slice(back ? -1 : crumbs.length) : crumbs).map((crumb) => (
+                <Step
+                  key={crumb.id}
+                  // Narrow, the way back does not depend on what waits.
+                  className={cn(crumb.className, waits && "@xl:hidden")}
+                  back={back && crumb === crumbs.at(-1)}
+                >
                   {crumb.node}
                 </Step>
               ))}
               <li
                 aria-current="page"
-                className={cn("flex min-w-0 font-medium text-foreground", waits && "@xl:sr-only")}
+                className={cn(
+                  "flex min-w-0 font-medium text-foreground",
+                  waits && "@xl:sr-only",
+                  back && "@max-xl:hidden",
+                )}
               >
                 <Title className={unnamed ? "sr-only" : "truncate"}>{title}</Title>
                 {unnamed && <GreyName width={128} />}
@@ -126,12 +138,25 @@ export function TopBarActions({ children }: { children: ReactNode }) {
 }
 
 /** Only the screen itself is named where the content is narrow. Long names give way together. */
-function Step({ children, className }: { children: ReactNode; className?: string }) {
+function Step({
+  children,
+  className,
+  back = false,
+}: {
+  children: ReactNode;
+  className?: string;
+  /** Also there where the content is narrow, as the way back. */
+  back?: boolean;
+}) {
   return (
-    <li className={cn("min-w-8 shrink-4 @max-xl:hidden", className)}>
+    <li className={cn("min-w-8 shrink-4", !back && "@max-xl:hidden", className)}>
       <span className="flex min-w-0 max-w-48 items-center gap-1 [&_a:hover]:text-foreground">
+        {back && <ChevronLeft aria-hidden="true" className="size-3.5 shrink-0 @xl:hidden" />}
         <span className="min-w-0 truncate">{children}</span>
-        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
+        <ChevronRight
+          aria-hidden="true"
+          className={cn("size-3.5 shrink-0", back && "@max-xl:hidden")}
+        />
       </span>
     </li>
   );

@@ -51,7 +51,7 @@ import {
   timelineQuery,
   waitingQuery,
 } from "@/features/issues/views";
-import { finishedQuery, releaseIssuesQuery } from "@/features/planning/release-data";
+import { finishedQuery, nextRelease, releaseIssuesQuery } from "@/features/planning/release-data";
 
 // What each screen shows first. The router asks for it together with the code of the screen, on
 // hover, focus or touch at the latest with the click. The screens ask with the same queries.
@@ -190,7 +190,11 @@ const views = {
     return lists(place, timelineQuery(project, filtersFor(place, project, []), timelineDone.get()));
   },
   sprints: (place) => all(place, sprintsQuery(place.project.id)),
-  releases: (place) => all(place, releasesQuery(place.project.id)),
+  releases: async (place) => {
+    const { id } = place.project;
+    const next = nextRelease(await atHand(place.client, releasesQuery(id)));
+    return lists(place, finishedQuery(id), ...(next ? [releaseIssuesQuery(id, next.id)] : []));
+  },
   reports: (place) => all(place, sprintsQuery(place.project.id), velocityQuery(place.project.id)),
   wiki: async (place) => {
     const { space_id } = await atHand(place.client, projectQuery(place.project.id));
@@ -198,15 +202,12 @@ const views = {
   },
 } satisfies Record<string, (place: InProject) => Load>;
 
-/** The page of one release: its issues, and how many finished ones are in none. */
+/** The page of one release: its issues, and the finished ones that are in none. */
 export const releaseData = (place: Place, id: string) =>
   inProject(place, (here) =>
     Promise.all([
       all(here, releasesQuery(here.project.id)),
-      lists(here, releaseIssuesQuery(here.project.id, id), {
-        ...finishedQuery(here.project.id),
-        limit: 1,
-      }),
+      lists(here, releaseIssuesQuery(here.project.id, id), finishedQuery(here.project.id)),
     ]),
   );
 

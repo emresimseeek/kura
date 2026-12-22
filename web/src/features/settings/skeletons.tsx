@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
@@ -59,6 +59,8 @@ import { Facts, rowClass, rowsClass } from "./components/layout";
 import {
   accentTileClass,
   checkRowClass,
+  codeClass,
+  codeLinesClass,
   counts,
   entryActorClass,
   entryClass,
@@ -82,6 +84,7 @@ import {
   WorkspaceGroupSkeleton,
 } from "./menu-group";
 import { accountPages, adminPages } from "./nav";
+import { WorkflowSteps, workflowFile, workflowOf } from "./project/release-steps";
 import { SettingsPage } from "./settings-page";
 import { offNote } from "./standards/off-note";
 
@@ -1061,13 +1064,45 @@ export function ProjectSprintsScreenSkeleton() {
 }
 
 export function ProjectReleasesScreenSkeleton() {
+  const project = useKnownProject();
+  const { projectKey = "" } = useParams({ strict: false });
+  const copy = (
+    <Button variant="outline">
+      <Copy aria-hidden="true" />
+      {t("settings.copy")}
+    </Button>
+  );
   return (
-    <SettingsPage title={t("settings.page.releases")} description={readOnly(useManagesProject())}>
+    <SettingsPage
+      title={t("settings.page.releases")}
+      description={readOnly(useManagesProject())}
+      actions={<Button variant="outline">{t("settings.releases.open")}</Button>}
+    >
       <SwitchSkeleton
         label={t("settings.releases.auto")}
         description={t("settings.releases.autoHint")}
       />
-      <Button variant="outline">{t("settings.releases.open")}</Button>
+      <WorkflowSteps projectKey={projectKey}>
+        <div className="grid min-w-0 gap-2">
+          <div className="flex items-end gap-2">
+            <h3 className="min-w-0 flex-1 font-medium">{workflowFile}</h3>
+            {copy}
+          </div>
+          {project && <pre className={cn(codeClass, codeLinesClass)}>{workflowOf(project)}</pre>}
+        </div>
+      </WorkflowSteps>
+      <Section title={t("settings.releases.agent")}>
+        <Field>
+          <FieldLabel>{t("settings.releases.agentLabel")}</FieldLabel>
+          <div className="flex gap-2">
+            <Input readOnly className="font-mono" />
+            {copy}
+          </div>
+        </Field>
+        <p>
+          <span className="underline underline-offset-3">{t("settings.releases.agentLink")}</span>
+        </p>
+      </Section>
     </SettingsPage>
   );
 }

@@ -1,25 +1,20 @@
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Package } from "lucide-react";
-import { type ReactNode, useState } from "react";
-import { useReleases, useSaveRelease } from "@/api/planning";
+import type { ReactNode } from "react";
+import { useReleases } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Release } from "@/api/types";
-import { DatePicker } from "@/components/date-picker";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
-import { ScrollArea, SplitPage } from "@/components/layout";
+import { Column, ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatDay } from "@/lib/format";
-import { ShipReleaseDialog } from "../release-dialogs";
+import { ReleaseHead } from "../release-head";
 import { ReleaseIssues } from "../release-issues";
-import { ReleaseMenu } from "../release-menu";
 import { ReleaseNotes } from "../release-notes";
-import { ReleaseStateBadge } from "../release-state";
-import { ReleaseWays } from "../release-ways";
-import { factClass, factLabelClass, ReleasePageSkeleton } from "../skeletons";
+import { readingColumn, releaseBody, releaseColumn } from "../release-parts";
+import { ReleasePageSkeleton } from "../skeletons";
 
 export default function ReleaseRoute() {
   const project = useProject();
@@ -72,7 +67,6 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
   const workspace = useWorkspace();
   const project = useProject();
   const navigate = useNavigate();
-  const [shipping, setShipping] = useState(false);
   const writable = canWriteProject(project);
   const planned = release.state === "planned";
   const leave = () =>
@@ -80,124 +74,29 @@ function ReleasePage({ release, releases }: { release: Release; releases: Releas
       to: "/w/$slug/p/$projectKey/releases",
       params: { slug: workspace.slug, projectKey: project.key },
     });
+  const notes = <ReleaseNotes release={release} writable={writable} />;
 
   return (
     <>
       <TopBar
         title={release.name}
+        heading={false}
+        back
         crumbs={[
           { id: "releases", node: <AllReleases>{t("planning.release.title")}</AllReleases> },
         ]}
-        actions={
-          writable && (
-            <>
-              <ReleaseMenu release={release} releases={releases} onDeleted={leave} />
-              {planned && (
-                <Button onClick={() => setShipping(true)}>{t("planning.release.ship")}</Button>
-              )}
-            </>
-          )
-        }
       />
-      <SplitPage
-        side={
-          <div className="grid grid-cols-1 gap-6">
-            <ReleaseFacts release={release} writable={writable} />
-            {planned && (
-              <div className="border-t pt-4 @max-4xl:hidden">
-                <ReleaseWays inside />
-              </div>
-            )}
+      <ScrollArea>
+        <Column className={planned ? releaseColumn : readingColumn}>
+          <div className={releaseBody}>
+            <ReleaseHead release={release} releases={releases} page onDeleted={leave} />
+            {/* Before it is out the issues are the question, afterwards what it brought. */}
+            {!planned && notes}
+            {planned && <ReleaseIssues release={release} writable={writable} />}
           </div>
-        }
-      >
-        <ReleaseNotes release={release} writable={writable} />
-        <ReleaseIssues release={release} writable={writable} />
-        {planned && (
-          <div className="border-t pt-4 @4xl:hidden">
-            <ReleaseWays inside wide />
-          </div>
-        )}
-      </SplitPage>
-      {shipping && (
-        <ShipReleaseDialog
-          release={release}
-          releases={releases}
-          onClose={() => setShipping(false)}
-        />
-      )}
+          {planned ? notes : <ReleaseIssues release={release} writable={writable} />}
+        </Column>
+      </ScrollArea>
     </>
-  );
-}
-
-function ReleaseFacts({ release, writable }: { release: Release; writable: boolean }) {
-  const project = useProject();
-  const save = useSaveRelease(project.workspace_id, project.id);
-  const issues = t("planning.progress", { done: release.done_count, total: release.issue_count });
-  const label = t("planning.release.date");
-  const day = release.release_date ? formatDay(release.release_date) : null;
-  return (
-    <div className="grid grid-cols-1 gap-4">
-      <dl className="grid grid-cols-1 gap-y-0.5">
-        <Fact label={t("planning.release.state")}>
-          <ReleaseStateBadge state={release.state} />
-        </Fact>
-        <Fact label={label}>
-          {writable ? (
-            <DatePicker
-              label={label}
-              value={release.release_date}
-              onChange={(date) =>
-                save.mutate({ id: release.id, input: { release_date: date ?? "" } })
-              }
-              trigger={
-                <Button
-                  variant="ghost"
-                  edge="start"
-                  aria-label={`${label}: ${day ?? t("planning.release.noDate")}`}
-                  className={day ? "font-normal" : "font-normal text-muted-foreground"}
-                >
-                  {day ?? t("planning.release.noDate")}
-                </Button>
-              }
-            />
-          ) : (
-            (day ?? t("planning.release.noDate"))
-          )}
-        </Fact>
-        <Fact label={t("planning.release.progress")}>
-          <Progress
-            aria-label={issues}
-            value={release.issue_count ? (release.done_count / release.issue_count) * 100 : 0}
-            className="min-w-0 flex-1"
-          />
-          <span className="shrink-0 text-muted-foreground text-xs tabular-nums">{issues}</span>
-        </Fact>
-      </dl>
-      <div className="grid gap-2 text-muted-foreground empty:hidden">
-        {release.state === "planned" && <p>{t("planning.release.about")}</p>}
-        {/* Says what one can do, so it is not for someone who may only read. */}
-        {writable && (
-          <p>
-            {t(
-              release.state === "planned"
-                ? "planning.release.shipPlanned"
-                : release.state === "released"
-                  ? "planning.release.shipDone"
-                  : "planning.release.shipArchived",
-            )}
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className={factClass}>
-      <dt className={factLabelClass}>{label}</dt>
-      <dd className="flex min-w-0 flex-1 items-center gap-2">{children}</dd>
-    </div>
   );
 }

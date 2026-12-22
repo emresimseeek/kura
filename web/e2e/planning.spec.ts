@@ -18,7 +18,7 @@ const barsOf = (page: Page) =>
     ),
   ]);
 
-test("keeps the progress of every sprint and release at one place", async ({ page, api }) => {
+test("keeps the progress of every sprint at one place", async ({ page, api }) => {
   const project = await api.createProject({ sprints_enabled: true });
   const long = "with a name that is much longer than what the others have to say";
   const sprints = ["One", `Two ${long}`, "Three"];
@@ -28,21 +28,11 @@ test("keeps the progress of every sprint and release at one place", async ({ pag
     start_date: "2026-01-05",
     end_date: "2026-01-18",
   });
-  await api.post(`/projects/${project.id}/releases`, { name: "1.0", release_date: "2026-01-05" });
-  await api.post(`/projects/${project.id}/releases`, { name: `2.0 ${long}` });
   for (const width of [1440, 1024, 375]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(view(project, "sprints"));
     await expect(page.getByRole("progressbar")).toHaveCount(3);
     await expect.poll(async () => (await barsOf(page)).length).toBe(1);
-    await page.goto(view(project, "releases"));
-    if (width === 375) {
-      // The columns are words below the name there.
-      await expect(page.getByText("0 of 0 done").filter({ visible: true })).toHaveCount(2);
-    } else {
-      await expect(page.getByRole("progressbar")).toHaveCount(2);
-      await expect.poll(async () => (await barsOf(page)).length).toBe(1);
-    }
   }
 });
 
@@ -54,15 +44,19 @@ test("fills a release and releases it", async ({ page, api }) => {
   const status_id = statuses.find((status) => status.category === "done")?.id;
   await api.createIssue(project, "Clean the grinder", { status_id });
   await api.createIssue(project, "Descale the machine", { status_id });
+  const later = await api.createIssue(project, "Count the spoons", { status_id });
   const open = await api.createIssue(project, "Order cups");
 
   await page.goto(view(project, "releases"));
-  await expect(page.getByText("A release is a version you ship")).toBeVisible();
-  await page.getByRole("button", { name: "Create release" }).click();
-  const create = page.getByRole("dialog", { name: "Create release" });
-  await create.getByLabel("Name").fill("v1.0.0");
-  await create.getByRole("button", { name: "Create release" }).click();
-  await expect(page.getByRole("heading", { level: 1, name: "v1.0.0" })).toBeVisible();
+  // What is finished already is the next version. It only needs a name.
+  await expect(page.getByLabel("Name of the version")).toHaveValue("v1.0.0");
+  await expect(page.getByRole("button", { name: "Create v1.0.0 with 3 issues" })).toBeVisible();
+  await page.getByRole("button", { name: `Leave ${later.key} out` }).click();
+  await page.getByRole("button", { name: "Create v1.0.0 with 2 issues" }).click();
+  await expect(
+    page.getByRole("list", { name: "Finished", exact: true }).getByRole("listitem"),
+  ).toHaveCount(2);
+  await expect(page.getByText("1 finished issue is in no release")).toBeVisible();
 
   await page.getByRole("button", { name: "Add issues" }).click();
   const add = page.getByRole("dialog", { name: "Add issues to v1.0.0" });
@@ -70,15 +64,15 @@ test("fills a release and releases it", async ({ page, api }) => {
   await expect(add.getByRole("listitem")).toHaveCount(1);
   await add.getByRole("checkbox", { name: /Order cups/ }).click();
   await add.getByRole("button", { name: "Add 1 issue" }).click();
-  await page.getByRole("button", { name: "Add finished issues (2)" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Add 2 issues" }).click();
-  await expect(page.getByRole("list", { name: "Done" }).getByRole("listitem")).toHaveCount(2);
+  await expect(page.getByRole("list", { name: "Open" }).getByRole("listitem")).toHaveCount(1);
 
-  await page.getByRole("button", { name: "Release", exact: true }).click();
+  await page.getByRole("button", { name: "Release v1.0.0" }).click();
   const ship = page.getByRole("alertdialog", { name: "Release v1.0.0?" });
   await expect(ship.getByLabel("1 issue is still open. Where does it go?")).toBeVisible();
   await ship.getByRole("button", { name: "Release", exact: true }).click();
-  await expect(page.getByText("Finished issues no longer join it")).toBeVisible();
+  await expect(
+    page.getByRole("list", { name: "Released" }).getByRole("link", { name: "v1.0.0" }),
+  ).toBeVisible();
   const releases = await api.get<object[]>(`/projects/${project.id}/releases`);
   expect(releases).toMatchObject([
     { state: "released", issue_count: 2, notes: expect.stringContaining("Clean the grinder") },

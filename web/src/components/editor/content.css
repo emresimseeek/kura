@@ -578,6 +578,38 @@
   }
 }
 
+@layer components {
+  /*
+   * The notes of a release below its name. Their headings rank below that name, and the keys step
+   * back behind the titles: in a list of finished issues a mark on each says nothing.
+   */
+  .release-notes .rich-text {
+    & [data-level] {
+      font-size: 0.875rem;
+    }
+
+    & > * + [data-level] {
+      margin-top: 1.25em;
+    }
+
+    & .issue-chip {
+      padding: 0;
+      border-color: transparent;
+      background: none;
+
+      &:hover {
+        color: var(--foreground);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+
+      &::before {
+        display: none;
+      }
+    }
+  }
+}
+
 @keyframes rich-text-spin {
   to {
     transform: rotate(360deg);

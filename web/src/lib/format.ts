@@ -31,10 +31,13 @@ export function today(timeZone: string): string {
   }
 }
 
-/** A calendar date such as "12 Mar", with the year when it is not this year. */
-export function formatDay(day: string): string {
+/**
+ * A calendar date such as "12 Mar", with the year when it is not this year. Below a heading that
+ * names a year, give that one.
+ */
+export function formatDay(day: string, knownYear = new Date().getFullYear()): string {
   const date = parseDay(day);
-  const sameYear = date.getFullYear() === new Date().getFullYear();
+  const sameYear = date.getFullYear() === knownYear;
   return date.toLocaleDateString(getLocale(), {
     day: "numeric",
     month: "short",

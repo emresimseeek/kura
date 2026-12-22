@@ -48,6 +48,8 @@ All notable changes are listed here. The format follows
   fails, has a fault, could not be checked or is late, and another one when it is good again. The last
   backup without a fault is never deleted.
 - "New issue" in the command menu takes over what was typed as the title.
+- A new release can start with issues in one request of the API: `add` and `add_done` when it is created,
+  and `remove` for finished ones to leave out.
 - Moving several issues to the trash can be undone, like a single one. `POST /issues/bulk` takes
   `action: "restore"`.
 
@@ -65,6 +67,17 @@ All notable changes are listed here. The format follows
   happened are repaired by the update and go on asking for dates since the same time.
 - Picking a start date and opening the end date at once no longer closes the end date again. The same
   holds for all lists and pickers that open one after the other.
+
+### Changed
+
+- The releases screen starts with the next version. While none is planned, it is made of the finished
+  issues that are in no release, with a name to accept and one button, and single issues can be left out.
+  Once it is planned, its open issues come first, then the finished ones, the later versions and what was
+  released by year, with the first words of the notes.
+- The page of a release has the same head as the list, with the buttons in the same place. That of a
+  version that is out shows its notes at once, and its issues folded.
+- The switch for issues that join by themselves, the GitHub Actions workflow and the sentence for an
+  agent stand together in the release settings of the project.
 
 ## [1.2.0] - 2026-12-22
 

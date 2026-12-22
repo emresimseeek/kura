@@ -32,3 +32,8 @@ export const accentTileClass =
   "grid-cols-[3.75rem_1fr] items-center gap-2 text-left @xl:grid-cols-1 @xl:gap-1 @xl:text-center";
 export const tilePictureClass = "flex h-12 min-w-0 overflow-hidden rounded-md";
 export const tileNameClass = "min-w-0 truncate text-xs leading-5";
+
+/** Lines to copy. They break where they do not fit, or with codeLinesClass the box scrolls. */
+export const codeClass = "rounded-lg border bg-muted/50 px-3 py-2 font-mono text-xs";
+export const codeLinesClass =
+  "overflow-x-auto overscroll-x-contain outline-none focus-visible:ring-2 focus-visible:ring-ring";

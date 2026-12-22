@@ -328,8 +328,22 @@ export const settings: Translation<typeof english> = {
 
   "releases.auto": "Biten issue'lar sıradaki release'e kendiliğinden girsin",
   "releases.autoHint":
-    "Biten ve hiçbir release'te olmayan bir issue sıradaki planlı release'e, yani tarihi en yakın olana girer. Yeniden açılınca çıkar. Daha önce bitenler girmez. Onları release'in sayfasında ekle.",
+    "Biten ve hiçbir release'te olmayan bir issue sıradaki planlı release'e, yani tarihi en yakın olana girer. Yeniden açılınca çıkar. Daha önce bitenler girmez. Onları release'ler ekranı gösterir.",
   "releases.open": "Release'leri aç",
+  "releases.ci": "GitHub Actions ile yayımla",
+  "releases.ciHint":
+    "v1.4.0 gibi bir tag push'lanınca {project} projesinde o addaki release yayımlanır. Hiçbir release'te olmayan biten issue'ların hepsi içine girer.",
+  "releases.ciKey": "Bu projeye yazabilen bir API key oluştur.",
+  "releases.ciKeyLink": "API key'ler",
+  "releases.ciSecret":
+    "GitHub'da {secret} adlı bir secret olarak kaydet. Yeri: Settings, Secrets and variables, Actions.",
+  "releases.ciFile":
+    "Bu dosyayı repository'ye ekle. Tag'lerle çalışan bir workflow'un varsa ona yalnızca adımı ekle. GitHub bu sunucuya ulaşabilmeli.",
+  "releases.agent": "Bir agent ile yayımla",
+  "releases.agentLabel": "Ona ne söyleyeceksin",
+  "releases.agentText":
+    "{project} projesinin biten issue'larını {name} release'ine ekle ve yayımla.",
+  "releases.agentLink": "Agent'lar ve key'leri",
   "admin.users": "Kullanıcılar",
   "admin.agents": "Agent'lar",
   "admin.workspaces": "Workspace'ler",
