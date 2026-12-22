@@ -56,18 +56,19 @@ export function useHandoverPart({ issue, lookup, editable }: HandoverPartProps):
         {newest && <Note note={newest} lookup={lookup} />}
         {earlier && newest && <Earlier issueId={issue.id} newest={newest.id} lookup={lookup} />}
         {count > 1 && (
-          <Button
-            variant="ghost"
-            size="sm"
-            edge="start"
-            aria-expanded={earlier}
-            className="-mt-2 ml-[calc(1.75rem-var(--pull))] w-fit text-muted-foreground"
-            onClick={() => setEarlier(!earlier)}
-          >
-            {earlier
-              ? t("issues.handover.hideEarlier")
-              : t("issues.handover.showEarlier", { count: count - 1 })}
-          </Button>
+          <div className="-mt-2 pl-7 text-muted-foreground">
+            <Button
+              variant="ghost"
+              size="sm"
+              edge="start"
+              aria-expanded={earlier}
+              onClick={() => setEarlier(!earlier)}
+            >
+              {earlier
+                ? t("issues.handover.hideEarlier")
+                : t("issues.handover.showEarlier", { count: count - 1 })}
+            </Button>
+          </div>
         )}
       </div>
     </Section>
@@ -104,7 +105,9 @@ function Note({ note, lookup }: { note: Handover; lookup: Lookup }) {
               key={part}
               className="grid grid-cols-1 @lg:grid-cols-[7rem_minmax(0,1fr)] @lg:gap-2"
             >
-              <dt className="text-muted-foreground">{t(`issues.handover.${part}`)}</dt>
+              <dt className="text-muted-foreground leading-[1.6]">
+                {t(`issues.handover.${part}`)}
+              </dt>
               <dd className="min-w-0">
                 <Markdown value={note[part]} workspaceId={lookup.workspaceId} />
               </dd>
