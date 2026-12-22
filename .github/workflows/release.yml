@@ -8,11 +8,33 @@ permissions:
   contents: read
 
 jobs:
+  # The tests run here only if CI has not passed for this commit already.
+  tested:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      runs: ${{ steps.ci.outputs.runs }}
+    steps:
+      - id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          runs="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)"
+          echo "runs=$runs" >> "$GITHUB_OUTPUT"
+
   checks:
+    needs: tested
+    if: needs.tested.outputs.runs == '0'
     uses: ./.github/workflows/ci.yml
 
   binaries:
-    needs: checks
+    needs: [tested, checks]
+    if: >-
+      !cancelled() && needs.tested.result == 'success' &&
+      (needs.checks.result == 'success' || needs.checks.result == 'skipped')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -93,6 +115,7 @@ jobs:
 
   image:
     needs: binaries
+    if: ${{ !cancelled() && needs.binaries.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -129,6 +152,7 @@ jobs:
 
   release:
     needs: [binaries, image]
+    if: ${{ !cancelled() && needs.binaries.result == 'success' && needs.image.result == 'success' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
