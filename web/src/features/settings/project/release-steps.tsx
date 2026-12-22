@@ -14,7 +14,7 @@ export function workflowOf(project: Pick<Project, "id" | "key">) {
   return releaseWorkflow(address.href, project.key);
 }
 
-/** What has to be done around the workflow. Also stands while the project loads. */
+/** What has to be done around the workflow. */
 export function WorkflowSteps({
   projectKey,
   children,
