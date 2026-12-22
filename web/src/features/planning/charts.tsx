@@ -1,4 +1,6 @@
+import { ChartSpline, Table2 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -26,12 +28,18 @@ interface ChartProps {
   labels: string[];
   labelHeading: string;
   series: Series[];
+  /** Stands beside the title, such as the choice of what is shown. */
+  controls?: ReactNode;
+  /** Says what the numbers start from. */
+  note?: string;
 }
 
 const height = 240;
 /** Fits a date with its year. */
 const longestLabel = 12;
-const margin = { top: 8, right: 8, bottom: 24, left: 40 };
+const margin = { top: 8, bottom: 24 };
+/** Room for the numbers of the y axis: four digits, more only when they are needed. */
+const axisWidth = (largest: string) => Math.max(32, largest.length * 8 + 8);
 
 function useWidth() {
   const ref = useRef<HTMLDivElement>(null);
@@ -60,17 +68,21 @@ function ticks(largest: number): number[] {
 const shown = (value: number | null) =>
   value === null ? "–" : formatNumber(Math.round(value * 10) / 10);
 
-/** A line or grouped bar chart with a tooltip, and the same numbers as a table. */
-export function Chart({ kind, title, labels, labelHeading, series }: ChartProps) {
+/**
+ * A titled line or bar chart with a tooltip, and the same numbers as a table. Its numbers stand on
+ * the left edge and its lines end on the right one, so charts side by side share their lines.
+ */
+export function Chart({ kind, title, labels, labelHeading, series, controls, note }: ChartProps) {
   const [ref, width] = useWidth();
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
   const marks = ticks(Math.max(0, ...series.flatMap((item) => item.values.map((v) => v ?? 0))));
   const top = marks.at(-1) ?? 1;
-  const plotWidth = width - margin.left - margin.right;
+  const start = axisWidth(formatNumber(top));
+  const plotWidth = width - start;
   const plotHeight = height - margin.top - margin.bottom;
   const band = plotWidth / Math.max(labels.length, 1);
-  const x = (index: number) => margin.left + band * (index + 0.5);
+  const x = (index: number) => start + band * (index + 0.5);
   const y = (value: number) => margin.top + plotHeight * (1 - value / top);
   const longest = Math.min(longestLabel, Math.max(0, ...labels.map((label) => label.length)));
   const every = Math.max(
@@ -97,9 +109,22 @@ export function Chart({ kind, title, labels, labelHeading, series }: ChartProps)
       .join("");
 
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <ul className="flex flex-wrap gap-4 text-xs">
+    <Section
+      title={title}
+      actions={
+        <div className="flex items-center gap-2">
+          {controls}
+          <Button variant="outline" aria-pressed={table} onClick={() => setTable(!table)}>
+            {table ? <ChartSpline aria-hidden="true" /> : <Table2 aria-hidden="true" />}
+            <span className="@max-xl:sr-only">
+              {t(table ? "planning.report.showChart" : "planning.report.showTable")}
+            </span>
+          </Button>
+        </div>
+      }
+    >
+      <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+        <ul className="flex flex-wrap gap-4">
           {series.map((item) => (
             <li key={item.name} className="flex items-center gap-1.5">
               <Swatch kind={kind} tone={item.tone} />
@@ -107,9 +132,7 @@ export function Chart({ kind, title, labels, labelHeading, series }: ChartProps)
             </li>
           ))}
         </ul>
-        <Button variant="outline" size="sm" aria-pressed={table} onClick={() => setTable(!table)}>
-          {table ? t("planning.report.showChart") : t("planning.report.showTable")}
-        </Button>
+        {note && <p className="text-muted-foreground tabular-nums">{note}</p>}
       </div>
       {table && <DataTable labels={labels} labelHeading={labelHeading} series={series} />}
       <div ref={ref} className="relative" hidden={table}>
@@ -125,26 +148,15 @@ export function Chart({ kind, title, labels, labelHeading, series }: ChartProps)
           onPointerLeave={() => setActive(null)}
           onPointerMove={(event) => {
             const left = event.clientX - event.currentTarget.getBoundingClientRect().left;
-            const index = Math.floor((left - margin.left) / band);
+            const index = Math.floor((left - start) / band);
             setActive(index >= 0 && index < labels.length ? index : null);
           }}
           className="block rounded-md text-xs tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {marks.map((mark) => (
             <g key={mark}>
-              <line
-                x1={margin.left}
-                x2={width - margin.right}
-                y1={y(mark)}
-                y2={y(mark)}
-                stroke="var(--border)"
-              />
-              <text
-                x={margin.left - 6}
-                y={y(mark) + 4}
-                textAnchor="end"
-                fill="var(--muted-foreground)"
-              >
+              <line x1={start} x2={width} y1={y(mark)} y2={y(mark)} stroke="var(--border)" />
+              <text y={y(mark) + 4} fill="var(--muted-foreground)">
                 {formatNumber(mark)}
               </text>
             </g>
@@ -229,7 +241,7 @@ export function Chart({ kind, title, labels, labelHeading, series }: ChartProps)
           )}
         </div>
       </div>
-    </div>
+    </Section>
   );
 }
 
@@ -247,7 +259,7 @@ function Tooltip({ left, flip, children }: { left: number; flip: boolean; childr
 function Swatch({ kind, tone }: { kind: "line" | "bar"; tone: Series["tone"] }) {
   const color = tone === "solid" ? "var(--primary)" : "var(--muted-foreground)";
   return (
-    <svg width="16" height="10" aria-hidden="true">
+    <svg width={kind === "line" ? 16 : 10} height="10" aria-hidden="true">
       {kind === "line" ? (
         <line
           x1="0"
@@ -260,7 +272,7 @@ function Swatch({ kind, tone }: { kind: "line" | "bar"; tone: Series["tone"] }) 
         />
       ) : (
         <rect
-          x="3.5"
+          x="0.5"
           y="0.5"
           width="9"
           height="9"

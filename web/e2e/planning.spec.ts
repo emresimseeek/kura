@@ -7,6 +7,55 @@ type Sprint = { name: string; state: string; issue_count: number; done_count: nu
 
 const view = (project: Project, name: string) => `/w/${slug}/p/${project.key}/${name}`;
 
+/** Where the bars of a list begin and end, each place once. */
+const barsOf = (page: Page) =>
+  page.getByRole("progressbar").evaluateAll((bars) => [
+    ...new Set(
+      bars.map((bar) => {
+        const { left, right } = bar.getBoundingClientRect();
+        return `${Math.round(left)} to ${Math.round(right)}`;
+      }),
+    ),
+  ]);
+
+test("keeps the progress of every sprint and release at one place", async ({ page, api }) => {
+  const project = await api.createProject({ sprints_enabled: true });
+  const long = "with a name that is much longer than what the others have to say";
+  const sprints = ["One", `Two ${long}`, "Three"];
+  for (const name of sprints) await api.post(`/projects/${project.id}/sprints`, { name });
+  const [first] = await api.get<{ id: string }[]>(`/projects/${project.id}/sprints`);
+  await api.post(`/sprints/${first?.id}/start`, {
+    start_date: "2026-01-05",
+    end_date: "2026-01-18",
+  });
+  await api.post(`/projects/${project.id}/releases`, { name: "1.0", release_date: "2026-01-05" });
+  await api.post(`/projects/${project.id}/releases`, { name: `2.0 ${long}` });
+  for (const width of [1440, 1024, 375]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(view(project, "sprints"));
+    await expect(page.getByRole("progressbar")).toHaveCount(3);
+    expect(await barsOf(page)).toHaveLength(1);
+    await page.goto(view(project, "releases"));
+    await expect(page.getByRole("progressbar")).toHaveCount(2);
+    expect(await barsOf(page)).toHaveLength(1);
+  }
+});
+
+test("changes and removes a sprint from its menu", async ({ page, api }) => {
+  const project = await api.createProject({ sprints_enabled: true });
+  await api.post(`/projects/${project.id}/sprints`, { name: "Sprint one" });
+  await page.goto(view(project, "sprints"));
+  await page.getByRole("button", { name: "Actions for Sprint one" }).click();
+  await page.getByRole("menuitem", { name: "Edit" }).click();
+  const edit = page.getByRole("dialog");
+  await edit.getByLabel("Name").fill("Sprint 1");
+  await edit.getByRole("button", { name: "Save sprint" }).click();
+  await page.getByRole("button", { name: "Actions for Sprint 1" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("No sprints yet")).toBeVisible();
+});
+
 test("takes a sprint from planning to closing", async ({ page, api }) => {
   const project = await api.createProject({ sprints_enabled: true });
   const { statuses } = await api.get<{ statuses: { id: string; category: string }[] }>(

@@ -1,20 +1,22 @@
 import { Link } from "@tanstack/react-router";
 import { IterationCw, Pencil, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useDeleteSprint, useReorder, useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Sprint, SprintState } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
-import { IconButton } from "@/components/icon-button";
-import { Actions } from "@/components/layout";
+import { Actions, GroupHeader } from "@/components/layout";
+import { RowMenu } from "@/components/row-menu";
 import { ListSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { IssueProgress } from "../progress";
 import { CloseSprintDialog, SprintDialog } from "../sprint-dialogs";
 
@@ -32,6 +34,7 @@ export default function SprintsRoute() {
   const remove = useDeleteSprint(workspace.id, project.id);
   const reorder = useReorder(workspace.id, project.id, "sprints");
   const [open, setOpen] = useState<Open>(null);
+  const blockedId = useId();
   const writable = canWriteProject(project);
   const close = () => setOpen(null);
   const scope = { workspaceId: workspace.id, projectId: project.id, onClose: close };
@@ -79,73 +82,82 @@ export default function SprintsRoute() {
       {order.map((state) => {
         const group = list.filter((sprint) => sprint.state === state);
         if (group.length === 0) return null;
+        // The newest of the closed sprints is the one people look for.
+        if (state === "closed") group.sort((a, b) => (b.closed_at ?? 0) - (a.closed_at ?? 0));
+        const blocked = state === "planned" && active && writable;
         return (
-          <section key={state} className="mb-6">
-            <h2 className="border-b px-(--gutter) py-2 font-medium">
-              {t(`planning.sprint.${state}`)}
-            </h2>
+          <section key={state}>
+            <GroupHeader
+              title={t(`planning.sprint.${state}`)}
+              facts={
+                <>
+                  <span>{formatNumber(group.length)}</span>
+                  {blocked && (
+                    <span id={blockedId} className="truncate">
+                      {t("planning.sprint.oneActive")}
+                    </span>
+                  )}
+                </>
+              }
+            />
             <SortableList
               items={group}
               disabled={!writable || state !== "planned" || group.length < 2}
               onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
               className="divide-y border-b"
-              rowClassName="flex flex-wrap items-center gap-3 px-(--gutter) py-2"
+              rowClassName={cn(
+                "grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-2 px-(--gutter) py-2",
+                // The columns keep their place in rows that have nothing to do in them.
+                writable
+                  ? "@xl:grid-cols-[minmax(0,1fr)_auto_8rem_1.75rem] @xl:gap-x-4"
+                  : "@xl:grid-cols-[minmax(0,1fr)_auto] @xl:gap-x-4",
+              )}
             >
               {(sprint, handle) => (
                 <>
-                  {handle}
-                  <div className="min-w-0 flex-1 basis-56">
-                    <p className="truncate font-medium">{sprint.name}</p>
-                    {sprint.goal && (
-                      <p className="max-w-prose break-words text-muted-foreground">{sprint.goal}</p>
+                  <div className="flex min-w-0 items-center gap-2 @max-xl:col-span-2">
+                    {handle ?? (
+                      <IterationCw
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
                     )}
-                    <p className="text-muted-foreground text-xs tabular-nums">
-                      {sprint.start_date && sprint.end_date
-                        ? `${formatDay(sprint.start_date)} – ${formatDay(sprint.end_date)}`
-                        : t("planning.sprint.noDates")}
-                      {sprint.points > 0 &&
-                        ` · ${t("planning.sprint.points", {
-                          done: formatNumber(sprint.done_points),
-                          total: formatNumber(sprint.points),
-                        })}`}
-                    </p>
+                    <SprintText sprint={sprint} />
                   </div>
-                  <IssueProgress done={sprint.done_count} total={sprint.issue_count} />
+                  <div className="@max-xl:row-start-2 @max-xl:pl-6">
+                    <IssueProgress done={sprint.done_count} total={sprint.issue_count} />
+                  </div>
                   {writable && state !== "closed" && (
-                    <Actions>
-                      {state === "planned" && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={active}
-                          title={active ? t("planning.sprint.oneActive") : undefined}
-                          onClick={() => setOpen({ kind: "start", sprint })}
-                        >
-                          {t("planning.sprint.start")}
-                        </Button>
-                      )}
-                      {state === "active" && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setOpen({ kind: "close", sprint })}
-                        >
-                          {t("planning.sprint.close")}
-                        </Button>
-                      )}
-                      <IconButton
-                        label={t("planning.editNamed", { name: sprint.name })}
-                        onClick={() => setOpen({ kind: "edit", sprint })}
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="justify-self-end @max-xl:col-span-2 @max-xl:row-start-2"
+                        disabled={state === "planned" && active}
+                        aria-describedby={blocked ? blockedId : undefined}
+                        onClick={() =>
+                          setOpen({ kind: state === "planned" ? "start" : "close", sprint })
+                        }
                       >
-                        <Pencil aria-hidden="true" />
-                      </IconButton>
-                      <IconButton
-                        label={t("planning.deleteNamed", { name: sprint.name })}
-                        onClick={() => setOpen({ kind: "delete", sprint })}
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </IconButton>
-                    </Actions>
+                        {t(state === "planned" ? "planning.sprint.start" : "planning.sprint.close")}
+                      </Button>
+                      <Actions className="@max-xl:col-start-3 @max-xl:row-start-1">
+                        <RowMenu label={t("planning.actionsFor", { name: sprint.name })}>
+                          <DropdownMenuItem onSelect={() => setOpen({ kind: "edit", sprint })}>
+                            <Pencil aria-hidden="true" />
+                            {t("common.edit")}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onSelect={() => setOpen({ kind: "delete", sprint })}
+                          >
+                            <Trash2 aria-hidden="true" />
+                            {t("common.delete")}
+                          </DropdownMenuItem>
+                        </RowMenu>
+                      </Actions>
+                    </>
                   )}
                 </>
               )}
@@ -175,5 +187,26 @@ export default function SprintsRoute() {
         />
       )}
     </>
+  );
+}
+
+function SprintText({ sprint }: { sprint: Sprint }) {
+  return (
+    <div className="min-w-0">
+      <p className="truncate font-medium">{sprint.name}</p>
+      {sprint.goal && (
+        <p className="max-w-prose break-words text-muted-foreground">{sprint.goal}</p>
+      )}
+      <p className="text-muted-foreground text-xs tabular-nums">
+        {sprint.start_date && sprint.end_date
+          ? `${formatDay(sprint.start_date)} – ${formatDay(sprint.end_date)}`
+          : t("planning.sprint.noDates")}
+        {sprint.points > 0 &&
+          ` · ${t("planning.sprint.points", {
+            done: formatNumber(sprint.done_points),
+            total: formatNumber(sprint.points),
+          })}`}
+      </p>
+    </div>
   );
 }

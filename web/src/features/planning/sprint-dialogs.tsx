@@ -3,9 +3,8 @@ import { useIssueCount } from "@/api/issues";
 import { useCloseSprint, useSaveSprint, useStartSprint } from "@/api/planning";
 import { useProjectDetail } from "@/api/projects";
 import type { Sprint } from "@/api/types";
-import { Choice } from "@/components/choice";
+import { LabeledChoice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { DatePicker } from "@/components/date-picker";
 import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -19,6 +18,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
+import { DateField } from "./date-field";
 
 interface Scope {
   workspaceId: string;
@@ -100,15 +100,9 @@ function SprintForm({
           </Label>
         </>
       )}
-      <div className="flex flex-wrap gap-4">
-        <div className="grid gap-2">
-          <span aria-hidden="true">{t("planning.startDate")}</span>
-          <DatePicker value={from} onChange={setFrom} label={t("planning.startDate")} />
-        </div>
-        <div className="grid gap-2">
-          <span aria-hidden="true">{t("planning.endDate")}</span>
-          <DatePicker value={to} onChange={setTo} label={t("planning.endDate")} />
-        </div>
+      <div className="grid grid-cols-2 gap-4">
+        <DateField label={t("planning.startDate")} value={from} onChange={setFrom} />
+        <DateField label={t("planning.endDate")} value={to} onChange={setTo} />
       </div>
       {invalid && (
         <p role="alert" className="text-destructive">
@@ -168,18 +162,15 @@ export function CloseSprintDialog({
       }
     >
       {open > 0 && (
-        <div className="grid gap-2">
-          <span aria-hidden="true">{t("planning.sprint.moveOpen")}</span>
-          <Choice
-            label={t("planning.sprint.moveOpen")}
-            value={target}
-            onChange={setTarget}
-            options={[
-              { value: "none", label: t("planning.sprint.noSprint") },
-              ...planned.map((item) => ({ value: item.id, label: item.name })),
-            ]}
-          />
-        </div>
+        <LabeledChoice
+          label={t("planning.sprint.moveOpen")}
+          value={target}
+          onChange={setTarget}
+          options={[
+            { value: "none", label: t("planning.sprint.noSprint") },
+            ...planned.map((item) => ({ value: item.id, label: item.name })),
+          ]}
+        />
       )}
     </ConfirmDialog>
   );

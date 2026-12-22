@@ -4,16 +4,15 @@ import { useIssues } from "@/api/issues";
 import { useDeleteRelease, useReleases, useReorder, useSaveRelease } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
 import type { Release, ReleaseState } from "@/api/types";
-import { Choice } from "@/components/choice";
+import { LabeledChoice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { DatePicker } from "@/components/date-picker";
 import { Editor, Markdown } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
 import { StatusIcon } from "@/components/issue-icons";
-import { Actions } from "@/components/layout";
-import { ListSkeleton } from "@/components/skeletons";
+import { Actions, innerRowClass, Section } from "@/components/layout";
+import { ListSkeleton, TextSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -24,11 +23,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { CutOffNotice, openIssue } from "@/features/issues";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { DateField } from "../date-field";
 import { IssueProgress } from "../progress";
 
 const states: ReleaseState[] = ["planned", "released", "archived"];
@@ -72,39 +74,51 @@ export default function ReleasesRoute() {
         items={releases.data ?? []}
         disabled={!writable || (releases.data?.length ?? 0) < 2}
         onMove={(id, afterId) => reorder.mutateAsync({ id, afterId })}
-        className="divide-y"
-        rowClassName="px-(--gutter) py-2"
+        className="divide-y border-b empty:hidden"
+        rowClassName="px-(--gutter)"
       >
         {(release, handle) => {
           const shown = expanded === release.id;
+          const Chevron = shown ? ChevronDown : ChevronRight;
           return (
             <>
-              <div className="flex flex-wrap items-center gap-3">
-                {handle}
-                <button
-                  type="button"
-                  aria-expanded={shown}
-                  onClick={() => setExpanded(shown ? null : release.id)}
-                  className="flex min-w-0 flex-1 basis-56 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {shown ? (
-                    <ChevronDown aria-hidden="true" className="size-4 shrink-0" />
-                  ) : (
-                    <ChevronRight aria-hidden="true" className="size-4 shrink-0" />
-                  )}
-                  <span className="truncate font-medium">{release.name}</span>
-                  <span className="shrink-0 rounded-md border px-1.5 text-muted-foreground text-xs">
-                    {t(`planning.release.${release.state}`)}
-                  </span>
-                  {release.release_date && (
-                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                      {formatDay(release.release_date)}
+              <div
+                className={cn(
+                  "grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 py-1",
+                  "@xl:grid-cols-[minmax(0,1fr)_6rem_auto_auto]",
+                )}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {handle}
+                  <button
+                    type="button"
+                    aria-expanded={shown}
+                    onClick={() => setExpanded(shown ? null : release.id)}
+                    className="flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Chevron aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate font-medium">{release.name}</span>
+                    <span className="flex shrink-0 text-muted-foreground text-xs @xl:w-24">
+                      <span className="flex h-5 items-center rounded-md border px-1.5">
+                        {t(`planning.release.${release.state}`)}
+                      </span>
                     </span>
+                  </button>
+                </div>
+                {/* One line below the name where the content is narrow, otherwise two columns. */}
+                <div
+                  className={cn(
+                    "col-span-2 row-start-2 flex min-h-5 flex-wrap items-center gap-x-3 @xl:contents",
+                    handle ? "pl-12" : "pl-6",
                   )}
-                </button>
-                <IssueProgress done={release.done_count} total={release.issue_count} />
+                >
+                  <span className="shrink-0 text-muted-foreground text-xs tabular-nums empty:hidden @max-xl:order-last @max-xl:ml-auto @xl:text-right @xl:empty:block">
+                    {release.release_date && formatDay(release.release_date)}
+                  </span>
+                  <IssueProgress done={release.done_count} total={release.issue_count} />
+                </div>
                 {writable && (
-                  <Actions>
+                  <Actions className="@max-xl:col-start-2 @max-xl:row-start-1">
                     <IconButton
                       label={t("planning.editNamed", { name: release.name })}
                       onClick={() => setOpen({ kind: "edit", release })}
@@ -120,7 +134,7 @@ export default function ReleasesRoute() {
                   </Actions>
                 )}
               </div>
-              {shown && <ReleaseDetail release={release} />}
+              {shown && <ReleaseDetail release={release} className={handle ? "pl-12" : "pl-6"} />}
             </>
           );
         }}
@@ -140,7 +154,8 @@ export default function ReleasesRoute() {
   );
 }
 
-function ReleaseDetail({ release }: { release: Release }) {
+/** Notes and issues, which start under the name. */
+function ReleaseDetail({ release, className }: { release: Release; className: string }) {
   const workspace = useWorkspace();
   const project = useProject();
   const issues = useIssues(workspace.id, {
@@ -148,7 +163,7 @@ function ReleaseDetail({ release }: { release: Release }) {
     release_id: [release.id],
   });
   return (
-    <div className="grid grid-cols-1 gap-3 py-3 pl-6 [--gutter:0px]">
+    <div className={cn("grid grid-cols-1 gap-4 pt-1 pb-4 [--gutter:0px]", className)}>
       {release.notes ? (
         <div className="max-w-prose">
           <Markdown value={release.notes} workspaceId={workspace.id} />
@@ -156,31 +171,36 @@ function ReleaseDetail({ release }: { release: Release }) {
       ) : (
         <p className="text-muted-foreground">{t("planning.release.noNotes")}</p>
       )}
-      <h2 className="font-medium">{t("planning.release.issues")}</h2>
-      <CutOffNotice list={issues.data} />
-      {issues.isPending && <ListSkeleton rows={3} />}
-      {issues.isError && <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />}
-      {issues.data?.items.length === 0 && (
-        <p className="text-muted-foreground">{t("planning.release.noIssues")}</p>
-      )}
-      <ul>
-        {issues.data?.items.map((issue) => {
-          const status = project.statuses.find((item) => item.id === issue.status_id);
-          return (
-            <li key={issue.id}>
-              <button
-                type="button"
-                onClick={() => openIssue(issue.key)}
-                className="flex h-8 w-full items-center gap-2 rounded-md px-1 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {status && <StatusIcon status={status} />}
-                <span className="shrink-0 text-muted-foreground tabular-nums">{issue.key}</span>
-                <span className="truncate">{issue.title}</span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <Section title={t("planning.release.issues")}>
+        <CutOffNotice list={issues.data} />
+        {issues.isPending && <TextSkeleton lines={3} className="p-0" />}
+        {issues.isError && (
+          <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />
+        )}
+        {issues.data?.items.length === 0 && (
+          <p className="text-muted-foreground">{t("planning.release.noIssues")}</p>
+        )}
+        <ul className="empty:hidden">
+          {issues.data?.items.map((issue) => {
+            const status = project.statuses.find((item) => item.id === issue.status_id);
+            return (
+              <li key={issue.id}>
+                <button
+                  type="button"
+                  onClick={() => openIssue(issue.key)}
+                  className={innerRowClass}
+                >
+                  {status && <StatusIcon status={status} />}
+                  <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+                    {issue.key}
+                  </span>
+                  <span className="truncate">{issue.title}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </Section>
     </div>
   );
 }
@@ -232,30 +252,29 @@ function ReleaseForm({ release, onClose }: { release: Release | null; onClose: (
         required
         onChange={(event) => setName(event.target.value)}
       />
-      <div className="flex flex-wrap gap-4">
-        <div className="grid gap-2">
-          <span aria-hidden="true">{t("planning.release.date")}</span>
-          <DatePicker value={date} onChange={setDate} label={t("planning.release.date")} />
-        </div>
+      <div className={cn("grid gap-4", release && "grid-cols-2")}>
+        <DateField label={t("planning.release.date")} value={date} onChange={setDate} />
         {release && (
-          <div className="grid gap-2">
-            <span aria-hidden="true">{t("planning.release.state")}</span>
-            <Choice
-              label={t("planning.release.state")}
-              value={state}
-              onChange={setState}
-              options={states.map((value) => ({ value, label: t(`planning.release.${value}`) }))}
-            />
-          </div>
+          <LabeledChoice
+            label={t("planning.release.state")}
+            value={state}
+            onChange={setState}
+            options={states.map((value) => ({ value, label: t(`planning.release.${value}`) }))}
+          />
         )}
       </div>
-      <Editor
-        value={notes}
-        onChange={setDraft}
-        placeholder={t("planning.release.notes")}
-        workspaceId={workspace.id}
-        compact
-      />
+      <div className="grid min-w-0 gap-2">
+        <Label asChild>
+          <span aria-hidden="true">{t("planning.release.notes")}</span>
+        </Label>
+        <Editor
+          value={notes}
+          onChange={setDraft}
+          placeholder={t("planning.release.notes")}
+          workspaceId={workspace.id}
+          compact
+        />
+      </div>
       <FormError error={save.error} />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={discard}>
