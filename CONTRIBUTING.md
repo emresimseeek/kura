@@ -63,7 +63,7 @@ project names in files, tests, screenshots or history.
 
 In `CHANGELOG.md`, give the section of the new version its date:
 `## [x.y.z] - YYYY-MM-DD`. Update the links at the bottom. Raise the
-version in `compose.yaml` and in the settings of `README.md`. Then push the tag
+version in `compose.yaml` and in `docs/configuration.md`. Then push the tag
 `vx.y.z`. The release notes are that changelog section. The release stops if the
 section has no date or `compose.yaml` names another version.
 

@@ -1,13 +1,55 @@
 # Installation
 
-Start with the quick start in the [README](../README.md). This page covers what
-comes after: [reverse proxy](#reverse-proxy), [email](#email),
-[PostgreSQL](#postgresql), [object storage](#object-storage),
-[sizing](#sizing), [backups](#backups), [upgrading](#upgrading),
-[commands](#commands), [accounts](#accounts),
-[sign-in providers](#google-and-github-sign-in),
-[public projects](#public-projects), [import and export](#import-and-export)
-and the [calendar feed](#calendar-feed).
+All settings are in [configuration](configuration.md).
+
+## Docker
+
+Download [compose.yaml](../compose.yaml) into an empty folder, then:
+
+```sh
+docker compose up -d
+```
+
+Open http://localhost:8080 and create the first account. It becomes the
+administrator. Sign-up is then closed: others join by [invitation](#invitations)
+unless the administrator opens it.
+
+The port is open to this machine only. To let others in, put a
+[reverse proxy](#reverse-proxy) with HTTPS in front.
+
+## Binary
+
+Download the archive for your system and `SHA256SUMS` from
+[Releases](https://github.com/emresimseeek/kura/releases). The names are
+`kura_VERSION_SYSTEM_CPU`, with `linux`, `macos` or `windows`, and `amd64` (most
+PCs) or `arm64` (Apple silicon, most ARM boards). Check and unpack it (replace
+the version and system):
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+tar -xzf kura_1.0.0_linux_amd64.tar.gz
+./kura serve
+```
+
+Open http://127.0.0.1:8080. Data is written to `./data`, in the folder you start
+it from. On Windows, unzip the archive and run `kura.exe serve`. The programs are
+not signed: if macOS refuses to start one that you downloaded with a browser and
+whose checksum matched, run `xattr -d com.apple.quarantine kura`.
+
+## Source
+
+With Git, Make, Go (the version in `go.mod`), Node.js 26.15 or newer and pnpm 12
+installed:
+
+```sh
+git clone https://github.com/emresimseeek/kura.git
+cd kura
+make build
+./bin/kura serve
+```
+
+To build the container image instead, uncomment `build: .` in the `compose.yaml`
+of the clone and run `docker compose up -d --build`.
 
 ## Reverse proxy
 
@@ -521,7 +563,7 @@ Export needs read access to the project.
 | Format | Contents |
 |---|---|
 | CSV | The issues of a project |
-| JSON | A project: workflow, fields, labels, its own [standards](../README.md#standards), sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates |
+| JSON | A project: workflow, fields, labels, its own [standards](standards.md), sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates |
 | Markdown (ZIP) | The pages of a wiki as folders of `.md` files, with their attached files |
 
 JSON leaves out attached files, issue history, archived members and trashed
@@ -542,7 +584,7 @@ listed. To keep comments, time and page versions in the name of those who made
 them, import as an owner or administrator of the workspace: anybody can write
 such a file, so for everyone else the names stay as text, marked as imported.
 Add the people to the workspace first. An import notifies nobody and starts no
-agent. The file may have up to 64 MB, whatever the upload limit is. Where [standards](../README.md#standards) are on, incomplete
+agent. The file may have up to 64 MB, whatever the upload limit is. Where [standards](standards.md) are on, incomplete
 issues and pages keep their status and are marked and counted. Markdown cannot be imported. Cells that a spreadsheet
 would run as a formula get a leading apostrophe, which importing removes.
 
@@ -556,3 +598,10 @@ description.
 The address contains a secret token and needs no sign-in. It is shown once, and
 you have one feed at a time: creating a new one or removing it ends the old
 address. It is built from `KURA_BASE_URL`.
+
+## Limits
+
+- One server per database, so no high availability.
+- Sign-in with a password, Google or GitHub; no SAML or generic single sign-on.
+- No plugins and no ready-made integrations; there are webhooks and an API.
+- No mobile app, and no editing of one page by several people at the same time.
