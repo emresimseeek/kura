@@ -253,11 +253,13 @@ export function InboxScreenSkeleton() {
   );
 }
 
-// Where there is little room the view and the person stand in the first line, and what else is
-// chosen shares the second one.
-export const activityProjectClass = "@max-2xl:order-last @max-2xl:flex-1";
-export const activityPersonClass = "min-w-0 max-w-48 @max-2xl:ml-auto";
-export const activityPeriodClass = "@max-2xl:order-last @max-2xl:flex-1 @2xl:ml-auto";
+// Where there is little room the view and the person stand in the first line, the project and the
+// period share the second one, and a chosen time has a third.
+export const activityBarClass = "grid w-full grid-cols-2 gap-2 @3xl:flex @3xl:flex-wrap";
+export const activityProjectClass = "@max-3xl:order-1 @max-3xl:w-full";
+export const activityPersonClass =
+  "min-w-0 max-w-48 justify-start border-input font-normal text-foreground @max-3xl:ml-auto";
+export const activityPeriodClass = "@max-3xl:order-1 @max-3xl:w-full";
 
 /** The projects of the summary, with what happened in them. */
 export function SummarySkeleton() {
@@ -275,33 +277,32 @@ export function ActivityScreenSkeleton() {
     <>
       <TopBar title={t("common.nav.activity")} />
       <Toolbar>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          spacing={0}
-          value={view ?? "summary"}
-          aria-label={t("planning.activity.view")}
-        >
-          <ToggleGroupItem value="summary">{t("planning.activity.summary")}</ToggleGroupItem>
-          <ToggleGroupItem value="all">{t("planning.activity.all")}</ToggleGroupItem>
-        </ToggleGroup>
-        <ChoiceSkeleton className={activityProjectClass}>
-          {project ? undefined : t("planning.search.allProjects")}
-        </ChoiceSkeleton>
-        <Button
-          variant="outline"
-          className={cn("justify-start font-normal text-muted-foreground", activityPersonClass)}
-        >
-          <UserAvatar user={null} size="sm" decorative />
-          <span className="truncate">
-            {person ? <Line width={64} /> : t("planning.activity.everybody")}
-          </span>
-        </Button>
-        {!view && (
-          <ChoiceSkeleton className={activityPeriodClass}>
-            {since ? undefined : t("planning.report.sinceVisit")}
+        <div className={activityBarClass}>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            spacing={0}
+            value={view ?? "summary"}
+            aria-label={t("planning.activity.view")}
+          >
+            <ToggleGroupItem value="summary">{t("planning.activity.summary")}</ToggleGroupItem>
+            <ToggleGroupItem value="all">{t("planning.activity.all")}</ToggleGroupItem>
+          </ToggleGroup>
+          <ChoiceSkeleton className={activityProjectClass}>
+            {project ? undefined : t("planning.search.allProjects")}
           </ChoiceSkeleton>
-        )}
+          <Button variant="outline" className={activityPersonClass}>
+            <UserAvatar user={null} size="sm" decorative />
+            <span className="truncate">
+              {person ? <Line width={64} /> : t("planning.activity.everybody")}
+            </span>
+          </Button>
+          {!view && (
+            <ChoiceSkeleton className={cn(activityPeriodClass, "@3xl:ml-auto")}>
+              {since ? undefined : t("planning.report.sinceVisit")}
+            </ChoiceSkeleton>
+          )}
+        </div>
       </Toolbar>
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
         {view ? <EntriesSkeleton /> : <SummarySkeleton />}

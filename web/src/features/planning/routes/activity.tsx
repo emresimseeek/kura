@@ -20,6 +20,7 @@ import { DayGroups } from "../day-groups";
 import { EntryRow } from "../entry-row";
 import type { ActivitySearch } from "../search";
 import {
+  activityBarClass,
   activityPeriodClass,
   activityPersonClass,
   activityProjectClass,
@@ -51,36 +52,38 @@ export default function ActivityRoute() {
     <>
       <TopBar title={t("common.nav.activity")} />
       <Toolbar>
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          spacing={0}
-          value={view ?? "summary"}
-          onValueChange={(next) => next && change({ view: next === "all" ? "all" : undefined })}
-          aria-label={t("planning.activity.view")}
-        >
-          <ToggleGroupItem value="summary">{t("planning.activity.summary")}</ToggleGroupItem>
-          <ToggleGroupItem value="all">{t("planning.activity.all")}</ToggleGroupItem>
-        </ToggleGroup>
-        <Choice
-          className={activityProjectClass}
-          label={t("planning.project")}
-          value={project ?? "all"}
-          onChange={(value) => change({ project: value === "all" ? undefined : value })}
-          options={[
-            { value: "all", label: t("planning.search.allProjects") },
-            ...(projects.data ?? []).map((item) => ({ value: item.id, label: item.name })),
-          ]}
-        />
-        <UserPicker
-          className={activityPersonClass}
-          workspaceId={workspace.id}
-          label={t("planning.activity.person")}
-          noneLabel={t("planning.activity.everybody")}
-          value={person ?? null}
-          onChange={(id) => change({ person: id ?? undefined })}
-        />
-        {!view && <Period address={address} onChange={(next) => change({ since: next })} />}
+        <div className={activityBarClass}>
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            spacing={0}
+            value={view ?? "summary"}
+            onValueChange={(next) => next && change({ view: next === "all" ? "all" : undefined })}
+            aria-label={t("planning.activity.view")}
+          >
+            <ToggleGroupItem value="summary">{t("planning.activity.summary")}</ToggleGroupItem>
+            <ToggleGroupItem value="all">{t("planning.activity.all")}</ToggleGroupItem>
+          </ToggleGroup>
+          <Choice
+            className={activityProjectClass}
+            label={t("planning.project")}
+            value={project ?? "all"}
+            onChange={(value) => change({ project: value === "all" ? undefined : value })}
+            options={[
+              { value: "all", label: t("planning.search.allProjects") },
+              ...(projects.data ?? []).map((item) => ({ value: item.id, label: item.name })),
+            ]}
+          />
+          <UserPicker
+            className={activityPersonClass}
+            workspaceId={workspace.id}
+            label={t("planning.activity.person")}
+            noneLabel={t("planning.activity.everybody")}
+            value={person ?? null}
+            onChange={(id) => change({ person: id ?? undefined })}
+          />
+          {!view && <Period address={address} onChange={(next) => change({ since: next })} />}
+        </div>
       </Toolbar>
       <ScrollArea tabIndex={-1} className="pb-(--gutter)">
         {view ? (
@@ -119,9 +122,9 @@ function Period({
   const evening = () => new Date(Date.now() - day).setHours(18, 0, 0, 0);
 
   return (
-    <>
+    <div className="contents @3xl:ml-auto @3xl:flex @3xl:items-center @3xl:gap-2">
       {period === "visit" && data && (
-        <span className="ml-auto self-center text-muted-foreground text-xs tabular-nums @max-4xl:hidden">
+        <span className="mr-1 text-muted-foreground text-xs tabular-nums @max-4xl:hidden">
           {formatDateTime(data.since)}
         </span>
       )}
@@ -130,7 +133,7 @@ function Period({
           key="time"
           type="datetime-local"
           aria-label={t("planning.report.time")}
-          className="w-auto @max-2xl:order-last @2xl:ml-auto"
+          className="w-auto @max-3xl:order-2 @max-3xl:col-span-2 @max-3xl:w-full"
           defaultValue={fieldTime(period)}
           min={fieldTime(opened - longest)}
           max={fieldTime(opened)}
@@ -155,7 +158,7 @@ function Period({
           { value: "time", label: t("planning.report.sinceTime") },
         ]}
       />
-    </>
+    </div>
   );
 }
 

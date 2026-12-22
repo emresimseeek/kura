@@ -168,6 +168,8 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
     comment?.github && !comment.author_id ? "GitHub" : findUser(comment?.author_id)?.name;
   const stuck = group === "stuck";
   const about = stuck ? reason(item, findUser) : findUser(item.by)?.name;
+  // In one line with a comment of the same person the name would stand there twice.
+  const twice = !stuck && comment?.text && author === about;
   const aboutClass = cn("text-xs", stuck ? "text-destructive" : "text-muted-foreground");
 
   return (
@@ -194,11 +196,11 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
         {/* Where there is little room this line has the key and who it is about too. */}
         <p className="flex min-w-0 gap-2 text-muted-foreground text-xs empty:hidden">
           <span className="shrink-0 tabular-nums @xl:hidden">{item.key}</span>
-          {about && (
+          {about && !twice && (
             <span
               className={cn(
                 aboutClass,
-                "min-w-0 truncate @xl:hidden",
+                "min-w-0 truncate @4xl:hidden",
                 comment?.text && "shrink-0 max-w-1/2",
               )}
             >
@@ -214,7 +216,7 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
           )}
         </p>
       </div>
-      <span className={cn(aboutClass, "w-44 shrink-0 truncate @max-xl:hidden")}>{about}</span>
+      <span className={cn(aboutClass, "w-44 shrink-0 truncate @max-4xl:hidden")}>{about}</span>
       <RelativeTime
         value={item.at}
         className="w-20 shrink-0 text-right text-muted-foreground text-xs tabular-nums @max-xl:w-auto"
