@@ -26,6 +26,10 @@ function isInOverlay(target: EventTarget | null): boolean {
   );
 }
 
+/** Whether the focus is where keys belong to a text, a menu or a dialog. */
+export const isFocusTaken = () =>
+  isTyping(document.activeElement) || isInOverlay(document.activeElement);
+
 interface Listener {
   id: ShortcutId;
   /** Asked when the key is pressed. The key keeps its usual meaning when this says no. */

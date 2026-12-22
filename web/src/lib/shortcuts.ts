@@ -26,6 +26,7 @@ const catalog = {
   newIssue: { keys: "c", group: "general" },
   sidebar: { keys: "[", group: "general" },
   close: { keys: "escape", group: "general" },
+  undo: { keys: "mod+z", group: "general" },
 
   goHome: { keys: "g h", group: "go" },
   goProjects: { keys: "g p", group: "go" },

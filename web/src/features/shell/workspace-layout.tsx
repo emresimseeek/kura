@@ -2,7 +2,7 @@ import { Outlet, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useProjects } from "@/api/projects";
 import { canWriteWorkspace } from "@/api/workspaces";
-import { IssuePanelHost, openNewIssue } from "@/features/issues";
+import { IssuePanelHost, openNewIssue, UndoHost } from "@/features/issues";
 import { CompletionHost } from "@/features/standards";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { CommandPalette } from "./command-palette";
@@ -47,6 +47,7 @@ function WorkspaceShell() {
       </Frame>
       <GoToShortcuts />
       <CompletionHost />
+      <UndoHost />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNewIssue={newIssue} />
     </>
   );

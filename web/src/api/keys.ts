@@ -109,6 +109,7 @@ export const keys = {
     ...issueKeys,
   ],
   /** The links between the issues of a project. Every change of an issue can change them. */
+  archivable: (projectId: string, days: number) => ["issues", "archivable", projectId, days],
   issueLinks: (workspaceId: string, projectId: string) => [
     "issues",
     workspaceId,

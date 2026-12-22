@@ -207,11 +207,15 @@ function Backlog({
   /** The board shows the active sprint, or without sprints everything outside the backlog. */
   const moveToSprint = async (issues: Issue[], sprint: Sprint) => {
     const target = (issue: Issue) => statusFor(issue, sprint.id);
-    for (const status_id of new Set(issues.map(target))) {
-      const ids = issues.filter((issue) => target(issue) === status_id).map((issue) => issue.id);
-      const change = { sprint_id: sprint.id, ...(status_id && { status_id }) };
-      reportFailed(await bulk.mutateAsync({ ids, change }));
-    }
+    // Begun together they are one change, which can be taken back as a whole.
+    const results = await Promise.all(
+      [...new Set(issues.map(target))].map((status_id) => {
+        const ids = issues.filter((issue) => target(issue) === status_id).map(({ id }) => id);
+        const change = { sprint_id: sprint.id, ...(status_id && { status_id }) };
+        return bulk.mutateAsync({ ids, change });
+      }),
+    );
+    results.forEach(reportFailed);
   };
   const canEmpty = (section: BacklogSection) =>
     create !== null &&

@@ -33,6 +33,16 @@ import {
   placeIssue,
 } from "./issue-cache";
 import { keys } from "./keys";
+import {
+  type Change,
+  keepChange,
+  newChange,
+  type Told,
+  takeChange,
+  tellChange,
+  tellTrashed,
+  thisChange,
+} from "./last-change";
 import { limits } from "./limits";
 import { projectQuery } from "./projects";
 import type {
@@ -62,6 +72,7 @@ import type {
   StoredFile,
   TimeEntry,
   TimeEntryInput,
+  Undone,
 } from "./types";
 
 export { compareRank };
@@ -146,14 +157,19 @@ async function beginWork(queryClient: QueryClient, id: string, was: string) {
 interface Written {
   patches: Patch[];
   undo: Patch[];
+  /** The issues that were not finished before. */
+  open: string[];
 }
+
+/** Which change of the person a write belongs to, by its input. */
+const changes = new WeakMap<object, Change>();
 
 /**
  * A change that shows at once and is taken back when it fails. Writes run one after the other,
  * because a move may refer to the place of the issue moved just before.
  */
-function useIssueWrite<Input, Answer>(options: {
-  mutationFn: (input: Input) => Promise<Answer>;
+function useIssueWrite<Input extends object, Answer>(options: {
+  mutationFn: (input: Input, change: Change) => Promise<Answer>;
   patches: (input: Input, queryClient: QueryClient) => Patch[];
   answer?: (answer: Answer) => Patch[];
   /** Loads the lists again although the answer is known, because it does not tell everything. */
@@ -162,6 +178,8 @@ function useIssueWrite<Input, Answer>(options: {
   refused?: (input: Input) => Refused;
   /** The issues that stayed as they were although the request went through. */
   unchanged?: (answer: Answer) => string[];
+  /** What to say about it, so that it can be taken back. */
+  told?: (answer: Answer, input: Input, open: string[]) => Told;
   silent?: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -173,17 +191,21 @@ function useIssueWrite<Input, Answer>(options: {
     }
   };
   return useMutation<Answer, Error, Input, Written>({
-    mutationFn: options.mutationFn,
+    mutationFn: (input) => options.mutationFn(input, changes.get(input) ?? newChange()),
     scope: { id: "issues" },
     meta: { silent: options.silent },
     onMutate: (input) => {
+      changes.set(input, thisChange());
       const patches = options.patches(input, queryClient);
       const undo = patches.map((patch) => inverse(queryClient, patch));
+      const open = patches.flatMap(({ id }) =>
+        cachedIssue(queryClient, id)?.resolved_at === null ? [id] : [],
+      );
       for (const patch of patches) {
         pending.add(patch);
         applyPatch(queryClient, patch);
       }
-      return { patches, undo };
+      return { patches, undo, open };
     },
     onError: (error, input, written) => {
       if (written) settle(written, written.undo);
@@ -191,7 +213,9 @@ function useIssueWrite<Input, Answer>(options: {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: ["issue"] });
     },
-    onSuccess: (answer, _input, written) => {
+    onSuccess: (answer, input, written) => {
+      const change = changes.get(input);
+      if (change && options.told) tellChange(change, options.told(answer, input, written.open));
       const known = options.answer?.(answer);
       settle(written, known ?? []);
       const unchanged = options.unchanged?.(answer) ?? [];
@@ -365,15 +389,27 @@ export function useCreateIssue() {
 
 export type IssueUpdate = IssueInput & { id: string };
 
-function sendUpdate(id: string, change: IssueInput, filled?: IssueInput) {
-  return api.patch<IssueDetail>(`/issues/${id}`, mergeIssueInput(change, filled));
+function sendUpdate(id: string, input: IssueInput, filled?: IssueInput, change?: Change) {
+  return api.patch<IssueDetail>(`/issues/${id}`, mergeIssueInput(input, filled), change);
 }
 
-const refusedUpdate = (id: string, change: IssueInput): Refused => ({
+/** Small changes need no word. To finish or to archive an issue takes it off the screen. */
+const toldOf = (issue: Issue, finished: boolean, archived?: boolean): Told => ({
+  ids: [issue.id],
+  name: issue.key,
+  did: archived ? "archived" : finished && issue.resolved_at ? "finished" : undefined,
+});
+
+/** Together with a change of several issues it is one change, which is taken back as a whole. */
+const refusedUpdate = (id: string, input: IssueInput, change = newChange()): Refused => ({
   kind: "issue",
   id,
-  change,
-  send: (filled) => sendUpdate(id, change, filled),
+  change: input,
+  send: async (filled) => {
+    const issue = await sendUpdate(id, input, filled, change);
+    tellChange(change, toldOf(issue, input.status_id !== undefined));
+    return issue;
+  },
 });
 
 /** For actions that take no values: saves what was filled in, then runs the action. */
@@ -389,7 +425,7 @@ async function afterFilling<Answer>(
 /** Send the revision along with the title. For longer texts there is useSaveIssueTexts. */
 export function useUpdateIssue() {
   return useIssueWrite({
-    mutationFn: ({ id, ...input }: IssueUpdate) => api.patch<IssueDetail>(`/issues/${id}`, input),
+    mutationFn: ({ id, ...input }: IssueUpdate, change) => sendUpdate(id, input, undefined, change),
     patches: ({ id, ...input }, queryClient) => [
       patchFrom(id, input, cachedIssue(queryClient, id)),
     ],
@@ -397,6 +433,7 @@ export function useUpdateIssue() {
     // The next issue of a series was created.
     reload: (issue) => issue.resolved_at !== null,
     refused: ({ id, ...input }) => refusedUpdate(id, input),
+    told: (issue, input, open) => toldOf(issue, open.includes(issue.id), input.archived),
   });
 }
 
@@ -428,11 +465,12 @@ export interface IssuePlacement {
   sprint_id?: string;
 }
 
-function sendMove({ id, after, ...change }: IssuePlacement) {
-  return api.post<Issue>(`/issues/${id}/move`, {
-    ...change,
+function sendMove({ id, after, ...input }: IssuePlacement, change?: Change) {
+  const move: IssueMove = {
+    ...input,
     after_id: after === undefined ? undefined : (after?.id ?? ""),
-  } satisfies IssueMove);
+  };
+  return api.post<Issue>(`/issues/${id}/move`, move, change);
 }
 
 /** Status, sprint and place in one step. */
@@ -453,13 +491,20 @@ export function useMoveIssue() {
       id: input.id,
       change: { status_id: input.status_id, sprint_id: input.sprint_id },
       send: async (filled) => {
-        const { id, after, ...change } = input;
-        if (Object.keys(filled).length === 0) return sendMove(input);
-        // What was filled in belongs to the change of status, so both are one request.
-        const issue = await sendUpdate(id, change, filled);
-        return after === undefined ? issue : sendMove({ id, after });
+        const { id, after, ...values } = input;
+        const change = newChange();
+        let issue: Issue;
+        if (Object.keys(filled).length === 0) issue = await sendMove(input, change);
+        else {
+          // What was filled in belongs to the change of status, so both are one request.
+          issue = await sendUpdate(id, values, filled, change);
+          if (after !== undefined) issue = await sendMove({ id, after }, change);
+        }
+        tellChange(change, toldOf(issue, values.status_id !== undefined));
+        return issue;
       },
     }),
+    told: (issue, _input, open) => toldOf(issue, open.includes(issue.id)),
   });
 }
 
@@ -468,17 +513,20 @@ export function useMoveIssue() {
  * those that a standard refused: the person is asked for what they lack.
  */
 export function useBulkIssues() {
+  const queryClient = useQueryClient();
+  const nameOf = ([id, ...others]: string[]) =>
+    id && others.length === 0 ? cachedIssue(queryClient, id)?.key : undefined;
   return useIssueWrite({
-    mutationFn: async (input: BulkIssues) => {
+    mutationFn: async (input: BulkIssues, change) => {
       const result: BulkResult = { changed: 0, failed: [] };
       for (let start = 0; start < input.ids.length; start += limits.bulkIssues) {
         const ids = input.ids.slice(start, start + limits.bulkIssues);
-        const part = await api.post<BulkResult>("/issues/bulk", { ...input, ids });
+        const part = await api.post<BulkResult>("/issues/bulk", { ...input, ids }, change);
         result.changed += part.changed;
         result.failed.push(...part.failed);
       }
       return completeBulk(result, (id) =>
-        "change" in input ? refusedUpdate(id, input.change) : null,
+        "change" in input ? refusedUpdate(id, input.change, change) : null,
       );
     },
     patches: (input, queryClient) =>
@@ -486,19 +534,35 @@ export function useBulkIssues() {
         ? input.ids.map((id) => patchFrom(id, input.change, cachedIssue(queryClient, id)))
         : [],
     unchanged: (result) => result.unchanged,
+    told: ({ unchanged }, input) => {
+      const ids = input.ids.filter((id) => !unchanged.includes(id));
+      const action = "action" in input ? input.action : undefined;
+      if (action === "delete") tellTrashed(ids, nameOf(ids));
+      return { ids, name: nameOf(ids), did: action === "archive" ? "archived" : undefined };
+    },
   });
 }
 
 export function useIssueAction<Input, Answer>(
-  mutationFn: (input: Input) => Promise<Answer>,
-  meta?: { silent: boolean },
+  mutationFn: (input: Input, change: Change) => Promise<Answer>,
+  { told, ...meta }: { silent?: boolean; told?: (answer: Answer, input: Input) => Told } = {},
 ) {
   const refresh = useRefreshIssues();
   const onError = (error: Error) => {
     // Somebody else was first, so what the screen offers is old.
     if (isApiError(error) && [403, 404, 409].includes(error.status)) refresh();
   };
-  return useMutation({ mutationFn, onSuccess: refresh, onError, meta });
+  return useMutation({
+    mutationFn: async (input: Input) => {
+      const change = newChange();
+      const answer = await mutationFn(input, change);
+      if (told) tellChange(change, told(answer, input));
+      return answer;
+    },
+    onSuccess: refresh,
+    onError,
+    meta,
+  });
 }
 
 /**
@@ -506,15 +570,77 @@ export function useIssueAction<Input, Answer>(
  * Like every delete here it is asked for in a ConfirmDialog, which shows the error itself.
  */
 export function useDeleteIssue() {
+  const queryClient = useQueryClient();
   return useIssueAction(
-    (input: { id: string; permanent?: boolean }) =>
-      api.delete(`/issues/${input.id}`, { permanent: input.permanent }),
+    async ({ id, permanent }: { id: string; permanent?: boolean }) => {
+      const name = cachedIssue(queryClient, id)?.key;
+      await api.delete(`/issues/${id}`, { permanent });
+      if (!permanent) tellTrashed([id], name);
+    },
     { silent: true },
   );
 }
 
 export function useRestoreIssue() {
   return useIssueAction((id: string) => api.post<Issue>(`/issues/${id}/restore`));
+}
+
+/** The server takes back this many changes at once. */
+const undoneAtOnce = 20;
+
+/** What came back, and what stays as it is with the reason. */
+export interface TakenBack extends Undone {
+  change: Change;
+}
+
+/**
+ * Takes the last change of the person back, or the given one. Waits for changes that are on their
+ * way. Null when there is nothing. A failure is shown as a toast by the query client.
+ */
+export function useUndo() {
+  const refresh = useRefreshIssues();
+  return useMutation({
+    scope: { id: "issues" },
+    mutationFn: async (given: Change | undefined): Promise<TakenBack | null> => {
+      const change = await takeChange(given);
+      if (!change) return null;
+      const result: TakenBack = { change, changed: [], skipped: [] };
+      const { trashed, actions } = change;
+      const left = [...(trashed.length > 0 ? trashed : actions)];
+      try {
+        while (left.length > 0) {
+          if (trashed.length > 0) {
+            const ids = left.slice(0, limits.bulkIssues);
+            const { failed } = await api.post<BulkResult>("/issues/bulk", {
+              ids,
+              action: "restore",
+            } satisfies BulkIssues);
+            const lost = new Set(failed.map(({ id }) => id));
+            for (const id of ids) {
+              if (lost.has(id)) {
+                result.skipped.push({ id: "", key: "", field: "", reason: "gone", by: null });
+              } else {
+                result.changed.push({ id, key: change.name ?? "", fields: [] });
+              }
+            }
+            left.splice(0, ids.length);
+          } else {
+            const ids = left.slice(-undoneAtOnce);
+            const part = await api.post<Undone>("/undo", { action_ids: ids });
+            result.changed.push(...part.changed);
+            result.skipped.push(...part.skipped);
+            left.splice(-ids.length);
+          }
+        }
+      } catch (error) {
+        const rest = trashed.length > 0 ? { trashed: left } : { actions: left };
+        keepChange({ ...change, ...rest });
+        throw error;
+      }
+      return result;
+    },
+    onSettled: refresh,
+  });
 }
 
 /** Moves an issue to another project, where it gets a new key. The dialog shows the error. */
@@ -591,9 +717,9 @@ export function useAnswerQuestion() {
 /** Archives the done issues of a project. The dialog that asks shows the error. */
 export function useArchiveDone(projectId: string) {
   return useIssueAction(
-    (input: ArchiveDone) =>
-      api.post<BulkResult>(`/projects/${projectId}/issues/archive-done`, input),
-    { silent: true },
+    (input: ArchiveDone, change) =>
+      api.post<BulkResult>(`/projects/${projectId}/issues/archive-done`, input, change),
+    { silent: true, told: ({ changed }) => ({ count: changed, did: "archived" }) },
   );
 }
 
@@ -603,11 +729,14 @@ export function useArchiveDone(projectId: string) {
  */
 export function useMoveAll(projectId: string) {
   return useIssueAction(
-    async (input: MoveAll) => {
-      const result = await api.post<BulkResult>(`/projects/${projectId}/issues/move-all`, input);
-      return completeBulk(result, (id) => refusedUpdate(id, { status_id: input.to_status_id }));
+    async (input: MoveAll, change) => {
+      const path = `/projects/${projectId}/issues/move-all`;
+      const result = await api.post<BulkResult>(path, input, change);
+      return completeBulk(result, (id) =>
+        refusedUpdate(id, { status_id: input.to_status_id }, change),
+      );
     },
-    { silent: true },
+    { silent: true, told: ({ changed }) => ({ count: changed }) },
   );
 }
 

@@ -1,3 +1,4 @@
+import { type Change, trackChange } from "./last-change";
 import type { ErrorCode, StandardMissing } from "./types";
 
 const base = "/api/v1";
@@ -52,16 +53,25 @@ export function setUnauthenticatedHandler(handler: () => void) {
   onUnauthenticated = handler;
 }
 
-async function request<T>(method: string, path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  init: RequestInit = {},
+  part?: Change,
+): Promise<T> {
+  const change = method === "GET" ? null : trackChange(path, part);
   let response: Response;
   let text: string;
   try {
     response = await fetch(base + path, { ...init, method, credentials: "same-origin" });
     text = response.status === 204 ? "" : await response.text();
   } catch (error) {
+    change?.failed(false);
     if (init.signal?.aborted) throw error;
     throw new ApiError(0, "network", "The server could not be reached");
   }
+  if (response.ok) change?.saved(response.headers.get("Kura-Change"));
+  else change?.failed(response.status < 500);
   let body: unknown;
   try {
     body = text ? JSON.parse(text) : undefined;
@@ -87,20 +97,25 @@ async function request<T>(method: string, path: string, init: RequestInit = {}):
   throw error;
 }
 
-function send<T>(method: string, path: string, body?: unknown): Promise<T> {
-  if (body === undefined) return request<T>(method, path);
-  return request<T>(method, path, {
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+function send<T>(method: string, path: string, body?: unknown, change?: Change): Promise<T> {
+  const init: RequestInit =
+    body === undefined
+      ? {}
+      : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  return request<T>(method, path, init, change);
 }
 
-/** Paths start after /api/v1, for example api.get<Workspace[]>("/workspaces"). */
+/**
+ * Paths start after /api/v1, for example api.get<Workspace[]>("/workspaces"). Requests that
+ * get the same change are taken back together.
+ */
 export const api = {
   get: <T>(path: string, query?: object, signal?: AbortSignal) =>
     request<T>("GET", withQuery(path, query), { signal }),
-  post: <T = void>(path: string, body?: unknown) => send<T>("POST", path, body),
-  patch: <T = void>(path: string, body: unknown) => send<T>("PATCH", path, body),
+  post: <T = void>(path: string, body?: unknown, change?: Change) =>
+    send<T>("POST", path, body, change),
+  patch: <T = void>(path: string, body: unknown, change?: Change) =>
+    send<T>("PATCH", path, body, change),
   put: <T = void>(path: string, body?: unknown) => send<T>("PUT", path, body),
   delete: <T = void>(path: string, query?: object) => send<T>("DELETE", withQuery(path, query)),
   /** Sends one file as multipart field "file", with optional extra text fields. */

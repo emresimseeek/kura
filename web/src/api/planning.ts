@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
+import { newChange } from "./last-change";
 import type {
   Burndown,
   ChangedRelease,
@@ -169,10 +170,11 @@ export function useMoveReleaseIssues(workspaceId: string, projectId: string) {
     projectId,
     async ({ from, to, ids }: { from: string; to: string; ids: string[] }) => {
       // First the new place, so that a failure in between leaves them in both and loses none.
+      const change = newChange();
       for (let start = 0; start < ids.length; start += issuesAtOnce) {
         const part = ids.slice(start, start + issuesAtOnce);
-        await api.post(`/releases/${to}/issues`, { add: part });
-        await api.post(`/releases/${from}/issues`, { remove: part });
+        await api.post(`/releases/${to}/issues`, { add: part }, change);
+        await api.post(`/releases/${from}/issues`, { remove: part }, change);
       }
     },
   );

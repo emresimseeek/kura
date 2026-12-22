@@ -306,13 +306,23 @@ export const settings: Translation<typeof english> = {
   "workflow.doneUnmet":
     "Bu durumdaki issue'larda standardın bitmeden önce istedikleri eksik. Önce onları tek tek biten bir duruma taşı.",
   "workflow.deleteHint": "Bunu kullanan issue'lar seçtiğine taşınır.",
+  "finished.title": "Biten issue'lar",
   "parentDone.title": "Son alt issue bitince",
   "parentDone.off": "Hiçbir şey",
   "parentDone.tell": "Haber ver",
   "parentDone.finish": "Üst issue'yu bitir",
+  "parentDone.hint": "Üst issue da onunla bitebilir ya da ondan sorumlu kişiye haber verilir.",
   "archiveAfter.title": "Biten issue'ları arşivle",
   "archiveAfter.off": "Hiçbir zaman",
   "archiveAfter.days": "{count} gün sonra",
+  "archiveAfter.hint":
+    "Listelerden ve board'dan çıkarlar; aktif sprint'te ya da henüz çıkmamış bir release'te olanlar kalır.",
+  "archiveAfter.confirm": "Issue'lar bittikten {count} gün sonra arşivlensin mi?",
+  "archiveAfter.now": "{count} issue bundan daha uzun süre önce bitti ve hemen arşive gider.",
+  "archiveAfter.none":
+    "Henüz hiçbir issue bu kadar uzun süre önce bitmedi, yani hemen bir şey değişmez.",
+  "archiveAfter.later": "Onları arşivden geri çıkarabilirsin.",
+  "archiveAfter.submit": "Arşivle",
   "transitions.hint":
     "Bir issue'yu durumlar arasında kimin taşıyabileceğini seç. Bir geçiş ayarlanınca, ayarlanmayan diğer geçişler kapanır.",
   "transitions.from": "Nereden, nereye",
@@ -345,6 +355,8 @@ export const settings: Translation<typeof english> = {
   "sprints.enable": "Bu projede sprint kullan",
   "sprints.hint": "Board aktif sprint'i gösterir, backlog sprint'lere göre gruplanır.",
   "sprints.auto": "Sıradaki sprint'i kendiliğinden başlat",
+  "sprints.autoHint":
+    "Bir önceki bitince ilk gününde başlar, açık issue'lar da yeni sprint'e geçer.",
 
   "releases.auto": "Biten issue'lar sıradaki release'e kendiliğinden girsin",
   "releases.autoHint":

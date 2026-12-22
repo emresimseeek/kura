@@ -11,6 +11,7 @@ export { openIssue } from "./open-issue";
 export { IssuePanelHost } from "./panel";
 export { type IssueChoice, IssuePicker } from "./property-pickers";
 export { CutOffNotice } from "./screen";
+export { UndoHost, useUndoLast } from "./undo";
 export {
   daysOf,
   daysText,

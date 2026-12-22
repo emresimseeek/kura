@@ -126,6 +126,21 @@ export function useUpdateProject(projectId: string) {
   );
 }
 
+/** How many issues archive_after_days would archive now with this value. */
+export function useArchivableCount(projectId: string, days: number) {
+  return useQuery({
+    queryKey: keys.archivable(projectId, days),
+    queryFn: ({ signal }) =>
+      api.get<{ count: number }>(
+        `/projects/${projectId}/issues/archive-done`,
+        { after_days: days },
+        signal,
+      ),
+    select: ({ count }) => count,
+    staleTime: 0,
+  });
+}
+
 /** Changes the order everyone sees in the workspace. */
 export function useReorderProjects(workspaceId: string) {
   const queryClient = useQueryClient();

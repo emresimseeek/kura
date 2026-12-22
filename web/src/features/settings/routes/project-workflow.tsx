@@ -19,6 +19,7 @@ import { CheckRow, Form, Modal, SelectField } from "../components/form";
 import { IconField } from "../components/icon-field";
 
 import { SortableRows } from "../components/sortable";
+import { FinishedIssues } from "../project/finished-issues";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
@@ -31,6 +32,7 @@ export default function ProjectWorkflowRoute() {
     <SettingsPage title={t("settings.page.workflow")} description={notice}>
       <Statuses />
       <Types />
+      <FinishedIssues />
     </SettingsPage>
   );
 }

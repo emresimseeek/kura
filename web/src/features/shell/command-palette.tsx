@@ -17,9 +17,11 @@ import {
   SquareCheck,
   SquarePen,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { useChangeLook, useSignOut } from "@/api/account";
+import { useCanUndo } from "@/api/last-change";
 import { useWorkspaceAccess } from "@/api/members";
 import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
@@ -38,7 +40,13 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
-import { currentIssues, openIssue, runIssueAction, useIssueActions } from "@/features/issues";
+import {
+  currentIssues,
+  openIssue,
+  runIssueAction,
+  useIssueActions,
+  useUndoLast,
+} from "@/features/issues";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -111,6 +119,8 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
   const navigate = useNavigate();
   const signOut = useSignOut();
   const changeLook = useChangeLook();
+  const undo = useUndoLast();
+  const canUndo = useCanUndo();
   const params = { slug: workspace.slug };
 
   // Starts in the open project. The last entry looks in the whole workspace.
@@ -276,6 +286,8 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                 "newIssue",
               )
             )}
+            {canUndo &&
+              item(t("shortcuts.undo"), <Undo2 aria-hidden="true" />, () => undo(), "undo")}
           </CommandGroup>
         )}
         <CommandGroup heading={t("common.palette.go")}>

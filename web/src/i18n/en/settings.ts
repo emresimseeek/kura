@@ -305,13 +305,26 @@ export const settings = {
   "workflow.doneUnmet":
     "Issues with this status lack what the standard asks for before done. Move them to a done status one by one first.",
   "workflow.deleteHint": "Issues that use it move to the replacement.",
+  "finished.title": "Finished issues",
   "parentDone.title": "When the last child is finished",
   "parentDone.off": "Nothing",
   "parentDone.tell": "Tell me",
   "parentDone.finish": "Finish the parent",
+  "parentDone.hint":
+    "The parent can finish with it, or the person responsible for the parent is told.",
   "archiveAfter.title": "Archive finished issues",
   "archiveAfter.off": "Never",
   "archiveAfter.days": { one: "After {count} day", other: "After {count} days" },
+  "archiveAfter.hint":
+    "They leave the lists and the board, except those in the active sprint or in a release that is not out yet.",
+  "archiveAfter.confirm": "Archive issues {count} days after they are finished?",
+  "archiveAfter.now": {
+    one: "{count} issue has been finished for longer and goes to the archive at once.",
+    other: "{count} issues have been finished for longer and go to the archive at once.",
+  },
+  "archiveAfter.none": "No issue has been finished for that long yet, so nothing changes at once.",
+  "archiveAfter.later": "You can take them out again.",
+  "archiveAfter.submit": "Archive",
   "transitions.hint":
     "Choose who may move an issue from one status to another. As soon as one move is set, all others are closed until you set them too.",
   "transitions.from": "From, to",
@@ -344,6 +357,8 @@ export const settings = {
   "sprints.enable": "Use sprints in this project",
   "sprints.hint": "The board shows the active sprint, and the backlog is grouped by sprint.",
   "sprints.auto": "Start the next sprint by itself",
+  "sprints.autoHint":
+    "It begins on its first day once the one before it is over, and open issues move along.",
 
   "releases.auto": "Finished issues join the next release by themselves",
   "releases.autoHint":

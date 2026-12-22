@@ -113,6 +113,29 @@ export function SwitchRow({ label, description, checked, onChange, disabled }: T
   );
 }
 
+/** Like a SwitchRow, for a short list of choices. The lists of several rows are equally wide. */
+export function ChoiceRow<Value extends string>({
+  label,
+  description,
+  ...choice
+}: Omit<ComponentProps<typeof Choice<Value>>, "label" | "id" | "className"> & {
+  label: string;
+  description?: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className={switchRowClass}>
+      <div className="min-w-0">
+        <label htmlFor={id} className="font-medium">
+          {label}
+        </label>
+        {description && <p className="text-muted-foreground">{description}</p>}
+      </div>
+      <Choice id={id} className="w-40 shrink-0" {...choice} />
+    </div>
+  );
+}
+
 /** A value to copy, such as a link or a token that is shown only once. */
 export function CopyField({
   label,
