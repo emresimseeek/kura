@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -47,49 +45,11 @@ func (c *call) savedFilter(ctx context.Context, workspaceID, projectID, ref stri
 	if err != nil {
 		return service.IssueFilter{}, err
 	}
-	out := issueFilter(f.Query)
+	out := service.ParseIssueFilter(f.Query)
 	if f.ProjectID != nil {
 		out.ProjectID = []string{*f.ProjectID}
 	}
 	return out, nil
-}
-
-// issueFilter reads the query of an issue list as the API does. Names that only
-// the web app knows, such as view, are left out.
-func issueFilter(query map[string]string) service.IssueFilter {
-	var f service.IssueFilter
-	v := reflect.ValueOf(&f).Elem()
-	for i := range v.NumField() {
-		value := query[v.Type().Field(i).Tag.Get("query")]
-		if value == "" {
-			continue
-		}
-		switch into := v.Field(i).Addr().Interface().(type) {
-		case *[]string:
-			*into = strings.Split(value, ",")
-		case *string:
-			*into = value
-		case *bool:
-			*into = value == "true"
-		case *int64:
-			*into, _ = strconv.ParseInt(value, 10, 64)
-		}
-	}
-	for name, value := range query {
-		prefix, id, ok := strings.Cut(name, ".")
-		if !ok || id == "" || value == "" {
-			continue
-		}
-		into := map[string]*map[string]string{"field": &f.Fields, "field_from": &f.FieldFrom, "field_to": &f.FieldTo, "field_empty": &f.FieldEmpty}[prefix]
-		if into == nil {
-			continue
-		}
-		if *into == nil {
-			*into = map[string]string{}
-		}
-		(*into)[id] = value
-	}
-	return f
 }
 
 func (t *toolset) filters() {

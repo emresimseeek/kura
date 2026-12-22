@@ -232,6 +232,9 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/workspaces/{id}/filters", area: project, answer: "SavedFilter"},
 	{method: "PATCH", path: "/filters/{id}", area: project, answer: "SavedFilter"},
 	{method: "DELETE", path: "/filters/{id}", area: project},
+	{method: "GET", path: "/workspaces/{id}/pinned-filters", area: workspace, answer: "PinnedFilter[]"},
+	{method: "PUT", path: "/filters/{id}/pin", area: project},
+	{method: "DELETE", path: "/filters/{id}/pin", area: project, noScope: true},
 
 	// Wiki
 	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},

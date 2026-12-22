@@ -98,7 +98,7 @@ the later of the two counts, because issues made while standards were off are no
 | `custom_fields` | id, project_id, name, type (`text`, `number`, `date`, `checkbox`, `select`, `multi_select`, `user`, `url`), options, hidden_options (JSON, default `[]`), default_value, required, rank |
 | `custom_field_values` | (issue_id, field_id) PK, value (JSON) |
 | `saved_filters` | id, workspace_id, project_id (nullable), owner_id, name, query, is_shared, created_at, updated_at |
-| `pinned_filters` | (user_id, filter_id) PK, rank, created_at. The saved filters in the sidebar of a person |
+| `pinned_filters` | (user_id, filter_id) PK, rank, created_at. The saved filters in the sidebar of a person, at most 8 in each workspace |
 
 - Without sprints, the backlog is every issue whose status category is `backlog`.
   With sprints on, it is every open issue that is not in the active sprint.

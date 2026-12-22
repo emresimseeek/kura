@@ -720,11 +720,14 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 | GET `/projects/{id}/velocity` | | `[{sprint_id, name, committed, completed}]` |
 | GET, POST `/workspaces/{id}/filters` | `{name, project_id?, query: object, is_shared}` | SavedFilter[] |
 | PATCH, DELETE `/filters/{id}` | same | SavedFilter |
+| GET `/workspaces/{id}/pinned-filters` | | PinnedFilter[] |
+| PUT, DELETE `/filters/{id}/pin` | `{after_id?}` | |
 
 ```ts
 Sprint = {id, project_id, name, goal, state: "planned"|"active"|"closed", start_date, end_date, started_at, closed_at, rank, issue_count, done_count, points, done_points}
 Release = {id, project_id, name, notes, state: "planned"|"released"|"archived", release_date, released_at, issue_count, done_count}
 SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
+PinnedFilter = SavedFilter & {count: number|null}
 ```
 
 - Starting needs both dates and a `planned` sprint; 409 `exists` while another one is active.
@@ -743,6 +746,11 @@ SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 - `query` of a filter has the names and text values of the issue list query, for example
   `{"priority": "urgent,high"}`, and may add `view` and `group_by`. Only the owner can change
   a filter. A filter with `project_id` is visible to people who can read that project.
+- Pinned filters stand in the sidebar of the caller, at most 8 in each workspace, in their own order.
+  `count` is the number of issues that the filter finds, without finished ones unless it names a `status_id` or
+  `category`, and `null` when something it names is gone. `after_id` is the pinned filter to follow, `""`
+  puts it first; without it a new one goes to the end. Unpinning needs no scope `delete`. A pin of a filter that
+  is no longer shared, or whose project is archived, is not listed.
 
 ### Releases
 

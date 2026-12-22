@@ -889,20 +889,9 @@ func issuesByKey(ctx context.Context, q *store.Q, projects, keys []string) ([]st
 	return out, nil
 }
 
-func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in IssueFilter) (IssueList, error) {
-	out := IssueList{Items: []Issue{}}
-	q := s.DB.Q()
-	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
-		return out, err
-	}
-	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
-	if err != nil {
-		return out, err
-	}
-	order, err := issueOrder(in.Sort, in.Order)
-	if err != nil {
-		return out, err
-	}
+// where returns the conditions on the issues i of the projects p that in asks
+// for. visible holds the projects that the caller can see.
+func (in IssueFilter) where(ctx context.Context, q *store.Q, a Actor, visible []string) (filter, error) {
 	var f filter
 	f.in("i.project_id", visible)
 	if len(in.ProjectID) > 0 {
@@ -915,7 +904,7 @@ func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in Is
 			alt.in("i.project_id", ids)
 			return nil
 		}); err != nil {
-			return out, err
+			return f, err
 		}
 	}
 	// Archived projects are shown only to those who ask for them.
@@ -924,11 +913,11 @@ func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in Is
 	}
 	if len(in.Key) > 0 {
 		if len(in.Key) > 100 {
-			return out, invalid("Ask for at most 100 keys at once")
+			return f, invalid("Ask for at most 100 keys at once")
 		}
 		ids, err := issuesByKey(ctx, q, visible, in.Key)
 		if err != nil {
-			return out, err
+			return f, err
 		}
 		f.in("i.id", ids)
 	}
@@ -944,10 +933,28 @@ func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in Is
 	}
 	if in.Q != "" {
 		if err := f.search(ctx, q, visible, in.Q); err != nil {
-			return out, err
+			return f, err
 		}
 	}
-	if err := in.conditions(ctx, q, a, &f, visible); err != nil {
+	return f, in.conditions(ctx, q, a, &f, visible)
+}
+
+func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in IssueFilter) (IssueList, error) {
+	out := IssueList{Items: []Issue{}}
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return out, err
+	}
+	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+	if err != nil {
+		return out, err
+	}
+	order, err := issueOrder(in.Sort, in.Order)
+	if err != nil {
+		return out, err
+	}
+	f, err := in.where(ctx, q, a, visible)
+	if err != nil {
 		return out, err
 	}
 

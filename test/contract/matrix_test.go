@@ -467,7 +467,10 @@ var cases = map[string]func(x *env) request{
 	"PATCH /filters/{id}": func(x *env) request {
 		return request{path: "/filters/" + x.filter(), body: obj{"name": "Renamed " + letters(6)}}
 	},
-	"DELETE /filters/{id}": func(x *env) request { return get("/filters/" + x.filter()) },
+	"DELETE /filters/{id}":                func(x *env) request { return get("/filters/" + x.filter()) },
+	"GET /workspaces/{id}/pinned-filters": func(x *env) request { return get(x.wsPath() + "/pinned-filters") },
+	"PUT /filters/{id}/pin":               func(x *env) request { return request{path: "/filters/" + x.filter() + "/pin", body: obj{}} },
+	"DELETE /filters/{id}/pin":            func(x *env) request { return get("/filters/" + x.filter() + "/pin") },
 
 	"GET /workspaces/{id}/spaces": func(x *env) request { return get(x.wsPath() + "/spaces") },
 	"GET /spaces/{id}/pages": func(x *env) request {

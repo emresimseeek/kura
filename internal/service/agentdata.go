@@ -139,14 +139,6 @@ func selectQuestions(ctx context.Context, q *store.Q, rest string, args ...any) 
 	return out, err
 }
 
-// PinnedFilter is a saved filter in the sidebar of a person.
-type PinnedFilter struct {
-	UserID    string `db:"user_id" json:"-"`
-	FilterID  string `db:"filter_id" json:"filter_id"`
-	Rank      string `db:"rank" json:"rank"`
-	CreatedAt int64  `db:"created_at" json:"-"`
-}
-
 // SystemNotice tells an administrator about the installation. It stands in the
 // inbox but belongs to no workspace.
 type SystemNotice struct {

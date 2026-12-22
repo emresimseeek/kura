@@ -112,4 +112,16 @@ func registerPlanning(r *router) {
 	action(r, "DELETE", "/filters/{id}", "Delete a saved filter", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.DeleteFilter(ctx, a, in.ID)
 	})
+	route(r, "GET", "/workspaces/{id}/pinned-filters", "List your pinned filters", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.PinnedFilter, error) {
+		return r.s.PinnedFilters(ctx, a, in.ID)
+	})
+	action(r, "PUT", "/filters/{id}/pin", "Pin a saved filter", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.PinInput
+	}) error {
+		return r.s.PinFilter(ctx, a, in.ID, in.Body)
+	})
+	action(r, "DELETE", "/filters/{id}/pin", "Unpin a saved filter", func(ctx context.Context, a service.Actor, in *IDPath) error {
+		return r.s.UnpinFilter(ctx, a, in.ID)
+	})
 }

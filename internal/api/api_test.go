@@ -307,7 +307,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("a viewer", func() {
 			for _, ep := range all {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
-					strings.HasSuffix(ep.path, "/watch") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" {
+					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" {
 					continue
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
@@ -328,7 +328,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		})
 		w.unchanged("a key without delete", func() {
 			for _, ep := range all {
-				if ep.method != "DELETE" || strings.HasSuffix(ep.path, "/watch") || ep.path == "/pages/{id}/issues/{issue}" {
+				if ep.method != "DELETE" || strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || ep.path == "/pages/{id}/issues/{issue}" {
 					continue
 				}
 				if status, body := w.call(ep, write); status != 403 && status != 404 {
