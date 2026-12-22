@@ -357,6 +357,9 @@ func (f *Fake) asApp(r *http.Request, a *App, parts []string) answer {
 }
 
 func (f *Fake) asReader(r *http.Request, g *grant, repo *Repo, rest []string) answer {
+	if out, known := f.aboutIssues(r, repo, rest); known {
+		return out
+	}
 	switch {
 	case len(rest) == 0:
 		return ok(repo.json())
@@ -462,7 +465,7 @@ func ownerJSON(login string) map[string]any {
 }
 
 func (r *Repo) json() map[string]any {
-	return map[string]any{"id": r.id, "name": r.name[strings.IndexByte(r.name, '/')+1:], "full_name": r.name, "private": r.private, "archived": false,
+	return map[string]any{"id": r.id, "name": r.name[strings.IndexByte(r.name, '/')+1:], "full_name": r.name, "private": r.private, "archived": false, "has_issues": !r.noIssues,
 		"default_branch": "main", "html_url": github.RepoURL(r.name), "owner": ownerJSON(r.owner())}
 }
 

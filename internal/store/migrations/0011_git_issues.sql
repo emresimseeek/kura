@@ -1,0 +1,129 @@
+-- Issues of a repository that a project takes over once and then follows, and what
+-- the standard of a type asks for before an issue is done. Nothing is written back.
+
+-- A repository gives its issues to one project, a project can have those of several.
+ALTER TABLE project_repos ADD COLUMN follows_issues BOOLEAN NOT NULL DEFAULT FALSE;
+-- Issues that were opened before this come only when they were chosen.
+ALTER TABLE project_repos ADD COLUMN issues_from BIGINT;
+-- JSON: which issues from before were chosen, and which labels may be made for them.
+ALTER TABLE project_repos ADD COLUMN issues_choice TEXT NOT NULL DEFAULT '{}';
+-- How far they are taken over, of how many.
+ALTER TABLE project_repos ADD COLUMN issues_past TEXT NOT NULL DEFAULT 'off' CHECK (issues_past IN ('off', 'waiting', 'running', 'done'));
+ALTER TABLE project_repos ADD COLUMN issues_done BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE project_repos ADD COLUMN issues_total BIGINT NOT NULL DEFAULT 0;
+-- Issues and comments that changed before this are known.
+ALTER TABLE project_repos ADD COLUMN issues_until BIGINT;
+ALTER TABLE project_repos ADD COLUMN comments_until BIGINT;
+-- When the complete list was read, which finds what is gone.
+ALTER TABLE project_repos ADD COLUMN issues_listed_at BIGINT;
+CREATE UNIQUE INDEX project_repos_issues ON project_repos (repo_id) WHERE enabled AND follows_issues;
+
+-- Who may write to a repository, as GitHub said last. Only their texts arrive without
+-- a look by a person.
+CREATE TABLE git_people (
+  repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
+  external_id BIGINT NOT NULL,
+  login TEXT NOT NULL,
+  writes BOOLEAN NOT NULL,
+  checked_at BIGINT NOT NULL,
+  PRIMARY KEY (repo_id, external_id)
+);
+
+-- An issue at GitHub. What strangers wrote stays in this table and the next one until a
+-- person accepts it, so that no list, search, export, history or tool can show it.
+CREATE TABLE git_issues (
+  id TEXT PRIMARY KEY,
+  project_repo_id TEXT NOT NULL REFERENCES project_repos (id) ON DELETE CASCADE,
+  external_id BIGINT NOT NULL,
+  number BIGINT NOT NULL,
+  url TEXT NOT NULL,
+  -- waiting for a person, or what became of it.
+  place TEXT NOT NULL CHECK (place IN ('waiting', 'taken', 'declined', 'duplicate')),
+  -- What it became here. Null for a taken one says that the issue was deleted here,
+  -- and the row keeps it from coming back.
+  issue_id TEXT REFERENCES issues (id) ON DELETE SET NULL,
+  -- The issue here that already says the same.
+  duplicate_of TEXT REFERENCES issues (id) ON DELETE SET NULL,
+  -- False once somebody cut the issue here from the one at GitHub.
+  follows BOOLEAN NOT NULL DEFAULT TRUE,
+  -- As they are at GitHub now, whoever wrote them.
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  -- Raised when one of the two changes, and which one was let in. A higher revision
+  -- of a stranger's issue waits.
+  revision BIGINT NOT NULL DEFAULT 1,
+  accepted_revision BIGINT,
+  -- Whose title and text the issue here has. Once somebody changed them here they stay.
+  title_from TEXT NOT NULL DEFAULT 'github' CHECK (title_from IN ('github', 'own')),
+  text_from TEXT NOT NULL DEFAULT 'github' CHECK (text_from IN ('github', 'own')),
+  -- The name at GitHub, and its number unless the account is gone.
+  author TEXT NOT NULL DEFAULT '',
+  author_external_id BIGINT,
+  bot BOOLEAN NOT NULL DEFAULT FALSE,
+  -- From somebody who may not write to the repository.
+  outside BOOLEAN NOT NULL,
+  -- A JSON list of names, as they were carried over last.
+  labels TEXT NOT NULL DEFAULT '[]',
+  milestone TEXT NOT NULL DEFAULT '',
+  -- The number of the issue above it in the same repository.
+  parent_number BIGINT,
+  state TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+  -- completed, not_planned or duplicate, or empty.
+  state_reason TEXT NOT NULL DEFAULT '',
+  closed_at BIGINT,
+  -- The state that was carried over last, so that nothing is tried twice, and why the
+  -- rules of the project refused it.
+  state_used TEXT CHECK (state_used IN ('open', 'closed')),
+  refused TEXT,
+  -- hidden is one that is not there and may be deleted or moved out of sight.
+  gone TEXT CHECK (gone IN ('deleted', 'moved', 'hidden')),
+  gone_at BIGINT,
+  -- Something says that it may be gone, so the next round asks for it alone.
+  look BOOLEAN NOT NULL DEFAULT FALSE,
+  -- When all its comments were read. Null while they are still to come.
+  comments_read_at BIGINT,
+  decided_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  decided_at BIGINT,
+  changed_at BIGINT NOT NULL,
+  -- When it was opened at GitHub.
+  created_at BIGINT NOT NULL,
+  UNIQUE (project_repo_id, external_id),
+  CHECK (place = 'taken' OR issue_id IS NULL),
+  CHECK (place = 'duplicate' OR duplicate_of IS NULL)
+);
+CREATE INDEX git_issues_number ON git_issues (project_repo_id, number);
+CREATE UNIQUE INDEX git_issues_issue ON git_issues (issue_id) WHERE issue_id IS NOT NULL;
+CREATE INDEX git_issues_duplicate ON git_issues (duplicate_of) WHERE duplicate_of IS NOT NULL;
+CREATE INDEX git_issues_waiting ON git_issues (project_repo_id, created_at) WHERE place = 'waiting';
+
+CREATE TABLE git_comments (
+  id TEXT PRIMARY KEY,
+  git_issue_id TEXT NOT NULL REFERENCES git_issues (id) ON DELETE CASCADE,
+  external_id BIGINT NOT NULL,
+  url TEXT NOT NULL,
+  place TEXT NOT NULL CHECK (place IN ('waiting', 'taken', 'declined')),
+  -- As issue_id in git_issues.
+  comment_id TEXT REFERENCES comments (id) ON DELETE SET NULL,
+  -- The text that waits: a new comment, or a later version of one that was taken.
+  -- Null when none does, because the text is in comments then.
+  waiting_body TEXT,
+  -- Raised with every other text.
+  revision BIGINT NOT NULL DEFAULT 1,
+  author TEXT NOT NULL DEFAULT '',
+  author_external_id BIGINT,
+  bot BOOLEAN NOT NULL DEFAULT FALSE,
+  outside BOOLEAN NOT NULL,
+  decided_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  decided_at BIGINT,
+  changed_at BIGINT NOT NULL,
+  created_at BIGINT NOT NULL,
+  UNIQUE (git_issue_id, external_id),
+  CHECK (place = 'taken' OR comment_id IS NULL),
+  CHECK (place <> 'waiting' OR waiting_body IS NOT NULL)
+);
+CREATE INDEX git_comments_comment ON git_comments (comment_id) WHERE comment_id IS NOT NULL;
+CREATE INDEX git_comments_waiting ON git_comments (git_issue_id, created_at) WHERE waiting_body IS NOT NULL;
+
+-- A JSON list of what an issue of the type needs before it is done: checked, boxes,
+-- code, other.
+ALTER TABLE issue_standards ADD COLUMN done_rules TEXT NOT NULL DEFAULT '[]';

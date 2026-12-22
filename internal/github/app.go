@@ -24,8 +24,9 @@ var Permissions = map[string]string{
 	"metadata": "read", "contents": "read", "pull_requests": "read", "checks": "read", "statuses": "read", "issues": "read",
 }
 
-// Events are the messages an app asks for.
-var Events = []string{"release", "create", "push", "pull_request", "check_suite"}
+// Events are the messages an app asks for. One that was made with fewer goes on without
+// the others, and what they are about is found a few minutes later.
+var Events = []string{"release", "create", "push", "pull_request", "check_suite", "issues", "issue_comment"}
 
 // ManifestInput is what a new app is made of. Its rights and messages are fixed.
 type ManifestInput struct {

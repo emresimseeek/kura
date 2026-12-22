@@ -1,5 +1,5 @@
 // Package github reads repositories at GitHub: releases, tags, pull requests,
-// commits and build results. It never writes there, apart from the two calls
+// commits, build results and issues. It never writes there, apart from the two calls
 // that an app needs to sign in.
 package github
 

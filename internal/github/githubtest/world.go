@@ -318,6 +318,14 @@ type Repo struct {
 	commits  map[string]*commit
 	pulls    map[int64]*pull
 	releases []*release
+
+	issues     map[int64]*issue
+	comments   []*comment
+	labels     map[string]string
+	milestones []*milestone
+	// rights are what somebody may do, by name.
+	rights   map[string]string
+	noIssues bool
 }
 
 // NewRepo makes a repository such as nova-works/rocket.
@@ -325,7 +333,8 @@ func (f *Fake) NewRepo(name string, private bool) *Repo {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r := &Repo{f: f, id: f.id(), name: name, private: private, branches: map[string]string{}, tags: map[string]string{},
-		commits: map[string]*commit{}, pulls: map[int64]*pull{}}
+		commits: map[string]*commit{}, pulls: map[int64]*pull{},
+		issues: map[int64]*issue{}, labels: map[string]string{}, rights: map[string]string{"ada": "write"}}
 	r.branches["main"] = r.commit("First commit", "ada", nil).sha
 	f.repos = append(f.repos, r)
 	return r

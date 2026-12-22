@@ -17,6 +17,8 @@ type Repo struct {
 	Archived      bool   `json:"archived"`
 	DefaultBranch string `json:"default_branch"`
 	URL           string `json:"html_url"`
+	// HasIssues is false when its issues are switched off.
+	HasIssues bool `json:"has_issues"`
 }
 
 // Release is a release or a draft.

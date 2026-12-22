@@ -42,6 +42,9 @@ type Message struct {
 	Installation int64
 	// Repo is the repository, or 0.
 	Repo int64
+	// Issue is the number of the issue that the events issues and issue_comment are about,
+	// or 0. One that was deleted or moved is in no list, so it has to be asked for.
+	Issue int64
 	// Release is set for the event release. Its text counts only for a draft that the
 	// lists of GitHub do not show.
 	Release *Release
@@ -67,6 +70,10 @@ func ParseMessage(event string, body []byte) (Message, error) {
 			ID int64 `json:"id"`
 		} `json:"repository"`
 		Release *Release `json:"release"`
+		Issue   *struct {
+			Number int64     `json:"number"`
+			Pull   *struct{} `json:"pull_request"`
+		} `json:"issue"`
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
 		return Message{}, &Error{Kind: Refused, Message: "the message cannot be read"}
@@ -80,6 +87,9 @@ func ParseMessage(event string, body []byte) (Message, error) {
 	}
 	if event == "release" {
 		out.Release = in.Release
+	}
+	if (event == "issues" || event == "issue_comment") && in.Issue != nil && in.Issue.Pull == nil {
+		out.Issue = in.Issue.Number
 	}
 	return out, nil
 }
