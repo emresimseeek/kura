@@ -786,6 +786,8 @@ export interface IssueDetail extends Issue {
   plan: Question | null;
   /** The run that goes on. */
   run: AgentRun | null;
+  /** How often agents worked on it, the present time too. */
+  run_count: number;
   /** Who stopped the agent. null unless its state is "stopped". */
   stop: AgentStop | null;
   /** The issue at GitHub that this one came from. null for one that was made here. */
@@ -1766,7 +1768,7 @@ export interface Need {
   /** When it began to wait. */
   since: number;
   issue: Issue;
-  /** Only with the reason "question". */
+  /** Only with the reasons "question" and "plan". */
   question: Question | null;
 }
 

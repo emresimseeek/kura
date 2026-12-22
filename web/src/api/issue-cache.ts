@@ -169,6 +169,10 @@ export function patchFromAnswer(answer: Issue | IssueDetail): Patch {
     handover,
     handover_count,
     question,
+    plan,
+    run,
+    run_count,
+    stop,
     ...issue
   } = answer;
   const detail = {
@@ -186,6 +190,10 @@ export function patchFromAnswer(answer: Issue | IssueDetail): Patch {
     handover,
     handover_count,
     question,
+    plan,
+    run,
+    run_count,
+    stop,
   };
   return { id: answer.id, issue, detail };
 }

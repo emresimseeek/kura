@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { limits } from "@/api/limits";
-import { useUpdateProject } from "@/api/projects";
+import { useSaveIssueType, useUpdateProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
+import { Section } from "@/components/layout";
 import { TextAreaField } from "@/components/text-field";
 import { useProject } from "@/features/shell";
 import { t } from "@/i18n";
@@ -26,8 +27,31 @@ export default function ProjectAgentsRoute() {
         disabled={locked || update.isPending}
         onChange={(agent_approval) => update.mutate({ agent_approval })}
       />
+      <PlanFirst project={project} locked={locked} />
       <QuietAgents project={project} locked={locked} />
     </SettingsPage>
+  );
+}
+
+/** For which types an agent needs an approved plan before it can finish an issue. */
+function PlanFirst({ project, locked }: { project: ProjectDetail; locked: boolean }) {
+  const save = useSaveIssueType(project.id);
+  return (
+    <Section title={t("settings.planFirst.title")} description={t("settings.planFirst.hint")}>
+      <div className="grid gap-4 pt-2">
+        {project.types
+          .filter((type) => type.level !== "subtask")
+          .map((type) => (
+            <SwitchRow
+              key={type.id}
+              label={type.name}
+              checked={type.plan_first_at !== null}
+              disabled={locked || save.isPending}
+              onChange={(plan_first) => save.mutate({ id: type.id, plan_first })}
+            />
+          ))}
+      </div>
+    </Section>
   );
 }
 

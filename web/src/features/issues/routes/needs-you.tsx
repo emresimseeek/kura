@@ -1,6 +1,6 @@
 import { useSearch } from "@tanstack/react-router";
 import { Hand } from "lucide-react";
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { useFindUser } from "@/api/members";
 import { useNeedsYou } from "@/api/needs-you";
 import { useProjects } from "@/api/projects";
@@ -18,6 +18,7 @@ import { creditName } from "@/lib/credit";
 import { formatNumber, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { AgentActions } from "../detail/agent-actions";
+import { PlanDecision, PlanText } from "../detail/plan";
 import { Answers } from "../detail/question";
 import { Controls, PanelLink } from "../marks";
 import { needRowClass, touchRowClass } from "../measures";
@@ -26,10 +27,10 @@ import { useIssueKeys } from "../selection";
 import { NeedsYouSkeleton } from "../skeletons";
 
 /** In the order of the server, which puts what holds up work first. */
-const groups: { name: "question" | "approval" | "stopped" | "status"; of: NeedReason[] }[] = [
+const groups: { name: "question" | "approval" | "idle" | "status"; of: NeedReason[] }[] = [
   { name: "question", of: ["question"] },
-  { name: "approval", of: ["approval"] },
-  { name: "stopped", of: ["not_started", "quiet"] },
+  { name: "approval", of: ["plan", "approval"] },
+  { name: "idle", of: ["not_started", "quiet"] },
   { name: "status", of: ["status"] },
 ];
 
@@ -125,7 +126,7 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
             )}
           </p>
         </div>
-        {reason !== "question" && (
+        {!question && (
           <Controls
             className={cn(
               "gap-2",
@@ -147,13 +148,22 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
       {question && (
         // Its text can be selected, so the link lies below it.
         <div className="relative z-10 ml-6 grid max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-3 px-(--gutter) pt-1 pb-4">
-          <div className="font-medium">
-            <Markdown value={question.body} workspaceId={workspace.id} />
-          </div>
-          {question.explanation && (
-            <Markdown value={question.explanation} workspaceId={workspace.id} />
+          {reason === "plan" ? (
+            <Fragment key={question.id}>
+              <PlanText text={question.body} workspaceId={workspace.id} />
+              <PlanDecision plan={question} onSend={settle} />
+            </Fragment>
+          ) : (
+            <>
+              <div className="font-medium">
+                <Markdown value={question.body} workspaceId={workspace.id} />
+              </div>
+              {question.explanation && (
+                <Markdown value={question.explanation} workspaceId={workspace.id} />
+              )}
+              <Answers key={question.id} question={question} onSend={settle} />
+            </>
           )}
-          <Answers key={question.id} question={question} onSend={settle} />
         </div>
       )}
     </li>
@@ -170,7 +180,8 @@ function About({ need: { reason, issue, question } }: { need: Need }) {
   const text = () => {
     switch (reason) {
       case "question":
-        return t("issues.needs.question", {
+      case "plan":
+        return t(`issues.needs.${reason}`, {
           name: creditName(findUser(question?.asked_by), question?.imported_name ?? null),
         });
       case "quiet":

@@ -52,6 +52,26 @@ export function formatDateTime(timestamp: number): string {
   });
 }
 
+const clock = { hour: "2-digit", minute: "2-digit" } as const;
+
+/** The day too, unless it is today, and the year unless it is this one. */
+function clockOptions(timestamp: number, now: number): Intl.DateTimeFormatOptions {
+  const [date, today] = [new Date(timestamp), new Date(now)];
+  if (date.toDateString() === today.toDateString()) return clock;
+  const year = date.getFullYear() === today.getFullYear() ? undefined : "numeric";
+  return { day: "numeric", month: "short", year, ...clock };
+}
+
+/** "14:20" for today, otherwise "3 Mar, 14:20". */
+export function formatClockTime(timestamp: number, now = Date.now()): string {
+  return new Date(timestamp).toLocaleString(getLocale(), clockOptions(timestamp, now));
+}
+
+/** "14:02 – 14:40", with the day where it is not today. */
+export function formatSpan(start: number, end: number, now = Date.now()): string {
+  return new Intl.DateTimeFormat(getLocale(), clockOptions(start, now)).formatRange(start, end);
+}
+
 export function formatNumber(value: number): string {
   return value.toLocaleString(getLocale());
 }

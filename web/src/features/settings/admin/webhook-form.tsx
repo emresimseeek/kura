@@ -6,8 +6,13 @@ import { lastWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { CheckRow, CopyField, DoneFooter, Form, SelectField } from "../components/form";
 
-/** What a webhook that wakes one agent can ask for. */
-const agentKinds: readonly AgentWebhookKind[] = ["agent.assigned", "mentioned", "comment.created"];
+/** What a webhook for one agent can ask for. A stop is the only one that does not wake it. */
+const agentKinds: readonly AgentWebhookKind[] = [
+  "agent.assigned",
+  "mentioned",
+  "comment.created",
+  "agent.stopped",
+];
 const kinds: readonly WebhookKind[] = [
   "agent.assigned",
   "agent.approval_needed",

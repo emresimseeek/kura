@@ -21,9 +21,14 @@ function subscribe(listener: () => void) {
 
 const currentMinute = () => Math.floor(Date.now() / minute);
 
+/** Draws the component again every minute, for a text that counts with the clock. */
+export function useMinute() {
+  useSyncExternalStore(subscribe, currentMinute);
+}
+
 /** "5 min. ago", with the exact time on hover. */
 export function RelativeTime({ value, className }: { value: number; className?: string }) {
-  useSyncExternalStore(subscribe, currentMinute);
+  useMinute();
   return (
     <time
       dateTime={new Date(value).toISOString()}

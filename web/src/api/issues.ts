@@ -345,6 +345,7 @@ function fromLists(
     question: null,
     plan: null,
     run: null,
+    run_count: 0,
     stop: null,
     github: null,
     ...found,

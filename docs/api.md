@@ -698,7 +698,7 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
-  question: Question|null, plan: Question|null, run: AgentRun|null, stop: {by: id|null, at: time, handover: boolean}|null,
+  question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, stop: {by: id|null, at: time, handover: boolean}|null,
   github: IssueGitHub|null}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
@@ -834,7 +834,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   - An issue assigned to an agent whose work is paused is `stopped` at once, unless its owner has to approve first. That sends no
     `agent.stopped` to webhooks, because nothing had begun. Until its owner lets it work again, approve and `resend` are 409 `agent_paused`.
   - Kura refuses what an agent writes. It cannot end the program.
-- `runs` are the newest 50 times that an agent worked on the issue, and `run` the one that goes on. Kura makes them from what it sees: a run begins with
+- `runs` are the newest 50 times that an agent worked on the issue, and `run` the one that goes on. `run_count` counts all. Kura makes them from what it sees: a run begins with
   the first change of the agent and ends when the issue is finished (`done`), waits for a person (`review`), is given back, taken
   back or stopped, or when another session or agent takes it (`replaced`). A quiet run goes on. Two sessions with the same key are one run.
   The agent that has the issue can say in `line`, one line of up to 200 characters, what it is doing, and its program in `url`

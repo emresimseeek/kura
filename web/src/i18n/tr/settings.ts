@@ -240,7 +240,13 @@ export const settings: Translation<typeof english> = {
   "agents.whereIn": "Workspace'lere göre agent'lar ve API key'leri:",
   "agents.removeHint": "Key'leri çalışmayı bırakır ve bitirmediği issue'lar yeniden boşa çıkar.",
   "agents.stopAll": "Tüm işleri durdur",
+  "agents.stopAllTitle": "{name} için tüm işler durdurulsun mu?",
+  "agents.stopAllCount": "Bu agent'ın {count} issue'su durdurulur.",
+  "agents.stopAllHint":
+    "Bu, tüm workspace'lerde bu hesabın her oturumu için geçerlidir. Yeniden izin verene kadar Kura'da hiçbir şeyi değiştiremez.",
   "agents.resume": "Yeniden çalışmasına izin ver",
+  "agents.resumeTitle": "{name} yeniden çalışsın mı?",
+  "agents.resumeHint": "Tüm workspace'lerde yeniden issue alabilir ve değiştirebilir.",
   "agents.startIssues": "Durdurulan {count} issue'sunu da yeniden başlat",
   "labels.create": "Label oluştur",
   "labels.save": "Label'ı kaydet",
@@ -271,7 +277,8 @@ export const settings: Translation<typeof english> = {
   "quiet.takeBackHint": "{time} ses çıkmazsa issue kimsede kalmaz ve yeniden başlamaya hazır olur.",
   "quiet.takeBackOff": "Yalnızca agent'lar sessiz sayılabiliyorsa kullanılabilir.",
   "planFirst.title": "Önce plan",
-  "planFirst.hint": "Kura status'u bekletir, programı değil.",
+  "planFirst.hint":
+    "Agent önce bir plan sunar ve biri planı onaylamadan issue'yu kontrole gönderemez ya da bitiremez. Kura status'u bekletir, programı değil.",
   "project.archive": "Projeyi arşivle",
   "project.unarchive": "Arşivden çıkar",
   "project.archiveHint": "Arşivlenmiş proje salt okunurdur.",
@@ -482,7 +489,7 @@ export const settings: Translation<typeof english> = {
   "webhooks.agent": "Agent",
   "webhooks.events": "Olaylar",
   "webhooks.wakes":
-    "Agent seçiliyken yalnızca bu agent'ın işe başlamasını gerektiren olaylar gönderilir.",
+    "Agent seçiliyken yalnızca bu agent'ın işe başlamasını gerektiren olaylar ve durdurulduğu gönderilir.",
   "webhooks.event.webhook.test": "Deneme",
   "webhooks.event.agent.assigned": "Agent atandı",
   "webhooks.event.agent.approval_needed": "Agent onay bekliyor",

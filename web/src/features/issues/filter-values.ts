@@ -54,6 +54,7 @@ export const agentStates: readonly AgentState[] = [
   "waiting",
   "quiet",
   "not_started",
+  "stopped",
 ];
 
 /** Splits a text at its commas. One that belongs to a value is written "\\,". */

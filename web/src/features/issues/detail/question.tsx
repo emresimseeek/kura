@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
 import { touchAnswerClass } from "../measures";
 
-const cardClass = "grid grid-cols-1 gap-3 rounded-lg border bg-muted/50 p-3";
+export const cardClass = "grid grid-cols-1 gap-3 rounded-lg border bg-muted/50 p-3";
 
 /** What the agent of an issue asks. It waits until a person answers here. */
 export function OpenQuestion({

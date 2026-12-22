@@ -94,6 +94,8 @@ type IssueDetail struct {
 	Plan *Question `json:"plan" doc:"The newest plan, also when a question came after it"`
 	// Run is the one that goes on.
 	Run *AgentRun `json:"run" doc:"The present run of the agent. null when none works on it"`
+	// RunCount counts all runs, the present one too.
+	RunCount int `json:"run_count"`
 	// Stop tells who stopped the agent.
 	Stop *AgentStop `json:"stop" doc:"Who stopped the agent. null unless agent_state is stopped"`
 	// GitHub is where the issue came from.
@@ -402,13 +404,15 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		Watching  bool  `db:"watching"`
 		Seconds   int64 `db:"seconds"`
 		Handovers int   `db:"handovers"`
+		Runs      int   `db:"runs"`
 	}
 	if err := q.Get(ctx, &row, `SELECT EXISTS (SELECT 1 FROM watchers WHERE issue_id = ? AND user_id = ?) AS watching,
 		(SELECT COALESCE(SUM(seconds), 0) FROM time_entries WHERE issue_id = ?) AS seconds,
-		(SELECT COUNT(*) FROM handovers WHERE issue_id = ?) AS handovers`, is.ID, a.UserID, is.ID, is.ID); err != nil {
+		(SELECT COUNT(*) FROM handovers WHERE issue_id = ?) AS handovers,
+		(SELECT COUNT(*) FROM agent_runs WHERE issue_id = ?) AS runs`, is.ID, a.UserID, is.ID, is.ID, is.ID); err != nil {
 		return d, err
 	}
-	d.Watching, d.SecondsSpent, d.HandoverCount = row.Watching, row.Seconds, row.Handovers
+	d.Watching, d.SecondsSpent, d.HandoverCount, d.RunCount = row.Watching, row.Seconds, row.Handovers, row.Runs
 	if d.HandoverCount > 0 {
 		var newest Handover
 		if err := q.Get(ctx, &newest, `SELECT `+handoverColumns+` FROM handovers WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID); err != nil {

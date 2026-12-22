@@ -1,4 +1,4 @@
-import { Bot, KeyRound, Pencil, Trash2 } from "lucide-react";
+import { Bot, CircleStop, KeyRound, Pencil, Play, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount, useApiKeys } from "@/api/account";
 import {
@@ -19,6 +19,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdow
 import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { PauseDialog, ResumeDialog } from "../components/agent-pause";
 import { KeyTable } from "../components/api-keys";
 import { Form, Modal } from "../components/form";
 import { NewKeyDialog } from "../components/key-form";
@@ -37,6 +38,8 @@ export default function WorkspaceAgentsRoute() {
   const [naming, setNaming] = useState<Member | "new" | null>(null);
   const [keyFor, setKeyFor] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
+  const [pausing, setPausing] = useState<Member | null>(null);
+  const [resuming, setResuming] = useState<Member | null>(null);
   const access = useWorkspaceAccess(workspace);
   const owners = useKeyOwners();
   const allKeys = useApiKeys().data;
@@ -80,7 +83,9 @@ export default function WorkspaceAgentsRoute() {
                   <UserAvatar user={member.user} size="sm" decorative />
                   <RowText
                     title={member.user.name}
-                    meta={[owner, held].filter(Boolean).join(" · ")}
+                    meta={[owner, held, member.user.paused_at !== null && t("issues.agent.stopped")]
+                      .filter(Boolean)
+                      .join(" · ")}
                   />
                   {manage ? (
                     <Actions className="text-muted-foreground">
@@ -114,6 +119,17 @@ export default function WorkspaceAgentsRoute() {
                               <Pencil aria-hidden="true" />
                               {t("settings.rename")}
                             </DropdownMenuItem>
+                            {member.user.paused_at === null ? (
+                              <DropdownMenuItem onSelect={() => setPausing(member)}>
+                                <CircleStop aria-hidden="true" />
+                                {t("settings.agents.stopAll")}
+                              </DropdownMenuItem>
+                            ) : (
+                              <DropdownMenuItem onSelect={() => setResuming(member)}>
+                                <Play aria-hidden="true" />
+                                {t("settings.agents.resume")}
+                              </DropdownMenuItem>
+                            )}
                             <DropdownMenuSeparator />
                           </>
                         )}
@@ -167,6 +183,8 @@ export default function WorkspaceAgentsRoute() {
         confirmLabel={t("settings.remove")}
         onConfirm={() => remove.mutateAsync(removing?.user.id ?? "")}
       />
+      <PauseDialog agent={pausing?.user ?? null} onClose={() => setPausing(null)} />
+      <ResumeDialog agent={resuming?.user ?? null} onClose={() => setResuming(null)} />
     </SettingsPage>
   );
 }

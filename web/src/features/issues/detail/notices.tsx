@@ -5,11 +5,14 @@ import { useRestoreIssue, useUpdateIssue } from "@/api/issues";
 import { useMembers } from "@/api/members";
 import { canWriteProject } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
+import { useMinute } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { formatRelative } from "@/lib/format";
+import { formatClockTime, formatRelative } from "@/lib/format";
+import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
 import { AgentActions } from "./agent-actions";
+import { OpenPlan } from "./plan";
 import { OpenQuestion, OpenQuestionSkeleton } from "./question";
 
 function Notice({ icon, children }: { icon: ReactNode; children: ReactNode }) {
@@ -73,7 +76,11 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
         </Notice>
       )}
       {issue.question?.state === "open" ? (
-        <OpenQuestion question={issue.question} lookup={lookup} writable={writable} />
+        issue.question.kind === "plan" ? (
+          <OpenPlan plan={issue.question} lookup={lookup} writable={writable} />
+        ) : (
+          <OpenQuestion question={issue.question} lookup={lookup} writable={writable} />
+        )
       ) : issue.agent_state === "waiting" && !complete ? (
         <OpenQuestionSkeleton />
       ) : (
@@ -95,18 +102,47 @@ function AgentNotice({
   const name = agent?.name ?? t("common.agent");
   const isOwner = agent?.owner_id === account.id;
   const owner = lookup.user(agent?.owner_id ?? null)?.name ?? t("common.unknownUser");
+  useMinute();
   if (!state) return null;
+
+  const { run, stop } = issue;
+  const text = () => {
+    const seconds = run ? (Date.now() - run.started_at) / 1000 : 0;
+    if (state === "needs_approval" && !isOwner) {
+      return t("issues.agent.waitsFor", { name, owner });
+    }
+    if (state === "stopped" && stop) {
+      return t(stop.handover ? "issues.agent.stoppedLeft" : "issues.agent.stoppedBy", {
+        name: lookup.user(stop.by)?.name ?? t("common.unknownUser"),
+        time: formatClockTime(stop.at),
+      });
+    }
+    if (state === "working" && seconds >= 60) {
+      return t("issues.agent.workingFor", { name, time: formatElapsed(seconds) });
+    }
+    return t(`issues.agent.about.${state}`, {
+      name,
+      when: formatRelative(issue.agent_seen_at ?? issue.updated_at),
+    });
+  };
 
   return (
     <Notice icon={<Bot aria-hidden="true" />}>
-      <p className="min-w-0 flex-1 basis-44">
-        {state === "needs_approval" && !isOwner
-          ? t("issues.agent.waitsFor", { name, owner })
-          : t(`issues.agent.about.${state}`, {
-              name,
-              when: formatRelative(issue.agent_seen_at ?? issue.updated_at),
-            })}
-      </p>
+      <div className="min-w-0 flex-1 basis-44">
+        <p>{text()}</p>
+        {run?.line && run.line_at !== null && (state === "working" || state === "quiet") && (
+          // The words of a program, so they stand as a quotation with their time.
+          <p className="text-muted-foreground wrap-anywhere">
+            {`“${run.line}” `}
+            <time
+              dateTime={new Date(run.line_at).toISOString()}
+              className="whitespace-nowrap text-xs tabular-nums"
+            >
+              {formatClockTime(run.line_at)}
+            </time>
+          </p>
+        )}
+      </div>
       {(state === "needs_approval" ? isOwner : writable) && (
         // Together they go below the text where there is no room beside it.
         <div className="ms-auto flex gap-2 empty:hidden">

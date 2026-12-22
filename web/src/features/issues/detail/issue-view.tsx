@@ -17,7 +17,9 @@ import { useHandoverPart } from "./handover";
 import { History } from "./history";
 import { Notices } from "./notices";
 import { SurfaceContext } from "./parts";
+import { DecidedPlan } from "./plan";
 import { Properties } from "./properties";
+import { Runs } from "./runs";
 import {
   useFilesPart,
   useLinkedIssuesPart,
@@ -161,6 +163,10 @@ function Rest({
     <>
       <DescriptionField issue={issue} texts={texts} editable={editable} workspaceId={workspaceId} />
       <Parts issue={issue} project={project} lookup={lookup} editable={editable} />
+      {issue.plan?.state === "answered" && (
+        // A newer plan starts folded.
+        <DecidedPlan key={issue.plan.id} plan={issue.plan} lookup={lookup} />
+      )}
       <Tabs defaultValue="comments" className="gap-3">
         {/* Stays in view above a long discussion. */}
         <div className="sticky top-0 z-10 bg-background">
@@ -174,6 +180,14 @@ function Rest({
               )}
             </TabsTrigger>
             <TabsTrigger value="history">{t("issues.history.title")}</TabsTrigger>
+            {issue.run_count > 0 && (
+              <TabsTrigger value="runs">
+                {t("issues.runs.title")}
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {formatNumber(issue.run_count)}
+                </span>
+              </TabsTrigger>
+            )}
           </TabsList>
         </div>
         <TabsContent value="comments">
@@ -186,6 +200,9 @@ function Rest({
         </TabsContent>
         <TabsContent value="history">
           <History issue={issue} project={project} lookup={lookup} />
+        </TabsContent>
+        <TabsContent value="runs">
+          <Runs issue={issue} lookup={lookup} />
         </TabsContent>
       </Tabs>
     </>

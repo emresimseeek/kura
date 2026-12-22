@@ -235,7 +235,16 @@ export const settings = {
   "agents.whereIn": "Agents and their API keys, by workspace:",
   "agents.removeHint": "Its keys stop working, and issues it had not finished are free again.",
   "agents.stopAll": "Stop all work",
+  "agents.stopAllTitle": "Stop all work of {name}?",
+  "agents.stopAllCount": {
+    one: "{count} issue of this agent is stopped.",
+    other: "{count} issues of this agent are stopped.",
+  },
+  "agents.stopAllHint":
+    "This holds for every session of this account, in all workspaces. Until you let it work again, it can change nothing in Kura.",
   "agents.resume": "Let it work again",
+  "agents.resumeTitle": "Let {name} work again?",
+  "agents.resumeHint": "It can take and change issues again, in all workspaces.",
   "agents.startIssues": {
     one: "Also start its {count} stopped issue again",
     other: "Also start its {count} stopped issues again",
@@ -271,7 +280,8 @@ export const settings = {
     "After {time} without a sign of life the issue has no assignee any more and is ready to start.",
   "quiet.takeBackOff": "Only possible when agents can count as quiet.",
   "planFirst.title": "Plan first",
-  "planFirst.hint": "Kura holds back the status, not the program.",
+  "planFirst.hint":
+    "An agent then hands in a plan, and cannot send the issue to review or finish it before a person has approved the plan. Kura holds back the status, not the program.",
   "project.archive": "Archive project",
   "project.unarchive": "Restore from archive",
   "project.archiveHint": "An archived project is read-only.",
@@ -483,7 +493,8 @@ export const settings = {
   "webhooks.anyAgent": "Any agent",
   "webhooks.agent": "Agent",
   "webhooks.events": "Events",
-  "webhooks.wakes": "With an agent chosen, only what gives this agent a reason to start is sent.",
+  "webhooks.wakes":
+    "With an agent chosen, only what gives this agent a reason to start is sent, and that it was stopped.",
   "webhooks.event.webhook.test": "Test",
   "webhooks.event.agent.assigned": "Agent assigned",
   "webhooks.event.agent.approval_needed": "Agent needs approval",
