@@ -414,6 +414,8 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		t.Sections, templates[t.ID] = sectionsOf(t.Body, fromJSON[[]string](t.SectionsRaw)), true
 	}
 
+	d.leaveStrays()
+
 	// Lists follow the order of what they point to, which an import keeps.
 	position := map[string]int{}
 	for i, l := range d.Labels {
@@ -495,6 +497,23 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	}
 
 	return d, s.dumpPeople(ctx, q, d, emails)
+}
+
+// leaveStrays drops what belongs to an issue or page that appeared after those
+// were read, or was made without them. An import refuses a file with such rows.
+func (d *dump) leaveStrays() {
+	issues, pages := map[string]bool{}, map[string]bool{}
+	for _, is := range d.Issues {
+		issues[is.ID] = true
+	}
+	for _, p := range d.Pages {
+		pages[p.ID] = true
+	}
+	d.Links = slices.DeleteFunc(d.Links, func(l dumpLink) bool { return !issues[l.SourceID] || !issues[l.TargetID] })
+	d.Comments = slices.DeleteFunc(d.Comments, func(c dumpComment) bool { return !issues[deref(c.IssueID)] && !pages[deref(c.PageID)] })
+	d.TimeEntries = slices.DeleteFunc(d.TimeEntries, func(t dumpTime) bool { return !issues[t.IssueID] })
+	d.Handovers = slices.DeleteFunc(d.Handovers, func(h Handover) bool { return !issues[h.IssueID] })
+	d.Questions = slices.DeleteFunc(d.Questions, func(x Question) bool { return !issues[x.IssueID] })
 }
 
 // dumpPeople lists everyone the export names.
@@ -1143,6 +1162,18 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 			m.res.Failed = append(m.res.Failed, ImportFailure{ID: src.ID, Detail: "An API key cannot make a project public, so only the workspace sees it"})
 		}
 	}
+	if since := m.d.switchedDates(); since != nil {
+		// As the update to 1.3 does with a project that is there.
+		var shared bool
+		if err := m.q.Get(ctx, &shared, `SELECT standards_enabled FROM workspaces WHERE id = ?`, workspaceID); err != nil {
+			return err
+		}
+		m.d.Project.Dates, src.DatesSince = "on", since
+		m.d.Project.Standards, m.d.Standards = "inherit", nil
+		if shared {
+			m.d.Project.Standards = "off"
+		}
+	}
 	if m.d.Project.Standards != "" {
 		if err := (ProjectInput{Standards: &m.d.Project.Standards}).apply(&m.p); err != nil {
 			return err
@@ -1203,6 +1234,42 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		}
 	}
 	return addLeads(ctx, m.q, m.p.ID, m.a)
+}
+
+// switchedDates finds the switch for dates in a file from before 1.3. It was
+// written as an empty standard with the two dates for every type but subtasks,
+// which would hide the texts of the workspace. It returns since when it was on,
+// or null when a standard says anything else.
+func (d *dump) switchedDates() *int64 {
+	if d.Project.Dates != "" || d.Project.Standards != "on" {
+		return nil
+	}
+	own := map[string]dumpStandard{}
+	for _, st := range d.Standards {
+		own[st.TypeID] = st
+	}
+	var since *int64
+	for _, t := range d.Types {
+		st, there := own[t.ID]
+		subtask := t.Level == "subtask"
+		switch {
+		case !there && subtask:
+			continue
+		case !there, st.Body != "", len(st.Sections) > 0, st.AsksFrom == nil:
+			return nil
+		case subtask:
+			if len(st.Fields) > 0 {
+				return nil
+			}
+			continue
+		case len(st.Fields) != 2 || !slices.Contains(st.Fields, "start_date") || !slices.Contains(st.Fields, "due_date"):
+			return nil
+		}
+		if since == nil || *st.AsksFrom > *since {
+			since = st.AsksFrom
+		}
+	}
+	return since
 }
 
 // leaveStandards takes everything out of the file that needs manage, which keys

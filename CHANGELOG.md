@@ -83,7 +83,10 @@ All notable changes are listed here. The format follows
 
 - Asking for the dates of new issues in a project no longer turns on standards and hides the texts and
   sections of the workspace from agents, and pages are not checked because of it. Projects where that had
-  happened are repaired by the update and go on asking for dates since the same time.
+  happened are repaired by the update and go on asking for dates since the same time, and so are those in
+  an export of an older version when it is imported.
+- An export made while somebody was working could be refused by the import, because it held a comment or
+  link of an issue that was not in it.
 - Picking a start date and opening the end date at once no longer closes the end date again. The same
   holds for all lists and pickers that open one after the other.
 

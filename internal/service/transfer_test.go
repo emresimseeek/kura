@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -238,4 +240,83 @@ func TestImportAgentWork(t *testing.T) {
 			t.Error("a key wrote the text for agents")
 		}
 	})
+}
+
+// Files from before 1.3 have the switch for dates as an empty standard of every type.
+func TestSwitchedDates(t *testing.T) {
+	both := []string{"start_date", "due_date"}
+	standard := func(kind, body string, from *int64, fields ...string) dumpStandard {
+		return dumpStandard{kind, Standard{Body: body, Fields: fields, AsksFrom: from}}
+	}
+	early, late := ptr(int64(5)), ptr(int64(7))
+	for _, tc := range []struct {
+		name      string
+		dates, on string
+		standards []dumpStandard
+		want      *int64
+	}{
+		{"the switch", "", "on", []dumpStandard{standard("task", "", early, both...), standard("bug", "", late, "due_date", "start_date")}, late},
+		{"with an empty one for subtasks", "", "on", []dumpStandard{standard("task", "", early, both...), standard("bug", "", early, both...), standard("part", "", early)}, early},
+		{"a type without", "", "on", []dumpStandard{standard("task", "", early, both...)}, nil},
+		{"a text", "", "on", []dumpStandard{standard("task", "", early, both...), standard("bug", "## Cause", early, both...)}, nil},
+		{"another field", "", "on", []dumpStandard{standard("task", "", early, both...), standard("bug", "", early, "start_date", "priority")}, nil},
+		{"for old issues too", "", "on", []dumpStandard{standard("task", "", nil, both...), standard("bug", "", nil, both...)}, nil},
+		{"standards are off", "", "off", []dumpStandard{standard("task", "", early, both...), standard("bug", "", early, both...)}, nil},
+		{"a newer file", "inherit", "on", []dumpStandard{standard("task", "", early, both...), standard("bug", "", early, both...)}, nil},
+	} {
+		d := dump{Standards: tc.standards, Types: []IssueType{{ID: "task", Level: "standard"}, {ID: "bug", Level: "standard"}, {ID: "part", Level: "subtask"}}}
+		d.Project.Dates, d.Project.Standards = tc.dates, tc.on
+		if got := d.switchedDates(); !same(got, tc.want) {
+			t.Errorf("%s: %s, want %s", tc.name, toJSON(got), toJSON(tc.want))
+		}
+	}
+}
+
+// A project from 1.2 that asked for dates asks for nothing but dates afterwards.
+func TestImportSwitchedDates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		var file map[string]any
+		e.ok(json.Unmarshal([]byte(e.export(e.p.ID)), &file))
+		project := file["project"].(map[string]any)
+		delete(project, "dates")
+		delete(project, "dates_since")
+		project["standards"] = "on"
+		var standards []map[string]any
+		for _, kind := range e.p.Types {
+			if kind.Level != "subtask" {
+				standards = append(standards, map[string]any{"type_id": kind.ID, "body": "", "sections": []any{}, "fields": []string{"start_date", "due_date"}, "asks_from": 5})
+			}
+		}
+		file["standards"] = standards
+		for _, shared := range []bool{false, true} {
+			e.standards(shared)
+			res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(toJSON(file)), Key: map[bool]string{false: "ONE", true: "TWO"}[shared]}))(t)
+			p := must(e.Project(ctx, e.owner, res.ProjectID))(t)
+			if p.Dates != "on" || toJSON(p.DatesFrom) != "5" || p.StandardsEnabled || !slices.Equal(p.RequiredFields[p.kind("Task")], dateFields) {
+				t.Errorf("standards of the workspace %t: %s", shared, toJSON(p.Project))
+			}
+			for _, st := range must(e.ProjectStandards(ctx, e.owner, p.ID))(t) {
+				if deref(st.Source) == "project" {
+					t.Errorf("standards of the workspace %t: an empty standard hides the text", shared)
+				}
+			}
+		}
+	})
+}
+
+// Somebody worked on while the export read one table after the other.
+func TestLeaveStrays(t *testing.T) {
+	is, page, late := ptr("issue"), ptr("page"), ptr("late")
+	d := dump{Issues: []dumpIssue{{ID: *is}}, Pages: []dumpPage{{ID: *page}},
+		Links:       []dumpLink{{ID: "1", SourceID: *is, TargetID: *is}, {ID: "2", SourceID: *is, TargetID: *late}, {ID: "3", SourceID: *late, TargetID: *is}},
+		Comments:    []dumpComment{{ID: "1", IssueID: is}, {ID: "2", IssueID: late}, {ID: "3", PageID: page}, {ID: "4", PageID: late}},
+		TimeEntries: []dumpTime{{ID: "1", IssueID: *is}, {ID: "2", IssueID: *late}},
+		Handovers:   []Handover{{ID: "1", IssueID: *is}, {ID: "2", IssueID: *late}},
+		Questions:   []Question{{ID: "1", IssueID: *is}, {ID: "2", IssueID: *late}},
+	}
+	d.leaveStrays()
+	if len(d.Links) != 1 || len(d.Comments) != 2 || d.Comments[1].ID != "3" || len(d.TimeEntries) != 1 || len(d.Handovers) != 1 || len(d.Questions) != 1 {
+		t.Errorf("left are %s", toJSON(d))
+	}
 }
