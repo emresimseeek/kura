@@ -17,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/emresimseeek/kura/internal/config"
+	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/service"
 	"github.com/emresimseeek/kura/internal/store"
 	"github.com/emresimseeek/kura/internal/store/storetest"
@@ -117,6 +118,10 @@ func (w *world) build() {
 	_, secret, err := s.CreateAPIKey(ctx, a, service.APIKeyInput{UserID: bot.User.ID, Name: "Key of Bot"})
 	asking := must(s.KeyActor(ctx, must(secret, err)(t), "api", ""))(t)
 	asked := must(s.CreateIssue(ctx, a, p.ID, service.IssueInput{Title: ptr("Asked"), AssigneeID: &bot.User.ID}))(t)
+	fake := githubtest.New()
+	s.HTTP = fake.Client()
+	repo := fake.NewRepo("nova-works/rocket", true)
+	account := must(s.AddGitToken(ctx, a, w.ws, service.GitTokenInput{Token: fake.Token("ada", repo)}))(t)
 	w.ids = map[string]string{
 		"workspaces": w.ws, "projects": p.ID, "issues": one.ID, "spaces": space, "users": a.UserID, "invitations": invited.ID,
 		"api-keys": key.ID, "sessions": a.SessionID, "statuses": p.Statuses[0].ID, "types": p.Types[1].ID, "webhooks": hook.ID, "deliveries": delivery,
@@ -135,9 +140,12 @@ func (w *world) build() {
 		"templates":   must(s.CreateTemplate(ctx, a, w.ws, service.TemplateInput{Name: ptr("Report"), Body: ptr("text")}))(t).ID,
 		"agents":      bot.User.ID,
 		"questions":   must(s.AskQuestion(ctx, asking, asked.ID, service.QuestionInput{Body: "Which one?", Options: []string{"This", "That"}}))(t).ID,
+
+		"git-accounts":  account.ID,
+		"project-repos": must(s.ConnectProjectRepo(ctx, a, p.ID, service.ProjectRepoInput{AccountID: account.ID, ExternalID: repo.ID()}))(t).ID,
 	}
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
-		"n": "1", "provider": "google", "token": invite[strings.LastIndex(invite, "/")+1:]}
+		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:]}
 }
 
 // endpoint is an operation with an address and a body that would be accepted.
@@ -148,6 +156,10 @@ type endpoint struct {
 }
 
 func (ep endpoint) String() string { return ep.method + " " + ep.path }
+
+// forGitHub tells whether GitHub calls it or sends a browser there. A signature takes
+// the place of a session, and a page that of an error. git_test.go has them.
+func (ep endpoint) forGitHub() bool { return strings.HasPrefix(ep.path, "/git/github/") }
 
 func (w *world) endpoints() []endpoint {
 	doc := w.API.OpenAPI()
@@ -293,7 +305,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		all := w.endpoints()
 		w.unchanged("nobody", func() {
 			for _, ep := range all {
-				open := strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") ||
+				open := strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() ||
 					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}"}, ep.String())
 				if status, body := w.call(ep, nil); !open && status != 401 {
 					w.t.Errorf("nobody: %s answers %d %.150s", ep, status, body)
@@ -304,7 +316,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		})
 		w.unchanged("an outsider", func() {
 			for _, ep := range all {
-				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") {
+				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.forGitHub() {
 					continue
 				}
 				if status, body := w.call(ep, w.session("Oscar")); status != 403 && status != 404 && ep.path != "/me/notification-settings/workspaces/{id}" {
@@ -315,7 +327,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("a viewer", func() {
 			for _, ep := range all {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
-					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" {
+					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() {
 					continue
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
@@ -326,7 +338,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		read, write := w.key("read"), w.key("read", "write")
 		w.unchanged("a read key", func() {
 			for _, ep := range all {
-				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" {
+				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || ep.forGitHub() {
 					continue
 				}
 				if status, body := w.call(ep, read); status != 403 && status != 404 {
@@ -390,7 +402,7 @@ func TestRequests(t *testing.T) {
 		}
 		// GET for the owner works everywhere and never fails on the server.
 		for _, ep := range w.endpoints() {
-			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") {
+			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() {
 				continue
 			}
 			if status, body := w.call(ep, w.session("Olga")); status != 200 {

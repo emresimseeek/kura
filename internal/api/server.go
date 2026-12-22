@@ -68,6 +68,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerTransfer(r)
 	registerAdmin(r)
 	registerLive(r)
+	registerGit(r)
 
 	srv.Mux.HandleFunc("GET /api/openapi.json", srv.openAPI())
 	srv.Mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -115,7 +116,8 @@ func (srv *Server) openAPI() http.HandlerFunc {
 func compressed(next http.Handler) http.Handler {
 	zipped := gzhttp.GzipHandler(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == prefix+"/live" {
+		// Messages are answered before their work is done, and compressing holds an answer back.
+		if r.URL.Path == prefix+"/live" || isGitMessage(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

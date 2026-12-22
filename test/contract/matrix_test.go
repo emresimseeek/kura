@@ -456,6 +456,15 @@ var cases = map[string]func(x *env) request{
 		return request{path: "/sprints/" + x.activeSprint(p) + "/close", body: obj{"move_open_to": ""},
 			watch: "/projects/" + str(p, "id") + "/sprints"}
 	},
+	"GET /workspaces/{id}/git-accounts": func(x *env) request { return get(x.wsPath() + "/git-accounts") },
+	"POST /workspaces/{id}/git-accounts/app": func(x *env) request {
+		return request{path: x.wsPath() + "/git-accounts/app", body: obj{}, watch: x.wsPath() + "/git-accounts"}
+	},
+	"GET /workspaces/{id}/git-accounts/token": func(x *env) request { return get(x.wsPath() + "/git-accounts/token") },
+	"POST /workspaces/{id}/git-accounts/token": func(x *env) request {
+		return request{path: x.wsPath() + "/git-accounts/token", body: obj{"token": "made-up"}, watch: x.wsPath() + "/git-accounts"}
+	},
+	"GET /projects/{id}/repos": func(x *env) request { return get(x.projectPath() + "/repos") },
 	"GET /projects/{id}/releases": func(x *env) request {
 		x.release()
 		return get(x.projectPath() + "/releases")

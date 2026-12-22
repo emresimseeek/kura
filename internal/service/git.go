@@ -30,6 +30,7 @@ type GitAccount struct {
 	LastMessageAt *int64  `db:"last_message_at" json:"last_message_at"`
 	RepoCount     int     `db:"repo_count" json:"repo_count" doc:"Connected repositories"`
 	URL           *string `db:"-" json:"url" doc:"The page of the app, where it can be removed. null for a token"`
+	InstallURL    *string `db:"-" json:"install_url" doc:"Where repositories are chosen for the app. null for a token"`
 	CreatedBy     *string `db:"created_by" json:"created_by"`
 	CreatedAt     int64   `db:"created_at" json:"created_at"`
 
@@ -53,7 +54,7 @@ func selectGitAccounts(ctx context.Context, q *store.Q, rest string, args ...any
 	err := q.Select(ctx, &out, gitAccountSelect+rest, args...)
 	for i := range out {
 		if slug := deref(out[i].AppSlug); slug != "" {
-			out[i].URL = new(github.AppURL(slug))
+			out[i].URL, out[i].InstallURL = new(github.AppURL(slug)), new(github.InstallURL(slug, out[i].ID))
 		}
 	}
 	return out, err

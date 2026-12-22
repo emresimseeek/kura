@@ -1,0 +1,37 @@
+package contract
+
+import "testing"
+
+// TestNoGitHub: the server of this suite reaches no GitHub, so nothing is connected.
+// What needs an account is refused, and the ways back from GitHub lead somewhere.
+func TestNoGitHub(t *testing.T) {
+	w := getWorld(t)
+	c, nobody := w.callers[owner], w.callers[signedOut]
+	choice := obj{"account_id": unknownID, "external_id": 1}
+	project := "/projects/" + str(w.proj, "id")
+	for _, r := range []struct {
+		method, path string
+		body         any
+	}{
+		{"DELETE", "/git-accounts/" + unknownID, nil},
+		{"GET", "/git-accounts/" + unknownID + "/repos", nil},
+		{"POST", project + "/repos/preview", choice},
+		{"POST", project + "/repos", choice},
+		{"PATCH", "/project-repos/" + unknownID, obj{"follows_releases": true}},
+		{"DELETE", "/project-repos/" + unknownID, nil},
+		{"POST", "/project-repos/" + unknownID + "/read", nil},
+	} {
+		c.send(t, r.method, r.path, r.body).refused(t, 404, "not_found")
+		nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
+	}
+
+	tokens := "/workspaces/" + w.ws + "/git-accounts/token"
+	c.send(t, "POST", tokens, obj{"token": "made-up"}).refused(t, 422, "git_token")
+	c.send(t, "POST", tokens, obj{"token": "ghp_" + letters(36)}).refused(t, 422, "git_token_classic")
+
+	back := c.send(t, "GET", "/git/github/created?code=made-up&state=made-up", nil).want(t, 302)
+	same(t, "redirect without a beginning", back.header.Get("Location"), "/settings?error=git_expired")
+	back = c.send(t, "GET", "/git/github/installed?installation_id=1&state=made-up", nil).want(t, 302)
+	same(t, "redirect of an unknown app", back.header.Get("Location"), "/settings")
+	nobody.send(t, "POST", "/git/github/"+unknownID+"/events", obj{"zen": "made-up"}).refused(t, 401, "unauthenticated")
+}

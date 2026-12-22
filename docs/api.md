@@ -55,16 +55,16 @@ session is over.
 
 | Status | Codes |
 |---|---|
-| 400 | `oauth_expired` |
+| 400 | `oauth_expired`, `git_expired` |
 | 401 | `unauthenticated`, `two_factor_required`, `bad_credentials`, `bad_code`, `bad_key` |
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
-| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
+| 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open` |
 | 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
 | 413 | `too_large` |
-| 422 | `invalid`, `standard_unmet` (with `missing`, see Standards) |
+| 422 | `invalid`, `standard_unmet` (with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
 | 429 | `rate_limited`, `too_many_codes` |
-| 500, 502 | `internal`, `oauth_failed`, `mail_failed` |
+| 500, 502, 503 | `internal`, `oauth_failed`, `mail_failed`, `git_down`, `git_limited`, `busy` |
 
 ### Limits
 
@@ -105,6 +105,8 @@ session is over.
   permanent deletion; in a workspace its settings, standards, members and invitations. Only owners
   give or take the role `owner` and delete the workspace. A template with a required section
   is a standard: making, changing and deleting one needs manage.
+- Connecting a GitHub account and choosing a repository for a project need manage on the workspace, because
+  the list has the names of private repositories. Whoever manages the project can change and disconnect it.
 - Comments are changed by their author. Comments, time entries and shared filters can be
   deleted by their owner or someone with manage; time entries can also be changed by them.
 - Keys need the scope `write` for everything but GET, and also `delete` for bulk deletion and
@@ -899,6 +901,65 @@ curl -fsS https://kura.example.com/api/v1/projects/PROJECT_ID/releases/publish \
 
 The release settings of a project have a complete GitHub Actions workflow with this call to copy.
 
+### GitHub
+
+A workspace connects GitHub accounts, and a project then follows repositories of them. Kura only reads there.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| GET `/workspaces/{id}/git-accounts` | | GitAccount[] |
+| POST `/workspaces/{id}/git-accounts/app` | `{organization?}` | `{action, manifest}` |
+| GET `/workspaces/{id}/git-accounts/token` | | `{url}` |
+| POST `/workspaces/{id}/git-accounts/token` | `{token}` | GitAccount |
+| DELETE `/git-accounts/{id}` | | 204 |
+| GET `/git-accounts/{id}/repos` | | GitRepoChoice[] |
+| POST `/projects/{id}/repos/preview` | `{account_id, external_id}` | RepoPreview |
+| GET, POST `/projects/{id}/repos` | `{account_id, external_id, branch?, follows_releases?, release_source?, take_past?, opened_status_id?, merged_status_id?}` | ProjectRepo[] |
+| PATCH, DELETE `/project-repos/{id}` | `{branch, follows_releases, release_source, take_past, opened_status_id, merged_status_id}` | ProjectRepo |
+| POST `/project-repos/{id}/read` | | ProjectRepo |
+| GET `/git/github/created`, `/git/github/installed` | | redirect to the settings, with `?account=ID` or `?error=CODE` |
+| POST `/git/github/{account}/events` | a message of GitHub | 204 |
+
+```ts
+GitAccount = {id, workspace_id, kind: "app"|"token", name, state: "pending"|"ok"|"expired"|"no_access"|"paused", state_at: number, expires_at: number|null,
+  messages: boolean, last_message_at: number|null, repo_count: number, url: string|null, install_url: string|null, created_by, created_at}
+GitRepoChoice = {external_id: number, name, private: boolean, archived: boolean, default_branch: string}
+RepoPreview = {release_source: "releases"|"tags", releases: number, matched: number, added: number, drafts: number, prereleases: number,
+  wider_readers: boolean, opened_status_id: string|null}
+ProjectRepo = {id, project_id, repo_id: string, connected_at: number, name, url, private: boolean, default_branch: string, branch: string|null,
+  follows_releases: boolean, release_source: "releases"|"tags", opened_status_id: string|null, merged_status_id: string|null,
+  opened_status_gone: boolean, merged_status_gone: boolean, past: "off"|"waiting"|"running"|"done", past_done: number, past_total: number,
+  state: "ok"|"no_access", account_state: "pending"|"ok"|"expired"|"no_access"|"paused"|null, account_kind: "app"|"token"|null,
+  messages: boolean, last_message_at: number|null, read_at, failing_since: number|null, last_error: string,
+  build_state: "running"|"passed"|"failed"|null, build_url: string|null}
+```
+
+- An account is connected by an app of its own or by a token. For an app, a browser sends `manifest` as the
+  only field, named `manifest`, of a form to `action`. GitHub creates the app, sends the person back to
+  `created`, and then lets them choose repositories. `pending` is an app before that. `created` needs the
+  browser that began, within an hour (`git_expired`). An app that works is not replaced (409
+  `git_connected`).
+- The app asks to read contents, pull requests, checks, statuses and issues, and nothing else. A token has to
+  be a fine-grained one, because a classic one could also write (`git_token_classic`). `token` answers the
+  form for one with the rights filled in. A token gets no build results.
+- Keys and tokens are stored encrypted and never in an answer. `expires_at` is when a token ends, `url` the
+  page of the app and `install_url` where its repositories are chosen; a token has neither.
+- `messages` tells whether GitHub was asked to send messages, which needs a `KURA_BASE_URL` with https. A
+  message is checked by its signature and only makes Kura look at once. It looks every 5 minutes anyway.
+- What connecting would do is in the preview: `matched` releases are in the project already, `added` ones
+  would be new. `wider_readers` warns that titles of a private repository would be shown to more people.
+- Several projects can use one repository, and one project several, but its releases come from one (409
+  `git_releases_taken`). `take_past` takes over the releases from before; sending it again also brings back
+  those that were deleted here. `past_done` of `past_total` says how far that is.
+- `opened_status_id` and `merged_status_id` are where a pull request moves its issues, `""` leaves them. Their
+  `_gone` says that the status was deleted, and then nothing moves.
+- `branch` is `""` for the default one. All projects of the repository share it, so changing it needs manage on
+  the workspace.
+- `failing_since` is when reading began to fail, and `last_error` is empty for those who cannot manage the
+  project. `account_state` is `null` when the account was disconnected.
+- Disconnecting an account deletes its key or token at once. What was read stays, there and when a repository
+  is disconnected. The app itself can only be deleted at GitHub.
+
 ## Wiki
 
 | Method and path | Body | Answer |
@@ -988,10 +1049,11 @@ text. Comments, approvals and reminders are always entries of their own. About o
 a person gets at most one mail an hour; the next one tells of everything that came in the
 meantime and is still unread.
 
-Administrators also find notices about the installation here, in a browser session and without
-`workspace_id` or `kind`. They have `details`, and an `event` whose kind is `backup.failed` or
-`backup.good` and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
-`System`. They are marked and deleted like notifications.
+Administrators also find notices about the installation here, and people who manage a workspace those about
+its GitHub accounts, in a browser session and without `workspace_id` or `kind`. They have `details`, and an `event` whose kind is `backup.failed` or
+`backup.good`, or `git.expires`, `git.expired`, `git.no_access` or `git.paused`, and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
+`System`, or `{name, workspace_id, workspace, expires_at}` of the account. They are marked and deleted like
+notifications.
 
 `kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
 separated, with the meaning they have in the notification settings. `unread` always counts all
@@ -1004,7 +1066,8 @@ holds. For other kinds, or many issues at once, it refetches what it shows. It r
 growing delay and refetches everything after reconnecting.
 
 `kind` is an event kind, or one that is not in the history: `issue.moved` (new place),
-`label.updated`, `filter.updated`, `template.updated` and `notification`, which only its
+`label.updated`, `filter.updated`, `template.updated`, `git.updated` (a GitHub account, or with `project_id` a
+connected repository) and `notification`, which only its
 receiver gets. IDs that do not apply are left out, and clients accept kinds they do not know.
 Access is checked for each message. The connection closes when the session ends or access is
 taken away.
@@ -1319,6 +1382,7 @@ What has no tool, and why:
 | `/admin/*`, `/auth/*`, `/setup`, `/invitations/*`, `/live`, everything of `/me/*` but the account and the inbox, making workspaces and agents | Need a browser session |
 | Settings, members, invitations and standards of a workspace; settings, members, statuses, types, transitions, fields and standards of a project; moving and deleting a project; permanent deletion | Need manage, which keys never have. `get_project` and `get_project_standards` read them |
 | Approving an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
+| Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in releases and issues |
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
 | Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |
@@ -1331,4 +1395,5 @@ What has no tool, and why:
 
 The server links to these routes of the web app, so they must exist: `/sign-in`, `/setup`,
 `/invite/TOKEN`, `/reset-password?token=`, `/verify-email?token=`, `/i/ISSUE_ID_OR_KEY`,
-`/p/PAGE_ID`, `/u/USER_ID`, `/settings/account/security` and `/public/PROJECT_ID`.
+`/p/PAGE_ID`, `/u/USER_ID`, `/settings/account/security`,
+`/settings/w/SLUG/github` and `/public/PROJECT_ID`.

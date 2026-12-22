@@ -575,6 +575,16 @@ off again under Settings, Administration, Settings.
 3. Create a client secret.
 4. Set `KURA_GITHUB_CLIENT_ID` and `KURA_GITHUB_CLIENT_SECRET`.
 
+## Following GitHub repositories
+
+Whoever manages a workspace connects GitHub under Settings, GitHub. Kura then creates an app at GitHub that
+belongs to this account and can only read. There is nothing to configure on the server.
+
+With a `KURA_BASE_URL` that has https, GitHub sends a message when something happens. If a firewall or an access
+rule stands in front of Kura, let `POST` requests to `/api/v1/git/github/` through. Each one is checked by its
+signature. Without them everything works too, and Kura looks every 5 minutes. Kura itself has to reach
+`https://api.github.com`.
+
 ## Public projects
 
 A project's visibility can be set to public under its access settings. Anyone
@@ -644,5 +654,5 @@ address. It is built from `KURA_BASE_URL`.
 
 - One server per database, so no high availability.
 - Sign-in with a password, Google or GitHub; no SAML or generic single sign-on.
-- No plugins and no ready-made integrations; there are webhooks and an API.
+- No plugins, and GitHub is the only ready-made integration; there are webhooks and an API.
 - No mobile app, and no editing of one page by several people at the same time.

@@ -40,6 +40,8 @@ All notable changes are listed here. The format follows
   key. The setting "Agent approval" has moved to the same page.
 - Agents get the handover note, comments, blockers and linked pages of an issue in one answer
   of limited size.
+- A workspace can connect GitHub, by an app of its own that can only read or by a token. Its projects then choose
+  a repository under Settings, Code, and see before what will happen. Kura says when access ends or is taken away.
 - A project can follow the releases of a GitHub repository. What is published there appears by itself, with notes,
   date and link, and releases the version that was planned here. Your own notes stay, and nothing is ever deleted
   or taken back because of GitHub.

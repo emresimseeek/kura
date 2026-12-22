@@ -245,6 +245,24 @@ var endpoints = []endpoint{
 	{method: "PUT", path: "/filters/{id}/pin", area: project},
 	{method: "DELETE", path: "/filters/{id}/pin", area: project, noScope: true},
 
+	// GitHub. The server of this suite reaches none, so what needs an account is in the
+	// tests of the API, which have a made-up one.
+	{method: "GET", path: "/workspaces/{id}/git-accounts", area: workspace, level: manage, answer: "GitAccount[]"},
+	{method: "POST", path: "/workspaces/{id}/git-accounts/app", area: workspace, level: manage, answer: "{action, manifest: string}"},
+	{method: "GET", path: "/workspaces/{id}/git-accounts/token", area: workspace, level: manage, answer: "{url}"},
+	{method: "POST", path: "/workspaces/{id}/git-accounts/token", area: workspace, level: manage, answer: "GitAccount", flow: "TestNoGitHub"},
+	{method: "DELETE", path: "/git-accounts/{id}", area: open, flow: "TestNoGitHub"},
+	{method: "GET", path: "/git-accounts/{id}/repos", area: open, answer: "GitRepoChoice[]", flow: "TestNoGitHub"},
+	{method: "POST", path: "/projects/{id}/repos/preview", area: open, answer: "RepoPreview", flow: "TestNoGitHub"},
+	{method: "GET", path: "/projects/{id}/repos", area: project, answer: "ProjectRepo[]"},
+	{method: "POST", path: "/projects/{id}/repos", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
+	{method: "PATCH", path: "/project-repos/{id}", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
+	{method: "DELETE", path: "/project-repos/{id}", area: open, flow: "TestNoGitHub"},
+	{method: "POST", path: "/project-repos/{id}/read", area: open, answer: "ProjectRepo", flow: "TestNoGitHub"},
+	{method: "GET", path: "/git/github/created", area: open, answer: file, flow: "TestNoGitHub"},
+	{method: "GET", path: "/git/github/installed", area: open, answer: file, flow: "TestNoGitHub"},
+	{method: "POST", path: "/git/github/{account}/events", area: open, flow: "TestNoGitHub"},
+
 	// Wiki
 	{method: "GET", path: "/workspaces/{id}/spaces", area: workspace, answer: "Space[]"},
 	{method: "GET", path: "/spaces/{id}/pages", area: project, answer: "PageNode[]"},

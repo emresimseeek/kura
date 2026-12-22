@@ -542,11 +542,15 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	return out, nil
 }
 
-// noticeTitles say what a notice about the installation is about. The web app
+// noticeTitles say what a notice is about that belongs to no issue or page. The web app
 // has its own in every language.
 var noticeTitles = map[string]string{
 	noticeBackupFailed: "The nightly backup needs attention",
 	noticeBackupGood:   "The nightly backup is good again",
+	noticeGitExpires:   "A GitHub token expires soon",
+	noticeGitExpired:   "A GitHub token has expired",
+	noticeGitNoAccess:  "Kura has no access to GitHub any more",
+	noticeGitPaused:    "The GitHub app is paused",
 }
 
 func (n SystemNotice) notification() Notification {
@@ -575,7 +579,7 @@ func systemNotices(ctx context.Context, q *store.Q, userID string, in Notificati
 	return out, nil
 }
 
-// addNotice puts a notice about the installation into the inbox of a person.
+// addNotice puts a notice that belongs to no issue or page into the inbox of a person.
 func (s *Service) addNotice(ctx context.Context, q *store.Q, userID, kind string, details map[string]any) error {
 	if err := q.Insert(ctx, "system_notices", "id, user_id, kind, details, created_at", store.NewID(), userID, kind, toJSON(details), store.Now()); err != nil {
 		return err

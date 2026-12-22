@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/service"
 )
 
@@ -95,7 +96,7 @@ func isAPI(path string) bool {
 
 // safePath hides tokens that are part of a path. Queries are never logged.
 func safePath(path string) string {
-	for _, p := range []string{prefix + "/invitations/", prefix + "/calendar/"} {
+	for _, p := range []string{prefix + "/invitations/", prefix + "/calendar/", gitPath} {
 		if strings.HasPrefix(path, p) {
 			return p + "..."
 		}
@@ -126,9 +127,10 @@ func (srv *Server) clientIP(r *http.Request) string {
 	return host
 }
 
-// The editor and some components set inline styles; scripts come only from here.
+// The editor and some components set inline styles; scripts come only from here. The
+// one form that goes elsewhere creates an app at GitHub.
 const contentPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; " +
-	"connect-src 'self'; media-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	"connect-src 'self'; media-src 'self'; manifest-src 'self'; form-action 'self' https://github.com; base-uri 'none'; frame-ancestors 'none'"
 
 func secured(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +155,12 @@ func secured(next http.Handler) http.Handler {
 func (srv *Server) authenticated(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isAPI(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if isGitMessage(r.URL.Path) {
+			// Whoever sends it is nobody here, whatever cookies or keys come along.
+			r.Body = http.MaxBytesReader(w, r.Body, github.MaxMessage)
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -208,7 +208,7 @@ thing is renamed.
 | `jobs` | id, kind, payload, run_at, attempts, locked_until, last_error, created_at. A job that used up its attempts counts as failed and is kept for 30 days |
 | `webhooks` | id, workspace_id, project_id (nullable), agent_id (nullable), name, url, secret (encrypted), event_kinds, enabled, created_by, created_at |
 | `webhook_deliveries` | id, webhook_id, event_id (null for a test), payload, state (`pending`, `delivered`, `failed`), attempts, next_attempt_at, status_code, last_error, created_at, delivered_at |
-| `system_notices` | id, user_id, kind, details (JSON), read_at, created_at. What administrators hear about the installation. It belongs to no workspace, so it is no event |
+| `system_notices` | id, user_id, kind, details (JSON), read_at, created_at. What administrators hear about the installation, and people who manage a workspace about its GitHub accounts. It is no event |
 | `audit_log` | id, actor_id, actor_name, action, target_type, target_id, target_name, details, ip, created_at. The names stay when the account or target is deleted |
 | `schema_migrations` | version (PK), applied_at |
 
