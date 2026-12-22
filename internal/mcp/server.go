@@ -35,10 +35,12 @@ Work on a task
 2. Take it with claim_task before you start, or let that find the next one; it answers with all of get_task. Leave a task that somebody else has.
 3. Put the pull request on it with add_task_link. Comment what you did, how you checked it and what is open. When you stop earlier, leave a handover with update_task.
 4. Then set the review status if there is one. Set done only when nothing is left to do, merging included.
-5. Blocked by another task: create_task_relation blocked_by. A person has to decide: ask_question, then look at get_task later. Never set done to get rid of a task.
+5. Blocked by another task: create_task_relation blocked_by. A person has to decide: ask_question, then look at get_task later. Where get_task says that a plan is needed, hand it in the same way before you begin. Never set done to get rid of a task.
+6. When a call says that the work was stopped: leave a handover, then end.
 
 New tasks
 - Search first. Write a title that says the result, and a description that is clear without your context.
+- Several that belong together, such as an epic with its tasks, go into one create_task with plan.
 - Assign it to yourself when you will do it. Leave it unassigned when anyone can take it.
 - What nobody has planned gets the backlog status; without a status a task counts as planned.
 - Where get_project requires start_date and due_date, give both to every new task: the day work can begin, and that day plus an honest estimate. Move them when the plan changes.
@@ -137,7 +139,7 @@ func newServer(s *service.Service, a service.Actor, schemas *sdk.SchemaCache, pr
 		server: sdk.NewServer(&sdk.Implementation{Name: "kura", Version: s.Version}, &sdk.ServerOptions{Instructions: instructions, SchemaCache: schemas}),
 		s:      s, actor: a, kinds: map[string]kind{}, programs: programs, agent: agent,
 	}
-	t.server.AddReceivingMiddleware(t.recorded)
+	t.server.AddReceivingMiddleware(oldNames, t.recorded)
 	t.directory()
 	t.tasks()
 	t.discussion()
@@ -237,6 +239,8 @@ func (t *toolset) advise(code, message string, k kind) string {
 		next = "Leave it to them and take another one: claim_task with project"
 	case "stopped":
 		next = "Leave a handover on the task with update_task and nothing else, then end"
+	case "plan_needed":
+		next = "ask_question hands one in as plan, and get_task says later what became of it"
 	case "question_open":
 		next = "get_task shows it, and ask_question with withdraw takes it back"
 	case "none_ready":

@@ -13,7 +13,8 @@ func large() taskDetail {
 	long := strings.Repeat("Çok \"uzun\"\n", 5000)
 	t := taskDetail{task: task{Title: strings.Repeat("t", 300)}, Description: long, Fields: map[string]any{"Notes": long, "Size": "S"},
 		Handover: &handover{By: "Ada", At: "now", Done: long, NotDone: "Little", Where: long, WatchOut: long},
-		Question: &question{State: "answered", At: "now", Question: long, Answer: "Little"}}
+		Question: &question{State: "answered", At: "now", Question: long, Answer: "Little"},
+		Plan:     &plan{State: "sent_back", At: "now", Plan: long, Answer: "Little"}}
 	for i := range 60 {
 		id := fmt.Sprint(i)
 		t.Children = append(t.Children, task{ID: id, Title: "Child"})
@@ -23,7 +24,7 @@ func large() taskDetail {
 		t.Pages = append(t.Pages, pageRef{ID: id, Title: "Page", Body: long})
 		t.URLs = append(t.URLs, taskLink{ID: id, URL: "https://example.com"})
 		t.Files = append(t.Files, file{Title: id, URL: "https://example.com"})
-		t.Code = append(t.Code, change{From: fromGitHub, Title: "Faster lists", URL: "https://example.com"})
+		t.Code = append(t.Code, change{From: fromGitHub, Title: strings.Repeat("Faster lists ", 12), URL: "https://example.com"})
 	}
 	return t
 }
@@ -35,7 +36,7 @@ func TestBriefFits(t *testing.T) {
 		if size := jsonSize(out); size > maxBrief || size < maxBrief/2 {
 			t.Errorf("%v: %d bytes", wanted, size)
 		}
-		if len(out.Cut) != 12 || !strings.Contains(strings.Join(out.Cut, "\n"), "list_task_comments has all") {
+		if len(out.Cut) != 13 || !strings.Contains(strings.Join(out.Cut, "\n"), "list_task_comments has all") {
 			t.Errorf("%v: %d notes on what was cut: %q", wanted, len(out.Cut), out.Cut)
 		}
 		if !utf8.ValidString(out.Description) || !strings.HasSuffix(out.Description, "…") {
@@ -49,6 +50,9 @@ func TestBriefFits(t *testing.T) {
 		}
 		if x := out.Question; x.Answer != "Little" || x.Question == "" {
 			t.Errorf("%v: the question is %+v", wanted, x)
+		}
+		if x := out.Plan; x.Answer != "Little" || x.Plan == "" {
+			t.Errorf("%v: the plan is %+v", wanted, x)
 		}
 	}
 	small := taskDetail{Description: "Short", Handover: &handover{Done: "All"}, Comments: []comment{{Body: "Good"}}}

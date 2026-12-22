@@ -232,7 +232,9 @@ func TestPlanAsksOwnerOnce(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		must(e.UpdateProject(t.Context(), e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
 		bot := e.agent(e.owner, "Bot")
-		mine := func(title string) PlannedIssue { return entry(title, PlannedIssue{IssueInput: IssueInput{AssigneeID: &bot.UserID}}) }
+		mine := func(title string) PlannedIssue {
+			return entry(title, PlannedIssue{IssueInput: IssueInput{AssigneeID: &bot.UserID}})
+		}
 		must(e.CreateIssuePlan(t.Context(), bot, e.p.ID, IssuePlanInput{Issue: IssueInput{Title: ptr("Import")}, Plan: []PlannedIssue{mine("One"), mine("Two")}}))(t)
 		if n := e.count(`SELECT COUNT(*) FROM notifications WHERE user_id = ?`, e.owner.UserID); n != 1 {
 			t.Errorf("the owner hears of it %d times", n)

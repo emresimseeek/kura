@@ -46,6 +46,7 @@ func Proxy(ctx context.Context, address, key, version string) error {
 		options.Instructions = hello.Instructions
 	}
 	server := sdk.NewServer(&sdk.Implementation{Name: "kura", Version: version}, options)
+	server.AddReceivingMiddleware(oldNames)
 	forward := func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		params := &sdk.CallToolParams{Name: req.Params.Name}
 		if info := req.ClientInfo(); info != nil {

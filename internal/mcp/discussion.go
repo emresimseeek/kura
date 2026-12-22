@@ -298,11 +298,18 @@ func (t *toolset) discussion() {
 		Workspace string `json:"workspace,omitempty" jsonschema:"if there are several and no project or page"`
 		Project   string `json:"project,omitempty" jsonschema:"key, name or ID"`
 		PageID    string `json:"page_id,omitempty" jsonschema:"only this wiki page"`
+		Since     string `json:"since,omitempty" jsonschema:"date or time: answers with a report instead"`
 		Before    string `json:"before,omitempty" jsonschema:"id of the last entry you have"`
 		Limit     int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
 	}
-	add(t, "list_activity", reads, "What happened to all tasks and pages of a project or workspace, or to one page, newest first, to catch up or report on a period.",
+	add(t, "list_activity", reads, "What happened to all tasks and pages of a project or workspace, or to one page, newest first. With since a report, to catch up: tasks that wait for review, are stuck, finished and new.",
 		func(ctx context.Context, c *call, in feed) (any, error) {
+			if in.Since != "" {
+				if in.PageID != "" || in.Before != "" {
+					return nil, refuse("since goes with project, workspace and limit only")
+				}
+				return c.report(ctx, in.Workspace, in.Project, in.Since, in.Limit)
+			}
 			return c.feed(ctx, in.Workspace, in.Project, in.PageID, in.Before, in.Limit)
 		})
 

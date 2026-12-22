@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -64,11 +67,20 @@ type taskDetail struct {
 	HandoverAt string    `json:"handover_at,omitempty"`
 	Handover   *handover `json:"handover,omitempty"`
 	Question   *question `json:"question,omitempty"`
+	Plan       *plan     `json:"plan,omitempty"`
+	Stopped    *stopped  `json:"stopped,omitempty"`
 	Blockers   []blocker `json:"blockers,omitempty"`
 	Comments   []comment `json:"comments,omitempty"`
 	Code       []change  `json:"code,omitempty"`
 	// Cut names what include left out, and how to read it.
 	Cut []string `json:"cut,omitempty"`
+}
+
+// stopped says who ended the work of the agent on a task.
+type stopped struct {
+	By   string `json:"by,omitempty"`
+	At   string `json:"at"`
+	Note string `json:"note"`
 }
 
 // taskAtGitHub says where a task is from, and that its words can be those of strangers.
@@ -292,8 +304,14 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}
-	if d.Question != nil {
+	if d.Question != nil && d.Question.Kind != kindPlan {
 		out.Question = questionView(people, *d.Question)
+	}
+	if out.Plan, err = c.planOf(ctx, people, d); err != nil {
+		return nil, err
+	}
+	if d.Stop != nil {
+		out.Stopped = &stopped{people[deref(d.Stop.By)], at(d.Stop.At), "The work on this task was stopped. Do not go on. Leave a handover with update_task and nothing else, then end."}
 	}
 	if d.Parent != nil {
 		out.Parent = &taskRef{d.Parent.ID, d.Parent.Key, d.Parent.Title}
@@ -378,58 +396,67 @@ type taskFields struct {
 	Fields map[string]any `json:"custom_fields,omitempty" jsonschema:"values by name or ID; null clears"`
 }
 
-// input resolves the names against the project the task is in.
+// input resolves the names against the project the task is in. A refusal has all of them
+// that mean nothing there.
 func (c *call) input(ctx context.Context, p service.Project, f taskFields) (service.IssueInput, error) {
 	in := service.IssueInput{Description: f.Description, Priority: f.Priority, ParentID: f.Parent,
 		Estimate: f.Estimate, StartDate: f.StartDate, DueDate: f.DueDate, Recurrence: f.Recurrence}
-	if f.Status != nil {
-		id, err := statusID(p, *f.Status)
-		if err != nil {
-			return in, err
+	var refused []error
+	one := func(ref *string, into **string, find func(ref string) (string, error)) error {
+		if ref == nil {
+			return nil
 		}
-		in.StatusID = &id
+		id, err := find(*ref)
+		if *into = &id; err != nil {
+			refused = append(refused, err)
+		}
+		return failure(err)
 	}
-	if f.Type != nil {
-		id, err := typeID(p, *f.Type)
-		if err != nil {
-			return in, err
+	many := func(refs *[]string, into **[]string, find func(refs []string) ([]string, error)) error {
+		if refs == nil {
+			return nil
 		}
-		in.TypeID = &id
+		ids, err := find(*refs)
+		if *into = &ids; err != nil {
+			refused = append(refused, err)
+		}
+		return failure(err)
 	}
-	if f.Assignee != nil {
-		id, err := c.person(ctx, p.WorkspaceID, *f.Assignee)
-		if err != nil {
-			return in, err
-		}
-		in.AssigneeID = &id
-	}
-	if f.Labels != nil {
-		ids, err := c.labelIDs(ctx, p.WorkspaceID, *f.Labels)
-		if err != nil {
-			return in, err
-		}
-		in.LabelIDs = &ids
-	}
-	if f.Sprint != nil {
-		id, err := c.sprintID(ctx, p.ID, *f.Sprint)
-		if err != nil {
-			return in, err
-		}
-		in.SprintID = &id
-	}
-	if f.Releases != nil {
-		ids, err := c.releaseIDs(ctx, p.ID, *f.Releases)
-		if err != nil {
-			return in, err
-		}
-		in.ReleaseIDs = &ids
+	if err := cmp.Or(
+		one(f.Status, &in.StatusID, func(ref string) (string, error) { return statusID(p, ref) }),
+		one(f.Type, &in.TypeID, func(ref string) (string, error) { return typeID(p, ref) }),
+		one(f.Assignee, &in.AssigneeID, func(ref string) (string, error) { return c.person(ctx, p.WorkspaceID, ref) }),
+		many(f.Labels, &in.LabelIDs, func(refs []string) ([]string, error) { return c.labelIDs(ctx, p.WorkspaceID, refs) }),
+		one(f.Sprint, &in.SprintID, func(ref string) (string, error) { return c.sprintID(ctx, p.ID, ref) }),
+		many(f.Releases, &in.ReleaseIDs, func(refs []string) ([]string, error) { return c.releaseIDs(ctx, p.ID, refs) }),
+	); err != nil {
+		return in, err
 	}
 	if len(f.Fields) > 0 {
 		var err error
-		in.Fields, err = c.fields(ctx, p, f.Fields)
-		return in, err
+		if in.Fields, err = c.fields(ctx, p, f.Fields); err != nil {
+			refused = append(refused, err)
+		}
+		if err := failure(err); err != nil {
+			return in, err
+		}
 	}
-	return in, nil
+	if len(refused) < 2 {
+		return in, errors.Join(refused...)
+	}
+	all := make([]string, len(refused))
+	for i, err := range refused {
+		all[i] = strings.TrimRight(err.Error(), ".")
+	}
+	return in, refuse(strings.Join(all, ". "))
+}
+
+// failure is err unless it is a refusal, which says what the caller did wrong.
+func failure(err error) error {
+	if status, _, _ := service.StatusOf(err); status >= http.StatusInternalServerError {
+		return err
+	}
+	return nil
 }
 
 // fields turns custom field names into IDs, and for user fields names of people.
@@ -477,6 +504,19 @@ func (c *call) update(ctx context.Context, ref TaskRef, build func(d service.Iss
 	}
 	out.Next = strings.TrimSpace(out.TakenFrom + " had this task. Unless you were asked to take it away, give it back. " + out.Next)
 	return out, nil
+}
+
+// doing says what the agent does right now on a task that it has.
+func (c *call) doing(ctx context.Context, ref TaskRef, line string) (any, error) {
+	d, _, err := c.task(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	run, err := c.s.UpdateRun(ctx, c.a, d.ID, service.RunInput{Line: &line})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"key": d.Key, "doing": run.Line}, nil
 }
 
 func (c *call) set(ctx context.Context, ref TaskRef, f taskFields) (any, error) {
@@ -784,15 +824,6 @@ func (t *toolset) tasks() {
 		return c.detail(ctx, d, in.Include)
 	}
 	add(t, "get_task", reads, "Read one task with description, releases, subtasks, relations, linked pages, pull requests and files. With include the answer stays within 12 KB, and cut says what is shortened and how to read it.", get)
-	type byKey struct {
-		TicketID  string `json:"ticket_id" jsonschema:"key such as NOVA-12"`
-		Workspace string `json:"workspace,omitempty" jsonschema:"for an ambiguous key"`
-	}
-	add(t, "get_task_by_ticket_id", reads, "get_task without include, by key.",
-		func(ctx context.Context, c *call, in byKey) (any, error) {
-			return get(ctx, c, getTask{TaskRef: TaskRef{in.TicketID, in.Workspace}})
-		})
-
 	t.claiming()
 	t.asking()
 
@@ -802,6 +833,7 @@ func (t *toolset) tasks() {
 		Title     string `json:"title"`
 		PageID    string `json:"page_id,omitempty" jsonschema:"wiki page it comes from"`
 		taskFields
+		Plan []map[string]any `json:"plan,omitempty" jsonschema:"up to 50 more tasks below this one, made all or none. Each has the inputs here but project, and ref (your name for it), parent (ref of one above, key or none; default this task), blocked_by (refs or keys)"`
 	}
 	add(t, "create_task", adds, "Create one task, after search shows there is none for it. Give start_date and due_date, and what else get_project requires for the type. Without status a complete task counts as planned; an incomplete one waits in the backlog, and next says what to add now. similar names open tasks that may say the same.",
 		func(ctx context.Context, c *call, in create) (any, error) {
@@ -811,10 +843,13 @@ func (t *toolset) tasks() {
 			}
 			c.a.WorkspaceID = p.WorkspaceID
 			input, err := c.input(ctx, p, in.taskFields)
+			input.Title, input.PageID = &in.Title, &in.PageID
+			if len(in.Plan) > 0 {
+				return c.createPlan(ctx, p, input, err, in.Plan)
+			}
 			if err != nil {
 				return nil, err
 			}
-			input.Title, input.PageID = &in.Title, &in.PageID
 			d, err := c.s.CreateIssue(ctx, c.a, p.ID, input)
 			if err != nil {
 				return nil, err
@@ -845,12 +880,18 @@ func (t *toolset) tasks() {
 			Where    string `json:"where,omitempty" jsonschema:"branch, pull request, files"`
 			WatchOut string `json:"watch_out,omitempty"`
 		} `json:"handover,omitempty" jsonschema:"new note for whoever goes on; earlier ones stay"`
+		Doing *string `json:"doing,omitempty" jsonschema:"what you do right now, one line for people to see; empty clears"`
 		textParts
 		taskFields
 	}
 	add(t, "update_task", changes, "Change one task: only the fields given change. Leave a handover when you stop before it is done, with assignee none if you give it back. Send revision when you rewrite title or description; edits or section change a part of the description.",
 		func(ctx context.Context, c *call, in update) (any, error) {
-			return c.update(ctx, in.TaskRef, func(_ service.IssueDetail, p service.Project) (service.IssueInput, error) {
+			// It is no change of the task, but goes to the run of the agent.
+			doing := in.Doing
+			if in.Doing = nil; doing != nil && reflect.DeepEqual(in, update{TaskRef: in.TaskRef}) {
+				return c.doing(ctx, in.TaskRef, *doing)
+			}
+			out, err := c.update(ctx, in.TaskRef, func(_ service.IssueDetail, p service.Project) (service.IssueInput, error) {
 				input, err := c.input(ctx, p, in.taskFields)
 				input.Title, input.Archived, input.Revision, input.Parts = in.Title, in.Archived, in.Revision, in.change()
 				if h := in.Handover; h != nil {
@@ -858,6 +899,19 @@ func (t *toolset) tasks() {
 				}
 				return input, err
 			})
+			if err != nil || doing == nil {
+				return out, err
+			}
+			if _, err = c.doing(ctx, in.TaskRef, *doing); err == nil {
+				return out, nil
+			}
+			// The change is there by now, so this is no answer to it.
+			why, err := problemOf(err)
+			if v, ok := out.(saved); ok && err == nil {
+				v.Next = strings.TrimSpace(v.Next + " doing was not kept: " + why + ".")
+				return v, nil
+			}
+			return out, err
 		})
 
 	type duplicate struct {
@@ -977,15 +1031,6 @@ func (t *toolset) tasks() {
 		func(ctx context.Context, c *call, in setAssignee) (any, error) {
 			return c.set(ctx, in.TaskRef, taskFields{Assignee: &in.Assignee})
 		})
-	type setDue struct {
-		TaskRef
-		DueDate string `json:"due_date" jsonschema:"YYYY-MM-DD; empty clears"`
-	}
-	add(t, "update_task_due_date", changes, "Set only the due date.",
-		func(ctx context.Context, c *call, in setDue) (any, error) {
-			return c.set(ctx, in.TaskRef, taskFields{DueDate: &in.DueDate})
-		})
-
 	type move struct {
 		TaskRef
 		Project string  `json:"project,omitempty" jsonschema:"absent keeps the project"`

@@ -23,6 +23,16 @@ func (s *Service) Today(ctx context.Context, a Actor) (string, error) {
 	return dayIn(s.clock(), zone), err
 }
 
+// DayStart is when a day such as 2026-01-31 began where the caller lives.
+func (s *Service) DayStart(ctx context.Context, a Actor, day string) (int64, error) {
+	zone, err := zoneOf(ctx, s.DB.Q(), a)
+	if err != nil {
+		return 0, err
+	}
+	at, err := startOf(day, location(zone))
+	return at.UnixMilli(), err
+}
+
 func zoneOf(ctx context.Context, q *store.Q, a Actor) (string, error) {
 	if a.UserID == "" {
 		return a.Zone, nil

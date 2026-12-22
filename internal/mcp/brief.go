@@ -112,7 +112,7 @@ type part struct {
 // the rest share what is left. What was asked for alone gets most of it.
 func (t *taskDetail) fit(limit int, wanted []string) {
 	base, all := *t, *t
-	base.Description, base.Handover, base.Question, base.Comments, base.Blockers, base.Pages, base.Code = "", nil, nil, nil, nil, nil, nil
+	base.Description, base.Handover, base.Question, base.Plan, base.Comments, base.Blockers, base.Pages, base.Code = "", nil, nil, nil, nil, nil, nil, nil
 	base.Children, base.Relations, base.URLs, base.Files, base.Fields = nil, nil, nil, nil, nil
 
 	const whole = "get_task without include has all"
@@ -182,6 +182,16 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 			empty.Question, empty.Explanation, empty.Answer = "", "", ""
 			cutTexts(shown.texts(), room-jsonSize(empty)-40)
 			return "question: long parts only begin here. " + whole
+		}}
+	}
+	if x := all.Plan; x != nil {
+		shown := *x
+		t.Plan = &shown
+		parts["plan"] = part{jsonSize(x), func(room int) string {
+			empty := shown
+			empty.Plan, empty.Answer = "", ""
+			cutTexts(shown.texts(), room-jsonSize(empty)-30)
+			return "plan: long parts only begin here. " + whole
 		}}
 	}
 
