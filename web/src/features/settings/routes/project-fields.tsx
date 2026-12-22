@@ -31,6 +31,13 @@ export default function ProjectFieldsRoute() {
           icon={TextCursorInput}
           title={t("settings.fields.empty")}
           description={t("settings.fields.emptyHint")}
+          action={
+            manage && (
+              <Button variant="outline" onClick={() => setEditing("new")}>
+                {t("settings.fields.add")}
+              </Button>
+            )
+          }
         />
       ) : (
         <SortableRows

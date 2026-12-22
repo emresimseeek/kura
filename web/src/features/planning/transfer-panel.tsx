@@ -8,8 +8,9 @@ import { useImport } from "@/api/planning";
 import { canWriteProject, useProjects } from "@/api/projects";
 import type { ImportResult, Project, Workspace } from "@/api/types";
 import { useSpaces } from "@/api/wiki";
-import { Choice, LabeledChoice } from "@/components/choice";
+import { LabeledChoice } from "@/components/choice";
 import { ErrorState, FormError } from "@/components/error-state";
+import { Section } from "@/components/layout";
 import { FormSkeleton } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -44,17 +45,15 @@ function Export({ projects, initial }: { projects: Project[]; initial?: string }
   const [chosen, setChosen] = useState(initial);
   const project = projects.find((item) => item.id === chosen) ?? projects[0];
   return (
-    <section className="grid gap-3">
-      <h2 className="font-medium">{t("planning.transfer.export")}</h2>
+    <Section title={t("planning.transfer.export")}>
       {!project && <p className="text-muted-foreground">{t("planning.transfer.noProjects")}</p>}
       {project && (
-        <>
-          <Choice
+        <div className="grid grid-cols-1 gap-4">
+          <LabeledChoice
             label={t("planning.project")}
             value={project.id}
             onChange={setChosen}
             options={projects.map((item) => ({ value: item.id, label: item.name }))}
-            className="w-full"
           />
           <div className="flex flex-wrap gap-2">
             {formats.map((format) => (
@@ -66,9 +65,9 @@ function Export({ projects, initial }: { projects: Project[]; initial?: string }
               </Button>
             ))}
           </div>
-        </>
+        </div>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -77,15 +76,14 @@ function WikiExport({ workspaceId }: { workspaceId: string }) {
   const shared = useSpaces(workspaceId).data?.find((space) => space.project_id === null);
   if (!shared) return null;
   return (
-    <section className="grid gap-3">
-      <h2 className="font-medium">{t("common.nav.workspaceWiki")}</h2>
-      <Button variant="outline" className="w-fit" asChild>
+    <Section title={t("common.nav.workspaceWiki")}>
+      <Button variant="outline" asChild>
         <a href={apiUrl(`/spaces/${shared.id}/export`)} download>
           <Download aria-hidden="true" />
           {t("planning.transfer.markdown")}
         </a>
       </Button>
-    </section>
+    </Section>
   );
 }
 
@@ -113,67 +111,68 @@ function Import({
 
   if (!writeShared && writable.length === 0) return null;
   return (
-    <form
-      className="grid gap-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!file) return;
-        const fields: Record<string, string> = {};
-        if (csv && target) fields.project_id = target.id;
-        if (!csv && key.trim()) fields.key = key.trim();
-        upload.mutate({ file, fields });
-      }}
-    >
-      <h2 className="font-medium">{t("planning.transfer.import")}</h2>
-      <TextField
-        id={fileId}
-        type="file"
-        accept={writeShared ? ".json,.csv" : ".csv"}
-        label={t("planning.transfer.file")}
-        description={t(writeShared ? "planning.transfer.fileHint" : "planning.transfer.csvHint", {
-          size: formatBytes(limits.importBytes),
-        })}
-        error={tooLarge ? t("planning.transfer.tooLarge") : undefined}
-        onChange={(event) => {
-          setFile(event.target.files?.[0] ?? null);
-          upload.reset();
+    <Section title={t("planning.transfer.import")}>
+      <form
+        className="grid gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!file) return;
+          const fields: Record<string, string> = {};
+          if (csv && target) fields.project_id = target.id;
+          if (!csv && key.trim()) fields.key = key.trim();
+          upload.mutate({ file, fields });
         }}
-      />
-      {file && csv && target && (
-        <LabeledChoice
-          label={t("planning.transfer.into")}
-          value={target.id}
-          onChange={setChosen}
-          options={writable.map((item) => ({ value: item.id, label: item.name }))}
-        />
-      )}
-      {file && !csv && (
-        <TextField
-          label={t("planning.transfer.key")}
-          description={t("planning.transfer.keyHint")}
-          value={key}
-          maxLength={10}
-          onChange={(event) => setKey(event.target.value.toUpperCase())}
-        />
-      )}
-      {file && !allowed && (
-        <p role="alert" className="text-destructive">
-          {t("common.error.forbidden")}
-        </p>
-      )}
-      <FormError error={upload.error} messages={{ exists: t("common.project.keyTaken") }} />
-      <Button
-        type="submit"
-        className="justify-self-start"
-        pending={upload.isPending}
-        disabled={!file || tooLarge || !allowed}
       >
-        {t("planning.transfer.submit")}
-      </Button>
-      <div aria-live="polite">
-        {upload.data && <Result result={upload.data} workspace={workspace} projects={projects} />}
-      </div>
-    </form>
+        <TextField
+          id={fileId}
+          type="file"
+          accept={writeShared ? ".json,.csv" : ".csv"}
+          label={t("planning.transfer.file")}
+          description={t(writeShared ? "planning.transfer.fileHint" : "planning.transfer.csvHint", {
+            size: formatBytes(limits.importBytes),
+          })}
+          error={tooLarge ? t("planning.transfer.tooLarge") : undefined}
+          onChange={(event) => {
+            setFile(event.target.files?.[0] ?? null);
+            upload.reset();
+          }}
+        />
+        {file && csv && target && (
+          <LabeledChoice
+            label={t("planning.transfer.into")}
+            value={target.id}
+            onChange={setChosen}
+            options={writable.map((item) => ({ value: item.id, label: item.name }))}
+          />
+        )}
+        {file && !csv && (
+          <TextField
+            label={t("planning.transfer.key")}
+            description={t("planning.transfer.keyHint")}
+            value={key}
+            maxLength={10}
+            onChange={(event) => setKey(event.target.value.toUpperCase())}
+          />
+        )}
+        {file && !allowed && (
+          <p role="alert" className="text-destructive">
+            {t("common.error.forbidden")}
+          </p>
+        )}
+        <FormError error={upload.error} messages={{ exists: t("common.project.keyTaken") }} />
+        <Button
+          type="submit"
+          className="justify-self-start"
+          pending={upload.isPending}
+          disabled={!file || tooLarge || !allowed}
+        >
+          {t("planning.transfer.submit")}
+        </Button>
+        <div aria-live="polite">
+          {upload.data && <Result result={upload.data} workspace={workspace} projects={projects} />}
+        </div>
+      </form>
+    </Section>
   );
 }
 

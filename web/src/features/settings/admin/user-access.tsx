@@ -1,7 +1,9 @@
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useEndUserSession, useRevokeUserKey, useUserKeys, useUserSessions } from "@/api/admin";
 import type { AdminUser } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { IconButton } from "@/components/icon-button";
 import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
@@ -23,7 +25,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
   } | null>(null);
 
   return (
-    <div>
+    <>
       <Section
         title={t("settings.security.sessions")}
         actions={
@@ -59,6 +61,7 @@ export function UserAccess({ user }: { user: AdminUser }) {
                   <Button
                     variant="ghost"
                     size="sm"
+                    edge="end"
                     onClick={() =>
                       setAsking({
                         label: t("settings.security.endSession"),
@@ -81,9 +84,10 @@ export function UserAccess({ user }: { user: AdminUser }) {
               {(key) => (
                 <>
                   <RowText title={key.name} meta={`${key.prefix}…`} />
-                  <Button
-                    variant="ghost"
-                    size="sm"
+                  <IconButton
+                    edge="end"
+                    className="text-muted-foreground"
+                    label={t("settings.keys.revokeItem", { name: key.name })}
                     onClick={() =>
                       setAsking({
                         label: t("settings.keys.revokeTitle", { name: key.name }),
@@ -92,8 +96,8 @@ export function UserAccess({ user }: { user: AdminUser }) {
                       })
                     }
                   >
-                    {t("settings.revoke")}
-                  </Button>
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
                 </>
               )}
             </Rows>
@@ -108,6 +112,6 @@ export function UserAccess({ user }: { user: AdminUser }) {
         confirmLabel={asking?.action ?? asking?.label ?? ""}
         onConfirm={() => asking?.run()}
       />
-    </div>
+    </>
   );
 }

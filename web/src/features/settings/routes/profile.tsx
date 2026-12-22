@@ -12,21 +12,23 @@ import {
 import { useInstance } from "@/api/instance";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
-import { Section } from "@/components/layout";
+import { Actions, Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { Form } from "../components/form";
-import { Row, RowText } from "../components/layout";
+import { Row, RowText, rowsClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 export default function ProfileRoute() {
   return (
     <SettingsPage title={t("settings.page.profile")}>
       <Invitations />
-      <Avatar />
-      <Details />
+      <div className="grid gap-4">
+        <Avatar />
+        <Details />
+      </div>
       <DeleteAccount />
     </SettingsPage>
   );
@@ -39,7 +41,7 @@ function Invitations() {
   return (
     <Section title={t("settings.profile.invitations")}>
       <FormError error={answer.error} />
-      <ul className="divide-y border-y">
+      <ul className={rowsClass}>
         {invitations.data.map((invitation) => (
           <Row key={invitation.id}>
             <RowText
@@ -49,22 +51,24 @@ function Invitations() {
                 name: invitation.invited_by_name || t("common.unknownUser"),
               })}
             />
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={answer.isPending}
-              onClick={() => answer.mutate({ id: invitation.id, accept: true })}
-            >
-              {t("settings.profile.accept")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={answer.isPending}
-              onClick={() => answer.mutate({ id: invitation.id, accept: false })}
-            >
-              {t("settings.profile.decline")}
-            </Button>
+            <Actions>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={answer.isPending}
+                onClick={() => answer.mutate({ id: invitation.id, accept: true })}
+              >
+                {t("settings.profile.accept")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={answer.isPending}
+                onClick={() => answer.mutate({ id: invitation.id, accept: false })}
+              >
+                {t("settings.profile.decline")}
+              </Button>
+            </Actions>
           </Row>
         ))}
       </ul>
@@ -78,7 +82,9 @@ function Avatar() {
   const remove = useRemoveAvatar();
   const input = useRef<HTMLInputElement>(null);
   return (
-    <Section title={t("settings.profile.avatar")}>
+    // Looks like the fields below it.
+    <fieldset className="grid gap-2">
+      <legend className="mb-2 font-medium">{t("settings.profile.avatar")}</legend>
       <div className="flex flex-wrap items-center gap-3">
         <UserAvatar user={account} size="xl" decorative />
         <input
@@ -102,7 +108,7 @@ function Avatar() {
         )}
       </div>
       <FormError error={upload.error ?? remove.error} />
-    </Section>
+    </fieldset>
   );
 }
 
@@ -127,7 +133,7 @@ function Details() {
   };
 
   return (
-    <Section title={t("settings.page.profile")}>
+    <>
       <Form
         inline
         onSubmit={save}
@@ -162,12 +168,12 @@ function Details() {
         )}
       </Form>
       {account.pending_email && (
-        <p role="status" className="mt-3 text-muted-foreground">
+        <p role="status" className="text-muted-foreground">
           {t("settings.profile.pending", { email: account.pending_email })}
         </p>
       )}
       {instance?.email && (!account.email_verified || account.pending_email) && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {!account.email_verified && (
             <span className="text-muted-foreground">{t("settings.profile.unverified")}</span>
           )}
@@ -186,7 +192,7 @@ function Details() {
           <FormError error={resend.error} />
         </div>
       )}
-    </Section>
+    </>
   );
 }
 

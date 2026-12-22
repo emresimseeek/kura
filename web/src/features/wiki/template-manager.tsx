@@ -1,3 +1,4 @@
+import { FileText, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { useDraftUpload } from "@/api/issue-extras";
 import { limits } from "@/api/limits";
@@ -8,6 +9,7 @@ import { canManageWorkspace } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState, FormError } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
 import { Actions } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { SortableList } from "@/components/sortable-list";
@@ -21,7 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useWorkspace } from "@/features/shell";
+import { TopBarActions, useWorkspace } from "@/features/shell";
 import { BodyField, RequiredSections, requiredKeys, requiredSections } from "@/features/standards";
 import { useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
@@ -59,50 +61,57 @@ export function TemplateManager({ workspaceId, writeShared, projectId }: Templat
     return <ErrorState error={templates.error} onRetry={() => void templates.refetch()} />;
   }
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-2">
+      {canWrite && (
+        <TopBarActions>
+          <Button onClick={() => setEditing("new")}>{t("wiki.templates.create")}</Button>
+        </TopBarActions>
+      )}
       {own?.length === 0 ? (
         <EmptyState
+          icon={FileText}
           title={t("wiki.templates.empty")}
           description={t("wiki.templates.emptyDescription")}
           action={
             canWrite ? (
-              <Button onClick={() => setEditing("new")}>{t("wiki.templates.create")}</Button>
+              <Button variant="outline" onClick={() => setEditing("new")}>
+                {t("wiki.templates.create")}
+              </Button>
             ) : undefined
           }
         />
       ) : (
-        <>
-          {canWrite && (
-            <Button variant="outline" className="w-fit" onClick={() => setEditing("new")}>
-              {t("wiki.templates.create")}
-            </Button>
+        <SortableList
+          items={own ?? []}
+          disabled={!canWrite || (own?.length ?? 0) < 2}
+          onMove={(id, afterId) => move.mutateAsync({ id, afterId })}
+          className="divide-y border-b"
+          rowClassName="flex min-h-9 items-center gap-2 py-1"
+        >
+          {(template, handle) => (
+            <>
+              {handle}
+              <PageIcon icon={template.icon} />
+              <TemplateName template={template} fixed={canWrite && !canChange(template)} />
+              {canChange(template) && (
+                <Actions className="text-muted-foreground">
+                  <IconButton
+                    label={t("settings.editItem", { name: template.name })}
+                    onClick={() => setEditing(template)}
+                  >
+                    <Pencil aria-hidden="true" />
+                  </IconButton>
+                  <IconButton
+                    label={t("settings.deleteItem", { name: template.name })}
+                    onClick={() => setRemoving(template)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
+                </Actions>
+              )}
+            </>
           )}
-          <SortableList
-            items={own ?? []}
-            disabled={!canWrite || (own?.length ?? 0) < 2}
-            onMove={(id, afterId) => move.mutateAsync({ id, afterId })}
-            className="divide-y"
-            rowClassName="flex min-h-9 items-center gap-2"
-          >
-            {(template, handle) => (
-              <>
-                {handle}
-                <PageIcon icon={template.icon} />
-                <TemplateName template={template} fixed={canWrite && !canChange(template)} />
-                {canChange(template) && (
-                  <Actions>
-                    <Button variant="ghost" size="sm" onClick={() => setEditing(template)}>
-                      {t("common.edit")}
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setRemoving(template)}>
-                      {t("common.delete")}
-                    </Button>
-                  </Actions>
-                )}
-              </>
-            )}
-          </SortableList>
-        </>
+        </SortableList>
       )}
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent className="sm:max-w-2xl">

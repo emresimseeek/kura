@@ -1,4 +1,4 @@
-import { Bot } from "lucide-react";
+import { Bot, KeyRound, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount } from "@/api/account";
 import {
@@ -10,16 +10,19 @@ import {
   useWorkspaceAccess,
 } from "@/api/members";
 import type { Member, WorkspaceRole } from "@/api/types";
-import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Actions } from "@/components/layout";
+import { RowMenu } from "@/components/row-menu";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { ApiKeys } from "../components/api-keys";
 import { Form, Modal } from "../components/form";
-import { Loaded, RowActions, Rows, RowText } from "../components/layout";
+import { Loaded, Rows, RowText } from "../components/layout";
+import { RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
 
 export default function WorkspaceAgentsRoute() {
@@ -47,6 +50,11 @@ export default function WorkspaceAgentsRoute() {
               icon: Bot,
               title: t("settings.agents.empty"),
               description: t("settings.agents.emptyHint"),
+              action: create && (
+                <Button variant="outline" onClick={() => setNaming("new")}>
+                  {t("settings.agents.create")}
+                </Button>
+              ),
             }}
           >
             {(member) => {
@@ -54,45 +62,50 @@ export default function WorkspaceAgentsRoute() {
               const manage = own || access.manage;
               return (
                 <>
-                  <UserAvatar user={member.user} decorative />
+                  <UserAvatar user={member.user} size="sm" decorative />
                   <RowText
                     title={member.user.name}
                     meta={data.find((item) => item.user.id === member.user.owner_id)?.user.name}
                   />
-                  <RowActions>
-                    {own && (
-                      <>
-                        <Button variant="ghost" size="sm" onClick={() => setKeysOf(member)}>
-                          {t("settings.agents.keys")}
-                        </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setNaming(member)}>
-                          {t("settings.rename")}
-                        </Button>
-                      </>
-                    )}
-                    {manage ? (
-                      <>
-                        <Choice
-                          label={t("settings.members.roleFor", { name: member.user.name })}
-                          value={member.role}
-                          options={(["member", "viewer"] as const).map((value) => ({
-                            value,
-                            label: t(`common.role.${value}`),
-                          }))}
-                          onChange={(role) =>
-                            update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
-                          }
-                        />
-                        <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>
+                  {manage ? (
+                    <Actions className="text-muted-foreground">
+                      <RoleChoice
+                        label={t("settings.members.roleFor", { name: member.user.name })}
+                        value={member.role}
+                        options={(["member", "viewer"] as const).map((value) => ({
+                          value,
+                          label: t(`common.role.${value}`),
+                        }))}
+                        onChange={(role) =>
+                          update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
+                        }
+                      />
+                      <RowMenu label={t("settings.actionsFor", { name: member.user.name })}>
+                        {own && (
+                          <>
+                            <DropdownMenuItem onSelect={() => setKeysOf(member)}>
+                              <KeyRound aria-hidden="true" />
+                              {t("settings.agents.keys")}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => setNaming(member)}>
+                              <Pencil aria-hidden="true" />
+                              {t("settings.rename")}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                          </>
+                        )}
+                        <DropdownMenuItem
+                          variant="destructive"
+                          onSelect={() => setRemoving(member)}
+                        >
+                          <Trash2 aria-hidden="true" />
                           {t("settings.remove")}
-                        </Button>
-                      </>
-                    ) : (
-                      <span className="text-muted-foreground">
-                        {t(`common.role.${member.role}`)}
-                      </span>
-                    )}
-                  </RowActions>
+                        </DropdownMenuItem>
+                      </RowMenu>
+                    </Actions>
+                  ) : (
+                    <span className="text-muted-foreground">{t(`common.role.${member.role}`)}</span>
+                  )}
                 </>
               );
             }}

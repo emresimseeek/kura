@@ -1,3 +1,4 @@
+import { Pencil } from "lucide-react";
 import { useState } from "react";
 import { useAccount } from "@/api/account";
 import {
@@ -10,14 +11,16 @@ import {
 import type { AdminUser } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
+import { SearchField } from "@/components/search-field";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
-import { formatDateTime } from "@/lib/format";
+import { formatRelative } from "@/lib/format";
 import { UserAccess } from "../admin/user-access";
-import { CheckRow, CopyField, Form, Modal } from "../components/form";
+import { CheckRow, CopyField, DoneFooter, Form, Modal } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
@@ -34,44 +37,43 @@ export default function AdminUsersRoute() {
       title={t("settings.page.users")}
       actions={<Button onClick={() => setEditing("new")}>{t("settings.users.create")}</Button>}
     >
-      <TextField
-        label={t("settings.users.search")}
-        type="search"
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-      />
-      <Loaded query={users}>
-        {(data) => (
-          <Rows items={data} rowKey={(user) => user.id} empty={{ title: t("common.noResults") }}>
-            {(user) => (
-              <>
-                <UserAvatar user={user} decorative />
-                <RowText
-                  title={user.name}
-                  meta={[
-                    user.email,
-                    user.kind === "agent" && t("common.agent"),
-                    user.is_admin && t("settings.users.admin"),
-                    user.disabled_at !== null && t("settings.users.disabled"),
-                    user.last_seen_at &&
-                      `${t("settings.users.lastSeen")}: ${formatDateTime(user.last_seen_at)}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={t("settings.users.manage", { name: user.name })}
-                  onClick={() => setEditing(user)}
-                >
-                  {t("settings.users.edit")}
-                </Button>
-              </>
-            )}
-          </Rows>
-        )}
-      </Loaded>
+      <div className="grid grid-cols-1 gap-4">
+        <SearchField label={t("settings.users.search")} value={search} onChange={setSearch} />
+        <Loaded query={users}>
+          {(data) => (
+            <Rows items={data} rowKey={(user) => user.id} empty={{ title: t("common.noResults") }}>
+              {(user) => (
+                <>
+                  <UserAvatar user={user} size="sm" decorative />
+                  <RowText
+                    title={user.name}
+                    meta={[
+                      user.email,
+                      user.kind === "agent" && t("common.agent"),
+                      user.is_admin && t("settings.users.admin"),
+                      user.disabled_at !== null && t("settings.users.disabled"),
+                      user.last_seen_at &&
+                        t("settings.security.lastSeen", {
+                          time: formatRelative(user.last_seen_at),
+                        }),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  />
+                  <IconButton
+                    edge="end"
+                    className="text-muted-foreground"
+                    label={t("settings.users.manage", { name: user.name })}
+                    onClick={() => setEditing(user)}
+                  >
+                    <Pencil aria-hidden="true" />
+                  </IconButton>
+                </>
+              )}
+            </Rows>
+          )}
+        </Loaded>
+      </div>
       <Modal
         open={editing !== null}
         onOpenChange={() => setEditing(null)}
@@ -99,7 +101,7 @@ function NewUser({ onDone }: { onDone: () => void }) {
       <div className="grid gap-4">
         <p>{t("settings.users.link")}</p>
         <CopyField label={t("settings.users.reset")} value={create.data.url} once />
-        <Button onClick={onDone}>{t("settings.done")}</Button>
+        <DoneFooter onDone={onDone} />
       </div>
     );
   }
@@ -144,8 +146,9 @@ function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
   const disabled = user.disabled_at !== null;
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-6">
       <Form
+        inline
         onSubmit={async () => {
           await update.mutateAsync({
             id: user.id,
@@ -182,46 +185,54 @@ function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
           </>
         )}
       </Form>
-      <div className="flex flex-wrap gap-2">
-        {human && (
-          <Button variant="outline" pending={reset.isPending} onClick={() => reset.mutate(user.id)}>
-            {t("settings.users.reset")}
-          </Button>
-        )}
-        {user.avatar_file_id && (
+      {(human || user.avatar_file_id) && (
+        <div className="grid grid-cols-1 gap-4">
+          <div className="flex flex-wrap gap-2">
+            {human && (
+              <Button
+                variant="outline"
+                pending={reset.isPending}
+                onClick={() => reset.mutate(user.id)}
+              >
+                {t("settings.users.reset")}
+              </Button>
+            )}
+            {user.avatar_file_id && (
+              <Button
+                variant="outline"
+                onClick={() => update.mutate({ id: user.id, avatar_file_id: "" })}
+              >
+                {t("settings.users.removeAvatar")}
+              </Button>
+            )}
+          </div>
+          {reset.data && (
+            <>
+              <p>{t("settings.users.link")}</p>
+              <CopyField label={t("settings.users.reset")} value={reset.data.url} once />
+            </>
+          )}
+          <FormError error={reset.error} />
+        </div>
+      )}
+      <UserAccess user={user} />
+      {user.id !== account.id && (
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
-            onClick={() => update.mutate({ id: user.id, avatar_file_id: "" })}
+            onClick={() =>
+              disabled
+                ? update.mutate({ id: user.id, disabled: false }, { onSuccess: onDone })
+                : setAsking("disable")
+            }
           >
-            {t("settings.users.removeAvatar")}
+            {disabled ? t("settings.users.enable") : t("settings.users.disable")}
           </Button>
-        )}
-        {user.id !== account.id && (
-          <>
-            <Button
-              variant="outline"
-              onClick={() =>
-                disabled
-                  ? update.mutate({ id: user.id, disabled: false }, { onSuccess: onDone })
-                  : setAsking("disable")
-              }
-            >
-              {disabled ? t("settings.users.enable") : t("settings.users.disable")}
-            </Button>
-            <Button variant="destructive" onClick={() => setAsking("delete")}>
-              {t("common.delete")}
-            </Button>
-          </>
-        )}
-      </div>
-      {reset.data && (
-        <>
-          <p>{t("settings.users.link")}</p>
-          <CopyField label={t("settings.users.reset")} value={reset.data.url} once />
-        </>
+          <Button variant="destructive" onClick={() => setAsking("delete")}>
+            {t("common.delete")}
+          </Button>
+        </div>
       )}
-      <FormError error={reset.error} />
-      <UserAccess user={user} />
       <ConfirmDialog
         open={asking === "disable"}
         onOpenChange={() => setAsking(null)}

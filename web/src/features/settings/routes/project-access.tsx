@@ -1,16 +1,18 @@
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useMembers } from "@/api/members";
 import { useRemoveProjectMember, useSetProjectMember, useUpdateProject } from "@/api/projects";
 import type { ProjectMember, ProjectRole, Visibility } from "@/api/types";
-import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Section } from "@/components/layout";
+import { IconButton } from "@/components/icon-button";
+import { Actions, Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { CopyField, Form, Modal, SelectField } from "../components/form";
-import { RowActions, Rows, RowText } from "../components/layout";
+import { Rows, RowText } from "../components/layout";
+import { RoleChoice } from "../components/role";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
@@ -70,11 +72,11 @@ export default function ProjectAccessRoute() {
         >
           {(member) => (
             <>
-              <UserAvatar user={userOf(member.user_id)} decorative />
+              <UserAvatar user={userOf(member.user_id)} size="sm" decorative />
               <RowText title={nameOf(member.user_id)} />
               {manage ? (
-                <RowActions>
-                  <Choice
+                <Actions className="text-muted-foreground">
+                  <RoleChoice
                     label={t("settings.members.roleFor", { name: nameOf(member.user_id) })}
                     value={member.role}
                     options={roleOptions()}
@@ -82,10 +84,13 @@ export default function ProjectAccessRoute() {
                       setRole.mutate({ userId: member.user_id, role: role as ProjectRole })
                     }
                   />
-                  <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>
-                    {t("settings.remove")}
-                  </Button>
-                </RowActions>
+                  <IconButton
+                    label={t("settings.removeItem", { name: nameOf(member.user_id) })}
+                    onClick={() => setRemoving(member)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
+                </Actions>
               ) : (
                 <span className="text-muted-foreground">
                   {t(`settings.projectRole.${member.role}`)}

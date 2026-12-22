@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -192,7 +193,26 @@ export function Form({
     <form onSubmit={submit} className="grid gap-4">
       {children}
       <FormError error={error} />
-      {inline ? <div>{button}</div> : <DialogFooter>{button}</DialogFooter>}
+      {inline ? (
+        <div>{button}</div>
+      ) : (
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">{t("common.cancel")}</Button>
+          </DialogClose>
+          {button}
+        </DialogFooter>
+      )}
     </form>
+  );
+}
+
+/** Ends a dialog that has done its work and now shows something to keep. */
+export function DoneFooter({ onDone, children }: { onDone: () => void; children?: ReactNode }) {
+  return (
+    <DialogFooter>
+      {children}
+      <Button onClick={onDone}>{t("settings.done")}</Button>
+    </DialogFooter>
   );
 }

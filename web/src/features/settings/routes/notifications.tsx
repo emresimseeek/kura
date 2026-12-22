@@ -14,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { FieldGroup, FieldLegend, FieldSet } from "@/components/ui/field";
 import { t } from "@/i18n";
 import { CheckRow, Form, Modal, SelectField, SwitchRow } from "../components/form";
-import { Loaded, Row, RowText } from "../components/layout";
+import { EditDelete, Loaded, Row, RowText, rowsClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 const kinds = ["assigned", "mentioned", "commented", "status", "due"] as const;
@@ -95,16 +95,14 @@ function PerWorkspace({ settings }: { settings: NotificationSettings }) {
 
   return (
     <Section title={t("settings.notifications.perWorkspace")}>
-      <ul className="divide-y border-y">
+      <ul className={rowsClass}>
         {workspaces.map((workspace) => {
           const rule = ruleOf(workspace.id);
           const state = !rule ? "usesDefault" : rule.enabled ? "custom" : "silenced";
           return (
             <Row key={workspace.id}>
               <RowText title={workspace.name} meta={t(`settings.notifications.${state}`)} />
-              <Button variant="outline" size="sm" onClick={() => setEditing(workspace)}>
-                {t("common.edit")}
-              </Button>
+              <EditDelete name={workspace.name} onEdit={() => setEditing(workspace)} />
             </Row>
           );
         })}
@@ -195,7 +193,8 @@ function RuleForm({
       {rule && (
         <Button
           type="button"
-          variant="ghost"
+          variant="outline"
+          className="justify-self-start"
           onClick={() => save.mutate(null, { onSuccess: onDone })}
         >
           {t("settings.notifications.useDefault")}

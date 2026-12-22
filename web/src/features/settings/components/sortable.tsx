@@ -1,8 +1,6 @@
-import { Pencil, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { IconButton } from "@/components/icon-button";
 import { SortableList } from "@/components/sortable-list";
-import { t } from "@/i18n";
+import { EditDelete, rowClass, rowsClass } from "./layout";
 
 interface SortableRowsProps<T extends { id: string; name: string }> {
   items: readonly T[];
@@ -28,29 +26,19 @@ export function SortableRows<T extends { id: string; name: string }>({
       items={items}
       disabled={disabled}
       onMove={onMove}
-      className="divide-y border-y"
-      rowClassName="flex min-h-10 items-center gap-2 py-1.5"
+      className={rowsClass}
+      rowClassName={rowClass}
     >
       {(item, handle) => (
         <>
           {handle}
           <div className="flex min-w-0 flex-1 items-center gap-2">{children(item)}</div>
           {!disabled && (
-            <>
-              <IconButton
-                label={t("settings.editItem", { name: item.name })}
-                onClick={() => onEdit(item)}
-              >
-                <Pencil aria-hidden="true" />
-              </IconButton>
-              <IconButton
-                edge="end"
-                label={t("settings.deleteItem", { name: item.name })}
-                onClick={() => onDelete(item)}
-              >
-                <Trash2 aria-hidden="true" />
-              </IconButton>
-            </>
+            <EditDelete
+              name={item.name}
+              onEdit={() => onEdit(item)}
+              onDelete={() => onDelete(item)}
+            />
           )}
         </>
       )}

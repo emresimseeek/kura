@@ -2,11 +2,11 @@ import { FileText } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
 import { useProjects } from "@/api/projects";
+import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { useWorkspace } from "@/features/shell";
 import { TemplateManager } from "@/features/wiki";
 import { t } from "@/i18n";
-import { SelectField } from "../components/form";
 import { Loaded } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
@@ -33,27 +33,26 @@ export default function WorkspaceTemplatesRoute() {
             );
           }
           return (
-            <>
-              <div>
-                <SelectField
-                  label={t("settings.templates.scope")}
-                  value={projectId}
-                  onChange={setChosen}
-                  options={[
-                    ...(access.limited
-                      ? []
-                      : [{ value: "", label: t("settings.templates.workspace") }]),
-                    ...data.map((project) => ({ value: project.id, label: project.name })),
-                  ]}
-                />
-              </div>
+            <div className="grid grid-cols-1 gap-4">
+              <Choice
+                label={t("settings.templates.scope")}
+                className="w-full"
+                value={projectId}
+                onChange={setChosen}
+                options={[
+                  ...(access.limited
+                    ? []
+                    : [{ value: "", label: t("settings.templates.workspace") }]),
+                  ...data.map((project) => ({ value: project.id, label: project.name })),
+                ]}
+              />
               <TemplateManager
                 key={projectId}
                 workspaceId={workspace.id}
                 writeShared={access.writeShared}
                 projectId={projectId || undefined}
               />
-            </>
+            </div>
           );
         }}
       </Loaded>

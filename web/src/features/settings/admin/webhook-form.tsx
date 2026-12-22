@@ -2,10 +2,9 @@ import { useState } from "react";
 import { useAdminWorkspace, useAdminWorkspaces, useSaveWebhook } from "@/api/admin";
 import type { AgentWebhookKind, Webhook, WebhookKind } from "@/api/types";
 import { TextField } from "@/components/text-field";
-import { Button } from "@/components/ui/button";
 import { lastWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { CheckRow, CopyField, Form, SelectField } from "../components/form";
+import { CheckRow, CopyField, DoneFooter, Form, SelectField } from "../components/form";
 
 /** What a webhook that wakes one agent can ask for. */
 const agentKinds: readonly AgentWebhookKind[] = ["agent.assigned", "mentioned", "comment.created"];
@@ -50,7 +49,7 @@ export function WebhookForm({ webhook, onDone }: { webhook: Webhook | null; onDo
     return (
       <div className="grid gap-4">
         <CopyField label={t("settings.webhooks.secret")} value={save.data.secret} once />
-        <Button onClick={onDone}>{t("settings.done")}</Button>
+        <DoneFooter onDone={onDone} />
       </div>
     );
   }

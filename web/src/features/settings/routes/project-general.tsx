@@ -76,15 +76,13 @@ export default function ProjectGeneralRoute() {
         />
         {!locked && <IconField value={icon} onChange={setIcon} icons={projectIcons} />}
       </Form>
-      <Section title={t("settings.project.approval")}>
-        <SwitchRow
-          label={t("settings.project.approval")}
-          description={t("settings.project.approvalHint")}
-          checked={project.agent_approval}
-          disabled={locked || update.isPending}
-          onChange={(agent_approval) => update.mutate({ agent_approval })}
-        />
-      </Section>
+      <SwitchRow
+        label={t("settings.project.approval")}
+        description={t("settings.project.approvalHint")}
+        checked={project.agent_approval}
+        disabled={locked || update.isPending}
+        onChange={(agent_approval) => update.mutate({ agent_approval })}
+      />
       {manage && (
         <>
           <MoveProject />

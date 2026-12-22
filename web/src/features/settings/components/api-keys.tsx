@@ -1,17 +1,19 @@
 import { useQueries } from "@tanstack/react-query";
-import { KeyRound } from "lucide-react";
+import { KeyRound, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useApiKeys, useCreateApiKey, useRevokeApiKey } from "@/api/account";
 import { projectsQuery } from "@/api/projects";
 import type { ApiKey, ApiKeyScope, Project } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { IconButton } from "@/components/icon-button";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { FieldLegend, FieldSet } from "@/components/ui/field";
+import { TopBarActions } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
-import { CheckRow, CopyField, Form, Modal, SelectField } from "./form";
+import { CheckRow, CopyField, DoneFooter, Form, Modal, SelectField } from "./form";
 import { Loaded, Rows, RowText } from "./layout";
 
 /** Every project the signed-in person can see, across workspaces. */
@@ -30,7 +32,7 @@ export function ApiKeys({ userId }: { userId?: string }) {
   const [revoking, setRevoking] = useState<ApiKey | null>(null);
 
   const create = (
-    <Button variant={userId ? "outline" : "default"} onClick={() => setCreating(true)}>
+    <Button variant="outline" onClick={() => setCreating(true)}>
       {t("settings.keys.create")}
     </Button>
   );
@@ -41,11 +43,16 @@ export function ApiKeys({ userId }: { userId?: string }) {
   };
 
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-2">
+      {!userId && (
+        <TopBarActions>
+          <Button onClick={() => setCreating(true)}>{t("settings.keys.create")}</Button>
+        </TopBarActions>
+      )}
       <Loaded query={keys}>
         {(data) => (
           <>
-            {data.length > 0 && <div>{create}</div>}
+            {userId && data.length > 0 && <div>{create}</div>}
             <Rows
               items={data}
               rowKey={(key) => key.id}
@@ -78,9 +85,14 @@ export function ApiKeys({ userId }: { userId?: string }) {
                       </>
                     }
                   />
-                  <Button variant="ghost" size="sm" onClick={() => setRevoking(key)}>
-                    {t("settings.revoke")}
-                  </Button>
+                  <IconButton
+                    edge="end"
+                    className="text-muted-foreground"
+                    label={t("settings.keys.revokeItem", { name: key.name })}
+                    onClick={() => setRevoking(key)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
                 </>
               )}
             </Rows>
@@ -124,7 +136,7 @@ function NewKey({
     return (
       <div className="grid gap-4">
         <CopyField label={t("settings.keys.token")} value={create.data.token} once />
-        <Button onClick={onDone}>{t("settings.done")}</Button>
+        <DoneFooter onDone={onDone} />
       </div>
     );
   }

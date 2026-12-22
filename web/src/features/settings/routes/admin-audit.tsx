@@ -2,20 +2,13 @@ import { ScrollText, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useAudit } from "@/api/admin";
 import type { AuditEntry } from "@/api/types";
+import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
+import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
-import { SelectField } from "../components/form";
-import { Loaded } from "../components/layout";
+import { Loaded, rowsClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 /** What the part of an action before the dot can be. */
@@ -56,11 +49,12 @@ export default function AdminAuditRoute() {
   };
 
   return (
-    <SettingsPage wide title={t("settings.page.audit")}>
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="w-56">
-          <SelectField
+    <SettingsPage title={t("settings.page.audit")}>
+      <div className="grid grid-cols-1 gap-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <Choice
             label={t("settings.audit.actionColumn")}
+            className="w-56"
             value={group}
             onChange={setGroup}
             options={[
@@ -68,92 +62,100 @@ export default function AdminAuditRoute() {
               ...groups.map((value) => ({ value, label: t(`settings.audit.group.${value}`) })),
             ]}
           />
+          {actor && (
+            <Chip onRemove={() => setActor(null)}>
+              {t("settings.audit.actor")}: {actor.name}
+            </Chip>
+          )}
+          {target && (
+            <Chip onRemove={() => setTarget(null)}>
+              {t("settings.audit.target")}: {target.name}
+            </Chip>
+          )}
         </div>
-        {actor && (
-          <Chip onRemove={() => setActor(null)}>
-            {t("settings.audit.actor")}: {actor.name}
-          </Chip>
-        )}
-        {target && (
-          <Chip onRemove={() => setTarget(null)}>
-            {t("settings.audit.target")}: {target.name}
-          </Chip>
-        )}
-      </div>
-      <Loaded query={audit}>
-        {(data) => {
-          const entries = data.pages.flat();
-          if (entries.length === 0) {
+        <Loaded query={audit} skeleton={<ListSkeleton />}>
+          {(data) => {
+            const entries = data.pages.flat();
+            if (entries.length === 0) {
+              return (
+                <EmptyState
+                  icon={ScrollText}
+                  title={t("settings.audit.empty")}
+                  action={
+                    (group || actor || target) && (
+                      <Button variant="outline" onClick={clear}>
+                        {t("planning.clearFilters")}
+                      </Button>
+                    )
+                  }
+                />
+              );
+            }
             return (
-              <EmptyState
-                icon={ScrollText}
-                title={t("settings.audit.empty")}
-                action={
-                  (group || actor || target) && (
-                    <Button variant="outline" onClick={clear}>
-                      {t("planning.clearFilters")}
-                    </Button>
-                  )
-                }
-              />
-            );
-          }
-          return (
-            <>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t("settings.audit.time")}</TableHead>
-                    <TableHead>{t("settings.audit.actor")}</TableHead>
-                    <TableHead>{t("settings.audit.actionColumn")}</TableHead>
-                    <TableHead>{t("settings.audit.target")}</TableHead>
-                    <TableHead className="text-right">{t("settings.audit.ip")}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <>
+                <ul className={rowsClass}>
                   {entries.map((entry) => (
-                    <TableRow key={entry.id} className="align-top">
-                      <TableCell className="tabular-nums">
-                        {formatDateTime(entry.created_at)}
-                      </TableCell>
-                      <TableCell>
-                        <FilterButton
-                          id={entry.actor_id}
-                          name={entry.actor_name || t("settings.audit.system")}
-                          onChoose={setActor}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        {known(`settings.audit.action.${entry.action}`) ?? entry.action}
-                        <Details entry={entry} />
-                      </TableCell>
-                      <TableCell>
-                        <FilterButton
-                          id={entry.target_id}
-                          name={entry.target_name || entry.target_id}
-                          onChoose={(chosen) => setTarget({ ...chosen, type: entry.target_type })}
-                        />
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">{entry.ip}</TableCell>
-                    </TableRow>
+                    <Entry
+                      key={entry.id}
+                      entry={entry}
+                      onActor={setActor}
+                      onTarget={(chosen) => setTarget({ ...chosen, type: entry.target_type })}
+                    />
                   ))}
-                </TableBody>
-              </Table>
-              {audit.hasNextPage && (
-                <Button
-                  variant="outline"
-                  className="mt-3"
-                  pending={audit.isFetchingNextPage}
-                  onClick={() => void audit.fetchNextPage()}
-                >
-                  {t("settings.loadMore")}
-                </Button>
-              )}
-            </>
-          );
-        }}
-      </Loaded>
+                </ul>
+                {audit.hasNextPage && (
+                  <Button
+                    variant="outline"
+                    className="justify-self-start"
+                    pending={audit.isFetchingNextPage}
+                    onClick={() => void audit.fetchNextPage()}
+                  >
+                    {t("settings.loadMore")}
+                  </Button>
+                )}
+              </>
+            );
+          }}
+        </Loaded>
+      </div>
     </SettingsPage>
+  );
+}
+
+/** When, who and what. Where there is no room for three columns, what happened comes first. */
+function Entry({
+  entry,
+  onActor,
+  onTarget,
+}: {
+  entry: AuditEntry;
+  onActor: (chosen: Chosen) => void;
+  onTarget: (chosen: Chosen) => void;
+}) {
+  const target = entry.target_name || entry.target_id;
+  return (
+    <li className="flex min-h-9 flex-wrap gap-x-3 py-2 @xl:flex-nowrap">
+      <span className="order-2 shrink-0 text-muted-foreground tabular-nums @max-xl:text-xs @xl:order-none @xl:w-40">
+        {formatDateTime(entry.created_at)}
+      </span>
+      <div className="order-3 flex min-w-0 items-start text-muted-foreground @max-xl:flex-1 @max-xl:text-xs @xl:order-none @xl:w-36 @xl:shrink-0 @xl:text-foreground">
+        <FilterButton
+          id={entry.actor_id}
+          name={entry.actor_name || t("settings.audit.system")}
+          onChoose={onActor}
+        />
+      </div>
+      <div className="min-w-0 @max-xl:w-full @xl:flex-1">
+        <div className="flex min-w-0 gap-1">
+          <span className="shrink-0">
+            {known(`settings.audit.action.${entry.action}`) ?? entry.action}
+            {target && ":"}
+          </span>
+          {target && <FilterButton id={entry.target_id} name={target} onChoose={onTarget} />}
+        </div>
+        <Details entry={entry} />
+      </div>
+    </li>
   );
 }
 
@@ -178,13 +180,13 @@ function FilterButton({
   name: string;
   onChoose: (chosen: Chosen) => void;
 }) {
-  if (!id) return name;
+  if (!id) return <span className="min-w-0 truncate">{name}</span>;
   return (
     <button
       type="button"
       title={t("settings.audit.only", { name })}
       onClick={() => onChoose({ id, name })}
-      className="max-w-48 truncate rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+      className="min-w-0 truncate rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
     >
       {name}
     </button>
@@ -207,25 +209,27 @@ function factText(value: unknown): string {
     : JSON.stringify(value);
 }
 
-/** What the server noted. IDs tell a reader nothing, and the name stands in the target. */
+/** What the server noted, and from where. IDs tell a reader nothing, and names stand above. */
 function Details({ entry }: { entry: AuditEntry }) {
-  if (typeof entry.details !== "object" || entry.details === null) return null;
-  const facts = Object.entries(entry.details).filter(
-    ([name, value]) =>
-      value !== null &&
-      name !== "name" &&
-      value !== entry.target_name &&
-      !isId(value) &&
-      !(Array.isArray(value) && (value.length === 0 || value.some(isId))),
-  );
+  const noted =
+    typeof entry.details === "object" && entry.details !== null
+      ? Object.entries(entry.details)
+      : [];
+  const facts = noted
+    .filter(
+      ([name, value]) =>
+        value !== null &&
+        name !== "name" &&
+        value !== entry.target_name &&
+        !isId(value) &&
+        !(Array.isArray(value) && (value.length === 0 || value.some(isId))),
+    )
+    .map(
+      ([name, value]) => `${known(`settings.audit.detail.${name}`) ?? name}: ${factText(value)}`,
+    );
+  if (entry.ip) facts.push(`IP: ${entry.ip}`);
   if (facts.length === 0) return null;
   return (
-    <ul className="max-w-80 whitespace-normal break-words text-muted-foreground text-xs">
-      {facts.map(([name, value]) => (
-        <li key={name}>
-          {known(`settings.audit.detail.${name}`) ?? name}: {factText(value)}
-        </li>
-      ))}
-    </ul>
+    <p className="break-words text-muted-foreground text-xs tabular-nums">{facts.join(" · ")}</p>
   );
 }

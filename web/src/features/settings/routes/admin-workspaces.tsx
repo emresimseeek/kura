@@ -1,4 +1,4 @@
-import { Building2 } from "lucide-react";
+import { Building2, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 import {
   useAdminDeleteWorkspace,
@@ -8,12 +8,13 @@ import {
   useAdminWorkspaces,
 } from "@/api/admin";
 import type { AdminWorkspace, AdminWorkspaceDetail, UserKind, WorkspaceRole } from "@/api/types";
-import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/icon-button";
+import { Actions, Section } from "@/components/layout";
 import { t } from "@/i18n";
 import { Form, Modal, SelectField } from "../components/form";
-import { Loaded, RowActions, Rows, RowText } from "../components/layout";
+import { Loaded, Rows, RowText } from "../components/layout";
+import { RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
 
 /** An agent never manages a workspace. */
@@ -55,12 +56,20 @@ export default function AdminWorkspacesRoute() {
                     },
                   )}`}
                 />
-                <Button variant="ghost" size="sm" onClick={() => setOpen(workspace)}>
-                  {t("settings.page.members")}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => setRemoving(workspace)}>
-                  {t("common.delete")}
-                </Button>
+                <Actions className="text-muted-foreground">
+                  <IconButton
+                    label={t("settings.workspaces.manage", { name: workspace.name })}
+                    onClick={() => setOpen(workspace)}
+                  >
+                    <Users aria-hidden="true" />
+                  </IconButton>
+                  <IconButton
+                    label={t("settings.deleteItem", { name: workspace.name })}
+                    onClick={() => setRemoving(workspace)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </IconButton>
+                </Actions>
               </>
             )}
           </Rows>
@@ -104,7 +113,7 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
   );
 
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-6">
       <Rows
         items={workspace.members}
         rowKey={(member) => member.user.id}
@@ -113,23 +122,27 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
         {(member) => (
           <>
             <RowText title={member.user.name} meta={member.user.email} />
-            <RowActions>
-              <Choice
-                label={t("settings.members.roleFor", { name: member.user.name })}
-                value={member.role}
-                options={roleOptions(member.user.kind)}
-                onChange={(next) =>
-                  set.mutate({ userId: member.user.id, role: next as WorkspaceRole })
-                }
-              />
-              <Button variant="ghost" size="sm" onClick={() => setRemoving(member.user)}>
-                {t("settings.remove")}
-              </Button>
-            </RowActions>
+            <RoleChoice
+              label={t("settings.members.roleFor", { name: member.user.name })}
+              value={member.role}
+              options={roleOptions(member.user.kind)}
+              onChange={(next) =>
+                set.mutate({ userId: member.user.id, role: next as WorkspaceRole })
+              }
+            />
+            <IconButton
+              edge="end"
+              className="text-muted-foreground"
+              label={t("settings.removeItem", { name: member.user.name })}
+              onClick={() => setRemoving(member.user)}
+            >
+              <Trash2 aria-hidden="true" />
+            </IconButton>
           </>
         )}
       </Rows>
       <Form
+        inline
         onSubmit={async () => {
           await set.mutateAsync({ userId, role });
           setUserId("");
@@ -156,17 +169,18 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
         />
       </Form>
       {workspace.projects.length > 0 && (
-        <section>
-          <h3 className="mb-1 font-medium">{t("common.nav.projects")}</h3>
-          <ul className="divide-y border-y">
-            {workspace.projects.map((project) => (
-              <li key={project.id} className="flex min-h-8 items-center gap-2">
+        <Section title={t("common.nav.projects")}>
+          <Rows items={workspace.projects} rowKey={(project) => project.id} empty={{ title: "" }}>
+            {(project) => (
+              <>
+                <span className="w-16 shrink-0 truncate text-muted-foreground text-xs tabular-nums">
+                  {project.key}
+                </span>
                 <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                <span className="text-muted-foreground text-xs tabular-nums">{project.key}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
+              </>
+            )}
+          </Rows>
+        </Section>
       )}
       <ConfirmDialog
         open={removing !== null}

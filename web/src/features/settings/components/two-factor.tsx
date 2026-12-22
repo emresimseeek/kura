@@ -14,7 +14,7 @@ import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { CopyField, Form, Modal } from "./form";
+import { CopyField, DoneFooter, Form, Modal } from "./form";
 
 export function TwoFactor() {
   const account = useAccount();
@@ -33,16 +33,12 @@ export function TwoFactor() {
   return (
     <Section
       title={t("settings.security.twoFactor")}
+      detail={account.two_factor ? t("settings.on") : t("settings.off")}
       description={t("settings.security.twoFactorHint")}
     >
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="font-medium">
-          {account.two_factor ? t("settings.on") : t("settings.off")}
-        </span>
-        <Button variant="outline" onClick={() => setOpen(account.two_factor ? "off" : "on")}>
-          {account.two_factor ? t("settings.security.turnOff") : t("settings.security.turnOn")}
-        </Button>
-      </div>
+      <Button variant="outline" onClick={() => setOpen(account.two_factor ? "off" : "on")}>
+        {account.two_factor ? t("settings.security.turnOff") : t("settings.security.turnOn")}
+      </Button>
       <Modal open={open === "on"} onOpenChange={close} title={t("settings.security.turnOn")}>
         <Enrol onDone={close} />
       </Modal>
@@ -139,7 +135,7 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
         ))}
       </ul>
       <CopyField label={t("settings.security.recovery")} value={codes.join(" ")} />
-      <div className="flex flex-wrap justify-end gap-2">
+      <DoneFooter onDone={onDone}>
         <Button variant="outline" asChild>
           <a
             href={`data:text/plain;charset=utf-8,${encodeURIComponent(`${text}\n`)}`}
@@ -149,8 +145,7 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
             {t("settings.download")}
           </a>
         </Button>
-        <Button onClick={onDone}>{t("settings.done")}</Button>
-      </div>
+      </DoneFooter>
     </div>
   );
 }

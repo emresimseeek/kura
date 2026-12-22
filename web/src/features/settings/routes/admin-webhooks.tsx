@@ -1,4 +1,4 @@
-import { Webhook as WebhookIcon } from "lucide-react";
+import { History, KeyRound, Pencil, Send, Trash2, Webhook as WebhookIcon } from "lucide-react";
 import { useState } from "react";
 import {
   useAdminWorkspaces,
@@ -10,7 +10,10 @@ import {
 import type { Webhook } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
+import { Actions } from "@/components/layout";
+import { RowMenu } from "@/components/row-menu";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { Deliveries } from "../admin/deliveries";
 import { WebhookForm } from "../admin/webhook-form";
@@ -47,6 +50,11 @@ export default function AdminWebhooksRoute() {
               icon: WebhookIcon,
               title: t("settings.webhooks.empty"),
               description: t("settings.webhooks.emptyHint"),
+              action: (
+                <Button variant="outline" onClick={() => setEditing("new")}>
+                  {t("settings.webhooks.create")}
+                </Button>
+              ),
             }}
           >
             {(webhook) => (
@@ -61,35 +69,40 @@ export default function AdminWebhooksRoute() {
                     .filter(Boolean)
                     .join(" · ")}
                 />
-                <Button variant="ghost" size="sm" onClick={() => setShowing(webhook)}>
-                  {t("settings.webhooks.deliveries")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  pending={test.isPending && test.variables === webhook.id}
-                  // The deliveries show how it went.
-                  onClick={() => test.mutate(webhook.id, { onSuccess: () => setShowing(webhook) })}
-                >
-                  {t("settings.webhooks.test")}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => setEditing(webhook)}>
-                  {t("common.edit")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setAsking({ webhook, kind: "rotate" })}
-                >
-                  {t("settings.webhooks.rotate")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setAsking({ webhook, kind: "delete" })}
-                >
-                  {t("common.delete")}
-                </Button>
+                <Actions className="text-muted-foreground">
+                  <RowMenu label={t("settings.actionsFor", { name: webhook.name })}>
+                    <DropdownMenuItem onSelect={() => setShowing(webhook)}>
+                      <History aria-hidden="true" />
+                      {t("settings.webhooks.deliveries")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={test.isPending}
+                      // The deliveries show how it went.
+                      onSelect={() =>
+                        test.mutate(webhook.id, { onSuccess: () => setShowing(webhook) })
+                      }
+                    >
+                      <Send aria-hidden="true" />
+                      {t("settings.webhooks.test")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setEditing(webhook)}>
+                      <Pencil aria-hidden="true" />
+                      {t("common.edit")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setAsking({ webhook, kind: "rotate" })}>
+                      <KeyRound aria-hidden="true" />
+                      {t("settings.webhooks.rotate")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onSelect={() => setAsking({ webhook, kind: "delete" })}
+                    >
+                      <Trash2 aria-hidden="true" />
+                      {t("common.delete")}
+                    </DropdownMenuItem>
+                  </RowMenu>
+                </Actions>
               </>
             )}
           </Rows>

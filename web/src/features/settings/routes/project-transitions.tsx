@@ -17,6 +17,9 @@ import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 
 type Role = TransitionInput["min_role"];
+/** The first column stays in view while the others scroll below it. */
+const fixed = "sticky left-0 z-10 bg-background";
+
 const cellKey = (from: string, to: string) => `${from}>${to}`;
 
 export default function ProjectTransitionsRoute() {
@@ -65,52 +68,64 @@ export default function ProjectTransitionsRoute() {
       title={t("settings.page.transitions")}
       description={notice ?? t("settings.transitions.hint")}
     >
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead scope="col">{t("settings.transitions.from")}</TableHead>
-            {project.statuses.map((status) => (
-              <TableHead key={status.id} scope="col">
-                {status.name}
+      <div className="grid grid-cols-1 gap-4">
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead scope="col" className={fixed}>
+                {t("settings.transitions.from")}
               </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {sources.map((from) => (
-            <TableRow key={from.id}>
-              <TableHead scope="row">{from.name}</TableHead>
-              {project.statuses.map((to) => (
-                <TableCell key={to.id}>
-                  {from.id !== to.id && (
-                    <Choice
-                      label={t("settings.transitions.cell", { from: from.name, to: to.name })}
-                      value={cells.get(cellKey(from.id, to.id)) ?? ""}
-                      disabled={!manage}
-                      options={[
-                        { value: "", label: unset(from.id, to.id) },
-                        { value: "member", label: t("settings.transitions.member") },
-                        { value: "admin", label: t("settings.transitions.admin") },
-                      ]}
-                      onChange={(role) => choose(cellKey(from.id, to.id), role)}
-                    />
-                  )}
-                </TableCell>
+              {project.statuses.map((status) => (
+                <TableHead key={status.id} scope="col" className="px-1">
+                  {status.name}
+                </TableHead>
               ))}
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      {manage && (
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button disabled={!draft} pending={save.isPending} onClick={submit}>
-            {t("settings.transitions.save")}
-          </Button>
-          <Button variant="outline" disabled={cells.size === 0} onClick={() => setDraft(new Map())}>
-            {t("settings.transitions.clear")}
-          </Button>
-        </div>
-      )}
+          </TableHeader>
+          <TableBody>
+            {sources.map((from) => (
+              <TableRow key={from.id} className="hover:bg-transparent">
+                <TableHead scope="row" className={fixed}>
+                  {from.name}
+                </TableHead>
+                {project.statuses.map((to) => (
+                  <TableCell key={to.id} className="px-1">
+                    {from.id !== to.id && (
+                      <Choice
+                        // Five statuses fit into the column of the page.
+                        className="w-full gap-1 px-2"
+                        label={t("settings.transitions.cell", { from: from.name, to: to.name })}
+                        value={cells.get(cellKey(from.id, to.id)) ?? ""}
+                        disabled={!manage}
+                        options={[
+                          { value: "", label: unset(from.id, to.id) },
+                          { value: "member", label: t("settings.transitions.member") },
+                          { value: "admin", label: t("settings.transitions.admin") },
+                        ]}
+                        onChange={(role) => choose(cellKey(from.id, to.id), role)}
+                      />
+                    )}
+                  </TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        {manage && (
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={!draft} pending={save.isPending} onClick={submit}>
+              {t("settings.transitions.save")}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={cells.size === 0}
+              onClick={() => setDraft(new Map())}
+            >
+              {t("settings.transitions.clear")}
+            </Button>
+          </div>
+        )}
+      </div>
     </SettingsPage>
   );
 }

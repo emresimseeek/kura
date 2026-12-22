@@ -18,7 +18,7 @@ import { t } from "@/i18n";
 import { deviceName } from "@/lib/device";
 import { formatDateTime, formatRelative } from "@/lib/format";
 import { Form } from "../components/form";
-import { Loaded, Row, RowText } from "../components/layout";
+import { Loaded, Row, RowText, rowsClass } from "../components/layout";
 import { TwoFactor } from "../components/two-factor";
 import { SettingsPage } from "../settings-page";
 
@@ -99,12 +99,10 @@ function Providers() {
   return (
     <Section title={t("settings.security.providers")}>
       {linked && account.providers.includes(linked) && (
-        <p role="status" className="mb-2">
-          {t("settings.security.linked", { name: providerNames[linked] })}
-        </p>
+        <p role="status">{t("settings.security.linked", { name: providerNames[linked] })}</p>
       )}
       <FormError error={failure ? new ApiError(400, failure as ErrorCode, "") : null} />
-      <ul className="divide-y border-y">
+      <ul className={rowsClass}>
         {shown.map((provider) => (
           <Row key={provider}>
             <RowText title={providerNames[provider]} />
@@ -155,7 +153,7 @@ function Sessions() {
     >
       <Loaded query={sessions}>
         {(data) => (
-          <ul className="divide-y border-y">
+          <ul className={rowsClass}>
             {data.map((session) => (
               <Row key={session.id}>
                 <RowText
@@ -177,7 +175,7 @@ function Sessions() {
                     {t("settings.security.thisSession")}
                   </span>
                 ) : (
-                  <Button variant="ghost" size="sm" onClick={() => setEnding(session)}>
+                  <Button variant="ghost" size="sm" edge="end" onClick={() => setEnding(session)}>
                     {t("settings.security.endSession")}
                   </Button>
                 )}

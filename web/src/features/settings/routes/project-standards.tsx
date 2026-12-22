@@ -19,7 +19,7 @@ import { useProject, useWorkspace } from "@/features/shell";
 import { noStandard, sectionKey } from "@/features/standards";
 import { t } from "@/i18n";
 import { Modal, SelectField } from "../components/form";
-import { Loaded, Rows, RowText } from "../components/layout";
+import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 import { StandardForm } from "../standards/standard-form";
@@ -160,19 +160,17 @@ function TypeRow({
         title={type.name}
         meta={standard.source ? `${source} · ${standardSummary(standard, fields)}` : source}
       />
-      {manage && (
-        <Button variant="ghost" size="sm" onClick={onOpen}>
-          {t(standard.source === "project" ? "common.edit" : "standards.source.own")}
+      {manage && standard.source === "project" && (
+        <EditDelete name={type.name} onEdit={onOpen} onDelete={onRemove} />
+      )}
+      {manage && standard.source !== "project" && (
+        <Button variant="ghost" size="sm" edge="end" onClick={onOpen}>
+          {t("standards.source.own")}
         </Button>
       )}
       {!manage && standard.body && (
-        <Button variant="ghost" size="sm" onClick={onOpen}>
+        <Button variant="ghost" size="sm" edge="end" onClick={onOpen}>
           {t("standards.form.preview")}
-        </Button>
-      )}
-      {manage && standard.source === "project" && (
-        <Button variant="ghost" size="sm" onClick={onRemove}>
-          {t("common.delete")}
         </Button>
       )}
     </>

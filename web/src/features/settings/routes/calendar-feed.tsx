@@ -6,6 +6,7 @@ import type { CalendarFeed } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
+import { Section } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { CopyField, SelectField } from "../components/form";
@@ -32,23 +33,23 @@ function Feed({ feed }: { feed: CalendarFeed }) {
   const make = () => create.mutateAsync(projectId || undefined);
 
   return (
-    <div className="grid gap-4">
-      {create.data?.url ? (
-        <CopyField label={t("settings.calendar.url")} value={create.data.url} once />
-      ) : (
-        feed.active && <p>{t("settings.calendar.active")}</p>
-      )}
-      <SelectField
-        label={t("settings.calendar.scope")}
-        value={projectId}
-        onChange={setProjectId}
-        options={[
-          { value: "", label: t("settings.calendar.mine") },
-          ...projects.map((project) => ({ value: project.id, label: project.name })),
-        ]}
-      />
-      <FormError error={create.error} />
-      <div className="flex flex-wrap gap-2">
+    <>
+      <div className="grid grid-cols-1 gap-4 *:data-[slot=button]:justify-self-start">
+        {create.data?.url ? (
+          <CopyField label={t("settings.calendar.url")} value={create.data.url} once />
+        ) : (
+          feed.active && <p>{t("settings.calendar.active")}</p>
+        )}
+        <SelectField
+          label={t("settings.calendar.scope")}
+          value={projectId}
+          onChange={setProjectId}
+          options={[
+            { value: "", label: t("settings.calendar.mine") },
+            ...projects.map((project) => ({ value: project.id, label: project.name })),
+          ]}
+        />
+        <FormError error={create.error} />
         <Button
           pending={create.isPending}
           onClick={() =>
@@ -57,12 +58,17 @@ function Feed({ feed }: { feed: CalendarFeed }) {
         >
           {feed.active ? t("settings.calendar.replace") : t("settings.calendar.create")}
         </Button>
-        {feed.active && (
+      </div>
+      {feed.active && (
+        <Section
+          title={t("settings.calendar.delete")}
+          description={t("settings.calendar.deleteHint")}
+        >
           <Button variant="destructive" onClick={() => setAsking("delete")}>
             {t("settings.calendar.delete")}
           </Button>
-        )}
-      </div>
+        </Section>
+      )}
       <ConfirmDialog
         open={asking !== null}
         onOpenChange={() => setAsking(null)}
@@ -75,6 +81,6 @@ function Feed({ feed }: { feed: CalendarFeed }) {
           create.reset();
         }}
       />
-    </div>
+    </>
   );
 }

@@ -1,8 +1,11 @@
-import type { LucideIcon } from "lucide-react";
+import { type LucideIcon, Pencil, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
+import { IconButton } from "@/components/icon-button";
+import { Actions } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
+import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
 interface QueryLike<T> {
@@ -38,12 +41,21 @@ export function Rows<T>({
 }: {
   items: readonly T[];
   rowKey: (item: T) => string;
+  /** With an icon it stands for a whole page, without one it is a quiet line in a part of it. */
   empty: { title: string; description?: string; icon?: LucideIcon; action?: ReactNode };
   children: (item: T) => ReactNode;
 }) {
-  if (items.length === 0) return <EmptyState className="py-8" {...empty} />;
+  if (items.length === 0) {
+    return empty.icon ? (
+      <EmptyState {...empty} />
+    ) : (
+      <p className="text-muted-foreground">
+        {[empty.title, empty.description].filter(Boolean).join(". ")}
+      </p>
+    );
+  }
   return (
-    <ul className="divide-y border-b">
+    <ul className={rowsClass}>
       {items.map((item) => (
         <Row key={rowKey(item)}>{children(item)}</Row>
       ))}
@@ -51,41 +63,61 @@ export function Rows<T>({
   );
 }
 
-export function Row({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <li
-      className={cn(
-        "flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 py-1.5 *:last:pull-end",
-        className,
-      )}
-    >
-      {children}
-    </li>
-  );
+/** One line between the rows and one below the last. */
+export const rowsClass = "divide-y border-b";
+
+/** One thing: its picture, its text, then Actions. 36 px high with one line of text, 52 with two. */
+export const rowClass = "flex min-h-9 min-w-0 items-center gap-2 py-1";
+
+export function Row({ children }: { children: ReactNode }) {
+  return <li className={rowClass}>{children}</li>;
 }
 
 /** Name and, below it, quieter facts. Takes the free width of a row. */
 export function RowText({ title, meta }: { title: ReactNode; meta?: ReactNode }) {
   return (
-    <div className="min-w-40 flex-1">
+    <div className={cn("min-w-0 flex-1", meta && "py-1")}>
       <div className="truncate font-medium">{title}</div>
-      {meta && <div className="text-muted-foreground text-xs tabular-nums">{meta}</div>}
+      {meta && <div className="break-words text-muted-foreground text-xs tabular-nums">{meta}</div>}
     </div>
   );
 }
 
-/** What can be done with a row, kept together when the row is too narrow for one line. */
-export function RowActions({ children }: { children: ReactNode }) {
+/** Keeps the place of a RowMenu free, so that what stands before it does not move. */
+export function NoMenu() {
+  return <span className="size-7 shrink-0" />;
+}
+
+/** Edit and delete, as icons at the end of a row. */
+export function EditDelete({
+  name,
+  onEdit,
+  onDelete,
+}: {
+  name: string;
+  onEdit?: () => void;
+  onDelete?: () => void;
+}) {
+  if (!onEdit && !onDelete) return null;
   return (
-    <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1 *:last:pull-end">
-      {children}
-    </div>
+    <Actions className="text-muted-foreground">
+      {onEdit && (
+        <IconButton label={t("settings.editItem", { name })} onClick={onEdit}>
+          <Pencil aria-hidden="true" />
+        </IconButton>
+      )}
+      {onDelete && (
+        <IconButton label={t("settings.deleteItem", { name })} onClick={onDelete}>
+          <Trash2 aria-hidden="true" />
+        </IconButton>
+      )}
+    </Actions>
   );
 }
 
 export function Facts({ items }: { items: [label: string, value: ReactNode][] }) {
   return (
-    <dl className="divide-y border-b">
+    <dl className={rowsClass}>
       {items.map(([label, value]) => (
         <div key={label} className="flex min-h-9 items-center justify-between gap-4 py-1.5">
           <dt className="text-muted-foreground">{label}</dt>

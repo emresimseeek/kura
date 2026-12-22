@@ -11,7 +11,7 @@ import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { ColorField } from "../components/color-field";
 import { Form, Modal } from "../components/form";
-import { Loaded, Rows } from "../components/layout";
+import { EditDelete, Loaded, Rows } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 
 export default function WorkspaceLabelsRoute() {
@@ -36,6 +36,11 @@ export default function WorkspaceLabelsRoute() {
               icon: Tag,
               title: t("settings.labels.empty"),
               description: t("settings.labels.emptyHint"),
+              action: canEdit && (
+                <Button variant="outline" onClick={() => setEditing("new")}>
+                  {t("settings.labels.create")}
+                </Button>
+              ),
             }}
           >
             {(label) => (
@@ -43,16 +48,11 @@ export default function WorkspaceLabelsRoute() {
                 <div className="min-w-0 flex-1">
                   <LabelBadge label={label} />
                 </div>
-                {canEdit && (
-                  <Button variant="ghost" size="sm" onClick={() => setEditing(label)}>
-                    {t("common.edit")}
-                  </Button>
-                )}
-                {manage && (
-                  <Button variant="ghost" size="sm" onClick={() => setRemoving(label)}>
-                    {t("common.delete")}
-                  </Button>
-                )}
+                <EditDelete
+                  name={label.name}
+                  onEdit={canEdit ? () => setEditing(label) : undefined}
+                  onDelete={manage ? () => setRemoving(label) : undefined}
+                />
               </>
             )}
           </Rows>

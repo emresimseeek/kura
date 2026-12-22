@@ -1,4 +1,3 @@
-import { ListChecks } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
 import { useProjects } from "@/api/projects";
@@ -20,7 +19,7 @@ import { useWorkspace } from "@/features/shell";
 import { noStandard, sectionKey } from "@/features/standards";
 import { t } from "@/i18n";
 import { Modal, SwitchRow } from "../components/form";
-import { Loaded, Rows, RowText } from "../components/layout";
+import { EditDelete, Loaded, Rows, RowText } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { StandardForm } from "../standards/standard-form";
 import { standardSummary, TemplatesHint } from "../standards/summary";
@@ -69,7 +68,6 @@ export default function WorkspaceStandardsRoute() {
               items={data}
               rowKey={(standard) => standard.id}
               empty={{
-                icon: ListChecks,
                 title: t("standards.list.empty"),
                 description: t("standards.list.emptyHint"),
               }}
@@ -77,12 +75,15 @@ export default function WorkspaceStandardsRoute() {
               {(standard) => (
                 <>
                   <RowText title={standard.type_name} meta={standardSummary(standard)} />
-                  <Button variant="ghost" size="sm" onClick={() => setOpen(standard)}>
-                    {t(manage ? "common.edit" : "standards.form.preview")}
-                  </Button>
-                  {manage && (
-                    <Button variant="ghost" size="sm" onClick={() => setRemoving(standard)}>
-                      {t("common.delete")}
+                  {manage ? (
+                    <EditDelete
+                      name={standard.type_name}
+                      onEdit={() => setOpen(standard)}
+                      onDelete={() => setRemoving(standard)}
+                    />
+                  ) : (
+                    <Button variant="ghost" size="sm" edge="end" onClick={() => setOpen(standard)}>
+                      {t("standards.form.preview")}
                     </Button>
                   )}
                 </>

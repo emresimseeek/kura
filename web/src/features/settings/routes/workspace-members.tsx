@@ -1,3 +1,4 @@
+import { FolderKanban, Link2, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount } from "@/api/account";
 import {
@@ -12,17 +13,19 @@ import {
 import { useProjects } from "@/api/projects";
 import type { Invitation, InvitationRole, Member, WorkspaceRole } from "@/api/types";
 import { canManageWorkspace } from "@/api/workspaces";
-import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Section } from "@/components/layout";
+import { Actions, Section } from "@/components/layout";
+import { RowMenu } from "@/components/row-menu";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
-import { CheckRow, CopyField, Form, Modal, SelectField } from "../components/form";
-import { Loaded, RowActions, Rows, RowText } from "../components/layout";
+import { CheckRow, CopyField, DoneFooter, Form, Modal, SelectField } from "../components/form";
+import { Loaded, NoMenu, Rows, RowText } from "../components/layout";
+import { FixedRole, RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
 
 const roleOption = (value: WorkspaceRole) => ({ value, label: t(`common.role.${value}`) });
@@ -67,7 +70,7 @@ export default function WorkspaceMembersRoute() {
                 (member.role === "owner" && workspace.role !== "owner");
               return (
                 <>
-                  <UserAvatar user={member.user} decorative />
+                  <UserAvatar user={member.user} size="sm" decorative />
                   <RowText
                     title={member.user.name}
                     meta={
@@ -77,27 +80,46 @@ export default function WorkspaceMembersRoute() {
                       </>
                     }
                   />
-                  {locked ? (
+                  {!manage ? (
                     <span className="text-muted-foreground">{t(`common.role.${member.role}`)}</span>
                   ) : (
-                    <RowActions>
-                      {limitable(member.role) && (
-                        <Button variant="ghost" size="sm" onClick={() => setLimiting(member)}>
-                          {t("settings.members.projects")}
-                        </Button>
+                    <Actions className="text-muted-foreground">
+                      {locked ? (
+                        <>
+                          <FixedRole>{t(`common.role.${member.role}`)}</FixedRole>
+                          <NoMenu />
+                        </>
+                      ) : (
+                        <>
+                          <RoleChoice
+                            label={t("settings.members.roleFor", { name: member.user.name })}
+                            value={member.role}
+                            options={roles.map(roleOption)}
+                            onChange={(role) =>
+                              update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
+                            }
+                          />
+                          <RowMenu label={t("settings.actionsFor", { name: member.user.name })}>
+                            {limitable(member.role) && (
+                              <>
+                                <DropdownMenuItem onSelect={() => setLimiting(member)}>
+                                  <FolderKanban aria-hidden="true" />
+                                  {t("settings.members.projects")}
+                                </DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                              </>
+                            )}
+                            <DropdownMenuItem
+                              variant="destructive"
+                              onSelect={() => setRemoving(member)}
+                            >
+                              <Trash2 aria-hidden="true" />
+                              {t("settings.remove")}
+                            </DropdownMenuItem>
+                          </RowMenu>
+                        </>
                       )}
-                      <Choice
-                        label={t("settings.members.roleFor", { name: member.user.name })}
-                        value={member.role}
-                        options={roles.map(roleOption)}
-                        onChange={(role) =>
-                          update.mutate({ userId: member.user.id, role: role as WorkspaceRole })
-                        }
-                      />
-                      <Button variant="ghost" size="sm" onClick={() => setRemoving(member)}>
-                        {t("settings.remove")}
-                      </Button>
-                    </RowActions>
+                    </Actions>
                   )}
                 </>
               );
@@ -188,7 +210,7 @@ function InviteForm({ onDone }: { onDone: () => void }) {
     return (
       <div className="grid gap-4">
         <CopyField label={t("settings.members.link")} value={create.data.url} once />
-        <Button onClick={onDone}>{t("settings.done")}</Button>
+        <DoneFooter onDone={onDone} />
       </div>
     );
   }
@@ -238,11 +260,7 @@ function Invitations() {
   return (
     <>
       <Section title={t("settings.members.invitations")}>
-        {renew.data && (
-          <div className="mb-3">
-            <CopyField label={t("settings.members.link")} value={renew.data.url} once />
-          </div>
-        )}
+        {renew.data && <CopyField label={t("settings.members.link")} value={renew.data.url} once />}
         <Loaded query={invitations}>
           {(data) => (
             <Rows
@@ -262,14 +280,22 @@ function Invitations() {
                       .filter(Boolean)
                       .join(" · ")}
                   />
-                  <RowActions>
-                    <Button variant="ghost" size="sm" onClick={() => renew.mutate(invitation.id)}>
-                      {t("settings.members.renew")}
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setRemoving(invitation)}>
-                      {t("settings.members.withdraw")}
-                    </Button>
-                  </RowActions>
+                  <Actions className="text-muted-foreground">
+                    <RowMenu label={t("settings.actionsFor", { name: invitation.email })}>
+                      <DropdownMenuItem onSelect={() => renew.mutate(invitation.id)}>
+                        <Link2 aria-hidden="true" />
+                        {t("settings.members.renew")}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onSelect={() => setRemoving(invitation)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                        {t("settings.members.withdraw")}
+                      </DropdownMenuItem>
+                    </RowMenu>
+                  </Actions>
                 </>
               )}
             </Rows>
