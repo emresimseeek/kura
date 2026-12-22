@@ -24,14 +24,15 @@ type reading struct {
 	link string
 }
 
-// follow connects repo anew, as if nothing had ever been read, since a time.
+// follow connects repo anew, as if nothing had ever been read, right after a time. So
+// what happened at that time is from before.
 func (e *env) follow(fake *githubtest.Fake, app *githubtest.App, repo *githubtest.Repo, since time.Time, past string) *reading {
 	e.t.Helper()
 	for _, table := range []string{"git_repos", "git_accounts", "releases"} {
 		e.sql(`DELETE FROM ` + table)
 	}
 	e.HTTP, e.clock = fake.Client(), fake.Now
-	r := &reading{env: e, fake: fake, app: app, repo: repo, at: since.UnixMilli()}
+	r := &reading{env: e, fake: fake, app: app, repo: repo, at: since.UnixMilli() + 1}
 	_, r.id, r.link = e.connected(app, app.Install(repo), repo)
 	fake.Messages()
 	e.sql(`UPDATE project_repos SET enabled_at = ?, past = ? WHERE id = ?`, r.at, past, r.link)
