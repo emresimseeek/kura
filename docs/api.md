@@ -313,12 +313,13 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 - `activity` has the events of issues and pages the caller can read. `person_id` leaves those of one person or agent,
   `since` those from a timestamp on. `old_name` and `new_name` are what the values of a status, type or sprint are called; they are
   absent when it is gone.
-- `report` says what happened in the projects the caller can read, from `since`, at most 31 days ago, until now. Without
-  `since` it begins with the last visit of the caller, and for an API key 24 hours ago. A project in which nothing happened is
-  left out. Each issue stands once, in the first group that fits: `review`, it came into a status that waits for a person;
+- `report` says what happened in the projects the caller can read, from `since`, at most 31 days ago (an earlier one counts as
+  that), until now. Without `since` it begins with the last visit of the caller, and for an API key 24 hours ago. A project in which
+  nothing happened is left out, and so is an archived one. Each issue stands once, in the first group that fits: `review`, it came into a status that waits for a person;
   `stuck`, its agent cannot go on, since whenever, with the `reason`; `finished`; `new`, unless an import made it. `by` is who
   did it, and `comment` the beginning of the last one. `github` marks words that somebody wrote there. A group has at most 50
-  issues and all of them 300, but `counts` are whole. `person_id` is who has an issue or finished it.
+  issues and all of them 300, but `counts` are whole. `review` and `stuck` begin with what waits longest, the others with the newest.
+  `person_id` is who has an issue or finished it; then `released` is empty.
 - `visit` is what the web app sends when a person does something, at most every five minutes. An absence is four hours or more.
   Nobody else sees when somebody was there, and a key is refused.
 - Home is for the caller: open issues assigned to them in projects of the workspace that are not

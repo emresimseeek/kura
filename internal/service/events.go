@@ -585,13 +585,11 @@ func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in 
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return nil, err
 	}
-	if in.PersonID != "" || in.Since != 0 {
-		return nil, errUnfinished
-	}
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {
 		return nil, err
 	}
+	readable := visible
 	if in.ProjectID != "" {
 		if !slices.Contains(visible, in.ProjectID) {
 			return nil, errNotFound
@@ -609,6 +607,12 @@ func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in 
 		where += " OR sp.project_id IS NULL"
 	}
 	f.add("(i.id IS NOT NULL AND "+issues.String()+") OR (pg.id IS NOT NULL AND ("+where+") AND "+pageVisible+")", append(issues.args, pages.args...)...)
+	if in.PersonID != "" {
+		f.add("e.actor_id = ?", in.PersonID)
+	}
+	if in.Since > 0 {
+		f.add("e.created_at >= ?", in.Since)
+	}
 	if in.Before != "" {
 		f.add("e.id < ?", in.Before)
 	}
@@ -635,5 +639,43 @@ func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in 
 	for i, r := range rows {
 		out[i] = Activity{Event: r.Event, Title: r.Title, Key: r.Key}
 	}
-	return out, nil
+	return out, nameValues(ctx, q, readable, out)
+}
+
+// namedFields are the fields whose values are IDs of a project, and where their names are.
+var namedFields = map[string]string{"status_id": "statuses", "type_id": "issue_types", "sprint_id": "sprints"}
+
+// nameValues adds the names behind the values of a status, type or sprint. An issue can
+// come from a project that the caller cannot read. Its names stay there.
+func nameValues(ctx context.Context, q *store.Q, readable []string, all []Activity) error {
+	ids := map[string][]string{}
+	for _, it := range all {
+		for _, id := range []*string{it.Event.OldValue, it.Event.NewValue} {
+			if namedFields[it.Event.Field] != "" && id != nil {
+				ids[it.Event.Field] = append(ids[it.Event.Field], *id)
+			}
+		}
+	}
+	names := map[string]string{}
+	for field, values := range ids {
+		var rows []struct {
+			ID   string `db:"id"`
+			Name string `db:"name"`
+		}
+		var f filter
+		f.in("id", values)
+		f.in("project_id", readable)
+		if err := q.Select(ctx, &rows, `SELECT id, name FROM `+namedFields[field]+` WHERE `+f.String(), f.args...); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			names[r.ID] = r.Name
+		}
+	}
+	for i := range all {
+		if e := all[i].Event; namedFields[e.Field] != "" {
+			all[i].OldName, all[i].NewName = names[deref(e.OldValue)], names[deref(e.NewValue)]
+		}
+	}
+	return nil
 }
