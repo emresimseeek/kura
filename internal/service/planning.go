@@ -637,7 +637,7 @@ func openIssueState(is issueState) bool { return !is.Resolved }
 func doneIssueState(is issueState) bool { return is.Resolved }
 
 // Burndown reports the open work at the end of every day of a sprint, in the
-// server's time zone. A planned sprint has no days yet.
+// caller's time zone. A planned sprint has no days yet.
 func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burndown, error) {
 	out := Burndown{Unit: "issues", Days: []BurndownDay{}}
 	q := s.DB.Q()
@@ -653,11 +653,16 @@ func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burnd
 	out.Unit = reportUnit(start)
 	out.Total = sumIssues(start, out.Unit, anyIssueState)
 
-	first, err := time.ParseInLocation(time.DateOnly, *sp.StartDate, time.Local)
+	var name string
+	if err := q.Get(ctx, &name, `SELECT time_zone FROM users WHERE id = ?`, a.UserID); err != nil {
+		return out, orNotFound(err)
+	}
+	zone := location(name)
+	first, err := time.ParseInLocation(time.DateOnly, *sp.StartDate, zone)
 	if err != nil {
 		return out, err
 	}
-	planned, err := time.ParseInLocation(time.DateOnly, *sp.EndDate, time.Local)
+	planned, err := time.ParseInLocation(time.DateOnly, *sp.EndDate, zone)
 	if err != nil {
 		return out, err
 	}
@@ -665,15 +670,15 @@ func (s *Service) Burndown(ctx context.Context, a Actor, sprintID string) (Burnd
 	until := now.UnixMilli()
 	if sp.ClosedAt != nil {
 		until = *sp.ClosedAt
-		if closed := time.UnixMilli(until).Format(time.DateOnly); closed > *sp.EndDate {
-			if last, err = time.ParseInLocation(time.DateOnly, closed, time.Local); err != nil {
+		if closed := time.UnixMilli(until).In(zone).Format(time.DateOnly); closed > *sp.EndDate {
+			if last, err = time.ParseInLocation(time.DateOnly, closed, zone); err != nil {
 				return out, err
 			}
 		}
 	}
 	// Rounded, because a day with a clock change is not 24 hours long.
 	span := int(planned.Sub(first).Round(24*time.Hour) / (24 * time.Hour))
-	today := time.UnixMilli(until).Format(time.DateOnly)
+	today := time.UnixMilli(until).In(zone).Format(time.DateOnly)
 	for n, day := 0, first; !day.After(last) && n < 2*maxSprintDays; n, day = n+1, day.AddDate(0, 0, 1) {
 		d := BurndownDay{Date: day.Format(time.DateOnly)}
 		if n < span {

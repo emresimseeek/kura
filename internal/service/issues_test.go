@@ -209,8 +209,21 @@ func TestOneActiveSprint(t *testing.T) {
 		}
 		// Another project has a sprint of its own.
 		other := e.project("Atlas", "ATL")
-		sp := must(e.CreateSprint(ctx, e.owner, other.ID, SprintInput{Name: ptr("x"), StartDate: ptr(day(0)), EndDate: ptr(day(1))}))(t)
+		sp := must(e.CreateSprint(ctx, e.owner, other.ID, SprintInput{Name: ptr("x"), StartDate: ptr(day(-4)), EndDate: ptr(day(4))}))(t)
 		must(e.StartSprint(ctx, e.owner, sp.ID, nil, nil))(t)
+		// It is never the same day in these two places.
+		for _, name := range []string{"Pacific/Kiritimati", "Pacific/Pago_Pago"} {
+			e.sql(`UPDATE users SET time_zone = ? WHERE id = ?`, name, e.owner.UserID)
+			today, last := time.Now().In(must(time.LoadLocation(name))(t)).Format(time.DateOnly), ""
+			for _, d := range must(e.Burndown(ctx, e.owner, sp.ID))(t).Days {
+				if d.Remaining != nil {
+					last = d.Date
+				}
+			}
+			if last != today {
+				t.Errorf("the burndown reaches %s in %s, where it is %s", last, name, today)
+			}
+		}
 	})
 }
 

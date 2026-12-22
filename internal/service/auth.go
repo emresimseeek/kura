@@ -209,6 +209,15 @@ func validTimeZone(name string) error {
 	return nil
 }
 
+// location is where a stored time zone lies. One that this system does not
+// know counts as UTC.
+func location(timeZone string) *time.Location {
+	if zone, err := time.LoadLocation(timeZone); err == nil {
+		return zone
+	}
+	return time.UTC
+}
+
 func createSession(ctx context.Context, q *store.Q, userID, ip, agent string) (string, error) {
 	token, now := randomToken(""), store.Now()
 	agent = strings.ToValidUTF8(agent[:min(len(agent), 300)], "")

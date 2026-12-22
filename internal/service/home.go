@@ -32,10 +32,7 @@ func (s *Service) Home(ctx context.Context, a Actor, workspaceID string) (Home, 
 	if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, a.UserID); err != nil {
 		return out, orNotFound(err)
 	}
-	zone, err := time.LoadLocation(u.TimeZone)
-	if err != nil {
-		zone = time.UTC
-	}
+	zone := location(u.TimeZone)
 	now := time.Now().In(zone)
 	first := now.AddDate(0, 0, -(int(now.Weekday()-weekStarts[u.WeekStart])+7)%7)
 	today := now.Format(time.DateOnly)

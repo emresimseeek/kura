@@ -135,7 +135,7 @@ func TestSprintAndReports(t *testing.T) {
 	}
 	one, two := sprint("One"), sprint("Two")
 	start := "/sprints/" + str(one, "id") + "/start"
-	today := time.Now()
+	today := time.Now().UTC() // The day of new accounts.
 	dates := obj{"start_date": today.Format("2006-01-02"), "end_date": today.AddDate(0, 0, 6).Format("2006-01-02")}
 	open := c.issue(t, p, obj{"sprint_id": one["id"], "estimate": 3})
 	done := c.issue(t, p, obj{"sprint_id": one["id"], "estimate": 5})
