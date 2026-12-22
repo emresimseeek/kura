@@ -35,6 +35,24 @@ All notable changes are listed here. The format follows
 - "New issues need a start and a due date" can be turned on for the whole workspace, in its standards.
   It holds for every project, also for new ones, and asks for nothing else. A project can be left out in
   its own settings.
+- Kura reads each nightly backup back: whether the archive is complete, every file is in it and the
+  database is whole. Settings, Administration, System shows the result, and `kura backup --check`
+  does the same with any archive.
+- Administrators get a notice in the inbox, and by email when that is set up, when a nightly backup
+  fails, has a fault, could not be checked or is late, and another one when it is good again. The last
+  backup without a fault is never deleted.
+- "New issue" in the command menu takes over what was typed as the title.
+- Moving several issues to the trash can be undone, like a single one. `POST /issues/bulk` takes
+  `action: "restore"`.
+
+### Changed
+
+- Reports show in a project only while it uses sprints, because they are about them.
+
+### Fixed
+
+- Picking a start date and opening the end date at once no longer closes the end date again. The same
+  holds for all lists and pickers that open one after the other.
 
 ## [1.2.0] - 2026-12-22
 

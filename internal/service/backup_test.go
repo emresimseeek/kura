@@ -42,7 +42,7 @@ func (e *env) fill() {
 	must(e.SetTransitions(ctx, e.owner, e.p.ID, []TransitionInput{{ToStatusID: e.p.status("Done"), MinRole: "member"}, {ToStatusID: e.p.status("Todo")}}))(t)
 	must(e.SetNotificationSettings(ctx, e.owner, NotificationSettingsInput{Email: ptr(true)}))(t)
 	must(e.SetNotificationRule(ctx, e.owner, e.ws.ID, NotificationRuleInput{Enabled: true, ProjectIDs: []string{e.p.ID}}))(t)
-	must(e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("Mine"), Query: &map[string]string{"priority": "high"}, IsShared: ptr(true)}))(t)
+	saved := must(e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("Mine"), Query: &map[string]string{"priority": "high"}, IsShared: ptr(true)}))(t)
 	must(e.CreateStandard(ctx, e.owner, e.ws.ID, WorkspaceStandardInput{TypeName: ptr("Incident"), StandardInput: StandardInput{Body: ptr("## Cause\n")}}))(t)
 
 	odd := "Tabs\there, \"quotes\", back\\slash, <b>&amp;</b>, a NUL \x00, \u2028 and 日本語 🎉 ? {bytewise} $1"
@@ -92,6 +92,10 @@ func (e *env) fill() {
 		{"jobs", "id, kind, payload, run_at, created_at", []any{store.NewID(), "none", "{}", now, now}},
 		{"notification_mails", "user_id, subject_id, mail_at", []any{person.ID, first.ID, now}},
 		{"settings", "key, value", []any{"site_name", "Kura"}},
+		{"handovers", "id, issue_id, author_id, done, watch_out, created_at", []any{store.NewID(), first.ID, bot.UserID, odd, "The clock", now}},
+		{"questions", "id, issue_id, asked_by, body, options, created_at", []any{store.NewID(), first.ID, bot.UserID, "Which one?", `["Red","Blue"]`, now}},
+		{"pinned_filters", "user_id, filter_id, rank, created_at", []any{e.owner.UserID, saved.ID, "a", now}},
+		{"system_notices", "id, user_id, kind, details, created_at", []any{store.NewID(), e.owner.UserID, noticeBackupGood, `{"place":"disk"}`, now}},
 	} {
 		if e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
