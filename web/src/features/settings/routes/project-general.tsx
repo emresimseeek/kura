@@ -10,6 +10,7 @@ import { TextAreaField, TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { useUnsaved } from "@/lib/drafts";
 import { Form, SelectField } from "../components/form";
 import { IconField } from "../components/icon-field";
 
@@ -140,6 +141,7 @@ function MoveProject() {
   const [chosen, setChosen] = useState("");
   const [key, setKey] = useState("");
   const [asking, setAsking] = useState(false);
+  useUnsaved(chosen !== "" || key !== "");
   const target = targets.find((item) => item.id === chosen);
   const move = useMoveProject(project.id, async (moved, unassigned) => {
     await navigate({

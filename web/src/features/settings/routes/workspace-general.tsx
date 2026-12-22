@@ -9,6 +9,7 @@ import { TextAreaField, TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { leaveFor } from "@/lib/drafts";
 import { Form } from "../components/form";
 
 import { SettingsPage } from "../settings-page";
@@ -97,7 +98,7 @@ export default function WorkspaceGeneralRoute() {
         onConfirm={async () => {
           await leave.mutateAsync(account.id);
           // A full load, so nothing of the workspace stays in memory.
-          window.location.assign("/");
+          leaveFor("/");
         }}
       />
       <ConfirmDialog
@@ -109,7 +110,7 @@ export default function WorkspaceGeneralRoute() {
         confirmText={workspace.name}
         onConfirm={async () => {
           await remove.mutateAsync(workspace.id);
-          window.location.assign("/");
+          leaveFor("/");
         }}
       />
     </SettingsPage>

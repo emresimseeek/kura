@@ -45,6 +45,7 @@ import { AddButton, type IssuePart, PartRow } from "@/features/issue-extras";
 import { useActiveItem } from "@/hooks/use-active-item";
 import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
+import { useUnsaved } from "@/lib/drafts";
 import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatNumber } from "@/lib/format";
 import type { Lookup } from "../lookup";
@@ -126,6 +127,7 @@ function NewChild({
 }) {
   const create = useCreateIssue();
   const [title, setTitle] = useState("");
+  useUnsaved(title.trim() !== "");
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

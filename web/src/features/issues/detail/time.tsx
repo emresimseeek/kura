@@ -21,6 +21,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { AddButton, type IssuePart } from "@/features/issue-extras";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
+import { useUnsaved } from "@/lib/drafts";
 import { formatDay, parseDay, toDay } from "@/lib/format";
 import { formatClock, formatDuration, parseDuration } from "../duration";
 import type { Lookup } from "../lookup";
@@ -203,6 +204,11 @@ function TimeForm({
   const [note, setNote] = useState(entry?.note ?? "");
   const [day, setDay] = useState(toDay(new Date()));
   const [invalid, setInvalid] = useState(false);
+  useUnsaved(
+    entry
+      ? note !== entry.note || duration !== formatDuration(entry.seconds)
+      : `${duration}${note}` !== "",
+  );
 
   const submit = (event: FormEvent) => {
     event.preventDefault();

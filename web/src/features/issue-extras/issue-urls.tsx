@@ -19,6 +19,7 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { addFirstUrl, addUrl, issueChange, useFocusNext } from "@/hooks/use-focus-next";
 import { t, translateDetail } from "@/i18n";
+import { useUnsaved } from "@/lib/drafts";
 import { BuildMark, ChangeIcon, changeName } from "./change";
 import { AddButton, type IssuePart, PartRow } from "./part-row";
 import { PullRequestIcon } from "./pull-request-mark";
@@ -254,6 +255,7 @@ function AddForm({ issueId, onDone }: { issueId: string; onDone: () => void }) {
   const [picked, setPicked] = useState<IssueUrlKind | null>(null);
   const [state, setState] = useState<PullRequestState>("open");
   const kind = picked ?? (pullRequestPath.test(url) ? "pull_request" : "link");
+  useUnsaved(url !== "" || title !== "");
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -322,6 +324,7 @@ function EditForm({ item, onDone }: { item: IssueUrl; onDone: () => void }) {
   const update = useUpdateIssueUrl();
   const [title, setTitle] = useState(item.title);
   const [state, setState] = useState<PullRequestState>(item.state ?? "open");
+  useUnsaved(title !== item.title || state !== (item.state ?? "open"));
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
