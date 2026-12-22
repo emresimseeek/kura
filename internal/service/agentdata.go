@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -99,8 +100,13 @@ type Question struct {
 
 const questionColumns = "id, issue_id, asked_by, imported_name, body, explanation, options, state, answer, answered_by, answered_name, comment_id, created_at, closed_at"
 
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
 // check trims the texts of the question and its ready answers.
 func (x *Question) check() (err error) {
+	// The answer quotes the question line by line, in the name of who answers. A
+	// line break of another kind would end the quotation.
+	x.Body, x.Explanation = lineBreaks.Replace(x.Body), lineBreaks.Replace(x.Explanation)
 	if x.Body, err = text("Question", x.Body, 1, maxQuestion); err != nil {
 		return err
 	}

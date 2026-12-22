@@ -76,6 +76,15 @@ func TestQuestion(t *testing.T) {
 	})
 }
 
+// The answer quotes the question in the name of a person, so no line of it may
+// stand outside the quotation.
+func TestQuestionLineBreaks(t *testing.T) {
+	x := Question{Body: "Which?\r\rYes\r\nto all", Explanation: "One\rtwo", Options: twoWays}
+	if err := x.check(); err != nil || x.Body != "Which?\n\nYes\nto all" || x.Explanation != "One\ntwo" {
+		t.Errorf("%q, %q, %v", x.Body, x.Explanation, err)
+	}
+}
+
 // What an agent quotes or asks names nobody in the name of the one who answers.
 func TestQuestionMentions(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
