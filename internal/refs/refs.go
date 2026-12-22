@@ -19,7 +19,7 @@ type Refs struct {
 
 var (
 	userRe = regexp.MustCompile(`\[@[^\[\]]*\]\(/u/([A-Za-z0-9_-]+)\)`)
-	pageRe = regexp.MustCompile(`\[(?:\[[^\[\]]*\]|[^\[\]])*\]\(/p/([A-Za-z0-9_-]+)\)`)
+	pageRe = regexp.MustCompile(`\[(?:\[[^\[\]]*\]|[^\[\]])*\]\(/p/([A-Za-z0-9_-]+)(?:#[^()\s]*)?\)`)
 	// Link targets, autolinks, reference definitions and bare URLs.
 	skipRe  = regexp.MustCompile(`\]\((?:[^()\n]|\([^()\n]*\))*\)|<[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*>|(?m:^ {0,3}\[[^\]\n]+\]:[ \t]*\S+)|(?i:\b(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)(?:[^\s<>\[\]()]|\([^\s<>\[\]()]*\))*)`)
 	issueRe = regexp.MustCompile(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)

@@ -1,0 +1,146 @@
+package refs
+
+import (
+	"html"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// The address of a heading is what stands behind # in a link to it. It is that
+// of GitHub: small letters, "-" for each space and no other signs. The web app
+// has the same rule in outline.ts, and testdata/headings.json holds both to it.
+
+const (
+	// literal stands for an underscore that is text and not a mark.
+	literal = '\uE000'
+	// sign stands for any other sign that is text.
+	sign = '\uE001'
+)
+
+var (
+	targetRe = regexp.MustCompile(`!?\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)`)
+	tagRe    = regexp.MustCompile(`</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>|<!--.*?-->`)
+)
+
+// addresses gives the headings of one text their addresses.
+type addresses map[string]int
+
+// of returns the address of the next heading, from its Markdown. One without a
+// letter or digit is called "section", and an equal one gets a number.
+func (used addresses) of(source string) string {
+	var b strings.Builder
+	for _, r := range strings.Join(strings.Fields(readable(source)), " ") {
+		switch {
+		case r == ' ':
+			b.WriteByte('-')
+		case r == literal:
+			b.WriteByte('_')
+		case r == '-' || unicode.In(r, unicode.L, unicode.M, unicode.Nd, unicode.Pc):
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	name := b.String()
+	if strings.Trim(name, "-") == "" {
+		name = "section"
+	}
+	out := name
+	for {
+		if _, taken := used[out]; !taken {
+			break
+		}
+		used[name]++
+		out = name + "-" + strconv.Itoa(used[name])
+	}
+	used[out] = 0
+	return out
+}
+
+// readable returns the text of a line of Markdown without its marks. Signs that
+// have no place in an address may be others.
+func readable(source string) string {
+	source = plainSigns(source)
+	for before := ""; before != source; {
+		before, source = source, targetRe.ReplaceAllString(source, "$1")
+	}
+	return html.UnescapeString(withoutUnderlines(tagRe.ReplaceAllString(source, "")))
+}
+
+// plainSigns resolves code and escapes: what stands there is no markup.
+func plainSigns(s string) string {
+	var b strings.Builder
+	plain := func(text string) {
+		for _, r := range text {
+			switch {
+			case r == '_':
+				b.WriteRune(literal)
+			case r > unicode.MaxASCII || r == '-' || r == ' ' || r == '\t' || unicode.IsLetter(r) || unicode.IsDigit(r):
+				b.WriteRune(r)
+			default:
+				b.WriteRune(sign)
+			}
+		}
+	}
+	for i := 0; i < len(s); {
+		switch {
+		case s[i] == '\\' && i+1 < len(s) && strings.IndexByte(punctuation, s[i+1]) >= 0:
+			plain(s[i+1 : i+2])
+			i += 2
+		case s[i] == '`':
+			n := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
+			start := i + n
+			i = start
+			for end := start; end < len(s); {
+				at := strings.IndexByte(s[end:], '`')
+				if at < 0 {
+					break
+				}
+				end += at
+				run := len(s[end:]) - len(strings.TrimLeft(s[end:], "`"))
+				if run == n {
+					plain(s[start:end])
+					i = end + run
+					break
+				}
+				end += run
+			}
+		default:
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String()
+}
+
+// withoutUnderlines removes the underscores that stand for emphasis: pairs
+// around words, never inside of one.
+func withoutUnderlines(s string) string {
+	type run struct{ start, end int }
+	var open, marks []run
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == literal }
+	for i := 0; i < len(s); {
+		if s[i] != '_' {
+			i++
+			continue
+		}
+		r := run{i, i + len(s[i:]) - len(strings.TrimLeft(s[i:], "_"))}
+		before, a := utf8.DecodeLastRuneInString(s[:r.start])
+		after, z := utf8.DecodeRuneInString(s[r.end:])
+		i = r.end
+		if last := len(open) - 1; a > 0 && !unicode.IsSpace(before) && !(z > 0 && inWord(after)) && last >= 0 && open[last].end-open[last].start == r.end-r.start {
+			marks = append(marks, open[last], r)
+			open = open[:last]
+		} else if z > 0 && !unicode.IsSpace(after) && !(a > 0 && inWord(before)) {
+			open = append(open, r)
+		}
+	}
+	out := []byte(s)
+	for _, r := range marks {
+		for i := r.start; i < r.end; i++ {
+			out[i] = '*' // left out like any other sign
+		}
+	}
+	return string(out)
+}

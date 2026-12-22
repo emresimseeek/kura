@@ -11,6 +11,8 @@ type Heading struct {
 	Level int
 	// Text is the heading as readers see it, without marks.
 	Text string
+	// Address is what stands behind # in a link to it.
+	Address string
 	// First and End are its lines, End not included.
 	First, End int
 }
@@ -39,6 +41,10 @@ var (
 // not looked into.
 func NewOutline(md string) Outline {
 	o := Outline{Lines: strings.Split(md, "\n"), fences: map[int]bool{}}
+	used := addresses{}
+	add := func(level int, source string, first, end int) {
+		o.Headings = append(o.Headings, Heading{level, plain(source), used.of(source), first, end})
+	}
 	var para []string // the open paragraph outside of lists and quotes
 	paraStart := 0
 	list := -1    // the column where the text of the open list item starts
@@ -84,7 +90,7 @@ func NewOutline(md string) Outline {
 			continue
 		}
 		if m := atxRe.FindStringSubmatch(rest); m != nil {
-			o.Headings = append(o.Headings, Heading{len(m[1]), plain(atxEnd.ReplaceAllString(m[2], "")), i, i + 1})
+			add(len(m[1]), atxEnd.ReplaceAllString(m[2], ""), i, i+1)
 			para, lazy, list = nil, false, -1
 			continue
 		}
@@ -93,7 +99,7 @@ func NewOutline(md string) Outline {
 			if rest[0] == '-' {
 				level = 2
 			}
-			o.Headings = append(o.Headings, Heading{level, plain(strings.Join(para, " ")), paraStart, i + 1})
+			add(level, strings.Join(para, " "), paraStart, i+1)
 			para = nil
 			continue
 		}
