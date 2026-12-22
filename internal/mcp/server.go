@@ -235,6 +235,8 @@ func (t *toolset) advise(code, message string, k kind) string {
 		return "Several workspaces have a task with this key. Give workspace too, or the ID of the task"
 	case "held":
 		next = "Leave it to them and take another one: claim_task with project"
+	case "stopped":
+		next = "Leave a handover on the task with update_task and nothing else, then end"
 	case "question_open":
 		next = "get_task shows it, and ask_question with withdraw takes it back"
 	case "none_ready":

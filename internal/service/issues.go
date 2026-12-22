@@ -38,7 +38,7 @@ type Issue struct {
 	// RecurrenceDay is the day of the month that Recurrence is for, while the
 	// issue is due on the last day of a shorter month.
 	RecurrenceDay *int    `db:"recurrence_day" json:"-"`
-	AgentState    *string `db:"agent_state" json:"agent_state" enum:"needs_approval,queued,working,not_started,quiet,waiting"`
+	AgentState    *string `db:"agent_state" json:"agent_state" enum:"needs_approval,queued,working,not_started,quiet,waiting,stopped"`
 	AgentStateAt  *int64  `db:"agent_state_at" json:"-"`
 	AgentSeenAt   *int64  `db:"agent_seen_at" json:"agent_seen_at" doc:"The last sign of life of the agent that has the issue. null is unknown"`
 	// ClaimedAt and ClaimedKeyID say since when an agent has the issue and with
@@ -88,8 +88,14 @@ type IssueDetail struct {
 	// Handover is the newest note, and HandoverCount counts it and the earlier ones.
 	Handover      *Handover `json:"handover"`
 	HandoverCount int       `json:"handover_count"`
-	// Question is the newest one, whatever became of it.
+	// Question is the newest question or plan, whatever became of it.
 	Question *Question `json:"question"`
+	// Plan is the newest plan, which stays here when there are questions after it.
+	Plan *Question `json:"plan" doc:"The newest plan, also when a question came after it"`
+	// Run is the one that goes on.
+	Run *AgentRun `json:"run" doc:"The present run of the agent. null when none works on it"`
+	// Stop tells who stopped the agent.
+	Stop *AgentStop `json:"stop" doc:"Who stopped the agent. null unless agent_state is stopped"`
 	// GitHub is where the issue came from.
 	GitHub *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
 	// TakenFrom is who had the issue until this change took it from them.
@@ -297,7 +303,8 @@ func (s *Service) readableIssues(ctx context.Context, q *store.Q, a Actor, ids [
 	return out, err
 }
 
-// anyIssue loads an issue by ID or key, also from the trash.
+// anyIssue loads an issue by ID or key, also from the trash. With canWrite an agent that was
+// stopped on it is refused, so whatever changes an issue has to come through here.
 func (s *Service) anyIssue(ctx context.Context, q *store.Q, a Actor, ref string, need level) (Issue, projectAccess, error) {
 	id, err := s.issueID(ctx, q, a, "", ref)
 	if err != nil {
@@ -327,6 +334,9 @@ func (s *Service) anyIssue(ctx context.Context, q *store.Q, a Actor, ref string,
 	if err == nil && is.ProjectID != projectID {
 		// It moved after the check, and the caller may not reach its new project.
 		err = errStale
+	}
+	if err == nil && need > canRead {
+		err = is.heldBack(ctx, q, a)
 	}
 	return is, acc, err
 }
@@ -412,6 +422,19 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	}
 	if len(questions) > 0 {
 		d.Question = &questions[0]
+	}
+	plans, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = 'plan' ORDER BY id DESC LIMIT 1`, is.ID)
+	if err != nil {
+		return d, err
+	}
+	if len(plans) > 0 {
+		d.Plan = &plans[0]
+	}
+	if d.Run, err = openRun(ctx, q, is.ID); err != nil {
+		return d, err
+	}
+	if d.Stop, err = stopOf(ctx, q, d.Issue); err != nil {
+		return d, err
 	}
 	d.SecondsTaken, err = secondsTaken(ctx, q, d.Issue)
 	return d, err
@@ -508,7 +531,7 @@ type IssueFilter struct {
 	Standard     string   `query:"standard" enum:"incomplete,complete"`
 	Ready        bool     `query:"ready" doc:"Only issues that somebody can take now: planned, not blocked, without an assignee, complete, no epic, and not in a status that waits for a person"`
 	Blocked      string   `query:"blocked" enum:"true,false" doc:"Whether an open issue that the caller can read blocks it"`
-	AgentState   []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting or none"`
+	AgentState   []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting, stopped or none"`
 	UpdatedSince int64    `query:"updated_since"`
 	Archived     bool     `query:"archived" doc:"Only archived issues"`
 	Deleted      bool     `query:"deleted" doc:"Only issues in the trash"`
@@ -1581,6 +1604,9 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in
 
 // addIssue stores a checked new issue with everything that follows from it.
 func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, in IssueInput) error {
+	if err := planHolds(ctx, q, a, nil, *is); err != nil {
+		return err
+	}
 	if err := insertIssue(ctx, q, p, is); err != nil {
 		return err
 	}
@@ -1643,6 +1669,7 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 
 func (s *Service) UpdateIssue(ctx context.Context, a Actor, ref string, in IssueInput) (IssueDetail, error) {
 	var id, from string
+	a.handsOver = in.onlyHandover()
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		is, acc, err := s.issueToChange(ctx, q, a, ref, in)
 		if err != nil {
@@ -1695,6 +1722,16 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	p, before := acc.Project, *is
 	if err := s.editIssue(ctx, q, a, acc, is, in, false); err != nil {
 		return err
+	}
+	if is.StatusID != before.StatusID || deref(is.AssigneeID) != deref(before.AssigneeID) {
+		if err := before.goesOn(a); err != nil {
+			return err
+		}
+	}
+	if is.StatusID != before.StatusID || is.TypeID != before.TypeID {
+		if err := planHolds(ctx, q, a, &before, *is); err != nil {
+			return err
+		}
 	}
 	rewritten := is.Title != before.Title || is.Description != before.Description
 	if rewritten && in.Revision != nil && *in.Revision != before.Revision {
@@ -1774,6 +1811,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 		events[0].Mentions = newMentions(before.Description, is.Description)
 	}
+	canUndo(events)
 	if err := s.record(ctx, q, a, events...); err != nil {
 		return err
 	}
@@ -1789,8 +1827,18 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	} else if err := s.agentWorked(ctx, q, a, is); err != nil {
 		return err
 	}
+	if is.StatusID != before.StatusID {
+		if err := followRun(ctx, q, a, *is); err != nil {
+			return err
+		}
+	}
 	if resolved && rule != nil {
-		return s.repeatIssue(ctx, q, a, p, *is, *rule, day)
+		if err := s.repeatIssue(ctx, q, a, p, *is, *rule, day); err != nil {
+			return err
+		}
+	}
+	if resolved && is.ParentID != nil {
+		return s.childFinished(ctx, q, a, p, *is)
 	}
 	return nil
 }
@@ -2312,24 +2360,27 @@ func (s *Service) RestoreIssue(ctx context.Context, a Actor, ref string) (Issue,
 
 // setAgentState starts a state in which no agent holds the issue. For the others
 // see agentAlive.
-func setAgentState(ctx context.Context, q *store.Q, is *Issue, state string) error {
+func setAgentState(ctx context.Context, q *store.Q, a Actor, is *Issue, state string) error {
 	if deref(is.AgentState) == state {
 		return nil
 	}
 	is.AgentState = optional(state)
-	return releaseAgent(ctx, q, is)
+	return releaseAgent(ctx, q, a, is)
 }
 
 // releaseAgent saves the state of is and forgets who held the issue. A question
 // they had asked is closed.
-func releaseAgent(ctx context.Context, q *store.Q, is *Issue) error {
+func releaseAgent(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	now := store.Now()
 	is.AgentStateAt, is.AgentSeenAt, is.ClaimedAt, is.ClaimedKeyID = &now, nil, nil, nil
 	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL WHERE id = ?`,
 		is.AgentState, now, is.ID); err != nil {
 		return err
 	}
-	return closeQuestions(ctx, q, "id = ?", is.ID)
+	if err := closeQuestions(ctx, q, "id = ?", is.ID); err != nil {
+		return err
+	}
+	return followRun(ctx, q, a, *is)
 }
 
 // assignAgent follows a change of assignee. Unless its owner assigned the agent,
@@ -2337,7 +2388,7 @@ func releaseAgent(ctx context.Context, q *store.Q, is *Issue) error {
 // by a stranger. An agent that takes an issue itself is already working.
 func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
 	if is.AssigneeID == nil || is.ResolvedAt != nil {
-		return setAgentState(ctx, q, is, "")
+		return setAgentState(ctx, q, a, is, "")
 	}
 	var u User
 	if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, *is.AssigneeID); err != nil {
@@ -2349,9 +2400,9 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	}
 	switch {
 	case u.Kind != "agent":
-		return setAgentState(ctx, q, is, "")
+		return setAgentState(ctx, q, a, is, "")
 	case a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside):
-		if err := setAgentState(ctx, q, is, agentNeedsApproval); err != nil {
+		if err := setAgentState(ctx, q, a, is, agentNeedsApproval); err != nil {
 			return err
 		}
 		return s.record(ctx, q, a, issueEvent(p, is.ID, "agent.approval_needed").changed("", nil, &u.ID))
@@ -2389,7 +2440,7 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 		is.AgentState = optional(agentQueued)
 	}
 	// Always written, so resending restarts the clock for "not started".
-	if err := releaseAgent(ctx, q, is); err != nil {
+	if err := releaseAgent(ctx, q, a, is); err != nil {
 		return err
 	}
 	return s.record(ctx, q, a, issueEvent(p, is.ID, kind).changed("", nil, is.AssigneeID))
@@ -2397,12 +2448,13 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 
 // agentWorked updates the agent state after any write to an issue, such as a
 // comment: the assigned agent holds the issue and shows as working, unless its
-// owner has yet to approve or it waits for an answer, and done clears the state.
+// owner has yet to approve, it waits for an answer or somebody stopped it, and done clears
+// the state.
 func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	if is.ResolvedAt != nil {
-		return setAgentState(ctx, q, is, "")
+		return setAgentState(ctx, q, a, is, "")
 	}
-	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && deref(is.AgentState) != agentNeedsApproval {
+	if a.Kind == "agent" && a.UserID == deref(is.AssigneeID) && !oneOf(deref(is.AgentState), agentNeedsApproval, agentStopped) {
 		return agentAlive(ctx, q, a, is)
 	}
 	return nil

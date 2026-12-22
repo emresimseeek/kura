@@ -28,6 +28,14 @@ type Project struct {
 	AgentQuietMinutes int64 `db:"agent_quiet_minutes" json:"agent_quiet_minutes"`
 	// AgentTakeBack frees an issue after twice that time.
 	AgentTakeBack bool `db:"agent_take_back" json:"agent_take_back"`
+	// ParentDone is what Kura does when the last open child of an issue is finished.
+	ParentDone string `db:"parent_done" json:"parent_done" enum:"off,tell,finish" doc:"When the last open child of an issue is finished: tell somebody, or finish the parent too"`
+	// ArchiveAfterDays is how long finished issues stay before Kura archives them, 0 for ever.
+	ArchiveAfterDays int64 `db:"archive_after_days" json:"archive_after_days"`
+	// SprintsAuto lets the next sprint begin on its first day, where SprintsAutoBy lives,
+	// who turned it on.
+	SprintsAuto   bool    `db:"sprints_auto" json:"sprints_auto"`
+	SprintsAutoBy *string `db:"sprints_auto_by" json:"sprints_auto_by" doc:"Who turned it on. The days are those of their time zone"`
 	// AgentText is what people tell the agents of the project, only in ProjectDetail.
 	AgentText string `db:"agent_text" json:"-"`
 	Standards string `db:"standards" json:"standards" enum:"inherit,on,off"`
@@ -83,7 +91,9 @@ type IssueType struct {
 	Name      string `db:"name" json:"name"`
 	Icon      string `db:"icon" json:"icon"`
 	Level     string `db:"level" json:"level" enum:"epic,standard,subtask"`
-	Rank      string `db:"rank" json:"rank"`
+	// PlanFirstAt is since when agents need an approved plan for issues of the type.
+	PlanFirstAt *int64 `db:"plan_first_at" json:"plan_first_at" doc:"Since when agents need an approved plan for issues of this type. null when they need none"`
+	Rank        string `db:"rank" json:"rank"`
 }
 
 type Transition struct {
@@ -228,6 +238,9 @@ type ProjectInput struct {
 	ReleaseAuto    *bool   `json:"release_auto,omitempty" doc:"Finished issues that are in no release join the next planned one"`
 	QuietMinutes   *int64  `json:"agent_quiet_minutes,omitempty" enum:"0,30,60,120,240" doc:"How long an agent may work without a sign of life. 0 is off"`
 	TakeBack       *bool   `json:"agent_take_back,omitempty" doc:"Takes an issue back from its agent after twice that time"`
+	ParentDone     *string `json:"parent_done,omitempty" enum:"off,tell,finish" doc:"What happens when the last open child of an issue is finished"`
+	ArchiveAfter   *int64  `json:"archive_after_days,omitempty" enum:"0,7,14,30,90" doc:"Archives issues this long after they were finished. 0 is off"`
+	SprintsAuto    *bool   `json:"sprints_auto,omitempty" doc:"The next sprint begins by itself on its first day, and the one before it is closed"`
 	Standards      *string `json:"standards,omitempty" enum:"inherit,on,off"`
 	Archived       *bool   `json:"archived,omitempty"`
 	AgentText      *string `json:"agent_text,omitempty" doc:"What agents have to know about the project. Never with an API key"`
@@ -295,6 +308,21 @@ func (in ProjectInput) apply(p *Project) (err error) {
 	}
 	if in.TakeBack != nil {
 		p.AgentTakeBack = *in.TakeBack
+	}
+	if in.ParentDone != nil {
+		if !oneOf(*in.ParentDone, parentOff, parentTell, parentFinish) {
+			return invalid("Unknown choice for finished children")
+		}
+		p.ParentDone = *in.ParentDone
+	}
+	if in.ArchiveAfter != nil {
+		if !slices.Contains(archiveTimes, *in.ArchiveAfter) {
+			return invalid("Finished issues can be archived after 7, 14, 30 or 90 days, or 0 for never")
+		}
+		p.ArchiveAfterDays = *in.ArchiveAfter
+	}
+	if in.SprintsAuto != nil {
+		p.SprintsAuto = *in.SprintsAuto
 	}
 	if in.Standards != nil {
 		if !oneOf(*in.Standards, "inherit", "on", "off") {
@@ -374,7 +402,7 @@ func addLeads(ctx context.Context, q *store.Q, projectID string, a Actor) error 
 
 func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput) (ProjectDetail, error) {
 	now := store.Now()
-	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", AgentQuietMinutes: defaultQuietMinutes, CreatedAt: now, UpdatedAt: now}
+	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
@@ -406,6 +434,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 				return err
 			}
 		}
+		p.followSprints(a, false)
 		if in.Key == nil {
 			var taken []string
 			if err := q.Select(ctx, &taken, `SELECT key FROM projects WHERE workspace_id = ? UNION SELECT key FROM project_keys WHERE workspace_id = ?`, workspaceID, workspaceID); err != nil {
@@ -420,8 +449,8 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agent_text, standards, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -444,7 +473,7 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 			if rank, err = store.RankBetween(rank, ""); err != nil {
 				return err
 			}
-			if err := q.Insert(ctx, "issue_types", typeColumns, store.NewID(), p.ID, t.Name, t.Icon, t.Level, rank); err != nil {
+			if err := q.Insert(ctx, "issue_types", typeColumns, store.NewID(), p.ID, t.Name, t.Icon, t.Level, nil, rank); err != nil {
 				return err
 			}
 		}
@@ -535,6 +564,7 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 			}
 		}
 		before := acc.Project
+		p.followSprints(a, before.SprintsAuto)
 		checked, err := standardsHold(ctx, q, id)
 		if err != nil {
 			return err
@@ -552,6 +582,9 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		events.addText(e, "agent_text", before.AgentText, p.AgentText)
 		events.add(e, "agent_quiet_minutes", strconv.FormatInt(before.AgentQuietMinutes, 10), strconv.FormatInt(p.AgentQuietMinutes, 10))
 		events.add(e, "agent_take_back", strconv.FormatBool(before.AgentTakeBack), strconv.FormatBool(p.AgentTakeBack))
+		events.add(e, "parent_done", before.ParentDone, p.ParentDone)
+		events.add(e, "archive_after_days", strconv.FormatInt(before.ArchiveAfterDays, 10), strconv.FormatInt(p.ArchiveAfterDays, 10))
+		events.add(e, "sprints_auto", strconv.FormatBool(before.SprintsAuto), strconv.FormatBool(p.SprintsAuto))
 		events.add(e, "standards", before.Standards, p.Standards)
 		events.add(e, "archived_at", timeText(before.ArchivedAt), timeText(p.ArchivedAt))
 		if p.Rank != before.Rank {
@@ -577,8 +610,10 @@ func (s *Service) UpdateProject(ctx context.Context, a Actor, id string, in Proj
 		}
 		now := store.Now()
 		if err := q.Exec(ctx, `UPDATE projects SET key = ?, name = ?, description = ?, icon = ?, visibility = ?, sprints_enabled = ?, agent_approval = ?,
-			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
-			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
+			release_auto = ?, agent_quiet_minutes = ?, agent_take_back = ?, parent_done = ?, archive_after_days = ?, sprints_auto = ?, sprints_auto_by = ?,
+			agent_text = ?, standards = ?, rank = ?, archived_at = ?, updated_at = ? WHERE id = ?`,
+			p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy,
+			p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, id); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Exec(ctx, `UPDATE spaces SET name = ?, updated_at = ? WHERE project_id = ? AND name <> ?`, p.Name, now, id, p.Name); err != nil {
@@ -893,6 +928,9 @@ func (s *Service) unassignOthers(ctx context.Context, q *store.Q, a Actor, p Pro
 		if err := closeQuestions(ctx, q, "id = ?", is.ID); err != nil {
 			return n, err
 		}
+		if err := followRuns(ctx, q, a, "id = ?", is.ID); err != nil {
+			return n, err
+		}
 		e, err := insertEvent(ctx, q, a, issueEvent(p, is.ID, "issue.updated").changed("assignee_id", &is.AssigneeID, nil))
 		if err == nil {
 			err = s.collect(ctx, q, a, e)
@@ -1166,6 +1204,9 @@ func (s *Service) refileIssues(ctx context.Context, q *store.Q, a Actor, p Proje
 		to.ID, to.Category, resolved, today, now, p.ID, from.ID); err != nil {
 		return err
 	}
+	if err := followRuns(ctx, q, a, "project_id = ? AND status_id = ?", p.ID, to.ID); err != nil {
+		return err
+	}
 	var events []Event
 	for _, is := range issues {
 		if from.ID != to.ID {
@@ -1248,13 +1289,15 @@ func (s *Service) DeleteStatus(ctx context.Context, a Actor, id, moveTo string) 
 
 // Issue types
 
-const typeColumns = "id, project_id, name, icon, level, rank"
+const typeColumns = "id, project_id, name, icon, level, plan_first_at, rank"
 
 type TypeInput struct {
 	Name    *string `json:"name,omitempty"`
 	Icon    *string `json:"icon,omitempty"`
 	Level   *string `json:"level,omitempty" enum:"epic,standard,subtask"`
 	AfterID *string `json:"after_id,omitempty"`
+
+	PlanFirst *bool `json:"plan_first,omitempty" doc:"Agents need an approved plan before they hand in or finish an issue of this type. Not for subtasks"`
 }
 
 func (in TypeInput) apply(t *IssueType) (err error) {
@@ -1268,6 +1311,19 @@ func (in TypeInput) apply(t *IssueType) (err error) {
 			return invalid("Unknown level")
 		}
 		t.Level = *in.Level
+	}
+	if in.PlanFirst != nil && *in.PlanFirst != (t.PlanFirstAt != nil) {
+		if *in.PlanFirst && t.Level == "subtask" {
+			return invalid("The plan of a subtask is that of its parent")
+		}
+		t.PlanFirstAt = nil
+		if *in.PlanFirst {
+			now := store.Now()
+			t.PlanFirstAt = &now
+		}
+	}
+	if t.Level == "subtask" {
+		t.PlanFirstAt = nil
 	}
 	if in.Icon != nil {
 		t.Icon, err = iconName(*in.Icon)
@@ -1295,7 +1351,7 @@ func (s *Service) CreateType(ctx context.Context, a Actor, projectID string, in 
 			return e, err
 		}
 		return changes{projectEvent(p, "type.created").changed("", nil, &t.Name)},
-			orConflict(q.Insert(ctx, "issue_types", typeColumns, t.ID, projectID, t.Name, t.Icon, t.Level, t.Rank), typeTaken)
+			orConflict(q.Insert(ctx, "issue_types", typeColumns, t.ID, projectID, t.Name, t.Icon, t.Level, t.PlanFirstAt, t.Rank), typeTaken)
 	})
 	return t, err
 }
@@ -1329,7 +1385,7 @@ func (s *Service) UpdateType(ctx context.Context, a Actor, id string, in TypeInp
 				return e, fail(409, "in_use", "The level cannot change while issues use this type")
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE issue_types SET name = ?, icon = ?, level = ?, rank = ? WHERE id = ?`, t.Name, t.Icon, t.Level, t.Rank, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE issue_types SET name = ?, icon = ?, level = ?, plan_first_at = ?, rank = ? WHERE id = ?`, t.Name, t.Icon, t.Level, t.PlanFirstAt, t.Rank, id); err != nil {
 			return e, orConflict(err, typeTaken)
 		}
 		if typeKey(t.Name) != typeKey(before.Name) {
@@ -1341,6 +1397,7 @@ func (s *Service) UpdateType(ctx context.Context, a Actor, id string, in TypeInp
 		e.add(event, "name", before.Name, t.Name)
 		e.add(event, "icon", before.Icon, t.Icon)
 		e.add(event, "level", before.Level, t.Level)
+		e.add(event, "plan_first", strconv.FormatBool(before.PlanFirstAt != nil), strconv.FormatBool(t.PlanFirstAt != nil))
 		if t.Rank != before.Rank {
 			e = append(e, event.changed("after_id", nil, optional(*in.AfterID)))
 		}

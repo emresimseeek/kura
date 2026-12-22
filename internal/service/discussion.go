@@ -1489,6 +1489,11 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		}
 	}
 	is.StatusID = status.ID
+	if is.AssigneeID == nil || (before.ResolvedAt == nil && is.ResolvedAt != nil) {
+		if err := before.goesOn(a); err != nil {
+			return err
+		}
+	}
 	var why []Event
 	if is.DeletedAt == nil && before.ResolvedAt == nil && is.ResolvedAt != nil {
 		if why, err = s.meetDone(ctx, q, a, t.to, before, is, t.reason, before.Key); err != nil {
@@ -1530,9 +1535,12 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		return err
 	}
 	if is.AssigneeID == nil {
-		return setAgentState(ctx, q, &is, "")
+		return setAgentState(ctx, q, a, &is, "")
 	}
-	return s.agentWorked(ctx, q, a, &is)
+	if err := s.agentWorked(ctx, q, a, &is); err != nil {
+		return err
+	}
+	return followRun(ctx, q, a, is)
 }
 
 // moveFields keeps custom field values that have a field of the same name and

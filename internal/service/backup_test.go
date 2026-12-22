@@ -95,6 +95,8 @@ func (e *env) fill() {
 		{"settings", "key, value", []any{"site_name", "Kura"}},
 		{"handovers", "id, issue_id, author_id, done, watch_out, created_at", []any{store.NewID(), first.ID, bot.UserID, odd, "The clock", now}},
 		{"questions", "id, issue_id, asked_by, body, options, created_at", []any{store.NewID(), first.ID, bot.UserID, "Which one?", `["Red","Blue"]`, now}},
+		{"agent_runs", "id, issue_id, agent_id, program, started_at, line", []any{store.NewID(), first.ID, bot.UserID, "Tool", now, odd}},
+		{"visits", "user_id, workspace_id, active_at, away_from", []any{e.owner.UserID, e.ws.ID, now, now}},
 		{"pinned_filters", "user_id, filter_id, rank, created_at", []any{e.owner.UserID, saved.ID, "a", now}},
 		{"system_notices", "id, user_id, kind, details, created_at", []any{store.NewID(), e.owner.UserID, noticeBackupGood, `{"place":"disk"}`, now}},
 		{"git_accounts", "id, workspace_id, kind, external_id, name, secret, state_at, created_at", []any{account, e.ws.ID, "token", 1, "nova-works", "sealed", now, now}},

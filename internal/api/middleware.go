@@ -195,6 +195,9 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 					return
 				} else if err == nil {
 					x.actor = a
+					if r.Method != http.MethodGet && r.Method != http.MethodHead {
+						r = r.WithContext(service.WithAction(r.Context()))
+					}
 				}
 			}
 		}
@@ -267,6 +270,15 @@ func actionOf(r *http.Request) string {
 		return r.Method + " (unknown)"
 	}
 	return "(unknown)"
+}
+
+// tellAction says in the answer under which ID the changes of a request can be taken back.
+func tellAction(ctx context.Context) {
+	if id := service.ActionID(ctx); id != "" {
+		if x := exchangeOf(ctx); x.w != nil {
+			x.w.Header().Set("Kura-Change", id)
+		}
+	}
 }
 
 // setSession signs the browser in, or out with an empty token. The server

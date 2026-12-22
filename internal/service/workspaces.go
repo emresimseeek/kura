@@ -39,6 +39,7 @@ type MemberUser struct {
 	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
 	// DisabledAt keeps such accounts out of the lists to choose people from.
 	DisabledAt *int64 `db:"disabled_at" json:"disabled_at"`
+	PausedAt   *int64 `db:"paused_at" json:"paused_at" doc:"Since when the owner of an agent has stopped all its work"`
 	CreatedAt  int64  `db:"created_at" json:"created_at"`
 	UpdatedAt  int64  `db:"updated_at" json:"updated_at"`
 }
@@ -323,7 +324,7 @@ func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id st
 // Members and agents
 
 const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.email AS "user.email", u.name AS "user.name",
-	u.avatar_file_id AS "user.avatar_file_id", u.disabled_at AS "user.disabled_at",
+	u.avatar_file_id AS "user.avatar_file_id", u.disabled_at AS "user.disabled_at", u.agent_paused_at AS "user.paused_at",
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
 	FROM workspace_members wm JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ?`
 

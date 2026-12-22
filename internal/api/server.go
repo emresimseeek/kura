@@ -65,6 +65,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerStandards(r)
 	registerIssues(r)
 	registerDiscussion(r)
+	registerControl(r)
 	registerWiki(r)
 	registerPlanning(r)
 	registerFind(r)
@@ -149,6 +150,7 @@ func route[In, Out any](r *router, method, path, summary string, fn func(ctx con
 		if err != nil {
 			return nil, r.failure(err)
 		}
+		tellAction(ctx)
 		return &reply[Out]{out}, nil
 	})
 }

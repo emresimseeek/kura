@@ -18,7 +18,10 @@ import (
 // comment}.{created,updated,deleted}, issue.restored, page.restored,
 // issue.resolved, issue.reopened, issue.due, issue.overdue, mentioned,
 // agent.assigned, agent.approval_needed, agent.quiet, agent.asked, agent.answered,
-// agent.withdrew and agent.removed. release.taken_over, issue.taken_over and
+// agent.withdrew, agent.stopped and agent.removed. For a plan the three about questions have
+// "plan", "approved" or "sent_back" in OldValue. issue.children_done says that the last child
+// of an issue is finished, with the reason in NewValue when the issue itself could not be, and
+// issue.planned how many issues were made with this one in one call. release.taken_over, issue.taken_over and
 // repository.moved have a number in NewValue. Reports should count issue.resolved and issue.reopened,
 // which stay right when statuses are changed or deleted later.
 type Event struct {
@@ -36,6 +39,8 @@ type Event struct {
 	CreatedAt   int64   `db:"created_at" json:"created_at"`
 	// APIKeyID is the key that made the change. Only the database tells it.
 	APIKeyID *string `db:"api_key_id" json:"-"`
+	// ActionID is the same for all that one request of a person changed, see Undo.
+	ActionID *string `db:"action_id" json:"-"`
 
 	// Mentions are the users newly named in the text this event is about.
 	Mentions []string `db:"-" json:"-"`
@@ -45,6 +50,10 @@ type Event struct {
 	// BySystem events are what Kura did because of a change. The history does
 	// not name the person who made that.
 	BySystem bool `db:"-" json:"-"`
+	// Tell are the users to notify, for kinds that do not find them on their own.
+	Tell []string `db:"-" json:"-"`
+	// CanUndo events are changes that their author can take back.
+	CanUndo bool `db:"-" json:"-"`
 	// Ref is the comment, sprint or release behind the event, and Texts are the
 	// texts it changed when Field does not say so. Only webhooks tell them.
 	Ref   string   `db:"-" json:"-"`
@@ -161,11 +170,12 @@ func (s *Service) publish(q *store.Q, m live.Message, audience map[string]bool) 
 
 func insertEvent(ctx context.Context, q *store.Q, a Actor, e Event) (Event, error) {
 	e.ID, e.ActorID, e.APIKeyID, e.Via, e.CreatedAt = store.NewID(), optional(a.UserID), optional(a.KeyID), a.Via, store.Now()
+	e.ActionID = actionOf(ctx, q, e)
 	if about := subjectOf(ctx); about != nil {
 		about.note(true, e.WorkspaceID, deref(e.ProjectID), deref(e.IssueID), deref(e.PageID))
 	}
-	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, via, kind, field, old_value, new_value, created_at",
-		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.CreatedAt)
+	return e, q.Insert(ctx, "events", "id, workspace_id, project_id, issue_id, page_id, actor_id, api_key_id, via, kind, field, old_value, new_value, action_id, created_at",
+		e.ID, e.WorkspaceID, e.ProjectID, e.IssueID, e.PageID, e.ActorID, e.APIKeyID, e.Via, e.Kind, e.Field, e.OldValue, e.NewValue, e.ActionID, e.CreatedAt)
 }
 
 // Notifications
@@ -206,6 +216,8 @@ func (s *Service) notify(ctx context.Context, q *store.Q, a Actor, e Event, audi
 		err = q.Select(ctx, &users, `SELECT owner_id FROM users WHERE id = ? AND owner_id IS NOT NULL`, e.NewValue)
 	case e.Kind == "agent.quiet", e.Kind == "agent.asked":
 		users, err = responsibleFor(ctx, q, *e.IssueID, audience)
+	case oneOf(e.Kind, "issue.children_done", "issue.planned"):
+		users = e.Tell
 	case kind == "assigned":
 		users = []string{*e.NewValue}
 	default:
@@ -225,11 +237,11 @@ func (e Event) notificationKind() string {
 	switch {
 	case e.Kind == "mentioned":
 		return "mentioned"
-	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked"):
+	case e.Field == "assignee_id" && e.NewValue != nil, oneOf(e.Kind, "agent.approval_needed", "agent.quiet", "agent.asked", "issue.planned"):
 		return "assigned"
 	case e.Kind == "comment.created":
 		return "commented"
-	case e.Field == "status_id":
+	case e.Field == "status_id", e.Kind == "issue.children_done":
 		return "status"
 	case e.Kind == "issue.due", e.Kind == "issue.overdue":
 		return "due"
@@ -426,10 +438,14 @@ func (s *Service) mailWaiting(ctx context.Context, n plannedMail) error {
 var mailReasons = map[string]map[string]string{
 	"en": {"assigned": "This was assigned to you.", "mentioned": "You were mentioned.", "commented": "There is a new comment.",
 		"status": "The status changed.", "due": "This is due soon.", "overdue": "This is overdue.", "quiet": "The agent on this has gone quiet.",
-		"asked": "The agent on this has a question and waits for the answer."},
+		"asked":   "The agent on this has a question and waits for the answer.",
+		"plan":    "The agent on this has a plan and waits for your approval.",
+		"planned": "This was assigned to you together with other new issues.", "children": "The last open issue below this is finished."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
 		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti.", "quiet": "Bunun üzerindeki agent'tan ses çıkmıyor.",
-		"asked": "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor."},
+		"asked":   "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor.",
+		"plan":    "Bunun üzerindeki agent'ın bir planı var, onayını bekliyor.",
+		"planned": "Bu, başka yeni işlerle birlikte sana atandı.", "children": "Bunun altındaki son açık iş de bitti."},
 }
 
 // mailReason says in one sentence why someone is mailed about e.
@@ -442,6 +458,13 @@ func (e Event) mailReason(locale string) string {
 		kind = "quiet"
 	case "agent.asked":
 		kind = "asked"
+		if deref(e.OldValue) == kindPlan {
+			kind = "plan"
+		}
+	case "issue.planned":
+		kind = "planned"
+	case "issue.children_done":
+		kind = "children"
 	}
 	reasons := mailReasons[locale]
 	if reasons == nil {
@@ -541,10 +564,15 @@ type Activity struct {
 	Event Event  `json:"event"`
 	Title string `json:"title"`
 	Key   string `json:"key,omitempty"`
+	// The names behind the values, for a change of the status, type or sprint.
+	OldName string `json:"old_name,omitempty" doc:"What old_value of a status, type or sprint is called. Absent when it is gone"`
+	NewName string `json:"new_name,omitempty"`
 }
 
 type ActivityQuery struct {
 	ProjectID string `query:"project_id"`
+	PersonID  string `query:"person_id" doc:"Only what this person or agent did"`
+	Since     int64  `query:"since" doc:"Only what happened from this time on"`
 	Before    string `query:"before" doc:"The ID of the last item received"`
 	Limit     int    `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
 }
@@ -555,6 +583,9 @@ func (s *Service) Activity(ctx context.Context, a Actor, workspaceID string, in 
 	q := s.DB.Q()
 	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
 		return nil, err
+	}
+	if in.PersonID != "" || in.Since != 0 {
+		return nil, errUnfinished
 	}
 	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
 	if err != nil {

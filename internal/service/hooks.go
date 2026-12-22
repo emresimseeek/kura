@@ -12,7 +12,7 @@ import (
 
 // hookKinds are the kinds a webhook can ask for.
 var hookKinds = []string{
-	"agent.assigned", "agent.approval_needed",
+	"agent.assigned", "agent.approval_needed", "agent.stopped",
 	"issue.created", "issue.assigned", "issue.status", "issue.updated", "issue.deleted", "issue.due", "issue.overdue",
 	"comment.created", "mentioned",
 	"page.published", "page.updated", "page.deleted",
@@ -114,7 +114,7 @@ func (s *Service) collect(ctx context.Context, q *store.Q, a Actor, e Event) err
 // changes the names of the fields. Most entries have none.
 func (e Event) hookKind() (kind string, fields []string) {
 	switch e.Kind {
-	case "agent.assigned", "agent.approval_needed", "comment.created", "mentioned":
+	case "agent.assigned", "agent.approval_needed", "agent.stopped", "comment.created", "mentioned":
 		return e.Kind, nil
 	case "agent.answered":
 		// The agent is to go on, as if it was assigned again.

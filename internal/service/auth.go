@@ -41,6 +41,7 @@ type User struct {
 	ThemeFont     string  `db:"theme_font" json:"-"`
 	ThemeCodeFont string  `db:"theme_code_font" json:"-"`
 	IsAdmin       bool    `db:"is_admin" json:"is_admin"`
+	PausedAt      *int64  `db:"agent_paused_at" json:"-"`
 	DisabledAt    *int64  `db:"disabled_at" json:"disabled_at"`
 	CreatedAt     int64   `db:"created_at" json:"created_at"`
 	UpdatedAt     int64   `db:"updated_at" json:"updated_at"`
@@ -1336,7 +1337,7 @@ func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, e
 	if err != nil {
 		return Actor{}, err
 	}
-	a := Actor{UserID: row.ID, Name: row.Name, Kind: row.Kind, Via: via, IP: ip, KeyID: row.KeyID, Scopes: strings.Split(row.Scopes, ","), Limited: row.Limited}
+	a := Actor{UserID: row.ID, Name: row.Name, Kind: row.Kind, Via: via, IP: ip, KeyID: row.KeyID, Scopes: strings.Split(row.Scopes, ","), Limited: row.Limited, paused: row.PausedAt != nil}
 	if err := q.Select(ctx, &a.Projects, `SELECT project_id FROM api_key_projects WHERE api_key_id = ?`, row.KeyID); err != nil {
 		return Actor{}, err
 	}

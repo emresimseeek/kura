@@ -13,9 +13,10 @@ import (
 
 // QuestionInput is what an agent asks.
 type QuestionInput struct {
-	Body        string   `json:"body" doc:"The question, in Markdown"`
+	Body        string   `json:"body,omitempty" doc:"The question, in Markdown"`
 	Explanation string   `json:"explanation,omitempty" doc:"What one has to know to answer"`
-	Options     []string `json:"options" minItems:"2" maxItems:"4" doc:"Ready answers. People can also write one of their own"`
+	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers. People can also write one of their own"`
+	Plan        string   `json:"plan,omitempty" doc:"What the agent is going to do, in Markdown, for a person to approve. Instead of a question"`
 }
 
 // AskQuestion puts a question on the issue that the calling agent has. The agent
@@ -26,6 +27,9 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
 		if err != nil {
 			return err
+		}
+		if in.Plan != "" {
+			return errUnfinished
 		}
 		switch {
 		case a.Kind != "agent":
@@ -41,7 +45,7 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		case deref(is.AgentState) == agentNeedsApproval:
 			return fail(http.StatusConflict, "approval_needed", "The agent cannot start on this issue before its owner approves")
 		}
-		x = Question{ID: store.NewID(), IssueID: is.ID, AskedBy: &a.UserID, Body: in.Body, Explanation: in.Explanation, Options: in.Options,
+		x = Question{ID: store.NewID(), IssueID: is.ID, Kind: kindQuestion, AskedBy: &a.UserID, Body: in.Body, Explanation: in.Explanation, Options: in.Options,
 			State: "open", CreatedAt: store.Now()}
 		if err := x.check(); err != nil {
 			return err
@@ -74,6 +78,9 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 		if a.Kind != "human" {
 			return fail(http.StatusForbidden, "forbidden", "Only people answer the questions of agents")
 		}
+		if x.Kind == kindPlan {
+			return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
+		}
 		if err := x.stillOpen(); err != nil {
 			return err
 		}
@@ -104,6 +111,33 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 		// Whoever the agent named in its question has heard of it already.
 		return s.insertComment(ctx, q, a, c, cm, answer)
 	})
+}
+
+// ApprovePlan lets the agent go on as it planned. What the person writes besides becomes
+// a comment.
+func (s *Service) ApprovePlan(ctx context.Context, a Actor, id, text string) (Question, error) {
+	return s.decidePlan(ctx, a, id, true, text)
+}
+
+// SendBackPlan tells the agent what to plan in another way.
+func (s *Service) SendBackPlan(ctx context.Context, a Actor, id, text string) (Question, error) {
+	return s.decidePlan(ctx, a, id, false, text)
+}
+
+// decidePlan is for signed-in people only, so that no agent approves itself with the key
+// of a person.
+func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved bool, text string) (Question, error) {
+	if err := a.Person(); err != nil {
+		return Question{}, err
+	}
+	return s.endQuestion(ctx, a, id, func(*store.Q, Project, *Question) error { return errUnfinished })
+}
+
+// planHolds keeps an agent from handing in or finishing an issue whose type asks for a
+// plan first, while no person has approved one, and from giving it another type because of
+// that. before is nil for a new issue. It is called when the status or the type changes.
+func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue) error {
+	return nil
 }
 
 // WithdrawQuestion takes a question back that the caller asked and nobody has
@@ -162,8 +196,8 @@ func (s *Service) endQuestion(ctx context.Context, a Actor, id string, end func(
 		}
 		now := store.Now()
 		x.ClosedAt = &now
-		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID)
+		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID)
 	})
 	return x, err
 }

@@ -48,7 +48,7 @@ type WebhookInput struct {
 	AgentID    *string   `json:"agent_id,omitempty"`
 	Name       *string   `json:"name,omitempty"`
 	URL        *string   `json:"url,omitempty"`
-	EventKinds *[]string `json:"event_kinds,omitempty" enum:"agent.assigned,agent.approval_needed,issue.created,issue.assigned,issue.status,issue.updated,issue.deleted,issue.due,issue.overdue,comment.created,mentioned,page.published,page.updated,page.deleted,sprint.started,sprint.closed,release.released" doc:"With an agent only agent.assigned, comment.created and mentioned"`
+	EventKinds *[]string `json:"event_kinds,omitempty" enum:"agent.assigned,agent.approval_needed,agent.stopped,issue.created,issue.assigned,issue.status,issue.updated,issue.deleted,issue.due,issue.overdue,comment.created,mentioned,page.published,page.updated,page.deleted,sprint.started,sprint.closed,release.released" doc:"With an agent only agent.assigned, comment.created and mentioned"`
 	Enabled    *bool     `json:"enabled,omitempty"`
 }
 

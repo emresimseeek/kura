@@ -79,8 +79,12 @@ type dumpProject struct {
 	// AgentQuietMinutes is null in files from before there was such a time.
 	AgentQuietMinutes *int64 `db:"agent_quiet_minutes" json:"agent_quiet_minutes"`
 	AgentTakeBack     bool   `db:"agent_take_back" json:"agent_take_back"`
-	AgentText         string `db:"agent_text" json:"agent_text"`
-	Standards         string `db:"standards" json:"standards"`
+	// These three are empty in files from before Kura did them by itself.
+	ParentDone       string `db:"parent_done" json:"parent_done"`
+	ArchiveAfterDays int64  `db:"archive_after_days" json:"archive_after_days"`
+	SprintsAuto      bool   `db:"sprints_auto" json:"sprints_auto"`
+	AgentText        string `db:"agent_text" json:"agent_text"`
+	Standards        string `db:"standards" json:"standards"`
 	// Dates is empty in files from before there was such a switch.
 	Dates           string `db:"dates" json:"dates"`
 	DatesSince      *int64 `db:"dates_since" json:"dates_since"`
@@ -327,7 +331,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
 		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Handovers: []Handover{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, Standards: []dumpStandard{}}
 	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto,
-		agent_quiet_minutes, agent_take_back, agent_text, standards, dates, dates_since, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
+		agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, agent_text, standards, dates, dates_since, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
 	if err != nil {
 		return nil, orNotFound(err)
 	}
@@ -1176,9 +1180,11 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		key = src.Key
 	}
 	if err := (ProjectInput{Name: &src.Name, Key: &key, Description: &src.Description, Icon: &src.Icon, Visibility: &src.Visibility,
-		SprintsEnabled: &src.SprintsEnabled, AgentApproval: &src.AgentApproval, ReleaseAuto: &src.ReleaseAuto}).apply(&m.p); err != nil {
+		SprintsEnabled: &src.SprintsEnabled, AgentApproval: &src.AgentApproval, ReleaseAuto: &src.ReleaseAuto,
+		ParentDone: new(firstNonEmpty(src.ParentDone, parentOff)), ArchiveAfter: &src.ArchiveAfterDays, SprintsAuto: &src.SprintsAuto}).apply(&m.p); err != nil {
 		return err
 	}
+	m.p.followSprints(m.a, false)
 	m.p.AgentQuietMinutes, m.p.AgentTakeBack = defaultQuietMinutes, src.AgentTakeBack
 	if src.AgentQuietMinutes != nil {
 		if m.p.AgentQuietMinutes = *src.AgentQuietMinutes; !slices.Contains(agentQuietTimes, m.p.AgentQuietMinutes) {
@@ -1259,8 +1265,8 @@ func (m *importer) project(ctx context.Context, workspaceID, key string) error {
 		next = max(next, is.Number+1)
 	}
 	if err := m.q.Insert(ctx, "projects", `id, workspace_id, key, name, description, icon, visibility, next_issue_number, sprints_enabled,
-		agent_approval, release_auto, agent_quiet_minutes, agent_take_back, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
-		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.ReleaseAuto, m.p.AgentQuietMinutes, m.p.AgentTakeBack, m.p.AgentText, m.p.Standards, m.p.Dates, m.p.DatesSince, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
+		agent_approval, release_auto, agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at`, m.p.ID, workspaceID, m.p.Key, m.p.Name, m.p.Description, m.p.Icon,
+		m.p.Visibility, next, m.p.SprintsEnabled, m.p.AgentApproval, m.p.ReleaseAuto, m.p.AgentQuietMinutes, m.p.AgentTakeBack, m.p.ParentDone, m.p.ArchiveAfterDays, m.p.SprintsAuto, m.p.SprintsAutoBy, m.p.AgentText, m.p.Standards, m.p.Dates, m.p.DatesSince, m.p.Rank, m.p.ArchivedAt, m.p.CreatedAt, m.p.UpdatedAt); err != nil {
 		return orConflict(err, keyTaken)
 	}
 	if err := m.q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at",
@@ -1487,13 +1493,13 @@ func (m *importer) workflow(ctx context.Context) error {
 		if t.ID, err = m.newID(src.ID); err != nil {
 			return err
 		}
-		if err := (TypeInput{Name: &src.Name, Icon: &src.Icon, Level: &src.Level}).apply(&t); err != nil {
+		if err := (TypeInput{Name: &src.Name, Icon: &src.Icon, Level: &src.Level, PlanFirst: new(src.PlanFirstAt != nil && src.Level != "subtask")}).apply(&t); err != nil {
 			return err
 		}
 		if !validRank(src.Rank) {
 			return errBadExport
 		}
-		if err := m.q.Insert(ctx, "issue_types", typeColumns, t.ID, m.p.ID, t.Name, t.Icon, t.Level, src.Rank); err != nil {
+		if err := m.q.Insert(ctx, "issue_types", typeColumns, t.ID, m.p.ID, t.Name, t.Icon, t.Level, t.PlanFirstAt, src.Rank); err != nil {
 			return err
 		}
 	}
@@ -2025,7 +2031,11 @@ func (m *importer) agentWork(ctx context.Context) error {
 		}
 	}
 	for _, x := range m.d.Questions {
-		if !issues[x.IssueID] || !oneOf(x.State, "open", "answered", "withdrawn", "closed") || (x.State == "answered") != (x.Answer != nil) {
+		// Files from before there were plans do not say what it is.
+		x.Kind = firstNonEmpty(x.Kind, kindQuestion)
+		plan := x.Kind == kindPlan
+		if !issues[x.IssueID] || !oneOf(x.State, "open", "answered", "withdrawn", "closed") || (x.State == "answered") != (x.Answer != nil) ||
+			!oneOf(x.Kind, kindQuestion, kindPlan) || (x.Approved != nil) != (plan && x.State == "answered") {
 			return errBadExport
 		}
 		err := x.check()
@@ -2034,7 +2044,12 @@ func (m *importer) agentWork(ctx context.Context) error {
 		}
 		parts := []*string{&x.Body, &x.Explanation}
 		if x.Answer != nil {
-			answer, err := text("Answer", *x.Answer, 1, maxAnswer)
+			least := 1
+			if plan {
+				// Approving needs no words.
+				least = 0
+			}
+			answer, err := text("Answer", *x.Answer, least, maxAnswer)
 			if err != nil {
 				return err
 			}

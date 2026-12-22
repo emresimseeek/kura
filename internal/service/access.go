@@ -38,6 +38,11 @@ type Actor struct {
 	Zone string
 	// Quiet is for one change of many issues, see Event.Quiet.
 	Quiet bool
+	// paused says that the owner of the agent has stopped all its work.
+	paused bool
+	// handsOver is set for a call that leaves nothing but a handover note, which a
+	// stopped agent may still do.
+	handsOver bool
 }
 
 func (a Actor) allows(scope string) bool {
@@ -128,6 +133,9 @@ func (a Actor) permits(got, need level) error {
 	if need == canManage && a.KeyID != "" {
 		return errSession
 	}
+	if need > canRead && a.paused && !a.handsOver {
+		return errPaused
+	}
 	return nil
 }
 
@@ -136,7 +144,7 @@ func (a Actor) usable(got level) level {
 	if a.KeyID == "" {
 		return got
 	}
-	if !a.allows(ScopeWrite) {
+	if !a.allows(ScopeWrite) || a.paused {
 		return min(got, canRead)
 	}
 	return min(got, canWrite)

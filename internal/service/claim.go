@@ -310,6 +310,9 @@ func (s *Service) TakeBackAgent(ctx context.Context, a Actor, ref string) (Issue
 		if is.AssigneeID == nil || is.AgentState == nil {
 			return fail(http.StatusConflict, "wrong_state", "No agent has this issue")
 		}
+		if err := is.goesOn(a); err != nil {
+			return err
+		}
 		if err := s.takeBack(ctx, q, a, acc.Project, &is, nil); err != nil {
 			return err
 		}
@@ -347,7 +350,7 @@ func (s *Service) takeBack(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := dropWakes(ctx, q, is.ID); err != nil {
 		return err
 	}
-	if err := setAgentState(ctx, q, is, ""); err != nil {
+	if err := setAgentState(ctx, q, a, is, ""); err != nil {
 		return err
 	}
 	return s.record(ctx, q, a, append(why, issueChanges(p, before, *is)...)...)
@@ -402,7 +405,8 @@ func agentAlive(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 		next = state
 	}
 	if state == next && is.ClaimedAt != nil && is.AgentSeenAt != nil && now-*is.AgentSeenAt < signEvery.Milliseconds() {
-		return nil
+		// A person can have sent it back since.
+		return followRun(ctx, q, a, *is)
 	}
 	if is.ClaimedAt == nil {
 		is.ClaimedAt, is.ClaimedKeyID = &now, optional(a.KeyID)
@@ -415,8 +419,11 @@ func agentAlive(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 		is.AgentState, is.AgentStateAt = &next, &now
 	}
 	is.AgentSeenAt = &now
-	return q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, agent_seen_at = ?, claimed_at = ?, claimed_key_id = ? WHERE id = ?`,
-		is.AgentState, is.AgentStateAt, is.AgentSeenAt, is.ClaimedAt, is.ClaimedKeyID, is.ID)
+	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, agent_seen_at = ?, claimed_at = ?, claimed_key_id = ? WHERE id = ?`,
+		is.AgentState, is.AgentStateAt, is.AgentSeenAt, is.ClaimedAt, is.ClaimedKeyID, is.ID); err != nil {
+		return err
+	}
+	return followRun(ctx, q, a, *is)
 }
 
 // sign is an agent and an issue that it did something with.

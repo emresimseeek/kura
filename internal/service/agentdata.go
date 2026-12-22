@@ -19,9 +19,11 @@ const (
 	agentQuiet = "quiet"
 	// agentWaiting is working with an open question.
 	agentWaiting = "waiting"
+	// agentStopped is one that a person stopped. It keeps the issue and may not change it.
+	agentStopped = "stopped"
 )
 
-var agentStates = []string{agentNeedsApproval, agentQueued, agentWorking, agentNotStarted, agentQuiet, agentWaiting}
+var agentStates = []string{agentNeedsApproval, agentQueued, agentWorking, agentNotStarted, agentQuiet, agentWaiting, agentStopped}
 
 const (
 	maxAgentText = 4000
@@ -34,6 +36,7 @@ const (
 	maxQuestionAnswer = 4
 	maxReadyAnswer    = 200
 	maxAnswer         = 4000
+	maxPlan           = 10_000
 )
 
 // agentQuietTimes are the minutes a project can choose. 0 is off.
@@ -77,9 +80,18 @@ func insertHandover(ctx context.Context, q *store.Q, h Handover) error {
 	return q.Insert(ctx, "handovers", handoverColumns, h.ID, h.IssueID, h.AuthorID, h.Imported, h.Done, h.NotDone, h.Location, h.WatchOut, h.CreatedAt)
 }
 
-// Question is what an agent needs to know from a person to go on.
+// What an agent can put before a person.
+const (
+	kindQuestion = "question"
+	// kindPlan is what it is going to do, which a person approves or sends back.
+	kindPlan = "plan"
+)
+
+// Question is what an agent needs from a person to go on. A plan is one too: Body is its
+// text, and Answer what the person wrote, which is empty when they only approved.
 type Question struct {
 	ID          string   `db:"id" json:"id"`
+	Kind        string   `db:"kind" json:"kind" enum:"question,plan"`
 	IssueID     string   `db:"issue_id" json:"issue_id"`
 	AskedBy     *string  `db:"asked_by" json:"asked_by"`
 	Imported    *string  `db:"imported_name" json:"imported_name"`
@@ -89,7 +101,9 @@ type Question struct {
 	Options     []string `db:"-" json:"options"`
 	State       string   `db:"state" json:"state" enum:"open,answered,withdrawn,closed"`
 	Answer      *string  `db:"answer" json:"answer"`
-	AnsweredBy  *string  `db:"answered_by" json:"answered_by"`
+	// Approved is null until a person has decided about a plan, and always for a question.
+	Approved   *bool   `db:"approved" json:"approved" doc:"Whether a plan was approved or sent back. null for a question and until then"`
+	AnsweredBy *string `db:"answered_by" json:"answered_by"`
 	// AnsweredName is for the one who answered what Imported is for the asker.
 	AnsweredName *string `db:"answered_name" json:"answered_name"`
 	// CommentID is the answer in the thread.
@@ -98,7 +112,7 @@ type Question struct {
 	ClosedAt  *int64  `db:"closed_at" json:"closed_at"`
 }
 
-const questionColumns = "id, issue_id, asked_by, imported_name, body, explanation, options, state, answer, answered_by, answered_name, comment_id, created_at, closed_at"
+const questionColumns = "id, issue_id, kind, asked_by, imported_name, body, explanation, options, state, answer, approved, answered_by, answered_name, comment_id, created_at, closed_at"
 
 var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
@@ -107,6 +121,14 @@ func (x *Question) check() (err error) {
 	// The answer quotes the question line by line, in the name of who answers. A
 	// line break of another kind would end the quotation.
 	x.Body, x.Explanation = lineBreaks.Replace(x.Body), lineBreaks.Replace(x.Explanation)
+	if x.Kind == kindPlan {
+		if x.Explanation != "" || len(x.Options) > 0 {
+			return invalid("A plan has no explanation and no ready answers")
+		}
+		x.Options, x.OptionsRaw = []string{}, "[]"
+		x.Body, err = text("Plan", x.Body, 1, maxPlan)
+		return err
+	}
 	if x.Body, err = text("Question", x.Body, 1, maxQuestion); err != nil {
 		return err
 	}
@@ -131,8 +153,8 @@ func (x *Question) check() (err error) {
 }
 
 func insertQuestion(ctx context.Context, q *store.Q, x Question) error {
-	return q.Insert(ctx, "questions", questionColumns, x.ID, x.IssueID, x.AskedBy, x.Imported, x.Body, x.Explanation, x.OptionsRaw, x.State,
-		x.Answer, x.AnsweredBy, x.AnsweredName, x.CommentID, x.CreatedAt, x.ClosedAt)
+	return q.Insert(ctx, "questions", questionColumns, x.ID, x.IssueID, x.Kind, x.AskedBy, x.Imported, x.Body, x.Explanation, x.OptionsRaw, x.State,
+		x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.CreatedAt, x.ClosedAt)
 }
 
 // selectQuestions runs rest after "FROM questions". It does not check access.

@@ -338,7 +338,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("a viewer", func() {
 			for _, ep := range all {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
-					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() {
+					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() {
 					continue
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
@@ -419,6 +419,36 @@ func TestRequests(t *testing.T) {
 			if status, body := w.call(ep, w.session("Olga")); status != 200 {
 				w.t.Errorf("the owner: %s answers %d %.150s", ep, status, body)
 			}
+		}
+	})
+}
+
+// TestChangeHeader covers who hears under which ID a change can be taken back.
+func TestChangeHeader(t *testing.T) {
+	each(t, func(w *world) {
+		is := must(w.s.CreateIssue(t.Context(), w.owner, w.p, service.IssueInput{Title: ptr("Three")}))(w.t)
+		change := func(headers map[string]string, body string) string {
+			w.t.Helper()
+			r := httptest.NewRequest("PATCH", prefix+"/issues/"+is.ID, strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			for k, v := range headers {
+				r.Header.Set(k, v)
+			}
+			answer := httptest.NewRecorder()
+			w.ServeHTTP(answer, r)
+			if answer.Code != 200 {
+				w.t.Fatalf("%s: %d %.150s", body, answer.Code, answer.Body)
+			}
+			return answer.Header().Get("Kura-Change")
+		}
+		if id := change(w.session("Olga"), `{"priority":"high"}`); id == "" {
+			w.t.Error("a change of the owner has no ID")
+		}
+		if id := change(w.session("Olga"), `{"title":"Four"}`); id != "" {
+			w.t.Errorf("a new title has the ID %s", id)
+		}
+		if id := change(w.key("read", "write"), `{"priority":"low"}`); id != "" {
+			w.t.Errorf("a change with a key has the ID %s", id)
 		}
 	})
 }

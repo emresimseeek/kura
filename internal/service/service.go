@@ -114,6 +114,9 @@ var (
 	errForbidden = fail(http.StatusForbidden, "forbidden", "You do not have permission to do this")
 	errStale     = fail(http.StatusConflict, "stale", "Someone else changed this in the meantime")
 	errSignIn    = fail(http.StatusUnauthorized, "unauthenticated", "Sign in to continue")
+	// errUnfinished is the answer of what is declared and still to be built. No release
+	// has it.
+	errUnfinished = fail(http.StatusNotImplemented, "unfinished", "This is not built yet")
 )
 
 func orNotFound(err error) error {

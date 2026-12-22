@@ -179,6 +179,81 @@ func TestMigrateAgentStates(t *testing.T) {
 	}
 }
 
+// Work that an agent has when the update comes gets a run, and nothing else does.
+func TestMigrateRuns(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0011_git_issues"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			insert := func(table, columns string, args ...any) {
+				t.Helper()
+				if err := q.Insert(ctx, table, columns, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			insert("workspaces", "id, slug, name, created_at, updated_at", "w", "w", "W", 1, 1)
+			insert("projects", "id, workspace_id, key, name, rank, created_at, updated_at", "p", "w", "P", "P", "a", 1, 1)
+			insert("issue_types", "id, project_id, name, level, rank", "t", "p", "Task", "standard", "a")
+			insert("statuses", "id, project_id, name, slug, category, rank, waits_for_person", "s", "p", "Doing", "doing", "in_progress", "a", false)
+			insert("statuses", "id, project_id, name, slug, category, rank, waits_for_person", "r", "p", "Review", "review", "in_progress", "b", true)
+			n := 0
+			issue := func(id, status string, state, claimed, resolved any) {
+				n++
+				insert("issues", "id, project_id, number, type_id, status_id, title, agent_state, claimed_at, agent_seen_at, resolved_at, rank, created_at, updated_at",
+					id, "p", n, "t", status, id, state, claimed, claimed, resolved, "a", 1, 1)
+			}
+			for _, state := range []string{"working", "waiting", "quiet"} {
+				issue(state, "s", state, 5, nil)
+			}
+			issue("queued", "s", "queued", nil, nil)
+			issue("free", "s", nil, nil, nil)
+			issue("in review", "r", "working", 5, nil)
+			issue("finished", "s", "working", 5, 6)
+			insert("questions", "id, issue_id, body, options, state, answer, created_at, closed_at", "q", "waiting", "Red?", "[]", "answered", "Yes", 5, 6)
+
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var runs []string
+			if err := q.Select(ctx, &runs, `SELECT issue_id FROM agent_runs WHERE ended_at IS NULL AND started_at = 5 AND last_seen_at = 5 ORDER BY id`); err != nil ||
+				!slices.Equal(runs, []string{"quiet", "waiting", "working"}) {
+				t.Errorf("the open runs are %v, %v", runs, err)
+			}
+			for what, query := range map[string]string{
+				"the states":        `SELECT COUNT(*) FROM issues WHERE agent_state IS NOT NULL`,
+				"a project as ever": `SELECT COUNT(*) + 5 FROM projects WHERE parent_done = 'off' AND archive_after_days = 0 AND NOT sprints_auto`,
+				"an old answer":     `SELECT COUNT(*) + 5 FROM questions WHERE kind = 'question' AND approved IS NULL`,
+				"a type as ever":    `SELECT COUNT(*) + 5 FROM issue_types WHERE plan_first_at IS NULL`,
+			} {
+				var n int
+				if err := q.Get(ctx, &n, query); err != nil || n != 6 {
+					t.Errorf("%s: %d, %v", what, n, err)
+				}
+			}
+			if err := q.Exec(ctx, `UPDATE issues SET agent_state = 'stopped' WHERE id = 'working'`); err != nil {
+				t.Error(err)
+			}
+			for what, query := range map[string]string{
+				"a second open run":           `INSERT INTO agent_runs (id, issue_id, started_at) VALUES ('x', 'quiet', 9)`,
+				"a run that ended for no end": `UPDATE agent_runs SET ended_at = 9 WHERE id = 'quiet'`,
+				"a question with a yes":       `UPDATE questions SET approved = TRUE`,
+				"a plan without a word":       `UPDATE questions SET kind = 'plan'`,
+			} {
+				if err := q.Exec(ctx, query); !store.Broken(err) {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			if err := q.Exec(ctx, `UPDATE questions SET kind = 'plan', approved = FALSE`); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 // The switch for dates used to write empty standards. Only those become the new
 // switch, and nothing that a person wrote is touched.
 func TestMigrateDates(t *testing.T) {
