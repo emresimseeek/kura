@@ -22,7 +22,7 @@ usually `gcc`).
 |---|---|
 | `make dev` | Server and web app with hot reload, at http://localhost:5173 |
 | `make build` | Web app, then `bin/kura` with the app inside |
-| `make test` | Go tests with the race detector, then web tests |
+| `make test` | Go tests with the race detector, then web tests. `make test-go` and `make test-web` run one of them |
 | `make contract` | Starts the server and checks every endpoint and MCP tool against the documents |
 | `make lint` | `gofmt`, `go vet`, web type check and lint |
 | `make web` | Web app only |
@@ -41,6 +41,9 @@ KURA_TEST_POSTGRES_URL='postgres://user:password@localhost:5432/postgres?sslmode
 The browser tests take an empty PostgreSQL database from `KURA_E2E_DATABASE_URL`.
 Tests with the tag `@layout` run on SQLite only, because a layout is the same on
 every database.
+
+[AGENTS.md](AGENTS.md) has the commands for single tests and what a test must
+keep to.
 
 ## Rules
 
@@ -70,6 +73,10 @@ In `CHANGELOG.md`, give the section of the new version its date:
 version in `compose.yaml` and in `docs/configuration.md`. Then push the tag
 `vx.y.z`. The release notes are that changelog section. The release stops if the
 section has no date or `compose.yaml` names another version.
+
+After a release, pin its migrations and add its data to the upgrade test: see
+`TestReleasedMigrations` in `internal/store/released_test.go` and
+`scripts/release-dump.sh`.
 
 After the first release, check once that the container package is public.
 
