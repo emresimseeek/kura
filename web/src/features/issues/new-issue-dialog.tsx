@@ -191,6 +191,8 @@ function startValues(options: NewIssueOptions, project: ProjectDetail, typeId?: 
     assignee_id: options.assigneeId,
     parent_id: here ? options.parentId : undefined,
     sprint_id: here ? options.sprintId : undefined,
+    start_date: options.startDate,
+    due_date: options.dueDate,
     label_ids: [],
   };
 }

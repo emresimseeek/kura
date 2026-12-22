@@ -13,6 +13,9 @@ export interface NewIssueOptions {
   parentId?: string;
   sprintId?: string;
   assigneeId?: string;
+  /** YYYY-MM-DD, such as the day of the calendar that was clicked. */
+  startDate?: string;
+  dueDate?: string;
 }
 
 export interface NewIssueRequest {
