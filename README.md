@@ -67,6 +67,10 @@ long-established trackers, and keep backups.
 - [Export and import](docs/install.md#import-and-export), and a
   [calendar feed](docs/install.md#calendar-feed) of due dates.
 - English and Turkish interface.
+- Small: one file of about 33 MB, and 18 MB of memory when idle with 1,000 issues
+  ([measurements](docs/install.md#sizing)).
+
+![A wiki page in Kura with live links to issues](docs/images/wiki.png)
 
 ## Quickstart
 

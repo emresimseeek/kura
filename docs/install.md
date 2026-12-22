@@ -143,8 +143,43 @@ To go back, stop the server, run `kura files copy --to disk`, remove the
 
 ## Sizing
 
-No memory, processor or load figures have been measured, so none are given.
-What is known:
+The binary has about 33 MB. The container image is a download of about 12 MB and
+takes 48 MB on the disk. Its memory, as `docker stats` shows it, with SQLite:
+
+| Issues | Idle for one minute | 10 clients at once | One minute later |
+|---|---|---|---|
+| 1,000 | 18 MB | up to 75 MB | up to 64 MB |
+| 10,000 | 26 MB | up to 144 MB | up to 129 MB |
+
+A client loaded whole boards and lists, searched, opened, changed and moved issues,
+with a pause of 0.1 seconds on average, for 40 seconds. Unused memory goes back
+to the system over the following minutes.
+
+Times until the whole answer has arrived, median of 21 requests one after
+another, in milliseconds:
+
+| Request | 1,000 issues, SQLite | 10,000 issues, SQLite | 10,000 issues, PostgreSQL |
+|---|---|---|---|
+| Board with all issues, at most 5,000 | 9 | 41 | 165 |
+| First 200 issues of a list | 2 | 4 | 18 |
+| The same by last change | 3 | 13 | 17 |
+| Search | 1 | 3 | 5 |
+| Open an issue | 1 | 1 | 4 |
+| Create an issue | 1 | 2 | 9 |
+| Move an issue | 1 | 1 | 4 |
+
+All issues were in one project. Measured in December 2026 on an Apple M4 with
+other work running: Kura on macOS, PostgreSQL 18 in a container on the same
+machine, no network or proxy in between. The memory was measured with the arm64
+image. Smaller machines take longer. In Chromium without a window, the board
+with 1,000 issues scrolled at 59 frames a second.
+
+Boards and lists show the first 5,000 issues that match and say so when there are
+more. With 10,000 issues, a change of 500 at once takes 0.4 seconds with
+SQLite and 3 with PostgreSQL, and deleting the
+project 1 to 2 seconds.
+
+What else to know:
 
 - One Kura instance per database. It cannot be spread over several machines.
 - Keep the SQLite data folder on a local disk. SQLite's write-ahead log does not
@@ -157,6 +192,10 @@ What is known:
   database and the new archive. A backup that goes only to a bucket needs room
   in the data folder for the copy of the database.
 - Uploads are limited to `KURA_MAX_UPLOAD_MB` each.
+- The container writes only to `/data`, so it also runs with a read-only root
+  filesystem (`read_only: true` in Compose).
+- When it is stopped, Kura finishes the requests that are running, for at most
+  15 seconds.
 
 Settings, Administration, System shows memory in use, database size, free disk
 space and the last backup.
