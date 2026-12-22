@@ -260,3 +260,9 @@ test("finds Turkish text from the command menu of a board", async ({ page, api }
   await page.keyboard.press("Enter");
   await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("Işıklı tabela");
 });
+
+test("says in the search results that a page is in the workspace wiki", async ({ page }) => {
+  await page.goto(`/w/${slug}/search?q=How we work&kind=page`);
+  const hit = page.getByRole("button", { name: /How we work/ }).first();
+  await expect(hit).toContainText("Workspace wiki");
+});

@@ -136,7 +136,7 @@ export default function SearchRoute() {
                   )}
                   {status && <StatusIcon status={status} />}
                   <span className="truncate">{hit.title}</span>
-                  {(inProject || hit.project_id === null) && (
+                  {(inProject || hit.project_id === undefined) && (
                     <span className="ml-auto max-w-32 shrink-0 truncate text-muted-foreground text-xs max-sm:hidden">
                       {inProject?.name ?? t("common.nav.workspaceWiki")}
                     </span>
