@@ -18,6 +18,7 @@ import {
 } from "@/features/issues";
 import { timelineDone, timelineQuery } from "@/features/issues/views";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { useToday } from "@/hooks/use-today";
 import { t } from "@/i18n";
 import { persisted } from "@/lib/persisted";
 import { type DateChange, DatesDialog } from "../dates-dialog";
@@ -37,6 +38,7 @@ export default function TimelineRoute() {
   const done = timelineDone.use();
   const links = showLinks.use();
   const { mutate } = useUpdateIssue();
+  const today = useToday();
   const [editing, setEditing] = useState<Issue | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const query = useIssues(workspace.id, timelineQuery(project, filters, done));
@@ -57,10 +59,10 @@ export default function TimelineRoute() {
       const issue = issues.find((item) => item.id === change.id);
       const span = issue && spanOf({ ...issue, ...change });
       if (!span) return;
-      const now = dayNumber(new Date().toISOString().slice(0, 10));
-      setAnnouncement(t("planning.calendar.moved", { key: issue.key, date: spanText(span, now) }));
+      const date = spanText(span, dayNumber(today));
+      setAnnouncement(t("planning.calendar.moved", { key: issue.key, date }));
     },
-    [mutate, issues],
+    [mutate, issues, today],
   );
 
   const toolbar = (lead: ReactNode) => (
