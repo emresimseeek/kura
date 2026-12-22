@@ -1398,7 +1398,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   `template` names, and make a new one without it.
 - Releases in answers have `github: {from: "github", tag?, title?, url, draft?, prerelease?, gone?, build?}` when they are
   there. `get_release` has `notes_from: "github"` when the notes are from there.
-- An address in `urls` whose title and state are those of GitHub has `from: "github"`.
+- An address in `urls` of a pull request or commit that Kura has read has `from: "github"`.
 - `get_task` with `include` `code`, and `claim_task`, have `code: ToolChange[]`, the newest first. `get_release` has `code: {since?,
   compare_url?, build?, build_url?, changes: ToolChange[], total, without_task, related?, note?}` when anything is known about it, with at
   most 100 changes. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have

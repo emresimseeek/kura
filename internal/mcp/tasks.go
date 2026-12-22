@@ -99,7 +99,7 @@ type taskLink struct {
 	Title string `json:"title,omitempty"`
 	URL   string `json:"url"`
 	State string `json:"state,omitempty"`
-	// From is there when title and state are those of GitHub.
+	// From is there when title and state can be those of GitHub.
 	From string `json:"from,omitempty"`
 }
 
