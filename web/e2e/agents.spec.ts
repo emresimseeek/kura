@@ -38,7 +38,7 @@ test("an assigned agent is called through a signed webhook", async ({ page, api 
     await page.goto(`/w/${slug}/issue/${key}`);
     await page.getByRole("button", { name: /^Assignee:/ }).click();
     await page.getByRole("option", { name: agent }).click();
-    await expect(page.getByText(`${agent} was asked to start.`)).toBeVisible();
+    await expect(page.getByText(`This waits for ${agent} to start.`)).toBeVisible();
 
     const mine = () => calls.find((call) => JSON.parse(call.body).issue_key === key);
     await expect.poll(mine, { timeout: 15_000 }).toBeTruthy();

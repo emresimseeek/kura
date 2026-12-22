@@ -84,14 +84,18 @@ describe("guards", () => {
 });
 
 describe("a screen that loads", () => {
-  it("looks like itself from the first moment", async () => {
+  it("looks like itself from the first moment, and is only a picture until then", async () => {
     // The workspaces never come.
     mockApi({ ...signedIn, "GET /workspaces": () => new Promise(() => {}) });
     renderApp("/w/acme/inbox");
-    expect(await screen.findByRole("heading", { level: 1, name: "Inbox" })).toBeInTheDocument();
-    const sidebar = screen.getByRole("navigation", { name: "Main navigation" });
-    expect(within(sidebar).getByRole("link", { name: "My issues" })).toBeInTheDocument();
-    expect(screen.getAllByRole("status", { name: "Loading" })).not.toHaveLength(0);
+    const picture = { hidden: true };
+    const title = await screen.findByRole("heading", { level: 1, name: "Inbox", ...picture });
+    const sidebar = screen.getByRole("navigation", { name: "Main navigation", ...picture });
+    const link = within(sidebar).getByRole("link", { name: "My issues", ...picture });
+    // Nothing in it can be read out or used. What is said is that the screen loads.
+    for (const part of [title, link]) expect(part.closest("[inert]")).not.toBeNull();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading");
   });
 });
 
