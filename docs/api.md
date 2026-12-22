@@ -534,6 +534,8 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
   issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies, an issue
   that is closed as a duplicate and one that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, or
   moved it to another project, those of the former type and project go on for keys, and for what a merge or GitHub finishes.
+- When a key takes an issue that is done already to another project, or gives it another type, the rules there hold as they
+  would have for whoever finished it. What a person finished, and a duplicate, stay free.
 - The answer is 422 `done_unmet` with all that is missing, after everything that `standard_unmet` has to say:
   `{"kind": "done", "name": "boxes", "count": 2}`. `count` is the number of open boxes, and `change` names the pull request
   or commit whose build failed, such as `#12`. `detail` says the same in words.
@@ -692,6 +694,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   way, because the work goes on in the other issue, and one that repeats does not repeat again. When it is done already, only the
   link is made; when it was linked already, it is only finished. Where no `done` status is allowed, nothing changes (409 `transition`).
   A key cannot remove such a link while the duplicate is finished by it (409 `wrong_state`). It opens the issue again first.
+  The same holds for deleting the other issue.
 - `rank` is one order for the whole project; columns and lanes show slices of it. Without
   `after_id` the place stays, `""` is the front of the project, and an ID means directly
   after that issue, whatever its status. If that issue is gone, the rest of the move is
@@ -712,7 +715,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   and `type_id` the ones with the same name are used, then the first of the same category
   or level. Subtasks move along; an epic that has children is refused (409 `in_use`).
   Sprint, releases, a parent that stays behind and custom fields without one of the same
-  name and type are cleared, and so is an assignee without access. The old key keeps working.
+  name and type are cleared, and so is an assignee without access. The old key keeps working. The history has the new
+  status when it is of another category, and the new type when it has another name.
 - Duplicate copies title, description, type, status, priority, assignee, parent, dates,
   estimate, labels and custom fields. Files used in the description are copied and their
   addresses changed. Comments, history, time, links, subtasks and `recurrence` are not

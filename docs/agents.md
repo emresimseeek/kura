@@ -398,8 +398,9 @@ A standard can also ask for something before a task is finished. `before_done` i
 - Somebody else finishes the task than the agent that worked on it: a person, or another agent. Nobody finishes
   its own work by giving the task away first, by making a new one that is done at once or by merging the code.
 
-Another type or another project is no way around them: what was asked for there goes on for you. A task that you finished
-as a duplicate stays one. Open it again before you take the relation away.
+Another type or another project is no way around them: what was asked for there goes on for you, and a task that is done
+already meets the rules of the project that you move it to. A task that you finished as a duplicate stays one. Open it again
+before you take the relation away or delete the other task.
 
 They hold for every way to a status of the category `done`, also in bulk and when a pull request is merged. The
 refusal `done_unmet` says what is missing and what to do. The section, the ticked boxes and the status can go in one

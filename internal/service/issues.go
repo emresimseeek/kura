@@ -1752,6 +1752,13 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 		events = append(events, why...)
 	}
+	if before.ResolvedAt != nil && is.TypeID != before.TypeID {
+		if gaps, err := finishedGaps(ctx, q, a, p, before, *is); err != nil {
+			return err
+		} else if len(gaps) > 0 {
+			return errDoneUnmet(gaps, "")
+		}
+	}
 	is.UpdatedAt = store.Now()
 	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,
 		start_date = ?, due_date = ?, recurrence = ?, recurrence_day = ?, checklist_total = ?, checklist_done = ?, revision = ?, resolved_at = ?, archived_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
@@ -2282,6 +2289,9 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 			if err := s.stopIssueTimers(ctx, q, a, "issue_id = ?", id); err != nil {
 				return err
 			}
+		}
+		if err := s.keepOriginals(ctx, q, a, ids); err != nil {
+			return err
 		}
 	}
 	events := make([]Event, len(ids))

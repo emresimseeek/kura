@@ -158,6 +158,10 @@ func TestCloseDuplicate(t *testing.T) {
 		key, five := e.key(e.owner, "", []string{ScopeRead, ScopeWrite, ScopeDelete}), e.issue("Five", IssueInput{})
 		link = must(e.CloseDuplicate(ctx, key, five.ID, "duplicates", one.ID))(t)
 		e.refused(e.UnlinkIssues(ctx, key, link.ID), "wrong_state")
+		e.refused(e.DeleteIssue(ctx, key, one.ID, false), "wrong_state")
+		if e.load(one.ID).DeletedAt != nil {
+			t.Error("a refusal left a trace")
+		}
 		must(e.UpdateIssue(ctx, key, five.ID, IssueInput{StatusID: ptr(e.p.status("Todo"))}))(t)
 		must(e.UpdateIssue(ctx, key, five.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
 		e.ok(e.UnlinkIssues(ctx, key, link.ID))

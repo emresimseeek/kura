@@ -1447,6 +1447,10 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	if err := mayBegin(ctx, q, a, before, status.Category); err != nil {
 		return err
 	}
+	oldStatus, oldType, err := issueWorkflow(ctx, q, before)
+	if err != nil {
+		return err
+	}
 	// The rules before done of the project that it leaves go on for keys. See typesOf.
 	var held *string
 	if a.KeyID != "" {
@@ -1508,6 +1512,12 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		if why, err = s.meetDone(ctx, q, a, t.to, before, is, t.reason, before.Key); err != nil {
 			return err
 		}
+	} else if before.ResolvedAt != nil {
+		if lacks, err := finishedGaps(ctx, q, a, t.to, before, is); err != nil {
+			return err
+		} else if len(lacks) > 0 {
+			return errDoneUnmet(lacks, before.Key)
+		}
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET project_id = ?, number = ?, type_id = ?, parent_id = ?, status_id = ?, sprint_id = NULL, assignee_id = ?,
 		start_date = ?, rank = ?, resolved_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
@@ -1532,8 +1542,13 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		}
 	}
 
-	// Status and type have new IDs but mean the same, so they are no change.
-	before.StatusID, before.TypeID = is.StatusID, is.TypeID
+	// Status and type have new IDs. Only one that means something else is a change.
+	if oldStatus.Category == status.Category {
+		before.StatusID = is.StatusID
+	}
+	if strings.EqualFold(oldType.Name, kind.Name) {
+		before.TypeID = is.TypeID
+	}
 	events := []Event{issueEvent(t.to, is.ID, "issue.updated").changed("project_id", &t.from.ID, &t.to.ID)}
 	for _, e := range left {
 		e.Quiet = false

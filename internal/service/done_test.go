@@ -100,6 +100,8 @@ func TestWorkedOn(t *testing.T) {
 		{"gave it away before it was in progress", []workStep{assign("", "bot"), gaveUp}, "todo", "", []string{"bot"}},
 		{"was made for it, and it gave it away", []workStep{gaveUp, assign("", "ada")}, "todo", "ada", []string{"bot"}},
 		{"was made with an assignee", []workStep{status("boss", "todo", inProgress), assign("bot", "")}, inProgress, "", []string{"boss", "bot"}},
+		{"was made done", []workStep{{Field: "issue.created", Actor: "bot"}, status("ada", "done", "todo")}, "todo", "", []string{"bot"}},
+		{"was made open", []workStep{{Field: "issue.created", Actor: "bot"}, status("ada", "todo", "done")}, "done", "", nil},
 		{"began without having it", []workStep{status("bot", "todo", inProgress)}, inProgress, "", []string{"bot"}},
 	} {
 		if got := workedOn(x.steps, x.category, x.assignee); !slices.Equal(got, x.want) {
@@ -266,6 +268,73 @@ func TestAnotherProjectIsNoWayToDone(t *testing.T) {
 		is = e.issue("Moved by a person", IssueInput{Description: open})
 		e.ok(move(e.owner, is.ID, other, "Todo", "Task"))
 		e.ok(finish(bot, is.ID, other))
+	})
+}
+
+// What was finished where nobody asked meets the rules when a key brings it under them.
+func TestFinishedElsewhereIsNoWayToDone(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		other := e.project("Other", "OTH")
+		for _, free := range []struct {
+			in   ProjectDetail
+			kind string
+		}{{e.p, "Bug"}, {other, "Bug"}, {other, "Task"}} {
+			must(e.SetProjectStandard(ctx, e.owner, free.in.ID, free.in.kind(free.kind), StandardInput{}))(t)
+		}
+		e.asks(e.p, DoneBoxes, DoneOther)
+		bot, second := e.agent(e.owner, "Bot"), e.agent(e.owner, "Second")
+		away, back := TransferInput{ProjectID: other.ID, StatusID: ptr(other.status("Done"))}, TransferInput{ProjectID: e.p.ID, StatusID: ptr(e.p.status("Done"))}
+		move := func(a Actor, id string, to TransferInput) error { return skip(e.TransferIssue(ctx, a, id, to)) }
+		lacks := func(err error, rules ...string) {
+			t.Helper()
+			e.refused(err, "done_unmet")
+			e.gaps(MissingOf(err), rules...)
+		}
+		there := func(status string) IssueDetail {
+			t.Helper()
+			return must(e.CreateIssue(ctx, bot, other.ID, IssueInput{Title: ptr("Made there"), Description: ptr("- [ ] Build it"), StatusID: ptr(other.status(status))}))(t)
+		}
+
+		// Made there as done, or finished there.
+		is := there("Done")
+		lacks(move(bot, is.ID, back), DoneBoxes, DoneOther)
+		lacks(move(second, is.ID, TransferInput{ProjectID: e.p.ID}), DoneBoxes, DoneOther)
+		e.ok(move(bot, is.ID, TransferInput{ProjectID: e.p.ID, StatusID: ptr(e.p.status("Todo"))}))
+		is = there("In Progress")
+		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: away.StatusID}))(t)
+		lacks(move(bot, is.ID, back), DoneBoxes, DoneOther)
+		e.ok(move(e.owner, is.ID, back))
+
+		// Finished here as a type without rules.
+		is = must(e.CreateIssue(ctx, bot, e.p.ID, IssueInput{Title: ptr("A bug"), TypeID: ptr(e.p.kind("Bug")), StatusID: back.StatusID}))(t)
+		lacks(skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{TypeID: ptr(e.p.kind("Task"))})), DoneOther)
+
+		// Beginning it by a move is work like any other, and the history tells of it.
+		is = e.issue("Begun there", IssueInput{})
+		begin := TransferInput{ProjectID: other.ID, StatusID: ptr(other.status("In Progress"))}
+		e.ok(move(bot, is.ID, begin))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND field IN ('status_id', 'type_id') AND old_value = ? AND new_value = ?`, is.ID, is.StatusID, *begin.StatusID); n != 1 {
+			t.Errorf("the history has %d changes of the status", n)
+		}
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: ptr("")}))(t)
+		e.ok(move(bot, is.ID, TransferInput{ProjectID: e.p.ID}))
+		lacks(skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: back.StatusID})), DoneOther)
+
+		// Whoever moves it does not matter when it was finished as it should be.
+		for _, by := range []Actor{second, e.owner} {
+			is = e.issue("Reviewed by "+by.Name, IssueInput{Description: ptr("- [x] Build it"), StatusID: ptr(e.p.status("In Progress")), AssigneeID: &bot.UserID})
+			must(e.UpdateIssue(ctx, by, is.ID, IssueInput{StatusID: back.StatusID}))(t)
+			e.ok(move(bot, is.ID, away))
+			e.ok(move(bot, is.ID, back))
+		}
+
+		// The work of a duplicate goes on elsewhere, so it goes where it likes.
+		is = e.issue("Duplicate", IssueInput{Description: ptr("- [ ] Build it")})
+		must(e.CloseDuplicate(ctx, bot, is.ID, "duplicates", e.issue("Original", IssueInput{}).ID))(t)
+		e.ok(move(bot, is.ID, away))
+		e.ok(move(bot, is.ID, back))
 	})
 }
 

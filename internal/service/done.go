@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,6 +80,60 @@ func (s *Service) meetDone(ctx context.Context, q *store.Q, a Actor, p Project, 
 		return nil, errDoneUnmet(gaps, about)
 	}
 	return []Event{issueEvent(p, is.ID, "issue.updated").changed("done_reason", nil, &why)}, nil
+}
+
+// finishedGaps returns what an issue that is done already lacks by the rules of project p,
+// as they would have been for whoever finished it. A key is asked for it where it brings
+// such an issue under rules that nobody has asked about yet: a type or project that had
+// none is no way around those here. What a person finished is free, and so are finished
+// work from an import and a duplicate, whose work goes on in another issue.
+func finishedGaps(ctx context.Context, q *store.Q, a Actor, p Project, before, is Issue) (StandardGaps, error) {
+	if a.KeyID == "" || is.ResolvedAt == nil || is.DeletedAt != nil {
+		return nil, nil
+	}
+	var by struct {
+		ID        string `db:"id"`
+		Kind      string `db:"kind"`
+		Key       string `db:"api_key_id"`
+		Via       string `db:"via"`
+		Duplicate bool   `db:"duplicate"`
+	}
+	err := q.Get(ctx, &by, `SELECT COALESCE(e.actor_id, '') AS id, COALESCE(u.kind, '') AS kind, COALESCE(e.api_key_id, '') AS api_key_id, e.via,
+			EXISTS (SELECT 1 FROM issue_links l WHERE l.source_id = e.issue_id AND l.resolved_at = ?) AS duplicate
+		FROM events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.issue_id = ? AND e.kind = 'issue.resolved' ORDER BY e.id DESC LIMIT 1`, before.ResolvedAt, is.ID)
+	if store.NotFound(err) {
+		return nil, nil
+	}
+	person := by.ID != "" && by.Kind != "agent" && by.Key == ""
+	if err != nil || person || by.Duplicate || by.Via == "import" {
+		return nil, err
+	}
+	return doneGaps(ctx, q, newRuleBook(q, false), Actor{UserID: by.ID, Kind: by.Kind, KeyID: a.KeyID}, p, before, is)
+}
+
+// keepOriginals refuses to let a key delete issues in which the work of a duplicate goes
+// on. The rules before done did not count for that only because of the link, as in
+// UnlinkIssues. Duplicates that the key cannot see are none of its doing.
+func (s *Service) keepOriginals(ctx context.Context, q *store.Q, a Actor, ids []string) error {
+	if a.KeyID == "" || len(ids) == 0 {
+		return nil
+	}
+	var duplicates []string
+	if err := q.SelectIn(ctx, &duplicates, `SELECT i.id FROM issue_links l JOIN issues i ON i.id = l.source_id
+		WHERE l.target_id IN (?) AND l.resolved_at = i.resolved_at AND i.deleted_at IS NULL ORDER BY l.id`, ids); err != nil {
+		return err
+	}
+	for _, id := range duplicates {
+		is, _, err := s.issue(ctx, q, a, id, canRead)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return fail(409, "wrong_state", is.Key+" was finished as a duplicate of this. Open it again before you delete this")
+	}
+	return nil
 }
 
 // doneGaps returns what an issue lacks to be finished in project p.
@@ -239,10 +294,10 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 		return a.Kind == "agent", nil
 	}
 	var steps []workStep
-	if err := q.Select(ctx, &steps, `SELECT e.field, COALESCE(e.actor_id, '') AS actor_id, COALESCE(e.old_value, '') AS old_value, COALESCE(e.new_value, '') AS new_value,
+	if err := q.Select(ctx, &steps, `SELECT CASE WHEN e.kind = 'issue.created' THEN e.kind ELSE e.field END AS field, COALESCE(e.actor_id, '') AS actor_id, COALESCE(e.old_value, '') AS old_value, COALESCE(e.new_value, '') AS new_value,
 			COALESCE(o.category, '') AS old_category, COALESCE(n.category, '') AS new_category
 		FROM events e LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
-		WHERE e.issue_id = ? AND e.field IN ('status_id', 'assignee_id') ORDER BY e.id`, is.ID); err != nil {
+		WHERE e.issue_id = ? AND (e.field IN ('status_id', 'assignee_id') OR e.kind = 'issue.created') ORDER BY e.id`, is.ID); err != nil {
 		return false, err
 	}
 	category, err := statusCategory(ctx, q, before.StatusID)
@@ -261,8 +316,9 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 	return false, nil
 }
 
-// workStep is a change of the status or the assignee of an issue.
+// workStep is a change of the status or the assignee of an issue, or that it was made.
 type workStep struct {
+	// Field is issue.created for the latter.
 	Field string `db:"field"`
 	Actor string `db:"actor_id"`
 	Old   string `db:"old_value"`
@@ -272,15 +328,16 @@ type workStep struct {
 	Is  string `db:"new_category"`
 }
 
-// workedOn returns who had an issue while it was in progress, who began it, and who gave it
-// away before that: nobody can tell what they had done by then. category and assignee are
-// the present ones.
+// workedOn returns who had an issue while it was in progress, who began it, who gave it
+// away before that, because nobody can tell what they had done by then, and who made it
+// when it was finished at once. category and assignee are the present ones.
 func workedOn(steps []workStep, category, assignee string) (who []string) {
 	// The first change of each says what it was at the beginning.
 	for _, st := range slices.Backward(steps) {
-		if st.Field == "status_id" {
+		switch st.Field {
+		case "status_id":
 			category = st.Was
-		} else {
+		case "assignee_id":
 			assignee = st.Old
 		}
 	}
@@ -290,15 +347,22 @@ func workedOn(steps []workStep, category, assignee string) (who []string) {
 		}
 	}
 	for i := -1; i < len(steps); i++ {
-		if i >= 0 && steps[i].Field == "status_id" {
-			if category = steps[i].Is; category == inProgress {
-				add(steps[i].Actor)
+		if i >= 0 {
+			switch st := steps[i]; st.Field {
+			case "status_id":
+				if category = st.Is; category == inProgress {
+					add(st.Actor)
+				}
+			case "assignee_id":
+				if st.Actor == st.Old {
+					add(st.Old)
+				}
+				assignee = st.New
+			default:
+				if category == "done" {
+					add(st.Actor)
+				}
 			}
-		} else if i >= 0 {
-			if steps[i].Actor == steps[i].Old {
-				add(steps[i].Old)
-			}
-			assignee = steps[i].New
 		}
 		if category == inProgress {
 			add(assignee)
