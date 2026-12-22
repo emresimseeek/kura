@@ -1,10 +1,12 @@
 import { useLocation, useRouter, useSearch } from "@tanstack/react-router";
+import { PanelLeft } from "lucide-react";
 import { type ComponentType, use } from "react";
 import { markedAccount } from "@/api/session";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { IssuePanelSkeleton } from "@/features/issues/skeletons";
 import { t } from "@/i18n";
-import { Frame } from "./frame";
+import { FrameBox } from "./frame-box";
 import { LoadingContext, noTopBar, TopBarContext } from "./top-bar";
 
 declare module "@tanstack/react-router" {
@@ -47,13 +49,17 @@ export function PendingScreen() {
       {/* Only a picture of the screen. What can be used comes with the screen itself. */}
       <div inert aria-hidden="true" className="contents">
         {Sidebar && !framed ? (
-          <Frame
-            loading
+          <FrameBox
             sidebar={<Sidebar />}
+            menu={
+              <Button variant="ghost" size="icon-sm" edge="start">
+                <PanelLeft aria-hidden="true" />
+              </Button>
+            }
             aside={issue && <IssuePanelSkeleton issueRef={issue} />}
           >
             <Screen />
-          </Frame>
+          </FrameBox>
         ) : (
           <Screen />
         )}
