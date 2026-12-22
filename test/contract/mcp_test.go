@@ -149,9 +149,13 @@ func documentedTools(t *testing.T) []string {
 }
 
 func TestTools(t *testing.T) {
-	w := getWorld(t)
+	t.Parallel()
+	needServer(t)
 	for way := range ways {
-		t.Run(way, func(t *testing.T) { w.everyTool(t, way) })
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			getWorld(t).everyTool(t, way)
+		})
 	}
 }
 
@@ -339,6 +343,7 @@ func (w *world) everyTool(t *testing.T, way string) {
 }
 
 func TestToolsAccess(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	issue := w.admin.issue(t, w.proj, nil)
 	for way := range ways {
@@ -404,6 +409,7 @@ func TestToolsAccess(t *testing.T) {
 // TestToolsRepair: an agent is refused by a standard, reads what is missing out
 // of the refusal and tries again.
 func TestToolsRepair(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	p := w.newProject(t, obj{"standards": "on"})
 	kind := objects(p["types"])[slices.IndexFunc(objects(p["types"]), func(x obj) bool { return x["level"] == "standard" })]

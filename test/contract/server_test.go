@@ -22,7 +22,7 @@ import (
 	"github.com/emresimseeek/kura/internal/store/storetest"
 )
 
-// server is one running Kura. The suite shares one; tests that need another
+// server is one running Kura. Each world has one; tests that need another
 // configuration or an unused database start their own.
 type server struct {
 	url    string // without a trailing slash
@@ -31,6 +31,7 @@ type server struct {
 	exited chan struct{}
 	log    *tailLog
 	drop   func() // removes its PostgreSQL database
+	once   sync.Once
 }
 
 // tailLog keeps the last lines the server wrote, for failure messages.
@@ -65,7 +66,9 @@ func (l *tailLog) tail(lines int) string {
 
 var (
 	tempRoot string
-	cleanups []func()
+	// started holds all servers, so that none outlives the suite.
+	startedMu sync.Mutex
+	started   []*server
 	// broken is set when a server logs a panic or, built with -race, a data race.
 	broken atomic.Bool
 )
@@ -77,9 +80,11 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
-	for i := len(cleanups) - 1; i >= 0; i-- {
-		cleanups[i]()
+	var stopped sync.WaitGroup
+	for _, s := range started {
+		stopped.Go(s.stop)
 	}
+	stopped.Wait()
 	os.RemoveAll(tempRoot)
 	if broken.Load() {
 		fmt.Fprintln(os.Stderr, "a server logged a panic or a data race, see above")
@@ -105,32 +110,44 @@ var kuraBinary = sync.OnceValues(func() (string, error) {
 	return path, nil
 })
 
-// listen takes a free port: any, or with KURA_CONTRACT_PORT one of the ten from
-// there on.
+// listen takes the first free port from KURA_CONTRACT_PORT on, or from 20000.
+// Systems give the ports above 32768 to anybody who opens a connection, and a
+// server binds its port only after listen has tried it. The UDP port of the same
+// number marks it as taken until the suite ends, also for a second suite.
 func listen() (net.Listener, error) {
 	first, err := strconv.Atoi(os.Getenv("KURA_CONTRACT_PORT"))
 	if err != nil {
-		return net.Listen("tcp", "127.0.0.1:0")
+		first = 20000
 	}
-	for port := first; port < first+10; port++ {
+	for port := first; port < first+1000; port++ {
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		var mark net.PacketConn
+		if mark, err = net.ListenPacket("udp", addr); err != nil {
+			continue
+		}
 		var l net.Listener
-		if l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+		if l, err = net.Listen("tcp", addr); err == nil {
+			marksMu.Lock()
+			marks = append(marks, mark)
+			marksMu.Unlock()
 			return l, nil
 		}
+		mark.Close()
 	}
 	return nil, err
 }
+
+// marks keeps the UDP ports of listen open.
+var (
+	marksMu sync.Mutex
+	marks   []net.PacketConn
+)
 
 // database makes an empty PostgreSQL database when the suite runs on that. For
 // SQLite the URL is empty.
 func database() (url string, drop func(), err error) {
 	if os.Getenv("KURA_CONTRACT") != "postgres" {
 		return "", func() {}, nil
-	}
-	ctx := context.Background()
-	root, err := store.Open(ctx, os.Getenv("KURA_TEST_POSTGRES_URL"), "")
-	if err != nil {
-		return "", nil, err
 	}
 	u, err := neturl.Parse(os.Getenv("KURA_TEST_POSTGRES_URL"))
 	if err != nil {
@@ -139,12 +156,23 @@ func database() (url string, drop func(), err error) {
 	name := "kura_contract_" + strings.ToLower(letters(12))
 	u.Path = "/" + name
 	drop = func() {
-		if err := root.Q().Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+		if err := onPostgres("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
-		root.Close()
 	}
-	return u.String(), drop, root.Q().Exec(ctx, "CREATE DATABASE "+name)
+	return u.String(), drop, onPostgres("CREATE DATABASE " + name)
+}
+
+// onPostgres keeps no connection: a server has a hundred, and each Kura of the
+// suite needs some.
+func onPostgres(statement string) error {
+	ctx := context.Background()
+	db, err := store.Open(ctx, os.Getenv("KURA_TEST_POSTGRES_URL"), "")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.Q().Exec(ctx, statement)
 }
 
 func startServer(env map[string]string) (*server, error) {
@@ -202,6 +230,9 @@ func startServer(env map[string]string) (*server, error) {
 	if err := s.cmd.Start(); err != nil {
 		return nil, err
 	}
+	startedMu.Lock()
+	started = append(started, s)
+	startedMu.Unlock()
 	go func() {
 		s.cmd.Wait()
 		close(s.exited)
@@ -228,23 +259,17 @@ func startServer(env map[string]string) (*server, error) {
 }
 
 func (s *server) stop() {
-	defer s.drop()
-	s.cmd.Process.Signal(os.Interrupt)
-	select {
-	case <-s.exited:
-	case <-time.After(5 * time.Second):
-		s.cmd.Process.Kill()
-		<-s.exited
-	}
+	s.once.Do(func() {
+		defer s.drop()
+		s.cmd.Process.Signal(os.Interrupt)
+		select {
+		case <-s.exited:
+		case <-time.After(5 * time.Second):
+			s.cmd.Process.Kill()
+			<-s.exited
+		}
+	})
 }
-
-var sharedOnce = sync.OnceValues(func() (*server, error) {
-	s, err := startServer(nil)
-	if err == nil {
-		cleanups = append(cleanups, s.stop)
-	}
-	return s, err
-})
 
 // needServer skips tests that start Kura unless KURA_CONTRACT names a database.
 func needServer(t *testing.T) {
@@ -260,16 +285,6 @@ func needServer(t *testing.T) {
 	default:
 		t.Fatal("KURA_CONTRACT must be sqlite or postgres")
 	}
-}
-
-func sharedServer(t *testing.T) *server {
-	t.Helper()
-	needServer(t)
-	s, err := sharedOnce()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
 }
 
 // ownServer starts a fresh server for one test.

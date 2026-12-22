@@ -11,6 +11,7 @@ import (
 func issuePath(issue obj) string { return "/issues/" + str(issue, "id") }
 
 func TestIssueChanges(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, p := w.callers[member], w.proj
 	project := "/projects/" + str(p, "id")
@@ -86,6 +87,7 @@ func TestIssueChanges(t *testing.T) {
 }
 
 func TestIssueLists(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	p := w.newProject(t, nil)
@@ -133,6 +135,7 @@ func TestIssueLists(t *testing.T) {
 }
 
 func TestCustomFields(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	p := w.newProject(t, nil)
@@ -168,6 +171,7 @@ func TestCustomFields(t *testing.T) {
 }
 
 func TestBulk(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, p := w.callers[member], w.proj
 	one, two := str(c.issue(t, p, nil), "id"), str(c.issue(t, p, nil), "id")
@@ -234,6 +238,7 @@ func TestBulk(t *testing.T) {
 }
 
 func TestTrash(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, p := w.callers[lead], w.proj
 	issue := c.issue(t, p, nil)
@@ -276,6 +281,7 @@ func TestTrash(t *testing.T) {
 }
 
 func TestTransferAndDuplicate(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	from, to := w.newProject(t, obj{"sprints_enabled": true}), w.newProject(t, nil)
@@ -299,6 +305,7 @@ func TestTransferAndDuplicate(t *testing.T) {
 }
 
 func TestTimeAndRecurrence(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, p := w.register(t, w.ws, "person", "member"), w.other
 	one, two := c.issue(t, p, nil), c.issue(t, p, nil)
@@ -334,6 +341,7 @@ func TestTimeAndRecurrence(t *testing.T) {
 }
 
 func TestStandards(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	p := w.newProject(t, obj{"standards": "on"})

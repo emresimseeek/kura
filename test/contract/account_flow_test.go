@@ -40,6 +40,7 @@ func (c *client) signedIn(t *testing.T) bool {
 }
 
 func TestSetup(t *testing.T) {
+	t.Parallel()
 	s := ownServer(t, nil)
 	c := s.client("first person")
 	const shape = instance
@@ -87,6 +88,7 @@ func TestSetup(t *testing.T) {
 }
 
 func TestLoginAndLogout(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	person := w.register(t, w.ws, "person", "member")
 	c := w.srv.client("login")
@@ -118,6 +120,7 @@ func TestLoginAndLogout(t *testing.T) {
 }
 
 func TestRegister(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	registration := func(value string) {
 		out := w.admin.object(t, "PATCH", "/admin/settings", obj{"registration": value}, settings)
@@ -148,6 +151,7 @@ func TestRegister(t *testing.T) {
 }
 
 func TestInvitationAccept(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	guest := w.register(t, w.ws2, "guest", "member")
 	token := w.invite(t, w.ws, guest.email, "viewer")
@@ -172,6 +176,7 @@ func TestInvitationAccept(t *testing.T) {
 }
 
 func TestProfile(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	out := c.object(t, "PATCH", "/me", obj{"name": "New Name"}, "Account")
@@ -199,6 +204,7 @@ func TestProfile(t *testing.T) {
 }
 
 func TestChangePassword(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	const next = "another made-up passphrase"
@@ -211,6 +217,7 @@ func TestChangePassword(t *testing.T) {
 }
 
 func TestSessions(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	first := w.register(t, w.ws, "person", "member")
 	second, third := first.again(t), first.again(t)
@@ -246,6 +253,7 @@ func TestSessions(t *testing.T) {
 }
 
 func TestTwoFactor(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	c.send(t, "POST", "/me/two-factor", obj{"password": "wrong"}).refused(t, 403, "bad_password")
@@ -282,6 +290,7 @@ func TestTwoFactor(t *testing.T) {
 }
 
 func TestAdminResetPassword(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	out := w.admin.object(t, "POST", "/admin/users/"+c.id+"/reset-password", nil, "{url}")
@@ -297,6 +306,7 @@ func TestAdminResetPassword(t *testing.T) {
 
 // TestForgottenPassword runs a server with a mail server of its own.
 func TestForgottenPassword(t *testing.T) {
+	t.Parallel()
 	box := newMailbox(t)
 	s := ownServer(t, map[string]string{"KURA_SMTP_URL": "smtp://" + box.addr, "KURA_SMTP_FROM": "kura@example.com"})
 	c := s.client("first person")
@@ -314,12 +324,14 @@ func TestForgottenPassword(t *testing.T) {
 }
 
 func TestMailNotConfigured(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	w.admin.send(t, "POST", "/admin/test-email", nil).refused(t, 409, "no_email")
 	w.admin.send(t, "POST", "/me/verify-email", nil).refused(t, 409, "no_email")
 }
 
 func TestOAuthRedirect(t *testing.T) {
+	t.Parallel()
 	s := ownServer(t, map[string]string{
 		"KURA_GOOGLE_CLIENT_ID": "made-up-google", "KURA_GOOGLE_CLIENT_SECRET": "made-up",
 		"KURA_GITHUB_CLIENT_ID": "made-up-github", "KURA_GITHUB_CLIENT_SECRET": "made-up"})
@@ -359,11 +371,13 @@ func TestOAuthRedirect(t *testing.T) {
 }
 
 func TestProviderNotLinked(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	w.callers[member].send(t, "DELETE", "/me/providers/google", nil).refused(t, 404, "not_found")
 }
 
 func TestAPIKeys(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	made := c.object(t, "POST", "/me/api-keys", obj{"name": "Script", "scopes": []string{"read"}, "project_ids": []string{}}, "ApiKey & {token}")
@@ -395,6 +409,7 @@ func TestAPIKeys(t *testing.T) {
 }
 
 func TestAgentAccount(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	agent := w.callers[agentKey]
 	me := agent.object(t, "GET", "/me", nil, "Account")
@@ -416,6 +431,7 @@ func TestAgentAccount(t *testing.T) {
 
 // TestKeyCannotRaiseItself: a key must not be a way to a stronger one.
 func TestKeyCannotRaiseItself(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	for _, p := range []persona{noDeleteKey, agentKey, otherKey} {
 		w.callers[p].send(t, "POST", "/me/api-keys", obj{"name": "Stronger", "scopes": allScopes, "project_ids": []string{}}).refused(t, 403, "session_required")
@@ -425,6 +441,7 @@ func TestKeyCannotRaiseItself(t *testing.T) {
 // TestCallsOfKeys: the owner of an agent sees what its key did and from where,
 // and can change the key without a new secret.
 func TestCallsOfKeys(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	agent := w.callers[agentKey]
 	made := w.admin.object(t, "POST", "/me/api-keys", obj{"user_id": agent.id, "name": "Watched"}, "ApiKey & {token}")
@@ -475,6 +492,7 @@ func TestCallsOfKeys(t *testing.T) {
 }
 
 func TestNotificationSettings(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	shape := answerOf("GET /me/notification-settings")
@@ -487,6 +505,7 @@ func TestNotificationSettings(t *testing.T) {
 }
 
 func TestCalendarFeed(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	shape := answerOf("GET /me/calendar-feed")
@@ -539,6 +558,7 @@ func (w *world) newProjectWithout(t *testing.T) obj {
 
 // TestOriginCheck: a page on another site must not be able to use the session.
 func TestOriginCheck(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	issue := "/issues/" + str(c.issue(t, w.proj, nil), "id")
@@ -561,6 +581,7 @@ func TestOriginCheck(t *testing.T) {
 // TestLoginIsRateLimited has its own server, because the limit also counts by
 // address and would stop the other tests.
 func TestLoginIsRateLimited(t *testing.T) {
+	t.Parallel()
 	s := ownServer(t, nil)
 	c := s.client("first person")
 	c.setup(t, "ada@example.com")
@@ -574,7 +595,8 @@ func TestLoginIsRateLimited(t *testing.T) {
 
 // TestOpenAPI: "when the two differ, that is a bug".
 func TestOpenAPI(t *testing.T) {
-	s := sharedServer(t)
+	t.Parallel()
+	s := getWorld(t).srv
 	resp, err := httpClient.Get(s.url + "/api/openapi.json")
 	if err != nil {
 		t.Fatal(err)

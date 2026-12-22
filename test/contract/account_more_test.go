@@ -6,6 +6,7 @@ import (
 )
 
 func TestEmailVerification(t *testing.T) {
+	t.Parallel()
 	box := newMailbox(t)
 	s := ownServer(t, map[string]string{"KURA_SMTP_URL": "smtp://" + box.addr, "KURA_SMTP_FROM": "kura@example.com"})
 	c := s.client("first person")
@@ -43,6 +44,7 @@ func TestEmailVerification(t *testing.T) {
 }
 
 func TestOwnInvitations(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	guest := w.register(t, w.ws2, "guest", "member")
 	accepted, declined := w.spareWorkspace(t), w.ws
@@ -65,6 +67,7 @@ func TestOwnInvitations(t *testing.T) {
 }
 
 func TestDeleteAccount(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	key := c.key(t, "key", obj{})
@@ -91,6 +94,7 @@ func TestDeleteAccount(t *testing.T) {
 }
 
 func TestNotificationRules(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.register(t, w.ws, "person", "member")
 	path := "/me/notification-settings/workspaces/" + w.ws
@@ -118,6 +122,7 @@ func TestNotificationRules(t *testing.T) {
 
 // TestInbox: who is told, the filters, and reading and removing.
 func TestInbox(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, author := w.register(t, w.ws, "person", "member"), w.callers[member]
 	shape := answerOf("GET /me/notifications")

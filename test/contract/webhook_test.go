@@ -90,6 +90,7 @@ func (w *world) webhook(t *testing.T, r *receiver, more obj) (path, secret strin
 }
 
 func TestWebhooks(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	r := newReceiver(t)
 	p, author := w.newProject(t, nil), w.callers[member]
@@ -162,6 +163,7 @@ func TestWebhooks(t *testing.T) {
 }
 
 func TestAgentApproval(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	r := newReceiver(t)
 	agent, author, boss := w.callers[agentKey], w.callers[member], w.admin // The administrator owns the agent.
@@ -220,6 +222,7 @@ func TestAgentApproval(t *testing.T) {
 }
 
 func TestQuestion(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	agent, person := w.callers[agentKey], w.callers[member]
 	path, one := w.question(t)

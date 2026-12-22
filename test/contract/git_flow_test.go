@@ -8,6 +8,7 @@ import (
 // TestNoGitHub: the server of this suite reaches no GitHub, so nothing is connected.
 // What needs an account is refused, and the ways back from GitHub lead somewhere.
 func TestNoGitHub(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, nobody := w.callers[owner], w.callers[signedOut]
 	choice := obj{"account_id": unknownID, "external_id": 1}

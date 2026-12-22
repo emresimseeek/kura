@@ -11,6 +11,7 @@ import (
 )
 
 func TestProjectSettings(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[lead]
 	p := w.newProject(t, nil)
@@ -71,6 +72,7 @@ func TestProjectSettings(t *testing.T) {
 }
 
 func TestWorkspaceMembers(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	boss := w.register(t, w.ws2, "founder", "member")
 	ws := str(boss.object(t, "POST", "/workspaces", obj{"name": "Members"}, "Workspace"), "id")
@@ -126,6 +128,7 @@ func memberUsers(members []obj) []obj {
 }
 
 func TestSprintAndReports(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	p := w.newProject(t, obj{"sprints_enabled": true})
@@ -169,6 +172,7 @@ func TestSprintAndReports(t *testing.T) {
 }
 
 func TestWiki(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, p := w.callers[member], w.other
 	c.send(t, "POST", "/spaces/"+str(p, "space_id")+"/pages", obj{"title": ""}).refused(t, 422, "invalid")
@@ -225,6 +229,7 @@ func TestWiki(t *testing.T) {
 }
 
 func TestCommentsAndFiles(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, p := w.callers[member], w.other
 	issue := c.issue(t, p, nil)
@@ -274,6 +279,7 @@ func TestCommentsAndFiles(t *testing.T) {
 }
 
 func TestTooLarge(t *testing.T) {
+	t.Parallel()
 	s := ownServer(t, map[string]string{"KURA_MAX_UPLOAD_MB": "1"})
 	c := s.client("first person")
 	c.setup(t, "ada@example.com")
@@ -289,6 +295,7 @@ func TestTooLarge(t *testing.T) {
 }
 
 func TestExportAndImport(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.callers[member]
 	p := w.newProject(t, obj{"standards": "on"})
@@ -377,6 +384,7 @@ func zipNames(t *testing.T, raw []byte) []string {
 }
 
 func TestAdministration(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	boss := w.admin
 	email := w.newEmail()
@@ -428,6 +436,7 @@ func TestAdministration(t *testing.T) {
 
 // TestKeysOfTwoWorkspaces: the same key can be in two workspaces.
 func TestKeysOfTwoWorkspaces(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c := w.admin
 	key := letters(6)
