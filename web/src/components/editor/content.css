@@ -155,6 +155,9 @@
 
     & code {
       font-family: var(--font-code);
+      font-feature-settings:
+        "calt" 0,
+        "liga" 0;
       font-size: 0.8125rem;
     }
 
@@ -176,6 +179,9 @@
       border-radius: var(--radius);
       background: color-mix(in oklab, var(--muted) 50%, transparent);
       font-family: var(--font-code);
+      font-feature-settings:
+        "calt" 0,
+        "liga" 0;
       font-size: 0.8125rem;
       line-height: 1.55;
       overflow-wrap: normal;
@@ -418,6 +424,9 @@
     & .raw-html {
       color: var(--muted-foreground);
       font-family: var(--font-code);
+      font-feature-settings:
+        "calt" 0,
+        "liga" 0;
       font-size: 0.8125rem;
     }
 

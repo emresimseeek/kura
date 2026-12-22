@@ -99,6 +99,8 @@
 @theme inline {
   --font-sans: var(--font-text);
   --font-mono: var(--font-code);
+  /* Code shows the signs that were typed, never two joined into one. */
+  --font-mono--font-feature-settings: "calt" 0, "liga" 0;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
