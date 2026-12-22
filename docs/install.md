@@ -509,7 +509,9 @@ can change anything that way.
 
 Mentions of people and pages, images and links that point into your Kura server
 are removed from descriptions. Ordinary text is not filtered, so check titles
-and descriptions for names and secrets before publishing. An archived project is
+and descriptions for names and secrets before publishing. Whatever someone or an
+agent writes there later is public at once, so give agents write access to such a
+project only if you want that. An archived project is
 no longer public.
 
 ## Import and export

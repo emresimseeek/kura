@@ -250,6 +250,7 @@ func TestKeysMakeNothingPublic(t *testing.T) {
 		key := e.key(e.owner, "", nil)
 		in := ProjectInput{Name: ptr("Open"), Key: ptr("OPEN"), Visibility: ptr("public")}
 		e.refused(skip(e.CreateProject(ctx, key, e.ws.ID, in)), "session_required")
+		hidden := e.issue("Hidden", IssueInput{})
 		audited := func() int { return e.count(`SELECT COUNT(*) FROM audit_log WHERE action = 'project.visibility'`) }
 		p := must(e.CreateProject(ctx, e.owner, e.ws.ID, in))(t)
 		if n := audited(); n != 1 {
@@ -264,6 +265,20 @@ func TestKeysMakeNothingPublic(t *testing.T) {
 		if got := must(e.Project(ctx, e.owner, res.ProjectID))(t); got.Visibility != "public" || audited() != 2 {
 			t.Errorf("a person imported a %s project, %d audit entries", got.Visibility, audited())
 		}
+
+		// Nor can a key carry an issue to a project that is public already.
+		transfer := func(a Actor, id, to string) error {
+			return skip(e.TransferIssue(ctx, a, id, TransferInput{ProjectID: to}))
+		}
+		for _, a := range []Actor{key, e.agent(e.owner, "Bot")} {
+			e.refused(transfer(a, hidden.ID, p.ID), "session_required")
+		}
+		if got := e.load(hidden.ID); got.ProjectID != e.p.ID {
+			t.Errorf("the issue is in %s", got.ProjectID)
+		}
+		e.ok(transfer(e.owner, hidden.ID, p.ID))
+		e.ok(transfer(key, hidden.ID, res.ProjectID)) // Both are public.
+		e.ok(transfer(key, hidden.ID, e.p.ID))
 	})
 }
 

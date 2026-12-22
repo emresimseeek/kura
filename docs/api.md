@@ -97,7 +97,8 @@ session is over.
 - Write: issues, comments, pages, files, links, time, sprints, releases, templates, shared
   filters, labels (deleting one needs manage), moving to the trash and restoring. At
   workspace level also creating projects and agents. Creating a `public` project needs a browser
-  session, and an import with a key makes it visible to the workspace instead.
+  session, and so does transferring an issue to one from a project that is not. An import with a key
+  makes a public project visible to the workspace instead.
 - Manage: project settings, project members, statuses, types, transitions, fields, standards and
   permanent deletion; in a workspace its settings, standards, members and invitations. Only owners
   give or take the role `owner` and delete the workspace. A template with a required section

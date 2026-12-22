@@ -1269,6 +1269,12 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 		if to.Project.WorkspaceID != from.Project.WorkspaceID {
 			return invalid("Both projects must be in the same workspace")
 		}
+		if to.Project.Visibility == "public" && from.Project.Visibility != "public" {
+			// Like making a project public, this shows everybody what was written for a few.
+			if err := a.Person(); err != nil {
+				return err
+			}
+		}
 		// Keeps the statuses, types and fields as they are until the end.
 		if err := q.Lock(ctx, "projects", to.Project.ID); err != nil {
 			return err
