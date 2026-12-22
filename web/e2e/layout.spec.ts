@@ -3,7 +3,7 @@ import { slug } from "./env";
 import { screens } from "./screens";
 import { expect, test } from "./test";
 
-for (const width of [1440, 375]) {
+for (const width of [1440, 1024, 375]) {
   test.describe(`${width} px wide`, () => {
     test.use({ viewport: { width, height: 900 } });
 
