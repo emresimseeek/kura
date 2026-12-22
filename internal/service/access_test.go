@@ -98,6 +98,7 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		}),
 		read("IssueURLs", func(ctx context.Context, a Actor) error { return skip(s.IssueURLs(ctx, a, i)) }),
 		read("TimeEntries", func(ctx context.Context, a Actor) error { return skip(s.TimeEntries(ctx, a, i)) }),
+		read("ProjectLinks", func(ctx context.Context, a Actor) error { return skip(s.ProjectLinks(ctx, a, id)) }),
 		read("Sprints", func(ctx context.Context, a Actor) error { return skip(s.Sprints(ctx, a, id)) }),
 		read("Burndown", func(ctx context.Context, a Actor) error { return ignore409(skip(s.Burndown(ctx, a, f.sprint.ID))) }),
 		read("Velocity", func(ctx context.Context, a Actor) error { return skip(s.Velocity(ctx, a, id)) }),

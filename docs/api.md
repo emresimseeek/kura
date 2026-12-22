@@ -504,6 +504,7 @@ the whole request, so one PATCH can add what is missing and change the status.
 | POST `/projects/{id}/issues/archive-done` | `{status_id?, resolved_before?}` | as bulk |
 | POST `/projects/{id}/issues/move-all` | `{from_status_id, to_status_id}` | as bulk |
 | POST `/issues/{issue}/links`, DELETE `/issue-links/{id}` | `{kind, target}`, target an ID or key | IssueLink |
+| GET `/projects/{id}/issue-links` | | `{id, kind: "blocks"\|"relates"\|"duplicates", source_id, target_id}[]` |
 | GET, POST `/issues/{issue}/urls` | `{url, title?, kind?, state?}` | IssueUrl[] |
 | PATCH, DELETE `/issue-urls/{id}` | `{title, state}` | IssueUrl |
 | POST `/issues/{issue}/agent/approve`, `/issues/{issue}/agent/resend` | | Issue |
@@ -586,6 +587,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   `pull_request_state` is that of the pull request added last. `checklist_*` count the
   Markdown checkboxes in the description.
 - `relates` is one link in both directions. `blocked` means that an open issue blocks it.
+- `issue-links` of a project are those between two of its issues that are not in the trash. The
+  source blocks or duplicates the target.
 - `recurrence` is a number from 1 to 999 and a unit: `1d`, `2w`, `1m`, `1y`. Weeks may name days:
   `1w:mon,thu`. When the issue reaches `done`, the next one is created in the default
   status with the same title, description, type, priority, assignee, reporter, parent,

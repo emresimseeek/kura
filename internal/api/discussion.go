@@ -231,6 +231,9 @@ func registerIssueActions(r *router) {
 	}) (service.IssueLink, error) {
 		return r.s.LinkIssue(ctx, a, in.Issue, in.Body.Kind, in.Body.Target)
 	})
+	route(r, "GET", "/projects/{id}/issue-links", "List the links between the issues of a project", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.ProjectLink, error) {
+		return r.s.ProjectLinks(ctx, a, in.ID)
+	})
 	action(r, "DELETE", "/issue-links/{id}", "Unlink two issues", func(ctx context.Context, a service.Actor, in *IDPath) error {
 		return r.s.UnlinkIssues(ctx, a, in.ID)
 	})

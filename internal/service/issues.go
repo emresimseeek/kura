@@ -369,6 +369,27 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	return d, err
 }
 
+// ProjectLink is a link between two issues of one project, as it is stored.
+type ProjectLink struct {
+	ID       string `db:"id" json:"id"`
+	Kind     string `db:"kind" json:"kind" enum:"blocks,relates,duplicates"`
+	SourceID string `db:"source_id" json:"source_id" doc:"The issue that blocks or duplicates the other"`
+	TargetID string `db:"target_id" json:"target_id"`
+}
+
+// ProjectLinks lists the links whose two issues are both in the project.
+func (s *Service) ProjectLinks(ctx context.Context, a Actor, projectID string) ([]ProjectLink, error) {
+	q := s.DB.Q()
+	if _, err := s.project(ctx, q, a, projectID, canRead); err != nil {
+		return nil, err
+	}
+	out := []ProjectLink{}
+	err := q.Select(ctx, &out, `SELECT l.id, l.kind, l.source_id, l.target_id FROM issue_links l
+		JOIN issues b ON b.id = l.source_id JOIN issues i ON i.id = l.target_id
+		WHERE b.project_id = ? AND i.project_id = ? AND b.deleted_at IS NULL AND i.deleted_at IS NULL ORDER BY l.id`, projectID, projectID)
+	return out, err
+}
+
 // issueLinks lists links in both directions. Links to issues the caller cannot
 // see are left out.
 func (s *Service) issueLinks(ctx context.Context, q *store.Q, a Actor, issueID string) ([]IssueLink, error) {
