@@ -563,7 +563,8 @@ func (s *Service) settleEntry(ctx context.Context, q *store.Q, p Project, id, sh
 
 // joinSinceLast puts the issues into a release that nobody planned which were
 // finished since the one before and are in none. Without one before there is no
-// telling, so then it takes nothing.
+// telling, so then it takes nothing. Those with code that waits on the branch are left to
+// codeListed: a repair of an older version comes out without it.
 func joinSinceLast(ctx context.Context, q *store.Q, p Project, r Release, until int64) ([]Event, error) {
 	id := r.ID
 	var made int
@@ -575,14 +576,19 @@ func joinSinceLast(ctx context.Context, q *store.Q, p Project, r Release, until 
 		AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease)`, p.ID, id, until); err != nil || last == nil {
 		return nil, err
 	}
-	return joinFinished(ctx, q, p, id, *last, until)
+	return joinFinished(ctx, q, p, id, *last, until, `NOT EXISTS (SELECT 1 FROM git_change_issues ci
+		JOIN unreleased_changes uc ON uc.change_id = ci.change_id JOIN project_repos pr ON pr.id = uc.project_repo_id
+		WHERE ci.issue_id = i.id AND ci.moves AND NOT ci.removed AND pr.project_id = i.project_id AND pr.enabled AND pr.follows_releases)`)
 }
 
 // joinFinished puts the issues into a release that were finished after one time and
-// up to another and are in no release.
-func joinFinished(ctx context.Context, q *store.Q, p Project, id string, after, until int64) ([]Event, error) {
+// up to another and are in no release. more are further conditions.
+func joinFinished(ctx context.Context, q *store.Q, p Project, id string, after, until int64, more ...string) ([]Event, error) {
 	var f filter
 	f.add("i.resolved_at > ? AND i.resolved_at <= ? AND i.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases WHERE issue_id = i.id)", after, until)
+	for _, condition := range more {
+		f.add(condition)
+	}
 	ids, err := lockIssues(ctx, q, p, f)
 	if err != nil || len(ids) == 0 {
 		return nil, err

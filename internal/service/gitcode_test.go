@@ -391,6 +391,46 @@ func TestIssuesFollowTheirCode(t *testing.T) {
 	})
 }
 
+// A version that repairs an older one comes out while other work waits on the branch. It
+// takes what was finished since the last one, but not what has its code there.
+func TestRepairOfAnOlderVersion(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(true)}))(t)
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		repo.Release(githubtest.Release{Tag: "v1.1.0"})
+		r.look()
+		coded, plain := e.issue("With code", IssueInput{}), e.issue("Without", IssueInput{})
+		repo.Merge(repo.Open(githubtest.Pull{Title: coded.Key + " Work", Branch: "work"}), "squash")
+		r.look()
+		must(e.UpdateIssue(ctx, e.owner, plain.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+		// They were finished on the clock of this test, and what comes out next is later.
+		e.sql(`UPDATE issues SET resolved_at = ? WHERE resolved_at IS NOT NULL`, fake.Now().UnixMilli())
+		in := func(id string) (names []string) {
+			for _, one := range must(e.Releases(ctx, e.owner, e.p.ID))(t) {
+				if slices.Contains(r.load(id).ReleaseIDs, one.ID) {
+					names = append(names, one.Name)
+				}
+			}
+			return names
+		}
+		repo.Release(githubtest.Release{Tag: "v1.0.1", Target: "v1.0.0"})
+		r.look()
+		if got := in(plain.ID); !slices.Equal(got, []string{"v1.0.1"}) {
+			t.Errorf("without code it is in %v", got)
+		}
+		if got := in(coded.ID); got != nil {
+			t.Errorf("its code is not in v1.0.1, but it is in %v", got)
+		}
+		repo.Release(githubtest.Release{Tag: "v1.2.0"})
+		r.look()
+		if got := in(coded.ID); !slices.Equal(got, []string{"v1.2.0"}) {
+			t.Errorf("where its code came out, it is in %v", got)
+		}
+	})
+}
+
 // Two projects can follow one repository by different sources. What is not yet released
 // is another thing for each.
 func TestUnreleasedByReleasesAndTags(t *testing.T) {
