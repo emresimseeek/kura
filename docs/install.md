@@ -613,7 +613,9 @@ one, beside Google and GitHub.
 
 Kura must reach the server, and the browsers of your people too. All its addresses must have
 `https`; plain `http` works only for `localhost`, for trying out. When its certificate comes from
-an authority of your own, point `SSL_CERT_FILE` at a file with the certificate of that authority (on Linux).
+an authority of your own, point `SSL_CERT_FILE` at a file with the certificate of that authority (on Linux). With
+Compose, mount that file into the container and add the variable under `environment` in `compose.yaml`, because it is not
+listed there.
 
 **Who gets in**
 
@@ -635,8 +637,8 @@ an address there changes nothing here.
 - The password stays a way in, so a sign-in server that is down keeps nobody out who has one. Give at
   least one administrator a password.
 - Signing out of Kura does not sign out there. **Blocking somebody there does not end their session
-  here**, which lasts up to 30 days: use "End sessions" or "Disable" under Settings, Administration,
-  Users. API keys end only with "Disable" or when they are revoked.
+  here**, which goes on while it is used and ends after 30 days without use: "End all sessions" and "Disable" under
+  Settings, Administration, Users end it at once. Without "Disable", somebody who has a password here can still sign in with it. API keys end only with "Disable" or when they are revoked.
 - Kura's two-factor code is not asked for, because the server decides how safe its sign-in is.
 - Before you switch it off or remove the settings, tell people without a password to set one. Later they need
   "Forgot your password?" or a link from an administrator. The links stay, and count again when the same
