@@ -17,15 +17,16 @@ export const loadEditor = async () => RichEditor.preload?.();
 
 /** The Markdown editor of issues, comments and pages. Its code loads when it is first shown. */
 export function Editor(props: EditorProps) {
-  const { value, workspaceId, readOnly, compact, placeholder } = props;
-  if (readOnly) return <Markdown value={value} workspaceId={workspaceId} />;
+  const { value, workspaceId, readOnly, compact, placeholder, onHeadingLink } = props;
+  const text = { value, workspaceId, onHeadingLink };
+  if (readOnly) return <Markdown {...text} />;
   return (
     <Suspense
       fallback={
         <div aria-busy="true" className={frameClass(compact)}>
           <div className={contentClass(compact)}>
             {value ? (
-              <Markdown value={value} workspaceId={workspaceId} />
+              <Markdown {...text} />
             ) : (
               <p className="text-muted-foreground">{placeholder ?? t("common.loading")}</p>
             )}

@@ -13,9 +13,10 @@ import { workspacesQuery } from "@/api/workspaces";
 import { openIssue } from "@/features/issues";
 import { t } from "@/i18n";
 import { CodeBlock } from "./code-view";
+import "./folds";
 import { inOrder } from "./in-order";
 import { chipAttributes, chipColor, type IssueRefs, useIssueRefs } from "./issue-refs";
-import { parseMarkdown } from "./markdown/blocks";
+import { parseMarkdown, unfolded } from "./markdown/blocks";
 import type { Block, Inline, Item } from "./markdown/syntax";
 import {
   findIssueKeys,
@@ -32,13 +33,34 @@ interface Surroundings {
   issues: IssueRefs;
   /** The slug of the workspace, for the address of an issue. */
   slug: string | undefined;
+  /** The headings that a link can lead to, in their order. */
+  headings: Block[];
+  onHeadingLink?: (index: number) => void;
 }
 
-const SurroundingsContext = createContext<Surroundings>({ issues: new Map(), slug: undefined });
+const SurroundingsContext = createContext<Surroundings>({
+  issues: new Map(),
+  slug: undefined,
+  headings: [],
+});
+
+interface MarkdownProps {
+  value: string;
+  workspaceId?: string;
+  /** Turns on a button beside each heading. It is told which one it is, counted from the top. */
+  onHeadingLink?: (index: number) => void;
+}
 
 /** Rendered Markdown, without the editor. HTML in the text is shown as text. */
-export function Markdown({ value, workspaceId }: { value: string; workspaceId?: string }) {
-  const blocks = useMemo(() => parseMarkdown(value).map(({ block }) => block), [value]);
+export function Markdown({ value, workspaceId, onHeadingLink }: MarkdownProps) {
+  const { blocks, headings } = useMemo(() => {
+    const parsed = parseMarkdown(value);
+    const inner = unfolded(parsed).map(({ block }) => block);
+    return {
+      blocks: parsed.map(({ block }) => block),
+      headings: inner.filter(({ type }) => type === "heading"),
+    };
+  }, [value]);
   const found = useMemo(() => [...new Set(keysInBlocks(blocks))], [blocks]);
   const issues = useIssueRefs(workspaceId, found);
   const { data: workspaces } = useQuery({
@@ -46,7 +68,10 @@ export function Markdown({ value, workspaceId }: { value: string; workspaceId?: 
     enabled: Boolean(workspaceId) && issues.size > 0,
   });
   const slug = workspaces?.find((workspace) => workspace.id === workspaceId)?.slug;
-  const surroundings = useMemo(() => ({ issues, slug }), [issues, slug]);
+  const surroundings = useMemo(
+    () => ({ issues, slug, headings, onHeadingLink }),
+    [issues, slug, headings, onHeadingLink],
+  );
   return (
     <SurroundingsContext value={surroundings}>
       <div className="rich-text">{renderBlocks(blocks)}</div>
@@ -61,6 +86,7 @@ function keysInBlocks(blocks: Block[]): string[] {
       case "heading":
         return keysInline(block.children);
       case "quote":
+      case "fold":
         return keysInBlocks(block.children);
       case "list":
         return block.items.flatMap((item) => keysInBlocks(item.children));
@@ -94,9 +120,22 @@ function renderBlock(block: Block): ReactNode {
         `h${Math.min(block.level + 1, 6)}`,
         { "data-level": block.level },
         renderInline(block.children),
+        block.children.length > 0 && <HeadingLink heading={block} />,
       );
     case "quote":
-      return <blockquote>{renderBlocks(block.children)}</blockquote>;
+      return (
+        <blockquote data-kind={block.kind ?? undefined}>
+          {block.kind && <div className="callout-name">{t(`editor.callout.${block.kind}`)}</div>}
+          {renderBlocks(block.children)}
+        </blockquote>
+      );
+    case "fold":
+      return (
+        <details className="fold" open={block.open}>
+          <summary>{block.label || t("editor.fold")}</summary>
+          <div data-type="detailsContent">{renderBlocks(block.children)}</div>
+        </details>
+      );
     case "rule":
       return <hr />;
     case "code":
@@ -141,6 +180,21 @@ function renderBlock(block: Block): ReactNode {
       );
     }
   }
+}
+
+function HeadingLink({ heading }: { heading: Block }) {
+  const { headings, onHeadingLink } = use(SurroundingsContext);
+  const index = headings.indexOf(heading);
+  if (!onHeadingLink || index < 0) return null;
+  return (
+    <button
+      type="button"
+      className="heading-link"
+      title={t("editor.headingLink")}
+      aria-label={t("editor.headingLink")}
+      onClick={() => onHeadingLink(index)}
+    />
+  );
 }
 
 function renderItem(item: Item): ReactNode {

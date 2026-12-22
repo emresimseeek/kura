@@ -1,6 +1,6 @@
-import { Navigate, useNavigate } from "@tanstack/react-router";
+import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { Archive, Trash2 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useAttach } from "@/api/discussion";
 import { limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
@@ -10,6 +10,7 @@ import { usePage, useRestorePage, useUpdatePage } from "@/api/wiki";
 import { Comments } from "@/components/comments";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Editor, type EditorSelection, Markdown } from "@/components/editor";
+import { isPlainClick } from "@/components/editor/use-follow";
 import { ErrorState, FormError } from "@/components/error-state";
 import { Section, SplitPage } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
@@ -28,13 +29,14 @@ import { cn } from "@/lib/utils";
 import { HistoryDialog } from "./history-dialog";
 import { useRememberPage } from "./last-page";
 import { statusLineClass, statusTextClass, wikiName } from "./measures";
-import { type Heading, outline } from "./outline";
+import type { Heading } from "./outline";
 import { PageBar } from "./page-bar";
 import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
 import { AddLine, LinkedFrom, LinkedIssues, PageFiles, PageLabels } from "./page-meta";
 import { PageActionsSkeleton, PageSkeleton } from "./skeletons";
 import { useCanEdit, useWiki } from "./space";
+import { useHeadingLinks } from "./use-heading-links";
 import { type PageDraft, usePageDraft } from "./use-page-draft";
 
 interface PageViewProps {
@@ -52,7 +54,7 @@ export function PageView({ pageId, treeButton }: PageViewProps) {
   if (page.data) {
     // The address names another wiki, for example after the page was moved.
     if (page.data.space_id !== wiki.spaceId) {
-      return <Navigate to="/p/$id" params={{ id: pageId }} replace />;
+      return <Navigate to="/p/$id" params={{ id: pageId }} hash replace />;
     }
     return <LoadedPage key={pageId} page={page.data} treeButton={treeButton} />;
   }
@@ -128,7 +130,14 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
   const content = useRef<HTMLDivElement>(null);
   const trashed = page.deleted_at !== null;
   const editable = useCanEdit(page);
-  const headings = outline(draft.text);
+  const links = useHeadingLinks(page.id, editable ? draft.text : page.body, content);
+  const { headings, onReady } = links;
+
+  // A page to read is there at once, an editor says it itself.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once is enough.
+  useEffect(() => {
+    if (!editable) onReady();
+  }, [editable]);
 
   useRememberPage(page);
 
@@ -150,12 +159,6 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
     if (issue) replace(issue.key);
   };
 
-  const jumpTo = (index: number) => {
-    content.current
-      ?.querySelectorAll("h1, h2, h3, h4, h5, h6")
-      [index]?.scrollIntoView({ block: "start" });
-  };
-
   return (
     <>
       <PageBar
@@ -167,10 +170,10 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
       />
       <SplitPage
         sideWhenWide
-        side={headings.length > 0 && <Outline headings={headings} onJump={jumpTo} />}
+        side={headings.length > 0 && <Outline headings={headings} onJump={links.jumpTo} />}
       >
         {/* One block, so that the line with the save button can stay in view down to its end. */}
-        <div className="min-w-0">
+        <div className="min-w-0 has-data-pinned:[--pinned:4.5rem]">
           {trashed && (
             <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
               {wiki.canManage && (
@@ -254,9 +257,15 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
                 workspaceId={wiki.workspaceId}
                 onUpload={attach}
                 onSelectionAction={(selection) => void createIssue(selection)}
+                onHeadingLink={links.copyLink}
+                onReady={onReady}
               />
             ) : page.body ? (
-              <Markdown value={page.body} workspaceId={wiki.workspaceId} />
+              <Markdown
+                value={page.body}
+                workspaceId={wiki.workspaceId}
+                onHeadingLink={links.copyLink}
+              />
             ) : (
               <p className="text-muted-foreground">{t("wiki.page.noText")}</p>
             )}
@@ -302,14 +311,21 @@ function Outline({ headings, onJump }: { headings: Heading[]; onJump: (index: nu
       <ul>
         {headings.map((heading) => (
           <li key={heading.index} style={{ paddingLeft: (heading.level - top) * 24 }}>
-            <button
-              type="button"
+            <Link
+              to="."
+              search
+              hash={heading.address}
+              // The page finds the heading itself, also in a folded part.
+              hashScrollIntoView={false}
+              preload={false}
               title={heading.text}
-              onClick={() => onJump(heading.index)}
-              className="w-full truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              activeOptions={{ includeHash: true }}
+              // Also when the address leads there already.
+              onClick={(event) => isPlainClick(event) && onJump(heading.index)}
+              className="block truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             >
               {heading.text}
-            </button>
+            </Link>
           </li>
         ))}
       </ul>
@@ -353,7 +369,8 @@ interface StatusLineProps {
  */
 function StatusLine({ page, draft, editable }: StatusLineProps) {
   const [discarding, setDiscarding] = useState(false);
-  const changed = editable && draft.dirty;
+  // A ticked box saves itself, so there is nothing to ask for.
+  const changed = editable && draft.dirty && !draft.quiet;
   const pinned = changed || draft.titleMissing || Boolean(draft.error);
   const state = draft.saving
     ? t("wiki.save.saving")
@@ -361,7 +378,10 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
       ? t("wiki.save.unsaved")
       : draft.saved && t("wiki.save.saved");
   return (
-    <div className={cn(statusLineClass, pinned && "sticky top-0 z-10 border-border bg-background")}>
+    <div
+      data-pinned={pinned || undefined}
+      className={cn(statusLineClass, pinned && "sticky top-0 z-10 border-border bg-background")}
+    >
       <div className={statusTextClass}>
         {!changed && (
           <>

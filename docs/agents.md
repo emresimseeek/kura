@@ -248,7 +248,8 @@ description, take one of these instead:
 
 `get_page` with `outline` gives only the headings of a long page, and with `section` only what stands
 below one of them. Name a heading by its text, or with its marks, such as `### Setup`, when the same text is
-a heading on two levels. The title is no section, and neither is a line in a code block that looks like a heading.
+a heading on two levels. Headings with the same text on one level are named by their address, `#setup` and
+`#setup-1`. The title is no section, and neither is a line in a code block that looks like a heading.
 When nothing or more than one place fits, the call is refused, says how many there are and which
 headings are near, and changes nothing.
 

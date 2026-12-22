@@ -21,7 +21,12 @@ export function blockNode(block: Block, schema: Schema): Node {
     case "heading":
       return create("heading", { level: block.level }, inlineNodes(block.children, schema));
     case "quote":
-      return create("blockquote", null, filled(block.children));
+      return create("blockquote", { kind: block.kind }, filled(block.children));
+    case "fold":
+      return create("details", { startsOpen: block.open }, [
+        create("detailsSummary", null, text(block.label)),
+        create("detailsContent", null, filled(block.children)),
+      ]);
     case "code": {
       const { language, meta } = block;
       return create("codeBlock", { language, meta }, text(block.text));

@@ -299,6 +299,7 @@ export const issues: Translation<typeof english> = {
   "draft.discardTitle": "Değişikliklerin atılsın mı?",
   "draft.discardDescription": "Kaydedilmemiş metnin silinir ve kayıtlı sürüm gösterilir.",
   "draft.tooLarge": "Açıklama kaydedilemeyecek kadar uzun. Kısalt.",
+  "draft.tickAgain": "Açıklama değişti. Yeniden işaretle.",
   "draft.showTheirs": "Diğer sürümü göster",
   "description.none": "Açıklama yok.",
   "description.placeholder": "Açıklama ekle…",

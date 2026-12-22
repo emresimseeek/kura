@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { use, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useAttach } from "@/api/discussion";
-import { useSaveIssueTexts } from "@/api/issues";
+import { issueQuery, useSaveIssueTexts } from "@/api/issues";
 import { byteLength, limits } from "@/api/limits";
 import type { IssueDetail } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -30,6 +31,17 @@ export function useIssueTexts(issue: IssueDetail) {
     save: ({ text, ...change }) =>
       update.mutateAsync({ id: issue.id, ...change, description: text }),
     reload: () => queryClient.invalidateQueries({ queryKey: ["issue"] }),
+    ticks: {
+      save: ({ text, revision }) =>
+        update.mutateAsync({ id: issue.id, description: text, revision }),
+      load: async () => {
+        // It may be on screen by its key, while this asks by its ID.
+        await queryClient.invalidateQueries({ queryKey: ["issue"] });
+        const now = await queryClient.fetchQuery({ ...issueQuery("", issue.id), staleTime: 0 });
+        return { title: now.title, text: now.description, revision: now.revision };
+      },
+      onLost: () => toast.info(t("issues.draft.tickAgain")),
+    },
   });
   /** Changes when the text is thrown away, so that the editor starts again. */
   const [generation, setGeneration] = useState(0);
@@ -38,7 +50,7 @@ export function useIssueTexts(issue: IssueDetail) {
 
   return {
     ...draft,
-    editorKey: generation,
+    editorKey: generation + draft.restarts,
     titleMissing,
     tooLarge,
     saveTitle: () => {
@@ -177,7 +189,8 @@ function splitSelection(text: string): { title: string; description: string } {
 /** What to do with unsaved text. Below the text, so that it does not move while typing. */
 function SaveState({ issue, texts, workspaceId }: Omit<DescriptionFieldProps, "editable">) {
   const [discarding, setDiscarding] = useState(false);
-  if (!texts.dirty) return null;
+  // A ticked box saves itself.
+  if (!texts.dirty || texts.quiet) return null;
   if (texts.conflict) {
     return (
       <>

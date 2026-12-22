@@ -28,14 +28,27 @@ All notable changes are listed here. The format follows
 - A JSON export says under which tag and address a release is public at GitHub.
 - Search shows the sentence that was found, with the words marked, on its page and in the command menu.
   Agents get it too, so they can tell which result to open.
+- Each heading of a wiki page has a link of its own, which a button beside it copies. It opens the page at that
+  heading, also after the page has moved to another project. The outline of a page consists of such links.
+- Callouts in texts: a note, a tip, something important, a warning or a caution stands beside a line with its name
+  and sign. They are written as `> [!NOTE]`, or chosen with `/`.
+- Folded parts in texts: a label that opens and closes what is below it. A link to a heading in it opens it, and on
+  paper everything is open.
+- Agents can name one of several equal headings of a page or task by its address, such as `#setup-1`.
 
 ### Changed
 
+- A checkbox in a wiki page or an issue is saved as soon as it is ticked, when nothing else is unsaved. Several in a
+  row are one version of the page. When somebody else has saved meanwhile, the tick is set in the new text.
+- Links to a heading of a page count as links to that page and stand under "Linked from".
 - A build or agent that publishes a version finds the release also when that is written another way: `1.4`, `v1.4` and
   `1.4.0` are one version, as they are for releases from GitHub.
 
 ### Fixed
 
+- The outline of a page leads to the right heading when a quote or a list above it has headings too, and it leaves out
+  lines that only look like headings.
+- Ticking a checkbox changes nothing but this box, however the list is written.
 - When an agent is removed from the workspace, its account is deleted, or a project moves to a workspace without it,
   its open questions are closed and the issues it had not finished are free again. The history of each issue says why.
 - A recurring issue without dates counts from today where the person who finished it lives, not where the server is.

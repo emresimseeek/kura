@@ -1,6 +1,6 @@
 import type { Standard, StandardMissing, StandardSection } from "@/api/types";
-import { parseMarkdown, type SourceBlock } from "@/components/editor/markdown/blocks";
-import type { Inline } from "@/components/editor/markdown/syntax";
+import { parseMarkdown, type SourceBlock, unfolded } from "@/components/editor/markdown/blocks";
+import { plainText } from "@/components/editor/markdown/text";
 import { fold } from "@/lib/text";
 
 // What a standard asks for, worked out in the browser while someone types. The rules are those of
@@ -20,17 +20,6 @@ export function sectionKey(heading: string): string {
     .trim();
 }
 
-function plainText(nodes: Inline[]): string {
-  return nodes
-    .map((node) => {
-      if ("children" in node) return plainText(node.children);
-      if (node.type === "image") return node.alt;
-      return node.type === "break" ? " " : node.type === "html" ? "" : node.text;
-    })
-    .join("")
-    .trim();
-}
-
 interface Heading {
   text: string;
   key: string;
@@ -42,9 +31,9 @@ interface Heading {
 
 /** Headings in code, lists and quotes do not count. */
 function headingsOf(blocks: SourceBlock[]): Heading[] {
-  return blocks.flatMap(({ block, from, to }) => {
+  return unfolded(blocks).flatMap(({ block, from, to }) => {
     if (block.type !== "heading") return [];
-    const text = plainText(block.children);
+    const text = plainText(block.children).trim();
     return [{ text, key: sectionKey(text), level: block.level, from, to }];
   });
 }

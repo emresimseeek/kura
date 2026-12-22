@@ -15,6 +15,7 @@ import { chipsKey, IssueChips } from "./chips";
 import { markdownSlice, plainSlice, sliceText } from "./clipboard";
 import { chooseFiles, type EditorContext } from "./context";
 import { focusBar } from "./floating-bar";
+import { HeadingLinks } from "./heading-links";
 import { PictureToolbar } from "./picture-toolbar";
 import { contentExtensions } from "./schema";
 import { Suggestions } from "./suggestions";
@@ -53,7 +54,8 @@ function createOptions(getLatest: () => Latest) {
     },
   });
 
-  const { placeholder, compact, autoFocus } = getLatest().props;
+  const { placeholder, compact, autoFocus, onHeadingLink } = getLatest().props;
+  const onLink = (index: number) => getLatest().props.onHeadingLink?.(index);
   const placeholderText = () => getLatest().props.placeholder ?? t("editor.placeholder");
 
   return {
@@ -66,6 +68,7 @@ function createOptions(getLatest: () => Latest) {
         IssueChips,
         Uploads.configure({ getContext: getLatest }),
         Suggestions.configure({ getContext: getLatest }),
+        ...(onHeadingLink ? [HeadingLinks.configure({ onLink })] : []),
       ],
       editorProps: {
         attributes: {
@@ -133,6 +136,11 @@ export default function RichEditor(props: EditorProps) {
     if (received?.transaction) editor.view.dispatch(received.transaction.setMeta(external, true));
     if (typeof received?.changed === "string") latest.current.props.onChange?.(received.changed);
   }, [editor, syncs, value]);
+
+  useEffect(() => {
+    // One that waited too long for its place on the screen is replaced by another.
+    if (!editor.isDestroyed) latest.current.props.onReady?.();
+  }, [editor]);
 
   const issueKeys = useEditorState({
     editor,

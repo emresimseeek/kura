@@ -24,4 +24,8 @@ export interface EditorProps {
   workspaceId?: string;
   /** Turns on the "create issue" button on selected text. */
   onSelectionAction?: (selection: EditorSelection) => void;
+  /** Turns on a button beside each heading. It is told which one it is, counted from the top. */
+  onHeadingLink?: (index: number) => void;
+  /** Runs when the text is on screen and can be edited. */
+  onReady?: () => void;
 }

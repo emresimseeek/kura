@@ -770,6 +770,23 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   that start with one `/`; anything else is plain text. Images from other hosts are shown as links.
 - A code block with the language `mermaid` is drawn as a diagram, up to 20,000 characters and 300
   connections. Its own theme, font and layout settings are ignored.
+- A quote with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` alone on its first line is
+  a callout. In a list or another quote it stays a normal quote.
+- A folded part is written exactly so, with empty lines around its text and `<details open>` when it
+  starts open. The label is plain text. Folded parts are not in each other, in lists or in quotes; every
+  other form of this HTML is shown as text:
+
+  ```
+  <details>
+  <summary>Label</summary>
+
+  Markdown
+
+  </details>
+  ```
+- `/p/PAGE_ID#the-heading` leads to a heading of a page: its text in small letters, `-` for each space,
+  without other signs, and with `-1`, `-2` for more headings with the same text. Letters of all alphabets
+  stay, and a heading of only signs is `section`. A page opens at the top when it has no such heading.
 - `imported_name` is set where an imported file named somebody who does not get the credit here, see
   "Import, export, calendar". Then `author_id` is null, as are `reporter_id` of an issue, `user_id`
   of a time entry and `updated_by` of a page. Show it as imported, because nobody has checked it.
@@ -1076,7 +1093,10 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
   page becomes the last one. Moving a page below itself is 422 `invalid`.
 - POST `/pages/{id}/restore` without a body takes a page out of the trash. With `revision`, the
   number of an old version, it saves that version again as the newest one.
-- `/pages/{id}/revisions` has every version, the current one included, without `body`.
+- `/pages/{id}/revisions` has every version, the current one included, without `body`. Changes by one
+  person that follow each other within 10 minutes and only tick or clear checkboxes are one version with
+  the last of their numbers, so numbers can be missing. In the history of an issue they are one entry,
+  unless a webhook hears of its changes.
 - A page and an issue have at most one link, with one `origin`. Saving a text adds `mention`
   links and removes those it no longer needs; `manual` and `created_from` links stay. POST
   turns a mention into `manual`. DELETE removes the link, unless the text still mentions the
@@ -1436,7 +1456,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `claim_task` answers `{task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
   `include`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
-- `get_page` takes `outline` and `section` (a heading). It then answers the page without its text, but with
+- `get_page` takes `outline` and `section` (a heading, or its address such as `#setup-1`). It then answers the page without its text, but with
   `outline: string[]`, the headings with their marks, or `section: {heading, text}`.
 - `update_page` takes one of `body`, `edits: {old, new}[]` (at most 100) and `section: {heading, text}`, and
   `update_task` one of `description`, `edits` and `section`. All edits apply or none. No match, several
