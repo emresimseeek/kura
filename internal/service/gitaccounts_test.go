@@ -46,7 +46,7 @@ func TestGitRights(t *testing.T) {
 			"somebody outside": {e.person("Otto Outside"), "not_found"},
 		} {
 			_, _, start := e.StartGitApp(ctx, x.a, e.ws.ID, GitAppInput{})
-			_, token := e.AddGitToken(ctx, x.a, e.ws.ID, GitTokenInput{Token: "person-token-9"})
+			_, token := e.AddGitToken(ctx, x.a, e.ws.ID, GitTokenInput{Token: "github_pat_9"})
 			_, list := e.GitAccounts(ctx, x.a, e.ws.ID)
 			_, choices := e.GitRepoChoices(ctx, x.a, account.ID)
 			_, preview := e.PreviewProjectRepo(ctx, x.a, e.p.ID, in)
@@ -78,9 +78,11 @@ func TestGitTokens(t *testing.T) {
 			_, err := e.AddGitToken(ctx, e.owner, e.ws.ID, GitTokenInput{Token: token})
 			return err
 		}
-		e.refused(add("ghp_0123456789abcdef"), "git_token_classic")
+		for _, token := range []string{"ghp_0123456789abcdef", "gho_0123456789abcdef", "ghs_0123.456-789", strings.Repeat("0a", 20)} {
+			e.refused(add(token), "git_token_classic")
+		}
 		e.refused(add("not a token"), "git_token")
-		e.refused(add("person-token-0"), "git_token")
+		e.refused(add("github_pat_0"), "git_token")
 		e.refused(add(fake.Token("ada")), "git_no_repos")
 
 		first := fake.Token("ada", repo)
@@ -191,8 +193,68 @@ func TestProjectRepos(t *testing.T) {
 		if list := must(e.ProjectRepos(ctx, e.owner, e.p.ID))(t); deref(list[0].AccountState) != "ok" || deref(list[1].AccountState) != "ok" {
 			t.Errorf("with a new account: %+v", list)
 		}
-		if e.count(`SELECT COUNT(*) FROM audit_log WHERE details LIKE '%person-token%'`) != 0 {
+		if e.count(`SELECT COUNT(*) FROM audit_log WHERE details LIKE '%github_pat%'`) != 0 {
 			t.Error("the audit log has a token")
+		}
+	})
+}
+
+// What came out before somebody followed the releases is the past, also when the
+// repository was connected long before.
+func TestFollowReleasesLater(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx, fake := t.Context(), e.withGitHub()
+		repo := fake.NewRepo("nova-works/rocket", true)
+		account := e.tokenAccount(fake, repo)
+		link := must(e.ConnectProjectRepo(ctx, e.owner, e.p.ID, ProjectRepoInput{AccountID: account.ID, ExternalID: repo.ID()}))(t)
+		names := func() string {
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			e.ok(e.ReadGitRepos(ctx))
+			var names []string
+			for _, r := range must(e.Releases(ctx, e.owner, e.p.ID))(t) {
+				names = append(names, r.Name)
+			}
+			return strings.Join(names, " ")
+		}
+		fake.Pass(time.Hour)
+		repo.Release(githubtest.Release{Tag: "v1.0.0"})
+		fake.Pass(time.Hour)
+		must(e.UpdateProjectRepo(ctx, e.owner, link.ID, ProjectRepoChange{FollowsReleases: ptr(true)}))(t)
+		if got := names(); got != "" {
+			t.Errorf("from before: %s", got)
+		}
+		repo.Release(githubtest.Release{Tag: "v1.1.0"})
+		if got := names(); got != "v1.1.0" {
+			t.Errorf("from now on: %q", got)
+		}
+	})
+}
+
+// A token that is chosen for another project does not take a repository from an app that
+// reads it well.
+func TestTokenLeavesRepoToApp(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx, fake := t.Context(), e.withGitHub()
+		repo, app := fake.NewRepo("nova-works/rocket", true), fake.NewApp("nova-works")
+		first, repoID, _ := e.connected(app, app.Install(repo), repo)
+		account := e.tokenAccount(fake, repo)
+		reader := func() string { return e.oneText(`SELECT account_id FROM git_repos WHERE id = ?`, repoID) }
+		connect := func(p ProjectDetail) {
+			must(e.ConnectProjectRepo(ctx, e.owner, p.ID, ProjectRepoInput{AccountID: account.ID, ExternalID: repo.ID()}))(t)
+		}
+		if connect(e.project("Second", "SEC")); reader() != first {
+			t.Error("the token took the repository from the app")
+		}
+		e.sql(`UPDATE git_repos SET state = 'no_access'`)
+		if connect(e.project("Third", "THI")); reader() != account.ID {
+			t.Error("the app keeps a repository that it cannot read")
+		}
+
+		// Nobody tells a token how a build ended.
+		e.sql(`UPDATE git_repos SET build_state = 'running', build_url = 'https://github.com', next_read_at = 0`)
+		e.ok(e.ReadGitRepos(ctx))
+		if e.count(`SELECT COUNT(*) FROM git_repos WHERE build_state IS NULL AND build_url IS NULL AND failures = 0`) != 1 {
+			t.Error("a build runs for ever")
 		}
 	})
 }

@@ -236,7 +236,8 @@ type ProjectRepo struct {
 	ProjectID string `db:"project_id" json:"project_id"`
 	RepoID    string `db:"repo_id" json:"repo_id"`
 	Enabled   bool   `db:"enabled" json:"-"`
-	EnabledAt int64  `db:"enabled_at" json:"connected_at"`
+	// EnabledAt begins anew when it follows other releases than before.
+	EnabledAt int64 `db:"enabled_at" json:"connected_at" doc:"What happened before moves no issue and tells nobody"`
 
 	Name          string  `db:"name" json:"name" doc:"With its owner, such as nova-works/rocket"`
 	URL           string  `db:"-" json:"url"`

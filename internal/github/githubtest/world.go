@@ -240,7 +240,7 @@ func (a *App) Pause(paused bool) {
 func (f *Fake) Token(owner string, repos ...*Repo) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t := fmt.Sprintf("person-token-%d", f.id())
+	t := fmt.Sprintf("github_pat_%d", f.id())
 	f.tokens[t] = &grant{owner: owner, repos: repos}
 	return t
 }

@@ -344,7 +344,12 @@ func (s *Service) GitTokenForm(ctx context.Context, a Actor, workspaceID string)
 	return GitTokenForm{URL: github.TokenFormURL("")}, nil
 }
 
-var tokenText = regexp.MustCompile(`^[A-Za-z0-9_-]{10,500}$`)
+// Only fine-grained tokens can be made for reading alone. Classic ones, those of other
+// programs and the oldest, which have no prefix, bring the rights to write along.
+var (
+	readToken  = regexp.MustCompile(`^github_pat_[A-Za-z0-9_]{1,500}$`)
+	writeToken = regexp.MustCompile(`^(?:gh[a-z]_[A-Za-z0-9_.-]+|[0-9a-f]{40})$`)
+)
 
 // AddGitToken tries a token and saves it. A new token of the same person takes over
 // the repositories of the old one.
@@ -354,11 +359,11 @@ func (s *Service) AddGitToken(ctx context.Context, a Actor, workspaceID string, 
 		return out, err
 	}
 	token := strings.TrimSpace(in.Token)
-	if !tokenText.MatchString(token) {
-		return out, fail(422, "git_token", "This is not a token of GitHub")
-	}
-	if strings.HasPrefix(token, "ghp_") {
+	if writeToken.MatchString(token) {
 		return out, fail(422, "git_token_classic", "A classic token could also write. Create a fine-grained one, which can only read")
+	}
+	if !readToken.MatchString(token) {
+		return out, fail(422, "git_token", "This is not a token of GitHub")
 	}
 	client := s.github().Token(token)
 	me, err := client.Me(ctx)
@@ -473,6 +478,16 @@ func (s *Service) adoptRepos(ctx context.Context, q *store.Q, account GitAccount
 func (s *Service) giveRepo(ctx context.Context, q *store.Q, id, accountID string, r github.Repo, now int64) error {
 	return q.Exec(ctx, `UPDATE git_repos SET account_id = ?, name = ?, private = ?, default_branch = ?, state = 'ok',
 		failures = 0, failing_since = NULL, last_error = '', next_read_at = ? WHERE id = ?`, accountID, r.Name, r.Private, r.DefaultBranch, now, id)
+}
+
+// appReads tells whether an app reads a repository well that somebody chooses with a
+// token. It stays with the app, or all other projects of the repository would lose their
+// messages and build results.
+func appReads(ctx context.Context, q *store.Q, r gitRepo, accountID string) (bool, error) {
+	var n int
+	err := q.Get(ctx, &n, `SELECT COUNT(*) FROM git_accounts app JOIN git_accounts chosen ON chosen.id = ? AND chosen.kind = 'token'
+		WHERE app.id = ? AND app.kind = 'app' AND app.state = 'ok'`, accountID, deref(r.AccountID))
+	return n > 0 && r.State == "ok", err
 }
 
 // The state of an account
@@ -1013,8 +1028,14 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 		if err := q.Get(ctx, &at, `SELECT * FROM git_repos WHERE workspace_id = ? AND external_id = ?`, workspaceID, repo.ID); err != nil {
 			return err
 		}
-		if err := s.giveRepo(ctx, q, at.ID, in.AccountID, repo, now); err != nil {
+		keeps, err := appReads(ctx, q, at, in.AccountID)
+		if err != nil {
 			return err
+		}
+		if !keeps {
+			if err := s.giveRepo(ctx, q, at.ID, in.AccountID, repo, now); err != nil {
+				return err
+			}
 		}
 		if in.Branch != nil {
 			if err := setGitBranch(ctx, q, at.ID, at.Branch, branch); err != nil {
@@ -1135,6 +1156,10 @@ func (s *Service) UpdateProjectRepo(ctx context.Context, a Actor, id string, in 
 		if in.ReleaseSource != nil && *in.ReleaseSource != now.ReleaseSource {
 			now.ReleaseSource, anew = *in.ReleaseSource, true
 		}
+		if anew {
+			// What came out until now is the past of what it follows, and nobody is told.
+			now.EnabledAt = s.clock().UnixMilli()
+		}
 		if in.TakePast != nil && *in.TakePast {
 			if !now.FollowsReleases {
 				return invalid("Only a repository that gives the releases can take over the past")
@@ -1144,8 +1169,8 @@ func (s *Service) UpdateProjectRepo(ctx context.Context, a Actor, id string, in 
 				return err
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE project_repos SET follows_releases = ?, release_source = ?, opened_status_id = ?, merged_status_id = ?, past = ?, past_done = ?, past_total = ? WHERE id = ?`,
-			now.FollowsReleases, now.ReleaseSource, now.OpenedStatusID, now.MergedStatusID, now.Past, now.PastDone, now.PastTotal, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE project_repos SET enabled_at = ?, follows_releases = ?, release_source = ?, opened_status_id = ?, merged_status_id = ?, past = ?, past_done = ?, past_total = ? WHERE id = ?`,
+			now.EnabledAt, now.FollowsReleases, now.ReleaseSource, now.OpenedStatusID, now.MergedStatusID, now.Past, now.PastDone, now.PastTotal, id); err != nil {
 			return orConflict(err, errReleasesTaken.Error())
 		}
 		if in.Branch != nil && deref(branch) != deref(now.Branch) {

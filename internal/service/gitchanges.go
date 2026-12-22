@@ -432,12 +432,27 @@ func (s *Service) saveUnreleased(ctx context.Context, v *gitVisit, ids []string)
 
 // Builds
 
+// forgetBuilds is for a repository that a token reads now and an app read before. Nobody
+// will ever hear how those ended that were running.
+func (s *Service) forgetBuilds(ctx context.Context, repoID string) error {
+	for _, where := range []string{
+		`git_repos SET build_state = NULL, build_url = NULL WHERE id = ?`,
+		`git_changes SET build_state = NULL, build_url = NULL WHERE repo_id = ?`,
+		`git_releases SET build_state = NULL, build_url = NULL WHERE project_repo_id IN (SELECT id FROM project_repos WHERE repo_id = ?)`,
+	} {
+		if err := s.DB.Q().Exec(ctx, `UPDATE `+where+` AND build_state = 'running'`, repoID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // readBuilds asks for the results of the branch, of open pull requests and of the last
 // releases. Nothing tells when a build ends, so it asks in every round. That is one
 // call for every 50 of them.
 func (s *Service) readBuilds(ctx context.Context, v *gitVisit) error {
 	if !v.client.HasBuilds() {
-		return nil
+		return s.forgetBuilds(ctx, v.repo.ID)
 	}
 	type target struct {
 		table, id, revision string

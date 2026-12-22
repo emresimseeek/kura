@@ -940,7 +940,7 @@ ProjectRepo = {id, project_id, repo_id: string, connected_at: number, name, url,
   browser that began, within an hour (`git_expired`). An app that works is not replaced (409
   `git_connected`).
 - The app asks to read contents, pull requests, checks, statuses and issues, and nothing else. A token has to
-  be a fine-grained one, because a classic one could also write (`git_token_classic`). `token` answers the
+  be a fine-grained one (`github_pat_...`), because all others could also write (`git_token_classic`). `token` answers the
   form for one with the rights filled in. A token gets no build results.
 - Keys and tokens are stored encrypted and never in an answer. `expires_at` is when a token ends, `url` the
   page of the app and `install_url` where its repositories are chosen; a token has neither.
@@ -948,9 +948,13 @@ ProjectRepo = {id, project_id, repo_id: string, connected_at: number, name, url,
   message is checked by its signature and only makes Kura look at once. It looks every 5 minutes anyway.
 - What connecting would do is in the preview: `matched` releases are in the project already, `added` ones
   would be new. `wider_readers` warns that titles of a private repository would be shown to more people.
+- A repository is read by one account for all its projects. One that an app reads stays with it when somebody
+  chooses it with a token.
 - Several projects can use one repository, and one project several, but its releases come from one (409
   `git_releases_taken`). `take_past` takes over the releases from before; sending it again also brings back
   those that were deleted here. `past_done` of `past_total` says how far that is.
+- What happened before `connected_at` moves no issue and tells nobody. It begins anew when the connection
+  starts to follow releases or takes them from another source.
 - `opened_status_id` and `merged_status_id` are where a pull request moves its issues, `""` leaves them. Their
   `_gone` says that the status was deleted, and then nothing moves.
 - `branch` is `""` for the default one. All projects of the repository share it, so changing it needs manage on
