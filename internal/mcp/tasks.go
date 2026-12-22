@@ -888,12 +888,13 @@ func (t *toolset) tasks() {
 
 	type setStatus struct {
 		TaskRef
-		Status  string  `json:"status" jsonschema:"name or ID"`
-		DueDate *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, when work begins and it has none"`
+		Status    string  `json:"status" jsonschema:"name or ID"`
+		StartDate *string `json:"start_date,omitempty"`
+		DueDate   *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, if it has none"`
 	}
-	add(t, "update_task_status", changes, "Set only the status, as get_project names them: one for review when it can be checked, one for done when nothing is left.",
+	add(t, "update_task_status", changes, "Set the status, as get_project names them: for review when it can be checked, for done when nothing is left.",
 		func(ctx context.Context, c *call, in setStatus) (any, error) {
-			return c.set(ctx, in.TaskRef, taskFields{Status: &in.Status, DueDate: in.DueDate})
+			return c.set(ctx, in.TaskRef, taskFields{Status: &in.Status, StartDate: in.StartDate, DueDate: in.DueDate})
 		})
 	type setAssignee struct {
 		TaskRef

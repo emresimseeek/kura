@@ -43,7 +43,7 @@ func (t *toolset) claiming() {
 		Workspace string  `json:"workspace,omitempty"`
 		DueDate   *string `json:"due_date,omitempty" jsonschema:"for a task without one"`
 	}
-	add(t, "claim_task", changes, "Take a task and start it in one step. You become its assignee, and nobody else gets it. already_held means that your account had it before.",
+	add(t, "claim_task", changes, "Take a task and start it in one step. You become its assignee, and nobody else gets it. already_held: your account had it before.",
 		func(ctx context.Context, c *call, in claim) (any, error) {
 			var got service.Claim
 			with := service.ClaimInput{DueDate: in.DueDate}

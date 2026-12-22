@@ -730,8 +730,8 @@ func firstBacklog(ctx context.Context, q *store.Q, projectID string) (string, er
 // are stored already, and brings StandardMissing up to date. Leaving the
 // backlog and assigning an agent need a complete issue. Other changes outside
 // the backlog, or of an issue of an agent, may not add to what is missing.
-// A key may not begin work without a due date, nor take it from work that needs
-// one, see needsDue.
+// A key may not begin or end work without dates, nor take the due date from work
+// that needs one, see needsDates.
 func meetStandard(ctx context.Context, q *store.Q, a Actor, before Issue, is *Issue) error {
 	if err := is.loadParts(ctx, q); err != nil {
 		return err
@@ -742,29 +742,29 @@ func meetStandard(ctx context.Context, q *store.Q, a Actor, before Issue, is *Is
 		return err
 	}
 	is.StandardMissing = now.issue(is)
-	if len(is.StandardMissing) == 0 && (a.KeyID == "" || is.DueDate != nil) {
+	if len(is.StandardMissing) == 0 && (a.KeyID == "" || (is.StartDate != nil && is.DueDate != nil)) {
 		return nil
 	}
 	category, err := statusCategory(ctx, q, is.StatusID)
 	if err != nil {
 		return err
 	}
-	if undated, err := now.needsDue(ctx, q, a, is, category); err != nil {
+	if dates, err := now.needsDates(ctx, q, a, is, category, before.ResolvedAt != nil); err != nil {
 		return err
-	} else if undated {
+	} else if len(dates) > 0 {
 		// Work that went on without one before can still be changed.
-		was := false
+		var was StandardGaps
 		if is.StatusID == before.StatusID {
 			old, err := book.issues(ctx, before.TypeID)
 			if err != nil {
 				return err
 			}
-			if was, err = old.needsDue(ctx, q, a, &before, category); err != nil {
+			if was, err = old.needsDates(ctx, q, a, &before, category, before.ResolvedAt != nil); err != nil {
 				return err
 			}
 		}
-		if !was {
-			return giveDue(is.StandardMissing)
+		if !was.covers(dates) {
+			return giveDates(is.StandardMissing, dates, category)
 		}
 	}
 	if len(is.StandardMissing) == 0 {
@@ -868,9 +868,9 @@ func settleCopy(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 		return err
 	}
 	if backlog == "" {
-		if undated, err := beginsUndated(ctx, q, a, is); err != nil {
+		if dates, err := beginsUndated(ctx, q, a, is); err != nil {
 			return err
-		} else if undated {
+		} else if len(dates) > 0 {
 			if backlog, err = openStatus(ctx, q, is.ProjectID); err != nil {
 				return err
 			}

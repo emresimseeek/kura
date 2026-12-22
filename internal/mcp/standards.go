@@ -203,8 +203,20 @@ func oneLine(text string) string {
 // follow. message is that of the service, which starts with the key of the
 // issue when it is not the one that was asked for.
 func unmet(tool, message string, missing []service.StandardMissing) error {
-	if _, advice, ok := strings.Cut(message, ". Give due_date "); ok && len(missing) == 1 {
-		return errors.New("standard_unmet: The task has no due date. Give due_date " + advice + ".")
+	about := "The task"
+	if key, _, ok := strings.Cut(message, ": Missing "); ok {
+		about = key
+	}
+	if _, advice, ok := strings.Cut(message, ". Give "); ok {
+		var lacks []string
+		for _, m := range missing {
+			if m.Name == "start_date" || m.Name == "due_date" {
+				lacks = append(lacks, "no "+m.Label)
+			}
+		}
+		if len(lacks) == len(missing) {
+			return errors.New("standard_unmet: " + about + " has " + strings.Join(lacks, " and ") + ". Give " + advice + ".")
+		}
 	}
 	var sections, fields, custom []string
 	for _, m := range missing {
@@ -223,11 +235,8 @@ func unmet(tool, message string, missing []service.StandardMissing) error {
 		}
 	}
 	page := strings.HasSuffix(tool, "_page")
-	about := "The task"
 	if page {
 		about = "The page"
-	} else if key, _, ok := strings.Cut(message, ": Missing "); ok {
-		about = key
 	}
 	var b strings.Builder
 	b.WriteString("standard_unmet: " + about + " is not complete.")

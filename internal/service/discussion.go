@@ -1465,10 +1465,10 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 		if err != nil {
 			return err
 		}
-		if undated, err := r.needsDue(ctx, q, a, &is, status.Category); err != nil {
+		if dates, err := r.needsDates(ctx, q, a, &is, status.Category, before.ResolvedAt != nil); err != nil {
 			return err
-		} else if undated {
-			return unmet(gaps.withDue(), before.Key)
+		} else if len(dates) > 0 {
+			return unmet(gaps.with(dates), before.Key)
 		}
 	}
 	is.StatusID = status.ID

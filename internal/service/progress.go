@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/store"
@@ -95,49 +96,84 @@ func sendBack(ctx context.Context, q *store.Q, is *Issue, backlog string) (Stand
 	return issueGaps(ctx, q, is)
 }
 
-// needsDue tells whether a key may not begin work on is in a status of this
-// category because nobody said when it is due, although its project asks for
-// that. It counts for old issues too, whatever AsksFrom and DatesFrom say. A subtask happens
-// within the dates of its parent.
-func (r *rule) needsDue(ctx context.Context, q *store.Q, a Actor, is *Issue, category string) (bool, error) {
-	if a.KeyID == "" || category != inProgress || is.DueDate != nil || !r.asks("due_date") {
-		return false, nil
+// needsDates returns the dates that a key has to give before is can enter a status
+// of this category, because its project asks for them: a due date when work
+// begins, which gets its start by itself, and both when it is over at once. It
+// counts for old issues too, whatever AsksFrom and DatesFrom say. A subtask happens
+// within the dates of its parent. wasDone is for issues that were over before.
+func (r *rule) needsDates(ctx context.Context, q *store.Q, a Actor, is *Issue, category string, wasDone bool) (StandardGaps, error) {
+	if a.KeyID == "" || (category != inProgress && (category != "done" || wasDone)) {
+		return nil, nil
+	}
+	var gaps StandardGaps
+	for _, d := range []struct {
+		name  string
+		value *string
+	}{{"start_date", is.StartDate}, {"due_date", is.DueDate}} {
+		if d.value == nil && r.asks(d.name) && (d.name == "due_date" || category == "done") {
+			gaps = append(gaps, StandardMissing{Kind: "field", Name: d.name, Label: standardFields[d.name]})
+		}
+	}
+	if len(gaps) == 0 {
+		return nil, nil
 	}
 	var level string
-	err := q.Get(ctx, &level, `SELECT level FROM issue_types WHERE id = ?`, is.TypeID)
-	return level != "subtask", err
+	if err := q.Get(ctx, &level, `SELECT level FROM issue_types WHERE id = ?`, is.TypeID); err != nil || level == "subtask" {
+		return nil, err
+	}
+	return gaps, nil
 }
 
-// beginsUndated is needsDue for a stored issue in the status that it has.
-func beginsUndated(ctx context.Context, q *store.Q, a Actor, is *Issue) (bool, error) {
-	if a.KeyID == "" || is.DueDate != nil {
-		return false, nil
+// beginsUndated is needsDates for a stored issue in the status that it has.
+func beginsUndated(ctx context.Context, q *store.Q, a Actor, is *Issue) (StandardGaps, error) {
+	if a.KeyID == "" || (is.StartDate != nil && is.DueDate != nil) {
+		return nil, nil
 	}
 	category, err := statusCategory(ctx, q, is.StatusID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	r, err := newRuleBook(q, false).issues(ctx, is.TypeID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return r.needsDue(ctx, q, a, is, category)
+	return r.needsDates(ctx, q, a, is, category, false)
 }
 
-// withDue adds the due date to what is missing.
-func (g StandardGaps) withDue() StandardGaps {
-	due := StandardMissing{Kind: "field", Name: "due_date", Label: standardFields["due_date"]}
-	if g.covers(StandardGaps{due}) {
-		return g
+// with adds what is not in g yet.
+func (g StandardGaps) with(more StandardGaps) StandardGaps {
+	out := slices.Clone(g)
+	for _, m := range more {
+		if !g.covers(StandardGaps{m}) {
+			out = append(out, m)
+		}
 	}
-	return append(slices.Clone(g), due)
+	return out
 }
 
-// giveDue refuses to begin work without a due date.
-func giveDue(gaps StandardGaps) error {
-	e := unmet(gaps.withDue(), "").(*Error)
-	e.Message += ". Give due_date in the same call: today plus an honest estimate"
+// giveDates refuses to begin or end work without the dates that needsDates found.
+func giveDates(gaps, dates StandardGaps, category string) error {
+	var names, advice []string
+	for _, d := range dates {
+		names = append(names, d.Name)
+		switch {
+		case category == inProgress:
+			advice = append(advice, "today plus an honest estimate")
+		case d.Name == "start_date":
+			advice = append(advice, "the day the work began")
+		default:
+			advice = append(advice, "the day it was due, or today")
+		}
+	}
+	e := unmet(gaps.with(dates), "").(*Error)
+	e.Message += ". Give " + strings.Join(names, " and ") + " in the same call: " + strings.Join(advice, ", ")
 	return e
+}
+
+// onlyDue tells whether nothing but a due date is missing.
+func onlyDue(err error) bool {
+	missing := MissingOf(err)
+	return len(missing) == 1 && missing[0].Name == "due_date"
 }
 
 // How long it took

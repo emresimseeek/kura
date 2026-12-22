@@ -1206,9 +1206,10 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		if err := s.enterStatus(ctx, q, a, is, was, category); err != nil {
 			return err
 		}
-		// Work can begin late, but a key that names a due date for it means one that can be kept.
-		if is.Started && !isNew && a.KeyID != "" && deref(in.DueDate) != "" && *is.DueDate < *is.StartDate {
-			return invalid("Work starts today, " + *is.StartDate + ". The due date must not be before that")
+		if category == inProgress && !isNew && a.KeyID != "" && deref(in.DueDate) != "" {
+			if err := s.canBeKept(ctx, q, a, was, *in.DueDate); err != nil {
+				return err
+			}
 		}
 		// Work that an agent starts is its own, so that others see who has it.
 		if category == inProgress && a.Kind == "agent" && a.Via != "import" && is.AssigneeID == nil && in.AssigneeID == nil {
@@ -1226,6 +1227,24 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		} else if untouched {
 			is.Description = ""
 		}
+	}
+	return nil
+}
+
+// canBeKept refuses a due date that has passed when work begins. was is the ID of
+// the status that the issue comes from. Work can begin late, but a key that names a
+// due date for it means one that can be kept.
+func (s *Service) canBeKept(ctx context.Context, q *store.Q, a Actor, was, due string) error {
+	before, err := statusCategory(ctx, q, was)
+	if err != nil || before == inProgress {
+		return err
+	}
+	zone, err := zoneOf(ctx, q, a)
+	if err != nil {
+		return err
+	}
+	if today := dayIn(s.clock(), zone); due < today {
+		return invalid("Work starts today, " + today + ". The due date must not be before that")
 	}
 	return nil
 }

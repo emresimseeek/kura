@@ -398,6 +398,15 @@ func TestRequiredDates(t *testing.T) {
 		if text, ok := c.call("list_tasks", mine); !ok || strings.Contains(text, "of these lack") {
 			t.Errorf("nothing lacks dates now: %s", text)
 		}
+		at := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("At once")}))(t)
+		end := map[string]any{"task_id": at.Key, "status": "Done"}
+		if text, ok := c.call("update_task_status", end); ok || !strings.Contains(text, "has no start date and no due date. Give start_date and due_date in the same call: the day the work began") {
+			t.Errorf("finishing without dates says %s", text)
+		}
+		end["start_date"], end["due_date"] = "2031-01-02", "2031-01-03"
+		if text, ok := c.call("update_task_status", end); !ok {
+			t.Errorf("finishing with dates says %s", text)
+		}
 	})
 }
 

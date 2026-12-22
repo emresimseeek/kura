@@ -311,6 +311,8 @@ on a task without a due date. Give `due_date` together with the status in
 `update_task_status`, `update_task` or `update_tasks`: today plus an honest estimate. It cannot be a day that
 has passed, and a key cannot clear it while the work goes on. Subtasks are left out. The
 start date needs no thought: in every project, a task without one starts on the day it is first in progress.
+A task that is done without having been in progress needs both dates in that call: the day the work began, and the
+day it was due, or today.
 
 1. `get_project` names what each type requires. Read `get_project_standards` before
    you write a description or page. For each type it has the text to start from (`body`), the sections with their guidance, and
@@ -328,7 +330,7 @@ start date needs no thought: in every project, a task without one starts on the 
 | Create a task without `status` | Puts it into the backlog and tells what is `missing` |
 | Create it in, or move it to, a status outside the backlog | Refuses |
 | Assign it to an agent, yourself included | Refuses, also in the backlog |
-| Begin work on a task without a due date, where dates are required | Refuses, also for tasks from before |
+| Begin work on a task without a due date, or finish one without both dates, where dates are required | Refuses, also for tasks from before |
 | Change a task outside the backlog | Refuses only what leaves something new missing, so old tasks can be repaired step by step |
 | Create a page without `state` | Makes a draft |
 | Publish a page, or take a required section out of a published one | Refuses |

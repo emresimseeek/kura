@@ -433,7 +433,7 @@ StandardMissing = {kind: "section"|"field", name}
 - A standard may have fields only, with an empty `body`.
 - `new_only: true` checks only issues that are created from now on, and `asks_from` is that time;
   `null` means all issues. Older issues are never marked or held back, whatever is changed on them
-  and wherever they move, with one exception: the due date that a key has to give when work begins, see
+  and wherever they move, with one exception: the dates that a key has to give when work begins or ends, see
   below. The time stays when the standard is saved again, and starts anew when it
   asks for a section or field more, and when standards are turned off and on again: issues made in
   between are not new. An imported issue counts with the time in its file, a copy, a row of a CSV
@@ -484,7 +484,8 @@ the whole request, so one PATCH can add what is missing and change the status.
 | Any other change of an issue outside the backlog, or assigned to an agent | The list of what is missing must not get a new entry. So an old incomplete issue can be repaired step by step |
 | Change of type | Like any other change, against the standard of the new type |
 | Any other change in the backlog | Free |
-| An API key gives a status of the category `in_progress`, where the standard, the project or the workspace asks for `due_date` | Needs a due date, whatever `asks_from` and `dates_from` say. Subtasks are free. The same request can have it, and with or without a standard it is not before the start date that the change sets. People are not refused; the app asks them afterwards |
+| An API key gives a status of the category `in_progress`, where the standard, the project or the workspace asks for `due_date` | Needs a due date, whatever `asks_from` and `dates_from` say. Subtasks are free. The same request can have it, and with or without a standard it is not before the day of the change. People are not refused; the app asks them afterwards |
+| An API key gives a status of the category `done` to an issue that was not done, where `start_date` or `due_date` is asked for | Needs both dates in the same way, also ones that have passed. Subtasks are free |
 | An API key clears that due date, or gives such an issue without one a type that needs it | Refused, unless the issue had none before |
 
 - The backlog is every status of the category `backlog`. Sprints do not count: adding issues to a
@@ -1227,7 +1228,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
   `required_sections` and `required_fields` for each type.
 - `whoami` has `today`, the date in the time zone of the user, and for an agent in that of its owner.
-- `update_task_status` takes `due_date` too, because work cannot begin without one where a project asks for dates.
+- `update_task_status` takes `start_date` and `due_date` too, because work cannot begin or end without them where a
+  project asks for dates.
 - `list_tasks` with only the caller as assignee has a `note` when open tasks in the answer lack dates that
   their project asks for. `get_task` has `seconds_taken` once a task is finished and that is known.
 - `save_release`, `save_filter` and `save_page_template` change what `release`, `filter` or
@@ -1264,7 +1266,8 @@ standard_unmet: The task is not complete. Missing sections: "Steps to reproduce"
 
 - A new task without `status` that is incomplete is created in the backlog, and `missing` tells what to
   add before it can move on.
-- When nothing but the due date is missing to begin work, the refusal is one sentence:
+- When nothing but dates is missing to begin or end work, the refusal is short. `claim_task` without `task_id` names
+  the key in place of "The task":
 
 ```text
 standard_unmet: The task has no due date. Give due_date in the same call: today plus an honest estimate.
