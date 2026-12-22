@@ -136,7 +136,7 @@ export function IssueToolbar({
         <AddFilter dimensions={offered} filters={filters} onChange={onChange} />
         {hasFilters(filters) && (
           // Below the rest where there is little room, and one line to scroll where there is least.
-          <div className="no-scrollbar @max-xl:-my-1 order-last flex w-full flex-wrap gap-2 @max-xl:flex-nowrap @max-xl:overflow-x-auto @max-xl:py-1 @4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:flex-1">
+          <div className="no-scrollbar @max-xl:-mx-3 @max-xl:-my-1 order-last flex w-full flex-wrap gap-2 @max-xl:w-[calc(100%+1.5rem)] @max-xl:flex-nowrap @max-xl:overflow-x-auto @max-xl:px-3 @max-xl:py-1 @max-xl:*:shrink-0 @4xl:order-none @4xl:w-auto @4xl:min-w-0 @4xl:flex-1">
             {active.map((dimension) => (
               <FilterChip
                 key={dimension.name}
@@ -160,7 +160,11 @@ export function IssueToolbar({
                 <span className="pl-2 text-muted-foreground">{t("issues.filter.unknown")}</span>
               </Chip>
             )}
-            <Button variant="ghost" onClick={() => onChange({})}>
+            <Button
+              variant="ghost"
+              className="@max-4xl:first:pull-start"
+              onClick={() => onChange({})}
+            >
               {t("issues.filter.clear")}
             </Button>
           </div>
@@ -444,12 +448,12 @@ interface FilterControlProps {
   onChange: (next: IssueFilters) => void;
 }
 
-/** First what to filter by, then the values. */
 /** The list that had the focus is gone when the values of a filter take its place. */
 function focusFirst(panel: HTMLElement | null) {
   panel?.querySelector<HTMLElement>("input, button")?.focus();
 }
 
+/** First what to filter by, then the values. */
 function AddFilter({
   dimensions,
   filters,
