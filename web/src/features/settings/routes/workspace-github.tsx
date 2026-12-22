@@ -193,7 +193,7 @@ function AccountRow({
           )
         }
       />
-      <Actions className="text-muted-foreground">
+      <Actions>
         {install && (state === "pending" || state === "no_access") && (
           <Button variant="outline" size="sm" asChild>
             <a href={install}>{t("git.chooseRepos")}</a>
@@ -212,11 +212,11 @@ function AccountRow({
           </Button>
         )}
         {kind === "token" ? (
-          <IconButton label={disconnect} onClick={onRemove}>
+          <IconButton label={disconnect} className="text-muted-foreground" onClick={onRemove}>
             <Trash2 aria-hidden="true" />
           </IconButton>
         ) : (
-          <RowMenu label={t("common.actionsFor", { name })}>
+          <RowMenu label={t("common.actionsFor", { name })} className="text-muted-foreground">
             {install && (
               <DropdownMenuItem asChild>
                 <a href={install}>

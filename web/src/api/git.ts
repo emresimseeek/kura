@@ -124,9 +124,10 @@ export function useUpdateRepo(projectId: string) {
 }
 
 const lookEvery = 1_500;
-const looks = 10;
+const looks = 14;
 
-/** Has the server ask GitHub now. It is done when the answer is there, or after 15 seconds. */
+/** Has the server ask GitHub now. It is done when the answer is there, or after 21 seconds:
+ * the server waits up to 10 between two looks and up to 10 for its next round. */
 export function useReadRepo(projectId: string) {
   const queryClient = useQueryClient();
   return useMutation({

@@ -118,7 +118,7 @@ export const git: Translation<typeof english> = {
   "repo.trouble.gone": "GitHub hesabının bağlantısı kesildi. Okunanlar kalır ama yenisi gelmez.",
   "repo.trouble.noAccess":
     "Hesap bu repository'yi artık okuyamıyor. GitHub'da yeniden seç ya da buradan bağlantısını kes.",
-  "repo.trouble.account": "GitHub hesabı ilgi bekliyor, bu yüzden yeni bir şey gelmiyor.",
+  "repo.trouble.account": "GitHub hesabı bir işlem bekliyor, bu yüzden yeni bir şey gelmiyor.",
   "repo.trouble.failing": "Kura bunu okuyamıyor, ilk hata {when}. Denemeye devam ediyor.",
   "repo.again": "Yeniden bağla",
 

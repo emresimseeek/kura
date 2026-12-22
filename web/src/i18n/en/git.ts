@@ -125,7 +125,7 @@ export const git = {
   "repo.trouble.noAccess":
     "The account cannot read this repository any more. Choose it at GitHub again, or disconnect it here.",
   "repo.trouble.account": "The GitHub account needs attention, so nothing new comes.",
-  "repo.trouble.failing": "Reading fails, for the first time {when}. Kura keeps trying.",
+  "repo.trouble.failing": "Kura cannot read it, the first error was {when}. It keeps trying.",
   "repo.again": "Connect again",
 
   "error.sign_in": "GitHub does not accept this account any more. Connect it again.",
