@@ -346,11 +346,13 @@ test("opens an issue in a page from before an update", async ({ page, api }) => 
   await page.goto(view(project, "board"));
   await expect(card(page, "Clean the mill")).toBeVisible();
   // The new version has other scripts. What this page still wants to load is gone.
-  await page.route("**/assets/*.js", (route) => route.fulfill({ status: 404 }));
-  page.once("request", function reloaded(request) {
-    if (request.isNavigationRequest()) void page.unroute("**/assets/*.js");
-    else page.once("request", reloaded);
+  let reloaded = false;
+  page.on("request", (request) => {
+    reloaded ||= request.isNavigationRequest();
   });
+  await page.route("**/assets/*.js", (route) =>
+    reloaded ? route.continue() : route.fulfill({ status: 404 }),
+  );
   await card(page, "Clean the mill").click();
   await expect(page.getByRole("complementary").getByText("Clean the mill").first()).toBeVisible();
 });

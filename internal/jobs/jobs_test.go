@@ -250,7 +250,7 @@ func (w *world) agents() {
 	defer remove()
 	w.start()
 	defer w.stop()
-	screen := w.Live.Subscribe(w.owner.UserID)
+	screen := w.Live.Subscribe(w.owner.UserID, 0)
 	defer w.Live.Unsubscribe(screen)
 	is := w.issue(service.IssueInput{AssigneeID: &bot.UserID})
 	time.Sleep(9 * time.Minute)

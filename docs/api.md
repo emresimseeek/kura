@@ -836,7 +836,12 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
 | GET `/workspaces/{id}/trash` | `{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}` |
-| GET `/live` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id}` |
+| GET `/live?back=` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id}` |
+
+With `back`, the milliseconds since the client began to load what it shows, `/live` first sends the
+messages of that time, so nothing is lost between loading and connecting. When they are no longer
+all there, it sends one of the kind `missed` instead: load everything again. The server keeps
+messages for 30 seconds.
 
 The trash has one entry for what went there together: the page or issue that was deleted, with
 `count` for itself and all pages below or subtasks that went along and are not listed. Restoring or

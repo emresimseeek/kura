@@ -20,11 +20,17 @@ type live struct {
 
 func (c *client) live(t *testing.T) *live {
 	t.Helper()
+	return c.liveSince(t, "")
+}
+
+// liveSince also asks for the messages of a time before the connection.
+func (c *client) liveSince(t *testing.T, query string) *live {
+	t.Helper()
 	header := http.Header{"X-Forwarded-For": {c.ip}, "Origin": {c.srv.url}}
 	if c.cookie != nil {
 		header.Set("Cookie", c.cookie.String())
 	}
-	conn, _, err := websocket.Dial(t.Context(), c.srv.url+"/api/v1/live", &websocket.DialOptions{HTTPHeader: header})
+	conn, _, err := websocket.Dial(t.Context(), c.srv.url+"/api/v1/live"+query, &websocket.DialOptions{HTTPHeader: header})
 	if err != nil {
 		t.Fatalf("GET /live as %s: %v", c.name, err)
 	}
@@ -200,4 +206,15 @@ func TestPublicProject(t *testing.T) {
 			nobody.send(t, "GET", path+below, nil).refused(t, 404, "not_found")
 		}
 	}
+}
+
+// A page loads its data before it connects. What changes in between must reach it.
+func TestLiveTellsWhatChangedWhileThePageLoaded(t *testing.T) {
+	w := getWorld(t)
+	author := w.callers[lead]
+	id := author.issue(t, w.proj, nil)["id"]
+	// Other tests change much at the same time, so it may also hear that it has missed more.
+	author.liveSince(t, "?back=60000").until(t, "the issue from before the connection", func(m obj) bool {
+		return m["issue_id"] == id || m["kind"] == "missed"
+	})
 }

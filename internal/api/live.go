@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/coder/websocket"
@@ -37,7 +38,9 @@ func (srv *Server) live(w http.ResponseWriter, r *http.Request, a service.Actor)
 	}
 	srv.lives.Add(1)
 	defer srv.lives.Done()
-	sub := srv.s.Live.Subscribe(a.UserID)
+	// Milliseconds since the page began to load its data. Anything else counts as none.
+	back, _ := strconv.Atoi(r.URL.Query().Get("back"))
+	sub := srv.s.Live.Subscribe(a.UserID, time.Duration(min(max(back, 0), 3_600_000))*time.Millisecond)
 	if sub != nil {
 		defer srv.s.Live.Unsubscribe(sub)
 	}

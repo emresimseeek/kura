@@ -52,9 +52,14 @@ describe("connectLive", () => {
     }
   }
 
+  /** The age of the page. It only grows, also from one test to the next. */
+  let age = 0;
+
   beforeEach(() => {
     sockets.length = 0;
     vi.useFakeTimers();
+    age += 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => age);
     vi.stubGlobal("WebSocket", FakeSocket);
   });
   afterEach(() => vi.useRealTimers());
@@ -108,6 +113,26 @@ describe("connectLive", () => {
     disconnect();
     vi.advanceTimersByTime(60_000);
     expect(sockets).toHaveLength(2);
+  });
+
+  it("asks for the changes since the page began to load, and loads all when they are too many", () => {
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    connectLive(client)();
+    // Without a connection it was told of nothing, so it still asks from the start.
+    age += 700;
+    const disconnect = connectLive(client);
+    const [first, second] = sockets.map(({ url }) => Number(url.searchParams.get("back")));
+    expect(second).toBe((first ?? 0) + 700);
+    sockets[1]?.onopen?.();
+    expect(invalidate).not.toHaveBeenCalled();
+    sockets[1]?.onmessage?.({ data: JSON.stringify({ kind: "missed" }) });
+    expect(invalidate).toHaveBeenCalledWith();
+    // It knows everything until here, so another connection of this page asks only for what is new.
+    disconnect();
+    age += 200;
+    connectLive(client)();
+    expect(sockets[2]?.url.searchParams.get("back")).toBe("5200");
   });
 
   it("waits long after having too many connections, though each one opens", () => {

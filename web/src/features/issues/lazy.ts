@@ -7,8 +7,12 @@ export const NewIssueDialog = lazyRouteComponent(() => import("./new-issue-dialo
 
 /** Asks for the code of the panel and its editor. Without effect once it is there. */
 export async function loadIssuePanel() {
-  await IssuePanel.preload?.();
-  const { loadEditor } = await import("@/components/editor");
-  await loadEditor();
+  try {
+    await IssuePanel.preload?.();
+    const { loadEditor } = await import("@/components/editor");
+    await loadEditor();
+  } catch {
+    // An update has taken the file away. The panel itself gets the page again when it opens.
+  }
 }
 export const loadNewIssue = async () => NewIssueDialog.preload?.();

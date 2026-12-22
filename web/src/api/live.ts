@@ -231,8 +231,14 @@ function createUpdater(queryClient: QueryClient) {
   return { apply, stop };
 }
 
+/** The server counts back from when the request arrives, which can take a while on a slow network. */
+const underway = 5_000;
+/** Until when this page was told of changes, in the time of the page. Nothing was before it began. */
+let toldUntil = 0;
+
 /** Keeps the cache current while signed in. Returns a function that closes the connection. */
 export function connectLive(queryClient: QueryClient): () => void {
+  let connected = false;
   let socket: WebSocket | undefined;
   let attempt = 0;
   let missedMessages = false;
@@ -255,17 +261,27 @@ export function connectLive(queryClient: QueryClient): () => void {
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
     const url = new URL(apiUrl("/live"), window.location.href);
+    // The page asks for its data before it connects. The server tells what changed since then.
+    const back = Math.ceil(performance.now() - toldUntil) + underway;
+    if (!connected) url.searchParams.set("back", String(back));
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const current = new WebSocket(url);
     socket = current;
     current.onopen = () => {
       attempt = 0;
       setLive(true);
+      connected = true;
       if (missedMessages) void queryClient.invalidateQueries();
       missedMessages = false;
     };
     current.onmessage = (event: MessageEvent<string>) => {
-      waiting.push(JSON.parse(event.data) as LiveMessage);
+      const message = JSON.parse(event.data) as LiveMessage;
+      // More than the server can tell one by one.
+      if (message.kind === "missed") {
+        void queryClient.invalidateQueries();
+        return;
+      }
+      waiting.push(message);
       const busy = Date.now() - lastBatch < 1_000;
       batchTimer ??= setTimeout(flush, busy ? busyTime : batchTime);
     };
@@ -312,6 +328,7 @@ export function connectLive(queryClient: QueryClient): () => void {
   window.addEventListener("online", onOnline);
   return () => {
     closed = true;
+    if (connected) toldUntil = performance.now();
     setLive(false);
     updater.stop();
     clearTimeout(reconnectTimer);
