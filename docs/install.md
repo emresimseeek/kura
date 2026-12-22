@@ -602,6 +602,8 @@ Where an organization allows no apps, connect a fine-grained token instead. It g
   held back: everything works all the same. Kura looks every 5 minutes, with and without messages. The one thing that
   only comes by message is a draft of a release, which otherwise appears once it is published.
 - A server that was off for a while finds everything at its next look.
+- An app that was created before Kura followed issues gets no messages about them, and Kura sees them at its next look. For messages,
+  choose `Issues` and `Issue comment` under Permissions & events in the settings of the app at GitHub.
 
 Under Settings, GitHub, stands when the last message came. The access is stored encrypted with
 `KURA_SECRET_KEY`. Disconnecting deletes it here; the app or token itself you delete at GitHub.

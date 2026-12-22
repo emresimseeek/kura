@@ -26,6 +26,11 @@ All notable changes are listed here. The format follows
 - Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
   build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
 - A JSON export says under which tag and address a release is public at GitHub.
+- A project can follow the issues of a GitHub repository, and take over those from before after a look at what will come. Labels,
+  milestones, people and comments come along, nobody is notified, and Kura writes nothing back. A title or text that you change
+  here stays, and an issue that is closed there is finished here by the rules of the project.
+- What people without write rights write on a public repository waits until somebody lets it in, declines it or names the issue
+  that says the same. No list, search, export, key or agent sees it before. Later changes to it wait again.
 - A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
   agents. Nothing is held back because of it.
 - "Duplicate of" in the menu of an issue links it to the one that goes on and finishes it in the same step, with the similar

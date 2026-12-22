@@ -707,6 +707,19 @@ func TestGitIssueCloses(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE field = 'github_closed' AND issue_id = ?`, is.ID); n != 0 {
 			t.Error("the history says that it was finished")
 		}
+
+		// So do those before done.
+		must(e.SetTransitions(ctx, e.owner, e.p.ID, nil))(t)
+		e.standards(true)
+		e.asks(e.p, DoneBoxes)
+		n = repo.OpenIssue(githubtest.Issue{Title: "Half", Text: "- [x] one\n- [ ] two"})
+		r.settle()
+		must(e.UpdateIssue(ctx, e.owner, r.here(n).ID, IssueInput{TypeID: ptr(e.p.kind("Task"))}))(t)
+		repo.CloseIssue(n, "completed")
+		r.settle()
+		if is = r.here(n); is.ResolvedAt != nil || !strings.Contains(deref(is.GitHub.Refused), "1") {
+			t.Errorf("a box is open: %+v, refused %q", is.Issue, deref(is.GitHub.Refused))
+		}
 	})
 }
 

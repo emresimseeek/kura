@@ -283,7 +283,8 @@ Workspace = {id, slug, name, description, standards_enabled: boolean, dates_from
 Member = {user: MemberUser, role, limited: boolean, project_ids: string[], joined_at}
 Invitation = {id, email, role, limited: boolean, project_ids: string[], invited_by, expires_at, created_at}
 Home = {week_from, week_to, this_week: Issue[], next: Issue[], activity: {event, title, key?}[]}
-NeedsYou = {total: number, items: {reason: "question"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[]}
+NeedsYou = {total: number, items: {reason: "question"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[],
+  github: {project_id, issues: number, later: number}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
 
@@ -312,6 +313,8 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
     it, and an agent gets an empty list.
   - Questions come first, then approvals, stopped agents and statuses; within them the most urgent and then the one that has waited longest,
     `since` a timestamp. `items` holds the first 100, `total` counts all. `question` is there with that reason only.
+  - `github` names the projects in which something that strangers wrote at GitHub waits for a look: new issues, and issues that are
+    here with a comment or a text that came `later`. It is not in `total`, and empty for API keys and for whoever cannot write there.
 - An agent belongs to the person who created it. Its owner or a workspace manager can
   change its role (`member`, `viewer`) or remove it; only the owner can rename it and use
   its keys.
@@ -630,7 +633,8 @@ Multi-value filters are comma separated.
   `standard=incomplete` finds issues with something in `standard_missing`, `complete` all others.
 - `ready=true` finds what somebody can take now: category `todo` without `waits_for_person`, no assignee, not blocked, nothing
   in `standard_missing` (a missing assignee does not count), not archived, and no epic. `blocked=true` finds issues that an open issue
-  blocks. As in `blocked` of an issue, one that the caller cannot read does not count.
+  blocks. As in `blocked` of an issue, one that the caller cannot read does not count. For an agent, an issue that somebody without
+  write rights wrote at GitHub is not `ready`.
 - `q` matches words of the title and description, or a key. `key` takes up to 100 current or
   former keys and also finds archived issues; use it to draw mentions. A mention without a
   result stays plain text.
@@ -745,7 +749,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     through which key, because another session of the same account can be at it. If it is not in
     progress yet, it is now.
   - In a project with `agent_approval` an agent can claim only what was approved for it, otherwise
-    409 `approval_needed`. A claim of a finished or archived issue is 409 `wrong_state`.
+    409 `approval_needed`. The same holds everywhere for an issue that somebody without write rights wrote at GitHub: a
+    person assigns it, or approves that the agent takes it. A claim of a finished or archived issue is 409 `wrong_state`.
 - `agent_seen_at` is the agent's last sign of life: any call through one of its keys that reads or
   changes the issue, written at most once a minute. After `agent_quiet_minutes` without one, `working`
   becomes `quiet`, `agent.quiet` is written, and the reporter is told, or the people who manage the
@@ -826,7 +831,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
   `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered`, `agent.withdrew` and
-  `agent.removed`. In `.updated`, `field` is the name used in the
+  `agent.removed`; and with a number in `new_value` `release.taken_over`, `issue.taken_over` and `repository.moved`, see GitHub. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In
   `comment.created`, `new_value` is the comment ID.
@@ -993,7 +998,7 @@ GitIssuePreview = {issues: number, open: number, closed: number, known: number, 
 IssueGitHub = {repo: string, number: number, url: string, author: string, follows: boolean, state: "open"|"closed", state_reason: string,
   closed_at: number|null, title_from: "github"|"own", text_from: "github"|"own", differs: boolean, refused: string|null,
   gone: "deleted"|"moved"|"hidden"|null, gone_at: number|null, waiting: number}
-GitBox = {issues: GitBoxIssue[], total: number, later: {issue_id, key, title, text: boolean, comments: number}[]}
+GitBox = {issues: GitBoxIssue[], total: number, more: number, later: {issue_id, key, title, text: boolean, comments: number}[]}
 GitBoxIssue = {id, repo: string, number: number, url: string, title, body, revision, author: string, bot: boolean, labels: string[],
   state: "open"|"closed", place: "waiting"|"declined", comments: GitComment[], decided_by: string|null, decided_at: number|null, created_at, changed_at: number}
 GitComment = {id, url: string, body, revision, author: string, bot: boolean, place: "waiting"|"declined", comment_id: string|null, created_at, changed_at: number}
@@ -1091,26 +1096,35 @@ written back to GitHub.
 - `follows_issues` takes the issues that are opened from then on. POST `/project-repos/{id}/issues` switches it on and also takes over
   those from before that fit: `state`, any of `labels`, opened at or after `since`. The preview counts the same choice and
   changes nothing. 409 `git_issues_off` when the repository has no issues, `git_issues_running` while the last choice is still on
-  its way. Another choice later only adds. Pull requests are never issues.
+  its way. Another choice later only adds. Pull requests are never issues. A repository is read up to its first 10,000
+  issues and pull requests; what changes or is opened from then on is always seen.
 - Taking over is quiet: no notification, no webhook, no agent is woken. Times stay those of GitHub, and an author is
   `imported_name` unless a member signs in with the account. `issues_done` of `issues_total` says how far it is. What was declined
-  or deleted here does not come back.
+  or deleted here does not come back. The history of the project has one event `issue.taken_over` with their number. A server that
+  stops in between goes on where it was, and switching `follows_issues` off ends it.
 - Labels go by name. Those of `make_labels` are created, and others that the workspace lacks are left out. A milestone becomes the
-  release with that name or version, and the first assignee who is a member the assignee, never an agent.
+  release with that name or version, and the first assignee who is a member the assignee, never an agent. An issue below another one
+  becomes its child, where the levels of the types allow it. All of this happens once, when an issue comes.
+- `#12` in a text becomes the key of that issue when it is here already, and a link to GitHub otherwise. Nothing in a text from there
+  mentions anybody.
 - Title and text follow GitHub until somebody changes them here (`title_from`, `text_from`). After that a later one from there is only
   offered: `differs`, GET `/issues/{issue}/github`, and `text` with what to take, or with neither to keep what is here. A
   part that was taken follows again. Labels that are added or taken away there change here too. Status, priority, dates,
   sprint and release belong to Kura.
 - An issue that is closed at GitHub is finished here, in the first `done` status that the rules for a member allow. `refused` says
-  why not, and there is no second try. One that is opened again there stays as it is here; `state` tells.
+  why not, and there is no second try. The history names it: `issue.updated` with the field `github_closed` and the address. One that
+  was closed as not planned gets the label "Not planned". One that is opened again there stays as it is here; `state` is `open` then and
+  `state_reason` `reopened`. One that was closed and opened again between two looks was never closed for Kura.
 - An issue that is deleted, moved or hidden at GitHub stays here (`gone`). DELETE `/issues/{issue}/github` ends following for one
-  issue, and so does moving it to another project while it is there.
+  issue, with the field `github_follows` in the history, and so does moving it to another project while it is there. One that comes back
+  from the trash or from another project catches up. Its address is a link of the issue in an export.
 - On a public repository, issues, comments and later texts of people without write rights wait for a look, those of bots
-  too. They are in no list, search, export, history, webhook or tool. GitBox has them, for signed-in people who can write to the
+  too, and those of everybody while GitHub does not say who may write. They are in no list, search, export, history, webhook or tool. GitBox has them, for signed-in people who can write to the
   project; a key gets 403 `session_required`.
 - `accept` takes the `revision` that was shown and answers 409 `stale` when the author changed the text since. `comments`
   names the ones that come along. A declined one can still be accepted. `duplicate` keeps the issue out and adds its
-  address to the one named. GitHub learns of none of this.
+  address to the one named. GitHub learns of none of this. 200 issues can wait at once. Of others only the number is kept, `more`
+  counts them, and they come when there is room.
 - `later` lists the issues of the project where a comment or a later text waits. They are decided about at the issue.
 
 ## Wiki

@@ -183,8 +183,8 @@ thing is renamed.
 | `git_change_issues` | (change_id, issue_id) PK, found_in (`title`, `branch`, `text`, `address`, `hand`), moves, moved (`opened`, `merged`), due (`opened`, `merged`: the movement that is still to come), refused, removed, created_by, created_at |
 | `release_changes` | (release_id, change_id) PK. Written once, when the release comes out |
 | `git_people` | (repo_id, external_id) PK, login, writes (whether they may write to the repository), checked_at |
-| `git_issues` | id, project_repo_id, external_id, number, url, place (`waiting`, `taken`, `declined`, `duplicate`), issue_id, duplicate_of, follows, title, body, revision, accepted_revision, title_from, text_from (`github`, `own`), author, author_external_id, bot, outside, labels (JSON), milestone, parent_number, state (`open`, `closed`), state_reason, closed_at, state_used, refused, gone (`deleted`, `moved`, `hidden`), gone_at, look, comments_read_at, decided_by, decided_at, changed_at, created_at; unique (project_repo_id, external_id) and issue_id |
-| `git_comments` | id, git_issue_id, external_id, url, place (`waiting`, `taken`, `declined`), comment_id, waiting_body, revision, author, author_external_id, bot, outside, decided_by, decided_at, changed_at, created_at; unique (git_issue_id, external_id) |
+| `git_issues` | id, project_repo_id, external_id, number, url, place (`coming`, `waiting`, `taken`, `declined`, `duplicate`), issue_id, duplicate_of, follows, title, body, revision, accepted_revision, title_from, text_from (`github`, `own`), author, author_external_id, bot, outside, labels (JSON), milestone, type_name, assignees (JSON), parent_number, parent_used, state (`open`, `closed`), state_reason, closed_at, state_used, refused, gone (`deleted`, `moved`, `hidden`), gone_at, look, comments_read_at, decided_by, decided_at, changed_at, created_at; unique (project_repo_id, external_id) and issue_id |
+| `git_comments` | id, git_issue_id, external_id, url, place (`waiting`, `taken`, `declined`), comment_id, waiting_body, digest, revision, author, author_external_id, bot, outside, decided_by, decided_at, changed_at, created_at; unique (git_issue_id, external_id) |
 
 - Nothing that was read is deleted when a repository is disconnected: `enabled` becomes false. Other projects can go on
   reading it, so `known_until` has the last `changed_at` of a pull request until then, and what changed later is not
@@ -213,7 +213,12 @@ thing is renamed.
   back. `title` and `body` are what GitHub has now, whoever wrote it.
 - `accepted_revision` is the title and text that the issue here has, or that a person decided about. A higher `revision` waits for a
   look when the author is `outside`, and is only offered otherwise.
-- `waiting_body` is a new comment, or a later text of one that was taken. It is null when nothing waits.
+- `coming` is an issue that a take-over still has to bring, so one that was broken off goes on. With `outside` it is one for which
+  there was no room among those that wait, and has no text.
+- `waiting_body` is a new comment, or a later text of one that was taken. It is null when nothing waits. `digest` is a hash of the
+  text at GitHub, by which a change is noticed.
+- `look` asks for an issue alone in the next round: it may be gone, or it was away here. `comments_read_at` is null while all of its
+  comments are still to be read.
 - `labels` and `state_used` are what was carried over last, so only what changed since is.
 - Texts of pull requests and commits are searched for keys of issues and never stored.
 - Access tokens of an app live for an hour, only in memory.

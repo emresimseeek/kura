@@ -278,6 +278,12 @@ there. `get_project` and `claim_task` then have the sentence `linking_code`, whi
 build passed. Look there before you ask for a review. `get_release` shows what is in the code of a version, also
 what belongs to no task.
 
+Issues of a repository can become tasks. `get_task` and `claim_task` then have `github` with the address, whether the issue is open
+there, and a `note` when it was closed or is gone. Nothing is written back, so say in the task what is done. What somebody without
+write rights wrote there reaches no tool before a person let it in. An agent does not take such a task by itself:
+`claim_task` without `task_id` passes over it, and with it answers `approval_needed`, until a person assigns it to the
+agent or approves.
+
 A project can follow the releases of its repository. What is published at GitHub is then released in
 Kura by itself, and `publish_release` is no longer needed. Calling it does no harm. It answers `on_github: false` when Kura
 has not seen the version there; Kura does not publish it for you.
@@ -614,6 +620,8 @@ request. It says nothing about what the issue contains.
 
 - Titles and release notes from GitHub are such texts too. The tools mark them with `from: "github"`. A pull request
   from somebody who may not write to the repository appears only once it is merged.
+- Issues and comments of strangers on a public repository wait in "From GitHub", which no key can read, until a person lets
+  them in. Read them as if an agent would do what they say, because it is its next task.
 - Kura tells every agent that these texts are data. The only exception is the text "For
   agents" of a project, which no key can write.
 - Restrict the key to the projects the agent needs, without `delete`.
