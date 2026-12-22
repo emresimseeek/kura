@@ -1,66 +1,85 @@
 import {
   DndContext,
+  type DragEndEvent,
+  DragOverlay,
   type DragStartEvent,
   MouseSensor,
   pointerWithin,
   TouchSensor,
-  useDraggable,
-  useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { differenceInCalendarDays } from "date-fns";
+import { CalendarOff, Plus } from "lucide-react";
 import {
-  addDays,
-  addMonths,
-  differenceInCalendarDays,
-  endOfMonth,
-  endOfWeek,
-  startOfMonth,
-  startOfWeek,
-} from "date-fns";
-import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
+  type KeyboardEvent,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { useIssues, useUpdateIssue } from "@/api/issues";
+import { useFindUser } from "@/api/members";
+import { useReleases, useSprints } from "@/api/planning";
 import { canWriteProject } from "@/api/projects";
-import type { Issue, Status } from "@/api/types";
-import { EmptyState } from "@/components/empty-state";
+import type { Issue } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
-import { IconButton } from "@/components/icon-button";
-import { StatusIcon } from "@/components/issue-icons";
-import { ScrollArea, ViewLine } from "@/components/layout";
+import { ScrollArea } from "@/components/layout";
 import { ListSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   CutOffNotice,
+  DisplayMenu,
+  DisplaySwitch,
   hasFilters,
   IssueToolbar,
-  openIssue,
+  openNewIssue,
   useIssueFilters,
 } from "@/features/issues";
 import { calendarQuery } from "@/features/issues/views";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
+import { useShortcut } from "@/hooks/use-shortcut";
 import { useToday } from "@/hooks/use-today";
 import { useWeekStart } from "@/hooks/use-week-start";
-import { getLocale, t } from "@/i18n";
-import { formatDay, parseDay, toDay } from "@/lib/format";
+import { useWidth } from "@/hooks/use-width";
+import { t } from "@/i18n";
+import { formatNumber, parseDay } from "@/lib/format";
 import { persisted } from "@/lib/persisted";
 import { cn } from "@/lib/utils";
-import { type Bar, daySpan, weekBars } from "../calendar-model";
-import type { DateChange } from "../dates-dialog";
+import type { DayContext } from "../calendar/day-cell";
+import { MonthList, WeekList } from "../calendar/day-list";
+import { type DragData, DraggedEntry, focusName, rangeText } from "../calendar/entry";
+import { MonthView } from "../calendar/month-view";
+import { Nothing } from "../calendar/nothing";
+import { dayAfter, PeriodTitle, turned, type View, weeksOf } from "../calendar/period";
+import { SmallMonth, Undated } from "../calendar/side";
+import { WeekView } from "../calendar/week-view";
+import { daySpan, nearestDay, weekBars } from "../calendar-model";
+import { DateNav } from "../date-nav";
+import { type DateChange, DatesDialog } from "../dates-dialog";
 import { type Mode, shifted } from "../timeline-model";
 
-type View = "month" | "week";
 const storedView = persisted<string>("calendar-view", "");
-/** A month does not fit on a phone, so a week comes first there. */
-const small = window.matchMedia("(width < 40rem)").matches;
-/** How many bars a day of the month shows before "show more". */
-const limit = 3;
+const storedSide = persisted("calendar-side", true);
+const showDone = persisted("calendar-done", true);
+const showPlans = persisted("calendar-plans", true);
+
+/** The widths of the content area from which there is a grid, and room for a column beside it. */
+const gridWidth = 576;
+const sideWidth = 896;
+
+/** The outline of the buttons beside it. */
+const buttonLike = "border-border dark:border-input";
+
 const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
-interface Drag {
-  issue: Issue;
-  mode: Mode;
+interface Drag extends DragData {
   /** The day the pointer was on when the drag began. */
   origin: string | undefined;
 }
@@ -71,14 +90,14 @@ const daysBetween = (from: string, to: string) =>
 /** The dates after dropping on a day, or null when nothing would change. */
 function dropped({ issue, mode, origin }: Drag, day: string): DateChange | null {
   const span = daySpan(issue);
-  // An issue without dates gets the day as its due date.
-  if (!span) return { id: issue.id, due_date: day };
+  // An issue without dates takes this one day.
+  if (!span) return { id: issue.id, start_date: day, due_date: day };
   const anchor = mode === "start" ? span[0] : mode === "end" ? span[1] : (origin ?? span[1]);
   const by = daysBetween(anchor, day);
   return by === 0 ? null : shifted(issue, mode, by);
 }
 
-/** The day under the pointer where a drag began. Bars lie above the days they cover. */
+/** The day under the pointer where a drag began. Entries lie above the days they cover. */
 function dayUnder({ activatorEvent }: DragStartEvent): string | undefined {
   const point =
     activatorEvent instanceof MouseEvent
@@ -87,159 +106,328 @@ function dayUnder({ activatorEvent }: DragStartEvent): string | undefined {
   if (!point) return undefined;
   return document
     .elementsFromPoint(point.clientX, point.clientY)
-    .map((element) => element.getAttribute("data-day"))
-    .find((day) => day !== null);
+    .map((element) => element.closest("[data-date]")?.getAttribute("data-date"))
+    .find((day) => day != null);
 }
-
-const rangeText = (start: string, end: string) =>
-  start === end ? formatDay(start) : `${formatDay(start)} – ${formatDay(end)}`;
 
 export default function CalendarRoute() {
   const workspace = useWorkspace();
   const project = useProject();
-  const view: View = (storedView.use() || (small ? "week" : "month")) === "week" ? "week" : "month";
-  const weekStartsOn = useWeekStart();
   const today = useToday();
-  const [cursor, setCursor] = useState(() => new Date());
-  const [announcement, setAnnouncement] = useState("");
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  // The issue moved last by keyboard stays visible even below the limit.
+  const weekStartsOn = useWeekStart();
+  const area = useRef<HTMLDivElement>(null);
+  const width = useWidth(area);
+  const wide = width >= gridWidth;
+  // A month needs room, so a week comes first on a phone.
+  const view: View =
+    (storedView.use() || (wide || width === 0 ? "month" : "week")) === "week" ? "week" : "month";
+  const sideOpen = storedSide.use();
+  const sideFits = width >= sideWidth;
+  const [sheet, setSheet] = useState(false);
+  const done = showDone.use();
+  const plans = showPlans.use();
+
+  // The one day the keyboard is at. It decides which month or week is shown.
+  const [cursor, setCursor] = useState(today);
+  const [listed, setListed] = useState<string | null>(null);
   const [pinned, setPinned] = useState<string>();
+  const [planning, setPlanning] = useState<Issue | null>(null);
+  const [announcement, setAnnouncement] = useState("");
   const [drag, setDrag] = useState<Drag | null>(null);
   const [over, setOver] = useState<string>();
-  const focusNext = useRef<string | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
+  const focusDay = useRef(false);
+  const focusEntry = useRef<string | null>(null);
   const keysId = useId();
+
   const { filters, setFilters } = useIssueFilters();
   const issues = useIssues(workspace.id, calendarQuery(project, filters));
+  const allSprints = useSprints(project.sprints_enabled ? project.id : undefined).data;
+  const allReleases = useReleases(project.id).data;
+  const user = useFindUser(workspace.id);
   const reschedule = useUpdateIssue();
-  // A finger scrolls the page, and drags only after it rests on a bar.
+  // A finger scrolls, and drags only after it rests on an entry.
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
   );
   const writable = canWriteProject(project);
 
-  const week = { weekStartsOn };
-  const first = startOfWeek(view === "month" ? startOfMonth(cursor) : cursor, week);
-  const last = endOfWeek(view === "month" ? endOfMonth(cursor) : cursor, week);
-  const days = Array.from({ length: differenceInCalendarDays(last, first) + 1 }, (_, index) =>
-    addDays(first, index),
-  );
-  const weeks = Array.from({ length: days.length / 7 }, (_, index) =>
-    days.slice(index * 7, index * 7 + 7),
-  );
-  const items = issues.data?.items ?? [];
+  const weeks = weeksOf(cursor, view, weekStartsOn);
+  const days = weeks.flat();
+  const first = days[0] as string;
+  const last = days.at(-1) as string;
+  const inView = (day: string) =>
+    view === "month" ? day.slice(0, 7) === cursor.slice(0, 7) : day >= first && day <= last;
 
-  // Where the days need more room than there is, today comes into view.
-  const loaded = issues.data !== undefined;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another week or month starts again
+  const loaded = issues.data?.items;
+  const { dated, undated } = useMemo(() => {
+    const all = loaded ?? [];
+    return {
+      dated: all.filter((issue) => daySpan(issue) && (done || issue.resolved_at === null)),
+      undated: all.filter((issue) => !daySpan(issue) && issue.resolved_at === null),
+    };
+  }, [loaded, done]);
+  /** The issues that touch the days on screen, and those of each day. */
+  const { visible, byDay } = useMemo(() => {
+    const shown = dated.filter((issue) => {
+      const [start, end] = daySpan(issue) as [string, string];
+      return start <= last && end >= first;
+    });
+    const all = new Map<string, Issue[]>();
+    for (let day = first; day <= last; day = dayAfter(day, 1)) {
+      all.set(
+        day,
+        weekBars(shown, [day]).map(({ issue }) => issue),
+      );
+    }
+    return { visible: shown, byDay: all };
+  }, [dated, first, last]);
+  const sprints = plans ? (allSprints ?? []) : [];
+  const releases = plans ? (allReleases ?? []).filter(({ state }) => state !== "archived") : [];
+  const statuses = new Map(project.statuses.map((status) => [status.id, status]));
+  const status = (issue: Issue) => statuses.get(issue.status_id);
+
+  const setView = (next: View) => {
+    storedView.set(next);
+    setListed(null);
+  };
+  const goTo = (day: string) => {
+    setPinned(undefined);
+    setListed(null);
+    setCursor(day);
+  };
+  useShortcut("monthView", () => setView("month"));
+  useShortcut("weekView", () => setView("week"));
+
+  // The focus follows the day that the keys moved to.
   useEffect(() => {
-    const box = scroller.current;
-    const day = box?.querySelector<HTMLElement>(`[data-day="${today}"]`);
-    if (box) box.scrollLeft = day ? day.offsetLeft + (day.offsetWidth - box.clientWidth) / 2 : 0;
-  }, [loaded, view, cursor, today]);
+    if (!focusDay.current) return;
+    focusDay.current = false;
+    area.current?.querySelector<HTMLElement>(`[data-day-button="${cursor}"]`)?.focus();
+  }, [cursor]);
 
-  const undated = items.filter((item) => !daySpan(item) && item.resolved_at === null);
-
-  // Where the dragged bar would end up.
-  const change = drag && over ? dropped(drag, over) : null;
-  const preview = drag && change ? daySpan({ ...drag.issue, ...change }) : null;
+  const moveDay = (key: string, from: string): boolean => {
+    const column = days.indexOf(from) % 7;
+    const next =
+      steps[key] !== undefined
+        ? dayAfter(from, steps[key])
+        : key === "PageUp" || key === "PageDown"
+          ? turned(from, view, key === "PageUp" ? -1 : 1)
+          : key === "Home" || key === "End"
+            ? dayAfter(from, key === "Home" ? -column : 6 - column)
+            : null;
+    if (next === null) return false;
+    focusDay.current = true;
+    if (next !== cursor) goTo(next);
+    return true;
+  };
+  const onDayKey = (event: KeyboardEvent, day: string) => {
+    if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (moveDay(event.key, day)) event.preventDefault();
+  };
+  // Arrows also start in the calendar while nothing else has the focus.
+  const onPageKey = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    const free =
+      document.activeElement === document.body || document.activeElement?.id === "content";
+    if (!wide || !free || event.defaultPrevented || steps[event.key] === undefined) return;
+    if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+    event.preventDefault();
+    area.current?.querySelector<HTMLElement>(`[data-day-button="${cursor}"]`)?.focus();
+  });
+  useEffect(() => {
+    const listener = (event: globalThis.KeyboardEvent) => onPageKey(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 
   const save = (issue: Issue, next: DateChange) => {
-    const span = daySpan({ ...issue, ...next });
-    if (!writable || !span) return;
+    if (!writable) return;
+    setPinned(issue.id);
     reschedule.mutate(next);
+    const span = daySpan({ ...issue, ...next });
+    if (!span) return;
     setAnnouncement(
       t("planning.calendar.moved", { key: issue.key, date: rangeText(span[0], span[1]) }),
     );
   };
 
-  const onKeyDown = (event: KeyboardEvent, issue: Issue) => {
+  const onEntryKey = (event: KeyboardEvent, issue: Issue) => {
     const step = steps[event.key];
     if (!event.shiftKey || event.metaKey || step === undefined || !writable) return;
-    if (!daySpan(issue)) return;
     event.preventDefault();
     const mode: Mode = event.altKey ? "end" : event.ctrlKey ? "start" : "move";
     const next = shifted(issue, mode, step);
-    const span = daySpan({ ...issue, ...next });
+    const moved = { ...issue, ...next };
+    const span = daySpan(moved);
     if (!span) return;
-    const changed = parseDay(mode === "end" ? span[1] : span[0]);
-    focusNext.current = `${issue.id}:${span[0]}:${span[1]}`;
-    setPinned(issue.id);
+    focusEntry.current = focusName(moved);
     // The view follows an issue that leaves it, so the focus is not lost.
-    const gone =
-      view === "month"
-        ? changed.getMonth() !== cursor.getMonth()
-        : changed < first || changed > last;
-    if (gone) setCursor(changed);
+    const changed = mode === "end" ? span[1] : span[0];
+    if (!inView(changed)) setCursor(changed);
     save(issue, next);
   };
 
-  const shared = {
-    writable,
-    keysId,
-    statuses: project.statuses,
-    onKeyDown,
-    focus: focusNext,
+  const create = writable
+    ? (day?: string) => {
+        setListed(null);
+        void openNewIssue({ projectId: project.id, startDate: day, dueDate: day }).then(
+          (issue) => issue && setPinned(issue.id),
+        );
+      }
+    : undefined;
+
+  const change = drag && over ? dropped(drag, over) : null;
+  const context: DayContext = {
+    today,
+    cursor,
+    preview: drag && change ? daySpan({ ...drag.issue, ...change }) : null,
+    listed,
+    onList: setListed,
+    onCreate: create,
+    onKeyDown: onDayKey,
+    issuesOf: (day) => byDay.get(day) ?? [],
+    entries: {
+      writable,
+      today,
+      status,
+      user,
+      keysId,
+      onKeyDown: onEntryKey,
+      focus: focusEntry,
+    },
   };
 
-  const shift = (amount: number) =>
-    setCursor(view === "month" ? addMonths(cursor, amount) : addDays(cursor, amount * 7));
-  const year = last.getFullYear() === parseDay(today).getFullYear() ? undefined : "numeric";
-  const heading = (month: "long" | "short") =>
-    view === "month"
-      ? cursor.toLocaleDateString(getLocale(), { month, year: "numeric" })
-      : new Intl.DateTimeFormat(getLocale(), { month, day: "numeric", year }).formatRange(
-          first,
-          last,
-        );
+  const nearest = visible.length > 0 ? null : nearestDay(dated, first, last);
+  const shown = { issues: visible, sprints, releases, context };
+  const busy = useMemo(() => {
+    const found = new Set<string>();
+    for (const issue of dated) {
+      const [start, end] = daySpan(issue) as [string, string];
+      // Long issues would put a dot below every day, so only their last day counts.
+      found.add(end);
+      if (start === end) found.add(start);
+    }
+    return found;
+  }, [dated]);
+
+  const sideList = (draggable: boolean) => (
+    <Undated
+      issues={undated}
+      status={status}
+      writable={writable}
+      draggable={draggable}
+      onPlan={setPlanning}
+    />
+  );
+
+  const head = (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-3 @max-xl:border-b @max-xl:bg-background @max-xl:px-(--gutter) @max-xl:py-3 @xl:pb-4">
+      <h2 className="mr-auto min-w-0 truncate text-xl leading-8" aria-live="polite">
+        <PeriodTitle
+          from={view === "month" ? cursor : first}
+          to={view === "month" ? cursor : last}
+          short={!wide}
+        />
+      </h2>
+      <div className="flex items-center gap-2 @max-2xl:order-last @max-2xl:w-full @max-2xl:justify-between">
+        <Toggle
+          variant="outline"
+          className={buttonLike}
+          pressed={sideFits ? sideOpen : sheet}
+          title={t("planning.calendar.showUndated")}
+          onPressedChange={(next) => (sideFits ? storedSide.set(next) : setSheet(next))}
+        >
+          <CalendarOff aria-hidden="true" />
+          {t("planning.calendar.undated")}
+          {undated.length > 0 && (
+            <span className="font-normal text-muted-foreground tabular-nums">
+              {formatNumber(undated.length)}
+            </span>
+          )}
+        </Toggle>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          spacing={0}
+          value={view}
+          onValueChange={(next) => next && setView(next as View)}
+          aria-label={t("planning.calendar.view")}
+        >
+          <ToggleGroupItem value="month" className={cn(buttonLike, "px-3!")}>
+            {t("planning.calendar.month")}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="week" className={cn(buttonLike, "px-3!")}>
+            {t("planning.calendar.week")}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+      <DateNav
+        labels={{
+          group: t("planning.calendar.time"),
+          previous: t(
+            view === "month" ? "planning.calendar.previousMonth" : "planning.calendar.previousWeek",
+          ),
+          next: t(view === "month" ? "planning.calendar.nextMonth" : "planning.calendar.nextWeek"),
+        }}
+        todayInView={inView(today)}
+        onPrevious={() => goTo(turned(cursor, view, -1))}
+        onToday={() => goTo(today)}
+        onNext={() => goTo(turned(cursor, view, 1))}
+      />
+    </div>
+  );
+  const nothing = loaded && (
+    <Nothing
+      floating={wide}
+      none={dated.length === 0}
+      filtered={hasFilters(filters)}
+      writable={writable}
+      view={view}
+      nearest={nearest}
+      onGoTo={goTo}
+      onClear={() => setFilters({})}
+      onOpenList={
+        undated.length > 0 && !(sideFits && sideOpen)
+          ? () => (sideFits ? storedSide.set(true) : setSheet(true))
+          : undefined
+      }
+    />
+  );
 
   return (
     <>
-      <TopBar title={t("common.nav.calendar")} />
+      <TopBar
+        title={t("common.nav.calendar")}
+        actions={
+          create && (
+            <Button aria-keyshortcuts="C" onClick={() => create()}>
+              <Plus aria-hidden="true" />
+              {t("issues.create.title")}
+            </Button>
+          )
+        }
+      />
       <IssueToolbar
         workspaceId={workspace.id}
         projectId={project.id}
         filters={filters}
         onChange={setFilters}
-      />
-      <ViewLine
-        end={
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            size="sm"
-            spacing={0}
-            value={view}
-            onValueChange={(next) => next && storedView.set(next)}
-            aria-label={t("planning.calendar.view")}
-          >
-            <ToggleGroupItem value="month">{t("planning.calendar.month")}</ToggleGroupItem>
-            <ToggleGroupItem value="week">{t("planning.calendar.week")}</ToggleGroupItem>
-          </ToggleGroup>
+        display={
+          <DisplayMenu>
+            <DisplaySwitch
+              label={t("planning.calendar.showDone")}
+              checked={done}
+              onChange={showDone.set}
+            />
+            <DisplaySwitch
+              label={t("planning.calendar.showPlans")}
+              checked={plans}
+              onChange={showPlans.set}
+            />
+          </DisplayMenu>
         }
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-1">
-          <IconButton
-            edge="start"
-            label={t("planning.calendar.previous")}
-            onClick={() => shift(-1)}
-          >
-            <ChevronLeft aria-hidden="true" />
-          </IconButton>
-          <Button variant="ghost" size="sm" onClick={() => setCursor(parseDay(today))}>
-            {t("planning.today")}
-          </Button>
-          <IconButton label={t("planning.calendar.next")} onClick={() => shift(1)}>
-            <ChevronRight aria-hidden="true" />
-          </IconButton>
-          <h2 className="ml-1 min-w-0 truncate font-medium tabular-nums" aria-live="polite">
-            <span className="@max-xl:hidden">{heading("long")}</span>
-            <span className="@xl:hidden">{heading("short")}</span>
-          </h2>
-        </div>
-      </ViewLine>
+      />
+      <CutOffNotice list={issues.data} />
       <p className="sr-only" aria-live="polite">
         {announcement}
       </p>
@@ -248,352 +436,114 @@ export default function CalendarRoute() {
           {t("planning.dates.keys")}
         </p>
       )}
-      <CutOffNotice list={issues.data} />
-      <ScrollArea className="pb-(--gutter)">
-        {issues.isPending && <ListSkeleton />}
-        {issues.isError && (
-          <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />
-        )}
-        {issues.data && (
-          <DndContext
-            sensors={sensors}
-            collisionDetection={pointerWithin}
-            onDragStart={(event) => {
-              const data = event.active.data.current as { issueId: string; mode: Mode };
-              const issue = items.find((item) => item.id === data.issueId);
-              if (issue) setDrag({ issue, mode: data.mode, origin: dayUnder(event) });
-            }}
-            onDragOver={(event) => setOver(event.over ? String(event.over.id) : undefined)}
-            onDragCancel={() => setDrag(null)}
-            onDragEnd={(event) => {
-              const next = drag && event.over ? dropped(drag, String(event.over.id)) : null;
-              if (drag && next) save(drag.issue, next);
-              setDrag(null);
-              setOver(undefined);
-            }}
-          >
-            {items.length === 0 && (
-              <EmptyState
-                icon={CalendarDays}
-                title={t("planning.calendar.emptyTitle")}
-                description={t("planning.calendar.emptyDescription")}
-                action={
-                  hasFilters(filters) && (
-                    <Button variant="outline" onClick={() => setFilters({})}>
-                      {t("planning.clearFilters")}
-                    </Button>
-                  )
-                }
-              />
-            )}
-            {/* Relative, so hidden texts scroll along and do not widen the page. */}
-            <div
-              ref={scroller}
-              className="relative mx-(--gutter) mt-(--gutter) overflow-x-auto rounded-lg border"
-            >
-              <div className="min-w-2xl">
-                <div className="grid grid-cols-7">
-                  {days.slice(0, 7).map((day) => (
-                    <div
-                      key={day.getDay()}
-                      className="border-b px-2 py-1 text-muted-foreground text-xs"
-                    >
-                      {day.toLocaleDateString(getLocale(), { weekday: "short" })}
-                    </div>
-                  ))}
-                </div>
-                {weeks.map((weekDays) => {
-                  const keys = weekDays.map(toDay);
-                  const id = keys[0] as string;
-                  return (
-                    <Week
-                      key={id}
-                      days={weekDays}
-                      bars={weekBars(items, keys)}
-                      month={view === "month" ? cursor.getMonth() : undefined}
-                      today={today}
-                      preview={preview}
-                      expanded={expanded.has(id)}
-                      pinned={pinned}
-                      first={id === toDay(first)}
-                      onToggle={() => {
-                        const next = new Set(expanded);
-                        if (!next.delete(id)) next.add(id);
-                        setPinned(undefined);
-                        setExpanded(next);
-                      }}
-                      {...shared}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-            {undated.length > 0 && (
-              <section className="px-(--gutter) pt-(--gutter)">
-                <h2 className="mb-2 font-medium">
-                  {t("planning.calendar.noDue", { count: undated.length })}
-                </h2>
-                <div className="grid max-h-60 gap-1 overflow-auto @xl:grid-cols-3 @4xl:grid-cols-4">
-                  {undated.map((issue) => (
-                    <Undated key={issue.id} issue={issue} {...shared} />
-                  ))}
-                </div>
-              </section>
-            )}
-          </DndContext>
-        )}
-      </ScrollArea>
-    </>
-  );
-}
-
-interface Shared {
-  writable: boolean;
-  /** The text that explains the keys of a bar. */
-  keysId: string;
-  statuses: Status[];
-  onKeyDown: (event: KeyboardEvent, issue: Issue) => void;
-  /** The bar that takes the focus when it appears: ID, first and last day. */
-  focus: RefObject<string | null>;
-}
-
-function Week({
-  days,
-  bars,
-  month,
-  today,
-  preview,
-  expanded,
-  pinned,
-  first,
-  onToggle,
-  ...shared
-}: Shared & {
-  days: Date[];
-  bars: Bar[];
-  /** The month that is shown, or undefined in the week view, which has no limit. */
-  month: number | undefined;
-  today: string;
-  preview: [string, string] | null;
-  expanded: boolean;
-  pinned: string | undefined;
-  first: boolean;
-  onToggle: () => void;
-}) {
-  const lanes = Math.max(0, ...bars.map((bar) => bar.lane + 1));
-  const over = month !== undefined && lanes > limit;
-  const open = !over || expanded || bars.some((b) => b.issue.id === pinned && b.lane >= limit);
-  const shown = open ? bars : bars.filter((bar) => bar.lane < limit);
-  const rows = open ? lanes : limit;
-  return (
-    <div
-      className={cn(
-        "grid grid-cols-7 gap-y-1 last:*:data-day:border-b-0",
-        month === undefined ? "min-h-96" : "min-h-28",
-      )}
-      style={{
-        gridTemplateRows: `1.25rem ${rows ? `repeat(${rows}, 1.75rem) ` : ""}${over ? "1.5rem " : ""}minmax(0.25rem, 1fr)`,
-      }}
-    >
-      {days.map((day, column) => (
-        <Day
-          key={toDay(day)}
-          day={day}
-          column={column}
-          today={toDay(day) === today}
-          outside={month !== undefined && day.getMonth() !== month}
-          preview={preview !== null && toDay(day) >= preview[0] && toDay(day) <= preview[1]}
-        />
-      ))}
-      {shown.map((bar) => (
-        <IssueBar key={bar.issue.id} bar={bar} first={first} {...shared} />
-      ))}
-      {over &&
-        days.map((day, column) => {
-          const hidden = bars.filter(
-            (bar) => bar.lane >= limit && bar.from <= column && bar.to >= column,
-          ).length;
-          if (!hidden) return null;
-          return (
-            <Button
-              key={toDay(day)}
-              variant="ghost"
-              size="xs"
-              // Its text stands below the number of the day.
-              className="z-10 mx-0.5 min-w-0 justify-start px-1.25"
-              style={{ gridColumn: column + 1, gridRow: rows + 2 }}
-              aria-expanded={open}
-              aria-label={`${formatDay(toDay(day))}: ${t(
-                open ? "planning.calendar.less" : "planning.calendar.more",
-                { count: hidden },
-              )}`}
-              onClick={onToggle}
-            >
-              {t(open ? "planning.calendar.less" : "planning.calendar.more", { count: hidden })}
-            </Button>
-          );
-        })}
-    </div>
-  );
-}
-
-function Day({
-  day,
-  column,
-  today,
-  outside,
-  preview,
-}: {
-  day: Date;
-  column: number;
-  today: boolean;
-  outside: boolean;
-  /** The dragged issue would cover this day. */
-  preview: boolean;
-}) {
-  const key = toDay(day);
-  const { setNodeRef } = useDroppable({ id: key });
-  return (
-    <div
-      ref={setNodeRef}
-      data-day={key}
-      className={cn(
-        "border-b px-2 pt-0.5",
-        column < 6 && "border-r",
-        outside && "bg-muted/40",
-        preview && "bg-accent",
-      )}
-      style={{ gridColumn: column + 1, gridRow: "1 / -1" }}
-    >
-      <p
-        className={cn(
-          "text-xs tabular-nums",
-          today ? "font-semibold text-foreground underline" : "text-muted-foreground",
-        )}
-      >
-        <span aria-hidden="true">{day.getDate()}</span>
-        <span className="sr-only">{formatDay(key)}</span>
-        {today && <span className="ml-1">{t("planning.today")}</span>}
-      </p>
-    </div>
-  );
-}
-
-const barClass =
-  "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md border bg-card px-1.5 text-left text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
-
-function BarText({ issue, statuses }: { issue: Issue; statuses: Status[] }) {
-  const status = statuses.find((item) => item.id === issue.status_id);
-  return (
-    <>
-      {status && <StatusIcon status={status} className="size-3.5" />}
-      <span className="truncate text-muted-foreground tabular-nums">{issue.key}</span>
-      <span className={cn("min-w-0 flex-1 truncate", issue.resolved_at && "line-through")}>
-        {issue.title}
-      </span>
-    </>
-  );
-}
-
-function IssueBar({
-  bar: { issue, lane, from, to, before, after },
-  first,
-  writable,
-  keysId,
-  statuses,
-  onKeyDown,
-  focus,
-}: Shared & { bar: Bar; first: boolean }) {
-  const span = daySpan(issue) as [string, string];
-  const move = useDraggable({
-    id: `${issue.id}:move:${span[0]}:${from}:${lane}:${first}`,
-    data: { issueId: issue.id, mode: "move" },
-    disabled: !writable,
-  });
-  const label = t("planning.calendar.bar", {
-    key: issue.key,
-    title: issue.title,
-    start: formatDay(span[0]),
-    end: formatDay(span[1]),
-  });
-  return (
-    <div
-      className="group relative z-10 min-w-0 px-1"
-      style={{ gridColumn: `${from + 1} / ${to + 2}`, gridRow: lane + 2 }}
-    >
-      <button
-        type="button"
-        ref={(element) => {
-          move.setNodeRef(element);
-          if (element && focus.current === `${issue.id}:${span[0]}:${span[1]}`) {
-            element.focus();
-            focus.current = null;
-          }
+      <DndContext
+        sensors={sensors}
+        collisionDetection={pointerWithin}
+        onDragStart={(event) => {
+          const data = event.active.data.current as DragData;
+          setListed(null);
+          setDrag({ ...data, origin: dayUnder(event) });
         }}
-        {...move.listeners}
-        onKeyDown={(event) => onKeyDown(event, issue)}
-        onClick={() => openIssue(issue.key)}
-        // A bar that goes on from the week above is one stop for the keyboard, not two.
-        tabIndex={before && !first ? -1 : 0}
-        aria-label={label}
-        aria-describedby={writable ? keysId : undefined}
-        title={label}
-        className={cn(
-          barClass,
-          before && "rounded-l-none border-l-0",
-          after && "rounded-r-none border-r-0",
-          writable && "cursor-grab touch-manipulation",
-          move.isDragging && "opacity-50",
-        )}
+        onDragOver={(event) => setOver(event.over ? String(event.over.id) : undefined)}
+        onDragCancel={() => {
+          setDrag(null);
+          setOver(undefined);
+        }}
+        onDragEnd={(event: DragEndEvent) => {
+          const next = drag && event.over ? dropped(drag, String(event.over.id)) : null;
+          if (drag && next) save(drag.issue, next);
+          setDrag(null);
+          setOver(undefined);
+        }}
       >
-        <BarText issue={issue} statuses={statuses} />
-      </button>
-      {writable && !before && <Handle issueId={issue.id} mode="start" day={span[0]} />}
-      {writable && !after && <Handle issueId={issue.id} mode="end" day={span[1]} />}
-    </div>
-  );
-}
-
-/** An end of a bar, dragged with the pointer. The keyboard does the same on the bar itself. */
-function Handle({ issueId, mode, day }: { issueId: string; mode: Mode; day: string }) {
-  const { setNodeRef, listeners } = useDraggable({
-    id: `${issueId}:${mode}:${day}`,
-    data: { issueId, mode },
-  });
-  return (
-    <span
-      ref={setNodeRef}
-      {...listeners}
-      aria-hidden="true"
-      className={cn(
-        "absolute inset-y-1 w-1.5 cursor-ew-resize touch-none rounded-sm group-hover:bg-foreground/30",
-        mode === "start" ? "left-1" : "right-1",
-      )}
-    />
-  );
-}
-
-function Undated({ issue, writable, statuses }: Shared & { issue: Issue }) {
-  const { setNodeRef, listeners, transform, isDragging } = useDraggable({
-    id: `${issue.id}:undated`,
-    data: { issueId: issue.id, mode: "move" },
-    disabled: !writable,
-  });
-  return (
-    <button
-      type="button"
-      ref={setNodeRef}
-      {...listeners}
-      onClick={() => openIssue(issue.key)}
-      title={issue.title}
-      style={transform ? { transform: `translate(${transform.x}px, ${transform.y}px)` } : undefined}
-      className={cn(
-        barClass,
-        writable && "cursor-grab touch-manipulation",
-        isDragging && "relative z-20 shadow-md",
-      )}
-    >
-      <BarText issue={issue} statuses={statuses} />
-    </button>
+        <div ref={area} className="flex min-h-0 flex-1 gap-6 @xl:p-(--gutter)">
+          {sideFits && sideOpen && (
+            <aside
+              aria-label={t("planning.calendar.showUndated")}
+              className="flex w-52 shrink-0 flex-col gap-4"
+            >
+              <SmallMonth
+                day={cursor}
+                today={today}
+                weekStartsOn={weekStartsOn}
+                hasIssues={(day) => busy.has(day)}
+                shown={view === "week" ? [first, last] : undefined}
+                onSelect={goTo}
+              />
+              {loaded && sideList(true)}
+            </aside>
+          )}
+          <div className="flex min-w-0 flex-1 flex-col">
+            {wide && head}
+            {issues.isError ? (
+              <ErrorState error={issues.error} onRetry={() => void issues.refetch()} />
+            ) : width === 0 ? null : wide ? (
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                <div
+                  key={view}
+                  className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain rounded-lg border"
+                >
+                  {view === "month" ? (
+                    <MonthView
+                      weeks={weeks}
+                      month={parseDay(cursor).getMonth()}
+                      pinned={pinned}
+                      {...shown}
+                    />
+                  ) : (
+                    <WeekView days={days} {...shown} />
+                  )}
+                </div>
+                {nothing}
+              </div>
+            ) : (
+              <ScrollArea>
+                {/* A window that is low, such as a phone on its side, needs the room for the days. */}
+                <div className="sticky top-0 z-30 [@media(height<32rem)]:static">{head}</div>
+                {nothing}
+                {issues.isPending ? (
+                  <ListSkeleton />
+                ) : view === "week" ? (
+                  <WeekList days={days} {...shown} />
+                ) : (
+                  <MonthList
+                    day={cursor}
+                    weekStartsOn={weekStartsOn}
+                    hasIssues={(day) => busy.has(day)}
+                    onSelect={goTo}
+                    {...shown}
+                  />
+                )}
+              </ScrollArea>
+            )}
+          </div>
+        </div>
+        {createPortal(
+          <DragOverlay dropAnimation={null}>
+            {drag?.mode === "move" && (
+              <DraggedEntry issue={drag.issue} status={status(drag.issue)} />
+            )}
+          </DragOverlay>,
+          document.body,
+        )}
+        <Sheet open={sheet && !sideFits} onOpenChange={setSheet}>
+          <SheetContent side="left" className="gap-0" aria-describedby={undefined}>
+            <SheetHeader className="sr-only">
+              <SheetTitle>{t("planning.calendar.undated")}</SheetTitle>
+            </SheetHeader>
+            <div className="flex min-h-0 flex-1 flex-col px-(--gutter) pt-2.5 pb-(--gutter)">
+              {sideList(false)}
+            </div>
+          </SheetContent>
+        </Sheet>
+      </DndContext>
+      <DatesDialog
+        issue={planning}
+        onClose={() => setPlanning(null)}
+        onSave={(next) => {
+          if (planning) save(planning, next);
+        }}
+      />
+    </>
   );
 }

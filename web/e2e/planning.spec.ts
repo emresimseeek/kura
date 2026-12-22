@@ -233,7 +233,7 @@ test("changes how long an issue takes by the ends of its bar", async ({ page, ap
   /** Takes the bar a few pixels from its left or right edge and drops it on a day. */
   const pull = async (end: "left" | "right", target: string) => {
     const from = await bar.boundingBox();
-    const to = await page.locator(`[data-day="${target}"]`).boundingBox();
+    const to = await page.locator(`[data-date="${target}"]`).boundingBox();
     if (!from || !to) throw new Error("The calendar is not visible");
     const x = end === "left" ? from.x + 3 : from.x + from.width - 3;
     const y = from.y + from.height / 2;
@@ -253,6 +253,32 @@ test("changes how long an issue takes by the ends of its bar", async ({ page, ap
   await pull("right", day(3));
   await expect.poll(dates).toMatchObject({ start_date: day(4), due_date: day(4) });
   await expect(page).toHaveURL(view(project, "calendar"));
+});
+
+test("plans an issue without a date by dropping it on a day", async ({ page, api }) => {
+  const project = await api.createProject();
+  const { id } = await api.createIssue(project, "Order new cups");
+  const day = `${new Date().toISOString().slice(0, 8)}15`;
+  await page.goto(view(project, "calendar"));
+  await expect(page.getByText("No issue has a date yet")).toBeVisible();
+  const row = await page
+    .getByRole("list", { name: "No date" })
+    .getByRole("button", { name: /Order new cups/ })
+    .boundingBox();
+  const to = await page.locator(`[data-date="${day}"]`).boundingBox();
+  if (!row || !to) throw new Error("The calendar is not visible");
+  await page.mouse.move(row.x + 40, row.y + row.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(row.x + 60, row.y + row.height / 2, { steps: 3 });
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect
+    .poll(() => api.get(`/issues/${id}`))
+    .toMatchObject({ start_date: day, due_date: day });
+  await expect(page.getByRole("button", { name: /Order new cups/ })).toBeVisible();
+  // A click on the free part of a day opens the form with that day.
+  await page.locator(`[data-day-button="${day}"]`).click({ position: { x: 60, y: 90 } });
+  await expect(page.getByRole("dialog", { name: "New issue" })).toBeVisible();
 });
 
 test("shows finished issues on the timeline only when asked", async ({ page, api }) => {

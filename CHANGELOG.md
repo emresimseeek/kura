@@ -32,6 +32,10 @@ All notable changes are listed here. The format follows
 - The content stands as a panel beside the sidebar. The window itself never scrolls: toolbars, tabs
   and the header and buttons of dialogs stay, and only the lists and texts between them move.
 - An open issue is a panel of its own beside the list on wide windows.
+- The calendar fills the window and shows as many issues on a day as fit, the others in a list of
+  the day. It has a small month to jump with, a list of issues without a date to drag onto a day,
+  sprints and releases above their days, and a click on a day creates an issue there. Arrows, T, M
+  and W work in it. On a phone the week is a list by day and the month shows one day below it.
 
 ## [1.1.0] - 2026-12-22
 

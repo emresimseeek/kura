@@ -61,6 +61,10 @@ const catalog = {
   moveRight: { keys: "shift+right", group: "issues" },
 
   showToday: { keys: "t", group: "dates" },
+  monthView: { keys: "m", group: "dates" },
+  weekView: { keys: "w", group: "dates" },
+  // The days of the calendar answer this one.
+  otherDay: { keys: "arrows", group: "dates" },
   // The bars of the calendar and the timeline answer these.
   moveDates: { keys: "shift+arrows", group: "dates" },
   moveDue: { keys: "alt+shift+arrows", group: "dates" },

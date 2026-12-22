@@ -94,6 +94,9 @@ export function findOffEdges(): string[] {
       if (node.matches(".rich-text")) {
         // Lists, quotes and tables inside a text have edges of their own.
         into.push(...see(element, rect, "text", true));
+      } else if (node.matches("[data-slot=calendar] table")) {
+        // The numbers of a small month are centered in their columns.
+        into.push(...see(element, rect, "month", false));
       } else if (node.querySelector(":scope > [aria-current]")) {
         // A chosen row counts by what is in it, as the rows around it do. Its fill reaches further.
         collect(node, into);
