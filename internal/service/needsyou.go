@@ -50,6 +50,23 @@ const needsNobody = `NOT EXISTS (SELECT 1 FROM workspace_members wm JOIN users u
 	WHERE wm.workspace_id = p.workspace_id AND (wm.user_id = i.assignee_id OR wm.user_id = i.reporter_id)
 	AND u.kind = 'human' AND u.disabled_at IS NULL AND ` + levelSQL + ` > 1)`
 
+// needsCaller holds for an issue that concerns the caller when it waits. It has the caller
+// four times. Whoever can only read cannot settle anything, and the owner of an agent
+// hears of what it needs, but not of what it has finished.
+const needsCaller = `(` + levelSQL + ` > 1 AND (i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND ` + needReason + ` <> 'status') OR ` + needsNobody + `))`
+
+// needSince is when an issue began to wait for its reason. It reads a part of a query
+// that is called needs.
+const needSince = `CASE WHEN asked_at IS NOT NULL THEN asked_at
+	WHEN reason = 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
+	ELSE COALESCE(agent_state_at, created_at) END`
+
+// needJoins is what all of these read, with the caller.
+const needJoins = `JOIN projects p ON p.id = i.project_id JOIN statuses st ON st.id = i.status_id
+	JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
+	LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open'
+	LEFT JOIN users ag ON ag.id = i.assignee_id AND ag.kind = 'agent'`
+
 // NeedsYou lists the issues of a workspace that wait for the caller, in the order
 // of the reasons, the most urgent and the longest waiting first. docs/api.md,
 // "Workspaces", says which ones these are.
@@ -72,21 +89,11 @@ func (s *Service) NeedsYou(ctx context.Context, a Actor, workspaceID string) (Ne
 	f.in("i.project_id", visible)
 	f.add("p.archived_at IS NULL AND i.resolved_at IS NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL")
 	f.add("i.agent_state IS NOT NULL OR st.waits_for_person")
-	// Whoever can only read cannot settle anything.
-	f.add(levelSQL + " > 1")
-	// The owner of an agent hears of what it needs, but not of what it has finished.
-	f.add("i.assignee_id = ? OR i.reporter_id = ? OR (ag.owner_id = ? AND "+needReason+" <> 'status') OR "+needsNobody,
-		a.UserID, a.UserID, a.UserID, a.UserID)
+	f.add(needsCaller, a.UserID, a.UserID, a.UserID, a.UserID)
 	var all []Need
-	if err := q.Select(ctx, &all, `SELECT id, reason, CASE WHEN asked_at IS NOT NULL THEN asked_at
-			WHEN reason = 'status' THEN COALESCE((SELECT MAX(ev.created_at) FROM events ev WHERE ev.issue_id = needs.id AND ev.field = 'status_id'), created_at)
-			ELSE COALESCE(agent_state_at, created_at) END AS since
+	if err := q.Select(ctx, &all, `SELECT id, reason, `+needSince+` AS since
 		FROM (SELECT i.id, i.rank, i.created_at, i.agent_state_at, x.created_at AS asked_at, `+urgency+` AS urgency, `+needReason+` AS reason
-			FROM issues i JOIN projects p ON p.id = i.project_id JOIN statuses st ON st.id = i.status_id
-			JOIN workspace_members wm ON wm.workspace_id = p.workspace_id AND wm.user_id = ?
-			LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open'
-			LEFT JOIN users ag ON ag.id = i.assignee_id AND ag.kind = 'agent'
-			WHERE `+f.String()+`) needs
+			FROM issues i `+needJoins+` WHERE `+f.String()+`) needs
 		WHERE reason IS NOT NULL
 		ORDER BY CASE reason WHEN 'question' THEN 0 WHEN 'plan' THEN 1 WHEN 'approval' THEN 1 WHEN 'status' THEN 3 ELSE 2 END, urgency DESC, since, rank, id`,
 		f.args...); err != nil {

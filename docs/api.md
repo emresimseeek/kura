@@ -767,7 +767,9 @@ Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, 
   open_question: null|"question"|"plan", agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
-  build_state: "running"|"passed"|"failed"|null, standard_missing: StandardMissing[]}
+  build_state: "running"|"passed"|"failed"|null, standard_missing: StandardMissing[],
+  epic_id: id|null, run_started_at: time|null, run_line: string,
+  waits_for: null|"question"|"plan"|"approval"|"not_started"|"quiet"|"status", waits_since: time|null, waits_for_you: boolean}
 IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[], code: IssueCode[], release_ids, links: IssueLink[], children: Issue[], parent: Issue|null,
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
@@ -903,6 +905,13 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   the issue leaves a status that waits for a person, or a status of the project loses that mark.
   While an issue has such a status, `agent_state` is null in place of `working` and `quiet`, also in the filter. The agent
   keeps the issue, and its state is back when the issue leaves that status, whoever moves it.
+- Every list of issues says who works and what waits, so nobody has to ask for each issue: `run_started_at` and `run_line` are
+  `started_at` and `line` of the open run, and null and empty without one. `waits_for` is why an open issue cannot go on without a person, with
+  the words and the order of `reason` in `needs-you`, and `waits_since` when that began. `waits_for_you` says that it is in `needs-you`
+  of the caller, and is never true for an agent. Everybody who can read the issue sees the reason; an `approval` is one also for those
+  who cannot give it. A run goes on while its agent waits for an answer, so an issue can have both. Issues that are
+  finished, archived or in the trash, and those of archived projects, wait for nobody.
+- `epic_id` is the nearest epic above an issue, however many others are between, also when a filter leaves those out. It is null for an epic.
 - An agent that needs a decision asks one question on the issue it has, with two to four ready answers
   (`options`, 200 characters each), up to 1,000 characters for the question and 4,000 for the `explanation`, both in Markdown.
   Its state becomes `waiting`, `agent.asked` is written, and those hear of it who are told about a quiet

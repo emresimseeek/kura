@@ -56,7 +56,7 @@ func (s *Service) Home(ctx context.Context, a Actor, workspaceID string) (Home, 
 		return out, err
 	}
 	for _, list := range [][]Issue{out.ThisWeek, out.Next} {
-		if err := s.checkBlocked(ctx, q, a, list); err != nil {
+		if err := s.forCaller(ctx, q, a, list); err != nil {
 			return out, err
 		}
 	}

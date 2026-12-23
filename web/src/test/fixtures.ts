@@ -220,6 +220,12 @@ export function makeIssue(values: Partial<Issue> = {}): Issue {
     pull_request_state: null,
     build_state: null,
     standard_missing: [],
+    epic_id: null,
+    run_started_at: null,
+    run_line: "",
+    waits_for: null,
+    waits_since: null,
+    waits_for_you: false,
     ...values,
   };
 }

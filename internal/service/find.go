@@ -804,7 +804,7 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 		}
 		return is.ID, parent, *is.DeletedAt
 	})
-	if err := s.checkBlocked(ctx, q, a, top); err != nil {
+	if err := s.forCaller(ctx, q, a, top); err != nil {
 		return out, err
 	}
 	for i, is := range top {

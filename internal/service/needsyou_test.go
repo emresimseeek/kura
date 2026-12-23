@@ -6,7 +6,8 @@ import (
 	"time"
 )
 
-// needs lists the reasons and titles of what waits for a.
+// needs lists the reasons and titles of what waits for a. The lists of issues have to say
+// the same about each issue.
 func (e *env) needs(a Actor) []string {
 	e.t.Helper()
 	got := must(e.NeedsYou(e.t.Context(), a, e.ws.ID))(e.t)
@@ -19,6 +20,24 @@ func (e *env) needs(a Actor) []string {
 	}
 	if got.Total != len(out) {
 		e.t.Errorf("%d of %d", len(out), got.Total)
+	}
+	listed := 0
+	for _, is := range must(e.Issues(e.t.Context(), a, e.ws.ID, IssueFilter{}))(e.t).Items {
+		if (is.WaitsFor == nil) != (is.WaitsSince == nil) || (is.WaitsForYou && is.WaitsFor == nil) {
+			e.t.Errorf("%s waits for %q since %s", is.Title, deref(is.WaitsFor), toJSON(is.WaitsSince))
+		}
+		if !is.WaitsForYou {
+			continue
+		}
+		listed++
+		if !slices.ContainsFunc(got.Items, func(n Need) bool {
+			return n.IssueID == is.ID && n.Reason == *is.WaitsFor && n.Since == *is.WaitsSince && n.Issue.WaitsForYou
+		}) {
+			e.t.Errorf("the list says that %s waits for %s, because of %s", is.Title, a.Name, *is.WaitsFor)
+		}
+	}
+	if listed != got.Total {
+		e.t.Errorf("for %s wait %d issues in the list, and %d in all", a.Name, listed, got.Total)
 	}
 	return out
 }

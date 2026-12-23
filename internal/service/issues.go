@@ -68,10 +68,19 @@ type Issue struct {
 	StandardMissing  StandardGaps   `db:"standard_missing" json:"standard_missing" doc:"What the standard of the type asks for and the issue lacks"`
 	// Started says that this change began the work, which set the start date.
 	Started bool `db:"-" json:"-"`
-	// AgentRests says that the agent has the issue, which waits for a person. See shown.
-	AgentRests bool `db:"agent_rests" json:"-"`
 	// OpenQuestion is what the agent waits for.
 	OpenQuestion *string `db:"open_question" json:"open_question" enum:"question,plan" doc:"What an agent in the state waiting has handed in: a question that wants an answer, or a plan that wants approval"`
+	// StatusWaits says that the status waits for a person.
+	StatusWaits bool `db:"status_waits" json:"-"`
+
+	// The rest depends on the caller or on other issues, and is filled in by forCaller.
+
+	EpicID       *string `db:"-" json:"epic_id" doc:"The epic it is below, at any depth"`
+	RunStartedAt *int64  `db:"-" json:"run_started_at" doc:"Since when an agent works on it. null when none does"`
+	RunLine      string  `db:"-" json:"run_line" doc:"What that agent said last about what it does"`
+	WaitsFor     *string `db:"-" json:"waits_for" enum:"question,plan,approval,not_started,quiet,status" doc:"Why it cannot go on without a person, with the words of needs-you"`
+	WaitsSince   *int64  `db:"-" json:"waits_since"`
+	WaitsForYou  bool    `db:"-" json:"waits_for_you" doc:"It is in needs-you of the caller"`
 }
 
 type IssueDetail struct {
@@ -137,14 +146,15 @@ const agentRests = `(COALESCE(i.agent_state, '') IN ('working', 'quiet') AND EXI
 
 // shown is the issue as an answer has it. The rules need the state that is stored.
 func (is Issue) shown() Issue {
-	if is.AgentRests {
+	if is.StatusWaits && oneOf(deref(is.AgentState), agentWorking, agentQuiet) {
 		is.AgentState = nil
 	}
 	return is
 }
 
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.title,
-	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, ` + agentRests + ` AS agent_rests,
+	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id,
+	EXISTS (SELECT 1 FROM statuses w WHERE w.id = i.status_id AND w.waits_for_person) AS status_waits,
 	CASE WHEN i.agent_state = 'waiting' THEN (SELECT x.kind FROM questions x WHERE x.issue_id = i.id AND x.state = 'open') END AS open_question, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	` + partColumns + `,
@@ -159,7 +169,7 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL) AS blocked`
 
 // selectIssues runs rest after "FROM issues i JOIN projects p", for an answer. It does not
-// check access. Before an answer, checkBlocked has to look at the result.
+// check access. Before an answer, forCaller has to look at the result.
 func selectIssues(ctx context.Context, q *store.Q, rest string, args ...any) ([]Issue, error) {
 	out := []Issue{}
 	err := q.Select(ctx, &out, `SELECT `+issueColumns+` FROM issues i JOIN projects p ON p.id = i.project_id `+rest, args...)
@@ -220,7 +230,7 @@ func (s *Service) shownIssue(ctx context.Context, q *store.Q, a Actor, id string
 		return is, err
 	}
 	one := []Issue{is.shown()}
-	err = s.checkBlocked(ctx, q, a, one)
+	err = s.forCaller(ctx, q, a, one)
 	return one[0], err
 }
 
@@ -249,7 +259,7 @@ func (s *Service) visibleIssues(ctx context.Context, q *store.Q, a Actor, ids []
 	if err != nil {
 		return nil, err
 	}
-	return out, s.checkBlocked(ctx, q, a, out)
+	return out, s.forCaller(ctx, q, a, out)
 }
 
 // splitKey reads NOVA-12. ok is false for anything else, such as an ID.
@@ -403,7 +413,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if err != nil {
 		return d, err
 	}
-	if err := s.checkBlocked(ctx, q, a, family); err != nil {
+	if err := s.forCaller(ctx, q, a, family); err != nil {
 		return d, err
 	}
 	d.Children = []Issue{}
@@ -1123,7 +1133,7 @@ func (s *Service) Issues(ctx context.Context, a Actor, workspaceID string, in Is
 	if out.Items, err = selectIssues(ctx, q, page, append(slices.Clone(f.args), in.Limit, in.Offset)...); err != nil {
 		return out, err
 	}
-	if err := s.checkBlocked(ctx, q, a, out.Items); err != nil {
+	if err := s.forCaller(ctx, q, a, out.Items); err != nil {
 		return out, err
 	}
 	out.Total = in.Offset + len(out.Items)

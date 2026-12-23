@@ -750,6 +750,16 @@ export interface Issue {
   build_state: BuildState | null;
   /** What the standard of the type asks for and the issue lacks. Empty while standards are off. */
   standard_missing: StandardMissing[];
+  /** The epic above it, however many issues are between. */
+  epic_id: string | null;
+  /** Since when an agent works on it, and what that one said last. */
+  run_started_at: number | null;
+  run_line: string;
+  /** Why it cannot go on without a person, as in "Needs you", and since when. */
+  waits_for: NeedReason | null;
+  waits_since: number | null;
+  /** It is in "Needs you" of the person who looks. */
+  waits_for_you: boolean;
 }
 
 export type PullRequestState = "open" | "draft" | "merged" | "closed";

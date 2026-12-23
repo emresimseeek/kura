@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- API: every list of issues says since when an agent works on an issue and what it said last (`run_started_at`, `run_line`), why and since when
+  an issue waits for a person and whether that is you (`waits_for`, `waits_since`, `waits_for_you`), and which epic it is below (`epic_id`).
+
 ### Fixed
 
 - Looking for silent agents no longer keeps others from saving. On SQLite, in a workspace with some 100,000 entries in its history and many silent
