@@ -65,7 +65,7 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
             {menu}
             <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />
             {tools}
-            <Actions ref={setActions} className="empty:hidden" />
+            <Actions ref={setActions} className="bar-buttons empty:hidden" />
           </header>
           <main
             id="content"

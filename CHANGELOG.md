@@ -68,6 +68,7 @@ All notable changes are listed here. The format follows
   They stay in it, and show when the cursor comes to them.
 - An issue whose agent has handed in a plan says "Plan waits for approval" and no longer that it waits for an answer. The API tells
   the two apart with `open_question`.
+- On a phone the title of a screen stays readable beside a running timer. The buttons there show only their icon then.
 
 ## [1.6.0] - 2026-12-23
 

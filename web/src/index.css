@@ -101,6 +101,28 @@
   --tw-ring-inset: ;
 }
 
+/*
+ * The buttons of a screen in the top bar. Narrow and with a running timer beside them, those with an icon
+ * leave their text to screen readers and the others are smaller, so that the title keeps its room.
+ */
+@utility bar-buttons {
+  @container (width < 36rem) {
+    header:has([data-slot="running-timer"])
+      &
+      [data-slot="button"][data-size="default"]:has(> svg:first-child) {
+      gap: 0;
+      padding-inline: calc(0.5rem - 1px);
+      font-size: 0;
+    }
+    header:has([data-slot="running-timer"])
+      &
+      [data-slot="button"][data-size="default"]:not(:has(> svg:first-child)) {
+      padding-inline: calc(0.375rem - 1px);
+      font-size: 0.75rem;
+    }
+  }
+}
+
 @utility no-scrollbar {
   scrollbar-width: none;
 

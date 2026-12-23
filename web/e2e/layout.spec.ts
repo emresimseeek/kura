@@ -101,3 +101,47 @@ test("one button for a new issue, wherever the sidebar is", { tag: "@layout" }, 
   await expect(page.getByRole("dialog", { name: "Main navigation" })).toBeVisible();
   await expect(button).toHaveCount(1);
 });
+
+test("a running timer leaves the title its room on a phone", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject({ sprints_enabled: true });
+  await api.post(`/projects/${project.id}/sprints`, { name: "Sprint one" });
+  await api.post(`/projects/${project.id}/releases`, { name: "v1.0.0" });
+  const issue = await api.createIssue(project, "Order cups");
+  // A real one would run on every other screen of this account too.
+  await page.route("**/api/v1/me/timer", (route) =>
+    route.fulfill({
+      json: {
+        id: "timer",
+        issue_id: issue.id,
+        issue_key: issue.key,
+        issue_title: "Order cups",
+        started_at: Date.now() - 45_296_000,
+        ended_at: null,
+        seconds: 0,
+        note: "",
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 375, height: 812 });
+  for (const [path, title, button] of [
+    [`/w/${slug}/projects`, "Projects", "New project"],
+    [`/w/${slug}/p/${project.key}/sprints`, "Sprints", "Create sprint"],
+    [`/w/${slug}/p/${project.key}/releases`, "Releases", "New release"],
+    // Without an icon.
+    [`/settings/w/${slug}/templates`, "Page templates", "New template"],
+  ]) {
+    await page.goto(path);
+    const bar = page.getByRole("banner");
+    await expect(bar.getByRole("timer")).toBeVisible();
+    // Still there by its name.
+    await expect(bar.getByRole("button", { name: button, exact: true })).toBeVisible();
+    await loaded(page);
+    const heading = bar.getByRole("heading", { level: 1, name: title });
+    const hidden = () => heading.evaluate((element) => element.scrollWidth - element.clientWidth);
+    await expect.poll(hidden, `${title} is cut off`).toBeLessThanOrEqual(0);
+    await expect.poll(() => page.evaluate(findOffEdges)).toEqual([]);
+  }
+});
