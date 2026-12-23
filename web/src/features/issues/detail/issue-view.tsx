@@ -178,7 +178,7 @@ function Rest({
       )}
       <Tabs defaultValue="comments" className="gap-3">
         {/* Stays in view above a long discussion. */}
-        <div className="sticky top-0 z-10 bg-background">
+        <div className="sticky top-0 z-10 bg-background print:hidden">
           <TabsList variant="line">
             <TabsTrigger value="comments">
               {t("issues.comments.title")}

@@ -296,6 +296,8 @@ export const details: Record<string, string> = {
   "No merged code yet": "Henüz merge edilmiş kodu yok",
   "The build of {x} failed": "{x} için build başarısız oldu",
   "Somebody other than the agent has to finish it": "Agent'tan başka birinin bitirmesi gerekiyor",
+  "Nobody took it yet. A person can finish it, or another agent after somebody took it":
+    "Henüz kimse almadı. Bir kişi bitirebilir ya da biri aldıktan sonra başka bir agent",
   "Merged, but the issue could not go to {x}. {y}":
     "Merge edildi, ama issue {x} durumuna geçemedi. {y}",
   "The rules of the project do not allow {x} from {y}":

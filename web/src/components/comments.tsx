@@ -129,7 +129,7 @@ function Thread({
         </ul>
       )}
       {props.editable && !replying && (
-        <div className="-mt-2 flex gap-1 pl-7 text-muted-foreground">
+        <div className="-mt-2 flex gap-1 pl-7 text-muted-foreground print:hidden">
           <Button variant="ghost" size="sm" edge="start" onClick={() => setAnswering(true)}>
             {t("common.comments.reply")}
           </Button>
@@ -192,7 +192,7 @@ function CommentItem({
                 variant="ghost"
                 size="icon-xs"
                 edge="end"
-                className="ml-auto text-muted-foreground"
+                className="ml-auto text-muted-foreground print:hidden"
                 aria-label={t("common.comments.more")}
               >
                 <Ellipsis aria-hidden="true" />
@@ -298,7 +298,7 @@ function CommentForm({
   };
 
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-2 print:hidden">
       <Editor
         key={sent}
         compact

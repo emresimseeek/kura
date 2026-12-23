@@ -574,9 +574,9 @@ A standard can also ask for something before a task is finished. `before_done` i
   repository, and Kura believes what it read there, not what a task says. A link that you added yourself proves nothing: the
   pull request has the key in its title or branch.
 - Somebody else finishes the task than the agent that worked on it: a person, or another agent. Nobody finishes
-  its own work by giving the task away first, by making a new one that is done at once or by merging the code. Kura
-  goes by who had a task or changed its status: a task in the backlog or in "Todo" that nobody ever took can be finished by an agent, also by the one that did
-  the work without taking it.
+  its own work by giving the task away first, by making a new one that is done at once or by merging the code. An
+  agent cannot finish a task that nobody ever took either: leave it to a person, or let another agent finish it after
+  somebody took it.
 
 Another type or another project is no way around them: what was asked for there goes on for you, and a task that is done
 already meets the rules of the project that you move it to. A task that you finished as a duplicate stays one. Open it again

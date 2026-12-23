@@ -26,7 +26,7 @@ export function TreeColumn({ withPage, picture, children }: TreeColumnProps) {
   return (
     <div
       ref={column}
-      className={treeColumnClass(withPage)}
+      className={`${treeColumnClass(withPage)} print:hidden`}
       style={{ "--tree": treeWidth(chosen) } as CSSProperties}
     >
       {children}
