@@ -49,7 +49,13 @@ var ways = map[string]func(t *testing.T, c *client) mcp.Transport{
 
 func (c *client) tools(t *testing.T, way string) *tools {
 	t.Helper()
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "contract", Version: "1"}, nil).Connect(t.Context(), ways[way](t, c), nil)
+	return c.toolsOf(t, way, "contract")
+}
+
+// toolsOf connects as a program of that name.
+func (c *client) toolsOf(t *testing.T, way, program string) *tools {
+	t.Helper()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: program, Version: "1"}, nil).Connect(t.Context(), ways[way](t, c), nil)
 	if err != nil {
 		t.Fatalf("connecting over %s as %s: %v", way, c.name, err)
 	}
@@ -389,6 +395,13 @@ func TestToolsAccess(t *testing.T) {
 				}
 			}
 			same(t, "whoami of an agent", w.callers[agentKey].tools(t, way).use(t, "whoami", nil)["kind"], "agent")
+
+			// Two programs share a key and are told apart, also behind kura mcp.
+			agent := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/agents", obj{"name": "Shared " + letters(4)}, "Member"), "user", "id")
+			key := w.admin.key(t, "shared key", obj{"user_id": agent})
+			first, second := key.toolsOf(t, way, "one").use(t, "whoami", nil), key.toolsOf(t, way, "two "+way).use(t, "whoami", nil)
+			same(t, "the first program", first["id"], agent)
+			same(t, "the second program", []any{second["name"], second["agent"], second["id"] != agent}, []any{"two " + way, first["name"], true})
 		})
 	}
 

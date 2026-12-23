@@ -167,6 +167,13 @@ var cases = map[string]func(x *env) request{
 	"POST /workspaces/{id}/agents": func(x *env) request {
 		return request{path: x.wsPath() + "/agents", body: obj{"name": "Helper"}, watch: x.wsPath() + "/members"}
 	},
+	"POST /workspaces/{id}/members/{user_id}/merge": func(x *env) request {
+		agent := str(x.admin.object(x.t, "POST", x.wsPath()+"/agents", obj{"name": "Shared " + letters(6)}, "Member"), "user", "id")
+		key := x.admin.key(x.t, "shared key", obj{"user_id": agent})
+		key.toolsOf(x.t, "http", "first").use(x.t, "whoami", nil)
+		name := str(key.toolsOf(x.t, "http", "second").use(x.t, "whoami", nil), "id")
+		return request{path: x.wsPath() + "/members/" + name + "/merge", body: obj{"into": agent}, watch: x.wsPath() + "/members"}
+	},
 	"PATCH /agents/{id}": func(x *env) request {
 		member := x.admin.object(x.t, "POST", x.wsPath()+"/agents", obj{"name": "Old name"}, "Member")
 		return request{path: "/agents/" + str(member, "user", "id"), body: obj{"name": "New name"}, watch: x.wsPath() + "/members"}

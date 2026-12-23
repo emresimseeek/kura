@@ -110,6 +110,9 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/workspaces/{id}/members", area: workspace, answer: "Member[]"},
 	{method: "PATCH", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage, answer: "Member"},
 	{method: "DELETE", path: "/workspaces/{id}/members/{user_id}", area: workspace, level: manage},
+	// The name belongs to an agent of the administrator.
+	{method: "POST", path: "/workspaces/{id}/members/{user_id}/merge", area: account, answer: "Member",
+		except: except(notFound, outsider, viewer, member, lead, wsAdmin, owner, limitedHere, limitedThere)},
 	{method: "GET", path: "/workspaces/{id}/people", area: workspace, answer: "Person[]"},
 	{method: "GET", path: "/workspaces/{id}/activity", area: workspace, answer: "Activity[]"},
 	// Enough for this is one project to write in.
