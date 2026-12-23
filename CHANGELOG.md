@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
 ### Added
 
 - A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
@@ -368,6 +370,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.5.0]: https://github.com/emresimseeek/kura/releases/tag/v1.5.0
 [1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0
 [1.3.0]: https://github.com/emresimseeek/kura/releases/tag/v1.3.0
 [1.2.0]: https://github.com/emresimseeek/kura/releases/tag/v1.2.0

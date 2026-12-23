@@ -25,7 +25,7 @@ idle.
 - Agents as users: they have their own accounts, work over MCP, and can start
   when an issue is assigned to them
 - Optional [standards](docs/standards.md) for what a complete issue or page has
-- GitHub: pull requests move their issues, and releases appear with the code in them
+- GitHub: its issues come along, pull requests move theirs, and releases appear with their code
 - REST API, signed webhooks, import and export, in English and Turkish
 
 ## Quickstart
