@@ -520,8 +520,8 @@ const (
 	// gitPause is the least time between two rounds of a repository.
 	gitPause = 10 * time.Second
 	// gitLag is how long after a message the lists of GitHub may still not have what it is
-	// about. A new release takes up to 2 seconds.
-	gitLag = 5 * time.Second
+	// about. A new release takes up to 2 seconds, a new or changed issue up to 6.
+	gitLag = 10 * time.Second
 	// gitSettles is how long after a merge GitHub may still not name the pull request of a
 	// commit. It takes up to 6 seconds.
 	gitSettles = 30 * time.Second

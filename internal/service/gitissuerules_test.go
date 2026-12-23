@@ -34,6 +34,13 @@ func TestTextOfGitHubHere(t *testing.T) {
 		"[docs]( </docs/a.md> \"/x\")":         "[docs]( <https://github.com/docs/a.md> \"/x\")",
 		"[docs][d]\n\n> - [d]: /docs/a.md":     "[docs][d]\n\n> - [d]: https://github.com/docs/a.md",
 		"a[0]: /tmp and [x](a/b)":              "a[0]: /tmp and [x](a/b)",
+		// So GitHub writes a picture that somebody pastes.
+		`<img width="820" height="240" alt="Image" src="https://github.com/user-attachments/assets/1" /> #7`:       "![Image](https://github.com/user-attachments/assets/1) NOVA-3",
+		"a <IMG src='/x/y/raw/a.png?b=1&amp;c=2'>":                                                                 "a ![](https://github.com/x/y/raw/a.png?b=1&c=2)",
+		"<img alt=\"a > b](c) #7\"\nsrc=https://x.org/a>":                                                          "![a b c 7](https://x.org/a)",
+		"`<img src=\"https://x.org/a\">`":                                                                          "`<img src=\"https://x.org/a\">`",
+		"```\n<img src=\"https://x.org/a\">\n```\n":                                                                "```\n<img src=\"https://x.org/a\">\n```\n",
+		"<img src=\"https://x.org/a)b\"> <img> <img data-src=\"https://x.org/a\"> <image src=\"https://x.org/a\">": "<img src=\"https://x.org/a)b\"> <img> <img data-src=\"https://x.org/a\"> <image src=\"https://x.org/a\">",
 	} {
 		if got := textHere(in, "nova-works/rocket", keys); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
@@ -50,6 +57,7 @@ func TestTextOfGitHubNamesNobody(t *testing.T) {
 	for _, in := range []string{
 		"[@Olga](/u/" + id + ")", "[x](/p/" + id + ")", "[[x]](/p/" + id + ")", "![x](" + filesPath + id + ")", "[@Olga](" + filesPath + "/u/" + id + ")",
 		"[@Olga](</u/" + id + ">)", "[@#8](/u/" + id + ")", "`[@Olga](/u/" + id + ")", "[@Olga](http://kura.test" + filesPath + id + ")",
+		"<img alt=\"@Olga\" src=\"/u/" + id + "\">", "<img alt=\"@Olga\" src=\"&#47;p/" + id + "\">", "<img src=\"" + filesPath + id + "\">",
 	} {
 		got := textHere(in, "nova-works/rocket", nil)
 		if found := refs.Parse(got); len(found.UserIDs)+len(found.PageIDs) > 0 {

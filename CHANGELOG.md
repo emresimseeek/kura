@@ -6,12 +6,15 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23
+
 ### Added
 
 - A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
   and date, with the numbers shown before, and a warning when more people can read the project than the repository.
-  Labels, milestones, people and comments come along, nobody is notified, and Kura writes nothing back. An issue says
-  where it is from and when GitHub still has it open. In another project it gets nothing more from there.
+  Labels, milestones, people and comments come along, nobody is notified, and Kura writes nothing back. Pictures are
+  links to GitHub. An issue says where it is from and when GitHub still has it open. In another project it gets nothing
+  more from there.
 - Titles and texts of such issues can be changed here; a later one from GitHub is then only offered, side by side. An
   issue that is closed there is finished here by the rules of the project. "Take over completely" ends the connection
   for one issue.
@@ -383,6 +386,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.5.0]: https://github.com/emresimseeek/kura/releases/tag/v1.5.0
 [1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0
 [1.3.0]: https://github.com/emresimseeek/kura/releases/tag/v1.3.0
 [1.2.0]: https://github.com/emresimseeek/kura/releases/tag/v1.2.0
