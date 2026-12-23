@@ -17,8 +17,14 @@ import (
 // new issues are made from it. Nothing connects the two after that.
 // docs/api.md, "Issue templates", has the rules.
 
-// maxTemplates is how many issue templates a project can have.
-const maxTemplates = 50
+// maxTemplates is how many issue templates a project can have, and maxTemplateText how many
+// bytes their texts have together, because every form for a new issue loads all of them.
+const (
+	maxTemplates    = 50
+	maxTemplateText = 1_000_000
+)
+
+var errTemplateText = invalid("The texts of all issue templates of a project can have " + strconv.Itoa(maxTemplateText) + " bytes together. Shorten one or delete a template")
 
 // IssueTemplate is a template as a form needs it. What it had and cannot be used any more
 // is named in LeftOut.
@@ -131,6 +137,20 @@ func (r templateRow) top() templateIssue {
 }
 
 func (r templateRow) children() []templateIssue { return fromJSON[[]templateIssue](r.ChildrenRaw) }
+
+// textSize is how many bytes of text the issues of a template have. Names and IDs do not
+// count, because they change on the way into another project.
+func textSize(issues ...templateIssue) (bytes int) {
+	for _, t := range issues {
+		bytes += len(t.Title) + len(t.Description)
+		for _, f := range t.Fields {
+			if text, ok := f.Value.(string); ok {
+				bytes += len(text)
+			}
+		}
+	}
+	return bytes
+}
 
 // templateParts is what the templates of a project can point at.
 type templateParts struct {
@@ -359,6 +379,15 @@ func (s *Service) SaveIssueTemplate(ctx context.Context, a Actor, ref, name stri
 		if r.IsDefault && len(children) > 0 {
 			return invalid("The default template cannot have sub-issues. Choose another name")
 		}
+		size := textSize(top) + textSize(children...)
+		for i, o := range rows {
+			if i != at {
+				size += textSize(o.top()) + textSize(o.children()...)
+			}
+		}
+		if size > maxTemplateText {
+			return errTemplateText
+		}
 		r.Title, r.Description = top.Title, top.Description
 		top.Title, top.Description = "", ""
 		r.FieldsRaw, r.ChildrenRaw, r.UpdatedAt = toJSON(top), toJSON(orEmpty(children)), now
@@ -403,8 +432,13 @@ func wholeIssue(ctx context.Context, q *store.Q, is Issue, parts templateParts) 
 			return top, nil, invalid("A template can have " + strconv.Itoa(maxPlanIssues) + " sub-issues")
 		}
 	}
+	// The lists of issues come without their texts.
+	texts, err := descriptions(ctx, q, all)
+	if err != nil {
+		return top, nil, err
+	}
 	keep := func(is Issue, above int) (templateIssue, error) {
-		t := templateIssue{Title: is.Title, Description: withoutFiles(is.Description), Priority: is.Priority, Estimate: is.Estimate, Above: above}
+		t := templateIssue{Title: is.Title, Description: withoutFiles(texts[is.ID]), Priority: is.Priority, Estimate: is.Estimate, Above: above}
 		if i := slices.IndexFunc(parts.types, func(o IssueType) bool { return o.ID == is.TypeID }); i >= 0 {
 			t.Type = templateType{templateRef{is.TypeID, parts.types[i].Name}, parts.types[i].Level}
 		}
@@ -443,6 +477,23 @@ func wholeIssue(ctx context.Context, q *store.Q, is Issue, parts templateParts) 
 		return nil
 	}
 	return top, children, add(is.ID, 0)
+}
+
+func descriptions(ctx context.Context, q *store.Q, issues []Issue) (map[string]string, error) {
+	ids := make([]string, len(issues))
+	for i, is := range issues {
+		ids[i] = is.ID
+	}
+	var rows []struct {
+		ID          string `db:"id"`
+		Description string `db:"description"`
+	}
+	err := q.SelectIn(ctx, &rows, `SELECT id, description FROM issues WHERE id IN (?)`, ids)
+	texts := map[string]string{}
+	for _, r := range rows {
+		texts[r.ID] = r.Description
+	}
+	return texts, err
 }
 
 // linkedRe finds pictures and links, and what is escaped, so that it is none. An address can

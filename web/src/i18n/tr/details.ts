@@ -344,6 +344,8 @@ export const details: Record<string, string> = {
     "Bir planın girdilerinde toplam en fazla {n} blocked_by olabilir",
   "Template name": "Şablonun adı",
   "A project can have {x} issue templates": "Bir projede en fazla {x} issue şablonu olabilir",
+  "The texts of all issue templates of a project can have {x} bytes together. Shorten one or delete a template":
+    "Bir projedeki tüm issue şablonlarının metinleri toplam en fazla {x} bayt olabilir. Birini kısalt ya da bir şablon sil",
   "The default template cannot have sub-issues. Choose another name":
     "Varsayılan şablonun alt issue'su olamaz. Başka bir ad seç",
   "The default template cannot have sub-issues": "Varsayılan şablonun alt issue'su olamaz",

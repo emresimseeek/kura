@@ -1528,7 +1528,11 @@ func (m *importer) issueTemplates(ctx context.Context) error {
 	for _, f := range m.d.Fields {
 		users[f.ID] = f.Type == "user"
 	}
+	size := 0
 	for _, src := range m.d.IssueTemplates {
+		if size += textSize(src.Issue) + textSize(src.SubIssues...); size > maxTemplateText {
+			return errTemplateText
+		}
 		r := templateRow{ID: store.NewID(), ProjectID: m.p.ID, IsDefault: src.IsDefault, Rank: src.Rank, CreatedBy: optional(m.a.UserID), CreatedAt: src.CreatedAt, UpdatedAt: src.UpdatedAt}
 		if err := r.rename(src.Name); err != nil {
 			return err

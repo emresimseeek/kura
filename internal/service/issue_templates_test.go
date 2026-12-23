@@ -67,7 +67,7 @@ func TestIssueTemplates(t *testing.T) {
 
 		top := e.issue("Release", IssueInput{TypeID: ptr(e.p.kind("Epic")), Description: ptr("For [@Mia](/u/" + mia.UserID + ")"), Priority: ptr("high"),
 			LabelIDs: &[]string{bug.ID, old.ID}, DueDate: ptr("2030-01-01"), Estimate: ptr(3.0), Fields: map[string]any{area.ID: "Web"}})
-		first := e.issue("Test it", IssueInput{ParentID: &top.ID, TypeID: &chore.ID, AssigneeID: &mia.UserID, StatusID: ptr(e.p.status("Done"))})
+		first := e.issue("Test it", IssueInput{ParentID: &top.ID, Description: ptr("- [ ] Sign in ![Form](https://e.org/a.png)"), TypeID: &chore.ID, AssigneeID: &mia.UserID, StatusID: ptr(e.p.status("Done"))})
 		e.issue("On a phone", IssueInput{ParentID: &first.ID, TypeID: ptr(e.p.kind("Subtask")), AssigneeID: &mia.UserID})
 		e.issue("Tell people", IssueInput{ParentID: &top.ID, AssigneeID: &gus.UserID})
 		gone := e.issue("In the trash", IssueInput{ParentID: &top.ID})
@@ -92,6 +92,11 @@ func TestIssueTemplates(t *testing.T) {
 		below := e.load(made.SubIssues[1].ID)
 		if *below.ParentID != made.SubIssues[0].ID || below.StatusID != e.p.status("Todo") || *below.AssigneeID != mia.UserID {
 			t.Errorf("the subtask is %+v", below)
+		}
+		for i, want := range []string{"- [ ] Sign in Form", "", ""} {
+			if got := e.load(made.SubIssues[i].ID).Description; got != want {
+				t.Errorf("%s says %q, want %q", made.SubIssues[i].Title, got, want)
+			}
 		}
 		if n := e.count(`SELECT COUNT(*) FROM notifications WHERE user_id = ?`, mia.UserID) - before; n != 1 {
 			t.Errorf("Mia hears of it %d times", n)
@@ -209,6 +214,23 @@ func TestIssueTemplateAndStandards(t *testing.T) {
 
 		e.issue("One more", IssueInput{ParentID: &top.ID, StartDate: ptr("2030-01-01"), DueDate: ptr("2030-01-01"), Fields: map[string]any{area: "x"}})
 		e.refused(skip(e.SaveIssueTemplate(ctx, e.owner, top.ID, "Too much")), "invalid")
+	})
+}
+
+// Every form for a new issue loads all templates, so their texts have one limit together.
+func TestIssueTemplatesHaveOneLimitForTheirTexts(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is := e.issue("Long", IssueInput{Description: ptr(strings.Repeat("x", 300_000))})
+		e.issue("Below", IssueInput{ParentID: &is.ID, Description: ptr(strings.Repeat("x", 300_000))})
+		short := e.issue("Short", IssueInput{})
+		must(e.SaveIssueTemplate(ctx, e.owner, is.ID, "One"))(t)
+		must(e.SaveIssueTemplate(ctx, e.owner, is.ID, "one"))(t)
+		e.refused(skip(e.SaveIssueTemplate(ctx, e.owner, is.ID, "Two")), "invalid")
+		must(e.SaveIssueTemplate(ctx, e.owner, short.ID, "Two"))(t)
+		if got := templateNames(must(e.IssueTemplates(ctx, e.owner, e.p.ID))(t)); got != "one, Two" {
+			t.Errorf("the templates are %s", got)
+		}
 	})
 }
 

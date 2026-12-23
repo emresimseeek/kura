@@ -78,7 +78,7 @@ session is over.
 | JSON request | 2 MiB as sent, otherwise 413 |
 | Options of a select field | 500 |
 | Import | A file of 64 MiB, 100,000 records, and 1,000 each of statuses, types, fields and standards; CSV 5,000 rows of 1,000 columns |
-| Issue templates | 50 in a project, with 50 issues below each |
+| Issue templates | 50 in a project, with 50 issues below each; titles, descriptions and field values of all together 1,000,000 bytes |
 | Reminders to come | 200 for each person |
 | Handover note | 2,000 characters for each of its parts |
 | Text for agents | 4,000 characters |
@@ -748,7 +748,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - An issue template holds the title, description, type, priority, assignee, labels, estimate and custom fields of an issue and of all
   issues below it, at most 50 of those. Status, dates, sprint, releases, comments, relations and files are not kept: a picture
   in a text becomes its description, and the link to a file its name. POST `/issues/{issue}/template` with the `name` of one that is
-  there, whatever its case, replaces it. A project has at most 50. `sub_issues` of a template are the titles of the issues below.
+  there, whatever its case, replaces it. A project has at most 50, whose texts have at most 1,000,000 bytes together; one more is 422 `invalid`. `sub_issues` of a template are the titles of the issues below.
   `is_default` needs manage and a template without them, so an issue with some cannot replace the default one (422 `invalid`), and at
   most one template of a project has it. A type that is gone gives way to the first one of its level, or else the first `standard`
   one. What was made from a template does not follow it.

@@ -492,6 +492,7 @@ func TestImportIssueTemplates(t *testing.T) {
 			"two defaults":          func(d *dump) { d.IssueTemplates[0].IsDefault, d.IssueTemplates[0].SubIssues = true, nil },
 			"no level":              func(d *dump) { d.IssueTemplates[1].Issue.Type.Level = "" },
 			"twice the same name":   func(d *dump) { d.IssueTemplates[1].Name = "RELEASE" },
+			"too much text":         func(d *dump) { d.IssueTemplates[0].Issue.Description = strings.Repeat("x", maxTemplateText) },
 			"too many":              func(d *dump) { d.IssueTemplates = make([]dumpIssueTmpl, maxTemplates+1) },
 		} {
 			if err := changed("BAD", change); err == nil {
