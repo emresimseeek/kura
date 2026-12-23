@@ -64,15 +64,15 @@ func clockIn(day, clock string, zone *time.Location) (time.Time, error) {
 // reminder for it is replaced.
 func (s *Service) SetReminder(ctx context.Context, a Actor, issue, page string, in ReminderInput) (Reminder, error) {
 	var out Reminder
-	if err := a.Person(); err != nil {
-		return out, err
-	}
 	note, err := line("Note", in.Note, 0, maxReminderNote)
 	if err != nil {
 		return out, err
 	}
 	return out, s.DB.Tx(ctx, func(q *store.Q) error {
 		c, err := s.target(ctx, q, a, issue, page, canRead)
+		if err == nil {
+			err = a.Person()
+		}
 		if err != nil {
 			return err
 		}
@@ -111,11 +111,11 @@ func (s *Service) SetReminder(ctx context.Context, a Actor, issue, page string, 
 
 // DropReminder takes the open reminder for an issue or a page back, if there is one.
 func (s *Service) DropReminder(ctx context.Context, a Actor, issue, page string) error {
-	if err := a.Person(); err != nil {
-		return err
-	}
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		c, err := s.target(ctx, q, a, issue, page, canRead)
+		if err == nil {
+			err = a.Person()
+		}
 		if err != nil {
 			return err
 		}

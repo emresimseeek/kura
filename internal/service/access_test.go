@@ -77,6 +77,9 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 	manage := func(name string, run func(ctx context.Context, a Actor) error) operation {
 		return operation{name: name, need: canManage, person: true, run: run}
 	}
+	own := func(name string, run func(ctx context.Context, a Actor) error) operation {
+		return operation{name: name, need: canRead, person: true, run: run}
+	}
 	return []operation{
 		read("Project", func(ctx context.Context, a Actor) error { return skip(s.Project(ctx, a, id)) }),
 		read("Issue", func(ctx context.Context, a Actor) error { return skip(s.Issue(ctx, a, i)) }),
@@ -108,6 +111,15 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		read("Sprints", func(ctx context.Context, a Actor) error { return skip(s.Sprints(ctx, a, id)) }),
 		read("Burndown", func(ctx context.Context, a Actor) error { return ignore409(skip(s.Burndown(ctx, a, f.sprint.ID))) }),
 		read("Velocity", func(ctx context.Context, a Actor) error { return skip(s.Velocity(ctx, a, id)) }),
+		read("Flow", func(ctx context.Context, a Actor) error { return skip(s.Flow(ctx, a, id)) }),
+		read("UsualTimes", func(ctx context.Context, a Actor) error { return skip(s.UsualTimes(ctx, a, id)) }),
+		own("SetReminder", func(ctx context.Context, a Actor) error {
+			return skip(s.SetReminder(ctx, a, i, "", ReminderInput{Date: day(30), Time: "09:00"}))
+		}),
+		own("SetReminder for a page", func(ctx context.Context, a Actor) error {
+			return skip(s.SetReminder(ctx, a, "", pg, ReminderInput{Date: day(30), Time: "09:00"}))
+		}),
+		own("DropReminder", func(ctx context.Context, a Actor) error { return s.DropReminder(ctx, a, i, "") }),
 		read("Releases", func(ctx context.Context, a Actor) error { return skip(s.Releases(ctx, a, id)) }),
 		read("Release", func(ctx context.Context, a Actor) error { return skip(s.Release(ctx, a, f.release.ID)) }),
 		read("ReleaseNotes", func(ctx context.Context, a Actor) error { return skip(s.ReleaseNotes(ctx, a, f.release.ID)) }),

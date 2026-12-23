@@ -1039,9 +1039,11 @@ Flow = {from: date, weeks: {start: date, finished: number, created: number, seco
   those of their time zone, and `is_open` marks the present week. Every `seconds` is a median, and `null` where fewer than 5 issues
   tell it. The time is `seconds_taken` of the issues, counted in the week in which they were finished last. Archived issues count,
   epics and issues in the trash do not. `due` compares the due date that an issue has now with the day it was finished.
-- `statuses` says how long the finished issues stood in each status, all stays added up, the longest first, without `backlog` and `done`.
-  An `id` of `null` stands for all deleted statuses. `unknown` is the number of finished issues that no time counts, because their
-  history does not tell it. With more than 5,000 finished issues `from` is later. It never tells anything about a person.
+- `statuses` says how long the finished issues stood in each status, all stays added up, the longest first, without `backlog` and `done`
+  and without those that fewer than 5 issues were in. An `id` of `null` stands for all deleted statuses. `unknown` is the number of
+  finished issues that are left out of the times, or of a part of them: nobody saw their work begin, a status has changed its
+  category since, or they stood in a status of another project, which is not told here. With more than 5,000 finished issues
+  `from` is later: the first week that is complete, or a day when it is the present one. It never tells anything about a person.
 - Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
   the issues that stayed in it.
 - `query` of a filter has the names and text values of the issue list query, for example
@@ -1423,8 +1425,10 @@ notifications.
 A person can be reminded of an issue or a page: `date` and `time` (`2030-01-07`, `09:00`) are those of their time zone, at least a minute
 and at most two years ahead, and `note` is one line of up to 300 characters. There is one reminder to come for each issue or
 page, which the next one replaces, and at most 200 in all. At that time it is an entry on top of the inbox: its `event` has the kind `reminder`,
-`note` is there, and `status_id` says what the issue is by then. It is marked and deleted like the others, and mailed
-to those who get mail. Reminders are private. They are in no history, webhook or export, and a key never gets one, neither in the
+`note` is there, and `status_id` says what the issue is now. `created_at` of the entry is when it came, that of its event
+when it was meant to, which is earlier when the server was off. It is marked and deleted like the others, has no `kind` to
+ask for, and is mailed to those who get mail. What is in the trash at that time comes after it is restored, and what the
+person cannot read any more never comes. A time that clocks skip becomes the next one they show. Reminders are private. They are in no history, webhook or export, and a key never gets one, neither in the
 list nor in `unread` (403 `session_required` for the addresses above).
 
 A notification with the event `repository.moved` is about a project: `title` is its name and `key` its key. It counts as `status`.
