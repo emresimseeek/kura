@@ -5,6 +5,7 @@ import {
   Info,
   Lightbulb,
   ListCollapse,
+  ListTodo,
   type LucideIcon,
   MessageSquareWarning,
   Minus,
@@ -22,6 +23,7 @@ import { calloutPlace, setCallout } from "./callout";
 import type { Choice } from "./choice-list";
 import { chooseFiles, type GetContext } from "./context";
 import { addFold, foldPlace } from "./fold";
+import { insertList } from "./issue-list";
 import { uploadFiles } from "./uploads";
 
 /** The same signs as in content.css. */
@@ -35,7 +37,7 @@ const calloutIcons: Record<CalloutKind, LucideIcon> = {
 
 /** The commands that fit the place of the cursor, and the letters typed after the slash. */
 export function slashChoices(query: string, editor: Editor, getContext: GetContext): Choice[] {
-  const { compact, onUpload, workspaceId } = getContext().props;
+  const { compact, liveIssues, onUpload, workspaceId } = getContext().props;
   const inTable = editor.isActive("table");
   const all: (Choice & { words: string })[] = [];
 
@@ -65,6 +67,11 @@ export function slashChoices(query: string, editor: Editor, getContext: GetConte
           editor.chain().focus().deleteRange(range).insertContent(block).run();
         },
       );
+      if (liveIssues) {
+        add("issues", t("editor.issueList"), "issues list live query", ListTodo, (editor, range) =>
+          insertList(editor, range, liveIssues.start),
+        );
+      }
       if (calloutPlace(editor.state)) {
         for (const kind of calloutKinds) {
           const words = `callout alert ${kind}`;

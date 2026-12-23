@@ -377,9 +377,9 @@ function isOrdered(node: Node): boolean {
 /** Whether two blocks of a tight list item can stay together without a blank line. */
 function joins(before: Node, after: Node): boolean {
   const name = after.type.name;
-  if (before.type.name === "heading" || before.type.name === "codeBlock") return true;
+  if (before.type.name === "heading" || isFenced(before)) return true;
   if (before.type.name !== "paragraph") return false;
-  if (["blockquote", "heading", "codeBlock"].includes(name)) return true;
+  if (["blockquote", "heading"].includes(name) || isFenced(after)) return true;
   if (!lists.includes(name)) return false;
   const first = after.firstChild?.firstChild;
   const starts = !isOrdered(after) || after.attrs.start === 1;
@@ -430,8 +430,12 @@ function listMarkdown(list: Node, avoid: string | null): string {
   return items.join(tight ? "\n" : "\n\n");
 }
 
+/** Blocks between two lines of signs. A list of issues holds its text as an attribute. */
+export const isFenced = (node: Node | null | undefined) =>
+  node?.type.name === "codeBlock" || node?.type.name === "issueList";
+
 function codeMarkdown(node: Node): string {
-  const text = node.textContent;
+  const text: string = node.attrs.text ?? node.textContent;
   const info = [node.attrs.language, node.attrs.meta].filter(Boolean).join(" ");
   const char = info.includes("`") ? "~" : "`";
   const marks = char.repeat(Math.max(3, longestRun(text, char) + 1));
@@ -511,6 +515,7 @@ export function blockMarkdown(node: Node, avoid: string | null = null): string {
     case "taskList":
       return listMarkdown(node, avoid);
     case "codeBlock":
+    case "issueList":
       return codeMarkdown(node);
     case "table":
       return tableMarkdown(node);

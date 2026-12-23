@@ -16,6 +16,7 @@ import { markdownSlice, plainSlice, sliceText } from "./clipboard";
 import { chooseFiles, type EditorContext } from "./context";
 import { focusBar } from "./floating-bar";
 import { HeadingLinks } from "./heading-links";
+import { IssueList } from "./issue-list";
 import { PictureToolbar } from "./picture-toolbar";
 import { contentExtensions } from "./schema";
 import { Suggestions } from "./suggestions";
@@ -54,7 +55,7 @@ function createOptions(getLatest: () => Latest) {
     },
   });
 
-  const { placeholder, compact, autoFocus, onHeadingLink } = getLatest().props;
+  const { placeholder, compact, autoFocus, onHeadingLink, liveIssues } = getLatest().props;
   const onLink = (index: number) => getLatest().props.onHeadingLink?.(index);
   const placeholderText = () => getLatest().props.placeholder ?? t("editor.placeholder");
 
@@ -69,6 +70,9 @@ function createOptions(getLatest: () => Latest) {
         Uploads.configure({ getContext: getLatest }),
         Suggestions.configure({ getContext: getLatest }),
         ...(onHeadingLink ? [HeadingLinks.configure({ onLink })] : []),
+        ...(liveIssues
+          ? [IssueList.configure({ getLive: () => getLatest().props.liveIssues })]
+          : []),
       ],
       editorProps: {
         attributes: {

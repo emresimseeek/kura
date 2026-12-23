@@ -97,6 +97,51 @@ test("draws a diagram under the content security policy", async ({ page, api }) 
     .toBeGreaterThan(0);
 });
 
+test("keeps a list of issues in a page as it is now", async ({ page, api, browser }) => {
+  const project = await api.createProject();
+  const issue = await api.createIssue(project, "Descale the machine");
+  const wikiPage = await createPage(api, project, "Launch");
+  await page.goto(addressOf(project, wikiPage));
+  await textOf(page).click();
+  await page.keyboard.type("/iss");
+  await page.getByRole("option", { name: "Issues" }).click();
+  const row = (at: Page, title: string) => textOf(at).getByRole("link", { name: title });
+  await expect(row(page, "Descale the machine")).toBeVisible();
+  await page.keyboard.type("Behind the list");
+  await save(page);
+  const { body } = await api.get<WikiPage>(`/pages/${wikiPage.id}`);
+  expect(body).toBe(
+    `\`\`\`issues\nproject_id: ${project.id}\ncategory: !done\nlimit: 10\n\`\`\`\n\nBehind the list`,
+  );
+
+  // Others change issues, and the page shows it without being changed itself.
+  await api.createIssue(project, "Order filters");
+  await expect(row(page, "Order filters")).toBeVisible();
+  await api.patch(`/issues/${issue.id}`, { title: "Descale both machines" });
+  await expect(row(page, "Descale both machines")).toBeVisible();
+  const { statuses } = await api.get<{ statuses: { id: string; category: string }[] }>(
+    `/projects/${project.id}`,
+  );
+  const done = statuses.find((status) => status.category === "done")?.id;
+  await api.patch(`/issues/${issue.id}`, { status_id: done });
+  await expect(row(page, "Descale both machines")).toBeHidden();
+  await expect(row(page, "Order filters")).toBeVisible();
+
+  // Everyone sees only what they may see: the project of this list is not open to the other one.
+  const workspace = await api.workspaceId();
+  const spaces = await api.get<{ id: string; project_id: string | null }[]>(
+    `/workspaces/${workspace}/spaces`,
+  );
+  const space = spaces.find(({ project_id }) => !project_id)?.id;
+  const shared = await api.post<WikiPage>(`/spaces/${space}/pages`, { title: "Open work", body });
+  await api.patch(`/projects/${project.id}`, { visibility: "private" });
+  const other = await signedIn(browser, member.email);
+  await other.goto(`/w/${slug}/wiki/${shared.id}`);
+  await expect(other.getByText("This list shows something you cannot open.")).toBeVisible();
+  await expect(other.getByText("Order filters")).toBeHidden();
+  await other.context().close();
+});
+
 test("opens the table menu next to its button", async ({ page, api }) => {
   const project = await api.createProject();
   const body = "| Name | Count |\n| --- | --- |\n| Tea | 3 |\n";

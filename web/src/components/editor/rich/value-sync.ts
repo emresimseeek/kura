@@ -4,7 +4,7 @@ import { Mapping, type StepMap } from "@tiptap/pm/transform";
 import { boxesIn } from "@/lib/ticks";
 import { parseMarkdown } from "../markdown/blocks";
 import { blockNode } from "./to-doc";
-import { blockMarkdown, listMarker } from "./to-markdown";
+import { blockMarkdown, isFenced, listMarker } from "./to-markdown";
 
 /**
  * The ticks of all checkboxes in a block, in their order, if it is the same as another one in
@@ -81,7 +81,7 @@ class SourceText {
       const unsafe =
         /^[ \t]/.test(text) ||
         (marker !== null && listMarker(node) === marker) ||
-        (node.type.name === "codeBlock" && index === this.blocks.length - 1);
+        (isFenced(node) && index === this.blocks.length - 1);
       if (index >= 0 && (follows ? !this.isOpenAtEnd(index, i < nodes.length - 1) : !unsafe)) {
         out += follows ? this.gaps[index] : out && "\n\n";
         out += text;
@@ -102,7 +102,7 @@ class SourceText {
   /** The last code block may lack its closing line, and would swallow what is added after it. */
   private isOpenAtEnd(index: number, more: boolean): boolean {
     const last = index === this.blocks.length - 1;
-    return last && more && this.blocks[index]?.node.type.name === "codeBlock";
+    return last && more && isFenced(this.blocks[index]?.node);
   }
 
   /** The block of the source that a node still is, and its text. The index is -1 for a new one. */

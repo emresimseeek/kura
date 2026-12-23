@@ -1,6 +1,7 @@
 import type { Attrs, Mark, Node, Schema } from "@tiptap/pm/model";
 import type { Block, Inline } from "../markdown/syntax";
 import { splitWidth, userLink } from "../references";
+import { isIssueList } from "../types";
 
 /** Builds editor nodes from parsed Markdown. Every block becomes exactly one node. */
 export function blockNode(block: Block, schema: Schema): Node {
@@ -29,6 +30,10 @@ export function blockNode(block: Block, schema: Schema): Node {
       ]);
     case "code": {
       const { language, meta } = block;
+      // Only where the lists are drawn. Elsewhere it is code like any other.
+      if (isIssueList(language) && schema.nodes.issueList) {
+        return create("issueList", { language, meta, text: block.text });
+      }
       return create("codeBlock", { language, meta }, text(block.text));
     }
     case "rule":

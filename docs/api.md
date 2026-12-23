@@ -945,6 +945,22 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   that start with one `/`; anything else is plain text. Images from other hosts are shown as links.
 - A code block with the language `mermaid` is drawn as a diagram, up to 20,000 characters and 300
   connections. Its own theme, font and layout settings are ignored.
+- A code block with the language `issues` in a wiki page is a live list of issues. Each line is `name: value`, with the names and
+  values of the issue list query, where a comma stands between several values and `!` before them leaves them out. `sort` and `order`
+  are possible as well, and `limit` up to 50, which is 10 without it:
+
+  ````
+  ```issues
+  project_id: PROJECT_ID
+  category: !done
+  assignee_id: me
+  sort: due
+  limit: 10
+  ```
+  ````
+
+  The answers of the API have this text and not the issues. Whoever shows it asks for them with the rights of the reader, who is
+  also `me`. Kura draws the first 20 lists of a page. In issues and comments it stays code.
 - A quote with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` alone on its first line is
   a callout. In a list or another quote it stays a normal quote.
 - A folded part is written exactly so, with empty lines around its text and `<details open>` when it

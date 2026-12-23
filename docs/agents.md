@@ -340,6 +340,12 @@ Pages in `get_page`, `list_pages` and `search` say how far you can rely on them:
 When you write a page that takes the place of another, set `replaced_by` of the old one with `update_page`, so that nobody
 follows it any more. The new page has to be published and in the same workspace. An empty value takes that back.
 
+**Lists of issues in pages**
+
+People see a code block with the language `issues` in a page as a live list. `get_page` gives you its text, not the issues: call
+`list_tasks` with the same conditions, such as `category` or `assignee`, to see what is in it now. To keep a list in a page, write such a block
+instead of copying keys and statuses, which are soon out of date. The names are those of the [issue list query](api.md), one on each line.
+
 **Releases**
 
 1. Plan a version with `save_release` and its `add_tasks`, or put its name into `releases`

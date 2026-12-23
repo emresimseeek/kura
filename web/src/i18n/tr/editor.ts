@@ -38,6 +38,8 @@ export const editor: Translation<typeof english> = {
   "callout.caution": "Dikkat",
   calloutKind: "Kutunun türü",
   fold: "Katlanan bölüm",
+  issueList: "Issue'lar",
+  showList: "Listeyi göster",
   headingLink: "Başlığın bağlantısını kopyala",
 
   commands: "Komutlar",

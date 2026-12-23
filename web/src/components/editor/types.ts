@@ -1,3 +1,30 @@
+import type { ComponentType } from "react";
+
+/** A block with the language "issues", drawn as a list of what it asks for. */
+export interface LiveIssuesProps {
+  text: string;
+  /** Too many lists on one page are not drawn, and then the text is shown. */
+  isLive: boolean;
+  /** Only while editing. */
+  edit?: {
+    change: (text: string) => void;
+    /** Puts the text itself in place of the list, with the cursor in it. */
+    asText: () => void;
+    remove: () => void;
+  };
+}
+
+export interface LiveIssues {
+  Block: ComponentType<LiveIssuesProps>;
+  /** The text that the command "Issues" puts in. */
+  start: string;
+}
+
+/** So many lists of issues are live in one text. */
+export const mostLiveIssues = 20;
+
+export const isIssueList = (language: string | null) => language?.toLowerCase() === "issues";
+
 /** What the selection menu hands over, for example to create an issue from the selected text. */
 export interface EditorSelection {
   /** The selected text as Markdown. */
@@ -26,6 +53,8 @@ export interface EditorProps {
   onSelectionAction?: (selection: EditorSelection) => void;
   /** Turns on a button beside each heading. It is told which one it is, counted from the top. */
   onHeadingLink?: (index: number) => void;
+  /** Draws blocks with the language "issues" as lists. Without it they are code like any other. */
+  liveIssues?: LiveIssues;
   /** Runs when the text is on screen and can be edited. */
   onReady?: () => void;
 }

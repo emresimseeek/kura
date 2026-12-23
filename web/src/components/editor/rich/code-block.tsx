@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { t } from "@/i18n";
 import { guessLanguage, highlighter, languages } from "../code-highlight";
 import { DiagramPreview, isDiagram } from "../diagram";
+import { isIssueList } from "../types";
+import { showList } from "./issue-list";
 
 /** Code with a list to choose its language from, and below it the drawing of a diagram. */
 export const CodeBlock = CodeBlockLowlight.extend({
@@ -18,6 +20,7 @@ export const CodeBlock = CodeBlockLowlight.extend({
       const pre = dom.appendChild(document.createElement("pre"));
       const code = pre.appendChild(document.createElement("code"));
       const tools = dom.appendChild(document.createElement("div"));
+      const list = tools.appendChild(document.createElement("button"));
       const select = tools.appendChild(document.createElement("select"));
       const none = new Option("", "");
       dom.className = "code-block";
@@ -25,6 +28,8 @@ export const CodeBlock = CodeBlockLowlight.extend({
       tools.contentEditable = "false";
       pre.spellcheck = false;
       select.setAttribute("aria-label", t("editor.codeLanguage"));
+      list.type = "button";
+      list.textContent = t("editor.showList");
 
       const show = () => {
         const language: string = current.attrs.language ?? "";
@@ -38,6 +43,7 @@ export const CodeBlock = CodeBlockLowlight.extend({
           ? t("editor.guessedLanguage", { language: guess })
           : t("editor.plainText");
         if (none.text !== label) none.text = label;
+        list.hidden = !(isIssueList(language) && editor.schema.nodes.issueList);
 
         if (isDiagram(language)) {
           preview ??= addPreview(dom);
@@ -51,6 +57,10 @@ export const CodeBlock = CodeBlockLowlight.extend({
       for (const name of languages) select.add(new Option(name, name));
       show();
 
+      list.addEventListener("click", () => {
+        const position = getPos();
+        if (position !== undefined) showList(editor, position);
+      });
       select.addEventListener("change", () => {
         const position = getPos();
         if (position === undefined) return;

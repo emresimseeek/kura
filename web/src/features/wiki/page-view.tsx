@@ -1,6 +1,6 @@
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { Archive, Trash2 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useAttach } from "@/api/discussion";
 import { limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
@@ -28,6 +28,8 @@ import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
 import { HistoryDialog } from "./history-dialog";
+import { IssueBlock } from "./issue-block";
+import { newIssueBlock } from "./issue-query";
 import { useRememberPage } from "./last-page";
 import { statusLineClass, statusTextClass, statusWrapClass, wikiName } from "./measures";
 import { Notice } from "./notice";
@@ -135,6 +137,10 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
   const editable = useCanEdit(page);
   const links = useHeadingLinks(page.id, editable ? draft.text : page.body, content);
   const { headings, onReady } = links;
+  const liveIssues = useMemo(
+    () => ({ Block: IssueBlock, start: newIssueBlock(wiki.projectId) }),
+    [wiki.projectId],
+  );
 
   // A page to read is there at once, an editor says it itself.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once is enough.
@@ -262,6 +268,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
                 onUpload={attach}
                 onSelectionAction={(selection) => void createIssue(selection)}
                 onHeadingLink={links.copyLink}
+                liveIssues={liveIssues}
                 onReady={onReady}
               />
             ) : page.body ? (
@@ -269,6 +276,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
                 value={page.body}
                 workspaceId={wiki.workspaceId}
                 onHeadingLink={links.copyLink}
+                liveIssues={liveIssues}
               />
             ) : (
               <p className="text-muted-foreground">{t("wiki.page.noText")}</p>

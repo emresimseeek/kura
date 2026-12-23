@@ -75,6 +75,9 @@ All notable changes are listed here. The format follows
   share menu.
 - A new project can copy the settings of another one: statuses, types, fields, standards, templates, the text for agents and
   the switches.
+- A wiki page can hold live lists of issues: type "/" and choose "Issues", then change the filter, the order and the number of rows
+  in its menu. Everyone sees the issues they have access to, always as they are now. The list is a code block with the language
+  `issues` in the text of the page, so it can also be written by hand or by an agent.
 - Agents can start a task from a template of the project with `template` of `create_task`, and `get_project_standards` lists them.
 - Agents see in `get_page`, `list_pages` and `search` who confirmed a page and which one replaces it, and are told so before they read a
   replaced one. With `replaced_by` of `update_page` they can name the new page themselves.

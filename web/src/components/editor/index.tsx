@@ -8,7 +8,7 @@ import { Markdown } from "./markdown-view";
 import type { EditorProps } from "./types";
 
 export { Markdown } from "./markdown-view";
-export type { EditorProps, EditorSelection } from "./types";
+export type { EditorProps, EditorSelection, LiveIssues, LiveIssuesProps } from "./types";
 
 const RichEditor = lazyPart(() =>
   import("./rich/rich-editor").catch(() => import("./plain-editor")),
@@ -19,8 +19,8 @@ export const loadEditor = async () => RichEditor.preload?.();
 
 /** The Markdown editor of issues, comments and pages. Its code loads when it is first shown. */
 export function Editor(props: EditorProps) {
-  const { value, workspaceId, readOnly, compact, placeholder, onHeadingLink } = props;
-  const text = { value, workspaceId, onHeadingLink };
+  const { value, workspaceId, readOnly, compact, placeholder, onHeadingLink, liveIssues } = props;
+  const text = { value, workspaceId, onHeadingLink, liveIssues };
   if (readOnly) return <Markdown {...text} />;
   return (
     <PartBoundary

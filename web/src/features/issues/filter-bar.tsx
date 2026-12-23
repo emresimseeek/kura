@@ -1,6 +1,7 @@
 import { ListFilter, Search, UserRound, X } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
-import { useIssues } from "@/api/issues";
+import { isApiError } from "@/api/client";
+import { useIssue, useIssues } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useMembers } from "@/api/members";
 import { useReleases, useSprints } from "@/api/planning";
@@ -142,18 +143,20 @@ const isActive = (dimension: Dimension, filters: IssueFilters) =>
 const cleared = (dimension: Dimension) =>
   Object.fromEntries(namesOf(dimension).map((name) => [name, undefined]));
 
-/** The same bar on every view of issues. Which ones are shown stands left, how at the end. */
-export function IssueToolbar({
+type FilterChoiceProps = Pick<
+  IssueToolbarProps,
+  "workspaceId" | "projectId" | "filters" | "onChange" | "without"
+>;
+
+/** What can be filtered on a screen, and the filters in use as chips. */
+function useFilterChoice({
   workspaceId,
   projectId,
   filters,
   onChange,
-  added,
   without = [],
-  display,
-  lead,
-  beside,
-}: IssueToolbarProps) {
+  canClear = true,
+}: FilterChoiceProps & { canClear?: boolean }) {
   const { dimensions, loading } = useDimensions(workspaceId, projectId);
   const canChoose = (dimension: Dimension) => {
     // A project has its own statuses, and the categories only come with a link.
@@ -191,18 +194,50 @@ export function IssueToolbar({
           <span className="pl-2 text-muted-foreground">{t("issues.filter.unknown")}</span>
         </Chip>
       )}
-      <Button variant="ghost" className="@max-4xl:first:pull-start" onClick={() => onChange({})}>
-        {t("issues.filter.clear")}
-      </Button>
+      {canClear && (
+        <Button variant="ghost" className="@max-4xl:first:pull-start" onClick={() => onChange({})}>
+          {t("issues.filter.clear")}
+        </Button>
+      )}
     </>
   );
 
-  const count = active.length + unknown.length;
+  return {
+    count: active.length + unknown.length,
+    chips,
+    add: { dimensions: offered, filters, onChange },
+  };
+}
+
+/** The button and the chips of the bar alone, for a form that keeps a filter. */
+export function FilterChoice(props: FilterChoiceProps) {
+  const { count, chips, add } = useFilterChoice({ ...props, canClear: false });
+  return (
+    <div className="flex min-w-0 flex-wrap gap-2">
+      <AddFilter {...add} />
+      {count > 0 && chips}
+    </div>
+  );
+}
+
+/** The same bar on every view of issues. Which ones are shown stands left, how at the end. */
+export function IssueToolbar({
+  workspaceId,
+  projectId,
+  filters,
+  onChange,
+  added,
+  without,
+  display,
+  lead,
+  beside,
+}: IssueToolbarProps) {
+  const choice = { workspaceId, projectId, filters, onChange, without };
+  const { count, chips, add } = useFilterChoice(choice);
   const search = {
     value: filters.q ?? "",
     onChange: (q: string | undefined) => onChange({ ...filters, q }),
   };
-  const add = { dimensions: offered, filters, onChange };
   const saved = { workspaceId, projectId, filters, added, onChange };
 
   if (lead) {
@@ -245,19 +280,27 @@ export function useEpics(workspaceId: string, project: ProjectDetail | undefined
   return useIssues(workspaceId, query ?? {}, { enabled: query !== null });
 }
 
-/** What can be filtered. Statuses, types, sprints and custom fields belong to one project. */
-function useDimensions(
-  workspaceId: string,
-  projectId: string | undefined,
-): { dimensions: Dimension[]; loading: boolean } {
+/**
+ * What can be filtered. Statuses, types, sprints and custom fields belong to one project. With needed
+ * it is only about naming what these filters hold, and nothing else is loaded.
+ */
+function useDimensions(workspaceId: string, projectId: string | undefined, needed?: IssueFilters) {
+  const needs = (name: FilterName) => !needed || needed[name] !== undefined;
   const detail = useProjectDetail(projectId);
   const project = detail.data;
-  const projects = useProjects(workspaceId).data ?? [];
-  const members = useMembers(workspaceId).data ?? [];
-  const labels = useLabels(workspaceId).data ?? [];
-  const sprints = useSprints(project?.sprints_enabled ? projectId : undefined).data ?? [];
-  const releases = useReleases(projectId).data ?? [];
-  const epics = useEpics(workspaceId, project).data?.items ?? [];
+  const allProjects = useProjects(workspaceId, { archived: needed !== undefined });
+  const allMembers = useMembers(workspaceId);
+  const allLabels = useLabels(workspaceId);
+  const withSprints = project?.sprints_enabled && needs("sprint_id");
+  const allSprints = useSprints(withSprints ? projectId : undefined);
+  const allReleases = useReleases(needs("release_id") ? projectId : undefined);
+  const allEpics = useEpics(workspaceId, needs("parent_id") ? project : undefined);
+  const projects = allProjects.data ?? [];
+  const members = allMembers.data ?? [];
+  const labels = allLabels.data ?? [];
+  const sprints = allSprints.data ?? [];
+  const releases = allReleases.data ?? [];
+  const epics = allEpics.data?.items ?? [];
 
   const people: Option[] = [
     { value: "me", label: t("issues.filter.me"), icon: <UserRound aria-hidden="true" /> },
@@ -292,7 +335,7 @@ function useDimensions(
       kind: "options",
       name: "status_id",
       label: t("issues.field.status"),
-      options: project ? statusOptions(project) : [],
+      options: project ? statusOptions(project) : needed ? projects.flatMap(statusOptions) : [],
     },
     {
       kind: "options",
@@ -319,7 +362,7 @@ function useDimensions(
       kind: "options",
       name: "type_id",
       label: t("issues.field.type"),
-      options: project ? typeOptions(project) : [],
+      options: project ? typeOptions(project) : needed ? projects.flatMap(typeOptions) : [],
     },
     {
       kind: "options",
@@ -335,32 +378,35 @@ function useDimensions(
       kind: "options",
       name: "parent_id",
       label: t("issues.field.epic"),
-      options: epics.length
-        ? [
-            { ...none(t("issues.none.epic")), value: "none" },
-            ...epics.map((epic) => ({ value: epic.id, label: `${epic.key} ${epic.title}` })),
-          ]
-        : [],
+      options:
+        epics.length || needed
+          ? [
+              { ...none(t("issues.none.epic")), value: "none" },
+              ...epics.map((epic) => ({ value: epic.id, label: `${epic.key} ${epic.title}` })),
+            ]
+          : [],
     },
     {
       kind: "options",
       name: "sprint_id",
       label: t("issues.field.sprint"),
-      options: sprints.length
-        ? [
-            { value: "active", label: t("issues.filter.activeSprint") },
-            { ...none(t("issues.none.sprint")), value: "none" },
-            ...sprints.map((sprint) => ({ value: sprint.id, label: sprint.name })),
-          ]
-        : [],
+      options:
+        sprints.length || needed
+          ? [
+              { value: "active", label: t("issues.filter.activeSprint") },
+              { ...none(t("issues.none.sprint")), value: "none" },
+              ...sprints.map((sprint) => ({ value: sprint.id, label: sprint.name })),
+            ]
+          : [],
     },
     {
       kind: "options",
       name: "release_id",
       label: t("issues.field.releases"),
-      options: releases.length
-        ? [{ ...none(t("issues.none.release")), value: "none" }, ...releaseOptions(releases)]
-        : [],
+      options:
+        releases.length || needed
+          ? [{ ...none(t("issues.none.release")), value: "none" }, ...releaseOptions(releases)]
+          : [],
     },
     {
       kind: "range",
@@ -427,7 +473,97 @@ function useDimensions(
       : []),
     ...(project?.fields ?? []).map((field) => fieldDimension(field, people)),
   ];
-  return { dimensions, loading: detail.isLoading };
+  const used = [detail, allProjects, allMembers, allLabels, allSprints, allReleases, allEpics];
+  return {
+    dimensions,
+    loading: detail.isLoading,
+    project: detail,
+    /** Everything has answered, so whatever has no name here is gone or hidden. */
+    known: used.every((query) => query.isSuccess || !query.isEnabled),
+    waiting: used.some((query) => query.isLoading),
+  };
+}
+
+/** Values that stand for something in every project. */
+const standing = ["none", "me", "active"];
+
+interface FilterWords {
+  /** What the filters ask for, or undefined while that is not known. */
+  text: string | undefined;
+  /** They name something that is deleted, or that the person cannot see. */
+  missing: boolean;
+  /** Of the project, which alone can say where the list is. */
+  key: string | undefined;
+}
+
+/** The filters as a line of text, for a list that stands somewhere else than on its own screen. */
+export function useFilterWords(
+  workspaceId: string,
+  projectId: string | undefined,
+  filters: IssueFilters,
+): FilterWords {
+  const { dimensions, project, known, waiting } = useDimensions(workspaceId, projectId, filters);
+  const named = (name: ListName, value: string) =>
+    dimensions.some(
+      (item) =>
+        item.name === name &&
+        item.kind === "options" &&
+        item.options.some((option) => option.value === value),
+    );
+  // An epic is known from the list of them. Any other issue is asked for.
+  const parentId = splitNegation(filters.parent_id).values.find(
+    (value) => !standing.includes(value) && known && !named("parent_id", value),
+  );
+  const parent = useIssue(workspaceId, parentId);
+  const hidden = (error: unknown) =>
+    isApiError(error, "not_found") || isApiError(error, "forbidden");
+
+  // The project has its own answer, and so has the parent. Sprints and releases of several
+  // projects cannot be told apart from those that are gone.
+  const checked: ListName[] = [
+    ...(projectId ? (["sprint_id", "release_id"] as const) : (["project_id"] as const)),
+    "status_id",
+    "type_id",
+    "label_id",
+  ];
+  const names = new Set<string>(["q", "project_id", ...dimensions.flatMap(namesOf)]);
+  const unnamed = Object.keys(filters).filter((name) => !names.has(name) && name !== "standard");
+  const missing =
+    hidden(project.error) ||
+    hidden(parent.error) ||
+    (known &&
+      ((projectId !== undefined && unnamed.length > 0) ||
+        checked.some((name) =>
+          splitNegation(filters[name]).values.some(
+            (value) => !standing.includes(value) && !named(name, value),
+          ),
+        )));
+
+  const words = dimensions
+    .filter((item) => isActive(item, filters) && !(projectId && item.name === "project_id"))
+    .map((item) => {
+      if (item.kind === "choice") return describe(item, filters);
+      const list = item.kind === "options" ? filters[item.name] : undefined;
+      const { negated } = splitNegation(list);
+      const name = list
+        ? t(negated ? "issues.filter.isNot" : "issues.filter.is", { name: item.label })
+        : item.label;
+      const isParent = item.name === "parent_id" && parent.data;
+      return `${name} ${isParent ? `${parent.data?.key} ${parent.data?.title}` : describe(item, filters)}`;
+    });
+  const place = projectId
+    ? project.data?.name
+    : filters.project_id
+      ? undefined
+      : t("planning.search.allProjects");
+  return {
+    text:
+      waiting || parent.isLoading
+        ? undefined
+        : [place, filters.q && `“${filters.q}”`, ...words].filter(Boolean).join(", "),
+    missing,
+    key: project.data?.key,
+  };
 }
 
 /** The control for a custom field follows its type. */

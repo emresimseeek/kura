@@ -26,6 +26,7 @@ import {
   splitWidth,
   userLink,
 } from "./references";
+import { isIssueList, type LiveIssues, mostLiveIssues } from "./types";
 import { isPlainClick, useFollow } from "./use-follow";
 import "./content.css";
 
@@ -36,12 +37,16 @@ interface Surroundings {
   /** The headings that a link can lead to, in their order. */
   headings: Block[];
   onHeadingLink?: (index: number) => void;
+  /** The blocks to draw as lists of issues, in their order. */
+  issueLists: Block[];
+  liveIssues?: LiveIssues;
 }
 
 const SurroundingsContext = createContext<Surroundings>({
   issues: new Map(),
   slug: undefined,
   headings: [],
+  issueLists: [],
 });
 
 interface MarkdownProps {
@@ -49,15 +54,19 @@ interface MarkdownProps {
   workspaceId?: string;
   /** Turns on a button beside each heading. It is told which one it is, counted from the top. */
   onHeadingLink?: (index: number) => void;
+  /** Draws blocks with the language "issues" as lists. Without it they are code like any other. */
+  liveIssues?: LiveIssues;
 }
 
 /** Rendered Markdown, without the editor. HTML in the text is shown as text. */
-export function Markdown({ value, workspaceId, onHeadingLink }: MarkdownProps) {
-  const { blocks, headings } = useMemo(() => {
+export function Markdown({ value, workspaceId, onHeadingLink, liveIssues }: MarkdownProps) {
+  const { blocks, headings, issueLists } = useMemo(() => {
     const parsed = parseMarkdown(value);
     const inner = unfolded(parsed).map(({ block }) => block);
+    const blocks = parsed.map(({ block }) => block);
     return {
-      blocks: parsed.map(({ block }) => block),
+      blocks,
+      issueLists: issueListsIn(blocks),
       headings: inner.filter(({ type }) => type === "heading"),
     };
   }, [value]);
@@ -69,8 +78,8 @@ export function Markdown({ value, workspaceId, onHeadingLink }: MarkdownProps) {
   });
   const slug = workspaces?.find((workspace) => workspace.id === workspaceId)?.slug;
   const surroundings = useMemo(
-    () => ({ issues, slug, headings, onHeadingLink }),
-    [issues, slug, headings, onHeadingLink],
+    () => ({ issues, slug, headings, onHeadingLink, issueLists, liveIssues }),
+    [issues, slug, headings, onHeadingLink, issueLists, liveIssues],
   );
   return (
     <SurroundingsContext value={surroundings}>
@@ -95,6 +104,14 @@ function keysInBlocks(blocks: Block[]): string[] {
       default:
         return [];
     }
+  });
+}
+
+function issueListsIn(blocks: Block[]): Block[] {
+  return blocks.flatMap((block) => {
+    if (block.type === "code") return isIssueList(block.language) ? [block] : [];
+    if (block.type === "list") return block.items.flatMap((item) => issueListsIn(item.children));
+    return block.type === "quote" || block.type === "fold" ? issueListsIn(block.children) : [];
   });
 }
 
@@ -139,7 +156,11 @@ function renderBlock(block: Block): ReactNode {
     case "rule":
       return <hr />;
     case "code":
-      return <CodeBlock language={block.language} text={block.text} />;
+      return isIssueList(block.language) ? (
+        <IssueList block={block} />
+      ) : (
+        <CodeBlock language={block.language} text={block.text} />
+      );
     case "raw": {
       if (block.kind === "definition") return null;
       const text = block.text.replace(/<!--[\s\S]*?-->|<br\s*\/?>/gi, "").trim();
@@ -180,6 +201,13 @@ function renderBlock(block: Block): ReactNode {
       );
     }
   }
+}
+
+function IssueList({ block }: { block: Block & { type: "code" } }) {
+  const { issueLists, liveIssues } = use(SurroundingsContext);
+  const { language, text } = block;
+  if (!liveIssues) return <CodeBlock language={language} text={text} />;
+  return <liveIssues.Block text={text} isLive={issueLists.indexOf(block) < mostLiveIssues} />;
 }
 
 function HeadingLink({ heading }: { heading: Block }) {

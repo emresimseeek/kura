@@ -35,6 +35,8 @@ export const editor = {
   "callout.caution": "Caution",
   calloutKind: "Kind of callout",
   fold: "Folded part",
+  issueList: "Issues",
+  showList: "Show list",
   headingLink: "Copy link to heading",
 
   commands: "Commands",

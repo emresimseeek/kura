@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { useNear } from "@/hooks/use-near";
 import { t } from "@/i18n";
 import { useDark } from "@/lib/theme";
 import type { Drawing, Problem } from "./draw-diagram";
@@ -23,23 +24,10 @@ export function useDiagram(
   delay = 0,
 ): Diagram | null {
   const dark = useDark();
-  const [isNear, setIsNear] = useState(false);
+  const isNear = useNear(place);
   const [diagram, setDiagram] = useState<Diagram | null>(null);
   const isLarge = text.length > longest;
   const isEmpty = !text.trim();
-
-  useEffect(() => {
-    const element = place.current;
-    if (!element || isNear) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setIsNear(true);
-      },
-      { rootMargin: "200px" },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [place, isNear]);
 
   useEffect(() => {
     if (!isNear || isLarge || isEmpty) return;

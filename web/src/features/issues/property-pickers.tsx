@@ -36,14 +36,14 @@ export const none = (label: string): Option => ({
   icon: <CircleSlash aria-hidden="true" className="text-muted-foreground" />,
 });
 
-export const statusOptions = (project: ProjectDetail): Option[] =>
+export const statusOptions = (project: Pick<ProjectDetail, "statuses">): Option[] =>
   project.statuses.map((status) => ({
     value: status.id,
     label: status.name,
     icon: <StatusIcon status={status} decorative />,
   }));
 
-export const typeOptions = (project: ProjectDetail): Option[] =>
+export const typeOptions = (project: Pick<ProjectDetail, "types">): Option[] =>
   project.types.map((type) => ({
     value: type.id,
     label: type.name,
