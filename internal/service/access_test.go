@@ -33,6 +33,7 @@ type fixture struct {
 	field                          CustomField
 	filter                         SavedFilter
 	template                       Template
+	issueTemplate                  IssueTemplate
 	file                           File
 	extraStatus                    Status
 	extraType                      IssueType
@@ -56,6 +57,7 @@ func (e *env) fixture() fixture {
 	f.field = must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Area"), Type: ptr("text")}))(t)
 	f.filter = must(e.CreateFilter(ctx, e.owner, e.ws.ID, FilterInput{Name: ptr("Mine"), ProjectID: &e.p.ID, Query: &map[string]string{}, IsShared: ptr(true)}))(t)
 	f.template = must(e.CreateTemplate(ctx, e.owner, e.ws.ID, TemplateInput{Name: ptr("Plan"), Body: ptr("## Plan"), ProjectID: &e.p.ID}))(t)
+	f.issueTemplate = must(e.SaveIssueTemplate(ctx, e.owner, f.other.ID, "Usual"))(t)
 	f.file = must(e.AddFile(ctx, e.owner, f.issue.ID, "", "a.txt", strings.NewReader("secret")))(t)
 	f.extraStatus = must(e.CreateStatus(ctx, e.owner, e.p.ID, StatusInput{Name: ptr("Extra"), Category: ptr("todo")}))(t)
 	f.extraType = must(e.CreateType(ctx, e.owner, e.p.ID, TypeInput{Name: ptr("Chore"), Level: ptr("standard")}))(t)
@@ -127,6 +129,7 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		read("Release", func(ctx context.Context, a Actor) error { return skip(s.Release(ctx, a, f.release.ID)) }),
 		read("ReleaseNotes", func(ctx context.Context, a Actor) error { return skip(s.ReleaseNotes(ctx, a, f.release.ID)) }),
 		read("ProjectStandards", func(ctx context.Context, a Actor) error { return skip(s.ProjectStandards(ctx, a, id)) }),
+		read("IssueTemplates", func(ctx context.Context, a Actor) error { return skip(s.IssueTemplates(ctx, a, id)) }),
 		read("Pages", func(ctx context.Context, a Actor) error { return skip(s.Pages(ctx, a, f.sp, false)) }),
 		read("Page", func(ctx context.Context, a Actor) error { return skip(s.Page(ctx, a, pg)) }),
 		read("PageRevisions", func(ctx context.Context, a Actor) error { return skip(s.PageRevisions(ctx, a, pg)) }),
@@ -143,6 +146,21 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		}),
 		write("CreateIssuePlan", func(ctx context.Context, a Actor) error {
 			return skip(s.CreateIssuePlan(ctx, a, id, IssuePlanInput{Issue: IssueInput{Title: ptr("Whole")}, Plan: []PlannedIssue{{IssueInput: IssueInput{Title: ptr("Part")}}}}))
+		}),
+		write("CreateIssueFrom", func(ctx context.Context, a Actor) error {
+			return skip(s.CreateIssueFrom(ctx, a, id, NewIssueInput{Template: f.issueTemplate.ID}))
+		}),
+		write("SaveIssueTemplate", func(ctx context.Context, a Actor) error {
+			return skip(s.SaveIssueTemplate(ctx, a, i, "Another"))
+		}),
+		write("UpdateIssueTemplate", func(ctx context.Context, a Actor) error {
+			return skip(s.UpdateIssueTemplate(ctx, a, f.issueTemplate.ID, IssueTemplateInput{Name: ptr("Renamed")}))
+		}),
+		manage("UpdateIssueTemplate default", func(ctx context.Context, a Actor) error {
+			return skip(s.UpdateIssueTemplate(ctx, a, f.issueTemplate.ID, IssueTemplateInput{IsDefault: ptr(true)}))
+		}),
+		remove("DeleteIssueTemplate", func(ctx context.Context, a Actor) error {
+			return s.DeleteIssueTemplate(ctx, a, f.issueTemplate.ID)
 		}),
 		write("UpdateIssue", func(ctx context.Context, a Actor) error {
 			return skip(s.UpdateIssue(ctx, a, i, IssueInput{Title: ptr("Changed")}))

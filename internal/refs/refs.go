@@ -102,11 +102,32 @@ func wordRune(r rune) bool {
 }
 
 // stripCode replaces code blocks and code spans with blanks and resolves
-// backslash escapes. Indented text after a list is taken as part of the list.
+// backslash escapes.
 func stripCode(md string) string {
+	return eachBlock(md, func(string) string { return "\n" }, stripSpans)
+}
+
+// OutsideCode changes a text with fn, which gets it in pieces, without code blocks and code
+// spans. Those stay as they are.
+func OutsideCode(md string, fn func(text string) string) string {
+	return eachBlock(md, func(line string) string { return line }, func(text string) string {
+		var out strings.Builder
+		start := 0
+		eachSpan(text, func(from, to int) {
+			out.WriteString(fn(text[start:from]))
+			out.WriteString(text[from:to])
+			start = to
+		})
+		return out.String() + fn(text[start:])
+	})
+}
+
+// eachBlock puts a text together again from what code makes of each line of a code block and
+// text of everything between them. Indented text after a list is taken as part of the list.
+func eachBlock(md string, code, text func(string) string) string {
 	var out, para strings.Builder
 	flush := func() {
-		out.WriteString(stripSpans(para.String()))
+		out.WriteString(text(para.String()))
 		para.Reset()
 	}
 	fence := ""     // the opening run while inside a fenced block
@@ -125,19 +146,19 @@ func stripCode(md string) string {
 			if run, rest := fenceRun(body); strings.HasPrefix(run, fence) && strings.TrimSpace(rest) == "" {
 				fence = ""
 			}
-			out.WriteByte('\n')
+			out.WriteString(code(line))
 			continue
 		}
 		blank := strings.TrimSpace(body) == ""
 		if fresh && !inList && !blank && indented.MatchString(body) {
-			out.WriteByte('\n')
+			out.WriteString(code(line))
 			continue
 		}
 		marker := listRe.FindString(body)
 		if run, rest := fenceRun(body[len(marker):]); run != "" && (run[0] == '~' || !strings.Contains(rest, "`")) {
 			flush()
 			fence, quoted, fresh = run, len(body) < len(line), true
-			out.WriteByte('\n')
+			out.WriteString(code(line))
 			continue
 		}
 		if marker != "" {
@@ -180,10 +201,36 @@ func fenceRun(line string) (run, rest string) {
 	return s[:n], s[n:]
 }
 
-// stripSpans blanks code spans, a backtick run closed by a run of equal length,
-// and resolves backslash escapes.
+// stripSpans blanks code spans and resolves backslash escapes.
 func stripSpans(s string) string {
 	var b strings.Builder
+	plain := func(s string) {
+		for i := 0; i < len(s); i++ {
+			if c := s[i]; c != '\\' || i+1 == len(s) || strings.IndexByte(punctuation, s[i+1]) < 0 {
+				b.WriteByte(c)
+				continue
+			}
+			i++
+			c := s[i]
+			if strings.IndexByte("[]()<>!`", c) >= 0 {
+				c = 0 // must not be read as markup later
+			}
+			b.WriteByte(c)
+		}
+	}
+	start := 0
+	eachSpan(s, func(from, to int) {
+		plain(s[start:from])
+		b.WriteByte(' ')
+		start = to
+	})
+	plain(s[start:])
+	return b.String()
+}
+
+// eachSpan calls found for the code spans of a text, a backtick run closed by a run of equal
+// length. An escaped backtick opens none.
+func eachSpan(s string, found func(from, to int)) {
 	run := func(i int) int {
 		n := 0
 		for i+n < len(s) && s[i+n] == '`' {
@@ -202,33 +249,24 @@ func stripSpans(s string) string {
 	for i := 0; i < len(s); {
 		switch {
 		case s[i] == '\\' && i+1 < len(s) && strings.IndexByte(punctuation, s[i+1]) >= 0:
-			c := s[i+1]
-			if strings.IndexByte("[]()<>!`", c) >= 0 {
-				c = 0 // must not be read as markup later
-			}
-			b.WriteByte(c)
 			i += 2
 		case s[i] == '`':
-			n := run(i)
-			if last[n] <= i {
-				b.WriteString(s[i : i+n])
-				i += n
+			n, from := run(i), i
+			i += n
+			if last[n] <= from {
 				continue
 			}
-			i += n
 			for m := 0; m != n; {
 				i += m
 				i += strings.IndexByte(s[i:], '`')
 				m = run(i)
 			}
 			i += n
-			b.WriteByte(' ')
+			found(from, i)
 		default:
-			b.WriteByte(s[i])
 			i++
 		}
 	}
-	return b.String()
 }
 
 const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"

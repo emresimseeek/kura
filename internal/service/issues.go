@@ -1172,6 +1172,9 @@ type IssueInput struct {
 	TakesBack *takenBack `json:"-"`
 	// Parts changes the description of an issue that exists.
 	Parts TextChange `json:"-"`
+	// FromTemplate is for a new issue that nobody filled in. Like a copy it is never refused
+	// for what it lacks: it waits in the backlog, without an agent.
+	FromTemplate bool `json:"-"`
 }
 
 func issueTitle(v string) (string, error) {
@@ -1518,7 +1521,7 @@ func (s *Service) setIssueParts(ctx context.Context, q *store.Q, p Project, is I
 		if isNew && !given && f.DefaultRaw != nil {
 			value, given = f.DefaultValue, true
 		}
-		if f.Required && (given || isNew) && isEmptyValue(value) {
+		if f.Required && (given || isNew) && isEmptyValue(value) && !in.FromTemplate {
 			return nil, invalid(f.Name + " is required")
 		}
 		if !given {
@@ -1709,7 +1712,11 @@ func (s *Service) addIssue(ctx context.Context, q *store.Q, a Actor, p Project, 
 			return err
 		}
 	}
-	if err := startIssue(ctx, q, is, in.StatusID != nil); err != nil {
+	if in.FromTemplate {
+		if err := settleCopy(ctx, q, a, is); err != nil {
+			return err
+		}
+	} else if err := startIssue(ctx, q, is, in.StatusID != nil); err != nil {
 		return err
 	}
 	var why []Event

@@ -2,6 +2,7 @@ package refs
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -38,5 +39,15 @@ func TestParse(t *testing.T) {
 				t.Errorf("Parse(%q) = %+v, want %+v", tt.md, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestOutsideCode(t *testing.T) {
+	const md = "a `b` c\n\n```\nd\n```\n\n    e\n\n- f ``g`h``\n  \\`i\\`\n~~~\nj"
+	if got, want := OutsideCode(md, strings.ToUpper), "A `b` C\n\n```\nd\n```\n\n    e\n\n- F ``g`h``\n  \\`I\\`\n~~~\nj"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := OutsideCode(md, func(text string) string { return text }); got != md {
+		t.Errorf("an unchanged text became %q", got)
 	}
 }

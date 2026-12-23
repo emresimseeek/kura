@@ -410,11 +410,22 @@ func addLeads(ctx context.Context, q *store.Q, projectID string, a Actor) error 
 }
 
 func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput) (ProjectDetail, error) {
+	return s.createProject(ctx, a, workspaceID, in, "")
+}
+
+// createProject makes a project with the settings of the one called from, or without it with
+// those that every new one has.
+func (s *Service) createProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput, from string) (ProjectDetail, error) {
 	now := store.Now()
 	p := Project{ID: store.NewID(), WorkspaceID: workspaceID, Visibility: "workspace", Standards: "inherit", Dates: "inherit", ParentDone: parentOff, AgentQuietMinutes: defaultQuietMinutes, CreatedAt: now, UpdatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
+		}
+		if from != "" {
+			if err := s.settingsOf(ctx, q, a, from, &p); err != nil {
+				return err
+			}
 		}
 		if in.Name == nil {
 			return invalid("Project name is required")
@@ -458,8 +469,8 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if p.Rank, err = nextRank(ctx, q, "projects", "workspace_id = ?", workspaceID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, rank, archived_at, created_at, updated_at",
-			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Rank, p.ArchivedAt, now, now); err != nil {
+		if err := q.Insert(ctx, "projects", "id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto, agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, sprints_auto_by, agent_text, standards, dates, dates_since, rank, archived_at, created_at, updated_at",
+			p.ID, p.WorkspaceID, p.Key, p.Name, p.Description, p.Icon, p.Visibility, p.SprintsEnabled, p.AgentApproval, p.ReleaseAuto, p.AgentQuietMinutes, p.AgentTakeBack, p.ParentDone, p.ArchiveAfterDays, p.SprintsAuto, p.SprintsAutoBy, p.AgentText, p.Standards, p.Dates, p.DatesSince, p.Rank, p.ArchivedAt, now, now); err != nil {
 			return orConflict(err, keyTaken)
 		}
 		if err := q.Insert(ctx, "spaces", "id, workspace_id, project_id, name, created_at, updated_at", store.NewID(), workspaceID, p.ID, p.Name, now, now); err != nil {
@@ -468,23 +479,13 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		if err := addLeads(ctx, q, p.ID, a); err != nil {
 			return err
 		}
-		rank := ""
-		for _, st := range defaultStatuses {
-			if rank, err = store.RankBetween(rank, ""); err != nil {
-				return err
-			}
-			if err := q.Insert(ctx, "statuses", statusColumns, store.NewID(), p.ID, st.Name, st.Slug, st.Category, st.Color, st.Icon, st.WaitsForPerson, rank); err != nil {
-				return err
-			}
+		if from == "" {
+			err = addDefaultWorkflow(ctx, q, p.ID)
+		} else {
+			err = s.copyParts(ctx, q, a, from, p)
 		}
-		rank = ""
-		for _, t := range defaultTypes {
-			if rank, err = store.RankBetween(rank, ""); err != nil {
-				return err
-			}
-			if err := q.Insert(ctx, "issue_types", typeColumns, store.NewID(), p.ID, t.Name, t.Icon, t.Level, nil, rank); err != nil {
-				return err
-			}
+		if err != nil {
+			return err
 		}
 		if p.Visibility == "public" {
 			if err := s.audit(ctx, q, a, "project.visibility", "project", p.ID, map[string]any{"from": "", "to": p.Visibility}); err != nil {
@@ -497,6 +498,30 @@ func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string
 		return ProjectDetail{}, err
 	}
 	return s.Project(ctx, a, p.ID)
+}
+
+// addDefaultWorkflow gives a new project its statuses and types.
+func addDefaultWorkflow(ctx context.Context, q *store.Q, projectID string) error {
+	rank := ""
+	var err error
+	for _, st := range defaultStatuses {
+		if rank, err = store.RankBetween(rank, ""); err != nil {
+			return err
+		}
+		if err := q.Insert(ctx, "statuses", statusColumns, store.NewID(), projectID, st.Name, st.Slug, st.Category, st.Color, st.Icon, st.WaitsForPerson, rank); err != nil {
+			return err
+		}
+	}
+	rank = ""
+	for _, t := range defaultTypes {
+		if rank, err = store.RankBetween(rank, ""); err != nil {
+			return err
+		}
+		if err := q.Insert(ctx, "issue_types", typeColumns, store.NewID(), projectID, t.Name, t.Icon, t.Level, nil, rank); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockProject makes changes to a project and to the standards of its workspace
@@ -867,7 +892,7 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 	return out, err
 }
 
-// moveLabels replaces the labels of a project's issues and pages by those with
+// moveLabels replaces the labels of a project's issues, pages and templates by those with
 // the same name in another workspace, which are made when they are missing.
 func moveLabels(ctx context.Context, q *store.Q, projectID, from, to string) error {
 	const issues = `SELECT id FROM issues WHERE project_id = ?`
@@ -876,7 +901,11 @@ func moveLabels(ctx context.Context, q *store.Q, projectID, from, to string) err
 	if err := q.Select(ctx, &queries, `SELECT query FROM saved_filters WHERE project_id = ?`, projectID); err != nil {
 		return err
 	}
-	named := strings.Join(queries, " ")
+	var templates []string
+	if err := q.Select(ctx, &templates, `SELECT fields || children FROM issue_templates WHERE project_id = ?`, projectID); err != nil {
+		return err
+	}
+	named := strings.Join(append(queries, templates...), " ")
 	var labels, there []Label
 	if err := q.Select(ctx, &labels, `SELECT * FROM labels WHERE workspace_id = ?`, from); err != nil {
 		return err
@@ -909,6 +938,8 @@ func moveLabels(ctx context.Context, q *store.Q, projectID, from, to string) err
 			{`UPDATE events SET old_value = REPLACE(old_value, ?, ?), new_value = REPLACE(new_value, ?, ?) WHERE project_id = ? AND field = 'label_ids'`,
 				[]any{l.ID, next.ID, l.ID, next.ID, projectID}},
 			{`UPDATE saved_filters SET query = REPLACE(query, ?, ?) WHERE project_id = ?`, []any{l.ID, next.ID, projectID}},
+			{`UPDATE issue_templates SET fields = REPLACE(fields, ?, ?), children = REPLACE(children, ?, ?) WHERE project_id = ?`,
+				[]any{l.ID, next.ID, l.ID, next.ID, projectID}},
 		} {
 			if err := q.Exec(ctx, step.query, step.args...); err != nil {
 				return err
@@ -1716,6 +1747,8 @@ func (f *CustomField) check(v any) error {
 	return nil
 }
 
+const fieldColumns = "id, project_id, name, type, options, hidden_options, default_value, required, rank"
+
 const fieldTaken = "This project already has a field with this name"
 
 func (s *Service) CreateField(ctx context.Context, a Actor, projectID string, in FieldInput) (CustomField, error) {
@@ -1741,7 +1774,7 @@ func (s *Service) CreateField(ctx context.Context, a Actor, projectID string, in
 		if err := s.checkDefaultUser(ctx, q, p, f); err != nil {
 			return e, err
 		}
-		if err := q.Insert(ctx, "custom_fields", "id, project_id, name, type, options, hidden_options, default_value, required, rank",
+		if err := q.Insert(ctx, "custom_fields", fieldColumns,
 			f.ID, projectID, f.Name, f.Type, f.OptionsRaw, f.HiddenRaw, f.DefaultRaw, f.Required, f.Rank); err != nil {
 			return e, orConflict(err, fieldTaken)
 		}

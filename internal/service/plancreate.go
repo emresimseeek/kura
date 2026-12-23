@@ -407,6 +407,10 @@ func (s *Service) createPlan(ctx context.Context, q *store.Q, a Actor, acc proje
 	}
 	e := issueEvent(acc.Project, made[0].ID, "issue.planned").changed("", nil, optional(strconv.Itoa(len(made))))
 	e.Tell = told
+	if hash == "" {
+		// Somebody wrote this text in the form of a new issue, where names tell people.
+		e.Mentions = newMentions("", made[0].Description)
+	}
 	return out, s.record(ctx, q, a, e)
 }
 

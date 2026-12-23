@@ -741,13 +741,15 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - Levels: an epic has no parent, a subtask needs one, and a parent is in the same project.
 - `template` is the ID or name of an issue template of the project. What is given beside it wins, also when it is empty. The issues
   below it are made in the same step, all or none, and are in `sub_issues`; one that lacks what the project asks for waits in the
-  backlog, without an agent. `left_out` names what the template had and what is gone or no longer allowed. Without `template` both
+  backlog, without an agent, and people hear of the whole once. A template that does not exist is 422 `invalid`, and nothing is made. `left_out` names what the template had and what is gone or no longer allowed. Without `template` both
   lists are empty, also where the project has a default one: only the form of the web app starts with that.
 - An issue template holds the title, description, type, priority, assignee, labels, estimate and custom fields of an issue and of all
-  issues below it, at most 50 in all. Status, dates, sprint, releases, comments, relations and files are not kept, and a picture
-  in a text becomes its description. POST `/issues/{issue}/template` with the `name` of one that is there, whatever its case,
-  replaces it. A project has at most 50. `sub_issues` of a template are the titles of the issues below. `is_default` needs manage and a template
-  without them, and at most one of a project has it. What was made from a template does not follow it.
+  issues below it, at most 50 of those. Status, dates, sprint, releases, comments, relations and files are not kept: a picture
+  in a text becomes its description, and the link to a file its name. POST `/issues/{issue}/template` with the `name` of one that is
+  there, whatever its case, replaces it. A project has at most 50. `sub_issues` of a template are the titles of the issues below.
+  `is_default` needs manage and a template without them, so an issue with some cannot replace the default one (422 `invalid`), and at
+  most one template of a project has it. A type that is gone gives way to the first one of its level, or else the first `standard`
+  one. What was made from a template does not follow it.
 - `label_ids` replaces the whole set. `add_label_ids` and `remove_label_ids` change only the
   labels they name and cannot be sent together with it.
 - `handover` in a request adds a note for whoever goes on with the issue: what is `done`, what is
@@ -1447,7 +1449,7 @@ holds. For other kinds, or many issues at once, it refetches what it shows. It r
 growing delay and refetches everything after reconnecting.
 
 `kind` is an event kind, or one that is not in the history: `issue.moved` (new place),
-`label.updated`, `filter.updated`, `template.updated`, `git.updated` (a GitHub account, or with `project_id` a
+`label.updated`, `filter.updated`, `template.updated`, `issue_template.updated`, `git.updated` (a GitHub account, or with `project_id` a
 connected repository) and `notification`, which only its
 receiver gets. IDs that do not apply are left out, and clients accept kinds they do not know.
 Access is checked for each message. The connection closes when the session ends or access is
