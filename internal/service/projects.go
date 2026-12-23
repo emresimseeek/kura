@@ -158,6 +158,13 @@ func (s *Service) loadProjects(ctx context.Context, q *store.Q, a Actor, f filte
 		out[i], ids[i] = r.Project, r.ID
 		at[r.ID] = &out[i]
 	}
+	finished, err := s.finishedRecently(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	for id, n := range finished {
+		at[id].FinishedRecently = n
+	}
 	var in filter
 	in.in("project_id", ids)
 	var statuses []Status

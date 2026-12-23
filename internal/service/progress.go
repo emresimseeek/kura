@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -202,13 +203,82 @@ func onlyDue(err error) bool {
 // progressStep is an event that says where an issue was. Old and New are the
 // categories of the statuses, empty when these are gone.
 type progressStep struct {
-	ID    string `db:"id"`
-	Kind  string `db:"kind"`
-	Field string `db:"field"`
-	Via   string `db:"via"`
-	Old   string `db:"old_category"`
-	New   string `db:"new_category"`
-	At    int64  `db:"created_at"`
+	IssueID string `db:"issue_id"`
+	ID      string `db:"id"`
+	Kind    string `db:"kind"`
+	Field   string `db:"field"`
+	Via     string `db:"via"`
+	// OldValue and NewValue are the IDs of statuses, or of projects.
+	OldValue string `db:"old_value"`
+	NewValue string `db:"new_value"`
+	Old      string `db:"old_category"`
+	New      string `db:"new_category"`
+	// OldProject and NewProject have the statuses.
+	OldProject string `db:"old_project"`
+	NewProject string `db:"new_project"`
+	At         int64  `db:"created_at"`
+}
+
+// categoryChange says that a status of a project began or ceased to mean work.
+type categoryChange struct {
+	ID        string `db:"id"`
+	ProjectID string `db:"project_id"`
+}
+
+// progress is what the history says about some issues: the steps of each, oldest first,
+// and the changes of what these can mean.
+type progress struct {
+	steps   map[string][]progressStep
+	changed []categoryChange
+}
+
+// loadProgress reads it for the issues f, which is a query for their IDs.
+func loadProgress(ctx context.Context, q *store.Q, f string, args ...any) (progress, error) {
+	out := progress{steps: map[string][]progressStep{}}
+	var steps []progressStep
+	if err := q.Select(ctx, &steps, `SELECT e.issue_id, e.id, e.kind, e.field, e.via, e.created_at, COALESCE(e.old_value, '') AS old_value, COALESCE(e.new_value, '') AS new_value,
+			COALESCE(o.category, '') AS old_category, COALESCE(n.category, '') AS new_category, COALESCE(o.project_id, '') AS old_project, COALESCE(n.project_id, '') AS new_project
+		FROM (`+f+`) f JOIN events e ON e.issue_id = f.id LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
+		WHERE e.kind = 'issue.created' OR e.field IN ('status_id', 'project_id') ORDER BY e.issue_id, e.id`, args...); err != nil || len(steps) == 0 {
+		return out, err
+	}
+	first, projects := steps[0].ID, map[string]bool{}
+	for _, st := range steps {
+		out.steps[st.IssueID] = append(out.steps[st.IssueID], st)
+		first = min(first, st.ID)
+		if st.Field == "status_id" {
+			projects[st.OldProject], projects[st.NewProject] = true, true
+		}
+	}
+	delete(projects, "")
+	if len(projects) == 0 {
+		return out, nil
+	}
+	// The history knows statuses, not what they meant then.
+	var in filter
+	in.add(`issue_id IS NULL AND id > ? AND kind = 'status.updated' AND field = 'category' AND 'in_progress' IN (old_value, new_value)`, first)
+	in.in("project_id", slices.Sorted(maps.Keys(projects)))
+	return out, q.Select(ctx, &out.changed, `SELECT id, project_id FROM events WHERE `+in.String(), in.args...)
+}
+
+// secondsTaken is the time from the first work on an issue to its end, or null when that
+// is not known.
+func (p progress) secondsTaken(issueID string, resolvedAt int64) *int64 {
+	steps := p.steps[issueID]
+	began := beganAt(steps)
+	if began == nil || *began > resolvedAt {
+		return nil
+	}
+	// The answer would be a guess when a status that it had changed its category since.
+	for _, c := range p.changed {
+		if c.ID > steps[0].ID && slices.ContainsFunc(steps, func(st progressStep) bool {
+			return st.Field == "status_id" && (st.OldProject == c.ProjectID || st.NewProject == c.ProjectID)
+		}) {
+			return nil
+		}
+	}
+	seconds := (resolvedAt - *began) / 1000
+	return &seconds
 }
 
 // beganAt finds when an issue was in progress for the first time. It is null
@@ -245,31 +315,12 @@ func beganAt(steps []progressStep) *int64 {
 	return nil
 }
 
-// secondsTaken is the time from the first work on a resolved issue to its end,
-// or null when that is not known.
+// secondsTaken tells it for one issue, and null while it is open. The report of its project
+// has the same number.
 func secondsTaken(ctx context.Context, q *store.Q, is Issue) (*int64, error) {
 	if is.ResolvedAt == nil {
 		return nil, nil
 	}
-	var steps []progressStep
-	if err := q.Select(ctx, &steps, `SELECT e.id, e.kind, e.field, e.via, e.created_at, COALESCE(o.category, '') AS old_category, COALESCE(n.category, '') AS new_category
-		FROM events e LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
-		WHERE e.issue_id = ? AND (e.kind = 'issue.created' OR e.field IN ('status_id', 'project_id')) ORDER BY e.id`, is.ID); err != nil {
-		return nil, err
-	}
-	began := beganAt(steps)
-	if began == nil || *began > *is.ResolvedAt {
-		return nil, nil
-	}
-	// The history knows statuses, not what they meant then. The answer would be
-	// a guess when one of them changed its category since.
-	var changed bool
-	if err := q.Get(ctx, &changed, `SELECT EXISTS (SELECT 1 FROM events c WHERE c.issue_id IS NULL AND c.id > ?
-		AND c.kind = 'status.updated' AND c.field = 'category' AND 'in_progress' IN (c.old_value, c.new_value)
-		AND c.project_id IN (SELECT st.project_id FROM events e JOIN statuses st ON st.id IN (e.old_value, e.new_value) WHERE e.issue_id = ? AND e.field = 'status_id'))`,
-		steps[0].ID, is.ID); err != nil || changed {
-		return nil, err
-	}
-	seconds := (*is.ResolvedAt - *began) / 1000
-	return &seconds, nil
+	p, err := loadProgress(ctx, q, `SELECT id FROM issues WHERE id = ?`, is.ID)
+	return p.secondsTaken(is.ID, *is.ResolvedAt), err
 }

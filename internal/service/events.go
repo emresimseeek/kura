@@ -455,13 +455,13 @@ var mailReasons = map[string]map[string]string{
 		"asked":   "The agent on this has a question and waits for the answer.",
 		"plan":    "The agent on this has a plan and waits for your approval.",
 		"planned": "This was assigned to you together with other new issues.", "children": "The last open issue below this is finished.",
-		"moved": "Pull requests moved many issues of this project."},
+		"moved": "Pull requests moved many issues of this project.", "reminder": "You wanted to be reminded of this."},
 	"tr": {"assigned": "Bu iş sana atandı.", "mentioned": "Senden bahsedildi.", "commented": "Yeni bir yorum var.",
 		"status": "Durum değişti.", "due": "Son tarih yaklaşıyor.", "overdue": "Son tarih geçti.", "quiet": "Bunun üzerindeki agent'tan ses çıkmıyor.",
 		"asked":   "Bunun üzerindeki agent'ın bir sorusu var, cevabını bekliyor.",
 		"plan":    "Bunun üzerindeki agent'ın bir planı var, onayını bekliyor.",
 		"planned": "Bu, başka yeni işlerle birlikte sana atandı.", "children": "Bunun altındaki son açık iş de bitti.",
-		"moved": "Pull request'ler bu projede çok sayıda issue'nun durumunu değiştirdi."},
+		"moved": "Pull request'ler bu projede çok sayıda issue'nun durumunu değiştirdi.", "reminder": "Bunun sana hatırlatılmasını istemiştin."},
 }
 
 // mailReason says in one sentence why someone is mailed about e.
@@ -484,6 +484,10 @@ func (e Event) mailReason(locale string) string {
 	case "repository.moved":
 		kind = "moved"
 	}
+	return mailReason(kind, locale)
+}
+
+func mailReason(kind, locale string) string {
 	reasons := mailReasons[locale]
 	if reasons == nil {
 		reasons = mailReasons["en"]

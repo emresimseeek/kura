@@ -197,6 +197,11 @@ export const details: Record<string, string> = {
   "The filter is too large": "Filtre çok büyük",
   "Unknown kind {x}": "Tanınmayan tür: {x}",
   "Too many notifications at once": "Bir seferde çok fazla bildirim",
+  "A reminder comes a minute to two years from now":
+    "Hatırlatma, en erken bir dakika, en geç iki yıl sonrası için kurulabilir",
+  "You have 200 reminders to come. Cancel some first":
+    "Bekleyen 200 hatırlatman var. Önce birkaçını iptal et",
+  "Time must be like 09:00": "Saat 09:00 gibi yazılmalı",
   "Reminders come 5 minutes to 30 days before":
     "Hatırlatma, bitişten 5 dakika ile 30 gün önce arasında gelebilir",
 

@@ -458,8 +458,11 @@ const (
 	notificationSubject = `COALESCE(i.title, pg.title, p.name) AS title,
 		COALESCE(p.key || '-' || i.number, CASE WHEN e.kind = 'repository.moved' THEN p.key END, '') AS subject_key`
 
+	// subjectVisible is true for an issue or page that the receiver can read.
+	subjectVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + "))"
+
 	// notificationVisible is true for what the receiver can read.
-	notificationVisible = "(i.id IS NOT NULL AND " + levelSQL + " > 0) OR (pg.id IS NOT NULL AND (" + pageVisible + ") AND (" + draftVisible + ")) OR (e.kind = 'repository.moved' AND " + levelSQL + " > 0)"
+	notificationVisible = subjectVisible + " OR (e.kind = 'repository.moved' AND " + levelSQL + " > 0)"
 )
 
 // Notifications lists the caller's inbox, newest first. What they can no longer
@@ -490,6 +493,15 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if notices {
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM system_notices WHERE read_at IS NULL AND user_id = ?`, a.UserID); err != nil {
+			return out, err
+		}
+		out.Unread += n
+	}
+	// Reminders are private, so no key gets them, not even one of the person.
+	private := a.Person() == nil
+	if private {
+		n, err := unreadReminders(ctx, q, a.UserID, in.WorkspaceID)
+		if err != nil {
 			return out, err
 		}
 		out.Unread += n
@@ -540,14 +552,27 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		}
 		out.Items = append(out.Items, item)
 	}
-	if !notices || len(in.Kind) > 0 {
+	if len(in.Kind) > 0 {
 		return out, nil
 	}
-	about, err := systemNotices(ctx, q, a.UserID, in)
-	if err != nil || len(about) == 0 {
-		return out, err
+	found := len(out.Items)
+	if notices {
+		about, err := systemNotices(ctx, q, a.UserID, in)
+		if err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, about...)
 	}
-	out.Items = append(out.Items, about...)
+	if private {
+		told, err := toldReminders(ctx, q, a.UserID, in)
+		if err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, told...)
+	}
+	if len(out.Items) == found {
+		return out, nil
+	}
 	slices.SortFunc(out.Items, func(x, y Notification) int { return strings.Compare(y.ID, x.ID) })
 	out.Items = out.Items[:min(len(out.Items), in.Limit)]
 	return out, nil
@@ -604,7 +629,7 @@ func (s *Service) inboxChanged(userID string) {
 }
 
 // changeNotifications runs a statement on some or all of the caller's
-// notifications and notices, and tells their other windows. The statement has
+// notifications, notices and reminders that have come, and tells their other windows. The statement has
 // %s for the table.
 func (s *Service) changeNotifications(ctx context.Context, a Actor, statement string, f filter, ids []string, all bool) error {
 	if err := a.Person(); err != nil {
@@ -618,8 +643,13 @@ func (s *Service) changeNotifications(ctx context.Context, a Actor, statement st
 	}
 	f.add("user_id = ?", a.UserID)
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		for _, table := range []string{"notifications", "system_notices"} {
-			if err := q.Exec(ctx, fmt.Sprintf(statement, table)+" WHERE "+f.String(), f.args...); err != nil {
+		for _, table := range []string{"notifications", "system_notices", "reminders"} {
+			where := f.String()
+			if table == "reminders" {
+				// Those still to come are not in the inbox.
+				where += " AND told_at IS NOT NULL"
+			}
+			if err := q.Exec(ctx, fmt.Sprintf(statement, table)+" WHERE "+where, f.args...); err != nil {
 				return err
 			}
 		}

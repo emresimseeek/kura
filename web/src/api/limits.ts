@@ -29,6 +29,8 @@ export const limits = {
   issuePage: 5_000,
   /** Lists that are paged with before. */
   page: 200,
+  /** The note of a reminder. */
+  reminderNote: 300,
   dueReminderMinutes: { min: 5, max: 43_200 },
 } as const;
 
