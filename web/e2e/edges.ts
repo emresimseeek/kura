@@ -33,7 +33,7 @@ export function findOffEdges(): string[] {
     top: number;
     bottom: number;
     name: string;
-    /** Text or a field: it may end anywhere, unless something pushes it to the right. */
+    /** Text, a label or a field: it may end anywhere, unless something pushes it to the right. */
     ragged: boolean;
     /** A line of a text with several. Where it ends is up to its words, whatever pushes it. */
     wrapped: boolean;
@@ -123,7 +123,9 @@ export function findOffEdges(): string[] {
         collect(node, into);
       } else if (node.matches(picture) || isBox(node, style)) {
         const button = node.matches("a, button");
-        for (const item of see(element, rect, name || node.tagName, false)) {
+        // A label, such as "Draft" behind who edited a page, is as wide as its word.
+        const label = node.matches("[data-slot=badge]");
+        for (const item of see(element, rect, name || node.tagName, label)) {
           into.push({ ...item, button });
         }
       } else if (node.matches("input, textarea")) {

@@ -29,6 +29,36 @@ export const forms: { name: string; tag: string[]; sizes: [Size, ...Size[]] }[] 
   },
 ];
 
+const day = 86_400_000;
+const dayOf = (time: number) => Math.floor(time / day) * day;
+
+/**
+ * Makes the texts about times the same whenever a test runs. The clock of the page stands still at
+ * `now`, and what the server says happened, or will, does so at nine in the morning. Each keeps its
+ * distance in days, so that "3 hours ago", "yesterday" and "in 5 days" all stay in place.
+ * An answer that a test makes itself comes from a route that it adds after this.
+ */
+export async function stopClock(page: Page, now = dayOf(Date.now()) + day / 2) {
+  const later = dayOf(now) - dayOf(Date.now()) + (9 * day) / 24;
+  const still = (key: string, value: unknown) =>
+    typeof value === "number" && value > 1e12 && /(^|_)(at|since|from|until)$/.test(key)
+      ? dayOf(value) + later
+      : value;
+  await page.clock.setFixedTime(now);
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    if (request.method() !== "GET" || request.resourceType() !== "fetch") return route.fallback();
+    const response = await route.fetch();
+    if (!response.headers()["content-type"]?.startsWith("application/json")) {
+      return route.fulfill({ response });
+    }
+    await route.fulfill({
+      response,
+      body: JSON.stringify(JSON.parse(await response.text(), still)),
+    });
+  });
+}
+
 /**
  * Opens an address and says for every size where the window scrolls, a panel is off, or something
  * misses the edges that all share. A mistake in one size does not hide those in the others.
@@ -42,6 +72,7 @@ export async function look(
   ready = page.getByRole("heading", { level: 1 }).first(),
 ) {
   const { width, height } = sizes[0];
+  await stopClock(page);
   await page.setViewportSize({ width, height });
   await page.goto(path);
   const opened = `${path} opens at ${width} x ${height} px`;

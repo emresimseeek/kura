@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { drawn, findOffEdges, findOffFrame } from "./edges";
 import { slug } from "./env";
-import { forms, look } from "./look";
+import { forms, look, stopClock } from "./look";
 import { expect, loaded, signedOut, test } from "./test";
 
 // What does not depend on the database has the tag @layout and runs on SQLite only.
@@ -168,6 +168,7 @@ for (const width of [1440, 375]) {
     });
     const dates = { start_date: "2026-12-14", end_date: "2026-12-27" };
     await api.post(`/sprints/${sprint.id}/start`, dates);
+    await stopClock(page);
     await page.goto(`/w/${slug}/p/${project.key}/reports`);
     await expect(page.getByRole("heading", { name: "Burndown" })).toBeVisible();
     await loaded(page);
@@ -270,7 +271,7 @@ const now = Date.UTC(2026, 11, 23, 12);
 
 /** Opens a page in a language beside a timer. Both are only there, others use this account too. */
 async function besideTimer(page: Page, issue: { id: string; key: string }, locale = "en") {
-  await page.clock.setFixedTime(now);
+  await stopClock(page, now);
   await page.route("**/api/v1/me/timer", (route) =>
     route.fulfill({
       json: {
@@ -404,7 +405,7 @@ for (const [locale, name] of [
     });
     await page.route(`**/api/v1/pages/${draft.id}`, async (route) => {
       if (route.request().method() === "PATCH") await answered;
-      await route.continue();
+      await route.fallback();
     });
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`/w/${slug}/p/${project.key}/wiki/${draft.id}`);
@@ -414,6 +415,7 @@ for (const [locale, name] of [
     const publish = bar.getByRole("button", { name, exact: true });
     await expect(publish).toBeVisible();
     await loaded(page);
+    await expect(page.getByText({ en: "3 hours ago", tr: "3 saat önce" }[locale])).toBeVisible();
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const title = bar.getByRole("listitem").filter({ hasText: "How cups are ordered" });
     // The title may be cut, because it stands right below as the heading, but its start shows.
@@ -486,6 +488,25 @@ test("the text of a checkbox may end anywhere, one that is pushed to the right n
   expect(await problems(9)).toEqual([expect.stringMatching(/^right -10\.0: text/)]);
 });
 
+test("a label behind a text may end anywhere, one that is pushed to the right not", {
+  tag: "@layout",
+}, async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  /** What is said of a text and a label behind it that ends 10 px before the edge. */
+  const problems = async (gap: number) => {
+    await page.setContent(`
+      <main id="content" class="content-area" style="position: fixed; inset: 0">
+        <div style="display: flex; gap: ${gap}px; margin: 0 26px 0 16px">
+          <span style="flex: 1; overflow: hidden; white-space: nowrap">${"text ".repeat(40)}</span>
+          <b data-slot="badge" style="flex: none; border: 1px solid gray; border-radius: 4px">Draft</b>
+        </div>
+      </main>`);
+    return page.evaluate(findOffEdges);
+  };
+  expect(await problems(16)).toEqual([]);
+  expect(await problems(25)).toEqual([expect.stringMatching(/^right -10\.0: Draft/)]);
+});
+
 /** As long as the server allows. */
 const longProvider = "Tarnwick Goods Company Account for Staff";
 
@@ -522,6 +543,7 @@ test.describe("without a session", () => {
 test("a long name of a way to sign in leaves room for its button", { tag: "@layout" }, async ({
   page,
 }) => {
+  await stopClock(page);
   await withProvider(page, longProvider);
   await page.route("**/api/v1/me", async (route) => {
     const response = await route.fetch();
