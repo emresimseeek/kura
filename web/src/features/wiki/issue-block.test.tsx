@@ -94,6 +94,45 @@ it("says that nothing was found, and that it looked in all projects", async () =
   expect(await screen.findByText("All projects, Assignee is Me")).toBeVisible();
 });
 
+describe("a list over several projects", () => {
+  const first = { ...project, sprints_enabled: true };
+  const other = { ...first, id: "project-2", key: "ORB", name: "Orbit" };
+  const planning = {
+    ...routes,
+    [`GET /workspaces/${workspace.id}/projects`]: [first, other],
+    [lists]: { items: [], total: 0 },
+    [`GET /projects/${project.id}/sprints`]: [{ id: "s1", name: "Sprint 7" }],
+    [`GET /projects/${other.id}/sprints`]: [{ id: "s2", name: "Orbit week 3" }],
+    [`GET /projects/${project.id}/releases`]: [{ state: "planned", id: "r1", name: "2.0" }],
+    [`GET /projects/${other.id}/releases`]: [{ state: "planned", id: "r2", name: "Orbit 1.1" }],
+  };
+
+  it("names the sprints and releases of each of them", async () => {
+    mockApi(planning);
+    show({ text: "sprint_id: s1, s2\nrelease_id: !r2" });
+    expect(
+      await screen.findByText(
+        "All projects, Sprint is Sprint 7, Orbit week 3, Releases is not Orbit 1.1",
+      ),
+    ).toBeVisible();
+  });
+
+  it("asks only the projects in which it looks, and nobody without need", async () => {
+    const calls = mockApi(planning);
+    show({ text: `project_id: !${project.id}\nsprint_id: active\nrelease_id: r2` });
+    expect(await screen.findByText(/Releases is Orbit 1.1/)).toBeVisible();
+    expect(calls.filter((call) => /sprints|releases/.test(call.path))).toMatchObject([
+      { path: `/projects/${other.id}/releases` },
+    ]);
+  });
+
+  it("does not show a list for a release that is gone", async () => {
+    mockApi(planning);
+    show({ text: "release_id: gone" });
+    expect(await screen.findByText("This list shows something you cannot open.")).toBeVisible();
+  });
+});
+
 it("names the line that cannot be read, shows the text and asks for nothing", async () => {
   const calls = mockApi(routes);
   show({ text: "limit: 5\n\ncolour: red" });

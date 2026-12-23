@@ -1,10 +1,11 @@
+import { useQueries } from "@tanstack/react-query";
 import { ListFilter, Search, UserRound, X } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { isApiError } from "@/api/client";
 import { useIssue, useIssues } from "@/api/issues";
 import { useLabels } from "@/api/labels";
 import { useMembers } from "@/api/members";
-import { useReleases, useSprints } from "@/api/planning";
+import { releasesQuery, sprintsQuery } from "@/api/planning";
 import { useProjectDetail, useProjects } from "@/api/projects";
 import { checksIssues } from "@/api/standards";
 import type { CustomField, ProjectDetail } from "@/api/types";
@@ -291,15 +292,25 @@ function useDimensions(workspaceId: string, projectId: string | undefined, neede
   const allProjects = useProjects(workspaceId, { archived: needed !== undefined });
   const allMembers = useMembers(workspaceId);
   const allLabels = useLabels(workspaceId);
-  const withSprints = project?.sprints_enabled && needs("sprint_id");
-  const allSprints = useSprints(withSprints ? projectId : undefined);
-  const allReleases = useReleases(needs("release_id") ? projectId : undefined);
-  const allEpics = useEpics(workspaceId, needs("parent_id") ? project : undefined);
   const projects = allProjects.data ?? [];
+  // Of several projects they are only asked for to name what the filters hold.
+  const holding = (name: "sprint_id" | "release_id") => {
+    if (projectId) return project && needs(name) ? [project] : [];
+    return needed && namesOne(needed[name]) ? projectsOf(projects, needed) : [];
+  };
+  const allSprints = useQueries({
+    queries: holding("sprint_id")
+      .filter((item) => item.sprints_enabled)
+      .map((item) => sprintsQuery(item.id)),
+  });
+  const allReleases = useQueries({
+    queries: holding("release_id").map((item) => releasesQuery(item.id)),
+  });
+  const allEpics = useEpics(workspaceId, needs("parent_id") ? project : undefined);
   const members = allMembers.data ?? [];
   const labels = allLabels.data ?? [];
-  const sprints = allSprints.data ?? [];
-  const releases = allReleases.data ?? [];
+  const sprints = allSprints.flatMap((query) => query.data ?? []);
+  const releases = allReleases.flatMap((query) => query.data ?? []);
   const epics = allEpics.data?.items ?? [];
 
   const people: Option[] = [
@@ -477,7 +488,15 @@ function useDimensions(workspaceId: string, projectId: string | undefined, neede
       : []),
     ...(project?.fields ?? []).map((field) => fieldDimension(field, people)),
   ];
-  const used = [detail, allProjects, allMembers, allLabels, allSprints, allReleases, allEpics];
+  const used = [
+    detail,
+    allProjects,
+    allMembers,
+    allLabels,
+    ...allSprints,
+    ...allReleases,
+    allEpics,
+  ];
   return {
     dimensions,
     loading: detail.isLoading,
@@ -490,6 +509,17 @@ function useDimensions(workspaceId: string, projectId: string | undefined, neede
 
 /** Values that stand for something in every project. */
 const standing = ["none", "me", "active"];
+
+/** Whether a filter holds a thing of its own, and not only what stands for something everywhere. */
+const namesOne = (filter: string[] | undefined) =>
+  splitNegation(filter).values.some((value) => !standing.includes(value));
+
+/** The projects in which the filters look. */
+function projectsOf<P extends { id: string }>(projects: P[], filters: IssueFilters): P[] {
+  const { values, negated } = splitNegation(filters.project_id);
+  if (!values.length) return projects;
+  return projects.filter((project) => values.includes(project.id) !== negated);
+}
 
 interface FilterWords {
   /** What the filters ask for, or undefined while that is not known. */
@@ -522,10 +552,11 @@ export function useFilterWords(
   const hidden = (error: unknown) =>
     isApiError(error, "not_found") || isApiError(error, "forbidden");
 
-  // The project has its own answer, and so has the parent. Sprints and releases of several
-  // projects cannot be told apart from those that are gone.
+  // The project has its own answer, and so has the parent.
   const checked: ListName[] = [
-    ...(projectId ? (["sprint_id", "release_id"] as const) : (["project_id"] as const)),
+    ...(projectId ? [] : (["project_id"] as const)),
+    "sprint_id",
+    "release_id",
     "status_id",
     "type_id",
     "label_id",
