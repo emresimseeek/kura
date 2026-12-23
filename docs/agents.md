@@ -624,6 +624,7 @@ command `kura usage` reads that record and sends the sums. It works with these p
 
 | Program | Command | Seen working with |
 |---|---|---|
+| Antigravity | `kura usage antigravity` | 1.6.1 |
 | Claude Code | `kura usage claude-code` | 2.1.353 |
 | Codex | `kura usage codex` | 0.175.0; needs 0.160 or later |
 | Gemini CLI | `kura usage gemini-cli` | 0.73.0 |
@@ -640,6 +641,18 @@ Others can send their own numbers with [PUT `/usage`](api.md#tokens-of-runs).
 
 What leaves the computer are the names of models, the four numbers, the IDs of runs
 and a hash of the session's ID. No text, no path and no name of a folder does.
+
+For line-based records (`claude-code`, `codex`, `gemini-cli`), `kura usage` continues from where it stopped by keeping state in `kura/usage` inside the user's cache directory (directory mode `0700`, files mode `0600`, named by a hash). Only byte offsets, prefix hashes, token numbers, model names and IDs of runs, requests, answers and tools are stored there — never conversation text or file paths. Files unused for 30 days are removed.
+
+**Antigravity**, in `~/.gemini/config/hooks.json` ([hooks](https://antigravity.google/docs/hooks)):
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "kura usage antigravity", "timeout": 10 }] }]
+  }
+}
+```
 
 **Claude Code**, in `~/.claude/settings.json` or the `.claude/settings.json` of a project
 ([hooks](https://code.claude.com/docs/en/hooks)):
