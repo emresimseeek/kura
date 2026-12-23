@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { Archive, ChevronDown, ChevronRight, PencilLine } from "lucide-react";
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { limits } from "@/api/limits";
 import type { ImportedPage, Space, WikiImport } from "@/api/types";
@@ -89,6 +89,15 @@ function ImportForm({
   const preview = useImportPages(spaceId, { preview: true });
   const navigate = useNavigate();
   const importPages = useImportPages(spaceId, { preview: false });
+  const fileField = useRef<HTMLInputElement>(null);
+  const goneBack = useRef(false);
+
+  // The button that had the focus is gone, and the field can take it only once it shows again.
+  useEffect(() => {
+    if (preview.data || !goneBack.current) return;
+    goneBack.current = false;
+    fileField.current?.focus();
+  }, [preview.data]);
 
   const list = pages.data ?? [];
   // In a wiki with pages one new page around all makes it simple to take them away again.
@@ -126,6 +135,7 @@ function ImportForm({
       <DialogBody>
         <div hidden={Boolean(preview.data)} className="grid grid-cols-1 gap-4">
           <TextField
+            ref={fileField}
             type="file"
             accept=".zip"
             label={t("imports.file")}
@@ -183,6 +193,7 @@ function ImportForm({
             variant="outline"
             disabled={importPages.isPending}
             onClick={() => {
+              goneBack.current = true;
               preview.reset();
               importPages.reset();
             }}
@@ -212,10 +223,18 @@ function ImportForm({
 }
 
 function Preview({ result }: { result: WikiImport }) {
+  // The button was disabled while it waited, so nothing has the focus. The next step begins here.
+  const summary = useRef<HTMLParagraphElement>(null);
+  useEffect(() => summary.current?.focus(), []);
   return (
     <>
       <div className="grid gap-2">
-        <p role="status" className="font-medium tabular-nums">
+        <p
+          ref={summary}
+          tabIndex={-1}
+          role="status"
+          className="font-medium tabular-nums outline-none focus-visible:ring-0"
+        >
           {result.files > 0
             ? t("imports.pagesAndFiles", {
                 pages: t("imports.pages", { count: result.pages.length }),

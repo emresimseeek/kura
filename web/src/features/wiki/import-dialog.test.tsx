@@ -80,6 +80,29 @@ it("shows two levels of the tree, and only what was not taken", async () => {
   expect(screen.getByLabelText<HTMLInputElement>("ZIP file").files?.[0]?.name).toBe("docs.zip");
 });
 
+it("moves the focus to what came, and back to the file", async () => {
+  let send = (_: unknown) => {};
+  const { user } = open(
+    () =>
+      new Promise((resolve) => {
+        send = resolve;
+      }),
+  );
+  await user.upload(screen.getByLabelText("ZIP file"), zip);
+  const button = screen.getByRole("button", { name: "Preview" });
+  await vi.waitFor(() => expect(button).toBeEnabled());
+  button.focus();
+  await user.keyboard("{Enter}");
+  await vi.waitFor(() => expect(button).toBeDisabled());
+  // A browser takes the focus from a button that is disabled. jsdom leaves it there.
+  button.blur();
+
+  send(preview);
+  await vi.waitFor(() => expect(screen.getByRole("status")).toHaveFocus());
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByLabelText("ZIP file")).toHaveFocus();
+});
+
 it("puts the pages of an empty wiki at the top, and says why a file is refused", async () => {
   const { user, fields } = open(problem(422, "invalid", "The file is not a ZIP file"));
   await user.upload(screen.getByLabelText("ZIP file"), zip);
