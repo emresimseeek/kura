@@ -170,7 +170,11 @@ it("changes the filter in a dialog and writes the text", async () => {
   await user.click(await screen.findByRole("button", { name: "Actions for this list" }));
   await user.click(await screen.findByRole("menuitem", { name: "Change filter" }));
   const dialog = await screen.findByRole("dialog", { name: "Change filter" });
+  // The project has a field of its own, and is no filter that nobody knows.
+  expect(await within(dialog).findByRole("button", { name: "Status is not" })).toBeVisible();
+  expect(within(dialog).queryByText("Unknown")).toBeNull();
   await user.click(await within(dialog).findByRole("button", { name: "Filter" }));
+  expect(await screen.findAllByRole("option", { name: "Status" })).toHaveLength(1);
   await user.click(await screen.findByRole("option", { name: "Assignee" }));
   await user.click(await screen.findByRole("option", { name: "Me" }));
   await user.keyboard("{Escape}");

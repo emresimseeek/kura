@@ -206,7 +206,8 @@ function useFilterChoice({
   return {
     count: active.length + unknown.length,
     chips,
-    add: { dimensions: offered, filters, onChange },
+    // Only the chips have what filters and cannot be chosen: a project would offer its status twice.
+    add: { dimensions: offered.filter(canChoose), filters, onChange },
   };
 }
 

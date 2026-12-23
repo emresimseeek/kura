@@ -34,6 +34,7 @@ export default function IssueBlockDialog({ query, onSave, onClose }: IssueBlockD
   const projectId = onlyProject(filters);
   // Several projects, which only the text can name, stand among the other filters.
   const several = filters.project_id !== undefined && projectId === undefined;
+  const { project_id: _, ...others } = filters;
   const isListed = projects.some((project) => project.id === projectId);
 
   const submit = (event: FormEvent) => {
@@ -76,8 +77,15 @@ export default function IssueBlockDialog({ query, onSave, onClose }: IssueBlockD
               <FilterChoice
                 workspaceId={workspaceId}
                 projectId={projectId}
-                filters={filters}
-                onChange={(next) => change({ filters: next })}
+                // One project has the field above, and would be an unknown filter here.
+                filters={several ? filters : others}
+                onChange={(next) =>
+                  change({
+                    filters: several
+                      ? next
+                      : changeFilters(next, { project_id: filters.project_id }),
+                  })
+                }
                 without={several ? [] : ["project_id"]}
               />
             </div>
