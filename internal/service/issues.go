@@ -91,7 +91,7 @@ type IssueDetail struct {
 	// Question is the newest question or plan, whatever became of it.
 	Question *Question `json:"question"`
 	// Plan is the newest plan, which stays here when there are questions after it.
-	Plan *Question `json:"plan" doc:"The newest plan, also when a question came after it"`
+	Plan *Question `json:"plan" doc:"The newest plan that waits or that a person decided about, also when a question came after it. One that was taken back or closed is left out"`
 	// Run is the one that goes on.
 	Run *AgentRun `json:"run" doc:"The present run of the agent. null when none works on it"`
 	// RunCount counts all runs, the present one too.
@@ -431,7 +431,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if len(questions) > 0 {
 		d.Question = &questions[0]
 	}
-	plans, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = 'plan' ORDER BY id DESC LIMIT 1`, is.ID)
+	plans, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = 'plan' AND state IN ('open', 'answered') ORDER BY id DESC LIMIT 1`, is.ID)
 	if err != nil {
 		return d, err
 	}
@@ -1764,7 +1764,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 	}
-	if is.StatusID != before.StatusID || is.TypeID != before.TypeID {
+	if !in.AsDuplicate && (is.StatusID != before.StatusID || is.TypeID != before.TypeID) {
 		if err := planHolds(ctx, q, a, &before, *is); err != nil {
 			return err
 		}

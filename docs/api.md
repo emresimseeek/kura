@@ -294,7 +294,7 @@ Report = {since: time, until: time, projects: {project_id: id, released: {id, na
   counts: {review: number, stuck: number, finished: number, new: number}}[]}
 ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval",
   by: id|null, at: time, comment: {author_id, imported_name, text: string, created_at, github: boolean}|null, github: boolean}
-NeedsYou = {total: number, items: {reason: "question"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[],
+NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[],
   github: {project_id, issues: number, later: number}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
@@ -829,13 +829,14 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   issue is `waiting`, there is one open question or plan at a time, and the events are the same, with `plan`, `approved` or
   `sent_back` as `old_value`. An agent can hand in a plan for any issue it has.
   - People with write access approve it or send it back, with a `text` that says what to change, and not with a key (403 `session_required`).
-    `answer` refuses a plan. What they write becomes a comment, and both wake the agent. `plan` of an issue is the newest one, and
-    `approved` says how it went.
+    `answer` refuses a plan. What they write becomes a comment, and both wake the agent. `plan` of an issue is the newest one that
+    waits or was decided about, so not one that was taken back or closed, and `approved` says how it went.
   - For a type with `plan_first` an agent needs an approved plan before it can give the issue a status of the category `done`, one that waits
     for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue, for a
     row of a CSV that the agent imports, and for an issue in such a status that it gives this type or takes to a project that asks for one. A copy that the
     agent makes begins in the first `todo` status instead. It does
-    not hold for an issue that the agent took before the switch was turned on. An issue without a plan cannot go to another project either.
+    not hold for an issue that the agent took before the switch was turned on. An issue without a plan cannot go to another project either,
+    but it can be closed as a duplicate.
     One approved plan is enough for good, and Kura
     itself, such as with a merge, is not held back. What it does because of an agent is: `parent_done` after the last child that an agent finished, and
     a pull request that is opened for an issue that no person has.
@@ -1615,9 +1616,9 @@ follow the rules of this document and call the same services. `task_id` takes an
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` says that there is a note.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
 - `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
-  one of the task. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
+  one of the task, also when a plan came after it. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
 - `get_task` and `claim_task` have `plan: {state: "needed"|"waiting"|"approved"|"sent_back", by?, at?, plan?, answer?, answered_by?, answered_at?,
-  next?}` when there is one or an agent has to hand one in, and `stopped: {by?, at, note}` when a person stopped the agent.
+  next?}` when there is one or an agent has to hand one in, and not one that was taken back, and `stopped: {by?, at, note}` when a person stopped the agent.
 - `update_task` takes `doing`, the `line` of the run. Alone it answers `{key, doing}`. When it could not be kept beside another change, `next` says why.
 - `create_task` takes `plan`, a list of up to 50 more tasks: the inputs of `create_task` without `project` and `workspace`, and `ref`, `parent` and `blocked_by` as in
   `/projects/{id}/issues/plan`. An input that does not exist is refused too. It then answers `{already_created?, tasks: [{ref?, key, title,

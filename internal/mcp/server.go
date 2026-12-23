@@ -240,7 +240,7 @@ func (t *toolset) advise(code, message string, k kind) string {
 	case "stopped":
 		next = "Leave a handover on the task with update_task and nothing else, then end"
 	case "plan_needed":
-		next = "ask_question hands one in as plan, and get_task says later what became of it"
+		next = "A plan is handed in with ask_question, one at a time, and get_task says what became of it"
 	case "question_open":
 		next = "get_task shows it, and ask_question with withdraw takes it back"
 	case "none_ready":

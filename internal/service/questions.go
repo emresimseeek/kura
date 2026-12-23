@@ -221,6 +221,16 @@ func (is Issue) takenAt() int64 {
 	return *is.ClaimedAt
 }
 
+// LastQuestion is the newest question of an issue that the caller has read, or nil. A plan
+// that came after it does not count.
+func (s *Service) LastQuestion(ctx context.Context, is Issue) (*Question, error) {
+	found, err := selectQuestions(ctx, s.DB.Q(), `WHERE issue_id = ? AND kind = 'question' ORDER BY id DESC LIMIT 1`, is.ID)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	return &found[0], nil
+}
+
 // PlanState tells an agent how it stands with the plan of an issue: needed, waiting,
 // approved, sent_back, or empty.
 func (s *Service) PlanState(ctx context.Context, is Issue) (string, error) {
@@ -280,9 +290,14 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 	if err != nil || state == planApproved {
 		return err
 	}
-	what := "go to " + to.Name
-	if !moves || retyped && to.Category != "done" && !to.Waits {
-		what = "get another type"
+	what := "The issue cannot go to " + to.Name
+	switch {
+	case before == nil:
+		return fail(http.StatusConflict, codePlanNeeded, "A new issue cannot go to "+to.Name+" before a person has approved a plan for it. Create it with another status first, then hand one in")
+	case is.ProjectID != was.ProjectID:
+		what = "The issue cannot go to another project"
+	case !moves || retyped && to.Category != "done" && !to.Waits:
+		what = "The issue cannot get another type"
 	}
 	next := map[string]string{
 		planWaiting:  "Its plan waits for a person. Do not go on before that",
@@ -291,7 +306,7 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 	if before != nil && was.ResolvedAt != nil {
 		next = "It is finished, so a person has to do that"
 	}
-	return fail(http.StatusConflict, codePlanNeeded, "The issue cannot "+what+" before a person has approved a plan for it. "+firstNonEmpty(next, "Hand one in"))
+	return fail(http.StatusConflict, codePlanNeeded, what+" before a person has approved a plan for it. "+firstNonEmpty(next, "Hand one in"))
 }
 
 // WithdrawQuestion takes a question back that the caller asked and nobody has

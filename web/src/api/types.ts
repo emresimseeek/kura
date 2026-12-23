@@ -790,7 +790,7 @@ export interface IssueDetail extends Issue {
   handover_count: number;
   /** The newest question or plan, whatever became of it. */
   question: Question | null;
-  /** The newest plan, also when a question came after it. */
+  /** The newest plan that waits or was decided about, also when a question came after it. */
   plan: Question | null;
   /** The run that goes on. */
   run: AgentRun | null;

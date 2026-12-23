@@ -226,8 +226,9 @@ the task, read what you need, and hand in what you are going to do with `plan` o
 - `sent_back`: `answer` says what to change. Hand in another plan.
 
 Until a plan is approved, an agent can take the task, read, comment, ask and hand over. A move to a status that is done or
-waits for a person is refused with `plan_needed`, and so are one from a status in progress to another, and another type. A
-pull request that is opened for it moves it no further either, and it stays open when you finish its last child. A
+waits for a person is refused with `plan_needed`, and so are one from a status in progress to another, another type and another project. A
+pull request that is opened for it moves it no further either, and it stays open when you finish its last child. A task that repeats another
+one can be closed with the relation `duplicates` all the same. A
 task that an agent took before the project asked for plans goes on without one. Kura holds back the status, not the program.
 
 **What you are doing**

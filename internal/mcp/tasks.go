@@ -309,8 +309,15 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}
-	if d.Question != nil && d.Question.Kind != kindPlan {
-		out.Question = questionView(people, *d.Question)
+	asked := d.Question
+	if asked != nil && asked.Kind == kindPlan {
+		// What was answered before the plan is still of use.
+		if asked, err = c.s.LastQuestion(ctx, d.Issue); err != nil {
+			return nil, err
+		}
+	}
+	if asked != nil {
+		out.Question = questionView(people, *asked)
 	}
 	if out.Plan, err = c.planOf(ctx, people, d); err != nil {
 		return nil, err
