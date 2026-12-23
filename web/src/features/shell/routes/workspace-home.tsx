@@ -20,6 +20,7 @@ import {
   projectHandleClass,
   projectKeyClass,
   projectNameClass,
+  projectRecentClass,
   projectRowClass,
 } from "../projects-row";
 import { useWorkspace } from "../scope";
@@ -103,6 +104,9 @@ export default function WorkspaceHome() {
                   <span className={projectKeyClass}>{project.key}</span>
                   <span className={cn(projectDueClass, overdue && "text-destructive")}>{due}</span>
                   <span className={projectDoneClass}>{done}</span>
+                  <span className={projectRecentClass} title={t("common.project.finishedRecently")}>
+                    {t("common.project.inFourWeeks", { count: project.finished_recently })}
+                  </span>
                 </Link>
               </>
             );

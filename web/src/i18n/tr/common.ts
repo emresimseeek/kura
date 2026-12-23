@@ -266,4 +266,5 @@ export const common: Translation<typeof english> = {
   "comments.deleteDescription": "Bu işlem geri alınamaz. Yanıtlar kalır.",
   "project.copyFrom": "Ayarları şuradan kopyala",
   "project.finishedRecently": "Biten, 4 hafta",
+  "project.inFourWeeks": "4 haftada {count}",
 };

@@ -268,4 +268,5 @@ export const common = {
   "comments.deleteDescription": "This cannot be undone. Replies stay.",
   "project.copyFrom": "Copy settings from",
   "project.finishedRecently": "Finished, 4 weeks",
+  "project.inFourWeeks": "{count} in 4 weeks",
 } as const;

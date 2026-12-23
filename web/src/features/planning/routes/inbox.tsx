@@ -1,7 +1,18 @@
-import { CheckCheck, FolderGit2, Inbox, Mail, MailOpen, MailX, Server, Trash2 } from "lucide-react";
+import {
+  AlarmClock,
+  CheckCheck,
+  FolderGit2,
+  Inbox,
+  Mail,
+  MailOpen,
+  MailX,
+  Server,
+  Trash2,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import { useUnreadCount } from "@/api/notifications";
 import { useDeleteNotifications, useInbox, useMarkRead } from "@/api/planning";
+import { useProjects } from "@/api/projects";
 import type { Notification } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { Choice } from "@/components/choice";
@@ -9,12 +20,19 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { StatusIcon } from "@/components/issue-icons";
 import { Actions, ScrollArea, Toolbar } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { TopBar } from "@/features/shell";
@@ -24,8 +42,21 @@ import { showFocusRing } from "@/lib/focus-ring";
 import { ariaKeys } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { DayGroups } from "../day-groups";
-import { gitNotice, noticeText, notificationText, notificationTitle } from "../notification-text";
-import { InboxRowsSkeleton, inboxChoiceClass, inboxRowClass, inboxViews } from "../skeletons";
+import {
+  gitNotice,
+  noticeText,
+  notificationText,
+  notificationTitle,
+  subjectOf,
+} from "../notification-text";
+import { RemindDialog, RemindItems, RemindMenu } from "../remind";
+import {
+  InboxRowsSkeleton,
+  inboxChoiceClass,
+  inboxRowClass,
+  inboxTimeClass,
+  inboxViews,
+} from "../skeletons";
 import { useOpenNotification } from "../use-open-notification";
 
 /** The notification that holds the focus, also when that is on one of its buttons. */
@@ -41,12 +72,22 @@ function focusNotification(id: string) {
 const wideOnly = "@max-xl:hidden pointer-coarse:hidden";
 const smallOnly = "@xl:pointer-fine:hidden";
 
+/** What the issue of a reminder is by now, so one sees at once that it is done. */
+function StatusNow({ item }: { item: Notification }) {
+  const projects = useProjects(item.event.workspace_id, { archived: true }).data;
+  const status = projects
+    ?.find((project) => project.id === item.event.project_id)
+    ?.statuses.find((other) => other.id === item.status_id);
+  return status && <StatusIcon status={status} className="mr-1.5 size-3.5 self-center" />;
+}
+
 export default function InboxRoute() {
   const [view, setView] = useState<(typeof inboxViews)[number]>("all");
   const unreadOnly = view === "unread";
   const mentions = view === "mentions";
   const [filter, setFilter] = useState<string>();
   const [clearing, setClearing] = useState<"read" | "all" | null>(null);
+  const [reminding, setReminding] = useState<Notification | null>(null);
   const workspaces = useWorkspaces().data ?? [];
   const inbox = useInbox({ unread: unreadOnly, mentions, workspaceId: filter });
   const unread = useUnreadCount();
@@ -95,11 +136,16 @@ export default function InboxRoute() {
     if (read && unreadOnly) leave(item.id);
     mark.mutate({ ids: [item.id], read });
   };
+  /** What comes back later is dealt with for now. */
+  const putOff = (item: Notification) => {
+    if (item.read_at === null) toggleRead(item);
+  };
   const discard = (id: string) => {
     leave(id);
     remove.mutate({ ids: [id] });
   };
 
+  const remindingAbout = reminding ? subjectOf(reminding) : undefined;
   const canMarkAll = narrowed ? unreadItems.length > 0 : unread > 0;
   const onFocused = { when: () => focusedNotification() !== undefined };
   useShortcut("nextNotification", () => step(1));
@@ -217,6 +263,15 @@ export default function InboxRoute() {
           {(item) => {
             const isUnread = item.read_at === null;
             const byCode = item.event.kind === "repository.moved";
+            const reminder = item.event.kind === "reminder";
+            // A reminder counts from when it was meant to come.
+            const time = reminder ? item.event.created_at : item.created_at;
+            const about = subjectOf(item);
+            const remind = about && {
+              about,
+              onOther: () => setReminding(item),
+              onSet: () => putOff(item),
+            };
             const from = workspaces.find((other) => other.id === item.event.workspace_id);
             return (
               <li
@@ -232,12 +287,14 @@ export default function InboxRoute() {
                       isUnread && "border-primary bg-primary",
                     )}
                   />
-                  {item.details || byCode ? (
+                  {item.details || byCode || reminder ? (
                     <span
                       aria-hidden="true"
                       className="flex size-5 shrink-0 items-center justify-center rounded-full border text-muted-foreground"
                     >
-                      {byCode || gitNotice(item) ? (
+                      {reminder ? (
+                        <AlarmClock className="size-[65%]" />
+                      ) : byCode || gitNotice(item) ? (
                         <FolderGit2 className="size-[65%]" />
                       ) : (
                         <Server className="size-[65%]" />
@@ -251,14 +308,13 @@ export default function InboxRoute() {
                       {notificationTitle(item)}
                     </span>
                     <span className="flex min-w-0 text-muted-foreground text-xs tabular-nums">
+                      {item.status_id && <StatusNow item={item} />}
                       <span className="truncate">
                         {[
                           item.key,
                           item.details
                             ? noticeText(item.details)
-                            : [item.actor?.name, notificationText(item.event)]
-                                .filter(Boolean)
-                                .join(" "),
+                            : [item.actor?.name, notificationText(item)].filter(Boolean).join(" "),
                           !filter && workspaces.length > 1 && from?.name,
                         ]
                           .filter(Boolean)
@@ -266,15 +322,16 @@ export default function InboxRoute() {
                       </span>
                       <span className={cn("shrink-0 whitespace-pre", smallOnly)}>
                         {" · "}
-                        <RelativeTime value={item.created_at} />
+                        <RelativeTime value={time} />
                       </span>
                     </span>
                   </span>
                   {isUnread && <span className="sr-only">{t("planning.inbox.unread")}</span>}
                   <RelativeTime
-                    value={item.created_at}
+                    value={time}
                     className={cn(
-                      "min-w-16 shrink-0 text-right text-muted-foreground text-xs tabular-nums group-focus-within:invisible group-hover:invisible",
+                      "shrink-0 text-right text-muted-foreground text-xs tabular-nums group-focus-within:invisible group-hover:invisible group-has-aria-expanded:invisible",
+                      inboxTimeClass,
                       wideOnly,
                     )}
                   />
@@ -282,10 +339,22 @@ export default function InboxRoute() {
                 {/* Takes the place of the time. */}
                 <Actions
                   className={cn(
-                    "absolute inset-y-0 right-(--gutter) text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100",
+                    "absolute inset-y-0 right-(--gutter) text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-aria-expanded:opacity-100",
                     wideOnly,
                   )}
                 >
+                  {remind && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <IconButton label={t("planning.remind.open")}>
+                          <AlarmClock aria-hidden="true" />
+                        </IconButton>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-auto min-w-56">
+                        <RemindItems {...remind} />
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                   <IconButton
                     label={t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
                     shortcut="toggleRead"
@@ -307,6 +376,7 @@ export default function InboxRoute() {
                       {isUnread ? <MailOpen aria-hidden="true" /> : <Mail aria-hidden="true" />}
                       {t(isUnread ? "planning.inbox.markRead" : "planning.inbox.markUnread")}
                     </DropdownMenuItem>
+                    {remind && <RemindMenu {...remind} />}
                     <DropdownMenuSeparator />
                     <DropdownMenuItem variant="destructive" onSelect={() => discard(item.id)}>
                       <Trash2 aria-hidden="true" />
@@ -330,6 +400,14 @@ export default function InboxRoute() {
           </div>
         )}
       </ScrollArea>
+      {remindingAbout && (
+        <RemindDialog
+          open
+          about={remindingAbout}
+          onOpenChange={() => setReminding(null)}
+          onSet={() => reminding && putOff(reminding)}
+        />
+      )}
       <ConfirmDialog
         open={clearing !== null}
         onOpenChange={() => setClearing(null)}

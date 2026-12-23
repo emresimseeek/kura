@@ -151,7 +151,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                     <span className="block truncate text-muted-foreground text-xs tabular-nums">
                       {[
                         item.key,
-                        [item.actor?.name, notificationText(item.event)].filter(Boolean).join(" "),
+                        [item.actor?.name, notificationText(item)].filter(Boolean).join(" "),
                       ]
                         .filter(Boolean)
                         .join(" · ")}

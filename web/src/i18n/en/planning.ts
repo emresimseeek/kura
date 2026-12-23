@@ -518,6 +518,7 @@ export const planning = {
   "remind.cancel": "Cancel reminder",
   "remind.for": "Reminder for {when}",
   "inbox.reminder": "Reminder",
+  "inbox.reminderNote": "Reminder: {note}",
   "flow.finished": { one: "{count} finished in 12 weeks.", other: "{count} finished in 12 weeks." },
   "flow.finishedSince": {
     one: "{count} finished since {date}.",
@@ -531,9 +532,20 @@ export const planning = {
   "flow.finishedLabel": "Finished",
   "flow.createdLabel": "Created",
   "flow.deleted": "Deleted statuses",
-  "flow.tooFew": "Too few finished issues to tell",
+  "flow.tooFew": "Too few finished issues to tell how long they take.",
   "flow.unknown": {
-    one: "{count} issue left out, its start is unknown",
-    other: "{count} issues left out, their start is unknown",
+    one: "{count} issue is left out of the times or a part of them: its history does not tell all.",
+    other:
+      "{count} issues are left out of the times or a part of them: their history does not tell all.",
   },
+  "flow.tooFewPerWeek": "A week tells it when 5 issues or more were finished in it.",
+  "flow.tooFewWait": "A status appears once 5 finished issues were in it.",
+  "flow.issues": { one: "{count} issue", other: "{count} issues" },
+  "flow.week": "Week",
+  "flow.thisWeek": "This week",
+  "flow.timeLabel": "Usual time",
+  "flow.inDays": "In days",
+  "flow.inHours": "In hours",
+  "flow.inMinutes": "In minutes",
+  "flow.emptyDescription": "They begin with the first issue.",
 } as const;

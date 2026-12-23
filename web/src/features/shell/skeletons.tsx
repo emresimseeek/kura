@@ -28,6 +28,7 @@ import {
   projectHandleClass,
   projectKeyClass,
   projectNameClass,
+  projectRecentClass,
   projectRowClass,
 } from "./projects-row";
 import { useKnownWorkspace } from "./scope";
@@ -129,6 +130,9 @@ export function ProjectsScreenSkeleton() {
                   <Line small width={96} />
                 </span>
                 <span className={projectDoneClass}>
+                  <Line small width={72} className="justify-end" />
+                </span>
+                <span className={projectRecentClass}>
                   <Line small width={72} className="justify-end" />
                 </span>
               </span>

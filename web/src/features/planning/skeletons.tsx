@@ -194,6 +194,9 @@ const rowsHeading = (
   />
 );
 
+/** As wide as the three buttons that take the place of the time. */
+export const inboxTimeClass = "min-w-24";
+
 export function InboxRowsSkeleton() {
   return (
     <div>
@@ -685,8 +688,16 @@ export function ReleaseScreenSkeleton() {
 export const chartHeight = 240;
 export const legendClass =
   "flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs";
-export const reportsClass =
-  "grid grid-cols-1 items-start gap-8 p-(--gutter) *:[--gutter:0px] @4xl:grid-cols-2";
+/** The parts of the reports, and two charts side by side where there is room. */
+export const reportsClass = "grid grid-cols-1 gap-8 p-(--gutter) *:[--gutter:0px]";
+export const chartsClass = "grid grid-cols-1 items-start gap-8 @4xl:grid-cols-2";
+/** A status, how long issues usually stand in it, and how many did. */
+export const waitRowClass =
+  "grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 @max-xl:py-2 @xl:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_6rem_9rem]";
+export const waitBarClass = "@max-xl:order-last @max-xl:col-span-2";
+export const waitCountClass =
+  "text-right text-muted-foreground text-xs tabular-nums @max-xl:hidden";
+export const waitTimeClass = "text-right tabular-nums";
 /** Leaves room for the title and the button beside it, one or two charts in a line. */
 export const sprintChoiceClass = "max-w-36 @xl:max-w-64 @4xl:max-w-36 @6xl:max-w-64";
 
@@ -705,29 +716,72 @@ export function ChartAreaSkeleton() {
   );
 }
 
-export function ReportsSkeleton() {
-  const table = (
-    <Button variant="outline">
-      <Table2 aria-hidden="true" />
-      <span className="@max-xl:sr-only">{t("planning.report.showTable")}</span>
-    </Button>
-  );
+const tableButton = () => (
+  <Button variant="outline">
+    <Table2 aria-hidden="true" />
+    <span className="@max-xl:sr-only">{t("planning.report.showTable")}</span>
+  </Button>
+);
+
+/** Burndown and velocity. */
+export function SprintReportsSkeleton() {
   return (
-    <div inert className={reportsClass}>
+    <div inert className={chartsClass}>
       <Section
         title={t("planning.report.burndown")}
         actions={
           <div className="flex items-center gap-2">
             <ChoiceSkeleton className={sprintChoiceClass} />
-            {table}
+            {tableButton()}
           </div>
         }
       >
         <ChartAreaSkeleton />
       </Section>
-      <Section title={t("planning.report.velocity")} actions={table}>
+      <Section title={t("planning.report.velocity")} actions={tableButton()}>
         <ChartAreaSkeleton />
       </Section>
+    </div>
+  );
+}
+
+export function ReportsSkeleton() {
+  const withSprints = useKnownProject()?.sprints_enabled;
+  return (
+    <div className={reportsClass}>
+      <Loading>
+        <Line width="60%" />
+      </Loading>
+      <div inert className={chartsClass}>
+        <Section title={t("planning.flow.perWeek")} actions={tableButton()}>
+          <ChartAreaSkeleton />
+        </Section>
+        <Section title={t("planning.flow.usualPerWeek")} actions={tableButton()}>
+          <ChartAreaSkeleton />
+        </Section>
+      </div>
+      <Section title={t("planning.flow.waits")}>
+        <Loading className="divide-y border-b">
+          {range(3).map((row) => (
+            <div key={row} className={waitRowClass}>
+              <span className="flex items-center gap-2">
+                <Skeleton className="size-4 shrink-0 rounded-full" />
+                <Line width={96 - row * 16} />
+              </span>
+              <span className={waitBarClass}>
+                <Skeleton className="h-2" style={{ width: `${90 - row * 30}%` }} />
+              </span>
+              <span className={waitCountClass}>
+                <Line small width={48} className="justify-end" />
+              </span>
+              <span className={waitTimeClass}>
+                <Line width={72} className="justify-end" />
+              </span>
+            </div>
+          ))}
+        </Loading>
+      </Section>
+      {withSprints && <SprintReportsSkeleton />}
     </div>
   );
 }

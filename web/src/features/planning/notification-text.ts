@@ -1,4 +1,5 @@
-import type { BackupNotice, GitNotice, HistoryEvent, Notification } from "@/api/types";
+import type { Reminded } from "@/api/reminders";
+import type { BackupNotice, GitNotice, Notification } from "@/api/types";
 import { type MessageKey, t } from "@/i18n";
 import { formatDay, toDay } from "@/lib/format";
 
@@ -58,8 +59,18 @@ function backupText({ place, name, problem, error }: BackupNotice): string {
   return [what, where, error].filter(Boolean).join(" · ");
 }
 
+/** The issue or page behind a notification. Without one there is nothing to be reminded of. */
+export function subjectOf({ event, details }: Notification): Reminded | undefined {
+  if (details) return;
+  if (event.issue_id) return { kind: "issue", id: event.issue_id };
+  if (event.page_id) return { kind: "page", id: event.page_id };
+}
+
 /** What happened, in a few words. */
-export function notificationText(event: HistoryEvent): string {
+export function notificationText({ event, note }: Notification): string {
+  if (event.kind === "reminder") {
+    return note ? t("planning.inbox.reminderNote", { note }) : t("planning.inbox.reminder");
+  }
   if (event.kind === "agent.asked" && event.old_value === "plan")
     return t("planning.inbox.planned");
   if (event.kind === "repository.moved") {

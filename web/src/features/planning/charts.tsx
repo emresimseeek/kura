@@ -33,6 +33,10 @@ interface ChartProps {
   controls?: ReactNode;
   /** Says what the numbers start from. */
   note?: string;
+  /** The last column is not over yet, so it is drawn quieter. */
+  running?: boolean;
+  /** Writes a number in full, for the tooltip and the table. */
+  format?: (value: number) => string;
 }
 
 /** Fits a date with its year. */
@@ -65,14 +69,24 @@ function ticks(largest: number): number[] {
   return Array.from({ length: count + 1 }, (_, index) => index * step);
 }
 
-const shown = (value: number | null) =>
-  value === null ? "–" : formatNumber(Math.round(value * 10) / 10);
+const rounded = (value: number) => formatNumber(Math.round(value * 10) / 10);
 
 /**
  * A titled line or bar chart with a tooltip, and the same numbers as a table. Its numbers stand on
  * the left edge and its lines end on the right one, so charts side by side share their lines.
  */
-export function Chart({ kind, title, labels, labelHeading, series, controls, note }: ChartProps) {
+export function Chart({
+  kind,
+  title,
+  labels,
+  labelHeading,
+  series,
+  controls,
+  note,
+  running = false,
+  format = rounded,
+}: ChartProps) {
+  const shown = (value: number | null) => (value === null ? "–" : format(value));
   const [ref, width] = useWidth();
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
@@ -89,6 +103,9 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
     1,
     Math.ceil((labels.length * (longest * 7 + 8)) / Math.max(plotWidth, 1)),
   );
+  // The present stays named, also where there is no room for every label.
+  const firstLabel = running ? (labels.length - 1) % every : 0;
+  const isRunning = (index: number) => running && index === labels.length - 1;
   const barWidth = Math.max(2, Math.min(24, (band * 0.7) / series.length - 2));
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -134,7 +151,9 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
         </ul>
         {note && <p className="text-muted-foreground tabular-nums">{note}</p>}
       </div>
-      {table && <DataTable labels={labels} labelHeading={labelHeading} series={series} />}
+      {table && (
+        <DataTable labels={labels} labelHeading={labelHeading} series={series} shown={shown} />
+      )}
       <div ref={ref} className="relative" hidden={table}>
         <svg
           width={width}
@@ -162,7 +181,7 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
             </g>
           ))}
           {labels.map((label, index) =>
-            index % every === 0 ? (
+            index % every === firstLabel ? (
               <text
                 // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
                 key={index}
@@ -204,8 +223,9 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
                         cx={x(index)}
                         cy={y(value)}
                         r={index === active ? 5 : 3}
-                        fill="var(--primary)"
-                        stroke="var(--background)"
+                        fill={isRunning(index) ? "var(--background)" : "var(--primary)"}
+                        stroke={isRunning(index) ? "var(--primary)" : "var(--background)"}
+                        strokeWidth={isRunning(index) ? 1.5 : 1}
                       />
                     ),
                   )}
@@ -220,6 +240,7 @@ export function Chart({ kind, title, labels, labelHeading, series, controls, not
                   width={barWidth}
                   height={y(0) - y(value ?? 0)}
                   rx={2}
+                  opacity={isRunning(index) ? 0.5 : undefined}
                   fill={item.tone === "solid" ? "var(--primary)" : "var(--muted)"}
                   stroke={item.tone === "solid" ? "none" : "var(--muted-foreground)"}
                 />
@@ -289,7 +310,10 @@ function DataTable({
   labels,
   labelHeading,
   series,
-}: Pick<ChartProps, "labels" | "labelHeading" | "series">) {
+  shown,
+}: Pick<ChartProps, "labels" | "labelHeading" | "series"> & {
+  shown: (value: number | null) => string;
+}) {
   return (
     <Table boxClassName="max-h-80">
       <TableHeader>

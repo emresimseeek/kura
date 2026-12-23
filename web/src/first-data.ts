@@ -1,6 +1,7 @@
 import type { FetchQueryOptions, QueryClient, QueryKey } from "@tanstack/react-query";
 import { activityQuery, reportQuery } from "@/api/activity";
 import { commentsQuery } from "@/api/discussion";
+import { flowQuery } from "@/api/flow";
 import { projectReposQuery, releaseCodeQuery } from "@/api/git";
 import { githubBoxQuery, loadWaiting } from "@/api/github-issues";
 import { homeQuery, unreadHereQuery } from "@/api/home";
@@ -13,6 +14,7 @@ import { unreadQuery } from "@/api/notifications";
 import { inboxQuery, releasesQuery, sprintsQuery, trashQuery, velocityQuery } from "@/api/planning";
 import { canWriteProject, projectQuery, projectsQuery } from "@/api/projects";
 import { atHand } from "@/api/query-client";
+import { remindersQuery } from "@/api/reminders";
 import { checksIssues, projectStandardsQuery } from "@/api/standards";
 import type { Account, Issue, IssueQuery, Project, Workspace } from "@/api/types";
 import { pageQuery, pagesQuery, spacesQuery } from "@/api/wiki";
@@ -146,6 +148,7 @@ export const workspaceData = (place: Place) =>
       filtersQuery(id),
       pinnedFiltersQuery(id),
       unreadQuery,
+      remindersQuery(),
       needsYouQuery(id),
       timerQuery(),
     );
@@ -209,7 +212,13 @@ const views = {
       code(next?.id),
     ]);
   },
-  reports: (place) => all(place, sprintsQuery(place.project.id), velocityQuery(place.project.id)),
+  reports: (place) => {
+    const { id, sprints_enabled } = place.project;
+    return Promise.all([
+      all(place, flowQuery(id)),
+      sprints_enabled && all(place, sprintsQuery(id), velocityQuery(id)),
+    ]);
+  },
   wiki: async (place) => {
     const { space_id } = await atHand(place.client, projectQuery(place.project.id));
     return all(place, spacesQuery(place.workspace.id), pagesQuery(space_id, true));
@@ -258,7 +267,7 @@ export const dataAhead = (place: Place, pause: () => Promise<void>) =>
     const listed: readonly ProjectView[] = ["board", "list", "backlog", "timeline", "calendar"];
     const others: readonly ProjectView[] = ["sprints", "reports", "wiki"];
     for (const view of small ? [...listed, ...others] : others) {
-      if (!project.sprints_enabled && (view === "sprints" || view === "reports")) continue;
+      if (!project.sprints_enabled && view === "sprints") continue;
       await pause();
       await views[view](here).catch(() => {});
     }
