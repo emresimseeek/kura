@@ -51,7 +51,7 @@ func (s *Service) Overview(ctx context.Context, a Actor) (Overview, error) {
 	if err := a.admin(); err != nil {
 		return out, err
 	}
-	err := s.DB.Q().Get(ctx, &out, `SELECT (SELECT COUNT(*) FROM users WHERE kind = 'human') AS users, (SELECT COUNT(*) FROM users WHERE kind = 'agent') AS agents,
+	err := s.DB.Q().Get(ctx, &out, `SELECT (SELECT COUNT(*) FROM users WHERE kind = 'human') AS users, (SELECT COUNT(*) FROM users u WHERE u.kind = 'agent' AND `+isUsed+`) AS agents,
 		(SELECT COUNT(*) FROM workspaces) AS workspaces, (SELECT COUNT(*) FROM projects) AS projects,
 		(SELECT COUNT(*) FROM issues WHERE deleted_at IS NULL) AS issues, (SELECT COUNT(*) FROM pages WHERE deleted_at IS NULL) AS pages,
 		`+filesBytes+` AS files_bytes`)
@@ -103,13 +103,16 @@ func (s *Service) adminUser(ctx context.Context, q *store.Q, id string) (AdminUs
 	return users[0], nil
 }
 
-// AdminUsers lists people and agents whose name or email contains search. Names that no
-// program uses any more, after a merge for example, are only there for the history.
+// isUsed leaves out the names that no program uses any more, after a merge for example.
+// They are only there for the history.
+const isUsed = `(u.program_of IS NULL OR EXISTS (SELECT 1 FROM agent_programs ap WHERE ap.user_id = u.id))`
+
+// AdminUsers lists people and agents whose name or email contains search.
 func (s *Service) AdminUsers(ctx context.Context, a Actor, search string) ([]AdminUser, error) {
 	if err := a.admin(); err != nil {
 		return nil, err
 	}
-	users, err := s.adminUsers(ctx, s.DB.Q(), "u.program_of IS NULL OR EXISTS (SELECT 1 FROM agent_programs ap WHERE ap.user_id = u.id)")
+	users, err := s.adminUsers(ctx, s.DB.Q(), isUsed)
 	name, email := store.Normalize(search), strings.ToLower(strings.TrimSpace(search))
 	if err != nil || email == "" {
 		return users, err

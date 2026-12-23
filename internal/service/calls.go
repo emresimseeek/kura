@@ -182,10 +182,13 @@ func (u keyUse) after(last keyUse) keyUse {
 		last, u = u, last
 	}
 	at := u.at
-	if u.reports && !last.reports {
+	switch {
+	case u.reports && !last.reports:
 		u = last
+	case u.reports || !last.reports:
+		u.action = firstNonEmpty(u.action, last.action)
 	}
-	u.at, u.action = at, firstNonEmpty(u.action, last.action)
+	u.at = at
 	return u
 }
 

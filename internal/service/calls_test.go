@@ -178,10 +178,14 @@ func TestReportsHideNoAction(t *testing.T) {
 		e.sql(`UPDATE api_keys SET last_used_at = 1 WHERE id = ?`, bot.KeyID)
 		report()
 		seen("get_task", "Claude Code 2.1")
+		// A program that only connects just after a report has done nothing else either.
+		report()
+		e.UseKey(bot, "claude-code 2.1")
+		seen("get_task", "Claude Code 2.1")
 		if n := e.count(`SELECT COUNT(*) FROM api_keys WHERE id = ? AND last_used_at > 1`, bot.KeyID); n != 1 {
 			t.Error("a report is no use of the key")
 		}
-		if got := e.recorded(e.owner, bot.KeyID, APIKeyCallQuery{}); len(got) != 4 || got[0].Action != reportsUsage || got[2].Client != "Claude Code 2.1" {
+		if got := e.recorded(e.owner, bot.KeyID, APIKeyCallQuery{}); len(got) != 5 || got[0].Action != reportsUsage || got[3].Client != "Claude Code 2.1" {
 			t.Errorf("the record has %+v", got)
 		}
 		if n := e.count(`SELECT COUNT(*) FROM api_key_calls WHERE client = 'claude-code 2.1'`); n != 1 {

@@ -661,12 +661,17 @@ func TestDeletedNameStillCounts(t *testing.T) {
 			}
 			return n
 		}
+		agents := func() int { return must(e.Overview(ctx, e.admin()))(t).Agents }
+		before := agents()
 		if listed() != 1 {
 			t.Error("the name is not in the list")
 		}
 		e.ok(e.AdminDeleteUser(ctx, e.admin(), name.UserID))
 		if got := deref(e.load(is.ID).AssigneeID); got != agent || listed() != 0 || e.as(token, "second").UserID != agent {
 			t.Errorf("the issue has %s, and the name is in the list %d times", got, listed())
+		}
+		if n := agents(); n != before-1 {
+			t.Errorf("%d agents are counted, and there were %d", n, before)
 		}
 		e.refused(e.AdminDeleteUser(ctx, e.admin(), name.UserID), "not_found")
 		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: ptr("")}))(t)
