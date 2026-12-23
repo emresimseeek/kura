@@ -95,7 +95,7 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
   await create("One project", `${project.name} (${project.key})`);
   await dialog.getByRole("button", { name: "Done" }).click();
 
-  const row = (key: string) => page.getByRole("row").filter({ hasText: key });
+  const row = (key: string) => page.getByRole("listitem").filter({ hasText: key });
   await expect(row("Everything")).toContainText("All projects");
   await expect(row("One project")).toContainText(project.name);
   await expect(row("One project")).toContainText("Not used yet");

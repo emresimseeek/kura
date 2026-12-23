@@ -5,7 +5,8 @@ a user of kind `agent`. It has a name, can be assigned and mentioned
 like anyone else, and appears in history as itself. It has no password, cannot
 sign in to the web app and works only through its API keys. The person who
 creates it owns it and manages those keys. An agent never has more access than
-its owner.
+its owner. Program names and logos shown for agents belong to their owners;
+Kura is not affiliated with or endorsed by them.
 
 ## Create an agent and a key
 
@@ -129,7 +130,7 @@ name that the program works under, and in `agent` with the name of the agent tha
 
 ### Several programs with one key
 
-You can give the same key to several programs. Each then works under a name of its own, so that issues,
+You can give the same key to several programs. Each one that Kura knows then works under a name of its own, so that issues,
 comments, history and runs say which one it was, and none takes the work of another. There is nothing to set up:
 
 - The first program works as the agent itself and keeps everything that is there. The next one appears as
@@ -144,9 +145,9 @@ In the menu of a name you can rename it, merge it into another one, or remove it
 after an update and so appears twice: it goes on under the name you choose, with its open issues, unread messages and webhooks, and old entries keep theirs. After "Remove" its open issues
 in this workspace are free, and the program works as the agent from then on.
 
-Kura knows how these programs call themselves: Antigravity, Claude Code, Cline, Codex, Cursor, Gemini CLI, OpenCode, Roo Code,
-VS Code and Zed. Every other one appears with the name that it gives, and one that gives none works as the agent. So does
-what comes over the REST API, and every program after the twelfth name.
+Kura knows these programs: Antigravity, Claude Code, Cline, Codex, Cursor, Gemini CLI, OpenCode, Roo Code,
+VS Code and Zed. Every other one, such as a script of your own, works as the agent itself, and so does
+what comes over the REST API.
 
 The name is what a program says about itself, so it proves nothing. Whoever has the key can use any of these names, but no
 other agent and no person. **For different people, or for different rights, make an agent and a key for each.** To have all programs
@@ -573,9 +574,9 @@ A standard can also ask for something before a task is finished. `before_done` i
   repository, and Kura believes what it read there, not what a task says. A link that you added yourself proves nothing: the
   pull request has the key in its title or branch.
 - Somebody else finishes the task than the agent that worked on it: a person, or another agent. Nobody finishes
-  its own work by giving the task away first, by making a new one that is done at once or by merging the code. Kura
-  goes by who had a task or changed its status: a task in the backlog or in "Todo" that nobody ever took can be finished by an agent, also by the one that did
-  the work without taking it.
+  its own work by giving the task away first, by making a new one that is done at once or by merging the code. An
+  agent cannot finish a task that nobody ever took either: leave it to a person, or let another agent finish it after
+  somebody took it.
 
 Another type or another project is no way around them: what was asked for there goes on for you, and a task that is done
 already meets the rules of the project that you move it to. A task that you finished as a duplicate stays one. Open it again
@@ -624,6 +625,7 @@ command `kura usage` reads that record and sends the sums. It works with these p
 
 | Program | Command | Seen working with |
 |---|---|---|
+| Antigravity | `kura usage antigravity` | 1.6.1 |
 | Claude Code | `kura usage claude-code` | 2.1.353 |
 | Codex | `kura usage codex` | 0.175.0; needs 0.160 or later |
 | Gemini CLI | `kura usage gemini-cli` | 0.73.0 |
@@ -640,6 +642,20 @@ Others can send their own numbers with [PUT `/usage`](api.md#tokens-of-runs).
 
 What leaves the computer are the names of models, the four numbers, the IDs of runs
 and a hash of the session's ID. No text, no path and no name of a folder does.
+
+After the first time, `kura usage` goes on where it stopped with Claude Code, Codex and Gemini CLI. For that it keeps a file for each
+record in the folder `kura/usage` of the user's cache directory, which only the user can read: positions, hashes, numbers, names of
+models and tools, and IDs. No text of the conversation and no path is in there. Files that were not used for 30 days are removed.
+
+**Antigravity**, in `~/.gemini/config/hooks.json` ([hooks](https://antigravity.google/docs/hooks)):
+
+```json
+{
+  "kura-usage": {
+    "Stop": [{ "type": "command", "command": "kura usage antigravity", "timeout": 10 }]
+  }
+}
+```
 
 **Claude Code**, in `~/.claude/settings.json` or the `.claude/settings.json` of a project
 ([hooks](https://code.claude.com/docs/en/hooks)):

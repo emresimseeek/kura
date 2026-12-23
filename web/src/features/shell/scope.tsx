@@ -10,7 +10,7 @@ import { persisted } from "@/lib/persisted";
 import { NotFound } from "./not-found";
 import { PendingScreen } from "./pending";
 
-const WorkspaceContext = createContext<Workspace | null>(null);
+export const WorkspaceContext = createContext<Workspace | null>(null);
 const ProjectContext = createContext<ProjectDetail | null>(null);
 
 /** The slug of the workspace that was open last. */

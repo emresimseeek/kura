@@ -36,7 +36,7 @@ export const keys = {
   commandHint: "Asks who the key works as. It is a quick way to try it.",
   ownNames: "Programs work under their own names",
   ownNamesHint:
-    "Each program that uses this key gets a name of its own. All have the rights of this key.",
+    "Each known program that uses this key gets a name of its own. All have the rights of this key.",
   waiting: "Waiting for the first call",
   waitingHint: "It shows here when a program uses the key.",
   works: "Connected, {time}",

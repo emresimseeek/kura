@@ -311,7 +311,7 @@ export function useLinkedPagesPart({ issue, lookup, editable }: SectionProps): I
                   size="icon-xs"
                   edge="end"
                   label={t("issues.pages.remove", { title: page.title })}
-                  className="relative z-10 text-muted-foreground"
+                  className="relative z-10 text-muted-foreground print:hidden"
                   onClick={() => link.mutate({ pageId: page.id, issueId: issue.id, remove: true })}
                 >
                   <X aria-hidden="true" />

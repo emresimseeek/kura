@@ -28,26 +28,28 @@ export const fromWide = "hidden @4xl:table-cell";
 /** On a phone the table has one column, which then ends where the page ends. */
 export const onlyColumn = "@max-2xl:px-0";
 
-export const keyRowClass = "h-13";
 export const callRowClass = "h-10";
 
-export function KeyTableHead() {
+/** Grid columns shared by the single column header and every key row under an owner or agent. */
+export const groupedKeyGrid =
+  "grid min-w-0 grid-cols-[minmax(0,1fr)_1.75rem] items-center gap-x-3 @2xl:grid-cols-[minmax(0,1fr)_22%_32%_6.5rem_1.75rem] @4xl:grid-cols-[minmax(0,1fr)_17%_28%_18%_6.5rem_1.75rem]";
+export const groupedKeyFromMedium = "hidden min-w-0 @2xl:block";
+export const groupedKeyFromWide = "hidden min-w-0 @4xl:block";
+
+export function GroupedKeyHead() {
   return (
-    <TableHeader>
-      <TableRow className="hover:bg-transparent">
-        <TableHead>{t("keys.key")}</TableHead>
-        <TableHead className={cn(fromWide, "w-[14%]")}>{t("keys.owner")}</TableHead>
-        <TableHead className={cn(fromMedium, "w-[27%] @4xl:w-[17%]")}>{t("keys.access")}</TableHead>
-        <TableHead className={cn(fromMedium, "w-[32%] @4xl:w-[24%]")}>
-          {t("keys.lastAction")}
-        </TableHead>
-        <TableHead className={cn(fromWide, "w-[14%]")}>{t("keys.from")}</TableHead>
-        <TableHead className={cn(fromMedium, "w-28")}>{t("keys.expires")}</TableHead>
-        <TableHead className="w-9">
-          <span className="sr-only">{t("keys.menu")}</span>
-        </TableHead>
-      </TableRow>
-    </TableHeader>
+    <div
+      className={cn(groupedKeyGrid, "border-b pb-2 pl-7 font-medium text-muted-foreground text-xs")}
+    >
+      <div className="truncate">{t("keys.key")}</div>
+      <div className={groupedKeyFromMedium}>{t("keys.access")}</div>
+      <div className={groupedKeyFromMedium}>{t("keys.lastAction")}</div>
+      <div className={groupedKeyFromWide}>{t("keys.from")}</div>
+      <div className={groupedKeyFromMedium}>{t("keys.expires")}</div>
+      <div>
+        <span className="sr-only">{t("keys.menu")}</span>
+      </div>
+    </div>
   );
 }
 

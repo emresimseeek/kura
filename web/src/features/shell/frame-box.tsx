@@ -41,7 +41,7 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
       <div className="flex h-full gap-(--frame) bg-sidebar p-(--frame) pb-(--frame-end)">
         <a
           href="#content"
-          className="sr-only z-50 bg-background px-3 py-2 focus:not-sr-only focus:absolute focus-visible:ring-inset"
+          className="sr-only z-50 bg-background px-3 py-2 focus:not-sr-only focus:absolute focus-visible:ring-inset print:hidden"
         >
           {t("common.nav.skip")}
         </a>
@@ -51,7 +51,7 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
             {...sidebarSurface}
             className={cn(
               sidebarSurface.className,
-              "-mx-(--frame) flex w-60 shrink-0 flex-col max-md:hidden",
+              "-mx-(--frame) flex w-60 shrink-0 flex-col max-md:hidden print:hidden",
             )}
           >
             {sidebar}
@@ -61,7 +61,7 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
           <header
             data-edges=""
             // Narrow, a running timer leaves the title little room, so the parts stand closer.
-            className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter) @max-xl:has-data-[slot=running-timer]:gap-1"
+            className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter) @max-xl:has-data-[slot=running-timer]:gap-1 print:hidden"
           >
             {menu}
             <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />

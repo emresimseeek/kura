@@ -5,13 +5,14 @@ import { useApiKeys } from "@/api/account";
 import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
+import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { AgentsHint } from "../components/agents-hint";
-import { KeyTable } from "../components/api-keys";
+import { type KeyGroup, KeyGroupList } from "../components/api-keys";
 import { CheckRow } from "../components/form";
 import { NewKeyDialog } from "../components/key-form";
-import { OwnerName, useKeyOwners, useKeyOwnersPending } from "../components/key-parts";
-import { Loaded } from "../components/layout";
+import { OwnerName, ownerName, useKeyOwners, useKeyOwnersPending } from "../components/key-parts";
+import { Loaded, RowText, rowClass } from "../components/layout";
 import { SettingsPage } from "../settings-page";
 import { KeysSkeleton } from "../skeletons";
 
@@ -86,7 +87,41 @@ export default function ApiKeysRoute() {
                 </div>
               )}
               {shown.length > 0 ? (
-                <KeyTable keys={shown} owners={owners} label={t("settings.page.apiKeys")} />
+                <KeyGroupList
+                  label={t("settings.page.apiKeys")}
+                  groups={(() => {
+                    const known = new Set(owners.map((item) => item.id));
+                    const groups: KeyGroup[] = [];
+                    for (const item of owners) {
+                      const itemKeys = shown.filter((key) => key.user_id === item.id);
+                      if (itemKeys.length === 0) continue;
+                      groups.push({
+                        id: item.id,
+                        keys: itemKeys,
+                        header: (
+                          <div className={rowClass}>
+                            <UserAvatar user={item} size="sm" decorative />
+                            <RowText title={ownerName(item)} />
+                          </div>
+                        ),
+                      });
+                    }
+                    const rest = shown.filter((key) => !known.has(key.user_id));
+                    if (rest.length > 0) {
+                      groups.push({
+                        id: "other",
+                        keys: rest,
+                        header: (
+                          <div className={rowClass}>
+                            <UserAvatar user={undefined} size="sm" decorative />
+                            <RowText title={t("common.agent")} />
+                          </div>
+                        ),
+                      });
+                    }
+                    return groups;
+                  })()}
+                />
               ) : (
                 <EmptyState
                   icon={KeyRound}

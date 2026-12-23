@@ -165,9 +165,8 @@ func doneGaps(ctx context.Context, q *store.Q, book *ruleBook, a Actor, p Projec
 			case DoneCode:
 				err = gap.fillCode(ctx, q, t.ProjectID, p.ID, is.ID)
 			case DoneOther:
-				var own bool
-				if own, err = ownWork(ctx, q, a, before, is); own {
-					gap.Label = "Somebody other than the agent has to finish it"
+				if gap.Label, err = otherGap(ctx, q, a, before, is); err != nil {
+					return nil, err
 				}
 			}
 			if err != nil {
@@ -282,16 +281,25 @@ func (g *StandardMissing) judge(merged []doneCode) {
 	}
 }
 
-// ownWork reports whether the one who finishes an issue is an agent that did the work,
-// see workedOn. All names of an agent are one here, because its key could sign with any of
-// them. Kura finishes issues by itself when code is merged or an issue is closed elsewhere.
-// Nobody here looked at it then, so work of an agent waits.
-func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, error) {
+const (
+	otherSelf    = "Somebody other than the agent has to finish it"
+	otherUntaken = "Nobody took it yet. A person can finish it, or another agent after somebody took it"
+)
+
+// otherGap reports why the actor cannot finish an issue under DoneOther, or empty. All names
+// of an agent are one here, because its key could sign with any of them. An agent cannot
+// finish an issue that nobody ever took either. Kura finishes issues by itself when code is
+// merged or an issue is closed elsewhere; nobody here looked at it then, so work of an agent
+// waits.
+func otherGap(ctx context.Context, q *store.Q, a Actor, before, is Issue) (string, error) {
 	if a.Kind != "agent" && a.UserID != "" {
-		return false, nil
+		return "", nil
 	}
 	if before.ID == "" {
-		return a.Kind == "agent", nil
+		if a.Kind == "agent" {
+			return otherSelf, nil
+		}
+		return "", nil
 	}
 	var steps []workStep
 	if err := q.Select(ctx, &steps, `SELECT CASE WHEN e.kind = 'issue.created' THEN e.kind ELSE e.field END AS field, COALESCE(ma.program_of, e.actor_id, '') AS actor_id,
@@ -300,31 +308,43 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 		FROM events e LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
 		LEFT JOIN users ma ON ma.id = e.actor_id LEFT JOIN users mo ON mo.id = e.old_value LEFT JOIN users mn ON mn.id = e.new_value
 		WHERE e.issue_id = ? AND (e.field IN ('status_id', 'assignee_id', 'project_id') OR e.kind = 'issue.created') ORDER BY e.id`, is.ID); err != nil {
-		return false, err
+		return "", err
 	}
 	stage, err := stageOfStatus(ctx, q, before.StatusID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	names := []string{deref(before.AssigneeID), deref(is.AssigneeID), a.UserID}
 	for i, id := range names {
 		if names[i], err = mainAgent(ctx, q, id); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	who, reviewed := workedOn(steps, stage, names[0])
 	if !reviewed {
-		who = append(who, names[0], names[1])
+		who = append(who, names[0])
 	}
 	if a.UserID != "" {
-		return slices.Contains(who, names[2]), nil
+		if (!reviewed && names[1] == names[2]) || slices.Contains(who, names[2]) {
+			return otherSelf, nil
+		}
+		if a.Kind == "agent" && !slices.ContainsFunc(who, func(id string) bool { return id != "" }) {
+			return otherUntaken, nil
+		}
+		return "", nil
+	}
+	if !reviewed {
+		who = append(who, names[1])
 	}
 	for _, id := range who {
 		if agent, err := isAgent(ctx, q, optional(id)); err != nil || agent {
-			return agent, err
+			if err != nil {
+				return "", err
+			}
+			return otherSelf, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // inReview is the stage of an issue in progress that waits for a person. Without that mark

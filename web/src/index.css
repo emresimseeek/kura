@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "./fonts.css";
 @import "./themes.css";
+@import "./print.css";
 
 @custom-variant dark (&:is(.dark *));
 

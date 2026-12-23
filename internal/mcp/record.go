@@ -89,7 +89,7 @@ func hello(body []byte) (service.Client, bool) {
 func (t *toolset) client(req sdk.Request) service.Client {
 	if r, ok := req.(interface{ ClientInfo() *sdk.Implementation }); ok {
 		if info := r.ClientInfo(); info != nil && info.Name != "" {
-			return service.Client{Name: info.Name, Title: info.Title, Version: info.Version}
+			return service.Client{Name: info.Name, Version: info.Version}
 		}
 	}
 	if c, ok := t.s.OpenClient(t.actor, t.session); ok {

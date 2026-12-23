@@ -23,7 +23,9 @@ export function AddButton(props: ComponentProps<typeof Button>) {
 
 /** The line with the buttons for all that an issue does not have yet. */
 export function AddLine({ children }: { children: ReactNode }) {
-  return <div className="pull-start flex flex-wrap gap-y-1 [--pull:11px]">{children}</div>;
+  return (
+    <div className="pull-start flex flex-wrap gap-y-1 [--pull:11px] print:hidden">{children}</div>
+  );
 }
 
 interface PartRowProps {

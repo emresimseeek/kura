@@ -170,8 +170,8 @@ caller's own keys together with those of all their agents. With `revoked=true` i
 were revoked, until they are removed.
 
 ```ts
-User = {id, kind: "human"|"agent", owner_id, program_of: id|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
-MemberUser = {id, kind: "human"|"agent", owner_id, program_of: id|null, programs: string[], suggested_name: string|null, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
+User = {id, kind: "human"|"agent", owner_id, program_of: id|null, program: string|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
+MemberUser = {id, kind: "human"|"agent", owner_id, program_of: id|null, program: string|null, programs: string[], suggested_name: string|null, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
   created_at, updated_at}
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline",
@@ -180,7 +180,7 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
   theme_font: "geist"|"inter"|"ibm-plex-sans"|"source-sans-3"|"figtree"|
     "nunito-sans"|"atkinson-hyperlegible-next"|"source-serif-4"|"system",
   theme_code_font: "geist-mono"|"jetbrains-mono"|"ibm-plex-mono"|"system"}
-Person = {id, kind: "human"|"agent", name, avatar_file_id}
+Person = {id, kind: "human"|"agent", name, avatar_file_id, program: string|null}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
 ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
   last_used_via: "api"|"mcp"|null, last_used_client, last_action, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
@@ -289,8 +289,8 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | POST `/workspaces/{id}/visit` | | 204 |
 | POST `/workspaces/{id}/files` | multipart field `file` | File |
 | POST `/workspaces/{id}/members/{user_id}/merge` | `{into: id}` | Member, the one that it went into |
-| POST `/workspaces/{id}/agents` | `{name}` | Member |
-| PATCH `/agents/{id}` | `{name?, keep_name?: true}` | User |
+| POST `/workspaces/{id}/agents` | `{name, program?}` | Member |
+| PATCH `/agents/{id}` | `{name?, program?, keep_name?: true}` | User |
 | POST `/agents/{id}/pause`, `/agents/{id}/resume` | `{start_issues}` to resume | `{id, paused_at, issues: number}` |
 | GET, POST `/workspaces/{id}/invitations` | `{email, role, project_ids?}` | Invitation[]; POST adds `url` once |
 | POST `/invitations/{id}/renew` | | Invitation with a new `url`; the old link stops working |
@@ -375,19 +375,19 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 
 ### Programs of an agent
 
-Several programs can work with one key of an agent. Over MCP each of them gets a name of its own, so that issues, comments and
+Several programs can work with one key of an agent. Over MCP each one that Kura knows gets a name of its own, so that issues, comments and
 the history say which one it was. **The key decides what is allowed, and the program only signs.** Its name is what the program says
 about itself, so it proves nothing and gives no right.
 
 - The program is found in this order: what it says in the request (`_meta`), what it said when it connected, and its `User-Agent`
   when Kura knows it. For the second, the answer to `initialize` has an `Mcp-Session-Id`, which clients send back; it belongs to the
-  key, holds nothing but the name, title and version of the program, and no session is kept. One that says nothing, or only stands in between, works
-  as the agent. So does everything that comes over this API.
+  key, holds nothing but the name and version of the program, and no session is kept. A program that Kura does not know, such as a script,
+  works as the agent, unless it got a name before 1.9.1. So does everything that comes over this API.
 - A name is an account of kind `agent` whose `program_of` is the agent that the key belongs to. It is made at the first call
-  of a tool, not when a program connects, in every workspace of the agent, and at most 12 times; more programs work as the agent. It is
-  what the program calls itself, up to 40 characters without its version, or "Name · Agent" where somebody has that name already.
+  of a tool, not when a program connects, in every workspace of the agent. It is
+  the usual name of the program, such as "Codex", or "Codex · Agent" where somebody has that name already.
 - The first program gets no account. It works as the agent, with all that is there: the one that the agent is named after, else the one with the
-  most calls in the last 30 days, else whoever comes first. This is decided once. When another one gets its name, the open issues of the agent that this
+  most calls in the last 30 days, else the first one that comes. This is decided once. When another one gets its name, the open issues of the agent that this
   program claimed last go to it, with the run that goes on. Where the record has no claim, the last change counts, and a comment never does. Nobody is told and nobody is woken.
 - `programs` are the programs that work with an account, for the agent and for its names. `suggested_name` is the name of the first one, while the
   agent has a general name such as "Agent". PATCH `/agents/{id}` with a `name` or with `keep_name: true` ends the offer.
@@ -628,7 +628,7 @@ An agent worked on an issue, for `other`, when it
 
 What happens in review is no work: a reviewer can be assigned, take the issue, give it away and finish it. It can also send the issue back to somebody else,
 and finish it once it is in review again. **Without `waits_for_person` no status is a review**, also one called "In Review": whoever has the issue there, or sends it back to a status
-in progress, counts as having worked on it. An issue that is still in the category `backlog` or `todo`, and that nobody ever took, can be finished by any agent that does not have it.
+in progress, counts as having worked on it. An agent cannot finish an issue that nobody ever took either: a person can, or another agent after somebody took it.
 
 - They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, `move-all`, for a new
   issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies, an issue

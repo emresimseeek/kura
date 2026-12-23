@@ -189,7 +189,10 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
          * One block, so that the line with the save button can stay in view down to its end. Of its
          * parts only the text makes the page wider.
          */}
-        <div className="min-w-0 [&>:not([data-text])]:contain-inline-size [--covered:0px] has-data-pinned:[--covered:3rem] has-data-pinned:[--pinned:4.5rem]">
+        <div
+          data-print-block=""
+          className="min-w-0 [&>:not([data-text])]:contain-inline-size [--covered:0px] has-data-pinned:[--covered:3rem] has-data-pinned:[--pinned:4.5rem]"
+        >
           {trashed && (
             <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
               {wiki.canManage && (
@@ -296,14 +299,16 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
             <LinkedIssues page={page} />
             <LinkedFrom page={page} />
             <PageFiles page={page} />
-            <Section title={t("wiki.comments.title")}>
-              <Comments
-                owner={{ kind: "page", id: page.id }}
-                workspaceId={wiki.workspaceId}
-                editable={editable}
-                canModerate={wiki.canManage}
-              />
-            </Section>
+            <div data-print-comments="">
+              <Section title={t("wiki.comments.title")}>
+                <Comments
+                  owner={{ kind: "page", id: page.id }}
+                  workspaceId={wiki.workspaceId}
+                  editable={editable}
+                  canModerate={wiki.canManage}
+                />
+              </Section>
+            </div>
           </div>
         </div>
       </SplitPage>
@@ -327,29 +332,31 @@ function Outline({ headings, onJump }: { headings: Heading[]; onJump: (index: nu
   // The top level stands on the edge, whichever level a text starts with.
   const top = Math.min(...headings.map((heading) => heading.level));
   return (
-    <Section title={t("wiki.outline.title")}>
-      <ul>
-        {headings.map((heading) => (
-          <li key={heading.index} style={{ paddingLeft: (heading.level - top) * 24 }}>
-            <Link
-              to="."
-              search
-              hash={heading.address}
-              // The page finds the heading itself, also in a folded part.
-              hashScrollIntoView={false}
-              preload={false}
-              title={heading.text}
-              activeOptions={{ includeHash: true }}
-              // Also when the address leads there already.
-              onClick={(event) => isPlainClick(event) && onJump(heading.index)}
-              className="block truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            >
-              {heading.text}
-            </Link>
-          </li>
-        ))}
-      </ul>
-    </Section>
+    <div className="print:hidden">
+      <Section title={t("wiki.outline.title")}>
+        <ul>
+          {headings.map((heading) => (
+            <li key={heading.index} style={{ paddingLeft: (heading.level - top) * 24 }}>
+              <Link
+                to="."
+                search
+                hash={heading.address}
+                // The page finds the heading itself, also in a folded part.
+                hashScrollIntoView={false}
+                preload={false}
+                title={heading.text}
+                activeOptions={{ includeHash: true }}
+                // Also when the address leads there already.
+                onClick={(event) => isPlainClick(event) && onJump(heading.index)}
+                className="block truncate rounded-sm py-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                {heading.text}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </Section>
+    </div>
   );
 }
 

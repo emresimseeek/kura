@@ -756,3 +756,56 @@ func TestReviewerFinishes(t *testing.T) {
 		e.refused(skip(e.UpdateIssue(ctx, reviewer, is.ID, IssueInput{StatusID: done})), "done_unmet")
 	})
 }
+
+// Under DoneOther an agent cannot finish an issue that nobody ever took, even in the backlog
+// or todo or by assigning somebody else in the same call.
+func TestUntakenNeedsSomeone(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		bot, second := e.agent(e.owner, "Bot"), e.agent(e.owner, "Second")
+		done := ptr(e.p.status("Done"))
+
+		// Without DoneOther an agent can finish an untaken issue.
+		free := e.issue("No rule", IssueInput{Description: ptr("## What to do\nWork.\n\n## Done when\nDone.")})
+		e.ok(skip(e.UpdateIssue(ctx, bot, free.ID, IssueInput{StatusID: done})))
+
+		e.asks(e.p, DoneOther)
+		for _, way := range []struct {
+			name string
+			take func(id string) error
+		}{
+			{"update", func(id string) error {
+				return skip(e.UpdateIssue(ctx, bot, id, IssueInput{StatusID: done}))
+			}},
+			{"assign other in same call", func(id string) error {
+				return skip(e.UpdateIssue(ctx, bot, id, IssueInput{StatusID: done, AssigneeID: &second.UserID}))
+			}},
+			{"bulk", func(id string) error {
+				res, err := e.BulkIssues(ctx, bot, BulkInput{IDs: []string{id}, Change: &IssueInput{StatusID: done}})
+				if err == nil && len(res.Failed) > 0 {
+					return &Error{Status: 422, Code: res.Failed[0].Code, Message: res.Failed[0].Detail, Missing: res.Failed[0].Missing}
+				}
+				return err
+			}},
+		} {
+			is := e.issue("Untaken "+way.name, IssueInput{})
+			err := way.take(is.ID)
+			if e.refused(err, "done_unmet"); err.Error() != otherUntaken {
+				t.Errorf("%s: got %q, want %q", way.name, err.Error(), otherUntaken)
+			}
+			// Assigning itself in the same call is still its own work.
+			if err := skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: done, AssigneeID: &bot.UserID})); codeOf(err) != "done_unmet" || err.Error() != otherSelf {
+				t.Errorf("%s (self): got %v, want %q", way.name, err, otherSelf)
+			}
+			// A person can finish it without anyone taking it.
+			e.ok(skip(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: done})))
+		}
+
+		// After somebody took it, another agent can finish it.
+		taken := e.issue("Taken", IssueInput{})
+		must(e.UpdateIssue(ctx, bot, taken.ID, IssueInput{StatusID: ptr(e.p.status("In Progress")), AssigneeID: &bot.UserID}))(t)
+		must(e.UpdateIssue(ctx, bot, taken.ID, IssueInput{StatusID: ptr(e.p.status("In Review"))}))(t)
+		e.ok(skip(e.UpdateIssue(ctx, second, taken.ID, IssueInput{StatusID: done})))
+	})
+}
