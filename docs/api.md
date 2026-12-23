@@ -859,7 +859,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - With `plan`, up to 10,000 characters in Markdown, an agent says what it is going to do. That is a question of the `kind` `plan`: the
   issue is `waiting`, there is one open question or plan at a time, and the events are the same, with `plan`, `approved` or
   `sent_back` as `old_value`. An agent can hand in a plan for any issue it has.
-  - People with write access approve it or send it back, with a `text` that says what to change, and not with a key (403 `session_required`).
+  - People with write access approve it, with a `text` if they like, or send it back with a `text` that says what to change, and not with a key (403 `session_required`).
     `answer` refuses a plan. What they write becomes a comment, and both wake the agent. `plan` of an issue is the newest one that
     waits or was decided about, so not one that was taken back or closed, and `approved` says how it went.
   - For a type with `plan_first` an agent needs an approved plan before it can give the issue a status of the category `done`, one that waits
@@ -1296,7 +1296,8 @@ written back to GitHub.
   release with that name or version, and the first assignee who is a member the assignee, never an agent. An issue below another one
   becomes its child, where the levels of the types allow it. All of this happens once, when an issue comes.
 - `#12` in a text becomes the key of that issue when it is here already, and a link to GitHub otherwise. Nothing in a text from there
-  mentions anybody.
+  mentions anybody. The tag `<img>`, which GitHub writes for a pasted picture, becomes a picture in Markdown. Like every one from
+  another site it is shown as a link.
 - Title and text follow GitHub until somebody changes them here (`title_from`, `text_from`). After that a later one from there is only
   offered: `differs`, GET `/issues/{issue}/github`, and `text` with what to take, or with neither to keep what is here. A
   part that was taken follows again. Labels that are added or taken away there change here too. Status, priority, dates,

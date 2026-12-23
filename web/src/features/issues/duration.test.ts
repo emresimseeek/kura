@@ -15,4 +15,12 @@ describe("formatElapsed", () => {
   ])("says %d seconds", (seconds, text) => {
     expect(formatElapsed(seconds)).toBe(text);
   });
+
+  it.each([
+    [59, "< 1 min"],
+    [hour + 5 * 60 + 59, "1 h 5 min"],
+    [60 * hour + 20 * 60, "2 d 12 h"],
+  ])("says %d seconds in short", (seconds, text) => {
+    expect(formatElapsed(seconds, true)).toBe(text);
+  });
 });

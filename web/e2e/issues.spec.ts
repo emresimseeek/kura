@@ -25,8 +25,7 @@ const card = (page: Page, title: string) => page.getByRole("link", { name: title
 const column = (page: Page, name: string) => page.getByRole("list", { name });
 
 async function newIssue(page: Page) {
-  // The one of the sidebar has a label, the one above the board a text.
-  await page.getByLabel("New issue", { exact: true }).click();
+  await page.getByRole("button", { name: "New issue", exact: true }).click();
   return page.getByRole("dialog", { name: "New issue" });
 }
 

@@ -85,7 +85,7 @@ it("takes the last change back with the key, but not inside a text field", async
   expect(sent()).toEqual([]);
 
   await press();
-  expect(await screen.findByText("WEB-1 is in Todo again")).toBeInTheDocument();
+  expect(await screen.findByText("WEB-1 has the status Todo again")).toBeInTheDocument();
   expect(sent()).toEqual([{ action_ids: ["a"] }]);
 
   await press();

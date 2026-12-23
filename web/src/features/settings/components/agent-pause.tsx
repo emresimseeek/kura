@@ -1,10 +1,12 @@
 import { useQueries } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { usePauseAgent, useResumeAgent } from "@/api/agents";
 import { issueListQuery } from "@/api/issues";
 import type { IssueQuery, MemberUser } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { Line, Loading } from "@/components/skeletons";
+import { useKept } from "@/hooks/use-kept";
 import { t } from "@/i18n";
 import { CheckRow } from "./form";
 
@@ -21,14 +23,28 @@ const stoppable: IssueQuery = {
 };
 const stopped: IssueQuery = { agent_state: ["stopped"] };
 
-/** How many of its issues an agent has in this state, in every workspace of the person. */
-function useAgentIssues(agentId: string | undefined, query: IssueQuery) {
+/** While the dialog fades out it still says what it said. */
+const useShown = (agent: MemberUser | null) => useKept(agent, isClosed);
+const isClosed = (_: MemberUser | null, next: MemberUser | null) => next === null;
+
+/** Holds the place of the number of issues, so that the dialog does not grow. */
+const countLoads = (
+  <Loading>
+    <Line width="60%" />
+  </Loading>
+);
+
+/**
+ * How many of its issues an agent has in this state, in every workspace of the person. Counted while
+ * the dialog asks, not while its answer changes the number.
+ */
+function useAgentIssues(agent: MemberUser | null, asks: boolean, query: IssueQuery) {
   const { data: workspaces = [] } = useWorkspaces();
   return useQueries({
     queries: workspaces.map(({ id }) => ({
-      ...issueListQuery(id, { ...query, assignee_id: [agentId ?? ""], limit: 1 }),
+      ...issueListQuery(id, { ...query, assignee_id: [agent?.id ?? ""], limit: 1 }),
       staleTime: 0,
-      enabled: agentId !== undefined,
+      enabled: asks,
     })),
     combine: (lists) => ({
       isPending: lists.some((list) => list.isPending),
@@ -42,57 +58,70 @@ function useAgentIssues(agentId: string | undefined, query: IssueQuery) {
 
 /** Asks before all work of an own agent is stopped. */
 export function PauseDialog({ agent, onClose }: AgentDialogProps) {
+  const open = agent !== null;
   const pause = usePauseAgent();
-  const { count, isPending } = useAgentIssues(agent?.id, stoppable);
+  const shown = useShown(agent);
+  const { count, isPending } = useAgentIssues(shown, open && !pause.isPending, stoppable);
   return (
     <ConfirmDialog
-      open={agent !== null}
+      open={open}
       onOpenChange={onClose}
-      title={t("settings.agents.stopAllTitle", { name: agent?.name ?? "" })}
+      title={t("settings.agents.stopAllTitle", { name: shown?.name ?? "" })}
       description={
         <div className="grid gap-2">
-          {!isPending && Boolean(count) && (
-            <p>{t("settings.agents.stopAllCount", { count: count ?? 0 })}</p>
-          )}
+          {isPending
+            ? countLoads
+            : count !== undefined && (
+                <p>
+                  {count > 0
+                    ? t("settings.agents.stopAllCount", { count })
+                    : t("settings.agents.stopAllNone")}
+                </p>
+              )}
           <p>{t("settings.agents.stopAllHint")}</p>
         </div>
       }
       confirmLabel={t("settings.agents.stopAll")}
       destructive={false}
       disabled={isPending}
-      onConfirm={() => pause.mutateAsync(agent?.id ?? "")}
+      onConfirm={() => pause.mutateAsync(shown?.id ?? "")}
     />
   );
 }
 
 /** Asks whether an own agent also goes on with the issues on which it was stopped. */
 export function ResumeDialog({ agent, onClose }: AgentDialogProps) {
+  const open = agent !== null;
   const resume = useResumeAgent();
-  const { count = 0, isPending } = useAgentIssues(agent?.id, stopped);
+  const shown = useShown(agent);
+  const { count, isPending } = useAgentIssues(shown, open && !resume.isPending, stopped);
   const [declined, setDeclined] = useState(false);
-  const close = () => {
-    setDeclined(false);
-    onClose();
-  };
+  useEffect(() => {
+    if (open) setDeclined(false);
+  }, [open]);
   return (
     <ConfirmDialog
-      open={agent !== null}
-      onOpenChange={close}
-      title={t("settings.agents.resumeTitle", { name: agent?.name ?? "" })}
+      open={open}
+      onOpenChange={onClose}
+      title={t("settings.agents.resumeTitle", { name: shown?.name ?? "" })}
       description={t("settings.agents.resumeHint")}
       confirmLabel={t("settings.agents.resume")}
       destructive={false}
       disabled={isPending}
       onConfirm={() =>
-        resume.mutateAsync({ id: agent?.id ?? "", startIssues: count > 0 && !declined })
+        resume.mutateAsync({ id: shown?.id ?? "", startIssues: Boolean(count) && !declined })
       }
     >
-      {count > 0 && (
+      {isPending ? (
+        countLoads
+      ) : count ? (
         <CheckRow
           label={t("settings.agents.startIssues", { count })}
           checked={!declined}
           onChange={(on) => setDeclined(!on)}
         />
+      ) : (
+        count === 0 && <p>{t("settings.agents.startNone")}</p>
       )}
     </ConfirmDialog>
   );

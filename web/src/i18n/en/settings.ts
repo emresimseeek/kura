@@ -240,6 +240,7 @@ export const settings = {
     one: "This stops its work on {count} issue.",
     other: "This stops its work on {count} issues.",
   },
+  "agents.stopAllNone": "It has no issue to work on at the moment.",
   "agents.stopAllHint":
     "It holds for every session of this account, in all workspaces. Until you let it work again, it can change nothing in Kura.",
   "agents.resume": "Let it work again",
@@ -249,6 +250,7 @@ export const settings = {
     one: "Also start its {count} stopped issue again",
     other: "Also start its {count} stopped issues again",
   },
+  "agents.startNone": "It has no stopped issue.",
   "labels.create": "Create label",
   "labels.save": "Save label",
   "labels.empty": "No labels",
@@ -318,7 +320,7 @@ export const settings = {
   "finished.title": "Finished issues",
   "parentDone.title": "When the last child is finished",
   "parentDone.off": "Nothing",
-  "parentDone.tell": "Tell me",
+  "parentDone.tell": "Tell the person responsible",
   "parentDone.finish": "Finish the parent",
   "parentDone.hint":
     "The parent can finish with it, or the person responsible for the parent is told.",

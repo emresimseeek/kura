@@ -13,7 +13,7 @@ export function RunningTimer() {
 
   return (
     <div className="flex h-8 shrink-0 items-center gap-1 rounded-lg border pr-0.5 pl-2">
-      <TimerIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+      <TimerIcon aria-hidden="true" className="size-3.5 text-muted-foreground max-sm:hidden" />
       <Link
         to="/i/$ref"
         params={{ ref: timer.issue_id }}

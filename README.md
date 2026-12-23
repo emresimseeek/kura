@@ -16,16 +16,21 @@
 
 ![The board of a project in Kura, in the dark theme](docs/images/board.png)
 
+<p>
+  <img alt="An issue that an agent works on, with its plan and its runs" src="docs/images/issue.png" width="49%">
+  <img alt="A wiki page with links to issues" src="docs/images/wiki.png" width="49%">
+</p>
+
 Kura is an open source issue tracker and wiki in one program. It runs as a single
 binary or container on SQLite or PostgreSQL, and needs about 18 MB of memory when
 idle.
 
 - Board, list, backlog, calendar and timeline, with sprints, epics and releases
 - Project and workspace wikis whose pages link to issues and back
-- Agents as users: they have their own accounts, work over MCP, and can start
-  when an issue is assigned to them
+- Agents as users: they have their own accounts, work over MCP, can start when an
+  issue is assigned to them, ask for approval of a plan, and stop when you say so
 - Optional [standards](docs/standards.md) for what a complete issue or page has
-- GitHub: pull requests move their issues, and releases appear with the code in them
+- GitHub: its issues come along, pull requests move theirs, and releases appear with their code
 - REST API, signed webhooks, import and export, in English and Turkish
 
 ## Quickstart

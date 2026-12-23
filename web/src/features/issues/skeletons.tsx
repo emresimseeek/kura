@@ -14,7 +14,6 @@ import { type CSSProperties, type ReactNode, useLayoutEffect, useState } from "r
 import { canWriteProject } from "@/api/projects";
 import { markedAccount } from "@/api/session";
 import type { Project, Status } from "@/api/types";
-import { canWriteWorkspace } from "@/api/workspaces";
 import {
   boardClass,
   boardColumns,
@@ -35,7 +34,6 @@ import {
 } from "@/components/layout";
 import { SearchField } from "@/components/search-field";
 import {
-  Allowed,
   Line,
   Loading,
   range,
@@ -100,29 +98,16 @@ const nothing = () => {};
 /** The screen of a view of issues: its bar, its tools and what it shows. Compare IssueScreen. */
 export function IssueScreenSkeleton({
   title,
-  canWrite,
   tools,
   children,
 }: {
   title: string;
-  /** Undefined until it is known. */
-  canWrite: boolean | undefined;
   tools: ReactNode;
   children: ReactNode;
 }) {
   return (
     <>
-      <TopBar
-        title={title}
-        actions={
-          <Allowed when={canWrite}>
-            <Button>
-              <Plus aria-hidden="true" />
-              {t("issues.create.title")}
-            </Button>
-          </Allowed>
-        }
-      />
+      <TopBar title={title} />
       {tools}
       {children}
     </>
@@ -322,7 +307,6 @@ export function ListScreenSkeleton() {
   return (
     <IssueScreenSkeleton
       title={t("common.nav.list")}
-      canWrite={project && canWriteProject(project)}
       tools={<IssueToolbarSkeleton project={project} />}
     >
       <ListRowsSkeleton project={project} />
@@ -335,7 +319,6 @@ export function BacklogScreenSkeleton() {
   return (
     <IssueScreenSkeleton
       title={t("common.nav.backlog")}
-      canWrite={project && canWriteProject(project)}
       tools={<IssueToolbarSkeleton project={project} without={backlogWithout} />}
     >
       <BacklogSkeleton project={project} />
@@ -348,7 +331,6 @@ export function MyIssuesScreenSkeleton() {
   return (
     <IssueScreenSkeleton
       title={t("common.nav.myIssues")}
-      canWrite={workspace && canWriteWorkspace(workspace)}
       tools={<IssueToolbarSkeleton without={ownWithout} />}
     >
       <MyRowsSkeleton workspaceId={workspace?.id ?? ""} withStandards />
@@ -359,11 +341,7 @@ export function MyIssuesScreenSkeleton() {
 export function AllIssuesScreenSkeleton() {
   const workspace = useKnownWorkspace();
   return (
-    <IssueScreenSkeleton
-      title={t("common.nav.allIssues")}
-      canWrite={workspace && canWriteWorkspace(workspace)}
-      tools={<IssueToolbarSkeleton />}
-    >
+    <IssueScreenSkeleton title={t("common.nav.allIssues")} tools={<IssueToolbarSkeleton />}>
       <AllRowsSkeleton workspaceId={workspace?.id ?? ""} withStandards />
     </IssueScreenSkeleton>
   );
@@ -540,7 +518,6 @@ export function BoardScreenSkeleton() {
   return (
     <IssueScreenSkeleton
       title={t("common.nav.board")}
-      canWrite={canWrite}
       tools={
         <IssueToolbarSkeleton project={project} without={project ? boardWithout(project) : []} />
       }

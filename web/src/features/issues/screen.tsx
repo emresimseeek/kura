@@ -1,4 +1,4 @@
-import { CircleDashed, Plus, SearchX } from "lucide-react";
+import { CircleDashed, SearchX } from "lucide-react";
 import type { ReactNode } from "react";
 import type { IssueList } from "@/api/types";
 import { EmptyState } from "@/components/empty-state";
@@ -25,17 +25,7 @@ export function IssueScreen({
   useNewIssueDefaults(create);
   return (
     <>
-      <TopBar
-        title={title}
-        actions={
-          create && (
-            <Button aria-keyshortcuts="C" onClick={() => void openNewIssue(create)}>
-              <Plus aria-hidden="true" />
-              {t("issues.create.title")}
-            </Button>
-          )
-        }
-      />
+      <TopBar title={title} />
       {tools}
       {children}
     </>

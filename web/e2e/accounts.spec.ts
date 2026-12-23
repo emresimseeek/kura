@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { password, slug } from "./env";
 import { type Api, expect, signedOut, test } from "./test";
 
-const address = (name: string) => `${name}.${Date.now()}@example.com`;
+// Two tests may ask in the same millisecond, and a second invitation ends the link of the first.
+const address = (name: string) => `${name}.${randomUUID()}@example.com`;
 
 /** Invites someone through the form and lets them join in a new window. */
 async function join(page: Page, guest: Page, email: string, role: string) {
@@ -32,6 +34,9 @@ test("an invited viewer reads everything and changes nothing", async ({ page, ap
 
   await guest.goto(`/w/${slug}/p/${project.key}/board`);
   await expect(guest.getByRole("link", { name: /Order more filters/ })).toBeVisible();
+  await expect(guest.getByRole("button", { name: /New issue/ })).toHaveCount(0);
+  await guest.getByRole("button", { name: "Close sidebar" }).click();
+  await expect(guest.getByRole("button", { name: "Open sidebar" })).toBeVisible();
   await expect(guest.getByRole("button", { name: /New issue/ })).toHaveCount(0);
   await guest.keyboard.press("c");
   await expect(guest.getByRole("dialog")).toHaveCount(0);

@@ -5,20 +5,13 @@ import { useHome, useUnreadHere } from "@/api/home";
 import { useFindUser, useWorkspaceAccess } from "@/api/members";
 import { useProjects } from "@/api/projects";
 import type { Issue } from "@/api/types";
-import { canWriteWorkspace } from "@/api/workspaces";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { PriorityIcon, StatusIcon } from "@/components/issue-icons";
 import { innerRowClass, ScrollArea, Section } from "@/components/layout";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
-import {
-  type Lookup,
-  openNewIssue,
-  PanelLink,
-  useLookup,
-  useProjectDetails,
-} from "@/features/issues";
+import { type Lookup, PanelLink, useLookup, useProjectDetails } from "@/features/issues";
 import { CreateProjectDialog, TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
@@ -45,24 +38,12 @@ export default function HomeRoute() {
   const projects = useProjects(workspace.id);
   const home = useHome(workspace.id);
   const [creating, setCreating] = useState(false);
-  const canWrite = canWriteWorkspace(workspace);
   const noProjects = projects.data?.length === 0;
   const failed = home.isError ? home : projects.isError ? projects : null;
 
   return (
     <>
-      <TopBar
-        title={t("common.nav.home")}
-        actions={
-          canWrite &&
-          !noProjects && (
-            <Button onClick={() => void openNewIssue({})}>
-              <Plus aria-hidden="true" />
-              {t("common.palette.newIssue")}
-            </Button>
-          )
-        }
-      />
+      <TopBar title={t("common.nav.home")} />
       <ScrollArea>
         {failed && <ErrorState error={failed.error} onRetry={() => void failed.refetch()} />}
         {!failed && noProjects && (

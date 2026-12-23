@@ -51,7 +51,7 @@ test("offers the text of the standard and does not save it untouched", async ({ 
   const project = await api.createProject({ standards: "on" });
   await page.goto(`/w/${slug}/p/${project.key}/board`);
   await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
-  await page.getByRole("button", { name: "New issue", exact: true }).first().click();
+  await page.getByRole("button", { name: "New issue", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New issue" });
   await expect(dialog.getByRole("heading", { name: "What to do" })).toBeVisible();
   await dialog.getByLabel("Title").fill("Only an idea");
@@ -75,7 +75,7 @@ test("asks for dates on new issues and leaves older ones alone", async ({ page, 
 
   await page.goto(`/w/${slug}/p/${project.key}/board`);
   await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
-  await page.getByRole("button", { name: "New issue", exact: true }).first().click();
+  await page.getByRole("button", { name: "New issue", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New issue" });
   // The browser may have kept the project from before, so the form learns of it a moment later.
   await expect(dialog.getByText("Still missing:")).toBeVisible();

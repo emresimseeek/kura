@@ -391,3 +391,21 @@ func TestGitIssueParentIsAway(t *testing.T) {
 		}
 	})
 }
+
+// GitHub gives an issue no new date when it is put below another one, so only the complete
+// list shows it.
+func TestGitIssueParentHasNoDate(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		r, repo := e.newTracks(false)
+		parent, n := repo.OpenIssue(githubtest.Issue{Title: "Above"}), repo.OpenIssue(githubtest.Issue{Title: "Below"})
+		r.settle()
+		above := r.here(parent).ID
+		must(e.UpdateIssue(t.Context(), e.owner, above, IssueInput{TypeID: ptr(e.p.kind("Epic"))}))(t)
+		repo.PutBelow(n, parent)
+		e.sql(`UPDATE project_repos SET issues_listed_at = NULL`)
+		r.settle()
+		if got := deref(r.here(n).ParentID); got != above {
+			t.Errorf("the parent is %q", got)
+		}
+	})
+}

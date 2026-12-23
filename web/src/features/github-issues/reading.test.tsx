@@ -124,7 +124,10 @@ describe("the box", () => {
     });
     const { queryClient } = renderApp("/w/acme/p/WEB/from-github");
     await screen.findByRole("heading", { name: "Title of a" });
-    /** The list as it is loaded after a message of the live connection. */
+    /**
+     * The list as it is loaded after a message of the live connection. The cache tells the screen a
+     * task later than it ends the request, so wait for what the new list shows before you go on.
+     */
     const load = async (next: GitBoxIssue[]) => {
       waiting = next;
       await act(() => queryClient.invalidateQueries({ queryKey: keys.githubBox("project-1") }));
@@ -137,7 +140,7 @@ describe("the box", () => {
   it("keeps the issue that is read and accepts that one", async () => {
     const { load, press, accept } = await open([a, b]);
     await load([late, a, b]);
-    expect(screen.getByText("2 of 3")).toBeInTheDocument();
+    expect(await screen.findByText("2 of 3")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Title of a" })).toBeInTheDocument();
     await press("Accept");
     expect(accept.mock.calls[0]?.[0].body).toEqual({ revision: 1 });
@@ -147,6 +150,7 @@ describe("the box", () => {
     const { load, press, accept } = await open([issue("a", { comments: [comment("one")] })]);
     const newer = [comment("one"), comment("two")];
     await load([issue("a", { title: "Another title", revision: 2, comments: newer })]);
+    expect(await screen.findByRole("button", { name: "Show" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Title of a" })).toBeInTheDocument();
     expect(screen.queryByText("Words of two")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Accept" })).toBeDisabled();
@@ -164,8 +168,8 @@ describe("the box", () => {
   it("says when somebody else was faster, and goes on when asked to", async () => {
     const { load, press } = await open([a, b]);
     await load([b]);
+    expect(await screen.findByText(/^It is not in this list any more/)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Title of a" })).toBeInTheDocument();
-    expect(screen.getByText(/^It is not in this list any more/)).toBeInTheDocument();
     for (const name of ["Accept", "Decline", "Duplicate of"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
     }

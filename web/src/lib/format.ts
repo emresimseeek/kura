@@ -12,6 +12,12 @@ export function toDay(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** "2026-03-02T18:00" in local time, as a field for a time wants it. */
+export function toFieldTime(time: number): string {
+  const date = new Date(time);
+  return `${toDay(date)}T${date.toTimeString().slice(0, 5)}`;
+}
+
 /** Today as YYYY-MM-DD in an IANA time zone. */
 export function today(timeZone: string): string {
   try {

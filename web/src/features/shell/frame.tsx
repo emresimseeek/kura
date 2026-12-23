@@ -1,5 +1,5 @@
 import { useLocation } from "@tanstack/react-router";
-import { PanelLeft } from "lucide-react";
+import { PanelLeft, SquarePen } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { IconButton } from "@/components/icon-button";
 import { Button } from "@/components/ui/button";
@@ -19,13 +19,15 @@ import { ShortcutList, serveShortcuts } from "./shortcut-list";
 
 interface FrameProps {
   sidebar: ReactNode;
+  /** The sidebar has a button for it. While it is hidden, that button stands beside the one that opens it. */
+  onNewIssue?: () => void;
   /** Stands beside the content, such as the open issue. */
   aside?: ReactNode;
   children: ReactNode;
 }
 
 /** What lies around every screen. The workspace and the settings both use it. */
-export function Frame({ sidebar, aside, children }: FrameProps) {
+export function Frame({ sidebar, onNewIssue, aside, children }: FrameProps) {
   const open = sidebarOpen.use();
   // Pinned filters of the same screen differ in their filters only.
   const path = useLocation({
@@ -66,6 +68,16 @@ export function Frame({ sidebar, aside, children }: FrameProps) {
             >
               <PanelLeft aria-hidden="true" />
             </IconButton>
+            {onNewIssue && (
+              <IconButton
+                className={cn(open && "md:hidden")}
+                label={t("common.palette.newIssue")}
+                shortcut="newIssue"
+                onClick={onNewIssue}
+              >
+                <SquarePen aria-hidden="true" />
+              </IconButton>
+            )}
           </>
         }
         tools={<RunningTimer />}

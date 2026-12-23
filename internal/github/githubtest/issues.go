@@ -158,9 +158,13 @@ func (r *Repo) LabelIssue(number int64, labels ...string) {
 	r.change(number, "labeled", func(i *issue) { r.label(i, labels) })
 }
 
-// PutBelow makes an issue the child of another one, or of none with 0.
+// PutBelow makes an issue the child of another one, or of none with 0. No date of either
+// one changes, and GitHub tells of it only in an event that Kura does not ask for.
 func (r *Repo) PutBelow(number, parent int64) {
-	r.change(number, "edited", func(i *issue) { i.parent = parent })
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	r.f.tick()
+	r.issues[number].parent = parent
 }
 
 // CloseIssue closes an issue for a reason: completed, not_planned or duplicate.
@@ -240,18 +244,15 @@ func (r *Repo) tellIssue(action string, i *issue) {
 	r.tell("issues", map[string]any{"action": action, "issue": r.issueJSON(i)})
 }
 
+// commented tells of a comment. Deleting one changes the date of its issue as well.
 func (r *Repo) commented(action string, c *comment) {
 	about := map[string]any{}
 	if i := r.issues[c.on]; i != nil {
-		if action != "deleted" {
-			i.updated = r.f.now
-		}
+		i.updated = r.f.now
 		about = r.issueJSON(i)
 	} else {
 		p := r.pull(c.on)
-		if action != "deleted" {
-			p.updated = r.f.now
-		}
+		p.updated = r.f.now
 		about = r.pullAsIssue(p)
 	}
 	r.tell("issue_comment", map[string]any{"action": action, "issue": about, "comment": r.commentJSON(c)})

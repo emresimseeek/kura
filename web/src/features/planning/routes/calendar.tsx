@@ -10,7 +10,6 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { differenceInCalendarDays } from "date-fns";
-import { Plus } from "lucide-react";
 import {
   type KeyboardEvent,
   useEffect,
@@ -28,7 +27,6 @@ import { canWriteProject } from "@/api/projects";
 import type { Issue } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
-import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -421,17 +419,7 @@ export default function CalendarRoute() {
 
   return (
     <>
-      <TopBar
-        title={t("common.nav.calendar")}
-        actions={
-          create && (
-            <Button aria-keyshortcuts="C" onClick={() => create()}>
-              <Plus aria-hidden="true" />
-              {t("issues.create.title")}
-            </Button>
-          )
-        }
-      />
+      <TopBar title={t("common.nav.calendar")} />
       <IssueToolbar
         workspaceId={workspace.id}
         projectId={project.id}

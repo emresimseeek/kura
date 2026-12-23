@@ -8,46 +8,6 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
-  and date, with the numbers shown before, and a warning when more people can read the project than the repository.
-  Labels, milestones, people and comments come along, nobody is notified, and Kura writes nothing back. An issue says
-  where it is from and when GitHub still has it open. In another project it gets nothing more from there.
-- Titles and texts of such issues can be changed here; a later one from GitHub is then only offered, side by side. An
-  issue that is closed there is finished here by the rules of the project. "Take over completely" ends the connection
-  for one issue.
-- Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
-  somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there,
-  and the settings of the repository also when nothing waits. No list, search, export, key or agent sees them before,
-  and later changes to them wait again. At most 50 comments wait for each issue; the next ones come when these are
-  decided. What you read there stays in place when something new arrives, and a newer text is only shown when you ask
-  for it.
-- An agent does not choose an accepted issue of a stranger as its next task by itself. `claim_task` with its key answers
-  `approval_needed` until a person assigns it to the agent or approves.
-- A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
-  agents. Nothing is held back because of it.
-- "Duplicate of" in the menu of an issue links it to the one that goes on and finishes it in the same step, with the similar
-  ones on top of the list. Agents do the same with the relation `duplicates`.
-- The standard of an issue type can ask for proof before an issue is done, with four switches that are off at first: how it
-  was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
-  work. They hold for every way to done, also for agents, in bulk and when a pull request is merged, and an agent does
-  not get around them with another type or project. People can go on with a reason, which stands in the history.
-- After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
-  button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text
-  stays, and where a form cannot keep it, the browser asks before the page is closed or loaded again.
-- Activity has a summary: what waits for review, what is stuck and why, what was finished and what is new, for each project, since your
-  last visit or in a period of your choice. The list of all changes says from which status to which, and can be narrowed to one
-  person. Agents get the same report with `list_activity` and `since`.
-- An issue type can ask agents for a plan first. The agent hands it in, you approve it or send it back with what to change, and until then
-  the agent can neither finish the issue nor put it up for review.
-- "Stop" ends the work of an agent on an issue, and "Stop all work" everything that one of your agents does. Kura refuses what it writes
-  then, says so to the agent, and still takes its handover note. A webhook can hear of it with `agent.stopped`.
-- An issue lists the runs of its agents, with length and result, and shows what the agent says it is doing now.
-- Agents make a whole plan in one call: an epic with its tasks, subtasks and what blocks what, all of them or none. The same call sent twice
-  makes them once, a refusal names every input that is wrong, and people hear of it once.
-- Cmd+Z or Ctrl+Z takes your last change of issues back, also from the command menu and for an hour. After a change of
-  several issues, archiving and finishing a message offers it. What somebody changed since stays, and Kura says what and why.
-- A project can finish the parent together with its last child, or tell the person responsible for it, archive finished issues
-  after some days, and start the next sprint on its first day. All three are off until someone turns them on.
 - Each heading of a wiki page has a link of its own, which a button beside it copies. It opens the page at that
   heading, also after the page has moved to another project. The outline of a page consists of such links.
 - Callouts in texts: a note, a tip, something important, a warning or a caution stands beside a line with its name
@@ -90,10 +50,6 @@ All notable changes are listed here. The format follows
 
 - The Decision template of new workspaces has no line for the status any more: a draft is proposed, a published page accepted.
 - Every project has reports. Those about sprints still show only while it uses sprints.
-- `get_task_by_ticket_id` and `update_task_due_date` are no longer in the list of tools: `get_task` and `update_task` do the same. The old
-  names still work for whoever has them in instructions, but a client that offers only what is listed no longer shows them.
-- The history of an issue that moves to another project names its new status when that is of another category, and its
-  new type when that has another name.
 - A checkbox in a wiki page or an issue is saved as soon as it is ticked, when nothing else is unsaved. Several in a
   row are one version of the page. When somebody else has saved meanwhile, the tick is set in the new text. Where the
   text of an issue follows GitHub it waits for "Save", because it then no longer does.
@@ -101,13 +57,79 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- The outline of a page leads to the right heading when a quote or a list above it has headings too, and it leaves out
+  lines that only look like headings.
+- Ticking a checkbox changes nothing but this box, however the list is written.
+
+## [1.6.0] - 2026-12-23
+
+### Added
+
+- Activity has a summary: what waits for review, what is stuck and why, what was finished and what is new, for each project, since your
+  last visit or in a period of your choice. The list of all changes says from which status to which, and can be narrowed to one
+  person. Agents get the same report with `list_activity` and `since`.
+- An issue type can ask agents for a plan first. The agent hands it in, you approve it or send it back with what to change, and until then
+  the agent can neither finish the issue nor put it up for review.
+- "Stop" ends the work of an agent on an issue, and "Stop all work" everything that one of your agents does. Kura refuses what it writes
+  then, says so to the agent, and still takes its handover note. A webhook can hear of it with `agent.stopped`.
+- An issue lists the runs of its agents, with length and result, and shows what the agent says it is doing now.
+- Agents make a whole plan in one call: an epic with its tasks, subtasks and what blocks what, all of them or none. The same call sent twice
+  makes them once, a refusal names every input that is wrong, and people hear of it once.
+- Cmd+Z or Ctrl+Z takes your last change of issues back, also from the command menu and for an hour. After a change of
+  several issues, archiving and finishing a message offers it. What somebody changed since stays, and Kura says what and why.
+- A project can finish the parent together with its last child, or tell the person responsible for it, archive finished issues
+  after some days, and start the next sprint on its first day. All three are off until someone turns them on.
+
+### Changed
+
+- There is one button for a new issue instead of two: beside the name of the workspace, and next to the button that opens the sidebar
+  while that is hidden, as on a phone.
+- `get_task_by_ticket_id` and `update_task_due_date` are no longer in the list of tools: `get_task` and `update_task` do the same. The old
+  names still work for whoever has them in instructions, but a client that offers only what is listed no longer shows them.
+
+## [1.5.0] - 2026-12-23
+
+### Added
+
+- A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
+  and date, with the numbers shown before, and a warning when more people can read the project than the repository.
+  Labels, milestones, people and comments come along, nobody is notified, and Kura writes nothing back. Pictures are
+  links to GitHub. An issue says where it is from and when GitHub still has it open. In another project it gets nothing
+  more from there.
+- Titles and texts of such issues can be changed here; a later one from GitHub is then only offered, side by side. An
+  issue that is closed there is finished here by the rules of the project. "Take over completely" ends the connection
+  for one issue.
+- Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
+  somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there,
+  and the settings of the repository also when nothing waits. No list, search, export, key or agent sees them before,
+  and later changes to them wait again. At most 50 comments wait for each issue; the next ones come when these are
+  decided. What you read there stays in place when something new arrives, and a newer text is only shown when you ask
+  for it.
+- An agent does not choose an accepted issue of a stranger as its next task by itself. `claim_task` with its key answers
+  `approval_needed` until a person assigns it to the agent or approves.
+- A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
+  agents. Nothing is held back because of it.
+- "Duplicate of" in the menu of an issue links it to the one that goes on and finishes it in the same step, with the similar
+  ones on top of the list. Agents do the same with the relation `duplicates`.
+- The standard of an issue type can ask for proof before an issue is done, with four switches that are off at first: how it
+  was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
+  work. They hold for every way to done, also for agents, in bulk and when a pull request is merged, and an agent does
+  not get around them with another type or project. People can go on with a reason, which stands in the history.
+- After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
+  button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text
+  stays, and where a form cannot keep it, the browser asks before the page is closed or loaded again.
+
+### Changed
+
+- The history of an issue that moves to another project names its new status when that is of another category, and its
+  new type when that has another name.
+
+### Fixed
+
 - A release from GitHub has the day on which it came out where the person lives who connected the repository, and no
   longer the day in UTC, which around midnight was the one before or after. Dates that stand wrong are corrected after the update.
 - On SQLite, lists of what is ready to start and the next task for an agent no longer take many seconds in a project with
   thousands of open issues.
-- The outline of a page leads to the right heading when a quote or a list above it has headings too, and it leaves out
-  lines that only look like headings.
-- Ticking a checkbox changes nothing but this box, however the list is written.
 
 ## [1.4.0] - 2026-12-23
 
@@ -429,6 +451,8 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.6.0]: https://github.com/emresimseeek/kura/releases/tag/v1.6.0
+[1.5.0]: https://github.com/emresimseeek/kura/releases/tag/v1.5.0
 [1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0
 [1.3.0]: https://github.com/emresimseeek/kura/releases/tag/v1.3.0
 [1.2.0]: https://github.com/emresimseeek/kura/releases/tag/v1.2.0

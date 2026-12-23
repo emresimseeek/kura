@@ -14,7 +14,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserPicker } from "@/components/user-picker";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { formatDateTime, toDay } from "@/lib/format";
+import { formatDateTime, toFieldTime } from "@/lib/format";
 import { useActivityText } from "../activity-text";
 import { DayGroups } from "../day-groups";
 import { EntryRow } from "../entry-row";
@@ -24,6 +24,8 @@ import {
   activityPeriodClass,
   activityPersonClass,
   activityProjectClass,
+  activitySpanClass,
+  activityTimeClass,
   EntriesSkeleton,
 } from "../skeletons";
 import { Summary } from "../summary";
@@ -96,12 +98,6 @@ export default function ActivityRoute() {
   );
 }
 
-/** "2026-03-02T18:00" in local time, as a field for a time wants it. */
-const fieldTime = (time: number) => {
-  const date = new Date(time);
-  return `${toDay(date)}T${date.toTimeString().slice(0, 5)}`;
-};
-
 const day = 24 * 60 * 60_000;
 /** As far back as the server looks. */
 const longest = 31 * day;
@@ -122,7 +118,7 @@ function Period({
   const evening = () => new Date(Date.now() - day).setHours(18, 0, 0, 0);
 
   return (
-    <div className="contents @3xl:ml-auto @3xl:flex @3xl:items-center @3xl:gap-2">
+    <div className={activitySpanClass}>
       {period === "visit" && data && (
         <span className="mr-1 text-muted-foreground text-xs tabular-nums @max-4xl:hidden">
           {formatDateTime(data.since)}
@@ -133,10 +129,10 @@ function Period({
           key="time"
           type="datetime-local"
           aria-label={t("planning.report.time")}
-          className="w-auto @max-3xl:order-2 @max-3xl:col-span-2 @max-3xl:w-full"
-          defaultValue={fieldTime(period)}
-          min={fieldTime(opened - longest)}
-          max={fieldTime(opened)}
+          className={activityTimeClass}
+          defaultValue={toFieldTime(period)}
+          min={toFieldTime(opened - longest)}
+          max={toFieldTime(opened)}
           onChange={({ target }) => {
             const time = new Date(target.value).getTime();
             if (target.validity.valid && Number.isFinite(time)) onChange(time);
