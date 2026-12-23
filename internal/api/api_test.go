@@ -156,6 +156,8 @@ func (w *world) build() {
 	w.sql(known, w.ids["github-issues"], w.ids["project-repos"], 1, 1, "waiting", nil)
 	w.sql(known, taken, w.ids["project-repos"], 2, 2, "taken", one.ID)
 	w.sql(`INSERT INTO git_comments (id, git_issue_id, external_id, url, place, waiting_body, outside, changed_at, created_at) VALUES (?, ?, 1, 'https://example.com/issues/2', 'waiting', 'Me too', TRUE, 1, 1)`, w.ids["github-comments"], taken)
+	w.ids["issue-templates"] = store.NewID()
+	w.sql(`INSERT INTO issue_templates (id, project_id, name, name_key, title, rank, created_at, updated_at) VALUES (?, ?, 'Bug', 'bug', 'A bug', 'a', 1, 1)`, w.ids["issue-templates"], p.ID)
 	w.params = map[string]string{"issue": one.ID, "user_id": member.UserID, "type_id": p.Types[1].ID, "key_id": key.ID, "session_id": a.SessionID,
 		"n": "1", "provider": "google", "account": account.ID, "token": invite[strings.LastIndex(invite, "/")+1:]}
 }
