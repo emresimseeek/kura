@@ -64,6 +64,7 @@ var releases = []struct{ version, migration string }{
 	{"1.7", "0013_planning"},
 	{"1.8", "0015_agent_programs"},
 	{"1.9", "0016_waiting_statuses"},
+	{"1.9.1", "0017_agent_program"},
 }
 
 // TestUpgrade brings a filled server of each release to the present version. No
