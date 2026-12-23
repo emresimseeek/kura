@@ -21,6 +21,9 @@ interface DatePickerProps extends PopupProps {
   label: string;
   placeholder?: string;
   clearable?: boolean;
+  /** The first and last day that can be chosen. */
+  min?: string;
+  max?: string;
   disabled?: boolean;
   id?: string;
   /** Replaces the default button. It must accept a ref and click props. */
@@ -34,6 +37,8 @@ export function DatePicker({
   label,
   placeholder,
   clearable = true,
+  min,
+  max,
   disabled,
   id,
   trigger,
@@ -92,6 +97,10 @@ export function DatePicker({
           today={parseDay(day)}
           selected={selected}
           defaultMonth={selected}
+          disabled={[
+            ...(min ? [{ before: parseDay(min) }] : []),
+            ...(max ? [{ after: parseDay(max) }] : []),
+          ]}
           // Choosing the same day again keeps it. "No date" removes it.
           required
           onSelect={(date) => choose(toDay(date))}

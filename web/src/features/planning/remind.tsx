@@ -175,7 +175,6 @@ function RemindForm({
   const [note, setNote] = useState(before?.note ?? "");
   const set = useSetReminder(about);
   const say = useSay();
-  const possible = when.time !== "" && when.date >= today && when.date <= lastDay(today);
 
   return (
     <form
@@ -208,6 +207,8 @@ function RemindForm({
               label={t("planning.remind.day")}
               value={when.date}
               clearable={false}
+              min={today}
+              max={lastDay(today)}
               onChange={(date) => date && setWhen({ ...when, date })}
               className="w-full border-input"
             />
@@ -232,7 +233,7 @@ function RemindForm({
         <Button type="button" variant="outline" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button type="submit" pending={set.isPending} disabled={!possible}>
+        <Button type="submit" pending={set.isPending}>
           {t("planning.remind.set")}
         </Button>
       </DialogFooter>

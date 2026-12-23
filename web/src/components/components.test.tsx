@@ -160,6 +160,29 @@ describe("a dialog that an item of a menu opens", () => {
 });
 
 describe("DatePicker", () => {
+  it("offers no day before the first or after the last one", async () => {
+    const user = userEvent.setup();
+    renderWithClient(
+      <DatePicker
+        value="2026-03-12"
+        min="2026-03-10"
+        max="2026-03-20"
+        onChange={() => {}}
+        label="Day"
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /Day/ }));
+    for (const [day, can] of [
+      ["9th", false],
+      ["10th", true],
+      ["20th", true],
+      ["21st", false],
+    ] as const) {
+      const button = screen.getByRole("button", { name: new RegExp(`March ${day}`) });
+      expect(button.hasAttribute("disabled")).toBe(!can);
+    }
+  });
+
   it("gives back a calendar date", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
