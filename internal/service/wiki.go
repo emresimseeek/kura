@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -893,6 +894,51 @@ func issueByKey(ctx context.Context, q *store.Q, workspaceID, ref string) (strin
 		UNION SELECT issue_id FROM issue_keys WHERE number = ? AND project_id IN (`+projects+`)`,
 		number, workspaceID, key, workspaceID, key, number, workspaceID, key, workspaceID, key)
 	return id, orNotFound(err)
+}
+
+// maxInQuery is how many values one query is asked about.
+const maxInQuery = 1000
+
+type keyedIssue struct {
+	ID        string `db:"id"`
+	ProjectID string `db:"project_id"`
+	Number    int64  `db:"number"`
+}
+
+// issuesByKeys is issueByKey for many keys, written as refs.Parse finds them. Those without
+// an issue are missing.
+func issuesByKeys(ctx context.Context, q *store.Q, workspaceID string, keys []string) (map[string]keyedIssue, error) {
+	numbers := map[string][]int64{}
+	for _, ref := range keys {
+		if key, number, ok := splitKey(ref); ok {
+			numbers[key] = append(numbers[key], number)
+		}
+	}
+	out := map[string]keyedIssue{}
+	for names := range slices.Chunk(slices.Sorted(maps.Keys(numbers)), maxInQuery) {
+		var projects []struct {
+			ID  string `db:"id"`
+			Key string `db:"key"`
+		}
+		if err := q.SelectIn(ctx, &projects, `SELECT id, key FROM projects WHERE workspace_id = ? AND key IN (?)
+			UNION SELECT project_id, key FROM project_keys WHERE workspace_id = ? AND key IN (?)`, workspaceID, names, workspaceID, names); err != nil {
+			return nil, err
+		}
+		for _, p := range projects {
+			for some := range slices.Chunk(numbers[p.Key], maxInQuery) {
+				var found []keyedIssue
+				if err := q.SelectIn(ctx, &found, `SELECT id, project_id, number FROM issues WHERE project_id = ? AND number IN (?)
+					UNION SELECT i.id, i.project_id, k.number FROM issue_keys k JOIN issues i ON i.id = k.issue_id WHERE k.project_id = ? AND k.number IN (?)`,
+					p.ID, some, p.ID, some); err != nil {
+					return nil, err
+				}
+				for _, is := range found {
+					out[p.Key+"-"+strconv.FormatInt(is.Number, 10)] = is
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // Moving, trash and restoring

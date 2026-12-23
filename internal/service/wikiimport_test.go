@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"maps"
 	"path"
@@ -94,6 +95,8 @@ func TestImportTrees(t *testing.T) {
 		{name: "an export", comment: own, entries: []zipEntry{{"B.md", "# Not a title"}, {"B/10.md", ""}, {"B/2.md", ""}, {"B/README.md", ""}, {"A.md", ""}, {"_archived/Old.md", ""},
 			{"_archived/Below.md", "---\nparent: \"B/2.md\"\n---\n"}, {"_archived/Own.md", "---\nparent: \"_archived/Own.md\"\n---\n"}},
 			tree: []string{"B", "  10", "  2", "    Below", "  README", "A", "Old", "Own"}},
+		{name: "an export with many levels", comment: own, entries: []zipEntry{{"A.md", ""}, {"A/B.md", ""}, {"A/B/" + strings.Repeat("c/", 25) + "D.md", ""}, {strings.Repeat("a", maxZipPath) + ".md", ""}},
+			tree: slices.Concat([]string{"A", "  B"}, levels("c", 2, 25), []string{strings.Repeat("  ", 27) + "D"}), leftOut: []LeftOutEntry{{strings.Repeat("a", maxZipPath) + ".md", "deep"}}},
 		{name: "paths of an export in another form", comment: own, entries: []zipEntry{{"O\u0308n.md", ""}, {"_archived/Old.md", "---\nparent: \"O\u0308n.md\"\n---\n"}},
 			tree: []string{"Ön", "  Old"}},
 	} {
@@ -110,6 +113,15 @@ func TestImportTrees(t *testing.T) {
 			}
 		})
 	}
+}
+
+// levels are pages with the same title, each below the one before.
+func levels(title string, first, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = strings.Repeat("  ", first+i) + title
+	}
+	return out
 }
 
 func TestImportLinks(t *testing.T) {
@@ -173,6 +185,34 @@ func TestImportHostileZip(t *testing.T) {
 		many[i] = zipEntry{strings.Repeat("a", 1+i%50) + "/" + strings.Repeat("b", 1+i/50), ""}
 	}
 	refused(zipOf(t, "", many...), errTooManyEntries)
+
+	// A few paths with very many folders, which only an export can have.
+	deep := make([]zipEntry, 6)
+	for i := range deep {
+		deep[i] = zipEntry{strings.Repeat(string(rune('a'+i))+"/", 1200) + "a.md", ""}
+	}
+	refused(zipOf(t, zipMark, deep...), errTooManyPages)
+
+	// Links can become longer than they were in the ZIP.
+	long := &wikiReader{pages: []*wikiPage{{text: strings.Repeat("a", maxZipText)}, {text: "a"}}}
+	if err := long.gather(); err != errTooMuchText {
+		t.Errorf("a text that became too long: %v", err)
+	}
+
+	mentions := func(n int) []zipEntry {
+		out := make([]zipEntry, 0, n/500+1)
+		for i := 0; i < n; i += 500 {
+			var text strings.Builder
+			for j := i; j < min(i+500, n); j++ {
+				fmt.Fprintf(&text, "NOVA-%d ", j+1)
+			}
+			// The same ones again count once.
+			out = append(out, zipEntry{fmt.Sprintf("%d.md", i), text.String()}, zipEntry{fmt.Sprintf("%d again.md", i), text.String()})
+		}
+		return out
+	}
+	refused(zipOf(t, "", mentions(maxZipMentions)...), nil)
+	refused(zipOf(t, "", append(mentions(maxZipMentions), zipEntry{"one more.md", "[p](http://kura.test/p/x)"})...), errTooManyRefs)
 
 	if _, err := previewed(t, zipOf(t, "", zipEntry{"a.png", ""}), ""); codeOf(err) != "invalid" {
 		t.Errorf("a ZIP without pages: %v", err)
@@ -383,6 +423,57 @@ func TestWikiNamesThereAndBack(t *testing.T) {
 		}
 		if want := "[words](/p/" + ids[composed] + "#part) <" + base + "/p/" + one.ID + "> [f](/api/v1/files/" + used.ID + ") [other](/i/NONE-1)"; p.Body != want {
 			t.Errorf("the text is\n%s\nwant\n%s", p.Body, want)
+		}
+	})
+}
+
+// What the texts mention is linked once it is there and the importer can see it.
+func TestImportMentions(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		mia := e.join("Mia Member", "member")
+		is, moved := e.issue("Here", IssueInput{}), e.issue("Moved", IssueInput{})
+		other := e.project("Other", "OTHER")
+		must(e.TransferIssue(ctx, e.owner, moved.ID, TransferInput{ProjectID: other.ID}))(t)
+		secret := e.project("Secret", "SECRET")
+		must(e.UpdateProject(ctx, e.owner, secret.ID, ProjectInput{Visibility: ptr("private")}))(t)
+		hidden := must(e.CreateIssue(ctx, e.owner, secret.ID, IssueInput{Title: ptr("Hidden")}))(t)
+		space := e.space(e.p.ID)
+		page := func(space, state string) string {
+			return must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: "A page", State: &state}))(t).ID
+		}
+		seen, closed := page(space, "draft"), page(e.space(secret.ID), "published")
+
+		text := strings.Join([]string{is.Key, moved.Key, hidden.Key, "NOVA-99999", "UTF-8", "[a](/p/" + seen + ") [b](/p/" + closed + ") [c](/p/none)"}, " ")
+		text = strings.ReplaceAll(text, "(/p/", "("+e.Cfg.BaseURL+"/p/")
+		res := must(e.importWiki(mia, space, zipOf(t, "", zipEntry{"a.md", text}, zipEntry{"b.md", text}), WikiImportInput{}))(t)
+		for _, p := range res.Pages {
+			var issues, pages []string
+			e.ok(e.DB.Q().Select(ctx, &issues, `SELECT issue_id FROM page_issues WHERE page_id = ?`, *p.PageID))
+			e.ok(e.DB.Q().Select(ctx, &pages, `SELECT to_page_id FROM page_links WHERE from_page_id = ?`, *p.PageID))
+			if !sameItems(issues, []string{is.ID, moved.ID}) || !slices.Equal(pages, []string{seen}) {
+				t.Errorf("%s is linked to the issues %q and the pages %q", p.Path, issues, pages)
+			}
+		}
+	})
+}
+
+// Between the look before the transaction and the pages something can go away.
+func TestImportMentionsGone(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		is, space := e.issue("Gone", IssueInput{}), e.space(e.p.ID)
+		raw := zipOf(t, "", zipEntry{"a.md", is.Key})
+		r := &wikiReader{s: e.Service, in: WikiImportInput{File: bytes.NewReader(raw), Size: int64(len(raw))}}
+		e.ok(r.read(ctx))
+		r.mentions = must(e.seenMentions(ctx, e.DB.Q(), e.owner, e.ws.ID, r.mentions))(t)
+		if r.mentions.issues[is.Key] != is.ID {
+			t.Fatalf("found %+v", r.mentions)
+		}
+		e.ok(e.DB.Q().Exec(ctx, `DELETE FROM issues WHERE id = ?`, is.ID))
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error { return r.write(ctx, q, e.owner, space) }))
+		if n := e.count(`SELECT COUNT(*) FROM page_issues WHERE page_id = ?`, r.pages[0].id); n != 0 {
+			t.Errorf("%d links to an issue that is gone", n)
 		}
 	})
 }

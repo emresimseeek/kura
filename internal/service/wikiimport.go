@@ -35,9 +35,13 @@ const (
 	maxZipEntries  = 10_000
 	maxZipPages    = 5_000
 	maxZipUnpacked = 1 << 30
-	// maxZipText holds for the texts of all pages together, which are in memory at once.
-	maxZipText = 64 << 20
-	// A path has room for as many of the longest names of an export as there are levels.
+	// maxZipText holds for the texts of all pages together, which are in memory at once. With
+	// SQLite nobody else can save while they are written.
+	maxZipText = 16 << 20
+	// maxZipMentions is how many different issues and pages of the wiki the texts can mention.
+	maxZipMentions = 20_000
+	// A path has room for as many of the longest names of an export as there are levels. An
+	// export itself can have more levels, because pages can.
 	maxZipLevels = 20
 	maxZipPath   = 2500
 	// maxZipDirectory is read before anything is known about the number of entries.
@@ -111,9 +115,8 @@ type wikiPage struct {
 	parent   *wikiPage
 	children []*wikiPage
 	// text is the body with the links as they are here, and files are what it uses.
-	text  string
-	files []File
-	// mentions is found before the transaction, because reading long texts takes a while.
+	text     string
+	files    []File
 	mentions refs.Refs
 }
 
@@ -147,6 +150,8 @@ type wikiReader struct {
 	places index[any]
 	// names are those of files in an export that the path cannot say.
 	names map[string]string
+	// mentions are all issues and pages outside of the ZIP that the texts mention.
+	mentions mentions
 }
 
 // MayImportPages checks before the file is read whether the caller can write in the wiki.
@@ -173,8 +178,13 @@ func (s *Service) ImportPages(ctx context.Context, a Actor, spaceID string, in W
 		return WikiImport{}, err
 	}
 	if !in.DryRun {
-		for _, p := range r.pages {
-			p.mentions = refs.Parse(p.text)
+		// Most of what texts mention is not there, and nobody should wait while that is found out.
+		sp, err := s.space(ctx, s.DB.Q(), a, spaceID, canWrite)
+		if err != nil {
+			return WikiImport{}, err
+		}
+		if r.mentions, err = s.seenMentions(ctx, s.DB.Q(), a, sp.WorkspaceID, r.mentions); err != nil {
+			return WikiImport{}, err
 		}
 		if err := s.DB.Tx(ctx, func(q *store.Q) error { return r.write(ctx, q, a, spaceID) }); err != nil {
 			return WikiImport{}, err
@@ -217,6 +227,9 @@ func (r *wikiReader) read(ctx context.Context) error {
 	if len(r.pages) > maxZipPages {
 		return errTooManyPages
 	}
+	if err := r.gather(); err != nil {
+		return err
+	}
 	hidden := map[string]bool{}
 	for _, f := range r.files {
 		switch {
@@ -238,7 +251,8 @@ var (
 	errNoZip          = invalid("The file is not a ZIP file")
 	errTooManyEntries = invalid("The ZIP can have 10,000 entries")
 	errTooManyPages   = invalid("An import can have 5,000 pages")
-	errTooMuchText    = invalid("The texts of all pages can have 64 MB together")
+	errTooMuchText    = invalid("The texts of all pages can have 16 MB together")
+	errTooManyRefs    = invalid("The texts can mention 20,000 different issues and pages")
 	errUnpacked       = invalid("The files in the ZIP can have 1 GB together when unpacked")
 )
 
@@ -303,7 +317,7 @@ func (r *wikiReader) open() error {
 			reason = "encoding"
 		case strings.HasPrefix(name, "/") || driveRe.MatchString(name) || slices.Contains(parts, "..") || strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r == 0x7f }):
 			reason = "name"
-		case len(p) > maxZipPath || strings.Count(p, "/") >= maxZipLevels:
+		case len(p) > maxZipPath || !r.own && strings.Count(p, "/") >= maxZipLevels:
 			reason = "deep"
 		case mode&fs.ModeType != 0:
 			reason = "link"
@@ -648,6 +662,10 @@ func (r *wikiReader) plant() {
 		if !ok {
 			o, ok = start.exact[dir]
 		}
+		if !ok && len(r.pages) > maxZipPages {
+			// All is refused in the end, and few paths can have very many folders.
+			return root
+		}
 		if !ok {
 			o = &wikiPage{path: dir + "/", id: store.NewID(), at: at}
 			o.parent = owner(path.Dir(dir), at)
@@ -910,6 +928,88 @@ func (r *wikiReader) keep(ctx context.Context, f *wikiFile) error {
 	return nil
 }
 
+// mentions are the issues that texts mention, with the ID of each key, and the pages.
+type mentions struct {
+	issues map[string]string
+	pages  map[string]bool
+}
+
+// gather finds what the texts mention, which takes a while for long ones, and refuses too much.
+func (r *wikiReader) gather() error {
+	r.mentions = mentions{map[string]string{}, map[string]bool{}}
+	made := map[string]bool{}
+	length := 0
+	for _, p := range r.pages {
+		made[p.id] = true
+		// A link can be much longer here than in the ZIP.
+		if length += len(p.text); length > maxZipText {
+			return errTooMuchText
+		}
+	}
+	for _, p := range r.pages {
+		p.mentions = refs.Parse(p.text)
+		for _, key := range p.mentions.IssueKeys {
+			r.mentions.issues[key] = ""
+		}
+		for _, id := range p.mentions.PageIDs {
+			if !made[id] {
+				r.mentions.pages[id] = true
+			}
+		}
+		if len(r.mentions.issues)+len(r.mentions.pages) > maxZipMentions {
+			return errTooManyRefs
+		}
+	}
+	return nil
+}
+
+// seenMentions returns those that are in the workspace and that the caller can see.
+func (s *Service) seenMentions(ctx context.Context, q *store.Q, a Actor, workspaceID string, of mentions) (mentions, error) {
+	out := mentions{map[string]string{}, map[string]bool{}}
+	if len(of.issues) > 0 {
+		visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+		if err != nil {
+			return out, err
+		}
+		found, err := issuesByKeys(ctx, q, workspaceID, slices.Collect(maps.Keys(of.issues)))
+		if err != nil {
+			return out, err
+		}
+		for key, is := range found {
+			if slices.Contains(visible, is.ProjectID) {
+				out.issues[key] = is.ID
+			}
+		}
+	}
+	spaces := map[string]level{}
+	for ids := range slices.Chunk(slices.Collect(maps.Keys(of.pages)), maxInQuery) {
+		var found []struct {
+			ID      string `db:"id"`
+			SpaceID string `db:"space_id"`
+			State   string `db:"state"`
+		}
+		if err := q.SelectIn(ctx, &found, `SELECT pg.id, pg.space_id, pg.state FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
+			WHERE sp.workspace_id = ? AND pg.id IN (?)`, workspaceID, ids); err != nil {
+			return out, err
+		}
+		for _, p := range found {
+			access, known := spaces[p.SpaceID]
+			if !known {
+				sp, err := s.space(ctx, q, a, p.SpaceID, canRead)
+				if err != nil && !errors.Is(err, errNotFound) {
+					return out, err
+				}
+				access = sp.access
+				spaces[p.SpaceID] = access
+			}
+			if access >= canWrite || access >= canRead && p.State != "draft" {
+				out.pages[p.ID] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 // write adds the pages.
 func (r *wikiReader) write(ctx context.Context, q *store.Q, a Actor, spaceID string) error {
 	if err := shareStandards(ctx, q, spaceID); err != nil {
@@ -993,48 +1093,33 @@ func (r *wikiReader) connect(ctx context.Context, q *store.Q, a Actor, sp Space)
 	for _, p := range r.pages {
 		made[p.id] = p
 	}
-	// Many pages mention the same issue or page. An empty ID is one that the caller cannot see.
-	issues, others := map[string]string{}, map[string]bool{}
+	// Only what was found before the transaction, because it can be gone or closed to the caller by now.
+	seen, err := r.s.seenMentions(ctx, q, a, sp.WorkspaceID, r.mentions)
+	if err != nil {
+		return err
+	}
+	// There can be hundreds for each page, so they are written many at once.
+	now := r.s.clock().UnixMilli()
+	issues := rows{into: "page_issues (page_id, issue_id, origin, created_at)", marks: "(?, ?, 'mention', ?)"}
+	links := rows{into: "page_links (from_page_id, to_page_id)", marks: "(?, ?)"}
 	for _, p := range r.pages {
 		for _, key := range p.mentions.IssueKeys {
-			id, known := issues[key]
-			if !known {
-				var err error
-				if id, err = issueByKey(ctx, q, sp.WorkspaceID, key); err == nil {
-					_, _, err = r.s.issue(ctx, q, a, id, canRead)
-				}
-				if errors.Is(err, errNotFound) {
-					id = ""
-				} else if err != nil {
-					return err
-				}
-				issues[key] = id
-			}
-			if id != "" {
-				if err := linkPageIssue(ctx, q, p.id, id, "mention"); err != nil {
+			if id := seen.issues[key]; id != "" {
+				if err := issues.add(ctx, q, p.id, id, now); err != nil {
 					return err
 				}
 			}
 		}
 		for _, id := range p.mentions.PageIDs {
-			visible, known := others[id]
-			if made[id] != nil {
-				visible, known = id != p.id, true
-			}
-			if !known {
-				_, at, err := r.s.page(ctx, q, a, id, canRead)
-				if err != nil && !errors.Is(err, errNotFound) {
-					return err
-				}
-				visible = err == nil && at.WorkspaceID == sp.WorkspaceID
-				others[id] = visible
-			}
-			if visible {
-				if err := q.Exec(ctx, `INSERT INTO page_links (from_page_id, to_page_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, p.id, id); err != nil {
+			if made[id] != nil && id != p.id || seen.pages[id] {
+				if err := links.add(ctx, q, p.id, id); err != nil {
 					return err
 				}
 			}
 		}
+	}
+	if err := errors.Join(issues.write(ctx, q), links.write(ctx, q)); err != nil {
+		return err
 	}
 	next := map[*wikiPage]*wikiPage{}
 	for _, p := range r.pages {
@@ -1052,6 +1137,30 @@ func (r *wikiReader) connect(ctx context.Context, q *store.Q, a Actor, sp Space)
 		}
 	}
 	return nil
+}
+
+// rows are written many at once, and those that are there already are left out.
+type rows struct {
+	into, marks string
+	n           int
+	args        []any
+}
+
+func (r *rows) add(ctx context.Context, q *store.Q, args ...any) error {
+	r.args = append(r.args, args...)
+	if r.n++; r.n < maxInQuery {
+		return nil
+	}
+	return r.write(ctx, q)
+}
+
+func (r *rows) write(ctx context.Context, q *store.Q) error {
+	if r.n == 0 {
+		return nil
+	}
+	err := q.Exec(ctx, "INSERT INTO "+r.into+" VALUES "+r.marks+strings.Repeat(", "+r.marks, r.n-1)+" ON CONFLICT DO NOTHING", r.args...)
+	r.n, r.args = 0, r.args[:0]
+	return err
 }
 
 // report fills in the pages.

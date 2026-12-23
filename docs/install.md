@@ -749,9 +749,13 @@ anything is made, Kura shows the tree of pages, the links that lead nowhere and 
   export of a project keeps the first three.
 - All pages belong to whoever imports. Nobody is notified, and no agent or webhook starts.
 
-The ZIP may have up to 256 MB with 10,000 files, 5,000 pages and 64 MB of text, and 1 GB unpacked. A single file may be as large as an upload.
+The ZIP may have up to 256 MB with 10,000 files, 5,000 pages and 16 MB of text, and 1 GB unpacked. A single file may be as large as an upload.
+The pages may mention 20,000 different issues and other pages of Kura. Folders may be 20 deep; a Markdown export comes back with as many levels as the wiki
+has, except pages whose path in the ZIP is longer than 2,500 bytes.
 While it is read it lies in the data folder, which needs that much room for it, and a proxy in front of Kura has to let a request of that size through.
-An import of several thousand pages can take up to a minute, above all with PostgreSQL, and with 50 MB of text it needs about 1 GB of memory.
+An import with 16 MB of text can take up to a minute, above all with PostgreSQL. With SQLite nobody else can save while the pages are written, which
+is the smaller part of that time: saving waits, and fails when it has waited for 10 seconds, as it can on a slow or busy machine. Reading goes on. So
+import a large wiki in parts, or when nobody works. With PostgreSQL only changes to the same wiki wait.
 
 ## Calendar feed
 
