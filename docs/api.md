@@ -1776,8 +1776,9 @@ follow the rules of this document and call the same services. `task_id` takes an
   issue there. `note` says what is special: it was closed there but is open here, it could not be finished here at that time and why, or it
   was deleted, moved or can no longer be seen.
 - `get_task` with `include` `code`, and `claim_task`, have `code: ToolChange[]`, the newest first. `get_release` has `code: {since?,
-  compare_url?, build?, build_url?, changes: ToolChange[], total, without_task, related?, note?}` when anything is known about it, with at
-  most 100 `changes` and 100 `related`. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
+  compare_url?, build?, build_url?, changes: ToolChange[], total, left_out?, without_task, related?, note?}` when anything is known about it, with at
+  most 30 `changes` and 30 `related`. Pull requests and commits with a task go before commits without one, `left_out` says how many of `total`
+  are not there, and `compare_url` shows them at GitHub. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
   `no_code` and `comes_with` (a release) where that is so.
   `ToolChange = {from: "github", number? | commit?, title, url, state, build?, build_url?, refused?, release?, tasks?: string[], hidden_tasks?,
   planned_for?: {[key]: release}}`. Titles are cut at 200 characters, and `build_url` is there when the build failed.

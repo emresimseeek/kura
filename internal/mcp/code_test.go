@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -36,15 +37,22 @@ func TestReleaseCodeView(t *testing.T) {
 	for i := range maxReleaseCode + 1 {
 		many.Changes = append(many.Changes, pull(int64(i+1), "One of many"))
 	}
-	if got := releaseCodeView(many); len(got.Changes) != maxReleaseCode || got.Total != maxReleaseCode+1 || got.WithoutTask != maxReleaseCode+1 || got.Note == "" {
-		t.Errorf("%d of %d, %d without a task, %q", len(got.Changes), got.Total, got.WithoutTask, got.Note)
+	if got := releaseCodeView(many); len(got.Changes) != maxReleaseCode || got.Total != maxReleaseCode+1 || got.LeftOut != 1 || got.WithoutTask != maxReleaseCode+1 || got.Note == "" {
+		t.Errorf("%d of %d, %d without a task, %d left out, %q", len(got.Changes), got.Total, got.WithoutTask, got.LeftOut, got.Note)
+	}
+	// A pull request and a commit with a task go before the commits that are newer.
+	bare := service.CodeChange{Change: service.Change{SHA: &sha, Title: "Typo"}}
+	mixed := service.Code{State: "listed", Changes: slices.Repeat([]service.CodeChange{bare}, maxReleaseCode)}
+	mixed.Changes = append(mixed.Changes, commit, pull(3, "Alone"))
+	if got := releaseCodeView(mixed); got.Changes[0].Hidden != 1 || got.Changes[1].Number != 3 || got.Changes[2].Title != "Typo" || got.LeftOut != 2 || mixed.Changes[0].Title != "Typo" {
+		t.Errorf("the first are %+v, %d left out", got.Changes[:3], got.LeftOut)
 	}
 	few := service.Code{State: "listed", Changes: many.Changes[:1], Related: many.Changes}
-	if got := releaseCodeView(few); len(got.Related) != maxReleaseCode || !strings.HasPrefix(got.Note, "related has 100 of 101.") {
+	if got := releaseCodeView(few); len(got.Related) != maxReleaseCode || !strings.HasPrefix(got.Note, "related has 30 of 31.") {
 		t.Errorf("%d related, %q", len(got.Related), got.Note)
 	}
 	many.Related = many.Changes
-	if got := releaseCodeView(many); !strings.HasPrefix(got.Note, "Only the newest") || !strings.Contains(got.Note, "related has") {
+	if got := releaseCodeView(many); !strings.HasPrefix(got.Note, "Pull requests") || !strings.Contains(got.Note, "related has") {
 		t.Errorf("both are cut: %q", got.Note)
 	}
 	for _, state := range []string{"waiting", "cut", "unrelated", "later"} {

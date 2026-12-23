@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -120,18 +121,21 @@ func unseen(repos []service.ProjectRepo, name string) string {
 		"A pull request from the fork of somebody who may not write there appears once it is merged."
 }
 
-// maxReleaseCode is how many changes of a release an answer has.
-const maxReleaseCode = 100
+// maxReleaseCode is how many changes of a release an answer has. A version can have
+// hundreds of commits, and few of them tell an agent anything.
+const maxReleaseCode = 30
 
 // releaseCode is what was merged for a release.
 type releaseCode struct {
-	Since       string   `json:"since,omitempty"`
-	CompareURL  string   `json:"compare_url,omitempty"`
-	Build       string   `json:"build,omitempty"`
-	BuildURL    string   `json:"build_url,omitempty"`
-	Changes     []change `json:"changes"`
-	Total       int      `json:"total"`
-	WithoutTask int      `json:"without_task"`
+	Since      string   `json:"since,omitempty"`
+	CompareURL string   `json:"compare_url,omitempty"`
+	Build      string   `json:"build,omitempty"`
+	BuildURL   string   `json:"build_url,omitempty"`
+	Changes    []change `json:"changes"`
+	Total      int      `json:"total"`
+	// LeftOut counts those of total that are not in changes.
+	LeftOut     int `json:"left_out,omitempty"`
+	WithoutTask int `json:"without_task"`
 	// Related is other code of its tasks, such as pull requests that are open.
 	Related []change `json:"related,omitempty"`
 	Note    string   `json:"note,omitempty"`
@@ -145,6 +149,14 @@ var codeNotes = map[string]string{
 	"later":     "What is merged now goes to a planned release that comes before this one.",
 }
 
+// bare is 1 for a commit that nobody linked to a task, and 0 for everything else.
+func bare(c service.CodeChange) int {
+	if c.Number == nil && len(c.Issues)+c.Hidden == 0 {
+		return 1
+	}
+	return 0
+}
+
 // releaseCodeView is nil when nothing is known about the code.
 func releaseCodeView(code service.Code) *releaseCode {
 	if code.State == "none" {
@@ -156,6 +168,9 @@ func releaseCodeView(code service.Code) *releaseCode {
 		out.BuildURL = deref(code.BuildURL)
 	}
 	view := func(list []service.CodeChange) (views []change) {
+		// What says most goes first, and among equals the order stays.
+		list = slices.Clone(list)
+		slices.SortStableFunc(list, func(a, b service.CodeChange) int { return cmp.Compare(bare(a), bare(b)) })
 		for _, one := range list[:min(len(list), maxReleaseCode)] {
 			v := changeView(one.Change)
 			v.Hidden = one.Hidden
@@ -178,8 +193,8 @@ func releaseCodeView(code service.Code) *releaseCode {
 		}
 	}
 	out.Changes, out.Related = append(out.Changes, view(code.Changes)...), view(code.Related)
-	if code.State == "listed" && out.Total > maxReleaseCode {
-		out.Note = "Only the newest changes are here. compare_url shows all."
+	if out.LeftOut = out.Total - len(out.Changes); out.LeftOut > 0 && code.State == "listed" {
+		out.Note = "Pull requests and commits with a task go first. compare_url shows the rest."
 	}
 	if n := len(code.Related); n > maxReleaseCode {
 		out.Note = strings.TrimSpace(fmt.Sprintf("%s related has %d of %d. get_task with include code shows those of one task.", out.Note, maxReleaseCode, n))

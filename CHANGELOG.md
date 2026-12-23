@@ -54,6 +54,8 @@ All notable changes are listed here. The format follows
   row are one version of the page. When somebody else has saved meanwhile, the tick is set in the new text. Where the
   text of an issue follows GitHub it waits for "Save", because it then no longer does.
 - Links to a heading of a page count as links to that page and stand under "Linked from".
+- `get_release` of the agent tools answers with 30 changes of the code at most: pull requests and commits with a task first, the number
+  of the others and the address that shows them.
 
 ### Fixed
 
