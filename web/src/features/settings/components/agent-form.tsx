@@ -89,6 +89,7 @@ export function CreateAgentForm({
           required
           maxLength={80}
           autoComplete="off"
+          autoFocus
           value={manualName}
           onChange={(event) => setManualName(event.target.value)}
         />

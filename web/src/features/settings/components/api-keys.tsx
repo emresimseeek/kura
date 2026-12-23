@@ -7,30 +7,15 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { RelativeTime } from "@/components/relative-time";
 import { RowMenu } from "@/components/row-menu";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
-import { TableBody, TableCell, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { EditKeyDialog } from "./key-form";
+import { KeyExpiry, keyProjects, origin, ScopeBadges, useAllProjects } from "./key-parts";
 import {
-  KeyExpiry,
-  type KeyOwner,
-  keyProjects,
-  OwnerName,
-  origin,
-  ownerName,
-  ScopeBadges,
-  useAllProjects,
-} from "./key-parts";
-import {
-  fromMedium,
-  fromWide,
   GroupedKeyHead,
   groupedKeyFromMedium,
   groupedKeyFromWide,
   groupedKeyGrid,
-  KeyTableHead,
-  keyRowClass,
-  WideTable,
 } from "./key-table";
 import { actionText, refusal } from "./key-words";
 
@@ -187,7 +172,7 @@ export function KeyGroupList({ groups, label }: { groups: KeyGroup[]; label: str
                           <div className="justify-self-end">
                             <RowMenu
                               label={t("common.actionsFor", { name: key.name })}
-                              className="text-muted-foreground"
+                              className="-mr-1.5 text-muted-foreground"
                             >
                               <DropdownMenuItem
                                 onSelect={() =>
@@ -233,132 +218,6 @@ export function KeyGroupList({ groups, label }: { groups: KeyGroup[]; label: str
         onConfirm={(id) => revoke.mutateAsync(id)}
       />
     </section>
-  );
-}
-
-interface KeyTableProps {
-  keys: ApiKey[];
-  owners: KeyOwner[];
-  /** Names the table. */
-  label: string;
-}
-
-/** Keys with what they may do, what they did last and from where. A row opens the record of its key. */
-export function KeyTable({ keys, owners, label }: KeyTableProps) {
-  const projects = useAllProjects();
-  const revoke = useRevokeApiKey();
-  const navigate = useNavigate();
-  const [editing, setEditing] = useState<ApiKey | null>(null);
-  const [revoking, setRevoking] = useState<ApiKey | null>(null);
-  return (
-    <>
-      <WideTable label={label}>
-        <KeyTableHead />
-        <TableBody>
-          {keys.map((key) => {
-            const owner = owners.find((item) => item.id === key.user_id);
-            const last = lastAction(key, projects);
-            const from = lastFrom(key);
-            const where = from.where;
-            const params = { keyId: key.id };
-            const names = keyProjects(key, projects);
-            const revoked = key.revoked_at !== null;
-            return (
-              <TableRow
-                key={key.id}
-                className={cn(keyRowClass, "cursor-pointer", revoked && "text-muted-foreground")}
-                onClick={onRowClick(
-                  () => void navigate({ to: "/settings/api-keys/$keyId", params }),
-                )}
-              >
-                <TableCell>
-                  <Link
-                    to="/settings/api-keys/$keyId"
-                    params={params}
-                    title={key.name}
-                    className="block truncate rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {key.name}
-                  </Link>
-                  <div className={quiet}>
-                    <span className="@4xl:hidden">{ownerName(owner)} · </span>
-                    <code>{key.prefix}…</code>
-                  </div>
-                  <div className="grid gap-0.5 pt-1 @2xl:hidden">
-                    <LastAction last={last} where={where} />
-                    <div className="flex items-center gap-2 pt-1 text-xs">
-                      <ScopeBadges scopes={key.scopes} />
-                      {(key.expires_at !== null || revoked) && (
-                        <span className="ml-auto">
-                          <KeyExpiry apiKey={key} />
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </TableCell>
-                <TableCell className={fromWide}>
-                  <OwnerName owner={owner} />
-                </TableCell>
-                <TableCell className={fromMedium}>
-                  <ScopeBadges scopes={key.scopes} />
-                  <div className={cn(quiet, "pt-0.5")} title={names}>
-                    {names}
-                  </div>
-                </TableCell>
-                <TableCell className={fromMedium}>
-                  <LastAction last={last} where={where} hideWhere />
-                </TableCell>
-                <TableCell className={fromWide}>
-                  {where && (
-                    <>
-                      <div className="truncate" title={from.client}>
-                        {from.client || from.ip}
-                      </div>
-                      {from.client && <div className={quiet}>{from.ip}</div>}
-                    </>
-                  )}
-                </TableCell>
-                <TableCell className={cn(fromMedium, "tabular-nums")}>
-                  <KeyExpiry apiKey={key} />
-                </TableCell>
-                <TableCell className="text-right">
-                  <RowMenu
-                    label={t("common.actionsFor", { name: key.name })}
-                    className="-mr-1.5 text-muted-foreground"
-                  >
-                    <DropdownMenuItem
-                      onSelect={() => void navigate({ to: "/settings/api-keys/$keyId", params })}
-                    >
-                      <History aria-hidden="true" />
-                      {t("keys.open")}
-                    </DropdownMenuItem>
-                    {!revoked && (
-                      <>
-                        <DropdownMenuItem onSelect={() => setEditing(key)}>
-                          <Pencil aria-hidden="true" />
-                          {t("keys.edit")}
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem variant="destructive" onSelect={() => setRevoking(key)}>
-                          <Trash2 aria-hidden="true" />
-                          {t("settings.revoke")}
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </RowMenu>
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </WideTable>
-      <EditKeyDialog apiKey={editing} onClose={() => setEditing(null)} />
-      <RevokeDialog
-        apiKey={revoking}
-        onClose={() => setRevoking(null)}
-        onConfirm={(id) => revoke.mutateAsync(id)}
-      />
-    </>
   );
 }
 

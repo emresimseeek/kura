@@ -28,7 +28,6 @@ export const fromWide = "hidden @4xl:table-cell";
 /** On a phone the table has one column, which then ends where the page ends. */
 export const onlyColumn = "@max-2xl:px-0";
 
-export const keyRowClass = "h-13";
 export const callRowClass = "h-10";
 
 /** Grid columns shared by the single column header and every key row under an owner or agent. */
@@ -51,26 +50,6 @@ export function GroupedKeyHead() {
         <span className="sr-only">{t("keys.menu")}</span>
       </div>
     </div>
-  );
-}
-
-export function KeyTableHead() {
-  return (
-    <TableHeader>
-      <TableRow className="hover:bg-transparent">
-        <TableHead>{t("keys.key")}</TableHead>
-        <TableHead className={cn(fromWide, "w-[14%]")}>{t("keys.owner")}</TableHead>
-        <TableHead className={cn(fromMedium, "w-[27%] @4xl:w-[17%]")}>{t("keys.access")}</TableHead>
-        <TableHead className={cn(fromMedium, "w-[32%] @4xl:w-[24%]")}>
-          {t("keys.lastAction")}
-        </TableHead>
-        <TableHead className={cn(fromWide, "w-[14%]")}>{t("keys.from")}</TableHead>
-        <TableHead className={cn(fromMedium, "w-28")}>{t("keys.expires")}</TableHead>
-        <TableHead className="w-9">
-          <span className="sr-only">{t("keys.menu")}</span>
-        </TableHead>
-      </TableRow>
-    </TableHeader>
   );
 }
 

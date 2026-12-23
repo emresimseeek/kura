@@ -1,5 +1,7 @@
-import { useId } from "react";
 import { cn } from "@/lib/utils";
+import antigravityLogo from "./program-logos/antigravity.svg";
+import geminiLogo from "./program-logos/gemini-cli.svg";
+import codeLogo from "./program-logos/vs-code.svg";
 
 export interface AgentProgram {
   id: string;
@@ -29,9 +31,11 @@ export function findAgentProgram(id: string | null | undefined): AgentProgram | 
   return agentPrograms.find((program) => program.id === lower);
 }
 
-/** Official SVG mark for a known agent program, rendered inline without external requests. */
+/**
+ * The logo of a known program. Those with one color follow the text; those with filters are files, so
+ * that a board with many of them draws each only once.
+ */
 export function ProgramLogo({ program, className }: { program: string; className?: string }) {
-  const uid = useId();
   const base = cn("block shrink-0", className);
   switch (program.toLowerCase()) {
     // Source: https://commons.wikimedia.org/wiki/File:Claude_AI_symbol.svg
@@ -65,303 +69,21 @@ export function ProgramLogo({ program, className }: { program: string; className
       );
 
     // Source: https://antigravity.google/favicon.svg
-    case "antigravity": {
-      const m = `${uid}-ag-m`;
-      const f = (n: number) => `${uid}-ag-f${n}`;
-      return (
-        <svg aria-hidden="true" viewBox="12 12 112 112" fill="none" className={base}>
-          <g transform="translate(12 10)">
-            <path
-              d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"
-              fill="#3186FF"
-            />
-            <mask
-              id={m}
-              style={{ maskType: "alpha" }}
-              maskUnits="userSpaceOnUse"
-              x="13"
-              y="18"
-              width="85"
-              height="78"
-            >
-              <path
-                d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"
-                fill="white"
-              />
-            </mask>
-            <g mask={`url(#${m})`}>
-              <g filter={`url(#${f(0)})`}>
-                <ellipse
-                  cx="22.7873"
-                  cy="26.8098"
-                  rx="22.7873"
-                  ry="26.8098"
-                  transform="matrix(-0.112784 0.99362 -0.99362 -0.112781 66.2473 -15.5344)"
-                  fill="#FFE432"
-                />
-              </g>
-              <g filter={`url(#${f(1)})`}>
-                <ellipse
-                  cx="96.491"
-                  cy="35.1231"
-                  rx="29.5007"
-                  ry="30.1492"
-                  transform="rotate(76.9243 96.491 35.1231)"
-                  fill="#FC413D"
-                />
-              </g>
-              <g filter={`url(#${f(2)})`}>
-                <ellipse
-                  cx="9.02988"
-                  cy="41.6647"
-                  rx="30.832"
-                  ry="39.9417"
-                  transform="rotate(74.1257 9.02988 41.6647)"
-                  fill="#00B95C"
-                />
-              </g>
-              <g filter={`url(#${f(3)})`}>
-                <ellipse
-                  cx="11.2212"
-                  cy="42.8915"
-                  rx="30.22"
-                  ry="33.2695"
-                  transform="rotate(45.6065 11.2212 42.8915)"
-                  fill="#00B95C"
-                />
-              </g>
-              <g filter={`url(#${f(4)})`}>
-                <ellipse
-                  cx="75.7546"
-                  cy="104.822"
-                  rx="29.0177"
-                  ry="27.943"
-                  transform="rotate(76.9243 75.7546 104.822)"
-                  fill="#3186FF"
-                />
-              </g>
-              <g filter={`url(#${f(5)})`}>
-                <ellipse
-                  cx="33.5661"
-                  cy="35.4043"
-                  rx="33.5661"
-                  ry="35.4043"
-                  transform="matrix(-0.409539 0.912293 -0.912294 -0.409537 101.25 -15.1674)"
-                  fill="#FBBC04"
-                />
-              </g>
-              <g filter={`url(#${f(6)})`}>
-                <path
-                  d="M2.56802 149.695C-15.8116 142.48 15.5987 83.1163 23.4093 63.2203C31.22 43.3244 52.4514 33.0447 70.831 40.26C89.2107 47.4753 110.996 87.2162 103.185 107.112C95.3742 127.008 20.9477 156.91 2.56802 149.695Z"
-                  fill="#3186FF"
-                />
-              </g>
-              <g filter={`url(#${f(7)})`}>
-                <path
-                  d="M113.934 75.8079C109.013 81.5509 96.1724 78.6224 85.253 69.2667C74.3335 59.911 69.4704 47.6711 74.391 41.928C79.3116 36.185 92.1525 39.1136 103.072 48.4692C113.991 57.8249 118.855 70.0648 113.934 75.8079Z"
-                  fill="#749BFF"
-                />
-              </g>
-              <g filter={`url(#${f(8)})`}>
-                <ellipse
-                  cx="92.611"
-                  cy="23.7962"
-                  rx="44.2411"
-                  ry="27.5016"
-                  transform="rotate(34.0763 92.611 23.7962)"
-                  fill="#FC413D"
-                />
-              </g>
-              <g filter={`url(#${f(9)})`}>
-                <ellipse
-                  cx="23.4949"
-                  cy="29.5887"
-                  rx="23.7071"
-                  ry="13.7869"
-                  transform="rotate(112.516 23.4949 29.5887)"
-                  fill="#FFEE48"
-                />
-              </g>
-            </g>
-          </g>
-          <defs>
-            <filter
-              id={f(0)}
-              x="2.49348"
-              y="-26.5423"
-              width="69.0899"
-              height="61.2525"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="3.89034" />
-            </filter>
-            <filter
-              id={f(1)}
-              x="28.7524"
-              y="-32.0333"
-              width="135.477"
-              height="134.313"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="18.8078" />
-            </filter>
-            <filter
-              id={f(2)}
-              x="-62.2884"
-              y="-21.9253"
-              width="142.637"
-              height="127.18"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="15.9884" />
-            </filter>
-            <filter
-              id={f(3)}
-              x="-52.5697"
-              y="-20.8346"
-              width="127.582"
-              height="127.452"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="15.9884" />
-            </filter>
-            <filter
-              id={f(4)}
-              x="17.3619"
-              y="45.4646"
-              width="116.786"
-              height="118.715"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="15.1937" />
-            </filter>
-            <filter
-              id={f(5)}
-              x="-7.44765"
-              y="-60.4737"
-              width="125.303"
-              height="122.858"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="13.7698" />
-            </filter>
-            <filter
-              id={f(6)}
-              x="-27.7086"
-              y="13.3597"
-              width="157.119"
-              height="162.029"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="12.297" />
-            </filter>
-            <filter
-              id={f(7)}
-              x="50.4638"
-              y="16.981"
-              width="87.3973"
-              height="83.7738"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="11.0036" />
-            </filter>
-            <filter
-              id={f(8)}
-              x="34.2604"
-              y="-28.457"
-              width="116.701"
-              height="104.506"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="9.29385" />
-            </filter>
-            <filter
-              id={f(9)}
-              x="-15.1522"
-              y="-15.9493"
-              width="77.2941"
-              height="91.076"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feGaussianBlur stdDeviation="11.5027" />
-            </filter>
-          </defs>
-        </svg>
-      );
-    }
+    case "antigravity":
+      return <img src={antigravityLogo} alt="" className={base} />;
 
-    // Source: https://cdn.jsdelivr.net/gh/glincker/thesvg@main/public/icons/gemini-cli/default.svg
-    case "gemini cli": {
-      const a = `${uid}-gc-a`;
-      const b = `${uid}-gc-b`;
-      return (
-        <svg aria-hidden="true" viewBox="0 0 256 256" fill="none" className={base}>
-          <path
-            fill={`url(#${a})`}
-            d="M45.8.09h164.1c25.35 0 45.83 20.72 45.83 46.3v163.1c0 25.58-21 46.33-46.48 46.33H46.05c-25.48 0-45.99-21.16-45.99-46.3V46.62C.06 20.85 20.81.1 45.82.1z"
-          />
-          <path
-            fill="#1F1D2E"
-            d="M46.82 14.06h161.9c18.49 0 32.5 15.43 32.5 33.06v161.8c0 18.33-14.53 32.49-32.56 32.49H46.96c-18.03 0-32.86-13.85-32.86-32.27V46.74c0-17.66 14.43-32.61 32.76-32.61z"
-          />
-          <path
-            fill={`url(#${b})`}
-            d="m76.93 62.08 102.2 49.64v38.76l-102.4 49.43v-28.46l82.28-40.62-82.06-39.3V62.08z"
-          />
-          <defs>
-            <linearGradient
-              id={a}
-              x1="10.83"
-              x2="245.5"
-              y1="24.31"
-              y2="238.7"
-              gradientUnits="userSpaceOnUse"
-            >
-              <stop offset="0" stopColor="#0083FF" />
-              <stop offset=".23" stopColor="#2384FF" />
-              <stop offset=".41" stopColor="#0186FF" />
-              <stop offset=".59" stopColor="#A774DB" />
-              <stop offset=".83" stopColor="#E0597A" />
-              <stop offset="1" stopColor="#E0597A" />
-            </linearGradient>
-            <linearGradient
-              id={b}
-              x1="71.54"
-              x2="162.7"
-              y1="100.5"
-              y2="151.2"
-              gradientUnits="userSpaceOnUse"
-            >
-              <stop offset="0" stopColor="#0186FF" />
-              <stop offset=".5" stopColor="#0186FF" />
-              <stop offset=".96" stopColor="#B878D6" />
-            </linearGradient>
-          </defs>
-        </svg>
-      );
-    }
+    // Source: https://github.com/glincker/thesvg/blob/main/public/icons/gemini-cli/default.svg
+    case "gemini cli":
+      return <img src={geminiLogo} alt="" className={base} />;
 
-    // Source: https://opencode.ai/favicon.svg
+    // Source: https://opencode.ai/brand, the square logos for light and for dark
     case "opencode":
       return (
-        <svg aria-hidden="true" viewBox="0 0 512 512" fill="none" className={base}>
-          <rect width="512" height="512" rx="64" fill="#131010" />
-          <path d="M320 224V352H192V224H320Z" fill="#5A5858" />
+        <svg aria-hidden="true" viewBox="0 0 300 300" fill="none" className={base}>
+          <path d="M210 240H90V120H210V240Z" className="fill-[#D2D2D2] dark:fill-[#4B4B4B]" />
           <path
-            fillRule="evenodd"
-            clipRule="evenodd"
-            d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z"
-            fill="white"
+            d="M210 60H90V240H210V60ZM270 300H30V0H270V300Z"
+            className="fill-[#1F1F1F] dark:fill-[#EEEEEE]"
           />
         </svg>
       );
@@ -375,113 +97,8 @@ export function ProgramLogo({ program, className }: { program: string; className
       );
 
     // Source: https://commons.wikimedia.org/wiki/File:Visual_Studio_Code_1.35_icon.svg
-    case "vs code": {
-      const m = `${uid}-vsc-m`;
-      const f0 = `${uid}-vsc-f0`;
-      const f1 = `${uid}-vsc-f1`;
-      const g = `${uid}-vsc-g`;
-      return (
-        <svg aria-hidden="true" viewBox="0 0 100 100" fill="none" className={base}>
-          <mask
-            id={m}
-            style={{ maskType: "alpha" }}
-            maskUnits="userSpaceOnUse"
-            x="0"
-            y="0"
-            width="100"
-            height="100"
-          >
-            <path
-              fillRule="evenodd"
-              clipRule="evenodd"
-              d="M70.9119 99.3171C72.4869 99.9307 74.2828 99.8914 75.8725 99.1264L96.4608 89.2197C98.6242 88.1787 100 85.9892 100 83.5872V16.4133C100 14.0113 98.6243 11.8218 96.4609 10.7808L75.8725 0.873756C73.7862 -0.130129 71.3446 0.11576 69.5135 1.44695C69.252 1.63711 69.0028 1.84943 68.769 2.08341L29.3551 38.0415L12.1872 25.0096C10.589 23.7965 8.35363 23.8959 6.86933 25.2461L1.36303 30.2549C-0.452552 31.9064 -0.454633 34.7627 1.35853 36.417L16.2471 50.0001L1.35853 63.5832C-0.454633 65.2374 -0.452552 68.0938 1.36303 69.7453L6.86933 74.7541C8.35363 76.1043 10.589 76.2037 12.1872 74.9905L29.3551 61.9587L68.769 97.9167C69.3925 98.5406 70.1246 99.0104 70.9119 99.3171ZM75.0152 27.2989L45.1091 50.0001L75.0152 72.7012V27.2989Z"
-              fill="white"
-            />
-          </mask>
-          <g mask={`url(#${m})`}>
-            <path
-              d="M96.4614 10.7962L75.8569 0.875542C73.4719 -0.272773 70.6217 0.211611 68.75 2.08333L1.29858 63.5832C-0.515693 65.2373 -0.513607 68.0937 1.30308 69.7452L6.81272 74.754C8.29793 76.1042 10.5347 76.2036 12.1338 74.9905L93.3609 13.3699C96.086 11.3026 100 13.2462 100 16.6667V16.4275C100 14.0265 98.6246 11.8378 96.4614 10.7962Z"
-              fill="#0065A9"
-            />
-            <g filter={`url(#${f0})`}>
-              <path
-                d="M96.4614 89.2038L75.8569 99.1245C73.4719 100.273 70.6217 99.7884 68.75 97.9167L1.29858 36.4169C-0.515693 34.7627 -0.513607 31.9063 1.30308 30.2548L6.81272 25.246C8.29793 23.8958 10.5347 23.7964 12.1338 25.0095L93.3609 86.6301C96.086 88.6974 100 86.7538 100 83.3334V83.5726C100 85.9735 98.6246 88.1622 96.4614 89.2038Z"
-                fill="#007ACC"
-              />
-            </g>
-            <g filter={`url(#${f1})`}>
-              <path
-                d="M75.8578 99.1263C73.4721 100.274 70.6219 99.7885 68.75 97.9166C71.0564 100.223 75 98.5895 75 95.3278V4.67213C75 1.41039 71.0564 -0.223106 68.75 2.08329C70.6219 0.211402 73.4721 -0.273666 75.8578 0.873633L96.4587 10.7807C98.6234 11.8217 100 14.0112 100 16.4132V83.5871C100 85.9891 98.6234 88.1786 96.4586 89.2196L75.8578 99.1263Z"
-                fill="#1F9CF0"
-              />
-            </g>
-            <g style={{ mixBlendMode: "overlay" }} opacity="0.25">
-              <path
-                fillRule="evenodd"
-                clipRule="evenodd"
-                d="M70.8511 99.3171C72.4261 99.9306 74.2221 99.8913 75.8117 99.1264L96.4 89.2197C98.5634 88.1787 99.9392 85.9892 99.9392 83.5871V16.4133C99.9392 14.0112 98.5635 11.8217 96.4001 10.7807L75.8117 0.873695C73.7255 -0.13019 71.2838 0.115699 69.4527 1.44688C69.1912 1.63705 68.942 1.84937 68.7082 2.08335L29.2943 38.0414L12.1264 25.0096C10.5283 23.7964 8.29285 23.8959 6.80855 25.246L1.30225 30.2548C-0.513334 31.9064 -0.515415 34.7627 1.29775 36.4169L16.1863 50L1.29775 63.5832C-0.515415 65.2374 -0.513334 68.0937 1.30225 69.7452L6.80855 74.754C8.29285 76.1042 10.5283 76.2036 12.1264 74.9905L29.2943 61.9586L68.7082 97.9167C69.3317 98.5405 70.0638 99.0104 70.8511 99.3171ZM74.9544 27.2989L45.0483 50L74.9544 72.7012V27.2989Z"
-                fill={`url(#${g})`}
-              />
-            </g>
-          </g>
-          <defs>
-            <filter
-              id={f0}
-              x="-8.39411"
-              y="15.8291"
-              width="116.727"
-              height="92.2456"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feFlood floodOpacity="0" result="BackgroundImageFix" />
-              <feColorMatrix
-                in="SourceAlpha"
-                type="matrix"
-                values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"
-              />
-              <feOffset />
-              <feGaussianBlur stdDeviation="4.16667" />
-              <feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0" />
-              <feBlend mode="overlay" in2="BackgroundImageFix" result="effect1_dropShadow" />
-              <feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape" />
-            </filter>
-            <filter
-              id={f1}
-              x="60.4167"
-              y="-8.07558"
-              width="47.9167"
-              height="116.151"
-              filterUnits="userSpaceOnUse"
-              colorInterpolationFilters="sRGB"
-            >
-              <feFlood floodOpacity="0" result="BackgroundImageFix" />
-              <feColorMatrix
-                in="SourceAlpha"
-                type="matrix"
-                values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"
-              />
-              <feOffset />
-              <feGaussianBlur stdDeviation="4.16667" />
-              <feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0" />
-              <feBlend mode="overlay" in2="BackgroundImageFix" result="effect1_dropShadow" />
-              <feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape" />
-            </filter>
-            <linearGradient
-              id={g}
-              x1="49.9392"
-              y1="0.257812"
-              x2="49.9392"
-              y2="99.7423"
-              gradientUnits="userSpaceOnUse"
-            >
-              <stop stopColor="white" />
-              <stop offset="1" stopColor="white" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-        </svg>
-      );
-    }
+    case "vs code":
+      return <img src={codeLogo} alt="" className={base} />;
 
     // Source: https://github.com/simple-icons/simple-icons/blob/develop/icons/cline.svg
     case "cline":
