@@ -17,6 +17,9 @@ import (
 const (
 	// maxPlanIssues is how many entries a call can have besides its main issue.
 	maxPlanIssues = 50
+	// maxPlanBlockers is how many blocked_by all entries of a call have together. Each can be
+	// an issue to look up while the project is locked.
+	maxPlanBlockers = 500
 	// noParent is what an entry says that stands on its own.
 	noParent = "none"
 )
@@ -232,6 +235,13 @@ func planPlace(mainID string, i int) string { return mainID + ":" + strconv.Itoa
 func (s *Service) CreateIssuePlan(ctx context.Context, a Actor, projectID string, in IssuePlanInput) (IssuePlan, error) {
 	if len(in.Plan) == 0 || len(in.Plan) > maxPlanIssues {
 		return IssuePlan{}, invalid("A plan has 1 to " + strconv.Itoa(maxPlanIssues) + " entries")
+	}
+	blockers := 0
+	for _, e := range in.Plan {
+		blockers += len(e.BlockedBy)
+	}
+	if blockers > maxPlanBlockers {
+		return IssuePlan{}, invalid("The entries of a plan can have at most " + strconv.Itoa(maxPlanBlockers) + " blocked_by together")
 	}
 	aboutMany(ctx)
 	hash := planHash(a, projectID, in)

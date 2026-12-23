@@ -227,7 +227,7 @@ the task, read what you need, and hand in what you are going to do with `plan` o
 
 Until a plan is approved, an agent can take the task, read, comment, ask and hand over. A move to a status that is done or
 waits for a person is refused with `plan_needed`, and so are one from a status in progress to another, and another type. A
-pull request that is opened for it moves it no further either, and it stays open when its last child is done. A
+pull request that is opened for it moves it no further either, and it stays open when you finish its last child. A
 task that an agent took before the project asked for plans goes on without one. Kura holds back the status, not the program.
 
 **What you are doing**
@@ -279,7 +279,7 @@ An epic with its tasks, their subtasks and what blocks what goes into one `creat
 
 - An entry has the inputs of `create_task` except `project`, `workspace` and `plan`. `ref` is a name of your own for it.
 - `parent` is the `ref` of an entry above it or a key. Without it the entry stands below the main task, and with `none` on its own.
-- `blocked_by` is a list of refs, in any order, or keys.
+- `blocked_by` is a list of refs, in any order, or keys, at most 500 in the whole plan.
 - All of them are made, or none. The refusal names everything that is wrong, with the number and the `ref` of each entry.
 - Every rule for one task holds for each of them. `missing` says what to add.
 - When you do not know whether a call arrived, send the very same again. It answers with the tasks that are there and

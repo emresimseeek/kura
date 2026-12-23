@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -186,6 +187,16 @@ func TestPlanIsRefusedWhole(t *testing.T) {
 		e.refused(skip(e.CreateIssuePlan(ctx, mia, hidden.ID, IssuePlanInput{Plan: make([]PlannedIssue, 1)})), "not_found")
 		e.refused(skip(e.CreateIssuePlan(ctx, e.join("Vera", "viewer"), e.p.ID, IssuePlanInput{Plan: make([]PlannedIssue, 1)})), "forbidden")
 		e.refused(skip(e.CreateIssuePlan(ctx, mia, e.p.ID, IssuePlanInput{Plan: make([]PlannedIssue, maxPlanIssues+1)})), "invalid")
+		// Before anything is looked up, for all entries together and repeated ones too.
+		half := PlannedIssue{BlockedBy: slices.Repeat([]string{"NOVA-999"}, maxPlanBlockers/2)}
+		in := IssuePlanInput{Issue: IssueInput{Title: ptr("Import")}, Plan: []PlannedIssue{entry("One", half), entry("Two", half)}}
+		if err := skip(e.CreateIssuePlan(ctx, mia, e.p.ID, in)); err == nil || !strings.HasPrefix(err.Error(), "Nothing was created.") {
+			t.Errorf("as many as there can be: %v", err)
+		}
+		in.Plan[1].BlockedBy = append(in.Plan[1].BlockedBy, "NOVA-999")
+		if err := skip(e.CreateIssuePlan(ctx, mia, e.p.ID, in)); codeOf(err) != "invalid" || !strings.Contains(err.Error(), "at most 500 blocked_by") {
+			t.Errorf("one more: %v", err)
+		}
 	})
 }
 
