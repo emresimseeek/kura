@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -23,11 +24,14 @@ import (
 //     that stays used.
 //   - input has what was read from the cache, but not the results of tools at the side of the model.
 func geminiCLI(ctx context.Context, h hook, room *int64) (session, error) {
-	id, main, err := geminiRecord(ctx, h.Transcript, room)
+	id, main, stopped, err := geminiRecord(ctx, h.Transcript, room)
 	if err != nil {
 		return session{}, err
 	}
 	out := session{id: id, records: []*record{main}}
+	if stopped {
+		return out, nil
+	}
 	if err := geminiHelpers(ctx, filepath.Dir(h.Transcript), id, main, &out, room); err != nil {
 		return session{}, err
 	}
@@ -50,12 +54,15 @@ func geminiHelpers(ctx context.Context, chats, id string, within *record, out *s
 		if f.IsDir() || filepath.Ext(f.Name()) != ".jsonl" {
 			continue
 		}
-		of, r, err := geminiRecord(ctx, filepath.Join(chats, id, f.Name()), room)
+		of, r, stopped, err := geminiRecord(ctx, filepath.Join(chats, id, f.Name()), room)
 		if err != nil {
 			return err
 		}
 		r.helper, r.within = true, within
 		out.records = append(out.records, r)
+		if stopped {
+			return nil
+		}
 		if of == id {
 			continue
 		}
@@ -81,9 +88,24 @@ type geminiMessage struct {
 	} `json:"toolCalls"`
 }
 
-func geminiRecord(ctx context.Context, path string, room *int64) (id string, out *record, err error) {
-	out = &record{}
-	answers, calls := map[string]int{}, map[string]bool{}
+type geminiState struct {
+	ID      string          `json:"id,omitempty"`
+	Began   time.Time       `json:"began,omitzero"`
+	Answers map[string]int  `json:"answers,omitempty"`
+	Calls   map[string]bool `json:"calls,omitempty"`
+	Events  []cachedEvent   `json:"events,omitempty"`
+}
+
+func (s *geminiState) reset() {
+	*s = geminiState{
+		Answers: map[string]int{},
+		Calls:   map[string]bool{},
+	}
+}
+
+func geminiRecord(ctx context.Context, path string, room *int64) (id string, out *record, stopped bool, err error) {
+	var st geminiState
+	st.reset()
 	message := func(raw json.RawMessage) error {
 		var m geminiMessage
 		if err := decode(raw, &m, "a message"); err != nil {
@@ -103,25 +125,26 @@ func geminiRecord(ctx context.Context, path string, room *int64) (id string, out
 			if r.err != nil || used.Input < 0 || m.Model == "" || m.ID == "" {
 				return unknown("the tokens of an answer")
 			}
-			if i, ok := answers[m.ID]; ok {
-				out.events[i].answer.Tokens = used
+			if i, ok := st.Answers[m.ID]; ok {
+				st.Events[i].Answer.Tokens = used
 			} else {
-				answers[m.ID] = len(out.events)
-				out.events = append(out.events, event{at: at, answer: &service.UsageLine{Model: m.Model, Tokens: used}})
+				st.Answers[m.ID] = len(st.Events)
+				st.Events = append(st.Events, cachedEvent{At: at, Answer: &service.UsageLine{Model: m.Model, Tokens: used}})
 			}
 		}
 		for _, c := range m.ToolCalls {
-			if c.Status != "success" || calls[c.ID] || !strings.HasPrefix(c.Name, "mcp_") {
+			if c.Status != "success" || st.Calls[c.ID] || !strings.HasPrefix(c.Name, "mcp_") {
 				continue
 			}
 			if s := heard(c.Name, geminiResult(c.Result)); s != nil {
-				calls[c.ID] = true
-				out.events = append(out.events, event{at: at, said: s})
+				st.Calls[c.ID] = true
+				ev := event{at: at, said: s}
+				st.Events = append(st.Events, ev.toCached())
 			}
 		}
 		return nil
 	}
-	err = lines(ctx, path, room, func(raw []byte) error {
+	stopped, err = readCached(ctx, "gemini-cli", path, room, &st, st.reset, func(raw []byte) error {
 		var l struct {
 			ID      string           `json:"id"`
 			Session string           `json:"sessionId"`
@@ -135,12 +158,12 @@ func geminiRecord(ctx context.Context, path string, room *int64) (id string, out
 			return err
 		}
 		switch {
-		case id == "":
+		case st.ID == "":
 			if l.Session == "" {
 				return unknown("a beginning without the session")
 			}
-			id = l.Session
-			out.began, err = instant(l.Start)
+			st.ID = l.Session
+			st.Began, err = instant(l.Start)
 			return err
 		case l.Set != nil:
 			var set struct {
@@ -162,10 +185,12 @@ func geminiRecord(ctx context.Context, path string, room *int64) (id string, out
 		}
 		return message(raw)
 	})
-	if err == nil && id == "" {
+	id = st.ID
+	out = &record{began: st.Began, events: toEvents(st.Events)}
+	if err == nil && id == "" && !stopped {
 		err = unknown("an empty file")
 	}
-	return id, out, err
+	return id, out, stopped, err
 }
 
 // geminiResult is the text that a tool answered, without the mark that the program puts
