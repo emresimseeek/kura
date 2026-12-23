@@ -87,7 +87,7 @@ func TestDoing(t *testing.T) {
 		// In the call that takes the task the run begins with it.
 		use("update_task", map[string]any{"status": "In Progress", "doing": "Reading"}, true, `"status":"In Progress"`)
 		line("Reading")
-		use("update_task", map[string]any{"doing": "Writing"}, true, `{"doing":"Writing","key":"NOVA-1"}`)
+		use("update_task", map[string]any{"doing": "Writing"}, true, `"key":"NOVA-1","doing":"Writing"}`)
 		line("Writing")
 		use("update_task", map[string]any{"doing": ""}, true, `"doing":""`)
 		line("")
