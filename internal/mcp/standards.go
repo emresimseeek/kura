@@ -292,7 +292,7 @@ var beforeDone = map[string]struct{ asks, next string }{
 		"finish what the open boxes say and tick them with update_task. Tick nothing that is not true"},
 	service.DoneCode: {"its code is merged and the build of that did not fail, where the project has a repository. The pull request names the key in its title or branch: a link that you add is no proof",
 		"have the code of this task merged, with its key in the title or branch of the pull request. Kura sees that within 5 minutes. When its build failed, repair it first"},
-	service.DoneOther: {"a person or another agent finishes it than the one that worked on it",
+	service.DoneOther: {"a person or another agent finishes it than the one that worked on it; an agent cannot finish one that nobody ever took",
 		"leave a handover note that says what to look at, and let a person or another agent finish it"},
 }
 

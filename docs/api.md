@@ -628,7 +628,7 @@ An agent worked on an issue, for `other`, when it
 
 What happens in review is no work: a reviewer can be assigned, take the issue, give it away and finish it. It can also send the issue back to somebody else,
 and finish it once it is in review again. **Without `waits_for_person` no status is a review**, also one called "In Review": whoever has the issue there, or sends it back to a status
-in progress, counts as having worked on it. An issue that is still in the category `backlog` or `todo`, and that nobody ever took, can be finished by any agent that does not have it.
+in progress, counts as having worked on it. An agent cannot finish an issue that nobody ever took either: a person can, or another agent after somebody took it.
 
 - They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, `move-all`, for a new
   issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies, an issue
