@@ -220,6 +220,9 @@ func eachOIDC(t *testing.T, fn func(t *testing.T, e *oidcEnv)) {
 		e.HTTP = &http.Client{Transport: e.server}
 		e.Log = slog.New(slog.NewTextHandler(e.log, nil))
 		e.Cfg.OIDC = config.OIDC{OAuthApp: config.OAuthApp{ClientID: "kura", ClientSecret: "made-up-secret"}, Issuer: testIssuer, Name: "Team"}
+		// Linking needs a real session.
+		token := must(createSession(t.Context(), e.DB.Q(), e.owner.UserID, "", ""))(t)
+		e.owner = must(e.SessionActor(t.Context(), token, ""))(t)
 		fn(t, e)
 		for _, secret := range []string{"made-up-secret", "access-of-person", "eyJ"} {
 			if strings.Contains(e.log.String(), secret) {
@@ -408,9 +411,16 @@ func TestOIDCToken(t *testing.T) {
 		}
 		e.server.set(func() { e.server.say, e.server.token = nil, nil })
 
-		// The end of a token goes by the clock of this server.
-		e.server.set(func() { e.server.say = func(c map[string]any) { c["exp"] = e.at.Add(time.Second).Unix() } })
-		must(e.signIn(ctx, Actor{}, ""))(t)
+		// The end of a token goes by the clock of this server, whatever day it really is.
+		today := e.at
+		for _, days := range []int{-2, 2} {
+			e.at = today.AddDate(0, 0, days)
+			e.server.set(func() { e.server.say = func(c map[string]any) { c["exp"] = e.at.Add(time.Minute).Unix() } })
+			must(e.signIn(ctx, Actor{}, ""))(t)
+			e.server.set(func() { e.server.say = func(c map[string]any) { c["exp"] = e.at.Add(-time.Minute).Unix() } })
+			e.refused(skip(e.signIn(ctx, Actor{}, "")), "oauth_failed")
+		}
+		e.at = today
 		e.server.set(func() { e.server.say = nil })
 
 		// A code, a state and a cookie belong together, for ten minutes.
@@ -555,4 +565,70 @@ func TestOIDCRedirects(t *testing.T) {
 			t.Errorf("%s to %s: %v", tc.method, tc.to, asked)
 		}
 	}
+}
+
+// Whoever ends the sessions of somebody else in their account, for example with a new
+// password, must not find an account linked that was on its way at that moment.
+func TestOIDCLinkAfterTheSession(t *testing.T) {
+	eachOIDC(t, func(t *testing.T, e *oidcEnv) {
+		ctx := t.Context()
+		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
+		tina := must(e.login("tina@example.com", password, ""))(t)
+		e.server.person = person("stranger", "stranger@example.com", true)
+		redirect, cookie, err := e.StartOAuth(ctx, tina, "oidc", "")
+		e.ok(err)
+		state, code := e.server.visit(redirect)
+		// The server is still being asked when the password changes.
+		e.server.token = func(c map[string]any) string {
+			e.ok(e.SetPasswordByEmail(ctx, "tina@example.com", "another long password"))
+			return e.server.sign("ES256", "first", c)
+		}
+		_, err = e.FinishOAuth(ctx, tina, "oidc", state, code, cookie, "")
+		e.refused(err, "unauthenticated")
+		if n := e.count(`SELECT COUNT(*) FROM oidc_identities`); n != 0 {
+			t.Error("the account of a stranger was linked")
+		}
+	})
+}
+
+// A sign-in that waits for the account looks again whether it is still linked.
+func TestSignInWaitsForUnlink(t *testing.T) {
+	eachOIDC(t, func(t *testing.T, e *oidcEnv) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		who := oauthIdentity{Subject: "olga"}
+		for _, provider := range []string{"oidc", "google", "github"} {
+			e.ok(e.linkProvider(ctx, e.owner, provider, who))
+			result := make(chan error, 1)
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+				if err := q.Lock(ctx, "users", e.owner.UserID); err != nil {
+					return err
+				}
+				go func() { _, err := e.signInWith(ctx, provider, who, "", "", ""); result <- err }()
+				if err := e.someoneWaits(ctx, result); err != nil {
+					return err
+				}
+				return dropLinks(ctx, q, e.owner.UserID)
+			}))
+			e.refused(<-result, "not_linked")
+		}
+	})
+}
+
+func TestOIDCLookalikeAddress(t *testing.T) {
+	eachOIDC(t, func(t *testing.T, e *oidcEnv) {
+		ctx := t.Context()
+		for real, lookalike := range lookalikes {
+			_, link, err := e.Invite(ctx, e.owner, e.ws.ID, InvitationInput{Email: real, Role: "member"})
+			e.ok(err)
+			e.server.person = person(lookalike, lookalike, true)
+			if _, err := e.signIn(ctx, Actor{}, e.token(link)); err == nil {
+				t.Errorf("%+q took the invitation to %s", lookalike, real)
+			}
+			e.server.person = person(real, strings.ToUpper(real), true)
+			must(e.signIn(ctx, Actor{}, e.token(link)))(t)
+		}
+	})
 }

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/config"
-	"github.com/emresimseeek/kura/internal/store"
 )
 
 // visitor is who signs in at the provider, with a verified address.
@@ -86,35 +85,6 @@ func TestLinkAfterTheSession(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM identities`); n != 0 {
 			t.Error("the account of a stranger was linked")
 		}
-	})
-}
-
-// A sign-in that waits for the account looks again whether it is still linked.
-func TestSignInWaitsForUnlink(t *testing.T) {
-	eachProvider(t, func(t *testing.T, e *providerEnv) {
-		if e.DB.Dialect != store.Postgres {
-			t.Skip("SQLite has one writer at a time")
-		}
-		ctx := t.Context()
-		must(e.AddUser(ctx, "Tina", "tina@example.com", password, false))(t)
-		tina := must(e.login("tina@example.com", password, ""))(t)
-		e.who = visitor{1, "tina@example.com"}
-		must(e.signIn(ctx, tina, ""))(t)
-		result := make(chan error, 1)
-		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
-			if err := q.Lock(ctx, "users", tina.UserID); err != nil {
-				return err
-			}
-			go func() {
-				_, err := e.signInWith(ctx, e.provider, oauthIdentity{Subject: "1"}, "", "", "")
-				result <- err
-			}()
-			if err := e.someoneWaits(ctx, result); err != nil {
-				return err
-			}
-			return q.Exec(ctx, `DELETE FROM identities WHERE user_id = ?`, tina.UserID)
-		}))
-		e.refused(<-result, "not_linked")
 	})
 }
 
