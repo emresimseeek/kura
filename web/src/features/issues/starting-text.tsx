@@ -178,15 +178,18 @@ export function TextOffer({
   const { text, no, yes } = offer;
   return (
     <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <p className="mr-auto min-w-0 text-muted-foreground">{text}</p>
-      <Button type="button" variant="ghost" size="sm" onClick={no[1]}>
-        {no[0]}
-      </Button>
-      {yes && (
-        <Button type="button" variant="outline" size="sm" onClick={yes[1]}>
-          {yes[0]}
+      <p className="min-w-0 text-muted-foreground">{text}</p>
+      {/* The answers stay together where they need a line of their own. */}
+      <div className="ml-auto flex gap-2">
+        <Button type="button" variant="ghost" size="sm" onClick={no[1]}>
+          {no[0]}
         </Button>
-      )}
+        {yes && (
+          <Button type="button" variant="outline" size="sm" onClick={yes[1]}>
+            {yes[0]}
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
