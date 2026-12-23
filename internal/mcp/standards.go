@@ -374,12 +374,36 @@ type pageTemplate struct {
 	Sections  []sectionView `json:"sections"`
 }
 
+// taskTemplate is what create_task can start from. Subtasks are the titles of all tasks that
+// it makes below the first one.
+type taskTemplate struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`
+	Title    string   `json:"title"`
+	Subtasks []string `json:"subtasks,omitempty"`
+}
+
+func (c *call) taskTemplates(ctx context.Context, p service.Project, typeID string) ([]taskTemplate, error) {
+	all, err := c.s.IssueTemplates(ctx, c.a, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := []taskTemplate{}
+	for _, t := range all {
+		i := slices.IndexFunc(p.Types, func(o service.IssueType) bool { return o.ID == t.TypeID })
+		if i >= 0 && (typeID == "" || typeID == t.TypeID) {
+			out = append(out, taskTemplate{t.Name, p.Types[i].Name, t.Title, t.SubIssues})
+		}
+	}
+	return out, nil
+}
+
 func (t *toolset) standards() {
 	type ask struct {
 		inProject
 		Type string `json:"type,omitempty" jsonschema:"name or ID; all types when not given"`
 	}
-	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the starting text, sections with guidance, required fields, what is asked before_done, page templates. Read it before you write one. With enabled false it is only a suggestion. Tasks older than for_tasks_created_from are not checked; do not fill them in unasked.",
+	add(t, "get_project_standards", reads, "What a complete task or page of a project has: the starting text, sections with guidance, required fields, what is asked before_done, task and page templates. Read it before you write one. With enabled false it is only a suggestion. Tasks older than for_tasks_created_from are not checked; do not fill them in unasked.",
 		func(ctx context.Context, c *call, in ask) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {
@@ -438,7 +462,11 @@ func (t *toolset) standards() {
 				}
 				pages = append(pages, v)
 			}
-			return map[string]any{"enabled": checked(p), "standards": standards, "page_templates": pages}, nil
+			tasks, err := c.taskTemplates(ctx, p, only)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"enabled": checked(p), "standards": standards, "task_templates": tasks, "page_templates": pages}, nil
 		})
 
 	type save struct {

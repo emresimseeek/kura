@@ -256,7 +256,8 @@ func with(base, more obj) obj {
 
 func (c *client) issue(t *testing.T, project obj, more obj) obj {
 	t.Helper()
-	return c.object(t, "POST", "/projects/"+str(project, "id")+"/issues", with(obj{"title": "Made-up issue"}, more), "IssueDetail")
+	return c.object(t, "POST", "/projects/"+str(project, "id")+"/issues", with(obj{"title": "Made-up issue"}, more),
+		"IssueDetail & {sub_issues: {id, key, title, status_id}[], left_out: LeftOut[]}")
 }
 
 func (c *client) page(t *testing.T, project obj, more obj) obj {

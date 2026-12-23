@@ -8,17 +8,76 @@ import (
 )
 
 type pageNode struct {
-	ID         string `json:"id"`
-	ParentID   string `json:"parent_page_id,omitempty"`
-	Title      string `json:"title"`
-	State      string `json:"state"`
-	UpdatedAt  string `json:"updated_at"`
-	ArchivedAt string `json:"archived_at,omitempty"`
-	Missing    []gap  `json:"missing,omitempty"`
+	// Note is there when somebody reads a page that another one replaces, and comes first.
+	Note       string        `json:"note,omitempty"`
+	ID         string        `json:"id"`
+	ParentID   string        `json:"parent_page_id,omitempty"`
+	Title      string        `json:"title"`
+	State      string        `json:"state"`
+	Confirmed  *confirmation `json:"confirmed,omitempty"`
+	ReplacedBy *replacement  `json:"replaced_by,omitempty"`
+	UpdatedAt  string        `json:"updated_at"`
+	ArchivedAt string        `json:"archived_at,omitempty"`
+	Missing    []gap         `json:"missing,omitempty"`
 }
 
-func nodeView(p service.PageNode) pageNode {
-	return pageNode{p.ID, deref(p.ParentID), p.Title, p.State, at(p.UpdatedAt), atPtr(p.ArchivedAt), sectionGaps(p.StandardMissing)}
+// confirmation says which person called a page right.
+type confirmation struct {
+	By string `json:"by,omitempty"`
+	At string `json:"at"`
+	// Changed says that the title or text is another one by now.
+	Changed bool `json:"changed"`
+}
+
+// replacement is the page to read instead. It is empty when the caller cannot read that one.
+type replacement struct {
+	ID    string `json:"id,omitempty"`
+	Title string `json:"title,omitempty"`
+}
+
+func confirmationView(people map[string]string, c *service.Confirmation) *confirmation {
+	if c == nil {
+		return nil
+	}
+	return &confirmation{people[deref(c.By)], at(c.At), c.Changed}
+}
+
+func replacementView(r *service.Replacement) *replacement {
+	if r == nil {
+		return nil
+	}
+	return &replacement{deref(r.ID), deref(r.Title)}
+}
+
+// readInstead is what somebody learns first who reads a page that was replaced.
+func readInstead(r *service.Replacement) string {
+	switch {
+	case r == nil:
+		return ""
+	case r.ID == nil:
+		return "This page was replaced by one that you cannot read. Do not rely on it, ask a person."
+	}
+	return "This page was replaced. Read " + *r.ID + " instead."
+}
+
+func nodeView(people map[string]string, p service.PageNode) pageNode {
+	return pageNode{"", p.ID, deref(p.ParentID), p.Title, p.State, confirmationView(people, p.Confirmed), replacementView(p.ReplacedBy),
+		at(p.UpdatedAt), atPtr(p.ArchivedAt), sectionGaps(p.StandardMissing)}
+}
+
+// nodeOf is nodeView for a single page, which looks for names only when one is needed.
+func (c *call) nodeOf(ctx context.Context, p service.PageNode) (pageNode, error) {
+	var people map[string]string
+	if p.Confirmed != nil {
+		sp, err := c.space(ctx, p.SpaceID)
+		if err != nil {
+			return pageNode{}, err
+		}
+		if people, err = c.people(ctx, sp.WorkspaceID); err != nil {
+			return pageNode{}, err
+		}
+	}
+	return nodeView(people, p), nil
 }
 
 type pageDetail struct {
@@ -98,8 +157,9 @@ func (c *call) page(ctx context.Context, p service.PageDetail) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := pageDetail{pageNode: nodeView(p.PageNode), SpaceID: p.SpaceID, Body: p.Body, Revision: p.Revision, CreatedAt: at(p.CreatedAt),
+	out := pageDetail{pageNode: nodeView(people, p.PageNode), SpaceID: p.SpaceID, Body: p.Body, Revision: p.Revision, CreatedAt: at(p.CreatedAt),
 		UpdatedBy: credited(people, p.UpdatedBy, p.Imported)}
+	out.Note = readInstead(p.ReplacedBy)
 	if len(p.LabelIDs) > 0 {
 		labels, err := c.labels(ctx, sp.WorkspaceID)
 		if err != nil {
@@ -133,8 +193,9 @@ type partOfPage struct {
 }
 
 // written answers a write with the page without its text, which the caller has.
-func written(p service.PageDetail) partOfPage {
-	return partOfPage{pageNode: nodeView(p.PageNode), SpaceID: p.SpaceID, Revision: p.Revision}
+func (c *call) written(ctx context.Context, p service.PageDetail) (partOfPage, error) {
+	node, err := c.nodeOf(ctx, p.PageNode)
+	return partOfPage{pageNode: node, SpaceID: p.SpaceID, Revision: p.Revision}, err
 }
 
 // textParts change a part of a text. Tools that take the whole text embed them.
@@ -207,9 +268,13 @@ func (t *toolset) pages() {
 				if err != nil {
 					return nil, err
 				}
+				people, err := c.people(ctx, sp.WorkspaceID)
+				if err != nil {
+					return nil, err
+				}
 				w := wiki{sp.ID, sp.Name, deref(sp.ProjectID), []pageNode{}}
 				for _, p := range pages {
-					w.Pages = append(w.Pages, nodeView(p))
+					w.Pages = append(w.Pages, nodeView(people, p))
 				}
 				out = append(out, w)
 			}
@@ -229,7 +294,11 @@ func (t *toolset) pages() {
 			if !in.Outline && in.Section == "" {
 				return c.page(ctx, p)
 			}
-			part := written(p)
+			part, err := c.written(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			part.Note = readInstead(p.ReplacedBy)
 			if in.Outline {
 				part.Outline = p.Outline()
 			}
@@ -276,7 +345,7 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			return written(p), nil
+			return c.written(ctx, p)
 		})
 
 	type update struct {
@@ -288,11 +357,12 @@ func (t *toolset) pages() {
 		Labels   *[]string `json:"labels,omitempty" jsonschema:"names or IDs; replaces the whole set"`
 		Revision *int64    `json:"revision,omitempty" jsonschema:"the one you read; protects changes of others to title and body"`
 		Note     *string   `json:"note,omitempty" jsonschema:"what changed in this version"`
+		Replaced *string   `json:"replaced_by,omitempty" jsonschema:"ID of the page to read instead; empty clears"`
 		textParts
 	}
 	add(t, "update_page", changes, "Change a wiki page, also to keep it true after your work. Read it first and send its revision. Send edits or a section for a part of the text, body only for all of it.",
 		func(ctx context.Context, c *call, in update) (any, error) {
-			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note, Parts: in.change()}
+			input := service.PageInput{Title: in.Title, Body: in.Body, State: in.State, Archived: in.Archived, Revision: in.Revision, Note: in.Note, Parts: in.change(), ReplacedBy: in.Replaced}
 			if in.Labels != nil {
 				p, err := c.s.Page(ctx, c.a, in.PageID)
 				if err != nil {
@@ -312,7 +382,7 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			return written(p), nil
+			return c.written(ctx, p)
 		})
 
 	type move struct {
@@ -327,7 +397,7 @@ func (t *toolset) pages() {
 			if err != nil {
 				return nil, err
 			}
-			return nodeView(p), nil
+			return c.nodeOf(ctx, p)
 		})
 
 	type linkPage struct {

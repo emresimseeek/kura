@@ -116,6 +116,8 @@ type PageRef struct {
 	Title   string `db:"title" json:"title"`
 	SpaceID string `db:"space_id" json:"space_id"`
 	Origin  string `db:"origin" json:"origin" enum:"mention,manual,created_from"`
+	// ReplacedBy is only for the tools, whose answer can have the text of the page too.
+	ReplacedBy *Replacement `db:"-" json:"-"`
 }
 
 // shared checks access to what belongs to a workspace but to no project: its
@@ -260,10 +262,27 @@ func (s *Service) issuePages(ctx context.Context, q *store.Q, a Actor, issueID s
 	if a.limited() {
 		f.in("sp.project_id", a.Projects)
 	}
-	var out []PageRef
-	err := q.Select(ctx, &out, `SELECT pg.id, pg.title, pg.space_id, pi.origin FROM page_issues pi JOIN pages pg ON pg.id = pi.page_id `+pageJoins+
-		` WHERE `+f.String()+` ORDER BY pg.title, pg.id`, f.args...)
-	return orEmpty(out), err
+	var found []struct {
+		PageRef
+		ReplacedByID *string `db:"replaced_by"`
+	}
+	if err := q.Select(ctx, &found, `SELECT pg.id, pg.title, pg.space_id, pg.replaced_by, pi.origin FROM page_issues pi JOIN pages pg ON pg.id = pi.page_id `+pageJoins+
+		` WHERE `+f.String()+` ORDER BY pg.title, pg.id`, f.args...); err != nil {
+		return nil, err
+	}
+	nodes := make([]PageNode, len(found))
+	for i, p := range found {
+		nodes[i].ReplacedByID = p.ReplacedByID
+	}
+	if err := s.pageStates(ctx, q, a, nodesOf(nodes)...); err != nil {
+		return nil, err
+	}
+	out := make([]PageRef, len(found))
+	for i, p := range found {
+		out[i] = p.PageRef
+		out[i].ReplacedBy = nodes[i].ReplacedBy
+	}
+	return out, nil
 }
 
 // Reading

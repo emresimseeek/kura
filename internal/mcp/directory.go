@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"math"
+	"slices"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -59,6 +61,7 @@ type projectDetail struct {
 	// Transitions are there when the project does not allow every change.
 	Transitions []transition `json:"transitions,omitempty"`
 	Types       []named      `json:"types"`
+	UsualTime   []usualTime  `json:"usual_time,omitempty"`
 	Fields      []named      `json:"custom_fields,omitempty"`
 	Members     []named      `json:"members,omitempty"`
 	Sprints     []sprint     `json:"sprints,omitempty"`
@@ -66,6 +69,14 @@ type projectDetail struct {
 	ReleaseAuto bool         `json:"release_auto,omitempty"`
 	LinkingCode string       `json:"linking_code,omitempty"`
 	SpaceID     string       `json:"wiki_space_id"`
+}
+
+// usualTime is the middle time from start to done of the tasks of a type that were finished
+// lately. A type with less than five of them has none.
+type usualTime struct {
+	Type   string  `json:"type"`
+	Hours  float64 `json:"hours"`
+	Issues int     `json:"tasks"`
 }
 
 // rules are the only text in an answer that an agent has to follow. No key can
@@ -125,6 +136,15 @@ func (c *call) projectDetail(ctx context.Context, d service.ProjectDetail) (any,
 			}
 		}
 		out.Types = append(out.Types, v)
+	}
+	times, err := c.s.UsualTimes(ctx, c.a, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, u := range times {
+		if i := slices.IndexFunc(d.Types, func(t service.IssueType) bool { return t.ID == u.TypeID }); i >= 0 {
+			out.UsualTime = append(out.UsualTime, usualTime{d.Types[i].Name, math.Round(float64(u.Seconds)/36) / 100, u.Issues})
+		}
 	}
 	for _, f := range d.Fields {
 		v := named{ID: f.ID, Name: f.Name, Type: f.Type, Required: f.Required}
@@ -257,7 +277,7 @@ func (t *toolset) directory() {
 		Project   string `json:"project" jsonschema:"key, name or ID"`
 		Workspace string `json:"workspace,omitempty"`
 	}
-	add(t, "get_project", reads, "Read how a project works before you write to it: its text for agents, statuses, transitions, types with what a new task must have, custom fields, members, open sprints and planned releases.",
+	add(t, "get_project", reads, "Read how a project works before you write to it: its text for agents, statuses, transitions, types with what a new task must have, how long tasks usually take, custom fields, members, open sprints and planned releases.",
 		func(ctx context.Context, c *call, in get) (any, error) {
 			p, err := c.project(ctx, in.Project, in.Workspace)
 			if err != nil {

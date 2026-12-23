@@ -75,6 +75,13 @@ All notable changes are listed here. The format follows
   share menu.
 - A new project can copy the settings of another one: statuses, types, fields, standards, templates, the text for agents and
   the switches.
+- Agents can start a task from a template of the project with `template` of `create_task`, and `get_project_standards` lists them.
+- Agents see in `get_page`, `list_pages` and `search` who confirmed a page and which one replaces it, and are told so before they read a
+  replaced one. With `replaced_by` of `update_page` they can name the new page themselves.
+- `get_project` tells agents how long tasks of each type usually take, so that they can choose honest dates. `list_tasks` finds tasks by the
+  day they were created or finished and by who reported them.
+- The JSON export of a project has its issue templates, and says which pages were confirmed and replaced. An import brings the templates
+  and replaced pages along, but no confirmation.
 
 ### Changed
 

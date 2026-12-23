@@ -498,14 +498,22 @@ func (t *toolset) discussion() {
 				TaskID    string `json:"task_id,omitempty"`
 				PageID    string `json:"page_id,omitempty"`
 				ProjectID string `json:"project_id,omitempty"`
-				Passage   string `json:"passage,omitempty"`
+				// Those of a page. Pages that were replaced come after all others.
+				Confirmed  *confirmation `json:"confirmed,omitempty"`
+				ReplacedBy *replacement  `json:"replaced_by,omitempty"`
+				Passage    string        `json:"passage,omitempty"`
+			}
+			people, err := c.people(ctx, workspaceID)
+			if err != nil {
+				return nil, err
 			}
 			out := []hit{}
 			for _, h := range hits {
 				if h.Kind == "issue" {
 					h.Kind = "task"
 				}
-				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID), marked(h.Passage)})
+				out = append(out, hit{h.Kind, h.ID, h.Title, h.Key, deref(h.IssueID), deref(h.PageID), deref(h.ProjectID),
+					confirmationView(people, h.Confirmed), replacementView(h.ReplacedBy), marked(h.Passage)})
 			}
 			return map[string]any{"results": out}, nil
 		})

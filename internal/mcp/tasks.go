@@ -124,9 +124,10 @@ type relation struct {
 }
 
 type pageRef struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Body  string `json:"body,omitempty"`
+	ID         string       `json:"id"`
+	Title      string       `json:"title"`
+	ReplacedBy *replacement `json:"replaced_by,omitempty"`
+	Body       string       `json:"body,omitempty"`
 }
 
 // file is an attachment. Its URL is also what get_file takes.
@@ -223,7 +224,10 @@ type saved struct {
 	TakenFrom string `json:"taken_from,omitempty"`
 	// Similar are open tasks that may say the same as a new one.
 	Similar []similarTask `json:"similar,omitempty"`
-	Next    string        `json:"next,omitempty"`
+	// Subtasks came from a template, and LeftOut is what it had and is gone.
+	Subtasks []madeTask        `json:"subtasks,omitempty"`
+	LeftOut  []service.LeftOut `json:"left_out,omitempty"`
+	Next     string            `json:"next,omitempty"`
 }
 
 type similarTask struct {
@@ -336,7 +340,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		return nil, err
 	}
 	for _, pg := range d.Pages {
-		out.Pages = append(out.Pages, pageRef{ID: pg.ID, Title: pg.Title})
+		out.Pages = append(out.Pages, pageRef{ID: pg.ID, Title: pg.Title, ReplacedBy: replacementView(pg.ReplacedBy)})
 	}
 	for _, u := range d.URLs {
 		out.URLs = append(out.URLs, linkView(u))
@@ -369,8 +373,9 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 
 // TaskRef names a task in the input of a tool.
 type TaskRef struct {
-	TaskID    string `json:"task_id" jsonschema:"key or ID"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"for an ambiguous key"`
+	TaskID string `json:"task_id" jsonschema:"key or ID"`
+	// Workspace is for a key that several have. The refusal of such a key asks for it.
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // task loads the task that ref names and settles which workspace keys mean.
@@ -561,6 +566,7 @@ type listTasks struct {
 	Type      string `json:"type,omitempty" jsonschema:"name or ID"`
 	Priority  string `json:"priority,omitempty" jsonschema:"none, low, medium, high or urgent"`
 	Assignee  string `json:"assignee,omitempty" jsonschema:"name, email, ID, me or none"`
+	Reporter  string `json:"reporter,omitempty" jsonschema:"as assignee"`
 	Label     string `json:"label,omitempty" jsonschema:"name or ID"`
 	Sprint    string `json:"sprint,omitempty" jsonschema:"active, none, or with a project a name or ID"`
 	Release   string `json:"release,omitempty" jsonschema:"none, or with a project a name or ID"`
@@ -571,6 +577,9 @@ type listTasks struct {
 	StartFrom string `json:"start_from,omitempty"`
 	StartTo   string `json:"start_to,omitempty"`
 	NoStart   bool   `json:"no_start_date,omitempty"`
+	Created   string `json:"created_from,omitempty" jsonschema:"YYYY-MM-DD"`
+	DoneFrom  string `json:"finished_from,omitempty"`
+	DoneTo    string `json:"finished_to,omitempty"`
 	Updated   string `json:"updated_since,omitempty" jsonschema:"time such as 2026-01-31T14:00:00Z"`
 	Missing   bool   `json:"incomplete,omitempty" jsonschema:"only tasks that lack what their project asks for"`
 	Ready     bool   `json:"ready,omitempty" jsonschema:"only what claim_task can take: planned, complete, not blocked, nobody on it"`
@@ -653,7 +662,7 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 		value string
 		into  *string
 	}{{in.Query, &f.Q}, {in.DueFrom, &f.DueFrom}, {in.DueTo, &f.DueTo}, {in.StartFrom, &f.StartFrom}, {in.StartTo, &f.StartTo},
-		{in.Sort, &f.Sort}, {in.Order, &f.Order}} {
+		{in.Created, &f.CreatedFrom}, {in.DoneFrom, &f.FinishedFrom}, {in.DoneTo, &f.FinishedTo}, {in.Sort, &f.Sort}, {in.Order, &f.Order}} {
 		if v.value != "" {
 			*v.into = v.value
 		}
@@ -695,15 +704,18 @@ func (c *call) listTasks(ctx context.Context, in listTasks) (any, error) {
 			return nil, err
 		}
 	}
-	if in.Assignee != "" {
-		id, err := c.person(ctx, workspaceID, in.Assignee)
+	for _, v := range []struct {
+		value string
+		into  *[]string
+	}{{in.Assignee, &f.AssigneeID}, {in.Reporter, &f.ReporterID}} {
+		if v.value == "" {
+			continue
+		}
+		id, err := c.person(ctx, workspaceID, v.value)
 		if err != nil {
 			return nil, err
 		}
-		if id == "" {
-			id = "none"
-		}
-		f.AssigneeID = []string{id}
+		*v.into = []string{cmp.Or(id, "none")}
 	}
 	if in.Label != "" {
 		if f.LabelID, err = c.labelIDs(ctx, workspaceID, []string{in.Label}); err != nil {
@@ -864,6 +876,7 @@ func (t *toolset) tasks() {
 		Workspace string `json:"workspace,omitempty"`
 		Title     string `json:"title"`
 		PageID    string `json:"page_id,omitempty" jsonschema:"wiki page it comes from"`
+		Template  string `json:"template,omitempty" jsonschema:"task template, name or ID from get_project_standards; fills what you leave out and makes its subtasks"`
 		taskFields
 		Plan []map[string]any `json:"plan,omitempty" jsonschema:"up to 50 more tasks below this one, made all or none. Each has the inputs here but project, and ref (your name for it), parent (ref of one above, key or none; default this task), blocked_by (refs or keys)"`
 	}
@@ -876,18 +889,35 @@ func (t *toolset) tasks() {
 			c.a.WorkspaceID = p.WorkspaceID
 			input, err := c.input(ctx, p, in.taskFields)
 			input.Title, input.PageID = &in.Title, &in.PageID
+			var templateID string
+			if in.Template != "" {
+				if len(in.Plan) > 0 {
+					return nil, refuse("Give template or plan, not both. A template makes its own subtasks")
+				}
+				if failure(err) != nil {
+					return nil, err
+				}
+				var wrong error
+				if templateID, wrong = c.taskTemplate(ctx, p, in.Template); failure(wrong) != nil {
+					return nil, wrong
+				}
+				err = together(slices.DeleteFunc([]error{err, wrong}, func(err error) bool { return err == nil }))
+			}
 			if len(in.Plan) > 0 {
 				return c.createPlan(ctx, p, input, err, in.Plan)
 			}
 			if err != nil {
 				return nil, err
 			}
-			d, err := c.s.CreateIssue(ctx, c.a, p.ID, input)
+			d, err := c.s.CreateIssueFrom(ctx, c.a, p.ID, service.NewIssueInput{IssueInput: input, Template: templateID})
 			if err != nil {
 				return nil, err
 			}
 			out, err := c.saved(ctx, d.Issue, d.ReleaseIDs)
 			if err != nil {
+				return nil, err
+			}
+			if err := c.fromTemplate(ctx, p, &out, d); err != nil {
 				return nil, err
 			}
 			if out.Similar = c.similar(ctx, p, d.Issue); len(out.Similar) > 0 {

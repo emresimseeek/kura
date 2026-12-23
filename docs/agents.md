@@ -124,6 +124,7 @@ change came through MCP.
 - `create_task` names open tasks that may say the same as the new one in `similar`. The task is created all the
   same. `create_task_relation` with `duplicates` links the two and finishes the duplicate in one step.
 - `create_task` with `plan` makes a task and up to 50 more that belong to it in one call, see "A whole plan at once".
+- `create_task` with `template` starts from a template that people saved in the project, see "Templates for tasks".
 - `list_activity` with `since`, a date or a time up to 31 days ago, answers with a report instead of the history: for each project
   what waits for review, what is stuck and why, what was finished and what is new, with the last comment, and the
   releases that came out. People see the same in Activity. It holds up to `limit` tasks, but `counts` are whole.
@@ -133,7 +134,8 @@ change came through MCP.
   `project`. The answer has what `get_task` gives with every `include`. `list_tasks` with `ready`
   shows what can be taken, and with `blocked` what waits for another task.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
-  `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`.
+  `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`. With `created_from`, `finished_from`,
+  `finished_to` and `reporter` it says what is new, what was finished and what somebody asked for.
   `filter` starts from a filter that somebody saved in the web app.
 - `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
   a backslash. Often that is enough
@@ -262,6 +264,8 @@ A program that starts agents can put the address of the session there with `PATC
   `start_date` and `due_date` in `required_fields` of the type. Choose them honestly: the
   start is the day work can begin, the due date is that day plus a real
   estimate. Both days count. When the plan changes, move the dates instead of letting them pass.
+  `usual_time` in `get_project` says for each type how many hours such tasks took lately, from start to done, once at least five
+  of them are finished. Estimate from that and not from what such work takes elsewhere.
 - `list_tasks` with yourself as assignee has a `note` when some of your open tasks lack dates.
 - `missing` in an answer names what the project still asks for, and `next` says how to add it.
 
@@ -288,6 +292,18 @@ An epic with its tasks, their subtasks and what blocks what goes into one `creat
   `already_created`, as long as the main one is not finished. A call with one other word is a new plan.
 - People who get several of the tasks hear of it once.
 
+**Templates for tasks**
+
+People save issues that they need again and again as templates, with all that stands below them. `task_templates` in
+`get_project_standards` lists those of a project: the name, the type, the title and the titles of the subtasks. `create_task` with the name as
+`template` fills what the call leaves out, and makes the subtasks in the same step, all or none.
+
+- What you give wins, also when it is empty. The title is always yours.
+- `subtasks` in the answer has their keys, and `missing` what each still lacks. Such a one waits in the backlog, without an agent.
+- `left_out` names what the template had and what is gone since, such as a label or a person without access.
+- Kura uses a template only when you name it. The default one of a project is for the form in the web app.
+- `template` and `plan` do not go together.
+
 **Pages or comments**
 
 Write a page when somebody will need it after the task is closed, and ask first whether a page
@@ -310,6 +326,19 @@ a heading on two levels. Headings with the same text on one level are named by t
 A section in a folded part ends with that part, and one that begins before a folded part has all of it.
 When nothing or more than one place fits, the call is refused, says how many there are and which
 headings are near, and changes nothing.
+
+**Pages that hold, and pages that were replaced**
+
+Pages in `get_page`, `list_pages` and `search` say how far you can rely on them:
+
+- `confirmed` has the person who read the page and called it right, and when. `changed` is true once its title or text is another one: then look at what
+  changed since, with `list_page_versions`. Only people can confirm, no key and no agent. A page without it is not wrong, only nobody
+  has said so.
+- `replaced_by` names the page to read instead, and `get_page` says so before anything else. Go there, and do not work from the old
+  one. It is empty when you cannot read the new page. In `search` such pages come last.
+
+When you write a page that takes the place of another, set `replaced_by` of the old one with `update_page`, so that nobody
+follows it any more. The new page has to be published and in the same workspace. An empty value takes that back.
 
 **Releases**
 

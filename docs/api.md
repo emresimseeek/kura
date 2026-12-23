@@ -1480,7 +1480,7 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   project. `limit` is at most 200, the order is `rank`, and other parameters are ignored. A
   project that is not `public`, or is archived, answers 404.
 - JSON: `{format: "kura", version: 1, project, statuses, types, transitions, fields, labels, sprints,
-  releases, people: [{id, name, email}], issues, links, comments, time_entries, handovers, questions, pages, templates}`,
+  releases, people: [{id, name, email}], issues, links, comments, time_entries, handovers, questions, pages, templates, issue_templates}`,
   with the shapes in this document. Importing needs the right to create projects and always
   makes a new project with new IDs; IDs in the file only connect its rows. Issue numbers and
   dates are kept. A taken key answers 409 `exists`; send `key` as a form field to change it.
@@ -1496,6 +1496,12 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   project's own ones. It also carries `parent_done`, `archive_after_days` and `sprints_auto`. `templates` are those of the project; `template_id` of a page is `null` when its
   template is not among them. A file without these is still accepted. API keys cannot set standards:
   the switches, own standards and required sections in their file are left out, and `failed` says so.
+- `issue_templates: [{id, name, issue, sub_issues, is_default, rank, created_at, updated_at}]` are the issue templates of the project. `issue` and each
+  of `sub_issues` are `{title, description?, type: {id, name, level}, priority, assignee?: {id, name}, labels?: [{id, name}], estimate?, fields?: [{id, name,
+  value}], outside?, above?}`, where `above` is the place in `sub_issues`, from 1, of the one it stands below. What such an ID names and is not in the file
+  arrives as something that is gone, so using the template names it in `left_out`. With an API key none becomes the default, and `failed` says so.
+- A page has `replaced_by`, the ID of another one in the file, otherwise `null`. Its `confirmed` is a Confirmation or `null`, only for the
+  reader: an import leaves it out, because nobody confirmed the page there. Reminders are in no file.
 - `handovers: [{id, issue_id, author_id, imported_name, done, not_done, location, watch_out, created_at}]` are the
   handover notes of the issues, and `questions: [{id, issue_id, kind, asked_by, imported_name, body, explanation,
   options: string[], state, answer, approved, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
@@ -1714,6 +1720,9 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `create_task` takes `plan`, a list of up to 50 more tasks: the inputs of `create_task` without `project` and `workspace`, and `ref`, `parent` and `blocked_by` as in
   `/projects/{id}/issues/plan`. An input that does not exist is refused too. It then answers `{already_created?, tasks: [{ref?, key, title,
   status, missing?}], next?}`, the main one first and without `similar`.
+- `create_task` takes `template`, the name or ID of one of `task_templates`. What the call gives wins. It cannot go together with `plan`. The answer has
+  `subtasks: [{key, title, status, missing?}]` when the template makes some, and `left_out: [{field, name}]` as the API has it. No other tool
+  makes or changes these templates.
 - `list_activity` with `since`, a date (from its beginning where the user lives, for an agent its owner) or a time, answers with the report of the workspace: `{since, until, projects:
   [{project, released?: string[], counts, groups: {review?, stuck?, finished?, new?}}], cut?}`, each task as `{key, title, status, assignee?, reason?,
   by?, at, from?, last_comment?: {by?, at, text, from?}}`. `limit` counts the tasks of all groups, and `cut` says when some are left out.
@@ -1726,13 +1735,14 @@ follow the rules of this document and call the same services. `task_id` takes an
   one is there all the same. `create_task_relation` with `duplicates` finishes `task_id`, and with `duplicated_by` the target.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
-- `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,
-  `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
+- `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`, `created_from`, `finished_from`,
+  `finished_to` (days, included), `reporter`, `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
   `list_notifications` takes `kind`: assigned, mentioned, commented, status or due. An item of the kind `repository.moved`
   has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
-  `required_sections`, `required_fields` and `before_done` for each type.
+  `required_sections`, `required_fields` and `before_done` for each type. `usual_time: [{type, hours, tasks}]` is the middle time from
+  start to done, for each type with at least 5 among the last 200 tasks that were finished within 12 weeks.
 - `whoami` has `today`, the date in the time zone of the user, and for an agent in that of its owner.
 - `update_task_status` takes `start_date` and `due_date` too, because work cannot begin or end without them where a
   project asks for dates.
@@ -1767,6 +1777,9 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `claim_task` answers `{task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
   `include`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
+- Pages in answers, also those of `search`, have `confirmed: {by?, at, changed}` when a person confirmed them, and `replaced_by: {id, title}` when
+  another page took their place, or `{}` when the caller cannot read that one. The `pages` of a task have only `replaced_by`. `get_page` then begins with a `note`
+  that says so. `update_page` takes `replaced_by`, an ID, and empty clears it. No tool confirms a page.
 - `get_page` takes `outline` and `section` (a heading, or its address such as `#setup-1`). It then answers the page without its text, but with
   `outline: string[]`, the headings with their marks, or `section: {heading, text}`.
 - `update_page` takes one of `body`, `edits: {old, new}[]` (at most 100) and `section: {heading, text}`, and
@@ -1777,7 +1790,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   but `start_date` and `due_date` is required. `dates_for_tasks_created_from` is there when the dates hold from
   another time than the rest.
 - `get_project_standards` answers `{enabled, standards: [{type, body, sections: [{heading, required,
-  guidance}], required_fields, before_done?}], page_templates: [{id, name, body, sections}]}`. `before_done` has a sentence for
+  guidance}], required_fields, before_done?}], task_templates: [{name, type, title, subtasks?: string[]}],
+  page_templates: [{id, name, body, sections}]}`. `before_done` has a sentence for
   each rule before done, while standards are on. `required_fields` and
   `missing` use the input names of the tools: `assignee`, `priority`, `due_date`, `start_date`, `estimate`,
   `labels`, or the name of a custom field, which is set through `custom_fields`. `missing` is
@@ -1816,6 +1830,10 @@ What has no tool, and why:
 | `/admin/*`, `/auth/*`, `/setup`, `/invitations/*`, `/live`, everything of `/me/*` but the account and the inbox, making workspaces and agents | Need a browser session |
 | Settings, members, invitations and standards of a workspace; settings, members, statuses, types, transitions, fields and standards of a project; moving and deleting a project; permanent deletion | Need manage, which keys never have. `get_project` and `get_project_standards` read them |
 | Approving an agent or its plan, sending a plan back, stopping an agent, asking it again, taking an issue back | The decision of a person. An agent gives its own back with `update_task` |
+| Confirming a page | Only a person says that a page is right. Pages in answers have `confirmed` |
+| Reminders | They are private to a person, so no key sees them |
+| `/projects/{id}/flow` | `get_project` has the usual time of each type. For the rest a key can use the API |
+| Saving, renaming and deleting issue templates | People decide what others start from. `create_task` uses them, and a key can use the API |
 | Undo | It is for the last change in the browser. A tool can set the value itself |
 | Runs, the address of a session | People look at them. A program that starts agents can use the API |
 | What a project does by itself: finishing a parent, archiving, starting the next sprint | Settings of the project, so they need manage |

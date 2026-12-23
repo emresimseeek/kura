@@ -60,13 +60,11 @@ func (c *call) createPlan(ctx context.Context, p service.Project, main service.I
 	}
 	out, short := madePlan{AlreadyCreated: made.AlreadyCreated}, false
 	for _, is := range made.Issues {
-		t := madeTask{Ref: is.Ref, Key: is.Key, Title: is.Title}
-		if i := slices.IndexFunc(p.Statuses, func(s service.Status) bool { return s.ID == is.StatusID }); i >= 0 {
-			t.Status = p.Statuses[i].Name
-		}
-		if t.Missing, err = c.gaps(ctx, p.ID, is.StandardMissing); err != nil {
+		t, err := c.madeTask(ctx, p, is.Key, is.Title, is.StatusID, is.StandardMissing)
+		if err != nil {
 			return nil, err
 		}
+		t.Ref = is.Ref
 		short = short || len(t.Missing) > 0
 		out.Tasks = append(out.Tasks, t)
 	}
@@ -74,9 +72,65 @@ func (c *call) createPlan(ctx context.Context, p service.Project, main service.I
 		out.Next = "The same call made these before, so nothing is new. Go on with them."
 	}
 	if short {
-		out.Next = strings.TrimSpace(out.Next + " Add what missing names with update_task, a section as a heading in description with your own text below it.")
+		out.Next = strings.TrimSpace(out.Next + addMissing)
 	}
 	return out, nil
+}
+
+// addMissing says what to do about several new tasks that are not complete.
+const addMissing = " Add what missing names with update_task, a section as a heading in description with your own text below it."
+
+func (c *call) madeTask(ctx context.Context, p service.Project, key, title, statusID string, missing []service.StandardMissing) (madeTask, error) {
+	t := madeTask{Key: key, Title: title}
+	if i := slices.IndexFunc(p.Statuses, func(s service.Status) bool { return s.ID == statusID }); i >= 0 {
+		t.Status = p.Statuses[i].Name
+	}
+	var err error
+	t.Missing, err = c.gaps(ctx, p.ID, missing)
+	return t, err
+}
+
+// taskTemplate finds a template for issues of the project by name or ID.
+func (c *call) taskTemplate(ctx context.Context, p service.Project, ref string) (string, error) {
+	all, err := c.s.IssueTemplates(ctx, c.a, p.ID)
+	if err != nil {
+		return "", err
+	}
+	t, err := pick("task template", ref, all, func(t service.IssueTemplate) (string, []string) { return t.ID, []string{t.Name} })
+	return t.ID, err
+}
+
+// fromTemplate adds what a template brought to the answer about the new task.
+func (c *call) fromTemplate(ctx context.Context, p service.Project, out *saved, made service.NewIssue) error {
+	if out.LeftOut = made.LeftOut; len(made.LeftOut) > 0 {
+		out.Next = strings.TrimSpace(out.Next + " What left_out names stood in the template, but is gone or no longer allowed. See whether something has to take its place.")
+	}
+	if len(made.SubIssues) == 0 {
+		return nil
+	}
+	keys := make([]string, len(made.SubIssues))
+	for i, is := range made.SubIssues {
+		keys[i] = is.Key
+	}
+	// They are there by now, so without this look they are still named.
+	list, _ := c.s.Issues(ctx, c.a, p.WorkspaceID, service.IssueFilter{ProjectID: []string{p.ID}, Key: keys})
+	short := false
+	for _, sub := range made.SubIssues {
+		var missing []service.StandardMissing
+		if i := slices.IndexFunc(list.Items, func(is service.Issue) bool { return is.ID == sub.ID }); i >= 0 {
+			missing = list.Items[i].StandardMissing
+		}
+		t, err := c.madeTask(ctx, p, sub.Key, sub.Title, sub.StatusID, missing)
+		if err != nil {
+			return err
+		}
+		short = short || len(t.Missing) > 0
+		out.Subtasks = append(out.Subtasks, t)
+	}
+	if short {
+		out.Next = strings.TrimSpace(out.Next + addMissing)
+	}
+	return nil
 }
 
 // planned reads one entry. What is wrong with it goes along as its problem.

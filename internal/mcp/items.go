@@ -261,7 +261,7 @@ func (t *toolset) items() {
 				if err != nil {
 					return nil, err
 				}
-				return written(p), nil
+				return c.written(ctx, p)
 			}
 			if in.Revision != nil {
 				return nil, refuse("Only pages have earlier versions. list_task_activity shows what changed on a task")
