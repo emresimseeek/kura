@@ -14,6 +14,7 @@ import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
 import { touchAnswerClass } from "../measures";
+import { type Edges, foldHeight } from "./fold";
 import { cardClass } from "./question";
 
 /** What an agent wants to do. It does not go on before a person approves it here. */
@@ -44,21 +45,43 @@ export function OpenPlan({
   );
 }
 
+/** The height in pixels of what is folded, where headings, tables or code are higher than lines. */
+const foldLimit = 384;
+
+/** Where the lines of text are, from the top of the box. */
+function linesOf(box: HTMLElement): Edges[] {
+  const { top } = box.getBoundingClientRect();
+  const texts = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  const lines: Edges[] = [];
+  while (texts.nextNode()) {
+    range.selectNodeContents(texts.currentNode);
+    for (const line of range.getClientRects()) {
+      lines.push({ top: line.top - top, bottom: line.bottom - top });
+    }
+  }
+  return lines;
+}
+
 /** Folded beyond twelve lines. */
 export function PlanText({ text, workspaceId }: { text: string; workspaceId: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [all, setAll] = useState(false);
   const [long, setLong] = useState(false);
+  const [height, setHeight] = useState(foldLimit);
   useEffect(() => {
     const element = box.current;
     if (!element || all) return;
     const isLong = () => element.scrollHeight > element.clientHeight + 1;
-    const measure = () => setLong(isLong());
+    const measure = () => {
+      setHeight(foldHeight(linesOf(element), foldLimit));
+      setLong(isLong());
+    };
     // A link in the folded part would have the focus where nobody sees it.
     const unfold = () => isLong() && setAll(true);
     // The width decides how many lines there are.
     const observer = new ResizeObserver(measure);
-    observer.observe(element);
+    for (const part of [element, ...element.children]) observer.observe(part);
     element.addEventListener("focusin", unfold);
     measure();
     return () => {
@@ -69,7 +92,11 @@ export function PlanText({ text, workspaceId }: { text: string; workspaceId: str
 
   return (
     <div className="grid max-w-[72ch] grid-cols-1 gap-1">
-      <div ref={box} className={cn(!all && "line-clamp-12 max-h-96")}>
+      <div
+        ref={box}
+        className={cn(!all && "line-clamp-12")}
+        style={{ maxHeight: all ? undefined : height }}
+      >
         <Markdown value={text} workspaceId={workspaceId} />
       </div>
       {long && (
@@ -121,7 +148,9 @@ export function PlanDecision({
           pending={approving}
           onClick={() => {
             onSend?.();
-            decide.mutate({ id, approve: true }, { onSuccess: () => setDraft(null) });
+            // Words in the open field go along. Folded away they were dropped.
+            const words = form && text.trim() ? text : undefined;
+            decide.mutate({ id, approve: true, text: words }, { onSuccess: () => setDraft(null) });
           }}
         >
           {t("issues.plan.approve")}

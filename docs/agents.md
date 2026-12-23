@@ -222,7 +222,7 @@ the task, read what you need, and hand in what you are going to do with `plan` o
 
 - `waiting`: a person has not decided yet. The issue shows the plan with "Approve" and "Send back". There is one open question
   or plan at a time, and `withdraw` takes it back.
-- `approved`: go on. It holds for this task for good, also for whoever takes it later.
+- `approved`: go on. It holds for this task for good, also for whoever takes it later. `answer` has what the person wrote with it, if anything.
 - `sent_back`: `answer` says what to change. Hand in another plan.
 
 Until a plan is approved, an agent can take the task, read, comment, ask and hand over. A move to a status that is done or
