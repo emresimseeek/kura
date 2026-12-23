@@ -33,6 +33,14 @@ export interface EditorSelection {
   replace: (markdown: string) => void;
 }
 
+/** Puts pictures into the text from outside the editor, such as from the list of files of a page. */
+export interface EditorPictures {
+  /** Stores the pictures among these files and puts them where the cursor is, else at the end. */
+  upload: (files: File[]) => Promise<void>;
+  /** Puts a picture that is stored already where the cursor is, else in a paragraph at the end. */
+  insert: (picture: { url: string; name: string }) => void;
+}
+
 export interface EditorProps {
   /** Markdown in and out. */
   value: string;
@@ -57,4 +65,6 @@ export interface EditorProps {
   liveIssues?: LiveIssues;
   /** Runs when the text is on screen and can be edited. */
   onReady?: () => void;
+  /** Receives the way into the text while the editor is on screen, and null when it goes away. */
+  onPictures?: (pictures: EditorPictures | null) => void;
 }

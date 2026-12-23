@@ -47,6 +47,7 @@ import { useDebounced } from "@/hooks/use-debounced";
 import { t } from "@/i18n";
 import { useUnsaved } from "@/lib/drafts";
 import { errorMessage } from "@/lib/errors";
+import { filesOutsideText } from "@/lib/files";
 import { formatBytes, formatNumber } from "@/lib/format";
 import type { Lookup } from "../lookup";
 import { openNewIssue } from "../new-issue";
@@ -413,6 +414,8 @@ export function useFilesPart({ issue, editable }: SectionProps): FilesPart {
   const [deleting, setDeleting] = useState<StoredFile | null>(null);
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  /** Files that the description shows or links to are not listed again. */
+  const files = filesOutsideText(issue.files, issue.description);
 
   const add = async (files: FileList | null) => {
     for (const file of files ?? []) {
@@ -464,7 +467,7 @@ export function useFilesPart({ issue, editable }: SectionProps): FilesPart {
       />
     </>
   );
-  if (issue.files.length === 0 && !over) {
+  if (files.length === 0 && !over) {
     const button = editable && (
       <AddButton pending={upload.isPending} onClick={choose}>
         {t("issues.files.add")}
@@ -475,7 +478,7 @@ export function useFilesPart({ issue, editable }: SectionProps): FilesPart {
   const section = (
     <Section
       title={t("issues.files.title")}
-      detail={issue.files.length > 0 ? formatNumber(issue.files.length) : undefined}
+      detail={files.length > 0 ? formatNumber(files.length) : undefined}
       actions={
         editable && (
           <IconButton label={t("issues.files.add")} pending={upload.isPending} onClick={choose}>
@@ -485,9 +488,9 @@ export function useFilesPart({ issue, editable }: SectionProps): FilesPart {
       }
     >
       {over && <p className="text-muted-foreground">{t("issues.files.drop")}</p>}
-      {issue.files.length > 0 && (
+      {files.length > 0 && (
         <ul>
-          {issue.files.map((file) => (
+          {files.map((file) => (
             <li key={file.id} className={innerRowClass}>
               {/* A picture and an icon take the same place. */}
               <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">

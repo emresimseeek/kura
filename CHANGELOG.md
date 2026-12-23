@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- A wiki page shows pictures added with "Add file" in its text, and lists only files that the text does not show or link to. In that list pictures appear as pictures and can be put into the text; an issue's list of files likewise leaves out the files its description shows or links to.
+
 ### Fixed
 
 - `kura usage antigravity` works on Windows. It could not open the conversation database there.
