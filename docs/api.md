@@ -837,7 +837,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     itself, such as with a merge, is not held back. What it does because of an agent is: `parent_done` after the last child that an agent finished.
 - `stop` makes the agent of an open issue `stopped`, in any state but `needs_approval`. It keeps the issue, its open question is closed, `agent.stopped`
   is written, and nothing wakes it. Every change of that account on the issue is then 409 `stopped`, except an update with nothing but
-  `handover`. `stop` of the issue says who did it, when, and whether a note has come since.
+  `handover`. So is what would change it from elsewhere: a transfer or deletion of its parent, a link from another issue or a page, and closing,
+  releasing or deleting the sprint or release that it would leave. `stop` of the issue says who did it, when, and whether a note has come since.
   - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key that is
     409 `stopped` too. What Kura does by itself, such as with a merge, is not held back, but `parent_done` leaves a stopped issue open.
   - An issue assigned to an agent whose work is paused is `stopped` at once, unless its owner has to approve first. That sends no

@@ -2356,6 +2356,9 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 	if err := q.Select(ctx, &ids, `SELECT id FROM issues WHERE `+f.String(), f.args...); err != nil {
 		return err
 	}
+	if err := heldBackOn(ctx, q, a, ids); err != nil {
+		return err
+	}
 	if err := q.Exec(ctx, `UPDATE issues SET deleted_at = ?, updated_at = ? WHERE `+f.String(), append([]any{value, now}, f.args...)...); err != nil {
 		return err
 	}

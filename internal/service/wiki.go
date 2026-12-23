@@ -1123,6 +1123,10 @@ func (s *Service) changePageIssue(ctx context.Context, a Actor, id, ref string, 
 		if acc.Project.WorkspaceID != sp.WorkspaceID {
 			return errNotFound
 		}
+		// The page is what one has to be able to write, but the issue shows the link too.
+		if err := is.heldBack(ctx, q, a); err != nil {
+			return err
+		}
 		if err := fn(q, is); err != nil {
 			return err
 		}

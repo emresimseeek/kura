@@ -353,6 +353,13 @@ func (s *Service) DeleteRelease(ctx context.Context, a Actor, id string) error {
 		if !a.allows(ScopeDelete) {
 			return errForbidden
 		}
+		var ids []string
+		if err := q.Select(ctx, &ids, `SELECT issue_id FROM issue_releases WHERE release_id = ?`, id); err != nil {
+			return err
+		}
+		if err := heldBackOn(ctx, q, a, ids); err != nil {
+			return err
+		}
 		if err := q.Exec(ctx, `DELETE FROM releases WHERE id = ?`, id); err != nil {
 			return err
 		}
@@ -369,7 +376,7 @@ func (s *Service) ShipRelease(ctx context.Context, a Actor, id, openTo string) (
 		if r.State != "planned" {
 			return nil, errReleaseState
 		}
-		events, err := moveOpenIssues(ctx, q, p, id, openTo)
+		events, err := moveOpenIssues(ctx, q, a, p, id, openTo)
 		if err != nil {
 			return nil, err
 		}
@@ -380,7 +387,7 @@ func (s *Service) ShipRelease(ctx context.Context, a Actor, id, openTo string) (
 
 // moveOpenIssues takes the open issues out of a release and puts them where ShipRelease
 // says.
-func moveOpenIssues(ctx context.Context, q *store.Q, p Project, id, openTo string) ([]Event, error) {
+func moveOpenIssues(ctx context.Context, q *store.Q, a Actor, p Project, id, openTo string) ([]Event, error) {
 	switch openTo {
 	case "":
 		return nil, nil
@@ -400,6 +407,9 @@ func moveOpenIssues(ctx context.Context, q *store.Q, p Project, id, openTo strin
 	open.add("i.resolved_at IS NULL")
 	ids, err := lockIssues(ctx, q, p, open)
 	if err != nil {
+		return nil, err
+	}
+	if err := heldBackOn(ctx, q, a, ids); err != nil {
 		return nil, err
 	}
 	return changeReleases(ctx, q, p, ids, func() error {
@@ -476,7 +486,7 @@ func (s *Service) PublishRelease(ctx context.Context, a Actor, projectID string,
 		if err != nil {
 			return err
 		}
-		moved, err := moveOpenIssues(ctx, q, p, r.ID, in.MoveOpenTo)
+		moved, err := moveOpenIssues(ctx, q, a, p, r.ID, in.MoveOpenTo)
 		if err != nil {
 			return err
 		}
@@ -542,7 +552,7 @@ func (s *Service) completeRelease(ctx context.Context, q *store.Q, a Actor, p Pr
 			return nil, err
 		}
 	}
-	moved, err := moveOpenIssues(ctx, q, p, r.ID, in.MoveOpenTo)
+	moved, err := moveOpenIssues(ctx, q, a, p, r.ID, in.MoveOpenTo)
 	if err != nil {
 		return nil, err
 	}

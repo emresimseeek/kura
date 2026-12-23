@@ -70,7 +70,9 @@ func TestWritesOfStoppedAgent(t *testing.T) {
 		must(e.ClaimIssue(ctx, all, f.issue.ID, ClaimInput{}))(t)
 		e.stop(f.issue.Issue, e.owner)
 
-		// Some operations hide a conflict, so the history has to tell.
+		// Those of ignore409 hide a conflict and MoveAll has it in its answer, so the history
+		// has to tell. No other may.
+		hides := []string{"MoveAll", "ClaimIssue", "ClaimNext", "AskQuestion", "TakeBackAgent", "ShipRelease"}
 		tries := func(who string, a Actor, ops []operation) {
 			t.Helper()
 			for _, op := range ops {
@@ -78,7 +80,7 @@ func TestWritesOfStoppedAgent(t *testing.T) {
 				err := op.run(ctx, a)
 				if op.need == canRead {
 					e.ok(err)
-				} else if codeOf(err) != "stopped" && err != nil || e.count(`SELECT COUNT(*) FROM events`) != before {
+				} else if codeOf(err) != "stopped" && (err != nil || !slices.Contains(hides, op.name)) || e.count(`SELECT COUNT(*) FROM events`) != before {
 					t.Errorf("%s: %s answered %v", who, op.name, err)
 				}
 			}
@@ -90,6 +92,56 @@ func TestWritesOfStoppedAgent(t *testing.T) {
 		onIssue := []string{"UpdateIssue", "MoveIssue", "ClaimIssue", "AskQuestion", "TakeBackAgent", "LinkIssue", "AddIssueURL", "UpdateIssueURL", "AddTime",
 			"StartTimer", "AddComment", "AddFile", "LinkPageIssue", "DeleteIssueURL", "UnlinkIssues", "DeleteFile", "DeleteIssue", "SetReleaseIssues", "MoveAll"}
 		tries("stopped on the issue", all, slices.DeleteFunc(ops, func(op operation) bool { return !slices.Contains(onIssue, op.name) }))
+	})
+}
+
+// What an agent does to another issue, a sprint or a release changes nothing on an issue
+// on which it is stopped.
+func TestStoppedOnOneOfThem(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		elsewhere := e.project("Atlas", "ATL")
+		bot := e.agent(e.owner, "Bot")
+		all := e.key(e.owner, bot.UserID, []string{"read", "write", "delete"})
+		sprint := must(e.CreateSprint(ctx, e.owner, e.p.ID, SprintInput{Name: ptr("One")}))(t).ID
+		must(e.StartSprint(ctx, e.owner, sprint, ptr(day(0)), ptr(day(7))))(t)
+		release := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.0")}))(t).ID
+		parent, other := e.issue("Parent", IssueInput{}), e.issue("Other", IssueInput{})
+		sub := e.issue("Sub", IssueInput{ParentID: &parent.ID, TypeID: ptr(e.p.kind("Subtask")), ReleaseIDs: &[]string{release}})
+		e.sql(`UPDATE issues SET sprint_id = ? WHERE id = ?`, sprint, sub.ID)
+		must(e.ClaimIssue(ctx, bot, sub.ID, ClaimInput{}))(t)
+		e.stop(sub.Issue, e.owner)
+
+		tries := func(a Actor) map[string]error {
+			return map[string]error{
+				"moving its parent":     skip(e.TransferIssue(ctx, a, parent.ID, TransferInput{ProjectID: elsewhere.ID})),
+				"a link to it":          skip(e.LinkIssue(ctx, a, other.ID, "blocks", sub.ID)),
+				"a duplicate of it":     skip(e.CloseDuplicate(ctx, a, other.ID, "duplicates", sub.ID)),
+				"closing the sprint":    skip(e.CloseSprint(ctx, a, sprint, "")),
+				"deleting the sprint":   e.DeleteSprint(ctx, a, sprint),
+				"releasing":             skip(e.ShipRelease(ctx, a, release, "none")),
+				"deleting the release":  e.DeleteRelease(ctx, a, release),
+				"deleting its parent":   e.DeleteIssue(ctx, a, parent.ID, false),
+				"a plan that waits for": skip(e.CreateIssuePlan(ctx, a, e.p.ID, IssuePlanInput{Issue: IssueInput{Title: ptr("Main")}, Plan: []PlannedIssue{entry("One", PlannedIssue{BlockedBy: []string{sub.Key}})}})),
+			}
+		}
+		for what, err := range tries(all) {
+			want := "stopped"
+			if what == "a plan that waits for" {
+				want = "invalid" // With all else that is wrong.
+			}
+			if codeOf(err) != want {
+				t.Errorf("%s is answered with %v", what, err)
+			}
+		}
+		if got := e.load(sub.ID); got.ProjectID != e.p.ID || deref(got.SprintID) != sprint || len(got.ReleaseIDs) != 1 || len(got.Links) != 0 || got.DeletedAt != nil {
+			t.Errorf("the issue is %+v", got)
+		}
+		// A person takes it along, stop and all.
+		must(e.TransferIssue(ctx, e.owner, parent.ID, TransferInput{ProjectID: elsewhere.ID}))(t)
+		if got := e.load(sub.ID); got.ProjectID != elsewhere.ID || deref(got.AgentState) != agentStopped {
+			t.Errorf("moved by a person the issue is %+v", got.Issue)
+		}
 	})
 }
 
