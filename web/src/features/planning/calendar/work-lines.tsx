@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { Release, Sprint } from "@/api/types";
 import { ScrollArea } from "@/components/layout";
+import { useWidth } from "@/hooks/use-width";
 import type { Work } from "../work";
 import { DayLine, type EpicNames, sectionName } from "./day-line";
 import { coarse, gridWidth, lineHeights, sideWidth } from "./layout";
@@ -29,8 +30,6 @@ interface WorkLinesProps {
   line: string | null;
   /** The focus is on a line, or should go there. */
   onLine: (id: string, day: string | null) => void;
-  /** The width of the area in pixels. */
-  width: number;
   /** The day the dragged issue would be due on, and the issue itself. */
   target: string | undefined;
   dragged: string | undefined;
@@ -51,9 +50,12 @@ interface WorkLinesProps {
  * issues costs no more than what is in view.
  */
 export function WorkLines(props: WorkLinesProps) {
-  const { sections, opened, first, onToggle, cursor, line, onLine, width, target, dragged } = props;
+  const { sections, opened, first, onToggle, cursor, line, onLine, target, dragged } = props;
   const { sprintsOf, releasesOf, epics, onCreate, onDates, row, above, below } = props;
   const { issue: openRef } = useSearch({ strict: false });
+  // Its own width: a list beside the days takes from it.
+  const scroller = useRef<HTMLDivElement>(null);
+  const width = useWidth(scroller);
   const narrow = width < gridWidth;
   const wide = width >= sideWidth;
   const { today } = row;
@@ -68,7 +70,6 @@ export function WorkLines(props: WorkLinesProps) {
     (id) => at.get(id) ?? [],
   );
 
-  const scroller = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   // What stands above the days can change its height, such as a month with six weeks.
   const [margin, setMargin] = useState(0);

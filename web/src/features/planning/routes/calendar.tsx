@@ -455,7 +455,6 @@ export default function CalendarRoute() {
         setLine(id);
         if (day) setCursor(day);
       }}
-      width={width}
       target={change ? over : undefined}
       dragged={drag?.issue.id}
       sprintsOf={(day) =>
