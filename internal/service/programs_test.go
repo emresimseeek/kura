@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -61,41 +60,30 @@ func (e *env) programsOf(agentID string) string {
 func TestNamesOfPrograms(t *testing.T) {
 	for sent, label := range KnownPrograms {
 		for _, name := range []string{sent, strings.ToUpper(sent), sent + " (via a proxy 0.1)", " " + sent + "\n"} {
-			if id, got := (Client{Name: name, Title: "Something else", Version: "9"}).program(); got != label || id != strings.ToLower(label) {
+			if id, got := (Client{Name: name, Version: "9"}).program(); got != label || id != strings.ToLower(label) {
 				t.Errorf("%q is %q, %q", name, id, got)
 			}
-		}
-		// Its title could be another program one day, and both have to be the same one.
-		if _, got := (Client{Name: label}).program(); !strings.EqualFold(got, label) {
-			t.Errorf("%q is %q", label, got)
 		}
 		if c, ok := ClientOf(sent + "/2.1 (something) x/3"); ok != !strings.Contains(sent, "/") || c.Version != "2.1" || c.Name != sent {
 			t.Errorf("the user agent of %q is %+v", sent, c)
 		}
 	}
-	for _, name := range namelessPrograms {
-		if id, label := (Client{Name: name, Title: "A title"}).program(); id != "" || label != "" {
-			t.Errorf("%q got the name %q", name, label)
-		}
-	}
-	for _, test := range []struct{ name, title, id, label string }{
-		{"", "A title", "", ""},
-		{" \t\n ", "", "", ""},
-		{"\u202e\u200b\u2066", "", "", ""},
-		{"Some-Inspector", "", "", ""},
-		{"rocket", "", "rocket", "rocket"},
-		{"Rocket", "Rocket for all", "rocket", "Rocket for all"},
-		{"rocket (via bridge 0.1.37) (via other)", "", "rocket", "rocket"},
-		{"(via bridge)", "", "", ""},
-		{"rocket\r\nset-cookie: x", "", "rocket set-cookie: x", "rocket set-cookie: x"},
-		{"ro\u202ecket\u200f\x00\x1b[31m", "", "rocket [31m", "rocket [31m"},
-		{"rocket", "\u202e", "rocket", "rocket"},
-		{"ro\xff\xfecket", "", "ro\ufffd\ufffdcket", "ro\ufffd\ufffdcket"},
-		{strings.Repeat("ş", 200), "", strings.Repeat("ş", 40), strings.Repeat("ş", 40)},
-		{strings.Repeat("a b ", 1000), "", strings.TrimSpace(strings.Repeat("a b ", 10)), strings.TrimSpace(strings.Repeat("a b ", 10))},
-		{"<b>rocket</b>", "", "<b>rocket</b>", "<b>rocket</b>"},
+	for _, test := range []struct{ name, id, label string }{
+		{"", "", ""},
+		{" \t\n ", "", ""},
+		{"\u202e\u200b\u2066", "", ""},
+		{"Some-Inspector", "some-inspector", ""},
+		{"rocket", "rocket", ""},
+		{"rocket (via bridge 0.1.37) (via other)", "rocket", ""},
+		{"(via bridge)", "", ""},
+		{"rocket\r\nset-cookie: x", "rocket set-cookie: x", ""},
+		{"ro\u202ecket\u200f\x00\x1b[31m", "rocket [31m", ""},
+		{"ro\xff\xfecket", "ro\ufffd\ufffdcket", ""},
+		{strings.Repeat("ş", 200), strings.Repeat("ş", 40), ""},
+		{strings.Repeat("a b ", 1000), strings.TrimSpace(strings.Repeat("a b ", 10)), ""},
+		{"<b>rocket</b>", "<b>rocket</b>", ""},
 	} {
-		if id, label := (Client{Name: test.name, Title: test.title}).program(); id != test.id || label != test.label || !utf8.ValidString(label) {
+		if id, label := (Client{Name: test.name}).program(); id != test.id || label != test.label || !utf8.ValidString(label) {
 			t.Errorf("%.40q is %q, %q", test.name, id, label)
 		}
 	}
@@ -112,7 +100,7 @@ func TestProgramsInTheRecord(t *testing.T) {
 	for said, id := range map[string]string{
 		now.String(): want, "Rocket Launcher 9": want, "Rocket Launcher 9 0.3-beta": want,
 		"Rocket Launcher 90": "rocket launcher", "other tool 1.2.3": "other tool", "other tool": "other tool",
-		"node": "", "python-httpx/0.28": "", "Mozilla/5.0 Firefox": "", "": "", "mcp-remote 0.1": "",
+		"node": "", "python-httpx/0.28": "", "Mozilla/5.0 Firefox": "", "": "", "mcp-remote 0.1": "mcp-remote",
 	} {
 		if got, _ := recordedClient(said, now).program(); got != id {
 			t.Errorf("%q is read as %q, not %q", said, got, id)
@@ -231,10 +219,10 @@ func TestAnotherNameDoesNotHelp(t *testing.T) {
 
 		// The first program is the agent itself, the others have names below it. Another key
 		// of the agent is no other agent either.
-		e.as(token, "first")
+		e.as(token, "codex-mcp-client")
 		programs := []func() Actor{
-			func() Actor { return e.as(token, "first") }, func() Actor { return e.as(token, "second") },
-			func() Actor { return e.as(token, "third") }, func() Actor { return e.as(again, "second") },
+			func() Actor { return e.as(token, "codex-mcp-client") }, func() Actor { return e.as(token, "opencode") },
+			func() Actor { return e.as(token, "cursor") }, func() Actor { return e.as(again, "opencode") },
 		}
 		used := map[string]bool{}
 		for _, p := range programs {
@@ -268,7 +256,7 @@ func TestAnotherNameDoesNotHelp(t *testing.T) {
 				if rule.helps {
 					want = ""
 				}
-				run("another agent", func() Actor { return e.as(foreign, "first") }, want)
+				run("another agent", func() Actor { return e.as(foreign, "codex-mcp-client") }, want)
 			}
 		}
 	})
@@ -289,14 +277,14 @@ func TestNameHasTheRightsOfItsAgent(t *testing.T) {
 		agent := must(e.CreateAgent(ctx, olaf, e.ws.ID, "Agent"))(t).User.ID
 		_, token, err := e.CreateAPIKey(ctx, olaf, APIKeyInput{UserID: agent, Name: "Key", Scopes: []string{"read", "write", "delete"}})
 		e.ok(err)
-		e.as(token, "first")
-		name := e.as(token, "second")
+		e.as(token, "codex-mcp-client")
+		name := e.as(token, "opencode")
 		// Nothing writes this, and it must not matter.
 		e.sql(`UPDATE workspace_members SET role = 'owner', limited = FALSE WHERE user_id = ?`, name.UserID)
 		for _, p := range []string{e.p.ID, elsewhere.ID, private.ID} {
 			e.sql(`INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')`, p, name.UserID)
 		}
-		e.refused(skip(e.Project(ctx, e.as(token, "second"), private.ID)), "not_found")
+		e.refused(skip(e.Project(ctx, e.as(token, "opencode"), private.ID)), "not_found")
 
 		member := func(who, set string) { e.sql(`UPDATE workspace_members SET `+set+` WHERE user_id = ?`, who) }
 		for _, state := range []struct {
@@ -314,7 +302,7 @@ func TestNameHasTheRightsOfItsAgent(t *testing.T) {
 			{"the agent is gone", func() { e.sql(`DELETE FROM workspace_members WHERE user_id = ?`, agent) }, func() {}, "not_found", "not_found"},
 		} {
 			state.set()
-			for _, program := range []string{"first", "second"} {
+			for _, program := range []string{"codex-mcp-client", "opencode"} {
 				a := e.as(token, program)
 				for _, op := range ops {
 					want := state.write
@@ -340,8 +328,8 @@ func TestNamesAreNoAgents(t *testing.T) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
-		e.as(token, "first")
-		name := e.as(token, "second").UserID
+		e.as(token, "codex-mcp-client")
+		name := e.as(token, "opencode").UserID
 		_, _, key := e.CreateAPIKey(ctx, e.owner, APIKeyInput{UserID: name, Name: "Key"})
 		for what, err := range map[string]error{
 			"a key":                   key,
@@ -362,7 +350,7 @@ func TestNamesAreNoAgents(t *testing.T) {
 		}
 		mia := e.join("Mia Member", "member")
 		e.refused(skip(e.MergeName(ctx, mia, e.ws.ID, name, MergeInput{Into: agent})), "not_found")
-		e.refused(skip(e.MergeName(ctx, e.as(token, "first"), e.ws.ID, name, MergeInput{Into: agent})), "session_required")
+		e.refused(skip(e.MergeName(ctx, e.as(token, "codex-mcp-client"), e.ws.ID, name, MergeInput{Into: agent})), "session_required")
 		// The names follow what is done to the agent.
 		must(e.UpdateMember(ctx, e.owner, e.ws.ID, agent, MemberInput{Role: ptr("viewer")}))(t)
 		if n := e.count(`SELECT COUNT(*) FROM workspace_members WHERE role = 'viewer' AND user_id IN (?, ?)`, agent, name); n != 2 {
@@ -373,21 +361,20 @@ func TestNamesAreNoAgents(t *testing.T) {
 
 func TestFirstProgram(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
-		known := slices.Sorted(maps.Values(KnownPrograms))[0]
 		for _, test := range []struct {
 			name, agent string
 			calls       map[string]int
-			// want is what lists show after a program called that is not known.
+			// want is what lists show after codex-mcp-client called.
 			want string
 		}{
-			{"nobody called before", "Agent", nil, "Agent: rocket"},
-			{"a program with a version called", "Agent", map[string]int{"rocket 0.9": 2}, "Agent: rocket"},
-			{"another one called more often", "Agent", map[string]int{"rocket 1.0": 2, "other tool 2.0": 3, "node": 9}, "Agent: other tool; rocket: rocket"},
-			{"as often", "Agent", map[string]int{"rocket 1.0": 3, "other tool 2.0": 3}, "Agent: rocket"},
-			{"several versions count together", "Agent", map[string]int{"rocket 1.0": 3, "other tool 1.0": 2, "other tool 2.0": 2}, "Agent: other tool; rocket: rocket"},
-			{"the agent has the name of a known one", known, nil, known + ": " + known + "; rocket: rocket"},
-			{"the agent has the name of one that called", "Other Tool", map[string]int{"rocket 1.0": 5, "other tool 1.0": 1}, "Other Tool: other tool; rocket: rocket"},
-			{"the agent has the name of whoever calls", "Rocket", map[string]int{"other tool 1.0": 5}, "Rocket: rocket"},
+			{"nobody called before", "Agent", nil, "Agent: Codex"},
+			{"a program with a version called", "Agent", map[string]int{"codex-mcp-client 0.9": 2}, "Agent: Codex"},
+			{"another one called more often", "Agent", map[string]int{"codex-mcp-client 1.0": 2, "cursor 2.0": 3, "node": 9}, "Agent: Cursor; Codex: Codex"},
+			{"as often", "Agent", map[string]int{"codex-mcp-client 1.0": 3, "cursor 2.0": 3}, "Agent: Codex"},
+			{"several versions count together", "Agent", map[string]int{"codex-mcp-client 1.0": 3, "cursor 1.0": 2, "cursor 2.0": 2}, "Agent: Cursor; Codex: Codex"},
+			{"the agent has the name of a known one", "OpenCode", nil, "OpenCode: OpenCode; Codex: Codex"},
+			{"the agent has the name of one that called", "Cursor", map[string]int{"codex-mcp-client 1.0": 5, "cursor 1.0": 1}, "Cursor: Cursor; Codex: Codex"},
+			{"the agent has the name of whoever calls", "Codex", map[string]int{"cursor 1.0": 5}, "Codex: Codex"},
 		} {
 			agent := e.agent(e.owner, test.agent)
 			token, _ := e.newKey(agent.UserID)
@@ -397,7 +384,7 @@ func TestFirstProgram(t *testing.T) {
 			// Old ones do not count.
 			e.sql(`INSERT INTO api_key_calls (id, api_key_id, via, action, status, client, created_at) VALUES (?, ?, 'mcp', 'whoami', 'ok', 'ancient', 1)`, store.IDAt(1), agent.KeyID)
 			for range 2 {
-				e.as(token, "rocket")
+				e.as(token, "codex-mcp-client")
 				if got := e.programsOf(agent.UserID); got != test.want {
 					t.Errorf("%s: %s, want %s", test.name, got, test.want)
 				}
@@ -412,7 +399,7 @@ func TestProgramTakesItsWorkAlong(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent")
-		agent.Program = "rocket 1.0"
+		agent.Program = "codex-mcp-client 1.0"
 		token, _ := e.newKey(agent.UserID)
 		hook, _ := e.hook(nowhere, "", agent.UserID, wakeKinds...)
 		mine, theirs, finished := e.issue("Mine", IssueInput{}), e.issue("Theirs", IssueInput{}), e.issue("Finished", IssueInput{})
@@ -420,16 +407,16 @@ func TestProgramTakesItsWorkAlong(t *testing.T) {
 			must(e.ClaimIssue(ctx, agent, is.ID, ClaimInput{}))(t)
 		}
 		must(e.UpdateIssue(ctx, agent, finished.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
-		e.worked(agent, "other tool 1.0", "", 9)
-		e.worked(agent, "other tool 1.0", mine.ID, 1)
-		e.worked(agent, "rocket 1.0", mine.ID, 1)
-		e.worked(agent, "rocket 1.0", theirs.ID, 1)
-		e.worked(agent, "other tool 1.0", theirs.ID, 1)
-		e.worked(agent, "rocket 1.0", finished.ID, 1)
+		e.worked(agent, "cursor 1.0", "", 9)
+		e.worked(agent, "cursor 1.0", mine.ID, 1)
+		e.worked(agent, "codex-mcp-client 1.0", mine.ID, 1)
+		e.worked(agent, "codex-mcp-client 1.0", theirs.ID, 1)
+		e.worked(agent, "cursor 1.0", theirs.ID, 1)
+		e.worked(agent, "codex-mcp-client 1.0", finished.ID, 1)
 		e.queued(hook)
 		told := e.count(`SELECT COUNT(*) FROM notifications`)
 
-		rocket := e.as(token, "rocket")
+		rocket := e.as(token, "codex-mcp-client")
 		if rocket.UserID == agent.UserID || rocket.AgentID != agent.UserID {
 			t.Fatalf("it works as %+v", rocket)
 		}
@@ -448,7 +435,7 @@ func TestProgramTakesItsWorkAlong(t *testing.T) {
 			t.Errorf("%d people were told, or it was woken", n-told)
 		}
 		// Another program does not take the work of this one by accident.
-		if _, err := e.ClaimIssue(ctx, e.as(token, "other tool"), mine.ID, ClaimInput{}); err == nil {
+		if _, err := e.ClaimIssue(ctx, e.as(token, "cursor"), mine.ID, ClaimInput{}); err == nil {
 			t.Error("two programs have one issue")
 		}
 	})
@@ -460,7 +447,8 @@ func TestManyPrograms(t *testing.T) {
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
 		// All at once, and each twice.
-		const programs = 6
+		known := []string{"codex-mcp-client", "opencode", "cursor", "zed", "claude-code", "cline"}
+		programs := len(known)
 		type answer struct {
 			program int
 			a       Actor
@@ -471,7 +459,7 @@ func TestManyPrograms(t *testing.T) {
 			go func() {
 				a, err := e.KeyActor(ctx, token, "mcp", "")
 				if err == nil {
-					a, err = e.Sign(ctx, a, Client{Name: fmt.Sprint("tool-", i%programs, "x")})
+					a, err = e.Sign(ctx, a, Client{Name: known[i%programs]})
 				}
 				answers <- answer{i % programs, a, err}
 			}()
@@ -491,15 +479,40 @@ func TestManyPrograms(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM agent_programs WHERE user_id = ?`, agent); n != 1 {
 			t.Errorf("%d programs are the agent itself", n)
 		}
-		// There is an end to it, and whoever comes late can work all the same.
-		for i := range maxPrograms + 3 {
-			a := e.as(token, fmt.Sprint("late-", i, "x"))
-			if own := a.UserID != agent; own != (i < maxPrograms-programs+1) {
-				t.Errorf("late program %d has a name of its own: %v", i, own)
-			}
+	})
+}
+
+func TestUnknownProgramAndExistingName(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		agent := e.agent(e.owner, "Agent").UserID
+		token, _ := e.newKey(agent)
+		// An unknown program (a script) works as the agent, makes no account and does not become the first program.
+		script := e.as(token, "my-script")
+		if script.UserID != agent || script.Name != "Agent" {
+			t.Errorf("an unknown program works as %+v", script)
 		}
-		if n := e.count(`SELECT COUNT(*) FROM users WHERE program_of = ?`, agent); n != maxPrograms {
-			t.Errorf("%d names", n)
+		if n := e.count(`SELECT COUNT(*) FROM users WHERE program_of = ?`, agent); n != 0 {
+			t.Errorf("an unknown program made %d accounts", n)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM agent_programs WHERE agent_id = ?`, agent); n != 0 {
+			t.Errorf("an unknown program made %d rows in agent_programs", n)
+		}
+		// Even when it came before a known one, the known one becomes the first program.
+		known := e.as(token, "codex-mcp-client")
+		if known.UserID != agent || known.Name != "Agent" {
+			t.Errorf("the first known program works as %+v", known)
+		}
+		if got := e.programsOf(agent); got != "Agent: Codex" {
+			t.Errorf("the programs are %q, want Agent: Codex", got)
+		}
+		// An unknown one that already has a name in agent_programs keeps it.
+		oldID := store.NewID()
+		now := store.Now()
+		e.sql(`INSERT INTO users (id, name, kind, owner_id, program_of, created_at, updated_at) VALUES (?, 'legacy', 'agent', ?, ?, ?, ?)`, oldID, e.owner.UserID, agent, now, now)
+		e.sql(`INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', ?)`, e.ws.ID, oldID, now)
+		e.sql(`INSERT INTO agent_programs (agent_id, program, user_id, created_at) VALUES (?, 'legacy', ?, ?)`, agent, oldID, now)
+		if got := e.as(token, "legacy"); got.UserID != oldID || got.Name != "legacy" {
+			t.Errorf("an unknown program with an existing name works as %+v", got)
 		}
 	})
 }
@@ -507,19 +520,19 @@ func TestManyPrograms(t *testing.T) {
 func TestNameThatIsTaken(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		one, two := e.agent(e.owner, "Agent"), e.agent(e.owner, "Çırak")
-		e.join("Rocket", "member")
+		e.join("Codex", "member")
 		first, _ := e.newKey(one.UserID)
 		second, _ := e.newKey(two.UserID)
-		e.as(first, "first")
-		e.as(second, "first")
-		for _, program := range []string{"rocket", "engine"} {
+		e.as(first, "cursor")
+		e.as(second, "cursor")
+		for _, program := range []string{"codex-mcp-client", "opencode"} {
 			e.as(first, program)
 			e.as(second, program)
 		}
-		if got := e.programsOf(one.UserID); got != "Agent: first; engine: engine; rocket · Agent: rocket" {
+		if got := e.programsOf(one.UserID); got != "Agent: Cursor; Codex · Agent: Codex; OpenCode: OpenCode" {
 			t.Errorf("the names are %s", got)
 		}
-		if got := e.programsOf(two.UserID); got != "Çırak: first; engine · Çırak: engine; rocket · Çırak: rocket" {
+		if got := e.programsOf(two.UserID); got != "Çırak: Cursor; Codex · Çırak: Codex; OpenCode · Çırak: OpenCode" {
 			t.Errorf("the names are %s", got)
 		}
 	})
@@ -531,22 +544,22 @@ func TestCommentTakesNoWorkAlong(t *testing.T) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent")
 		token, _ := e.newKey(agent.UserID)
-		e.worked(agent, "first 1.0", "", 9)
+		e.worked(agent, "codex-mcp-client 1.0", "", 9)
 		claimed, given, own := e.issue("Claimed", IssueInput{}), e.issue("Given", IssueInput{}), e.issue("Claimed by the other", IssueInput{})
 		for _, is := range []IssueDetail{claimed, given, own} {
 			must(e.ClaimIssue(ctx, agent, is.ID, ClaimInput{}))(t)
 		}
-		e.called(agent, "first 1.0", "claim_task", claimed.ID)
-		e.called(agent, "first 1.0", "update_task", claimed.ID)
-		e.called(agent, "second 1.0", "update_task", claimed.ID)
-		e.called(agent, "second 1.0", "create_task_comment", claimed.ID)
-		e.called(agent, "first 1.0", "update_task", given.ID)
-		e.called(agent, "second 1.0", "create_task_comment", given.ID)
-		e.called(agent, "first 1.0", "claim_task", own.ID)
-		e.called(agent, "second 1.0", "claim_task", own.ID)
-		e.called(agent, "first 1.0", "update_task", own.ID)
+		e.called(agent, "codex-mcp-client 1.0", "claim_task", claimed.ID)
+		e.called(agent, "codex-mcp-client 1.0", "update_task", claimed.ID)
+		e.called(agent, "opencode 1.0", "update_task", claimed.ID)
+		e.called(agent, "opencode 1.0", "create_task_comment", claimed.ID)
+		e.called(agent, "codex-mcp-client 1.0", "update_task", given.ID)
+		e.called(agent, "opencode 1.0", "create_task_comment", given.ID)
+		e.called(agent, "codex-mcp-client 1.0", "claim_task", own.ID)
+		e.called(agent, "opencode 1.0", "claim_task", own.ID)
+		e.called(agent, "codex-mcp-client 1.0", "update_task", own.ID)
 
-		second := e.as(token, "second")
+		second := e.as(token, "opencode")
 		for is, want := range map[string]string{claimed.ID: agent.UserID, given.ID: agent.UserID, own.ID: second.UserID} {
 			if got := deref(e.load(is).AssigneeID); got != want {
 				t.Errorf("%s has %s", e.load(is).Title, got)
@@ -562,8 +575,8 @@ func TestLastOwnNamesOff(t *testing.T) {
 		agent := e.agent(e.owner, "Agent").UserID
 		token, id := e.newKey(agent)
 		_, beside := e.newKey(agent)
-		e.as(token, "first")
-		name := e.as(token, "second").UserID
+		e.as(token, "codex-mcp-client")
+		name := e.as(token, "opencode").UserID
 		is := e.issue("Given to a name", IssueInput{AssigneeID: &name})
 		turn := func(id string, on bool) {
 			t.Helper()
@@ -578,7 +591,7 @@ func TestLastOwnNamesOff(t *testing.T) {
 		e.sql(`UPDATE api_keys SET expires_at = 1 WHERE id = ?`, beside)
 		e.sql(`UPDATE api_keys SET revoked_at = 1 WHERE user_id = ? AND id NOT IN (?, ?)`, agent, id, beside)
 		turn(id, false)
-		if c := must(e.ClaimIssue(ctx, e.as(token, "second"), is.ID, ClaimInput{}))(t); deref(c.Issue.AssigneeID) != agent || e.runs(is.ID) != "open" {
+		if c := must(e.ClaimIssue(ctx, e.as(token, "opencode"), is.ID, ClaimInput{}))(t); deref(c.Issue.AssigneeID) != agent || e.runs(is.ID) != "open" {
 			t.Errorf("claimed it has %s", deref(c.Issue.AssigneeID))
 		}
 	})
@@ -590,7 +603,7 @@ func TestRetiredNameLeavesNothingBehind(t *testing.T) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
-		e.as(token, "first")
+		e.as(token, "codex-mcp-client")
 		for how, retire := range map[string]func(old, now string) error{
 			"merged": func(old, now string) error {
 				return skip(e.MergeName(ctx, e.owner, e.ws.ID, old, MergeInput{Into: now}))
@@ -598,9 +611,10 @@ func TestRetiredNameLeavesNothingBehind(t *testing.T) {
 			"removed": func(old, now string) error { return e.RemoveMember(ctx, e.owner, e.ws.ID, old) },
 			"deleted": func(old, now string) error { return e.AdminDeleteUser(ctx, e.admin(), old) },
 		} {
-			old, into := e.as(token, "old "+how), Actor{UserID: agent, Kind: "agent", Scopes: []string{"read"}}
+			oldName := map[string]string{"merged": "cline", "removed": "cursor", "deleted": "zed"}[how]
+			old, into := e.as(token, oldName), Actor{UserID: agent, Kind: "agent", Scopes: []string{"read"}}
 			if how == "merged" {
-				into = e.as(token, "new "+how)
+				into = e.as(token, "roo code")
 			}
 			both, one := e.issue("Both watch", IssueInput{}), e.issue("One watches", IssueInput{})
 			for _, id := range []string{both.ID, one.ID} {
@@ -649,7 +663,7 @@ func TestDeletedNameStillCounts(t *testing.T) {
 		e.asks(e.p, DoneOther)
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
-		first, name := e.as(token, "first"), e.as(token, "second")
+		first, name := e.as(token, "codex-mcp-client"), e.as(token, "opencode")
 		is, done := e.issue("Work", IssueInput{}), ptr(e.p.status("Done"))
 		must(e.ClaimIssue(ctx, name, is.ID, ClaimInput{}))(t)
 		listed := func() (n int) {
@@ -667,7 +681,7 @@ func TestDeletedNameStillCounts(t *testing.T) {
 			t.Error("the name is not in the list")
 		}
 		e.ok(e.AdminDeleteUser(ctx, e.admin(), name.UserID))
-		if got := deref(e.load(is.ID).AssigneeID); got != agent || listed() != 0 || e.as(token, "second").UserID != agent {
+		if got := deref(e.load(is.ID).AssigneeID); got != agent || listed() != 0 || e.as(token, "opencode").UserID != agent {
 			t.Errorf("the issue has %s, and the name is in the list %d times", got, listed())
 		}
 		if n := agents(); n != before-1 {
@@ -686,25 +700,25 @@ func TestOwnNamesOffAndOn(t *testing.T) {
 		agent := e.agent(e.owner, "Agent").UserID
 		token, id := e.newKey(agent)
 		beside, _ := e.newKey(agent)
-		e.as(token, "first")
-		name := e.as(token, "second")
+		e.as(token, "codex-mcp-client")
+		name := e.as(token, "opencode")
 		is, other := e.issue("Work", IssueInput{}), e.issue("With the other key", IssueInput{})
 		must(e.ClaimIssue(ctx, name, is.ID, ClaimInput{}))(t)
-		must(e.ClaimIssue(ctx, e.as(beside, "second"), other.ID, ClaimInput{}))(t)
+		must(e.ClaimIssue(ctx, e.as(beside, "opencode"), other.ID, ClaimInput{}))(t)
 
 		if k := must(e.UpdateAPIKey(ctx, e.owner, id, APIKeyChange{OwnNames: ptr(false)}))(t); k.OwnNames {
 			t.Error("the key still gives names")
 		}
-		if a := e.as(token, "second"); a.UserID != agent || a.Name != "Agent" {
+		if a := e.as(token, "opencode"); a.UserID != agent || a.Name != "Agent" {
 			t.Errorf("it works as %+v", a)
 		}
-		if a := e.as(token, "third"); a.UserID != agent || e.count(`SELECT COUNT(*) FROM agent_programs`) != 2 {
+		if a := e.as(token, "cursor"); a.UserID != agent || e.count(`SELECT COUNT(*) FROM agent_programs`) != 2 {
 			t.Errorf("a new program works as %s", a.Name)
 		}
 		if got := deref(e.load(is.ID).AssigneeID); got != agent || e.runs(is.ID) != "open" {
 			t.Errorf("the issue has %s, with the runs %s", got, e.runs(is.ID))
 		}
-		if got := deref(e.load(other.ID).AssigneeID); got != name.UserID || e.as(beside, "second").UserID != name.UserID {
+		if got := deref(e.load(other.ID).AssigneeID); got != name.UserID || e.as(beside, "opencode").UserID != name.UserID {
 			t.Errorf("the issue of the other key has %s", got)
 		}
 		// A call that began before finds out that it is late.
@@ -714,7 +728,7 @@ func TestOwnNamesOffAndOn(t *testing.T) {
 		}
 
 		must(e.UpdateAPIKey(ctx, e.owner, id, APIKeyChange{OwnNames: ptr(true)}))(t)
-		if a := e.as(token, "second"); a.UserID != name.UserID {
+		if a := e.as(token, "opencode"); a.UserID != name.UserID {
 			t.Errorf("it got another account, %+v", a)
 		}
 		e.refused(skip(e.UpdateAPIKey(ctx, e.join("Mia Member", "member"), id, APIKeyChange{OwnNames: ptr(false)})), "not_found")
@@ -724,7 +738,7 @@ func TestOwnNamesOffAndOn(t *testing.T) {
 		people, _ := e.newKey("")
 		names := e.count(`SELECT COUNT(*) FROM users`)
 		for token, want := range map[string]string{off: agent, people: e.owner.UserID} {
-			if a := e.as(token, "fourth"); a.UserID != want {
+			if a := e.as(token, "zed"); a.UserID != want {
 				t.Errorf("it works as %+v", a)
 			}
 		}
@@ -739,8 +753,8 @@ func TestNamesInAnotherWorkspace(t *testing.T) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
-		e.as(token, "first")
-		name := e.as(token, "second")
+		e.as(token, "codex-mcp-client")
+		name := e.as(token, "opencode")
 		second := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("Second")}))(t)
 		p := must(e.CreateProject(ctx, e.owner, second.ID, ProjectInput{Name: ptr("Far"), Key: ptr("FAR")}))(t)
 		e.refused(skip(e.Project(ctx, name, p.ID)), "not_found")
@@ -754,7 +768,7 @@ func TestNamesInAnotherWorkspace(t *testing.T) {
 		}
 		// Without its name the program goes on as the agent, in every workspace.
 		e.ok(e.RemoveMember(ctx, e.owner, second.ID, name.UserID))
-		if a := e.as(token, "second"); a.UserID != agent {
+		if a := e.as(token, "opencode"); a.UserID != agent {
 			t.Errorf("it works as %s", a.Name)
 		}
 		if n := e.count(`SELECT COUNT(*) FROM workspace_members WHERE user_id = ?`, name.UserID); n != 0 {
@@ -767,7 +781,7 @@ func TestNamesInAnotherWorkspace(t *testing.T) {
 			t.Errorf("the issue where the name was removed has %s", *is.AssigneeID)
 		}
 		// When the agent leaves, its names do.
-		third := e.as(token, "third").UserID
+		third := e.as(token, "cursor").UserID
 		e.ok(e.RemoveMember(ctx, e.owner, second.ID, agent))
 		if n := e.count(`SELECT COUNT(*) FROM workspace_members WHERE workspace_id = ? AND user_id IN (?, ?)`, second.ID, agent, third); n != 0 {
 			t.Errorf("%d of its accounts stayed", n)
@@ -780,8 +794,8 @@ func TestMergeNames(t *testing.T) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
-		e.as(token, "first")
-		old, now := e.as(token, "old tool"), e.as(token, "new tool")
+		e.as(token, "codex-mcp-client")
+		old, now := e.as(token, "cline"), e.as(token, "cursor")
 		open, finished := e.issue("Open", IssueInput{}), e.issue("Finished", IssueInput{})
 		for _, is := range []IssueDetail{open, finished} {
 			must(e.ClaimIssue(ctx, old, is.ID, ClaimInput{}))(t)
@@ -791,10 +805,10 @@ func TestMergeNames(t *testing.T) {
 		hook, _ := e.hook(nowhere, "", agent, wakeKinds...)
 
 		m := must(e.MergeName(ctx, e.owner, e.ws.ID, old.UserID, MergeInput{Into: now.UserID}))(t)
-		if m.User.ID != now.UserID || !slices.Equal(m.User.Programs, []string{"old tool", "new tool"}) {
+		if m.User.ID != now.UserID || !slices.Equal(m.User.Programs, []string{"Cline", "Cursor"}) {
 			t.Errorf("merged it is %+v", m.User)
 		}
-		if a := e.as(token, "old tool"); a.UserID != now.UserID || a.Name != "new tool" {
+		if a := e.as(token, "cline"); a.UserID != now.UserID || a.Name != "Cursor" {
 			t.Errorf("the old program works as %s", a.Name)
 		}
 		if got := deref(e.load(open.ID).AssigneeID); got != now.UserID || e.runs(open.ID) != "open" || len(e.queued(hook)) != 0 {
@@ -815,17 +829,17 @@ func TestMergeNames(t *testing.T) {
 
 		// Into the agent itself, and the account of a program deleted by an admin.
 		must(e.MergeName(ctx, e.owner, e.ws.ID, now.UserID, MergeInput{Into: agent}))(t)
-		if got := e.programsOf(agent); got != "Agent: first, new tool, old tool" && got != "Agent: first, old tool, new tool" {
+		if got := e.programsOf(agent); got != "Agent: Codex, Cline, Cursor" {
 			t.Errorf("the names are %s", got)
 		}
-		third := e.as(token, "third")
+		third := e.as(token, "zed")
 		must(e.ClaimIssue(ctx, third, e.issue("Third", IssueInput{}).ID, ClaimInput{}))(t)
 		e.ok(e.AdminDeleteUser(ctx, e.admin(), third.UserID))
-		if a := e.as(token, "third"); a.UserID != agent {
+		if a := e.as(token, "zed"); a.UserID != agent {
 			t.Errorf("a program whose account was deleted works as %s", a.Name)
 		}
 		// All names go with the agent.
-		e.as(token, "fourth")
+		e.as(token, "claude-code")
 		e.ok(e.AdminDeleteUser(ctx, e.admin(), agent))
 		if n := e.count(`SELECT COUNT(*) FROM users WHERE program_of IS NOT NULL`) + e.count(`SELECT COUNT(*) FROM agent_programs`); n != 0 {
 			t.Errorf("%d rows stayed", n)
@@ -846,15 +860,15 @@ func TestSuggestedName(t *testing.T) {
 			t.Fatal("no such member")
 			return ""
 		}
-		for i, change := range []AgentInput{{Name: ptr("Rocket")}, {Name: ptr("Agent")}, {KeepName: true}} {
+		for i, change := range []AgentInput{{Name: ptr("Codex")}, {Name: ptr("Agent")}, {KeepName: true}} {
 			agent := e.agent(e.owner, "Agent")
 			token, _ := e.newKey(agent.UserID)
 			if got := suggested(agent.UserID); got != "" {
 				t.Errorf("before a program came %q is offered", got)
 			}
-			e.as(token, "rocket")
-			name := e.as(token, "engine").UserID
-			if got := suggested(agent.UserID); got != "rocket" || suggested(name) != "" {
+			e.as(token, "codex-mcp-client")
+			name := e.as(token, "opencode").UserID
+			if got := suggested(agent.UserID); got != "Codex" || suggested(name) != "" {
 				t.Errorf("%q is offered, and %q for the other", got, suggested(name))
 			}
 			u := must(e.UpdateAgent(ctx, e.owner, agent.UserID, change))(t)
@@ -864,7 +878,7 @@ func TestSuggestedName(t *testing.T) {
 		}
 		named := e.agent(e.owner, "Ada")
 		token, _ := e.newKey(named.UserID)
-		e.as(token, "rocket")
+		e.as(token, "codex-mcp-client")
 		if got := suggested(named.UserID); got != "" {
 			t.Errorf("an agent with a name is offered %q", got)
 		}
@@ -879,7 +893,7 @@ func TestNamesShareTheLimitsOfWaking(t *testing.T) {
 		ctx := t.Context()
 		agent, other := e.agent(e.owner, "Agent"), e.agent(e.owner, "Other")
 		token, _ := e.newKey(agent.UserID)
-		main, name := e.as(token, "first"), e.as(token, "second")
+		main, name := e.as(token, "codex-mcp-client"), e.as(token, "opencode")
 		hook, _ := e.hook(nowhere, "", agent.UserID, wakeKinds...)
 		at := func(a Actor) string { return "[@x](/u/" + a.UserID + ")" }
 		talk := func(is IssueDetail, turns ...[2]Actor) (woken int) {
@@ -914,8 +928,8 @@ func TestHooksOfNames(t *testing.T) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent)
-		e.as(token, "first")
-		name, third := e.as(token, "second").UserID, e.as(token, "third").UserID
+		e.as(token, "codex-mcp-client")
+		name, third := e.as(token, "opencode").UserID, e.as(token, "cursor").UserID
 		all, _ := e.hook(nowhere, "", agent, wakeKinds...)
 		own, _ := e.hook(nowhere, "", name, wakeKinds...)
 		for _, test := range []struct {
@@ -958,7 +972,7 @@ func TestNamesShareWhatIsTheirs(t *testing.T) {
 		ctx := t.Context()
 		agent := e.agent(e.owner, "Agent").UserID
 		token, _ := e.newKey(agent, "read", "write", "delete")
-		main, name := e.as(token, "first"), e.as(token, "second")
+		main, name := e.as(token, "codex-mcp-client"), e.as(token, "opencode")
 		stranger := e.key(e.owner, e.agent(e.owner, "Other").UserID, []string{"read", "write", "delete"})
 		for _, pair := range [][2]Actor{{main, name}, {name, main}} {
 			from, to := pair[0], pair[1]
@@ -992,7 +1006,7 @@ func TestNamesShareWhatIsTheirs(t *testing.T) {
 func TestSessionsOfPrograms(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		one, two := e.agent(e.owner, "One"), e.agent(e.owner, "Two")
-		said := Client{Name: "rocket", Title: "Rocket ş", Version: "1.0"}
+		said := Client{Name: "codex-mcp-client", Version: "1.0"}
 		id := e.SealClient(one, said)
 		if strings.ContainsFunc(id, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
 			t.Errorf("%q is no ID of a session", id)
@@ -1009,7 +1023,7 @@ func TestSessionsOfPrograms(t *testing.T) {
 			}
 		}
 		long := strings.Repeat("ş", 100_000)
-		if id := e.SealClient(one, Client{long, long, long}); len(id) > maxSession {
+		if id := e.SealClient(one, Client{long, long}); len(id) > maxSession {
 			t.Errorf("an ID has %d characters", len(id))
 		} else if _, ok := e.OpenClient(one, id); !ok {
 			t.Error("a long one cannot be read")

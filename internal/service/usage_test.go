@@ -228,8 +228,8 @@ func TestOwnRuns(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		bot, other := e.agent(e.owner, "Bot"), e.agent(e.owner, "Other")
-		name := must(e.Sign(ctx, bot, Client{Name: "first"}))(t)
-		name = must(e.Sign(ctx, name, Client{Name: "second"}))(t)
+		name := must(e.Sign(ctx, bot, Client{Name: "codex-mcp-client"}))(t)
+		name = must(e.Sign(ctx, name, Client{Name: "opencode"}))(t)
 		if name.UserID == bot.UserID {
 			t.Fatal("the second program has no name")
 		}

@@ -76,27 +76,27 @@ func TestProgramsWorkUnderTheirNames(t *testing.T) {
 				t.Cleanup(func() { c.Close() })
 				return client{t, c}
 			}
-			engine, before := program("engine"), w.names()
+			engine, before := program("opencode"), w.names()
 			if n := len(engine.tools()); n == 0 || w.names() != before {
 				t.Errorf("%s: a list of %d tools made the names %s", version, n, w.names())
 			}
-			if got := program("rocket").whoami(); got != (me{agent, agent}) {
+			if got := program("codex-mcp-client").whoami(); got != (me{agent, agent}) {
 				t.Errorf("%s: the first program is %+v", version, got)
 			}
-			name := "The engine"
+			name := "OpenCode"
 			if version != sdk.SupportedProtocolVersions()[0] {
 				name += " · " + agent
 			}
 			if got := engine.whoami(); got != (me{name, agent}) {
 				t.Errorf("%s: the second program is %+v, want %s", version, got, name)
 			}
-			if got := program("rocket").whoami(); got.Name != agent {
+			if got := program("codex-mcp-client").whoami(); got.Name != agent {
 				t.Errorf("%s: connected again the first program is %+v", version, got)
 			}
 			// What stands between passes on who calls.
 			between := program("kura-stdio")
 			res := must(between.CallTool(t.Context(), &sdk.CallToolParams{Name: "whoami",
-				Meta: sdk.Meta{sdk.MetaKeyClientInfo: &sdk.Implementation{Name: "engine", Version: "2.0"}}}))(t)
+				Meta: sdk.Meta{sdk.MetaKeyClientInfo: &sdk.Implementation{Name: "opencode", Version: "2.0"}}}))(t)
 			if text := res.Content[0].(*sdk.TextContent).Text; !strings.Contains(text, name) {
 				t.Errorf("%s: behind another program it is %s", version, text)
 			}
@@ -136,9 +136,9 @@ func TestWhoIsCalling(t *testing.T) {
 		}
 		const call = `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`
 		// The first program is the agent itself.
-		send("POST", token, call, map[string]string{sessionHeader: connect(token, "first")})
-		send("POST", other, call, map[string]string{sessionHeader: connect(other, "first")})
-		rocket, foreign := connect(token, "rocket"), connect(other, "rocket")
+		send("POST", token, call, map[string]string{sessionHeader: connect(token, "codex-mcp-client")})
+		send("POST", other, call, map[string]string{sessionHeader: connect(other, "codex-mcp-client")})
+		rocket, foreign := connect(token, "opencode"), connect(other, "opencode")
 		if w.names() != "Agent, Other" {
 			t.Errorf("connecting made the names %s", w.names())
 		}
@@ -146,8 +146,8 @@ func TestWhoIsCalling(t *testing.T) {
 		product, label := sent+"/3.1 (x)", service.KnownPrograms[sent]
 		for _, test := range []struct{ name, session, agent, want string }{
 			{"nothing", "", "node", "Agent"},
-			{"its session", rocket, "node", "rocket"},
-			{"its session and a known user agent", rocket, product, "rocket"},
+			{"its session", rocket, "node", "OpenCode"},
+			{"its session and a known user agent", rocket, product, "OpenCode"},
 			{"a known user agent", "", product, label},
 			{"a session of another key", foreign, "node", "Agent"},
 			{"half a session", rocket[:20], "node", "Agent"},
@@ -184,13 +184,13 @@ func TestProgramsAssignThemselves(t *testing.T) {
 			t.Cleanup(func() { c.Close() })
 			return client{t, c}
 		}
-		first, second := program("first"), program("second")
+		first, second := program("codex-mcp-client"), program("opencode")
 		for i, c := range []client{first, second} {
 			key := []string{"NOVA-1", "NOVA-2"}[i]
 			if out, ok := c.call("claim_task", map[string]any{"task_id": key}); !ok {
 				t.Fatalf("%s: %s", key, out)
 			}
-			want := []string{"Agent", "second"}[i]
+			want := []string{"Agent", "OpenCode"}[i]
 			is := must(w.Issue(t.Context(), w.owner, key))(t)
 			for _, m := range must(w.Members(t.Context(), w.owner, w.ws))(t) {
 				if is.AssigneeID == nil || m.User.ID == *is.AssigneeID && m.User.Name != want {
@@ -205,7 +205,7 @@ func TestProgramsAssignThemselves(t *testing.T) {
 		must(0, w.FlushCalls(t.Context()))(t)
 		keys := must(w.APIKeys(t.Context(), w.owner, service.APIKeyQuery{Agents: true}))(t)
 		calls := must(w.APIKeyCalls(t.Context(), w.owner, keys[0].ID, service.APIKeyCallQuery{}))(t)
-		if len(calls) != 4 || calls[1].Client != "second" || calls[1].Key != "NOVA-2" || calls[3].Client != "first" || calls[3].Key != "NOVA-1" {
+		if len(calls) != 4 || calls[1].Client != "OpenCode" || calls[1].Key != "NOVA-2" || calls[3].Client != "Codex" || calls[3].Key != "NOVA-1" {
 			t.Errorf("the calls are %+v", calls)
 		}
 	})

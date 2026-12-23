@@ -67,8 +67,8 @@ func TestWritesOfStoppedAgent(t *testing.T) {
 		f := e.fixture()
 		bot := e.agent(e.owner, "Bot")
 		all := e.key(e.owner, bot.UserID, []string{"read", "write", "delete"})
-		must(e.Sign(ctx, all, Client{Name: "first"}))(t)
-		named := must(e.Sign(ctx, all, Client{Name: "second"}))(t)
+		must(e.Sign(ctx, all, Client{Name: "codex-mcp-client"}))(t)
+		named := must(e.Sign(ctx, all, Client{Name: "opencode"}))(t)
 		must(e.ClaimIssue(ctx, all, f.issue.ID, ClaimInput{}))(t)
 		e.stop(f.issue.Issue, e.owner)
 

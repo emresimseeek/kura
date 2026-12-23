@@ -44,7 +44,11 @@ func TestIncrementalCacheMatchesFullRead(t *testing.T) {
 			// Incremental read with a fresh cache dir, appending one line at a time
 			// and inserting a half-written line halfway through.
 			cacheDir := withTempCache(t)
-			target := filepath.Join(t.TempDir(), filepath.Base(p.src))
+			workDir := t.TempDir()
+			if err := os.CopyFS(workDir, os.DirFS(filepath.Dir(p.src))); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(workDir, filepath.Base(p.src))
 			allLines := strings.SplitAfter(string(raw), "\n")
 			var buf strings.Builder
 			for i, l := range allLines {

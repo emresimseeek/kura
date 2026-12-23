@@ -49,6 +49,12 @@ test("prints wiki pages and issues without chrome or scroll clipping", async ({ 
   expect(wikiPrint.preFits).toBe(true);
   expect(wikiPrint.hasPrintThead).toBe(true);
 
+  await page.emulateMedia({ media: "screen" });
+  expect(await page.evaluate(() => document.querySelectorAll("table[data-print-table]").length)).toBe(
+    0,
+  );
+  await page.emulateMedia({ media: "print" });
+
   await page.goto(`/w/${slug}/issue/${issue.key}`);
   await expect(page.getByText("Comment that stays visible in print.")).toBeVisible();
 
