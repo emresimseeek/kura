@@ -27,6 +27,28 @@ describe("actionText", () => {
     );
   });
 
+  it("has words for the tokens that a program reports by itself", () => {
+    const texts = () => [
+      actionText({ action: "PUT /usage" }),
+      actionText({ action: "PUT /usage", status: "invalid" }),
+      actionText({ action: "GET /projects/{id}/usage", project: "Shop" }),
+      actionText({ action: "GET /workspaces/{id}/usage" }),
+    ];
+    expect(texts()).toEqual([
+      "Reported tokens",
+      "Tried to report tokens",
+      "Read the tokens of Shop",
+      "Read the tokens of the workspace",
+    ]);
+    setLocale("tr");
+    expect(texts()).toEqual([
+      "Token'ları bildirdi",
+      "Token'ları bildirmek istedi",
+      "Shop projesinin token'larını okudu",
+      "Workspace'in token'larını okudu",
+    ]);
+  });
+
   it("shows the name of what it has no words for", () => {
     expect(actionText({ action: "paint_shed" })).toBe("Used the tool paint_shed");
     expect(actionText({ action: "POST /sheds" })).toBe("Called POST /sheds");
@@ -80,6 +102,7 @@ describe("words", () => {
     for (const path of ["GET /issues/{issue}", "POST /projects/{id}/releases/publish"]) {
       expect(paths).toContain(path);
     }
+    expect(paths.filter((path) => path.endsWith("/usage") && !wordsFor(path))).toEqual([]);
     // What changes issues, pages and comments has words, because people look for that first.
     const important = paths.filter((path) =>
       /^(POST|PUT|PATCH|DELETE) \/(issues|pages|comments|sprints|releases)\b/.test(path),
