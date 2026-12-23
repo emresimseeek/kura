@@ -19,6 +19,7 @@ func TestParse(t *testing.T) {
 		{"link target", "[NOVA-5](https://e.org/NOVA-6) [x](/i/NOVA-7 \"t\")\n\n[r]: /i/NOVA-8", keys("NOVA-5")},
 		{"users and pages", "[@Ann Lee](/u/u-1) [Home](/p/p_1) [@Bo](/u/2) [@Ann](/u/u-1) [a [b] c](/p/3)",
 			Refs{UserIDs: []string{"u-1", "2"}, PageIDs: []string{"p_1", "3"}}},
+		{"parts of pages", "[a](/p/1#the-heading) [b](/p/2#değişiklikler) [c](/p/3#) [d](/p/1)", Refs{PageIDs: []string{"1", "2", "3"}}},
 		{"not mentions", "[Ann](/u/1) ![img](/p/2) [x](/p/) [x](https://e.org/p/3)", Refs{}},
 		{"backtick fence", "```go\nNOVA-1 [@A](/u/1)\n```\nNOVA-2", keys("NOVA-2")},
 		{"tilde fence", "~~~\nNOVA-1\n```\nNOVA-3\n~~~\nNOVA-2", keys("NOVA-2")},

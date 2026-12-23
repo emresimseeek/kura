@@ -15,11 +15,16 @@ import { Placeholder, Selection } from "@tiptap/extensions";
 import StarterKit from "@tiptap/starter-kit";
 import { t } from "@/i18n";
 import { isOwnPath, isSafeHref } from "../references";
+import { Callouts } from "./callout";
 import { CodeBlock } from "./code-block";
+import { folds } from "./fold";
 import { pictureView } from "./picture";
 
 /** Kept with the node to write it back the way it was, but not part of the HTML. */
 const kept = <Value>(value: Value) => ({ default: value, rendered: false });
+
+/** The text itself. Only it holds folded parts, so that none is in a list, a quote or another one. */
+const Document = Node.create({ name: "doc", topNode: true, content: "(block | details)+" });
 
 /** One level lower than written, because the screen already has its h1. */
 const Heading = Node.create({
@@ -253,6 +258,7 @@ const cellContent = { content: "paragraph+" };
 export function contentExtensions(placeholder: () => string): Extensions {
   return [
     StarterKit.configure({
+      document: false,
       heading: false,
       hardBreak: false,
       code: false,
@@ -274,12 +280,15 @@ export function contentExtensions(placeholder: () => string): Extensions {
         notAfter: ["heading", "bulletList", "orderedList", "taskList", "blockquote"],
       },
     }),
+    Document,
     Heading,
     HardBreak,
     Code,
     Underline,
     RawHtml,
     RawBlock,
+    ...folds,
+    Callouts,
     Mention,
     Bullets,
     Numbers,

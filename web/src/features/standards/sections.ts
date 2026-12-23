@@ -1,7 +1,8 @@
 import type { Standard, StandardMissing, StandardSection } from "@/api/types";
 import { parseMarkdown, type SourceBlock } from "@/components/editor/markdown/blocks";
-import type { Block, Inline } from "@/components/editor/markdown/syntax";
+import { plainText } from "@/components/editor/markdown/text";
 import { fold } from "@/lib/text";
+import { boxesOf } from "@/lib/ticks";
 
 // What a standard asks for, worked out in the browser while someone types. The rules are those of
 // docs/api.md, and the server has the last word.
@@ -21,17 +22,6 @@ export function sectionKey(heading: string): string {
     .trim();
 }
 
-function plainText(nodes: Inline[]): string {
-  return nodes
-    .map((node) => {
-      if ("children" in node) return plainText(node.children);
-      if (node.type === "image") return node.alt;
-      return node.type === "break" ? " " : node.type === "html" ? "" : node.text;
-    })
-    .join("")
-    .trim();
-}
-
 interface Heading {
   text: string;
   key: string;
@@ -39,14 +29,19 @@ interface Heading {
   /** Where it starts and ends in the source. */
   from: number;
   to: number;
+  /** Where the folded part around it ends, and with it everything below the heading. */
+  limit: number;
 }
 
+const foldEnd = "</details>";
+
 /** Headings in code, lists and quotes do not count. */
-function headingsOf(blocks: SourceBlock[]): Heading[] {
-  return blocks.flatMap(({ block, from, to }) => {
+function headingsOf(blocks: SourceBlock[], limit = Number.POSITIVE_INFINITY): Heading[] {
+  return blocks.flatMap(({ block, from, to, inside }) => {
+    if (inside) return headingsOf(inside, to - foldEnd.length);
     if (block.type !== "heading") return [];
-    const text = plainText(block.children);
-    return [{ text, key: sectionKey(text), level: block.level, from, to }];
+    const text = plainText(block.children).trim();
+    return [{ text, key: sectionKey(text), level: block.level, from, to, limit }];
   });
 }
 
@@ -59,7 +54,7 @@ interface Section extends Heading {
 
 /**
  * The parts of a text that begin with one of these headings. A part ends at the next heading of
- * the same or a higher level, or where another part begins.
+ * the same or a higher level, where another part begins, or with the folded part it stands in.
  */
 function readSections(markdown: string, wanted: ReadonlySet<string>): Section[] {
   const headings = headingsOf(parseMarkdown(markdown));
@@ -67,8 +62,8 @@ function readSections(markdown: string, wanted: ReadonlySet<string>): Section[] 
     if (!wanted.has(heading.key)) return [];
     const rest = headings.slice(index + 1);
     const next = rest.findIndex((item) => item.level <= heading.level || wanted.has(item.key));
-    const inner = next < 0 ? rest : rest.slice(0, next);
-    return [{ ...heading, inner, end: rest[next]?.from ?? markdown.length }];
+    const end = Math.min(rest[next]?.from ?? markdown.length, heading.limit);
+    return [{ ...heading, inner: rest.filter(({ from }) => from < end), end }];
   });
 }
 
@@ -78,10 +73,12 @@ const keysOf = (sections: StandardSection[]) =>
 /**
  * A line in the form in which it is compared with the guidance: without list marks, checkboxes,
  * spaces, signs of formatting, which the editor may write in another way, and the ID of a file,
- * which copies change. Empty when no letter or digit is left.
+ * which copies change. Empty when no letter or digit is left, and for the lines that only say that
+ * a callout or a folded part is there.
  */
 function statement(line: string): string {
   if (/^\s*(?:(?:[-+*]|\d{1,9}[.)])\s+)*(?:`{3,}[^`]*|~{3,}.*)$/.test(line)) return "";
+  if (/^\s*(?:<details(?: open)?>|<\/details>|>\s*\[!\w+\])\s*$/.test(line)) return "";
   const text = line
     .trim()
     .replace(/^(?:(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$))*(?:\[[ xX]?\](?:[ \t]+|$))?/, "")
@@ -260,15 +257,5 @@ export function checkedSection(
 }
 
 /** How many boxes of a text are not ticked. */
-export function openBoxes(markdown: string): number {
-  const count = (blocks: Block[]): number =>
-    blocks.reduce((sum, block) => {
-      if (block.type === "quote") return sum + count(block.children);
-      if (block.type !== "list") return sum;
-      return block.items.reduce(
-        (open, item) => open + (item.checked === false ? 1 : 0) + count(item.children),
-        sum,
-      );
-    }, 0);
-  return count(parseMarkdown(markdown).map((part) => part.block));
-}
+export const openBoxes = (markdown: string): number =>
+  boxesOf(markdown).filter((at) => markdown[at] === " ").length;

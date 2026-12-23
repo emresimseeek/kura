@@ -13,16 +13,25 @@ export type Inline =
 
 export type Align = "left" | "center" | "right" | null;
 
+/** The kinds of callouts, as they stand in [!NOTE] at the start of a quote. */
+export const calloutKinds = ["note", "tip", "important", "warning", "caution"] as const;
+export type CalloutKind = (typeof calloutKinds)[number];
+
 export interface Item {
   /** Null for an item without a checkbox. */
   checked: boolean | null;
+  /** Where the sign between the brackets of the checkbox stands in the source. */
+  box: number | null;
   children: Block[];
 }
 
 export type Block =
   | { type: "paragraph"; children: Inline[] }
   | { type: "heading"; level: number; children: Inline[] }
-  | { type: "quote"; children: Block[] }
+  /** A quote with a kind is a callout. */
+  | { type: "quote"; kind: CalloutKind | null; children: Block[] }
+  /** A part with a label that opens and closes, written as <details> in exactly one form. */
+  | { type: "fold"; open: boolean; label: string; children: Block[] }
   | { type: "list"; ordered: boolean; start: number; marker: string; tight: boolean; items: Item[] }
   | { type: "code"; language: string | null; meta: string; text: string }
   /** The first row is the header. Every row has as many cells as align has entries. */

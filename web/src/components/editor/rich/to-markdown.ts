@@ -467,6 +467,29 @@ function tableMarkdown(table: Node): string {
   return lines.join("\n");
 }
 
+/** The label is no Markdown, only what would be read as HTML is written in another way. */
+const foldLabel = (text: string) =>
+  text
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(new RegExp(`&(?=${entity.source.slice(1)})`, "gi"), "&amp;")
+    .replace(/</g, "&lt;");
+
+function quoteMarkdown(node: Node): string {
+  const { kind } = node.attrs;
+  const text = joinBlocks(node);
+  if (!kind) return prefixLines(text, "> ");
+  return `> [!${String(kind).toUpperCase()}]${text ? `\n${prefixLines(text, "> ")}` : ""}`;
+}
+
+function foldMarkdown(node: Node): string {
+  const [label, content] = [node.firstChild, node.lastChild];
+  const text = content ? joinBlocks(content) : "";
+  const start = `<details${node.attrs.startsOpen ? " open" : ""}>`;
+  const summary = `<summary>${foldLabel(label?.textContent ?? "")}</summary>`;
+  return `${start}\n${summary}\n\n${text ? `${text}\n\n` : ""}</details>`;
+}
+
 /** Writes one block. A list does not use the marker of the list before it. */
 export function blockMarkdown(node: Node, avoid: string | null = null): string {
   switch (node.type.name) {
@@ -478,7 +501,11 @@ export function blockMarkdown(node: Node, avoid: string | null = null): string {
       return `${"#".repeat(node.attrs.level)} ${text}`.trimEnd();
     }
     case "blockquote":
-      return prefixLines(joinBlocks(node), "> ");
+      return quoteMarkdown(node);
+    case "details":
+      return foldMarkdown(node);
+    case "detailsContent":
+      return joinBlocks(node);
     case "bulletList":
     case "orderedList":
     case "taskList":

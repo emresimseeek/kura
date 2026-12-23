@@ -1,16 +1,42 @@
 import type { Node, Schema } from "@tiptap/pm/model";
 import { type EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { Mapping, type StepMap } from "@tiptap/pm/transform";
+import { boxesIn } from "@/lib/ticks";
 import { parseMarkdown } from "../markdown/blocks";
 import { blockNode } from "./to-doc";
 import { blockMarkdown, listMarker } from "./to-markdown";
+
+/**
+ * The ticks of all checkboxes in a block, in their order, if it is the same as another one in
+ * everything else.
+ */
+function ticksBesides(node: Node, other: Node, ticks: boolean[] = []): boolean[] | null {
+  if (!node.isBlock || node.isTextblock) return node.eq(other) ? ticks : null;
+  if (node.childCount !== other.childCount) return null;
+  const { checked } = node.attrs;
+  const isBox = node.type.name === "taskItem" && typeof checked === "boolean";
+  const same = isBox && typeof other.attrs.checked === "boolean" ? { checked } : {};
+  if (!node.hasMarkup(other.type, { ...other.attrs, ...same }, other.marks)) return null;
+  if (isBox) ticks.push(checked);
+  for (let i = 0; i < node.childCount; i += 1) {
+    if (!ticksBesides(node.child(i), other.child(i), ticks)) return null;
+  }
+  return ticks;
+}
+
+interface Source {
+  node: Node;
+  text: string;
+  /** Where the signs of its checkboxes stand in the text. */
+  boxes: number[];
+}
 
 /**
  * Remembers how every block was written. A block nobody touched is saved exactly as it was, so
  * opening and changing one paragraph never rewrites the rest of the text.
  */
 class SourceText {
-  private blocks: { node: Node; text: string }[] = [];
+  private blocks: Source[] = [];
   /** The white space before each block, and after the last one. */
   private gaps: string[] = [""];
   private positions = new WeakMap<Node, number>();
@@ -27,7 +53,8 @@ class SourceText {
       this.positions.set(node, index);
       this.gaps.push(markdown.slice(end, from));
       end = to;
-      return { node, text: markdown.slice(from, to) };
+      const boxes = boxesIn(block).map((place) => place - from);
+      return { node, text: markdown.slice(from, to), boxes };
     });
     this.gaps.push(markdown.slice(end));
     const nodes = this.blocks.map((block) => block.node);
@@ -43,10 +70,12 @@ class SourceText {
 
     let out = "";
     let previous = -1;
+    /** The last block of the source that has its place already. */
+    let last = -1;
     let marker: string | null = null;
     for (const [i, node] of nodes.entries()) {
-      const index = this.find(node, previous + 1);
-      const text = this.blocks[index]?.text ?? "";
+      const { index, text } = this.find(node, previous + 1, last + 1);
+      last = Math.max(last, index);
       const follows = index >= 0 && index === previous + 1 && (i === 0) === (index === 0);
       // After other text than before, the source could be read in another way.
       const unsafe =
@@ -76,13 +105,39 @@ class SourceText {
     return last && more && this.blocks[index]?.node.type.name === "codeBlock";
   }
 
-  private find(node: Node, expected: number): number {
+  /** The block of the source that a node still is, and its text. The index is -1 for a new one. */
+  private find(node: Node, expected: number, next: number): { index: number; text: string } {
+    const at = (index: number) => ({ index, text: this.blocks[index]?.text ?? "" });
     const position = this.positions.get(node);
-    if (position !== undefined) return position;
-    if (this.written.has(node)) return -1;
+    if (position !== undefined) return at(position);
+    if (this.written.has(node)) return at(-1);
     // Undo and pasting make new nodes that equal the old ones.
-    if (this.blocks[expected]?.node.eq(node)) return expected;
-    return this.blocks.findIndex((block) => block.node.eq(node));
+    if (this.blocks[expected]?.node.eq(node)) return at(expected);
+    const ticked = this.ticked(node, expected) ?? this.ticked(node, next);
+    if (ticked !== null) return ticked;
+    const same = this.blocks.findIndex((block) => block.node.eq(node));
+    if (same >= 0) return at(same);
+    for (let index = next + 1; index < this.blocks.length; index += 1) {
+      const found = this.ticked(node, index);
+      if (found) return found;
+    }
+    return at(-1);
+  }
+
+  /** A tick changes only the sign between the brackets, and never how the list is written. */
+  private ticked(node: Node, index: number): { index: number; text: string } | null {
+    const source = this.blocks[index];
+    if (!source || source.boxes.length === 0) return null;
+    const ticks = ticksBesides(node, source.node);
+    if (ticks?.length !== source.boxes.length) return null;
+    const signs = [...source.boxes].entries();
+    let { text } = source;
+    for (const [i, place] of signs) {
+      const was = text[place] !== " ";
+      if (was !== ticks[i])
+        text = text.slice(0, place) + (ticks[i] ? "x" : " ") + text.slice(place + 1);
+    }
+    return { index, text };
   }
 
   private render(node: Node, avoid: string | null): string {

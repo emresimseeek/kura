@@ -1,0 +1,20 @@
+[
+  { "name": "ticked", "before": "- [ ] a\n- [ ] b", "after": "- [ ] a\n- [x] b", "only": true },
+  { "name": "cleared", "before": "- [x] a", "after": "- [ ] a", "only": true },
+  { "name": "several at once", "before": "- [ ] a\n- [x] b\n\nText\n\n1. [ ] c", "after": "- [x] a\n- [ ] b\n\nText\n\n1. [x] c", "only": true },
+  { "name": "large sign", "before": "- [X] a", "after": "- [ ] a", "only": true },
+  { "name": "other list signs", "before": "* [ ] a\n\n+ [ ] b\n\n2) [ ] c", "after": "* [x] a\n\n+ [x] b\n\n2) [x] c", "only": true },
+  { "name": "deeper", "before": "- a\n  - [ ] b\n    1. [ ] c", "after": "- a\n  - [x] b\n    1. [x] c", "only": true },
+  { "name": "in a quote", "before": "> - [ ] a\n> - [ ] b", "after": "> - [x] a\n> - [ ] b", "only": true },
+  { "name": "in a callout and a folded part", "before": "> [!TIP]\n> - [ ] a\n\n<details>\n<summary>More</summary>\n\n- [ ] b\n\n</details>", "after": "> [!TIP]\n> - [x] a\n\n<details>\n<summary>More</summary>\n\n- [x] b\n\n</details>", "only": true },
+  { "name": "nothing", "before": "- [ ] a", "after": "- [ ] a", "only": false },
+  { "name": "a word as well", "before": "- [ ] a\n- [ ] b", "after": "- [x] a\n- [ ] c", "only": false },
+  { "name": "a word in the same line", "before": "- [ ] ab", "after": "- [x] ac", "only": false },
+  { "name": "an item more", "before": "- [ ] a", "after": "- [x] a\n- [ ] b", "only": false },
+  { "name": "another list sign", "before": "- [ ] a", "after": "* [x] a", "only": false },
+  { "name": "no box", "before": "- [ ](/p/1) a", "after": "- [x](/p/1) a", "only": false },
+  { "name": "not at the start", "before": "- a [ ] b", "after": "- a [x] b", "only": false },
+  { "name": "in a paragraph", "before": "[ ] a", "after": "[x] a", "only": false },
+  { "name": "in code", "before": "```\n- [ ] a\n```", "after": "```\n- [x] a\n```", "only": false },
+  { "name": "in code and in a list", "before": "```\n- [ ] a\n```\n\n- [ ] a", "after": "```\n- [x] a\n```\n\n- [x] a", "only": false }
+]

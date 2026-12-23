@@ -1,0 +1,19 @@
+[
+  { "name": "none", "markdown": "Only text\n\n- a list", "headings": [] },
+  { "name": "words and signs", "markdown": "# Set up & run\n\n## What's new?\n\n### C++ (and C#) 2.0", "headings": ["1 set-up--run", "2 whats-new", "3 c-and-c-20"] },
+  { "name": "Turkish letters", "markdown": "## İSTANBUL\n\n## IŞIK\n\n## Değişiklikler ve Çözüm\n\n## ılık süt", "headings": ["2 istanbul", "2 işik", "2 değişiklikler-ve-çözüm", "2 ılık-süt"] },
+  { "name": "other alphabets", "markdown": "# Привет, Мир\n\n# ΣΟΦΟΣ\n\n# 日本語 の 見出し\n\n# 🚀 Launch", "headings": ["1 привет-мир", "1 σοφοσ", "1 日本語-の-見出し", "1 -launch"] },
+  { "name": "equal ones", "markdown": "# Setup\n\n## Setup\n\n## setup-1\n\n## SETUP", "headings": ["1 setup", "2 setup-1", "2 setup-1-1", "2 setup-2"] },
+  { "name": "only signs", "markdown": "# ???\n\n# !!!\n\n#\n\n# Section", "headings": ["1 section", "1 section-1", "1 section-2", "1 section-3"] },
+  { "name": "marks", "markdown": "# **Bold** and *slanted* and ~~gone~~\n\n# _Low_ line and snake_case_name\n\n# __Strong__ `code_with_lines`\n\n# <u>Under</u>lined", "headings": ["1 bold-and-slanted-and-gone", "1 low-line-and-snake_case_name", "1 strong-code_with_lines", "1 underlined"] },
+  { "name": "links and pictures", "markdown": "# See [the guide](/p/abc#part \"Title\") now\n\n# [@Ada Lovelace](/u/1) decides\n\n# ![A plan](/api/v1/files/1)\n\n# Read https://example.com/a_b_c", "headings": ["1 see-the-guide-now", "1 ada-lovelace-decides", "1 a-plan", "1 read-httpsexamplecoma_b_c"] },
+  { "name": "escapes and entities", "markdown": "# 1\\. \\*Not slanted\\* \\_low\\_\n\n# Tea &amp; coffee\n\n# A \\# sign", "headings": ["1 1-not-slanted-_low_", "1 tea--coffee", "1 a--sign"] },
+  { "name": "spaces and closing signs", "markdown": "#   Wide   gap   ##\n\n#\tAfter a tab\n\n#Not a heading\n\n   ### Three spaces\n\n    # Code", "headings": ["1 wide-gap", "1 after-a-tab", "3 three-spaces"] },
+  { "name": "underlined", "markdown": "Title\n=====\n\nTwo lines\nof one heading\n---\n\n---\n\nText\n\n***", "headings": ["1 title", "2 two-lines-of-one-heading"] },
+  { "name": "in quotes and lists", "markdown": "> # Quoted\n\n# First\n\n- # Listed\n- text\n\n  ## Below an item\n\n> Under\n> =====\n\n## Second\n\n1. one\n   ### Three\n\n## Third", "headings": ["1 first", "2 second", "2 third"] },
+  { "name": "in code", "markdown": "```\n# Fenced\n```\n\n~~~md\n# Other fence\n```\n~~~\n\n# Real\n\n    # Indented\n\n````\n```\n# Still code\n````\n\n## Last", "headings": ["1 real", "2 last"] },
+  { "name": "in HTML", "markdown": "<!--\n# Note\n\n# Setup\n-->\n\n# Setup\n\n<div>\n# In a box\n</div>\n\n<kbd>\n# Alone\n\nText\n<kbd>\nLined\n---\n\n# <b>Last</b>", "headings": ["1 setup", "2 text-lined", "1 last"] },
+  { "name": "in a callout", "markdown": "> [!NOTE]\n> ## Inside\n\n## Outside", "headings": ["2 outside"] },
+  { "name": "in a folded part", "markdown": "# Before\n\n<details>\n<summary>More</summary>\n\n## Inside\n\nText\n\nLined\n---\n\n> # Quoted\n\n</details>\n\n# After", "headings": ["1 before", "2 inside", "2 lined", "1 after"] },
+  { "name": "beside almost folded parts", "markdown": "<details>\n# No label\n</details>\n\n<details>\n<summary>a</summary>\n# No empty line\n</details>\n\n<details>\n<summary>b</summary>\n\n```\n</details>\n\n# Code\n```\n\n# In\n\n<!--\n\n</details>\n\n# Out", "headings": ["1 in", "1 out"] }
+]

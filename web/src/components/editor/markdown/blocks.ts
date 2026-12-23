@@ -2,8 +2,10 @@ import { parseInline } from "./inline";
 import {
   type Align,
   type Block,
+  type CalloutKind,
   closeTag,
   decode,
+  decodeEntities,
   type Inline,
   type Item,
   openTag,
@@ -16,6 +18,8 @@ interface Placed {
   block: Block;
   start: number;
   end: number;
+  /** The blocks in a folded part, with the lines of the whole text. */
+  inside?: Placed[];
 }
 
 interface Context {
@@ -23,6 +27,14 @@ interface Context {
   /** Inline text is read last, when every link definition is known. */
   later: (() => void)[];
   depth: number;
+  /** Which line of the whole text the first one here is. */
+  first: number;
+  /** The place in the whole text that has so many characters after it in its line. */
+  placeOf: (line: number, after: number) => number;
+  /** In lists and quotes a callout or a folded part stays the text that it is. */
+  inner: boolean;
+  /** Folded parts are not nested. */
+  folded: boolean;
 }
 
 /** Deeper containers are read as text, so a hostile text cannot exhaust the stack. */
@@ -35,6 +47,10 @@ const fence = /^( {0,3})(`{3,}(?!.*`)|~{3,})(.*)$/;
 const quoteMark = /^ {0,3}>[ \t]?/;
 const listMark = /^( {0,3})([-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const checkbox = /^\[([ xX])\](?:[ \t]+|$)/;
+const callout = /^\[!(note|tip|important|warning|caution)\][ \t]*$/i;
+const foldStart = /^<details( open)?>$/;
+const foldLabel = /^<summary>([^<]*)<\/summary>$/;
+const foldEnd = "</details>";
 const delimiterRow = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const definition =
   /^ {0,3}\[((?:\\.|[^[\]\\^])(?:\\.|[^[\]\\])*)\]:[ \t]*(?:<([^<>]*)>|([^\s<]\S*))(?:[ \t]+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|\(((?:\\.|[^()\\])*)\)))?[ \t]*$/;
@@ -142,7 +158,10 @@ function interrupts(lines: string[], at: number): boolean {
 /** Whether a line without its container's mark would still belong to the last paragraph in it. */
 function endsInParagraph(lines: string[], depth: number): boolean {
   if (blank(lines.at(-1))) return false;
-  let blocks = parseLines(lines, { references: new Map(), later: [], depth }).map((p) => p.block);
+  const context = { first: 0, placeOf: () => 0, inner: true, folded: false };
+  let blocks = parseLines(lines, { ...context, references: new Map(), later: [], depth }).map(
+    (p) => p.block,
+  );
   for (;;) {
     const last = blocks.at(-1);
     if (last?.type === "quote") blocks = last.children;
@@ -151,12 +170,39 @@ function endsInParagraph(lines: string[], depth: number): boolean {
   }
 }
 
+/**
+ * The line that closes the folded part begun at a line. Only one form counts, so that the text
+ * reads the same everywhere: tags and label on lines of their own, and a blank line on both sides
+ * of the content. All other HTML stays text.
+ */
+function foldEndOf(lines: string[], start: number): number | null {
+  if (!foldStart.test(lines[start] ?? "") || !foldLabel.test(lines[start + 1] ?? "")) return null;
+  if (!blank(lines[start + 2])) return null;
+  let close: RegExp | null = null;
+  for (let at = start + 3; at < lines.length; at += 1) {
+    const line = lines[at] ?? "";
+    if (close) {
+      if (close.test(line)) close = null;
+    } else if (line === foldEnd) {
+      return blank(lines[at - 1]) && blank(lines[at + 1]) ? at : null;
+    } else if (/^ {0,3}<\/?details[\s>]/i.test(line)) {
+      return null;
+    } else {
+      const marks = fence.exec(line)?.[2];
+      if (marks) close = fenceClose(marks);
+    }
+  }
+  return null;
+}
+
+const fenceClose = (marks: string) => new RegExp(`^ {0,3}${marks[0]}{${marks.length},}[ \\t]*$`);
+
 /** A paragraph line taken into a container must not turn into an underline there. */
 const continued = (line: string) => (setext.test(line) ? `\\${line.trimStart()}` : line);
 
 function parseLines(lines: string[], context: Context): Placed[] {
   const placed: Placed[] = [];
-  const nested: Context = { ...context, depth: context.depth + 1 };
+  const nested: Context = { ...context, depth: context.depth + 1, inner: true };
   let at = 0;
 
   const add = (block: Block, start: number, end: number) => {
@@ -215,7 +261,7 @@ function parseLines(lines: string[], context: Context): Placed[] {
 
   const fencedCode = (match: RegExpExecArray) => {
     const [, indent = "", marks = "", info = ""] = match;
-    const close = new RegExp(`^ {0,3}${marks[0]}{${marks.length},}[ \\t]*$`);
+    const close = fenceClose(marks);
     const start = at;
     let end = start + 1;
     while (end < lines.length && !close.test(lines[end] ?? "")) end += 1;
@@ -246,8 +292,23 @@ function parseLines(lines: string[], context: Context): Placed[] {
       if (!open) break;
       inner.push(continued(line));
     }
-    const children = parseLines(inner, nested).map((p) => p.block);
-    add({ type: "quote", children }, start, end);
+    const name = context.inner ? undefined : callout.exec(inner[0] ?? "")?.[1];
+    const kind = (name?.toLowerCase() as CalloutKind | undefined) ?? null;
+    const own = { ...nested, first: context.first + start + (kind ? 1 : 0) };
+    const children = parseLines(kind ? inner.slice(1) : inner, own).map((p) => p.block);
+    add({ type: "quote", kind, children }, start, end);
+  };
+
+  const fold = (end: number) => {
+    const start = at;
+    const from = start + 3;
+    const place = { depth: context.depth + 1, first: context.first + from, folded: true };
+    const inside = parseLines(lines.slice(from, end), { ...context, ...place });
+    const label = decodeEntities(foldLabel.exec(lines[start + 1] ?? "")?.[1]?.trim() ?? "");
+    const open = lines[start] !== "<details>";
+    const children = inside.map((p) => p.block);
+    placed.push({ block: { type: "fold", open, label, children }, start, end: end + 1, inside });
+    at = end + 1;
   };
 
   const list = (first: RegExpExecArray) => {
@@ -290,13 +351,16 @@ function parseLines(lines: string[], context: Context): Placed[] {
       end = itemStart + own.length;
 
       const box = checkbox.exec(own[0] ?? "");
+      const row = context.first + itemStart;
+      const sign = box && context.placeOf(row, (own[0]?.length ?? 0) - 1);
       if (box) own[0] = own[0]?.slice(box[0].length) ?? "";
-      const children = parseLines(own, nested);
+      const children = parseLines(own, { ...nested, first: row });
       if (children.some((child, i) => i > 0 && child.start > (children[i - 1]?.end ?? 0))) {
         tight = false;
       }
       items.push({
         checked: box ? box[1] !== " " : null,
+        box: sign,
         children: children.map((child) => child.block),
       });
       next = Math.max(next, end);
@@ -396,8 +460,10 @@ function parseLines(lines: string[], context: Context): Placed[] {
         continue;
       }
     }
+    const folds = context.inner || context.folded ? null : foldEndOf(lines, at);
     const markup = htmlStart(line, false);
-    if (markup) html(markup.end);
+    if (folds !== null) fold(folds);
+    else if (markup) html(markup.end);
     else if (startsTable(lines, at)) table();
     else if (definition.test(line)) definitions();
     else paragraph();
@@ -410,7 +476,13 @@ export interface SourceBlock {
   block: Block;
   from: number;
   to: number;
+  /** The blocks in a folded part. */
+  inside?: SourceBlock[];
 }
+
+/** The blocks of a text in their order, with those in folded parts in place of the part. */
+export const unfolded = (blocks: SourceBlock[]): SourceBlock[] =>
+  blocks.flatMap((block) => block.inside ?? [block]);
 
 /** Reads CommonMark with tables, task lists, strikethrough and plain web addresses. */
 export function parseMarkdown(source: string): SourceBlock[] {
@@ -426,12 +498,23 @@ export function parseMarkdown(source: string): SourceBlock[] {
     start = lineEnd.lastIndex;
   }
 
-  const context: Context = { references: new Map(), later: [], depth: 0 };
+  const lineEndOf = (line: number) => (starts[line] ?? 0) + (lines[line]?.length ?? 0);
+  const context: Context = {
+    references: new Map(),
+    later: [],
+    depth: 0,
+    first: 0,
+    placeOf: (line, after) => lineEndOf(line) - after,
+    inner: false,
+    folded: false,
+  };
   const placed = parseLines(lines, context);
   for (const read of context.later) read();
-  return placed.map(({ block, start, end }) => ({
+  const locate = ({ block, start, end, inside }: Placed, first: number): SourceBlock => ({
     block,
-    from: starts[start] ?? 0,
-    to: (starts[end - 1] ?? 0) + (lines[end - 1]?.length ?? 0),
-  }));
+    from: starts[first + start] ?? 0,
+    to: lineEndOf(first + end - 1),
+    ...(inside && { inside: inside.map((item) => locate(item, first + start + 3)) }),
+  });
+  return placed.map((item) => locate(item, 0));
 }

@@ -1,4 +1,5 @@
 import type { StandardMissing } from "@/api/types";
+import { openFoldAround } from "@/components/editor/folds";
 import { sectionKey } from "./sections";
 
 const headings = ".rich-text :is(h1, h2, h3, h4, h5, h6)";
@@ -20,6 +21,7 @@ export function jumpTo(root: ParentNode | null, item: StandardMissing): boolean 
     (element) => sectionKey(element.textContent) === key,
   );
   if (!heading) return false;
+  openFoldAround(heading);
   heading.scrollIntoView({ block: "center" });
   const editor = heading.closest<HTMLElement>("[contenteditable='true']");
   if (editor) {

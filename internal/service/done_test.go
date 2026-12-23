@@ -17,16 +17,20 @@ func TestTellsHowChecked(t *testing.T) {
 		"":                        false,
 		"## What to do\nBuild it": false,
 		"## How it was checked\n": false,
-		"## How it was checked\n\n- What you ran and saw.":          false,
-		"## How it was checked\n\n- [ ] ":                           false,
-		"## How it was checked\n\nOpened the page twice":            true,
-		"### how it was checked?\nAll tests":                        true,
-		"## Nasıl kontrol edildi\nSayfayı açtım":                    true,
-		"## How it was checked\n\n## Notes\nLater":                  false,
-		"## How it was checked\n\n### On the phone\nIt fits":        true,
-		"How it was checked: by hand":                               false,
-		"```\n## How it was checked\nAll tests\n```":                false,
-		"## How it was checked\n\n## How it was checked\nAll tests": true,
+		"## How it was checked\n\n- What you ran and saw.":                                              false,
+		"## How it was checked\n\n- [ ] ":                                                               false,
+		"## How it was checked\n\nOpened the page twice":                                                true,
+		"### how it was checked?\nAll tests":                                                            true,
+		"## Nasıl kontrol edildi\nSayfayı açtım":                                                        true,
+		"## How it was checked\n\n## Notes\nLater":                                                      false,
+		"## How it was checked\n\n### On the phone\nIt fits":                                            true,
+		"How it was checked: by hand":                                                                   false,
+		"```\n## How it was checked\nAll tests\n```":                                                    false,
+		"## How it was checked\n\n## How it was checked\nAll tests":                                     true,
+		"## How it was checked\n\n> [!NOTE]\n":                                                          false,
+		"## How it was checked\n\n> [!NOTE]\n> All tests":                                               true,
+		"<details>\n<summary>Proof</summary>\n\n## How it was checked\n\nAll tests\n\n</details>":       true,
+		"<details>\n<summary>Proof</summary>\n\n## How it was checked\n\n</details>\n\nIt goes on here": false,
 	} {
 		if got := r.tellsHowChecked(text); got != want {
 			t.Errorf("%q: %v", text, got)
@@ -36,10 +40,11 @@ func TestTellsHowChecked(t *testing.T) {
 
 func TestOpenBoxes(t *testing.T) {
 	for text, want := range map[string]string{
-		"No boxes":                      "",
-		"- [x] One\n- [X] Two":          "",
-		"- [x] One\n- [ ] Two":          "1 box is still open",
-		"1. [ ] One\n> - [ ] Two":       "2 boxes are still open",
+		"No boxes":                "",
+		"- [x] One\n- [X] Two":    "",
+		"- [x] One\n- [ ] Two":    "1 box is still open",
+		"1. [ ] One\n> - [ ] Two": "2 boxes are still open",
+		"> [!TIP]\n> - [ ] One\n\n<details>\n<summary>More</summary>\n\n- [ ] Two\n\n</details>": "2 boxes are still open",
 		"```\n- [ ] Only a sample\n```": "",
 	} {
 		var g StandardMissing

@@ -97,6 +97,7 @@ export const wiki = {
   "save.discardDescription": "Your unsaved text is removed and the saved version is shown.",
   "save.titleMissing": "Write a title to save.",
   "save.tooLarge": "The text is too long to save. Split the page.",
+  "save.tickAgain": "The page has changed. Tick again.",
   "save.lost": "Your unsaved text for this page",
   "history.open": "History",
   "history.title": "Page history",

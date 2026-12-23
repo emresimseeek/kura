@@ -273,10 +273,10 @@ var (
 	listItem = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])[ \t]`)
 	// blockSigns are those of quotes, headings, list items and checkboxes.
 	blockSigns = regexp.MustCompile(`^(?:(?:>|#{1,6} |[-+*] |[0-9]{1,9}[.)] ) *)+(?:\[[ xX]\] )?`)
-	// inlineSigns are code, links and pictures, emphasis, and signs that are meant as such.
+	// inlineSigns are code, links and pictures, emphasis, folded parts, and signs that are meant as such.
 	inlineSigns = regexp.MustCompile("``(.+?)``|`([^`]+)`" +
 		`|!?\[((?:\[[^\[\]]*\]|[^\[\]])*)\]\((?:[^()\s]|\([^()\s]*\))*(?: "[^"]*")?\)` +
-		`|\*\*|~~|</?u>|\*([^\s*](?:[^*]*[^\s*])?)\*` +
+		`|\*\*|~~|</?(?:u|summary|details)>|<details open>|\*([^\s*](?:[^*]*[^\s*])?)\*` +
 		"|\\\\([!-/:-@\\[-`{-~])")
 )
 

@@ -19,15 +19,16 @@ export const loadEditor = async () => RichEditor.preload?.();
 
 /** The Markdown editor of issues, comments and pages. Its code loads when it is first shown. */
 export function Editor(props: EditorProps) {
-  const { value, workspaceId, readOnly, compact, placeholder } = props;
-  if (readOnly) return <Markdown value={value} workspaceId={workspaceId} />;
+  const { value, workspaceId, readOnly, compact, placeholder, onHeadingLink } = props;
+  const text = { value, workspaceId, onHeadingLink };
+  if (readOnly) return <Markdown {...text} />;
   return (
     <PartBoundary
       failed={(error, retry) => (
         <div className={frameClass(compact)}>
           {value && (
             <div className={contentClass(compact)}>
-              <Markdown value={value} workspaceId={workspaceId} />
+              <Markdown {...text} />
             </div>
           )}
           <ErrorState error={error} onRetry={retry} className="px-3 py-3" />
@@ -39,7 +40,7 @@ export function Editor(props: EditorProps) {
           <div aria-busy="true" className={frameClass(compact)}>
             <div className={contentClass(compact)}>
               {value ? (
-                <Markdown value={value} workspaceId={workspaceId} />
+                <Markdown {...text} />
               ) : (
                 <p className="text-muted-foreground">{placeholder ?? t("common.loading")}</p>
               )}

@@ -1,11 +1,37 @@
 import type { Editor } from "@tiptap/core";
-import { AtSign, FileText, type LucideIcon, Minus, Paperclip, Table, Workflow } from "lucide-react";
+import {
+  AtSign,
+  FileText,
+  Info,
+  Lightbulb,
+  ListCollapse,
+  type LucideIcon,
+  MessageSquareWarning,
+  Minus,
+  OctagonAlert,
+  Paperclip,
+  Table,
+  TriangleAlert,
+  Workflow,
+} from "lucide-react";
 import { t } from "@/i18n";
 import { fold } from "@/lib/text";
+import { type CalloutKind, calloutKinds } from "../markdown/syntax";
 import { blockKinds } from "./blocks";
+import { calloutPlace, setCallout } from "./callout";
 import type { Choice } from "./choice-list";
 import { chooseFiles, type GetContext } from "./context";
+import { addFold, foldPlace } from "./fold";
 import { uploadFiles } from "./uploads";
+
+/** The same signs as in content.css. */
+const calloutIcons: Record<CalloutKind, LucideIcon> = {
+  note: Info,
+  tip: Lightbulb,
+  important: MessageSquareWarning,
+  warning: TriangleAlert,
+  caution: OctagonAlert,
+};
 
 /** The commands that fit the place of the cursor, and the letters typed after the slash. */
 export function slashChoices(query: string, editor: Editor, getContext: GetContext): Choice[] {
@@ -39,6 +65,17 @@ export function slashChoices(query: string, editor: Editor, getContext: GetConte
           editor.chain().focus().deleteRange(range).insertContent(block).run();
         },
       );
+      if (calloutPlace(editor.state)) {
+        for (const kind of calloutKinds) {
+          const words = `callout alert ${kind}`;
+          add(kind, t(`editor.callout.${kind}`), words, calloutIcons[kind], (editor, range) =>
+            setCallout(editor, range, kind),
+          );
+        }
+      }
+      if (foldPlace(editor.state)) {
+        add("fold", t("editor.fold"), "folded details toggle collapse", ListCollapse, addFold);
+      }
       add("divider", t("editor.divider"), "divider line hr", Minus, (editor, range) =>
         editor.chain().focus().deleteRange(range).setHorizontalRule().run(),
       );

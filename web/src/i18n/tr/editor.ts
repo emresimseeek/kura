@@ -31,6 +31,15 @@ export const editor: Translation<typeof english> = {
   "block.quote": "Alıntı",
   "block.code": "Kod bloğu",
 
+  "callout.note": "Not",
+  "callout.tip": "İpucu",
+  "callout.important": "Önemli",
+  "callout.warning": "Uyarı",
+  "callout.caution": "Dikkat",
+  calloutKind: "Kutunun türü",
+  fold: "Katlanan bölüm",
+  headingLink: "Başlığın bağlantısını kopyala",
+
   commands: "Komutlar",
   table: "Tablo",
   divider: "Ayırıcı çizgi",

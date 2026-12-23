@@ -222,7 +222,10 @@ func headingsOf(o refs.Outline, title string) string {
 	return "The headings are " + someOf(names)
 }
 
-// findSection returns the number of the one heading that name means.
+// findSection returns the number of the one heading that name means: its text,
+// or its address, which tells equal headings apart. With a # before it a name is
+// an address first. Without one it is a text first, because the address of the
+// first of several is often the text of all.
 func findSection(o refs.Outline, title, name string) (int, error) {
 	level, text := refs.ReadHeading(name)
 	if text == "" {
@@ -244,6 +247,12 @@ func findSection(o refs.Outline, title, name string) (int, error) {
 	if len(same) == 0 {
 		same = alike
 	}
+	address, marked := strings.CutPrefix(strings.TrimSpace(name), "#")
+	if level == 0 && (marked || len(same) == 0) {
+		if i := slices.IndexFunc(o.Headings, func(h refs.Heading) bool { return h.Address == address }); i >= 0 && slices.Contains(sectionsIn(o, title), i) {
+			return i, nil
+		}
+	}
 	switch len(same) {
 	case 0:
 		message := "No section has the heading " + shortName(name) + " (0 matches). "
@@ -254,12 +263,9 @@ func findSection(o refs.Outline, title, name string) (int, error) {
 	case 1:
 		return same[0], nil
 	}
-	places, next := make([]string, len(same)), "Use edits for the one you mean"
+	places := make([]string, len(same))
 	for n, i := range same {
 		h := o.Headings[i]
-		if h.Level != o.Headings[same[0]].Level {
-			next = "Put the marks of its level before the heading, or use edits"
-		}
 		places[n] = fmt.Sprintf("%s in line %d", headingLine(h), h.First+1)
 		for _, above := range slices.Backward(o.Headings[:i]) {
 			if above.Level < h.Level {
@@ -267,8 +273,9 @@ func findSection(o refs.Outline, title, name string) (int, error) {
 				break
 			}
 		}
+		places[n] += " as #" + h.Address
 	}
-	return 0, invalid(fmt.Sprintf("%d sections have the heading %s: %s. %s", len(same), shortName(name), someOf(places), next))
+	return 0, invalid(fmt.Sprintf("%d sections have the heading %s: %s. Name the one you mean by its address, such as #%s", len(same), shortName(name), someOf(places), o.Headings[same[len(same)-1]].Address))
 }
 
 // blankLines counts the lines without text at the start.
@@ -300,7 +307,12 @@ func readSection(text, title, heading string) (TextSection, error) {
 	}
 	h := o.Headings[i]
 	inner, _ := trimLines(o.Lines[h.End:o.End(i)])
-	return TextSection{strings.Repeat("#", h.Level) + " " + h.Text, strings.Join(inner, "\n")}, nil
+	name := strings.Repeat("#", h.Level) + " " + h.Text
+	if _, err := findSection(o, title, name); err != nil {
+		// One of several with this text. What is read can be given back to write it.
+		name = "#" + h.Address
+	}
+	return TextSection{name, strings.Join(inner, "\n")}, nil
 }
 
 func replaceSection(text, title string, in TextSection) (string, error) {
@@ -319,7 +331,7 @@ func replaceSection(text, title string, in TextSection) (string, error) {
 		}
 	}
 	for _, below := range fresh.Headings {
-		if below.Level <= h.Level {
+		if below.Level <= h.Level && below.Fold == 0 {
 			return "", invalid(fmt.Sprintf("The new text has the heading %s, which would end the section %s. Use smaller headings in it, or edits to add another section. Nothing was changed", headingLine(below), headingLine(h)))
 		}
 	}
@@ -344,8 +356,12 @@ func replaceSection(text, title string, in TextSection) (string, error) {
 	next := len(lines)
 	lines = append(lines, o.Lines[end:]...)
 	out := strings.Join(lines, "\n")
-	if end < len(o.Lines) && !slices.ContainsFunc(refs.NewOutline(out).Headings, func(h refs.Heading) bool { return h.First == next }) {
-		return "", invalid("The new text leaves a code block open, which would swallow the sections after it. Nothing was changed")
+	if end < len(o.Lines) {
+		check := refs.NewOutline(out)
+		at := slices.IndexFunc(check.Headings, func(now refs.Heading) bool { return now.First == h.First })
+		if at < 0 || check.End(at) != next {
+			return "", invalid("The new text leaves a code block open or has HTML that would change what comes after the section. Nothing was changed")
+		}
 	}
 	return out, nil
 }

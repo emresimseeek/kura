@@ -48,11 +48,22 @@ All notable changes are listed here. The format follows
   several issues, archiving and finishing a message offers it. What somebody changed since stays, and Kura says what and why.
 - A project can finish the parent together with its last child, or tell the person responsible for it, archive finished issues
   after some days, and start the next sprint on its first day. All three are off until someone turns them on.
+- Each heading of a wiki page has a link of its own, which a button beside it copies. It opens the page at that
+  heading, also after the page has moved to another project. The outline of a page consists of such links.
+- Callouts in texts: a note, a tip, something important, a warning or a caution stands beside a line with its name
+  and sign. They are written as `> [!NOTE]`, or chosen with `/`.
+- Folded parts in texts: a label that opens and closes what is below it. A link to a heading in it opens it, and on
+  paper everything is open.
+- Agents can name one of several equal headings of a page or task by its address, such as `#setup-1`.
 
 ### Changed
 
 - The history of an issue that moves to another project names its new status when that is of another category, and its
   new type when that has another name.
+- A checkbox in a wiki page or an issue is saved as soon as it is ticked, when nothing else is unsaved. Several in a
+  row are one version of the page. When somebody else has saved meanwhile, the tick is set in the new text. Where the
+  text of an issue follows GitHub it waits for "Save", because it then no longer does.
+- Links to a heading of a page count as links to that page and stand under "Linked from".
 
 ### Fixed
 
@@ -60,6 +71,9 @@ All notable changes are listed here. The format follows
   longer the day in UTC, which around midnight was the one before or after. Dates that stand wrong are corrected after the update.
 - On SQLite, lists of what is ready to start and the next task for an agent no longer take many seconds in a project with
   thousands of open issues.
+- The outline of a page leads to the right heading when a quote or a list above it has headings too, and it leaves out
+  lines that only look like headings.
+- Ticking a checkbox changes nothing but this box, however the list is written.
 
 ## [1.4.0] - 2026-12-23
 

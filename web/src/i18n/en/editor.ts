@@ -28,6 +28,15 @@ export const editor = {
   "block.quote": "Quote",
   "block.code": "Code block",
 
+  "callout.note": "Note",
+  "callout.tip": "Tip",
+  "callout.important": "Important",
+  "callout.warning": "Warning",
+  "callout.caution": "Caution",
+  calloutKind: "Kind of callout",
+  fold: "Folded part",
+  headingLink: "Copy link to heading",
+
   commands: "Commands",
   table: "Table",
   divider: "Divider",

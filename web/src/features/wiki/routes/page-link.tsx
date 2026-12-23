@@ -8,7 +8,7 @@ import { ErrorState } from "@/components/error-state";
 import { NotFound } from "@/features/shell/not-found";
 import { PendingScreen } from "@/features/shell/pending";
 
-/** /p/$id: finds the workspace and project of a page and opens it there. */
+/** /p/$id: finds the workspace and project of a page and opens it there, at the same heading. */
 export default function PageLinkRoute() {
   const { id = "" } = useParams({ strict: false });
   const page = usePage(id);
@@ -31,6 +31,7 @@ export default function PageLinkRoute() {
         <Navigate
           to="/w/$slug/wiki/{-$pageId}"
           params={{ slug: workspace.slug, pageId: id }}
+          hash
           replace
         />
       );
@@ -41,6 +42,7 @@ export default function PageLinkRoute() {
         <Navigate
           to="/w/$slug/p/$projectKey/wiki/{-$pageId}"
           params={{ slug: workspace.slug, projectKey: project.key, pageId: id }}
+          hash
           replace
         />
       );

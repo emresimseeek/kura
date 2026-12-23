@@ -56,6 +56,36 @@ test("writes a page with every kind of block and finds it again", async ({ page,
   await expect(page.getByRole("button", { name: `${issue.key} Grind size chart` })).toBeVisible();
 });
 
+test("saves a tick by itself, without a word about the rest", async ({ page, api }) => {
+  const project = await api.createProject();
+  const wikiPage = await createPage(api, project, "Opening", {
+    body: "* [ ] Lights\n* [ ] Door\n",
+  });
+  await page.goto(addressOf(project, wikiPage));
+  await textOf(page).getByRole("checkbox").nth(1).click();
+  await saved(page);
+  const { body } = await api.get<WikiPage>(`/pages/${wikiPage.id}`);
+  expect(body).toBe("* [ ] Lights\n* [x] Door\n");
+  await page.reload();
+  await expect(textOf(page).getByRole("checkbox").nth(1)).toBeChecked();
+});
+
+test("opens a page at the heading in the address, also in a folded part", async ({ page, api }) => {
+  const project = await api.createProject();
+  const long = "Text\n\n".repeat(60);
+  const wikiPage = await createPage(api, project, "Handbook", {
+    body: `## Çözüm\n\n${long}<details>\n<summary>More</summary>\n\n## Çözüm\n\n</details>\n\n${long}`,
+  });
+  // Wide enough for the outline beside the text.
+  await page.setViewportSize({ width: 1600, height: 800 });
+  await page.goto(`/p/${wikiPage.id}#çözüm-1`);
+  const headings = textOf(page).getByRole("heading", { name: "Çözüm" });
+  await expect(headings.nth(1)).toBeInViewport();
+  await page.getByRole("link", { name: "Çözüm" }).first().click();
+  await expect(headings.first()).toBeInViewport();
+  await expect(headings.nth(1)).not.toBeInViewport();
+});
+
 test("draws a diagram under the content security policy", async ({ page, api }) => {
   const project = await api.createProject();
   const body = "```mermaid\ngraph TD\nA[Bean] --> B[Cup]\n```\n";

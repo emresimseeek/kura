@@ -389,6 +389,7 @@ export const issues = {
   "draft.discardTitle": "Discard your changes?",
   "draft.discardDescription": "Your unsaved text is removed and the saved version is shown.",
   "draft.tooLarge": "The description is too long to save. Shorten it.",
+  "draft.tickAgain": "The description has changed. Tick again.",
   "draft.showTheirs": "Show the other version",
   "description.none": "No description.",
   "description.placeholder": "Add a description…",

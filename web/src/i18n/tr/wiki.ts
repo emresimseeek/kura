@@ -101,6 +101,7 @@ export const wiki: Translation<typeof english> = {
   "save.discardDescription": "Kaydedilmemiş metnin silinir ve kayıtlı sürüm gösterilir.",
   "save.titleMissing": "Kaydetmek için bir başlık yaz.",
   "save.tooLarge": "Metin kaydedilemeyecek kadar uzun. Sayfayı böl.",
+  "save.tickAgain": "Sayfa değişti. Yeniden işaretle.",
   "save.lost": "Bu sayfa için kaydedilmemiş metnin",
   "history.open": "Geçmiş",
   "history.title": "Sayfa geçmişi",

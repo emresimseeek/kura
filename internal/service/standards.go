@@ -500,9 +500,12 @@ func (r *rule) filled(text string) map[string]bool {
 			continue
 		}
 		end := len(o.Lines)
+		if h.Fold > 0 {
+			end = h.Fold
+		}
 		for _, next := range o.Headings[i+1:] {
 			if other := typeKey(next.Text); next.Level <= h.Level || (other != key && r.headings[other]) {
-				end = next.First
+				end = min(end, next.First)
 				break
 			}
 		}

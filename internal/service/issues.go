@@ -1850,10 +1850,24 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		if err := s.linkPages(ctx, q, a, p.WorkspaceID, is.ID, before.Description, is.Description); err != nil {
 			return err
 		}
-		events[0].Mentions = newMentions(before.Description, is.Description)
+		mentions := newMentions(before.Description, is.Description)
+		joined, err := s.ticksFollow(ctx, q, a, p, before, *is)
+		if err != nil {
+			return err
+		}
+		if joined && len(mentions) == 0 {
+			events = slices.DeleteFunc(events, func(e Event) bool { return e.Field == "description" })
+		} else {
+			events[0].Mentions = mentions
+		}
 	}
 	canUndo(events, repeats || in.AsDuplicate)
-	if err := s.record(ctx, q, a, events...); err != nil {
+	if len(events) == 0 {
+		err = s.announce(ctx, q, a, issueEvent(p, is.ID, "issue.updated"))
+	} else {
+		err = s.record(ctx, q, a, events...)
+	}
+	if err != nil {
 		return err
 	}
 	if deref(is.AssigneeID) != deref(before.AssigneeID) {
@@ -1882,6 +1896,30 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		return s.childFinished(ctx, q, a, p, *is)
 	}
 	return nil
+}
+
+// ticksFollow reports whether a change of the description only ticks or clears
+// boxes and goes on with a change of the same person, or of the same key, a
+// moment ago. Then it is part of that entry in the history, unless a webhook has
+// to hear of each.
+func (s *Service) ticksFollow(ctx context.Context, q *store.Q, a Actor, p Project, before, after Issue) (bool, error) {
+	if !refs.OnlyBoxesDiffer(before.Description, after.Description) {
+		return false, nil
+	}
+	var last struct {
+		ActorID   *string `db:"actor_id"`
+		KeyID     *string `db:"api_key_id"`
+		CreatedAt int64   `db:"created_at"`
+	}
+	err := q.Get(ctx, &last, `SELECT actor_id, api_key_id, created_at FROM events WHERE issue_id = ? AND kind = 'issue.updated' AND field = 'description' ORDER BY id DESC LIMIT 1`, after.ID)
+	if store.NotFound(err) {
+		return false, nil
+	}
+	if err != nil || deref(last.ActorID) != a.UserID || deref(last.KeyID) != a.KeyID || last.CreatedAt <= s.clock().UnixMilli()-quietWindow {
+		return false, err
+	}
+	wanted, err := webhookWants(ctx, q, p.WorkspaceID, &p.ID, "issue.updated")
+	return !wanted, err
 }
 
 // repeatsFrom is the date a rule counts from, or empty when that is today.
