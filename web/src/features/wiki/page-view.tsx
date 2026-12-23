@@ -365,7 +365,7 @@ interface StatusLineProps {
 
 /** It covers what scrolls below it, also a table that is wider than the text. */
 const pinnedLineClass =
-  "sticky top-0 z-10 border-border bg-background after:absolute after:top-0 after:-bottom-px after:left-full after:border-b after:bg-background group-has-data-beyond/split:after:w-(--beside)";
+  "sticky top-0 z-10 border-border bg-background after:absolute after:top-0 after:-bottom-px after:left-full after:border-border after:border-b after:bg-background group-has-data-beyond/split:after:w-(--beside)";
 
 /**
  * Who changed the page last. While something is not saved, the same line says so, holds the buttons

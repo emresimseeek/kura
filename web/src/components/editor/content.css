@@ -298,9 +298,8 @@
         z-index: 1;
       }
 
-      /* Begins a pixel lower and never covers the line of the row above. */
       & td:first-child {
-        background: linear-gradient(var(--ground) 0 0) 0 1px no-repeat;
+        background: var(--ground);
       }
     }
 
