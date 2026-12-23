@@ -19,6 +19,7 @@ export function useAllProjects(): Project[] {
 }
 
 export interface KeyOwner extends Pick<Person, "id" | "name" | "kind" | "avatar_file_id"> {
+  program?: string | null;
   /** Where an agent works. Empty for the signed-in person. */
   workspaces: string[];
 }

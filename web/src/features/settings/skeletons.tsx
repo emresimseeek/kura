@@ -49,10 +49,12 @@ import {
   callRowClass,
   fromMedium,
   fromWide,
+  GroupedKeyHead,
+  groupedKeyFromMedium,
+  groupedKeyFromWide,
+  groupedKeyGrid,
   KeyFact,
-  KeyTableHead,
   keyFactsClass,
-  keyRowClass,
   onlyColumn,
   WideTable,
 } from "./components/key-table";
@@ -489,43 +491,73 @@ const Cell = ({ className, width = "70%" }: { className?: string; width?: string
   </TableCell>
 );
 
+function KeyGroupSkeleton({
+  rows,
+  picture = "size-5 rounded-sm",
+  role = false,
+}: {
+  rows: number;
+  picture?: string;
+  role?: boolean;
+}) {
+  return (
+    <div className="pt-4 pb-3 first:pt-2">
+      <div className={rowClass}>
+        <Skeleton className={cn("shrink-0", picture)} />
+        <span className="min-w-0 flex-1">
+          <Line width="30%" />
+        </span>
+        {role && (
+          <Actions>
+            <ChoiceSkeleton className={roleWidth}>
+              <Line width={52} />
+            </ChoiceSkeleton>
+            <IconsSkeleton icons={1} />
+          </Actions>
+        )}
+      </div>
+      <div className="mt-1 divide-y divide-border/60 border-t border-border/60">
+        {range(rows).map((row) => (
+          <div key={row} className={cn(groupedKeyGrid, "min-h-13 py-2 pl-7")}>
+            <div>
+              <Line width={widthOf(row, 40, 75)} />
+              <Line small width="50%" />
+            </div>
+            <div className={groupedKeyFromMedium}>
+              <Line width="60%" />
+              <Line small width="80%" className="pt-0.5" />
+            </div>
+            <div className={groupedKeyFromMedium}>
+              <Line width="85%" />
+              <Line small width="50%" />
+            </div>
+            <div className={groupedKeyFromWide}>
+              <Line width="70%" />
+            </div>
+            <div className={groupedKeyFromMedium}>
+              <Line width="70%" />
+            </div>
+            <div />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function KeysSkeleton() {
   return (
     <Loading inert className="flex min-h-0 grow flex-col gap-4">
       <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
         <ChoiceSkeleton className="w-60 @max-xl:w-full" />
       </div>
-      <WideTable label={t("settings.page.apiKeys")}>
-        <KeyTableHead />
-        <TableBody>
-          {range(5).map((row) => (
-            <TableRow key={row} className={cn(keyRowClass, "hover:bg-transparent")}>
-              <TableCell>
-                <Line width={widthOf(row, 40, 75)} />
-                <Line small width="50%" />
-                {/* The other columns stand below the name where they have no room beside it. */}
-                <span className="grid gap-0.5 pt-1 @2xl:hidden">
-                  <Line width="80%" />
-                  <Line small width="55%" />
-                  <Line width="35%" className="pt-1" />
-                </span>
-              </TableCell>
-              <Cell className={fromWide} />
-              <TableCell className={fromMedium}>
-                <Line width="60%" />
-                <Line small width="80%" className="pt-0.5" />
-              </TableCell>
-              <TableCell className={fromMedium}>
-                <Line width="85%" />
-                <Line small width="50%" />
-              </TableCell>
-              <Cell className={fromWide} />
-              <Cell className={fromMedium} />
-              <TableCell />
-            </TableRow>
-          ))}
-        </TableBody>
-      </WideTable>
+      <div className="@container min-w-0">
+        <GroupedKeyHead />
+        <div className="divide-y">
+          <KeyGroupSkeleton rows={2} picture="size-5 rounded-full" />
+          <KeyGroupSkeleton rows={2} />
+        </div>
+      </div>
     </Loading>
   );
 }
@@ -721,7 +753,13 @@ export function WorkspaceMembersScreenSkeleton() {
 }
 
 export const AgentsSkeleton = () => (
-  <RowsSkeleton two rows={4} picture="size-5 rounded-md" role icons={1} />
+  <Loading inert className="@container min-w-0">
+    <GroupedKeyHead />
+    <div className="divide-y">
+      <KeyGroupSkeleton rows={2} role />
+      <KeyGroupSkeleton rows={1} role />
+    </div>
+  </Loading>
 );
 
 /** Members who see only some projects cannot change what all share. That is known later. */
