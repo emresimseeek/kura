@@ -24,15 +24,16 @@ All notable changes are listed here. The format follows
 - "Remind me" in the inbox and on issues and pages: tomorrow, on Monday, in two weeks or at a time of your choice, with a
   note if you like. At that time it stands on top of your inbox, and comes by mail if you get your notifications there.
   Until then the issue or page says when. Nobody else sees it, neither administrators nor keys nor the history.
-- Reports show how work flows in every project: how much is finished each week, how long an issue usually takes, how much is
-  in progress, and in which statuses issues wait. They give the middle value, and only where there are at least five issues.
+- Reports show how work flows in every project: how much is finished and created each week, how long an issue usually
+  takes, how much was done by its due date, and in which statuses issues wait. Times are the middle value, and stand only where there
+  are at least five issues.
 - The list of projects says how many issues each has finished in the last four weeks.
 - "Save as template" in the menu of an issue keeps it with all its sub-issues. A new issue can start from a template of the
   project, and the sub-issues are created with it, all or none. The settings of the project have a page for them, where one
   without sub-issues can be made the default of the form.
 - A link opens the filled form of a new issue, such as `/new?project=NOVA&title=Login+fails&labels=bug`. It creates nothing by
-  itself, and says what it had to leave out. The menu of a template copies its link, and on Android the installed app is in the
-  share menu.
+  itself, and says what it had to leave out. `docs/api.md` lists what it can carry. The menu of a template copies its link, and
+  on Android the installed app is in the share menu.
 - A new project can copy the settings of another one: statuses, types, fields, standards, templates, the text for agents and
   the switches.
 - A wiki page can hold live lists of issues: type "/" and choose "Issues", then change the filter, the order and the number of rows
@@ -67,6 +68,8 @@ All notable changes are listed here. The format follows
 
 ### Fixed
 
+- Signing in with GitHub or Google leads to the page you wanted to open, as signing in with a password does, and no longer
+  always to the start page.
 - The outline of a page leads to the right heading when a quote or a list above it has headings too, and it leaves out
   lines that only look like headings.
 - Ticking a checkbox changes nothing but this box, however the list is written.

@@ -1,3 +1,4 @@
+import api from "../../../../docs/api.md?raw";
 import { newIssueBlock, onlyProject, readIssueBlock, writeIssueBlock } from "./issue-query";
 
 const read = (...lines: string[]) => readIssueBlock(lines.join("\n"));
@@ -30,6 +31,23 @@ describe("readIssueBlock", () => {
     }
     expect(read("field.f1: a\\, b, c")).toMatchObject({ filters: { "field.f1": ["a, b", "c"] } });
     expect(read("q: login, and: more")).toMatchObject({ filters: { q: "login, and: more" } });
+  });
+
+  it("knows the names of the issue list query, but for those that docs/api.md excludes", () => {
+    const namesIn = (text = "") =>
+      [...text.matchAll(/`([a-z_.]+)(?:\.FIELD_ID)?`/g)].map((m) => m[1]);
+    // Values stand in brackets behind a name.
+    const query = /^List query: ([\s\S]*?)\n(?:Multi-value|\n)/m
+      .exec(api)?.[1]
+      ?.replace(/\([^)]*\)/g, "");
+    const all = namesIn(query).map((name) => (/^field/.test(name ?? "") ? `${name}.f1` : name));
+    expect(all).toContain("finished_to");
+    const refused = all.filter((name) => {
+      const answer = read(`${name}: x`);
+      return "part" in answer && answer.part === "name";
+    });
+    const excluded = /Not possible are ([\s\S]*?):/.exec(api)?.[1];
+    expect(refused.sort()).toEqual(namesIn(excluded).sort());
   });
 
   it.each([

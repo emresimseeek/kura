@@ -1,3 +1,4 @@
+import api from "../../../../docs/api.md?raw";
 import { parseNewIssueLink } from "./new-link";
 
 describe("parseNewIssueLink", () => {
@@ -13,6 +14,13 @@ describe("parseNewIssueLink", () => {
     const link = parseNewIssueLink({ title: " ", type: null, redirect: "/settings" });
     expect(Object.values(link).filter((value) => value !== undefined)).toEqual([]);
     expect(link).not.toHaveProperty("redirect");
+  });
+
+  it("knows the names that docs/api.md lists, and no others", () => {
+    const [, table = ""] = api.split("### Links to a filled form");
+    const cells = [...table.matchAll(/^\|([^|]+)\|/gm)].flatMap(([, cell]) => cell ?? []);
+    const listed = cells.flatMap((cell) => [...cell.matchAll(/`(\w+)`/g)].map(([, name]) => name));
+    expect(listed.sort()).toEqual(Object.keys(parseNewIssueLink({})).sort());
   });
 
   it("takes the first of a name that stands there twice, and all labels", () => {

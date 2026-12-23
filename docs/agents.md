@@ -295,7 +295,8 @@ An epic with its tasks, their subtasks and what blocks what goes into one `creat
 **Templates for tasks**
 
 People save issues that they need again and again as templates, with all that stands below them. `task_templates` in
-`get_project_standards` lists those of a project: the name, the type, the title and the titles of the subtasks. `create_task` with the name as
+`get_project_standards` lists those of a project: the name, the type, the title and the titles of the subtasks. Where a project has many, only the first
+titles of each are there, and `more_subtasks` has the number of the others; with `type` there is room for more. `create_task` with the name as
 `template` fills what the call leaves out, and makes the subtasks in the same step, all or none.
 
 - What you give wins, also when it is empty. The title is always yours.
@@ -344,7 +345,9 @@ follows it any more. The new page has to be published and in the same workspace.
 
 People see a code block with the language `issues` in a page as a live list. `get_page` gives you its text, not the issues: call
 `list_tasks` with the same conditions, such as `category` or `assignee`, to see what is in it now. To keep a list in a page, write such a block
-instead of copying keys and statuses, which are soon out of date. The names are those of the [issue list query](api.md), one on each line.
+instead of copying keys and statuses, which are soon out of date. Each line has a name and a value of the [issue list query](api.md#issues), so IDs and no
+names of people, statuses or labels. `key`, `updated_since`, `archived`, `deleted` and `offset` are not possible there. Nobody tells you
+about a line that cannot be read: people see an error in place of the list.
 
 **Releases**
 

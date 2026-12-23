@@ -951,7 +951,8 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   connections. Its own theme, font and layout settings are ignored.
 - A code block with the language `issues` in a wiki page is a live list of issues. Each line is `name: value`, with the names and
   values of the issue list query, where a comma stands between several values and `!` before them leaves them out. `sort` and `order`
-  are possible as well, and `limit` up to 50, which is 10 without it:
+  are possible as well, and `limit` up to 50, which is 10 without it. Not possible are `key`, `updated_since`, `archived`, `deleted` and
+  `offset`: with a line that cannot be read an error stands in place of the list, which names the line.
 
   ````
   ```issues
@@ -1879,3 +1880,23 @@ The server links to these routes of the web app, so they must exist: `/sign-in`,
 `/invite/TOKEN`, `/reset-password?token=`, `/verify-email?token=`, `/i/ISSUE_ID_OR_KEY`,
 `/p/PAGE_ID`, `/u/USER_ID`, `/settings/account/security`,
 `/settings/w/SLUG/github` and `/public/PROJECT_ID`.
+
+### Links to a filled form
+
+`/new?project=NOVA&title=Login+fails&labels=bug` opens the form for a new issue with these values, after signing in when
+that is needed. It creates nothing by itself. `/new` takes the last workspace in which the project exists, and `/w/SLUG/new` that one.
+
+| Name | Value |
+|---|---|
+| `project` | Key or ID. Without it the project that was used last |
+| `title` | Up to 300 characters |
+| `description` | Markdown, up to 8,000 characters |
+| `type`, `status`, `template` | Name or ID in the project |
+| `priority` | `urgent`, `high`, `medium`, `low` or `none` |
+| `assignee` | Name or ID of a person or agent with access to the project, or `me` |
+| `labels` | Names or IDs, with commas between them |
+| `start`, `due` | A day like 2026-01-31 |
+| `link` | An address with `http` or `https`, which goes below the description |
+
+The names are not all those of the API. Any other name is ignored without a word. A value that is unknown, not allowed or has more than
+one match is left out, and the form names it; texts that are too long are cut. What a link says wins over its template.
