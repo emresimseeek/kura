@@ -267,6 +267,21 @@ func TestStoppedAgent(t *testing.T) {
 				t.Errorf("%s is refused with %v", what, err)
 			}
 		}
+		// The other end of a link and a page are no way around it.
+		page := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Page"}))(t)
+		linked := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Linked"}))(t)
+		e.ok(e.LinkPageIssue(ctx, e.owner, linked.ID, is.ID))
+		for _, kind := range []string{"blocks", "blocked_by", "relates", "duplicates", "duplicated_by"} {
+			e.refused(skip(e.LinkIssue(ctx, bot, next.ID, kind, is.ID)), "stopped")
+		}
+		e.refused(skip(e.CloseDuplicate(ctx, bot, next.ID, "duplicates", is.ID)), "stopped")
+		e.refused(e.LinkPageIssue(ctx, bot, page.ID, is.ID), "stopped")
+		e.refused(e.UnlinkPageIssue(ctx, bot, linked.ID, is.ID), "stopped")
+		if d := e.load(is.ID); len(d.Links) != 0 || len(d.Pages) != 1 || d.Pages[0].ID != linked.ID || e.load(next.ID).ResolvedAt != nil {
+			t.Errorf("the stopped issue has the links %+v and pages %+v", d.Links, d.Pages)
+		}
+		e.ok(e.LinkPageIssue(ctx, bot, page.ID, next.ID))
+
 		// Reading goes on, and so does work on another issue.
 		must(e.Issue(ctx, bot, is.ID))(t)
 		must(e.AddComment(ctx, bot, next.ID, "", "Hello", ""))(t)
@@ -276,12 +291,14 @@ func TestStoppedAgent(t *testing.T) {
 			t.Errorf("after the note the issue is %+v, %+v", got.AgentState, got.Stop)
 		}
 
-		// Only a person ends it, not the program of one and not another agent.
+		// Only a person ends it, not the program of one and not another agent. Those were not
+		// stopped themselves, so the code is another one.
 		script := e.key(e.owner, e.owner.UserID, nil)
 		for _, a := range []Actor{other, script} {
-			e.refused(skip(e.UpdateIssue(ctx, a, is.ID, IssueInput{AssigneeID: &other.UserID})), "stopped")
-			e.refused(skip(e.UpdateIssue(ctx, a, is.ID, IssueInput{StatusID: ptr(e.p.status("Done"))})), "stopped")
-			e.refused(skip(e.TakeBackAgent(ctx, a, is.ID)), "stopped")
+			e.refused(skip(e.UpdateIssue(ctx, a, is.ID, IssueInput{AssigneeID: &other.UserID})), "held")
+			e.refused(skip(e.UpdateIssue(ctx, a, is.ID, IssueInput{StatusID: ptr(e.p.status("Done"))})), "held")
+			e.refused(skip(e.TakeBackAgent(ctx, a, is.ID)), "held")
+			e.refused(skip(e.CloseDuplicate(ctx, a, is.ID, "duplicates", next.ID)), "held")
 		}
 		must(e.UpdateIssue(ctx, script, is.ID, IssueInput{Priority: ptr("high")}))(t)
 		must(e.TakeBackAgent(ctx, e.owner, is.ID))(t)
