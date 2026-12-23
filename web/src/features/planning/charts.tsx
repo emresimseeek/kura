@@ -84,9 +84,9 @@ export function Chart({
   controls,
   note,
   running = false,
-  format = rounded,
+  format,
 }: ChartProps) {
-  const shown = (value: number | null) => (value === null ? "–" : format(value));
+  const shown = (value: number | null) => (value === null ? "–" : (format ?? rounded)(value));
   const [ref, width] = useWidth();
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
