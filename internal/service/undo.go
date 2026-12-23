@@ -218,9 +218,30 @@ func (s *Service) undoIssue(ctx context.Context, a Actor, id string, actions []s
 			return nil
 		}
 		changed = &UndoneIssue{ID: is.ID, Key: is.Key, Fields: fields}
-		return s.changeIssue(ctx, q, a, acc, &is, in)
+		var links []string
+		if is.ResolvedAt == nil && in.StatusID != nil {
+			if links, err = finishingLinks(ctx, q, is.ID); err != nil {
+				return err
+			}
+		}
+		if err := s.changeIssue(ctx, q, a, acc, &is, in); err != nil || is.ResolvedAt == nil {
+			return err
+		}
+		for _, link := range links {
+			if err := q.Exec(ctx, `UPDATE issue_links SET resolved_at = ? WHERE id = ?`, is.ResolvedAt, link); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return changed, skipped, err
+}
+
+// finishingLinks are the links with which an open issue was finished as a duplicate the last
+// time that it was done. When its reopening is taken back, it is one again.
+func finishingLinks(ctx context.Context, q *store.Q, issueID string) (ids []string, err error) {
+	return ids, q.Select(ctx, &ids, `SELECT l.id FROM issue_links l WHERE l.source_id = ? AND l.kind = 'duplicates' AND l.resolved_at IS NOT NULL
+		AND (SELECT COUNT(*) FROM events e WHERE e.issue_id = l.source_id AND e.kind = 'issue.resolved' AND e.created_at >= l.resolved_at) = 1 ORDER BY l.id`, issueID)
 }
 
 // keepGone leaves out what cannot come back, because the status, the sprint or a label is

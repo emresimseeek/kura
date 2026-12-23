@@ -204,7 +204,7 @@ func TestUndoAsksNoRules(t *testing.T) {
 // A series that ended because the issue is a duplicate goes on when that is taken back.
 func TestUndoDuplicate(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
-		todo := e.p.status("Todo")
+		ctx, todo := t.Context(), e.p.status("Todo")
 		one, two := e.issue("One", IssueInput{}), e.issue("Two", IssueInput{StatusID: &todo, Recurrence: ptr("1w")})
 		id := e.does(func(ctx context.Context) error {
 			return skip(e.CloseDuplicate(ctx, e.owner, two.ID, "duplicates", one.ID))
@@ -213,6 +213,15 @@ func TestUndoDuplicate(t *testing.T) {
 		if got := e.load(two.ID); got.ResolvedAt != nil || got.StatusID != todo || deref(got.Recurrence) != "1w" {
 			t.Errorf("taken back it is %+v", got.Issue)
 		}
+
+		// Opened by mistake, it is the duplicate again that it was.
+		three := e.issue("Three", IssueInput{})
+		must(e.CloseDuplicate(ctx, e.owner, three.ID, "duplicates", one.ID))(t)
+		id = e.changes(e.owner, three.ID, IssueInput{StatusID: &todo})
+		e.same("opened", e.undone(e.owner, id), three.Key+": status_id")
+		four := e.issue("Four", IssueInput{})
+		must(e.CloseDuplicate(ctx, e.owner, one.ID, "duplicates", four.ID))(t)
+		e.refused(skip(e.CloseDuplicate(ctx, e.owner, four.ID, "duplicates", three.ID)), "duplicate_circle")
 	})
 }
 
