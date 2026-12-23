@@ -169,7 +169,8 @@ var endpoints = []endpoint{
 
 	// Issues
 	{method: "GET", path: "/workspaces/{id}/issues", area: workspace, answer: issueList},
-	{method: "POST", path: "/projects/{id}/issues", area: project, level: write, answer: "IssueDetail"},
+	{method: "POST", path: "/projects/{id}/issues", area: project, level: write,
+		answer: "IssueDetail & {sub_issues: {id, key, title, status_id}[], left_out: LeftOut[]}"},
 	{method: "GET", path: "/issues/{issue}", area: project, answer: "IssueDetail"},
 	{method: "PATCH", path: "/issues/{issue}", area: project, level: write, answer: "IssueDetail"},
 	{method: "DELETE", path: "/issues/{issue}", area: project, level: write},
@@ -208,6 +209,11 @@ var endpoints = []endpoint{
 	{method: "PATCH", path: "/issues/{issue}/run", area: project, level: write, answer: "AgentRun", flow: "TestAgentRun"},
 	{method: "POST", path: "/projects/{id}/issues/plan", area: project, level: write,
 		answer: "{already_created: boolean, issues: {ref: string, id, key, title, status_id, standard_missing: StandardMissing[]}[]}"},
+	{method: "GET", path: "/projects/{id}/issue-templates", area: project, answer: "IssueTemplate[]"},
+	{method: "POST", path: "/issues/{issue}/template", area: project, level: write, answer: "IssueTemplate"},
+	// The case changes only the name. The default needs manage.
+	{method: "PATCH", path: "/issue-templates/{id}", area: project, level: write, answer: "IssueTemplate"},
+	{method: "DELETE", path: "/issue-templates/{id}", area: project, level: write},
 	// An unknown value takes nothing back, and says nothing.
 	{method: "POST", path: "/undo", area: account, answer: "{changed: {id, key, fields: id[]}[], skipped: {id: string, key: string, field: id, reason: id, by: id|null}[]}"},
 	{method: "POST", path: "/issues/{issue}/agent/resend", area: project, level: write, answer: "Issue", flow: "TestAgentApproval"},
@@ -255,6 +261,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/projects/{id}/releases/publish", area: project, level: write, answer: "Release & {published: boolean, skipped: string[]}"},
 	{method: "GET", path: "/sprints/{id}/burndown", area: project, answer: `{unit: "points"|"issues", total: number, days: {date: date, remaining: number|null, ideal: number}[]}`},
 	{method: "GET", path: "/projects/{id}/velocity", area: project, answer: "{sprint_id: id, name, committed: number, completed: number}[]"},
+	{method: "GET", path: "/projects/{id}/flow", area: project, answer: "Flow"},
 	{method: "GET", path: "/workspaces/{id}/filters", area: workspace, answer: "SavedFilter[]"},
 	// The case saves an own filter for the project, which viewers may do too.
 	{method: "POST", path: "/workspaces/{id}/filters", area: project, answer: "SavedFilter"},
@@ -304,6 +311,8 @@ var endpoints = []endpoint{
 	{method: "GET", path: "/pages/{id}", area: project, answer: "Page"},
 	{method: "PATCH", path: "/pages/{id}", area: project, level: write, answer: "Page"},
 	{method: "DELETE", path: "/pages/{id}", area: project, level: write},
+	{method: "PUT", path: "/pages/{id}/confirmation", area: project, level: write, session: true, answer: "Page"},
+	{method: "DELETE", path: "/pages/{id}/confirmation", area: project, level: write, session: true},
 	{method: "POST", path: "/pages/{id}/move", area: project, level: write, answer: "PageNode"},
 	{method: "POST", path: "/pages/{id}/restore", area: project, level: write, answer: "Page"},
 	{method: "GET", path: "/pages/{id}/revisions", area: project, answer: "Revision[]"},
@@ -318,11 +327,18 @@ var endpoints = []endpoint{
 
 	// Search, inbox, live updates
 	{method: "GET", path: "/workspaces/{id}/search", area: workspace,
-		answer: `{kind: "issue"|"page"|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[]}[]`},
+		answer: `{kind: "issue"|"page"|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[],
+			confirmed?: Confirmation, replaced_by?: Replacement}[]`},
 	{method: "GET", path: "/me/notifications", area: account, keys: true,
-		answer: "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at}[]}"},
+		answer: "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at, note?, status_id?}[]}"},
 	{method: "POST", path: "/me/notifications/read", area: account},
 	{method: "DELETE", path: "/me/notifications", area: account},
+	// Everybody has reminders of their own, and only for what they can read. No key has any.
+	{method: "GET", path: "/me/reminders", area: account, answer: "Reminder[]"},
+	{method: "PUT", path: "/issues/{issue}/reminder", area: project, session: true, answer: "Reminder"},
+	{method: "PUT", path: "/pages/{id}/reminder", area: project, session: true, answer: "Reminder"},
+	{method: "DELETE", path: "/issues/{issue}/reminder", area: project, session: true, noScope: true},
+	{method: "DELETE", path: "/pages/{id}/reminder", area: project, session: true, noScope: true},
 	{method: "GET", path: "/workspaces/{id}/trash", area: workspace, answer: "{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}"},
 	{method: "GET", path: "/live", area: account, answer: file, flow: "TestLiveReachesOnlyPeopleWithAccess"},
 

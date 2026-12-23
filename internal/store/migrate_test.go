@@ -254,6 +254,63 @@ func TestMigrateRuns(t *testing.T) {
 	}
 }
 
+// What 0013 adds has its rules in the database, and leaves pages as they were.
+func TestMigratePlanning(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0012_control"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			run := func(query string) {
+				t.Helper()
+				if err := q.Exec(ctx, query); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			run(`INSERT INTO users (id, kind, name, email, created_at, updated_at) VALUES ('u', 'human', 'Ada', 'ada@example.com', 1, 1)`)
+			run(`INSERT INTO workspaces (id, slug, name, created_at, updated_at) VALUES ('w', 'w', 'W', 1, 1)`)
+			run(`INSERT INTO projects (id, workspace_id, key, name, rank, created_at, updated_at) VALUES ('p', 'w', 'P', 'P', 'a', 1, 1)`)
+			run(`INSERT INTO spaces (id, workspace_id, project_id, name, created_at, updated_at) VALUES ('s', 'w', 'p', 'P', 1, 1)`)
+			for _, id := range []string{"old", "new"} {
+				run(`INSERT INTO pages (id, space_id, title, rank, created_at, updated_at) VALUES ('` + id + `', 's', 'Page', 'a', 1, 1)`)
+			}
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			run(`UPDATE pages SET replaced_by = 'new', confirmed_at = 2, confirmed_by = 'u', confirmed_revision = 1 WHERE id = 'old'`)
+			run(`INSERT INTO reminders (id, user_id, page_id, remind_at, created_at) VALUES ('r', 'u', 'old', 5, 1)`)
+			run(`INSERT INTO reminders (id, user_id, page_id, remind_at, told_at, created_at) VALUES ('told', 'u', 'old', 2, 2, 1)`)
+			run(`INSERT INTO issue_templates (id, project_id, name, name_key, title, is_default, rank, created_at, updated_at) VALUES ('t', 'p', 'Bug', 'bug', 'Bug', TRUE, 'a', 1, 1)`)
+			for what, query := range map[string]string{
+				"a second open reminder":        `INSERT INTO reminders (id, user_id, page_id, remind_at, created_at) VALUES ('x', 'u', 'old', 6, 1)`,
+				"a reminder of nothing":         `INSERT INTO reminders (id, user_id, remind_at, created_at) VALUES ('x', 'u', 6, 1)`,
+				"one read before it was told":   `UPDATE reminders SET read_at = 3 WHERE id = 'r'`,
+				"a second default":              `INSERT INTO issue_templates (id, project_id, name, name_key, title, is_default, rank, created_at, updated_at) VALUES ('x', 'p', 'Task', 'task', 'Task', TRUE, 'b', 1, 1)`,
+				"a second one of the same name": `INSERT INTO issue_templates (id, project_id, name, name_key, title, rank, created_at, updated_at) VALUES ('x', 'p', 'BUG', 'bug', 'Bug', 'b', 1, 1)`,
+				"a default with sub-issues":     `UPDATE issue_templates SET children = '[{}]'`,
+				"a page in place of itself":     `UPDATE pages SET replaced_by = 'new' WHERE id = 'new'`,
+				"a confirmation of no version":  `UPDATE pages SET confirmed_revision = NULL WHERE id = 'old'`,
+			} {
+				if err := q.Exec(ctx, query); !store.Broken(err) {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			run(`DELETE FROM pages WHERE id = 'new'`)
+			run(`DELETE FROM users WHERE id = 'u'`)
+			var n int
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM pages WHERE id = 'old' AND replaced_by IS NULL AND confirmed_by IS NULL AND confirmed_at = 2`); err != nil || n != 1 {
+				t.Errorf("the page still points at what is gone, %v", err)
+			}
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM reminders`); err != nil || n != 0 {
+				t.Errorf("%d reminders of nobody, %v", n, err)
+			}
+		})
+	}
+}
+
 // The switch for dates used to write empty standards. Only those become the new
 // switch, and nothing that a person wrote is touched.
 func TestMigrateDates(t *testing.T) {

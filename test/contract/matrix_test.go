@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // env is what a case builder works with.
@@ -39,6 +40,13 @@ func (x *env) releaseBody() obj {
 func (x *env) release() string {
 	return x.make(x.projectPath()+"/releases", x.releaseBody(), "Release & {skipped: string[]}")
 }
+
+func (x *env) issueTemplate() string {
+	return x.make(x.issuePath()+"/template", obj{"name": "Bug " + letters(6)}, "IssueTemplate")
+}
+
+// inTwoDays is a day that is still to come in every time zone.
+func inTwoDays() string { return time.Now().Add(48 * time.Hour).UTC().Format(time.DateOnly) }
 
 func (x *env) label() string {
 	return x.make(x.wsPath()+"/labels", obj{"name": "label " + letters(6), "color": "teal"}, "Label")
@@ -393,6 +401,16 @@ var cases = map[string]func(x *env) request{
 		path, _ := x.question(x.t)
 		return request{path: path + "/agent/stop", watch: path}
 	},
+	"GET /projects/{id}/issue-templates": func(x *env) request { x.issueTemplate(); return get(x.projectPath() + "/issue-templates") },
+	"POST /issues/{issue}/template": func(x *env) request {
+		return request{path: x.issuePath() + "/template", body: obj{"name": "Bug " + letters(6)}, watch: x.projectPath() + "/issue-templates"}
+	},
+	"PATCH /issue-templates/{id}": func(x *env) request {
+		return request{path: "/issue-templates/" + x.issueTemplate(), body: obj{"name": "Bug " + letters(6)}, watch: x.projectPath() + "/issue-templates"}
+	},
+	"DELETE /issue-templates/{id}": func(x *env) request {
+		return request{path: "/issue-templates/" + x.issueTemplate(), watch: x.projectPath() + "/issue-templates"}
+	},
 	"GET /issues/{issue}/runs": func(x *env) request {
 		path, _ := x.question(x.t)
 		return get(path + "/runs")
@@ -459,6 +477,16 @@ var cases = map[string]func(x *env) request{
 		x.by.must(x.t, "PATCH", path, obj{"title": "Changed"})
 		return get(path + "/history")
 	},
+	"GET /me/reminders": func(x *env) request { return get("/me/reminders") },
+	"PUT /issues/{issue}/reminder": func(x *env) request {
+		return request{path: x.issuePath() + "/reminder", body: obj{"date": inTwoDays(), "time": "09:00", "note": "Ask again"}}
+	},
+	"PUT /pages/{id}/reminder": func(x *env) request {
+		return request{path: x.pagePath() + "/reminder", body: obj{"date": inTwoDays(), "time": "09:00"}}
+	},
+	"DELETE /issues/{issue}/reminder": func(x *env) request { return get(x.issuePath() + "/reminder") },
+	"DELETE /pages/{id}/reminder":     func(x *env) request { return get(x.pagePath() + "/reminder") },
+
 	"PUT /issues/{issue}/watch":    func(x *env) request { return get(x.issuePath() + "/watch") },
 	"PUT /pages/{id}/watch":        func(x *env) request { return get(x.pagePath() + "/watch") },
 	"DELETE /issues/{issue}/watch": func(x *env) request { return get(x.issuePath() + "/watch") },
@@ -531,6 +559,7 @@ var cases = map[string]func(x *env) request{
 	"GET /sprints/{id}/burndown": func(x *env) request {
 		return get("/sprints/" + x.activeSprint(x.sprintProject()) + "/burndown")
 	},
+	"GET /projects/{id}/flow": func(x *env) request { return get(x.projectPath() + "/flow") },
 	"GET /projects/{id}/velocity": func(x *env) request {
 		p := x.sprintProject()
 		x.admin.must(x.t, "POST", "/sprints/"+x.activeSprint(p)+"/close", obj{"move_open_to": ""})
@@ -565,6 +594,14 @@ var cases = map[string]func(x *env) request{
 	"DELETE /pages/{id}": func(x *env) request {
 		path := x.pagePath()
 		return request{path: path, watch: path}
+	},
+	"PUT /pages/{id}/confirmation": func(x *env) request {
+		path := x.pagePath()
+		return request{path: path + "/confirmation", body: obj{"revision": 1}, watch: path}
+	},
+	"DELETE /pages/{id}/confirmation": func(x *env) request {
+		path := x.pagePath()
+		return request{path: path + "/confirmation", watch: path}
 	},
 	"POST /pages/{id}/move": func(x *env) request {
 		path := x.pagePath()

@@ -541,6 +541,11 @@ type IssueFilter struct {
 	Blocked      string   `query:"blocked" enum:"true,false" doc:"Whether an open issue that the caller can read blocks it"`
 	AgentState   []string `query:"agent_state" doc:"needs_approval, queued, working, not_started, quiet, waiting, stopped or none"`
 	UpdatedSince int64    `query:"updated_since"`
+	CreatedFrom  string   `query:"created_from" doc:"A day, in the time zone of the caller"`
+	CreatedTo    string   `query:"created_to" doc:"That day included"`
+	FinishedFrom string   `query:"finished_from"`
+	FinishedTo   string   `query:"finished_to"`
+	ReporterID   []string `query:"reporter_id" doc:"User IDs, none or me"`
 	Archived     bool     `query:"archived" doc:"Only archived issues"`
 	Deleted      bool     `query:"deleted" doc:"Only issues in the trash"`
 	Sort         string   `query:"sort" enum:"rank,created,updated,due,priority,title,number"`

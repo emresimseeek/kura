@@ -21,9 +21,9 @@ func registerProjects(r *router) {
 	})
 	route(r, "POST", "/workspaces/{id}/projects", "Create a project", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
-		Body service.ProjectInput
+		Body service.NewProjectInput
 	}) (service.ProjectDetail, error) {
-		return r.s.CreateProject(ctx, a, in.ID, in.Body)
+		return r.s.CreateProjectFrom(ctx, a, in.ID, in.Body)
 	})
 	route(r, "GET", "/projects/{id}", "Get a project", func(ctx context.Context, a service.Actor, in *IDPath) (service.ProjectDetail, error) {
 		return r.s.Project(ctx, a, in.ID)

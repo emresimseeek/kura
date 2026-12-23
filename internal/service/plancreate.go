@@ -307,6 +307,10 @@ func planned(ref string, is Issue) PlanIssue {
 
 // createPlan makes the issues in a project that is locked. What is wrong does not end it, so
 // that the caller hears of everything at once. The transaction is then given up.
+//
+// An empty hash is for a template, from which people make the same issues again and again.
+// What is wrong with the main issue is refused as for any new one then, because the form
+// shows that one and can ask for what it lacks.
 func (s *Service) createPlan(ctx context.Context, q *store.Q, a Actor, acc projectAccess, hash string, in IssuePlanInput) (IssuePlan, error) {
 	c := checkPlan(in)
 	outside, err := s.outsidePlan(ctx, q, a, acc, c)
@@ -322,10 +326,16 @@ func (s *Service) createPlan(ctx context.Context, q *store.Q, a Actor, acc proje
 			return nil
 		}
 		is, err := s.newIssue(ctx, q, quiet, acc, input)
+		if err != nil && hash == "" && i == belowMain {
+			return err
+		}
 		if err != nil {
 			return c.refused(i, err)
 		}
 		made[i+1] = is
+		if hash == "" {
+			return nil
+		}
 		return q.Exec(ctx, `UPDATE issues SET plan_hash = ? WHERE id = ?`, mark, is.ID)
 	}
 	if err := create(belowMain, in.Issue, hash); err != nil {

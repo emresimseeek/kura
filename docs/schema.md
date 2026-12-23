@@ -64,6 +64,7 @@ name of a tool or the pattern of a path, never a path itself, and no arguments o
 | `issue_types` | id, project_id, name, icon, level (`epic`, `standard`, `subtask`), plan_first_at (since when agents need an approved plan for issues of the type; null when they need none), rank |
 | `issue_standards` | id, workspace_id and type_name and type_key, or type_id (unique), body, required_sections, required_fields (JSON lists), done_rules (a JSON list of `checked`, `boxes`, `code`, `other`), asks_from (null for all issues), created_at, updated_at; unique (workspace_id, type_key) |
 | `statuses` | id, project_id, name, slug, category (`backlog`, `todo`, `in_progress`, `done`), color, icon, waits_for_person (default false), rank; unique (project_id, slug) |
+| `issue_templates` | id, project_id, name, name_key (the name as names are compared), title, description, fields (JSON: type, priority, assignee, labels, estimate and custom fields), children (JSON: the issues below, each with the same), is_default (at most one in a project, and none with children), rank, created_by, created_at, updated_at; unique (project_id, name_key). What the JSON points at has no foreign keys and can be gone |
 | `status_transitions` | id, project_id, from_status_id (null = any), to_status_id, min_role |
 
 New projects start with the types Epic, Story, Task, Bug and Subtask, and the
@@ -126,7 +127,7 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 | Table | Columns |
 |---|---|
 | `spaces` | id, workspace_id, project_id (nullable, unique), name, vouched (default false), created_at, updated_at |
-| `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), template_id (null when it had none or the template was deleted), standard_missing (as in `issues`), created_by, updated_by, rank, revision, archived_at, deleted_at, created_at, updated_at |
+| `pages` | id, space_id, parent_id, title, icon, body, state (`draft`, `published`), template_id (null when it had none or the template was deleted), standard_missing (as in `issues`), created_by, updated_by, rank, revision, archived_at, deleted_at, confirmed_at, confirmed_by, confirmed_revision (null with confirmed_at; lower than revision once the title or text changed), replaced_by (a page, never itself), created_at, updated_at |
 | `page_revisions` | (page_id, revision) PK, title, body, author_id, imported_name, note, created_at. Holds every version, the current one included. Of ticked checkboxes that follow each other only the last one stays, so numbers can be missing |
 | `page_issues` | (page_id, issue_id) PK, origin (`mention`, `manual`, `created_from`), created_at. `manual` and `created_from` go before `mention` |
 | `page_links` | (from_page_id, to_page_id) PK. Drives the "linked from" list |
@@ -162,6 +163,7 @@ required sections are always the current ones of `template_id`.
 | `notification_mails` | (user_id, subject_id) PK, mail_at. When someone was last mailed about an issue, a page or a project as a whole, or will be next |
 | `notification_settings` | user_id (PK), email, kinds, due_reminder_minutes |
 | `notification_rules` | (user_id, workspace_id) PK, enabled, email, project_ids (JSON, null = all) |
+| `reminders` | id (a new one when it is told, because the inbox is ordered by it), user_id, issue_id / page_id, note, remind_at, told_at (null while it is to come; at most one such for each person and issue or page), read_at, created_at. It is no event, and only the person ever reads it |
 | `visits` | (user_id, workspace_id) PK, active_at, away_from. When a person last did something in the web app, and when they had done so before they were away. Only their own report uses it |
 
 A file without any of these four is an avatar when `workspace_id` is null too.

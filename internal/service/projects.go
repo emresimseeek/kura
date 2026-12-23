@@ -55,6 +55,8 @@ type Project struct {
 	Access     string `db:"-" json:"access" enum:"read,write,manage"`
 	IssueCount int    `db:"issue_count" json:"issue_count"`
 	DoneCount  int    `db:"done_count" json:"done_count"`
+	// FinishedRecently leaves out epics, as Flow does.
+	FinishedRecently int `db:"finished_recently" json:"finished_recently" doc:"Issues finished in the last 28 days"`
 	// NextDueDate is the earliest due date among open issues.
 	NextDueDate *string     `db:"next_due_date" json:"next_due_date"`
 	Statuses    []Status    `db:"-" json:"statuses"`

@@ -58,9 +58,9 @@ func registerIssues(r *router) {
 	})
 	route(r, "POST", "/projects/{id}/issues", "Create an issue", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
-		Body service.IssueInput
-	}) (service.IssueDetail, error) {
-		return r.s.CreateIssue(ctx, a, in.ID, in.Body)
+		Body service.NewIssueInput
+	}) (service.NewIssue, error) {
+		return r.s.CreateIssueFrom(ctx, a, in.ID, in.Body)
 	})
 	route(r, "GET", "/projects/{id}/similar", "Find similar issues", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath

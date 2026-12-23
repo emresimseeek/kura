@@ -595,6 +595,9 @@ var fieldTypes = map[string]string{
 	"Revision.page_id":           "id",
 	"Delivery.state":             `"pending"|"delivered"|"failed"`,
 	"AdminUser.last_seen_at":     "time|null",
+	"Flow.statuses.id":           "id|null", // the deleted ones together
+	"IssueTemplate.project_id":   "id",
+	"IssueTemplate.title":        "string",
 	"Delivery.event_id":          "id|null", // a test is in no history
 
 	"WebhookBody.kind": `"webhook.test"|WebhookKind`, "WebhookBody.project_key": "string", "WebhookBody.issue_key": "string",

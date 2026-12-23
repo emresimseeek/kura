@@ -237,6 +237,9 @@ type SearchHit struct {
 	TitleParts []TextPart `db:"-" json:"title_parts,omitempty"`
 	// Passage is the sentence of the text that was found.
 	Passage []TextPart `db:"-" json:"passage,omitempty"`
+	// Confirmed and ReplacedBy are those of a page. Replaced ones come after all others.
+	Confirmed  *Confirmation `db:"-" json:"confirmed,omitempty"`
+	ReplacedBy *Replacement  `db:"-" json:"replaced_by,omitempty"`
 }
 
 const maxHits = 50
@@ -411,6 +414,10 @@ type Notification struct {
 	// Details belong to a notice about the installation. Its event has a kind
 	// and a time, but no workspace.
 	Details map[string]any `json:"details,omitempty"`
+	// Note and StatusID belong to a reminder, whose event has the kind reminder and
+	// neither an ID in the history nor somebody who did it. No key gets one.
+	Note     *string `json:"note,omitempty"`
+	StatusID *string `json:"status_id,omitempty" doc:"What the issue of a reminder is now"`
 }
 
 type NotificationList struct {
@@ -744,6 +751,9 @@ func (s *Service) Trash(ctx context.Context, a Actor, workspaceID string) (Trash
 	}
 	var nodes []PageNode
 	if err := q.Select(ctx, &nodes, `SELECT `+nodeColumns+` FROM pages pg `+pageJoins+` WHERE `+pages.String()+` ORDER BY pg.deleted_at DESC, pg.id`, pages.args...); err != nil {
+		return out, err
+	}
+	if err := s.pageStates(ctx, q, a, nodesOf(nodes)...); err != nil {
 		return out, err
 	}
 	topPages, counts := together(nodes, func(p PageNode) (string, string, int64) { return p.ID, deref(p.ParentID), *p.DeletedAt })

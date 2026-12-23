@@ -45,7 +45,7 @@ at most 200, and fewer items than `limit` mean the end.
 |---|---|
 | Comments, time entries | Oldest first |
 | History, activity, notifications, audit log, deliveries, revisions, keys, calls of a key, sessions, invitations | Newest first |
-| Projects, statuses, types, fields, sprints, releases, templates, pages | `rank` |
+| Projects, statuses, types, fields, sprints, releases, templates, issue templates, pages | `rank` |
 | Workspaces, members, people, labels, filters, workspace standards | Name |
 | Search | Relevance, at most 50 |
 
@@ -78,6 +78,8 @@ session is over.
 | JSON request | 2 MiB as sent, otherwise 413 |
 | Options of a select field | 500 |
 | Import | A file of 64 MiB, 100,000 records, and 1,000 each of statuses, types, fields and standards; CSV 5,000 rows of 1,000 columns |
+| Issue templates | 50 in a project, with 50 issues below each |
+| Reminders to come | 200 for each person |
 | Handover note | 2,000 characters for each of its parts |
 | Text for agents | 4,000 characters |
 | MCP batch | 50 messages |
@@ -362,7 +364,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 
 | Method and path | Body | Answer |
 |---|---|---|
-| GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon}` | Project[] (`?archived=true` includes archived) |
+| GET, POST `/workspaces/{id}/projects` | `{name, key?, description, icon, copy_from?}` | Project[] (`?archived=true` includes archived) |
 | GET, PATCH, DELETE `/projects/{id}` | `{name, key, description, icon, visibility, sprints_enabled, agent_approval, agent_quiet_minutes, agent_take_back, release_auto, agent_text, parent_done, archive_after_days, sprints_auto, standards, archived, after_id}` | ProjectDetail |
 | POST `/projects/{id}/move` | `{workspace_id, key?}` | `{project: ProjectDetail, unassigned: number}` |
 | PUT, DELETE `/projects/{id}/members/{user_id}` | `{role}` | `{user_id, role}` |
@@ -375,7 +377,7 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 ```ts
 Project = {id, workspace_id, key, name, description, icon, visibility: "workspace"|"private"|"public", sprints_enabled, agent_approval, release_auto,
   agent_quiet_minutes, agent_take_back, parent_done: "off"|"tell"|"finish", archive_after_days: number, sprints_auto: boolean, sprints_auto_by: id|null, standards: "inherit"|"on"|"off", standards_enabled: boolean, dates: "inherit"|"on"|"off", dates_from: number|null, rank, archived_at, created_at, updated_at, access: "read"|"write"|"manage", issue_count, done_count,
-  next_due_date, statuses: Status[], types: IssueType[]}
+  finished_recently: number, next_due_date, statuses: Status[], types: IssueType[]}
 ProjectDetail = Project & {agent_text, transitions: Transition[], fields: CustomField[], members: {user_id, role}[], space_id,
   required_fields: {[type_id]: string[]}}
 Status = {id, project_id, name, slug, category: "backlog"|"todo"|"in_progress"|"done", color, icon, waits_for_person, rank}
@@ -390,7 +392,14 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   `due_date`, named as in Standards. While standards are off it has only the dates that the project or
   workspace asks for, or is `{}`.
 - POST `/workspaces/{id}/projects` answers ProjectDetail. `next_due_date` is the earliest due
-  date among open issues, or `null`.
+  date among open issues, or `null`. `finished_recently` counts the issues finished in the last 28 days,
+  archived ones too and without epics.
+- `copy_from` is the ID of a project of the same workspace that the caller can read. The new one gets its statuses,
+  transitions, types, custom fields, standards, issue templates, page templates, text for agents and switches, all
+  under new IDs, and none of the default ones. Issues, pages, members, sprints, releases, filters, webhooks and the
+  repository stay behind, and rules that count from a day count from now. The caller is the lead. A copy of a private
+  project is private, and one of a public project is not public. What the request says itself wins. Nothing connects
+  the two after that. Not with an API key (403 `session_required`).
 - `agent_quiet_minutes` is how long an agent may work without a sign of life, 60 at first and 0 for
   no limit. With `agent_take_back` its issue is taken back after twice that time. `agent_text` is what
   people tell the agents of the project. Only somebody who manages the project and is signed in can write
@@ -628,7 +637,7 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | Method and path | Body | Answer |
 |---|---|---|
 | GET `/workspaces/{id}/issues` | query below | `{items: Issue[], total}` |
-| POST `/projects/{id}/issues` | IssueInput with `title` | IssueDetail |
+| POST `/projects/{id}/issues` | IssueInput with `title`, `template?` | IssueDetail & `{sub_issues: {id, key, title, status_id}[], left_out: LeftOut[]}` |
 | GET, PATCH, DELETE `/issues/{issue}` | IssueInput | IssueDetail |
 | GET `/projects/{id}/similar?title=&except=` | | `{id, key, title, status_id}[]` |
 | POST `/issues/{issue}/move` | `{status_id?, after_id?, sprint_id?, done_reason?}` | Issue |
@@ -654,6 +663,9 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | POST `/questions/{id}/withdraw` | | Question |
 | POST `/questions/{id}/approve`, `/questions/{id}/send-back` | `{text}`, not needed to approve | Question |
 | POST `/projects/{id}/issues/plan` | `{issue: IssueInput, plan: PlannedIssue[]}` | `{already_created: boolean, issues: {ref, id, key, title, status_id, standard_missing}[]}` |
+| GET `/projects/{id}/issue-templates` | | IssueTemplate[] |
+| POST `/issues/{issue}/template` | `{name}` | IssueTemplate |
+| PATCH, DELETE `/issue-templates/{id}` | `{name, is_default}` | IssueTemplate |
 | POST `/undo` | `{action_ids}` | `{changed: {id, key, fields: string[]}[], skipped: {id, key, field, reason, by}[]}` |
 | GET, POST `/issues/{issue}/time` | `{note, started_at, seconds}` or `{note, start: true}` | TimeEntry[] |
 | POST `/time/{id}/stop`, PATCH, DELETE `/time/{id}` | `{note, started_at, seconds}` | TimeEntry |
@@ -662,7 +674,8 @@ List query: `project_id`, `key`, `q`, `status_id`, `category`, `type_id`, `prior
 (`none` and `me` work), `label_id`, `sprint_id` (`none`, `active`), `parent_id` (`none`), `release_id` (`none`),
 `field.FIELD_ID`, `field_from.FIELD_ID`, `field_to.FIELD_ID`, `field_empty.FIELD_ID`, `due_from`, `due_to`, `due_date`
 (`none`, `any`), `start_from`, `start_to`, `start_date` (`none`, `any`), `standard` (`incomplete`, `complete`),
-`ready` (`true`), `blocked` (`true`, `false`), `agent_state` (a state or `none`), `updated_since`, `archived`, `deleted`, `sort`
+`ready` (`true`), `blocked` (`true`, `false`), `agent_state` (a state or `none`), `updated_since`, `created_from`, `created_to`, `finished_from`, `finished_to`,
+`reporter_id` (`none`, `me`), `archived`, `deleted`, `sort`
 (`rank`, `created`, `updated`, `due`, `priority`, `title`, `number`), `order` (`asc`, `desc`),
 `limit` (default 200, at most 5000), `offset`.
 Multi-value filters are comma separated.
@@ -677,6 +690,8 @@ Multi-value filters are comma separated.
   without a value, `false` those with one. A field finds only issues of its project.
 - `due_date=none` and `start_date=none` find issues without the date, `any` those with one.
   `standard=incomplete` finds issues with something in `standard_missing`, `complete` all others.
+- `created_from` and `created_to`, `finished_from` and `finished_to` are days in the time zone of the caller, both included.
+  The latter find only issues that are done.
 - `ready=true` finds what somebody can take now: category `todo` without `waits_for_person`, no assignee, not blocked, nothing
   in `standard_missing` (a missing assignee does not count), not archived, and no epic. `blocked=true` finds issues that an open issue
   blocks. As in `blocked` of an issue, one that the caller cannot read does not count. For an agent, an issue that somebody without
@@ -709,6 +724,9 @@ Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: stri
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
   result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string}
+IssueTemplate = {id, project_id, name, title, description, type_id, priority: "none"|"low"|"medium"|"high"|"urgent", assignee_id, estimate,
+  label_ids: string[], fields: {[field_id]: value}, sub_issues: string[], left_out: LeftOut[], is_default: boolean, created_by, created_at, updated_at}
+LeftOut = {field: "type"|"assignee"|"label"|"field", name}
 PlannedIssue = IssueInput & {ref: string, parent: string, blocked_by: string[]}
 IssueLink = {id, kind: "blocks"|"blocked_by"|"relates"|"duplicates"|"duplicated_by", issue: Issue}
 IssueUrl = {id, issue_id, kind: "link"|"pull_request", url, title, state: null|"open"|"draft"|"merged"|"closed", created_by, created_at}
@@ -720,6 +738,15 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   the first that is not `done`. `page_id` on create links the issue to the page it was made
   from; the caller must be able to read that page.
 - Levels: an epic has no parent, a subtask needs one, and a parent is in the same project.
+- `template` is the ID or name of an issue template of the project. What is given beside it wins, also when it is empty. The issues
+  below it are made in the same step, all or none, and are in `sub_issues`; one that lacks what the project asks for waits in the
+  backlog, without an agent. `left_out` names what the template had and what is gone or no longer allowed. Without `template` both
+  lists are empty, also where the project has a default one: only the form of the web app starts with that.
+- An issue template holds the title, description, type, priority, assignee, labels, estimate and custom fields of an issue and of all
+  issues below it, at most 50 in all. Status, dates, sprint, releases, comments, relations and files are not kept, and a picture
+  in a text becomes its description. POST `/issues/{issue}/template` with the `name` of one that is there, whatever its case,
+  replaces it. A project has at most 50. `sub_issues` of a template are the titles of the issues below. `is_default` needs manage and a template
+  without them, and at most one of a project has it. What was made from a template does not follow it.
 - `label_ids` replaces the whole set. `add_label_ids` and `remove_label_ids` change only the
   labels they name and cannot be sent together with it.
 - `handover` in a request adds a note for whoever goes on with the issue: what is `done`, what is
@@ -967,6 +994,7 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
 | POST `/projects/{id}/releases/publish` | `{name, notes?, issue_keys?, release_date?, include_done?}` | `Release & {published: boolean, skipped: string[]}` |
 | GET `/sprints/{id}/burndown` | | `{unit, total, days: [{date, remaining, ideal}]}` |
 | GET `/projects/{id}/velocity` | | `[{sprint_id, name, committed, completed}]` |
+| GET `/projects/{id}/flow` | | Flow |
 | GET, POST `/workspaces/{id}/filters` | `{name, project_id?, query: object, is_shared}` | SavedFilter[] |
 | PATCH, DELETE `/filters/{id}` | same | SavedFilter |
 | GET `/workspaces/{id}/pinned-filters` | | PinnedFilter[] |
@@ -979,6 +1007,9 @@ Release = {id, project_id, name, notes, state: "planned"|"released"|"archived", 
 ReleaseGit = {tag, title, url, draft: boolean, prerelease: boolean, published_at, gone: boolean, other_notes, build_state: "running"|"passed"|"failed"|null, build_url, compare_url}
 SavedFilter = {id, workspace_id, project_id, owner_id, name, query, is_shared}
 PinnedFilter = SavedFilter & {count: number|null}
+Flow = {from: date, weeks: {start: date, finished: number, created: number, seconds: number|null, is_open: boolean}[],
+  finished: number, seconds: number|null, due: {kept: number, total: number},
+  statuses: {id: string|null, name, seconds: number, issues: number}[], unknown: number}
 ```
 
 - Starting needs both dates and a `planned` sprint; 409 `exists` while another one is active.
@@ -992,6 +1023,13 @@ PinnedFilter = SavedFilter & {count: number|null}
 - `days` runs from `start_date` to `end_date`, or to the day it closed if that is later, in the
   caller's time zone. `remaining` is the open sum at the end of the day, so issues added
   later raise it, and `null` for days to come. `ideal` falls evenly from `total` to 0.
+- Flow covers the last 12 weeks, with or without sprints. Weeks begin on the first day of the week of the caller, days are
+  those of their time zone, and `is_open` marks the present week. Every `seconds` is a median, and `null` where fewer than 5 issues
+  tell it. The time is `seconds_taken` of the issues, counted in the week in which they were finished last. Archived issues count,
+  epics and issues in the trash do not. `due` compares the due date that an issue has now with the day it was finished.
+- `statuses` says how long the finished issues stood in each status, all stays added up, the longest first, without `backlog` and `done`.
+  An `id` of `null` stands for all deleted statuses. `unknown` is the number of finished issues that no time counts, because their
+  history does not tell it. With more than 5,000 finished issues `from` is later. It never tells anything about a person.
 - Velocity has the last ten closed sprints, oldest first. The counts of a closed Sprint cover
   the issues that stayed in it.
 - `query` of a filter has the names and text values of the issue list query, for example
@@ -1258,7 +1296,8 @@ written back to GitHub.
 | GET `/workspaces/{id}/spaces` | | Space[] |
 | GET `/spaces/{id}/pages` | `?archived=true` | PageNode[] flat, ordered by rank |
 | POST `/spaces/{id}/pages` | `{title, parent_id?, body?, template_id?, icon?, state?}` | Page |
-| GET, PATCH, DELETE `/pages/{id}` | `{title, icon, body, state, archived, revision, note, label_ids}` | Page |
+| GET, PATCH, DELETE `/pages/{id}` | `{title, icon, body, state, archived, revision, note, label_ids, replaced_by}` | Page |
+| PUT, DELETE `/pages/{id}/confirmation` | `{revision}` | Page |
 | POST `/pages/{id}/move` | `{parent_id?, after_id?, space_id?}` | PageNode |
 | POST `/pages/{id}/restore` | `{revision?}` | Page |
 | GET `/pages/{id}/revisions`, `/pages/{id}/revisions/{n}` | | Revision[] |
@@ -1269,9 +1308,11 @@ written back to GitHub.
 
 ```ts
 Space = {id, workspace_id, project_id: string|null, name}
-PageNode = {id, space_id, parent_id, title, icon, state: "draft"|"published", rank, archived_at, deleted_at, updated_at,
-  standard_missing: StandardMissing[]}
-Page = PageNode & {body, revision, template_id, created_by, updated_by, imported_name: string|null, created_at, label_ids, files: File[], watching,
+PageNode = {id, space_id, parent_id, title, icon, state: "draft"|"published", rank, archived_at, deleted_at, updated_at, revision,
+  standard_missing: StandardMissing[], confirmed: Confirmation|null, replaced_by: Replacement|null}
+Confirmation = {by: id|null, at: time, revision, changed: boolean}
+Replacement = {id: string|null, title: string|null}
+Page = PageNode & {body, template_id, created_by, updated_by, imported_name: string|null, created_at, label_ids, files: File[], watching,
   issues: (Issue & {origin})[], linked_from: PageNode[]}
 Revision = {page_id, revision, title, body?, author_id, imported_name: string|null, note, created_at}
 Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, required: boolean, guidance}[]}
@@ -1287,6 +1328,12 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 - `draft` is the state of a page that is not ready. People who can write in the space see
   it; for everyone else it does not exist, nor do its files. New pages are `published`, unless
   a standard asks for more (see Standards).
+- `confirmed` says that a person read the version `revision` and calls it right. Only somebody who is signed in and can write
+  may say so, never a key (403 `session_required`), and only of the present version (409 `stale`). A later change of the title or
+  text makes it `changed`; ticked boxes do not, and `revision` moves along with them. Everybody who may confirm can take it back.
+- `replaced_by` names the page to read instead: a published one of the same workspace that the caller can read, not the page itself, and none that is
+  replaced by it, directly or by way of others (422 `invalid`). `""` takes it back. Whoever cannot read that page gets `{id: null, title: null}`. While it is
+  in the trash the mark is not shown, and when it is deleted for good the mark is gone.
 - `sections` of a template work as in a standard. While standards are off, a template only gives the
   text to start with.
 - `?archived=true` returns archived pages as well. `archived` also applies to the pages below.
@@ -1310,15 +1357,19 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 
 | Method and path | Answer |
 |---|---|
-| GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[]}]` |
-| GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?}]}` |
+| GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], confirmed?: Confirmation, replaced_by?: Replacement}]` |
+| GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
+| GET `/me/reminders` | Reminder[], the next one first |
+| PUT `/issues/{issue}/reminder`, `/pages/{id}/reminder` | body `{date, time, note?}`; Reminder |
+| DELETE `/issues/{issue}/reminder`, `/pages/{id}/reminder` | 204 |
 | GET `/workspaces/{id}/trash` | `{issues: (Issue & {count: int})[], pages: (PageNode & {count: int})[]}` |
 | GET `/live?back=` (WebSocket) | messages `{kind, workspace_id, project_id, issue_id, page_id, actor_id, build}` |
 
 ```ts
 TextPart = {text, match?: boolean}   // match: a word that was found
+Reminder = {id, issue_id, page_id, note, remind_at: time}
 ```
 
 A search hit says where its words stand. `title_parts` is the title in parts, when it has one of them.
@@ -1326,6 +1377,7 @@ A search hit says where its words stand. `title_parts` is the title in parts, wh
 160 characters, without the signs of Markdown and with `…` where it was cut. A word that is only in what is not
 shown, such as the address of a link, gives the sentence as it was written, signs included. Put the `text` of all
 parts together to get the whole. It is what people wrote, so show it as text and never as HTML.
+`confirmed` and `replaced_by` are those of a page, and replaced pages come after all other hits.
 There is no `passage` when the title says it all, or when the issue was found by its key. The title
 of a comment is that of its issue or page and has no parts.
 
@@ -1354,6 +1406,13 @@ its GitHub accounts, in a browser session and without `workspace_id` or `kind`. 
 `backup.good`, or `git.expires`, `git.expired`, `git.no_access` or `git.paused`, and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
 `System`, or `{name, workspace_id, workspace, expires_at}` of the account. They are marked and deleted like
 notifications.
+
+A person can be reminded of an issue or a page: `date` and `time` (`2030-01-07`, `09:00`) are those of their time zone, at least a minute
+and at most two years ahead, and `note` is one line of up to 300 characters. There is one reminder to come for each issue or
+page, which the next one replaces, and at most 200 in all. At that time it is an entry on top of the inbox: its `event` has the kind `reminder`,
+`note` is there, and `status_id` says what the issue is by then. It is marked and deleted like the others, and mailed
+to those who get mail. Reminders are private. They are in no history, webhook or export, and a key never gets one, neither in the
+list nor in `unread` (403 `session_required` for the addresses above).
 
 A notification with the event `repository.moved` is about a project: `title` is its name and `key` its key. It counts as `status`.
 

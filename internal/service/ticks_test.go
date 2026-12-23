@@ -57,6 +57,32 @@ func TestTicksOfAPageAreOneVersion(t *testing.T) {
 	})
 }
 
+// A page that somebody confirmed stays so when boxes are ticked, and not when words change.
+func TestTicksKeepAPageConfirmed(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		page := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Opening", Body: ptr("- [ ] Lights\n")}))(t)
+		e.sql(`UPDATE pages SET confirmed_at = 1, confirmed_by = ?, confirmed_revision = 1 WHERE id = ?`, e.owner.UserID, page.ID)
+		for _, step := range []struct {
+			body                string
+			revision, confirmed int64
+		}{
+			{"- [x] Lights\n", 2, 2},
+			{"- [ ] Lights\n", 3, 3},
+			{"- [ ] Lights and door\n", 4, 3},
+			{"- [x] Lights and door\n", 5, 3},
+		} {
+			got := must(e.UpdatePage(ctx, e.owner, page.ID, PageInput{Body: &step.body}))(t)
+			if got.Revision != step.revision || *got.ConfirmedRevision != step.confirmed {
+				t.Errorf("%q: version %d, confirmed %d", step.body, got.Revision, *got.ConfirmedRevision)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM page_revisions WHERE page_id = ? AND revision = ?`, page.ID, step.confirmed); n != 1 {
+				t.Errorf("%q: the confirmed version is gone", step.body)
+			}
+		}
+	})
+}
+
 func TestTicksOfAnIssueAreOneEntry(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

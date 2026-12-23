@@ -37,17 +37,27 @@ type PageNode struct {
 	ArchivedAt *int64  `db:"archived_at" json:"archived_at"`
 	DeletedAt  *int64  `db:"deleted_at" json:"deleted_at"`
 	UpdatedAt  int64   `db:"updated_at" json:"updated_at"`
+	Revision   int64   `db:"revision" json:"revision"`
 
 	StandardMissing StandardGaps `db:"standard_missing" json:"standard_missing" doc:"Required sections of the template that the page lacks"`
+
+	// Confirmed and ReplacedBy are for the eyes of the caller, see pageStates.
+	Confirmed  *Confirmation `db:"-" json:"confirmed" doc:"Null when nobody confirmed the page"`
+	ReplacedBy *Replacement  `db:"-" json:"replaced_by" doc:"Null when the page holds"`
+
+	ConfirmedAt       *int64  `db:"confirmed_at" json:"-"`
+	ConfirmedBy       *string `db:"confirmed_by" json:"-"`
+	ConfirmedRevision *int64  `db:"confirmed_revision" json:"-"`
+	ReplacedByID      *string `db:"replaced_by" json:"-"`
 }
 
-const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at, pg.standard_missing`
+const nodeColumns = `pg.id, pg.space_id, pg.parent_id, pg.title, pg.icon, pg.state, pg.rank, pg.archived_at, pg.deleted_at, pg.updated_at, pg.revision, pg.standard_missing,
+	pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision, pg.replaced_by`
 
 // Page is a row of pages.
 type Page struct {
 	PageNode
 	Body       string  `db:"body" json:"body"`
-	Revision   int64   `db:"revision" json:"revision"`
 	TemplateID *string `db:"template_id" json:"template_id"`
 	CreatedBy  *string `db:"created_by" json:"created_by"`
 	UpdatedBy  *string `db:"updated_by" json:"updated_by"`
@@ -307,14 +317,19 @@ func (s *Service) Pages(ctx context.Context, a Actor, spaceID string, archived b
 		f.add("pg.state <> 'draft'")
 	}
 	var out []PageNode
-	err = q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE `+f.String()+` ORDER BY pg.rank, pg.id`, f.args...)
-	return orEmpty(out), err
+	if err := q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE `+f.String()+` ORDER BY pg.rank, pg.id`, f.args...); err != nil {
+		return nil, err
+	}
+	return orEmpty(out), s.pageStates(ctx, q, a, nodesOf(out)...)
 }
 
 func (s *Service) Page(ctx context.Context, a Actor, id string) (PageDetail, error) {
 	q := s.DB.Q()
 	p, _, err := s.page(ctx, q, a, id, canRead)
 	if err != nil {
+		return PageDetail{}, err
+	}
+	if err := s.pageStates(ctx, q, a, &p.PageNode); err != nil {
 		return PageDetail{}, err
 	}
 	d := PageDetail{Page: p, LabelIDs: []string{}, Issues: []PageIssue{}}
@@ -364,9 +379,11 @@ func (s *Service) linkedFrom(ctx context.Context, q *store.Q, a Actor, id string
 		f.in("sp.project_id", a.Projects)
 	}
 	var out []PageNode
-	err := q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM page_links l JOIN pages pg ON pg.id = l.from_page_id `+pageJoins+
-		` WHERE `+f.String()+` ORDER BY pg.title, pg.id`, f.args...)
-	return orEmpty(out), err
+	if err := q.Select(ctx, &out, `SELECT `+nodeColumns+` FROM page_links l JOIN pages pg ON pg.id = l.from_page_id `+pageJoins+
+		` WHERE `+f.String()+` ORDER BY pg.title, pg.id`, f.args...); err != nil {
+		return nil, err
+	}
+	return orEmpty(out), s.pageStates(ctx, q, a, nodesOf(out)...)
 }
 
 const revisionColumns = "page_id, revision, title, author_id, imported_name, note, created_at"
@@ -411,6 +428,8 @@ type PageInput struct {
 	Revision *int64    `json:"revision,omitempty" doc:"Rejects a change of title or body with 409 when it is not current"`
 	Note     *string   `json:"note,omitempty" doc:"Describes this version and keeps it apart from earlier saves"`
 	LabelIDs *[]string `json:"label_ids,omitempty"`
+	// ReplacedBy names the page that took the place of this one.
+	ReplacedBy *string `json:"replaced_by,omitempty" doc:"The ID of the page to read instead, of the same workspace and published. Empty when the page holds again"`
 	// Parts changes the body instead of replacing it.
 	Parts TextChange `json:"-"`
 }
@@ -451,8 +470,8 @@ type NewPageInput struct {
 
 func (s *Service) CreatePage(ctx context.Context, a Actor, spaceID string, in NewPageInput) (PageDetail, error) {
 	now := s.clock().UnixMilli()
-	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, State: "published", UpdatedAt: now},
-		Revision: 1, CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
+	p := Page{PageNode: PageNode{ID: store.NewID(), SpaceID: spaceID, State: "published", UpdatedAt: now, Revision: 1},
+		CreatedBy: &a.UserID, UpdatedBy: &a.UserID, CreatedAt: now}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := shareStandards(ctx, q, spaceID); err != nil {
 			return err
@@ -591,6 +610,14 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 		}
 		return false, q.Exec(ctx, `UPDATE page_revisions SET note = ? WHERE page_id = ? AND revision = ?`, note, p.ID, p.Revision)
 	}
+	if at := p.ConfirmedRevision; at != nil && *at == before.Revision && p.Title == before.Title && refs.OnlyBoxesDiffer(before.Body, p.Body) {
+		// Whoever confirmed the words has nothing new to read.
+		moved := p.Revision
+		p.ConfirmedRevision = &moved
+		if err := q.Exec(ctx, `UPDATE pages SET confirmed_revision = ? WHERE id = ?`, p.Revision, p.ID); err != nil {
+			return false, err
+		}
+	}
 	if note == "" {
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM page_revisions
@@ -621,6 +648,9 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 		}
 		if p.DeletedAt != nil {
 			return errPageDeleted
+		}
+		if in.ReplacedBy != nil {
+			return errUnfinished
 		}
 		before := p
 		if in.Body, err = in.Parts.change(p.Body, p.Title, "body", in.Body, in.Revision, p.Revision); err != nil {
@@ -941,7 +971,10 @@ func (s *Service) MovePage(ctx context.Context, a Actor, id string, in MovePageI
 		if err != nil {
 			return err
 		}
-		return q.Get(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE pg.id = ?`, id)
+		if err := q.Get(ctx, &out, `SELECT `+nodeColumns+` FROM pages pg WHERE pg.id = ?`, id); err != nil {
+			return err
+		}
+		return s.pageStates(ctx, q, a, &out)
 	})
 	return out, err
 }

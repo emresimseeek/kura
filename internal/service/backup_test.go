@@ -96,6 +96,8 @@ func (e *env) fill() {
 		{"handovers", "id, issue_id, author_id, done, watch_out, created_at", []any{store.NewID(), first.ID, bot.UserID, odd, "The clock", now}},
 		{"questions", "id, issue_id, asked_by, body, options, created_at", []any{store.NewID(), first.ID, bot.UserID, "Which one?", `["Red","Blue"]`, now}},
 		{"agent_runs", "id, issue_id, agent_id, program, started_at, line", []any{store.NewID(), first.ID, bot.UserID, "Tool", now, odd}},
+		{"reminders", "id, user_id, issue_id, note, remind_at, created_at", []any{store.NewID(), e.owner.UserID, first.ID, odd, now, now}},
+		{"issue_templates", "id, project_id, name, name_key, title, description, rank, created_at, updated_at", []any{store.NewID(), e.p.ID, "Bug report", "bug report", "Bug", odd, "a", now, now}},
 		{"visits", "user_id, workspace_id, active_at, away_from", []any{e.owner.UserID, e.ws.ID, now, now}},
 		{"pinned_filters", "user_id, filter_id, rank, created_at", []any{e.owner.UserID, saved.ID, "a", now}},
 		{"system_notices", "id, user_id, kind, details, created_at", []any{store.NewID(), e.owner.UserID, noticeBackupGood, `{"place":"disk"}`, now}},
