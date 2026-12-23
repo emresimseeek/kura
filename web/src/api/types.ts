@@ -99,6 +99,8 @@ export interface User {
   kind: UserKind;
   /** The person an agent belongs to. */
   owner_id: string | null;
+  /** The agent whose key a program uses that works under this name. null for all others. */
+  program_of: string | null;
   /** null for viewers and limited members, except on their own account. */
   email: string | null;
   name: string;
@@ -116,6 +118,8 @@ export interface User {
 export type MemberUser = Omit<User, "locale" | "time_zone" | "is_admin"> & {
   /** Since when the owner of an agent has stopped all its work. */
   paused_at: number | null;
+  /** What the programs call themselves that work with this account. */
+  programs: string[];
 };
 
 /** oidc is the OpenID Connect server of this installation, see `Instance.oidc_name`. */
@@ -220,6 +224,8 @@ export interface ApiKey {
   /** Limited to project_ids. When that is empty, its projects are gone and the key sees nothing. */
   limited: boolean;
   project_ids: string[];
+  /** Each program that uses the key of an agent works under its own name. */
+  own_names: boolean;
   last_used_at: number | null;
   last_used_ip: string;
   last_used_via: "api" | "mcp" | null;
@@ -859,6 +865,57 @@ export interface AgentRun {
   line_at: number | null;
   /** The session, when the program gave its address. */
   url: string;
+  /** What it used, when its program told that. Only in the list of runs. */
+  usage: RunUsage | null;
+}
+
+/** What a program counted. New input is without what came from the cache or went into it. */
+export interface Tokens {
+  input: number;
+  cache_write: number;
+  cache_read: number;
+  output: number;
+}
+
+export interface UsageLine extends Tokens {
+  model: string;
+  /** Used by helpers that the agent started. */
+  helper: boolean;
+}
+
+export interface RunUsage extends Tokens {
+  /** All but what was read from the cache. */
+  tokens: number;
+  lines: UsageLine[];
+  /** On how many issues its sessions worked. */
+  shared: number;
+}
+
+/** What the runs used that began in the weeks of the flow report. */
+export interface UsageReport {
+  runs: number;
+  /** How many of them have numbers. */
+  reported: number;
+  weeks: UsageWeek[];
+  models: UsageShare[];
+  agents: UsageShare[];
+  /** Only for a project. */
+  epics?: UsageShare[];
+  /** Only for a workspace. */
+  projects?: UsageShare[];
+}
+
+export interface UsageWeek extends Tokens {
+  /** Its first day. */
+  start: string;
+  runs: number;
+}
+
+export interface UsageShare extends Tokens {
+  /** null for a model, for issues without an epic, and for agents that are gone. */
+  id: string | null;
+  name: string;
+  runs: number;
 }
 
 export interface AgentStop {

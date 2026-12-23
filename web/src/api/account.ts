@@ -278,6 +278,8 @@ export interface ApiKeyInput {
   scopes: ApiKeyScope[];
   project_ids: string[];
   expires_at?: number;
+  /** Each program works under its own name. On when it is left out. */
+  own_names?: boolean;
 }
 
 /** The answer holds the token. The server shows it only this once. */
@@ -296,6 +298,7 @@ export interface ApiKeyChange {
   project_ids?: string[];
   /** 0 means never. */
   expires_at?: number;
+  own_names?: boolean;
 }
 
 /** Changes a key without a new token. Its scopes stay. */

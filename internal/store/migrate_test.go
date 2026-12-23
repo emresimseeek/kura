@@ -311,6 +311,52 @@ func TestMigratePlanning(t *testing.T) {
 	}
 }
 
+// What 0015 adds has its rules in the database, and the old agents and keys fit them.
+func TestMigrateAgentPrograms(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0014_oidc_identities"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			run := func(query string) {
+				t.Helper()
+				if err := q.Exec(ctx, query); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			run(`INSERT INTO users (id, kind, name, email, created_at, updated_at) VALUES ('u', 'human', 'Ada', 'ada@example.com', 1, 1)`)
+			run(`INSERT INTO users (id, kind, owner_id, name, created_at, updated_at) VALUES ('a', 'agent', 'u', 'Agent', 1, 1)`)
+			run(`INSERT INTO api_keys (id, user_id, name, prefix, key_hash, scopes, created_at) VALUES ('k', 'a', 'Key', 'kura_', 'h', 'read', 1)`)
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			run(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES ('b', 'agent', 'u', 'a', 'Second', 1, 1)`)
+			run(`INSERT INTO agent_programs (agent_id, program, user_id, created_at) VALUES ('a', 'first', 'a', 1), ('a', 'second', 'b', 1), ('a', 'third', 'b', 1)`)
+			for what, query := range map[string]string{
+				"a person below an agent":     `UPDATE users SET program_of = 'a' WHERE id = 'u'`,
+				"an agent below itself":       `UPDATE users SET program_of = 'a' WHERE id = 'a'`,
+				"one program in two accounts": `INSERT INTO agent_programs (agent_id, program, user_id, created_at) VALUES ('a', 'second', 'a', 1)`,
+				"tokens of no run":            `INSERT INTO run_usage (run_id, session, model, helper, updated_at) VALUES ('x', 's', 'm', FALSE, 1)`,
+			} {
+				if err := q.Exec(ctx, query); !store.Broken(err) {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+			var n int
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM api_keys WHERE own_names`); err != nil || n != 1 {
+				t.Errorf("%d keys give names, %v", n, err)
+			}
+			run(`DELETE FROM users WHERE id = 'b'`)
+			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM agent_programs`); err != nil || n != 1 {
+				t.Errorf("%d programs are left, %v", n, err)
+			}
+		})
+	}
+}
+
 // The switch for dates used to write empty standards. Only those become the new
 // switch, and nothing that a person wrote is touched.
 func TestMigrateDates(t *testing.T) {

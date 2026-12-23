@@ -27,6 +27,7 @@ type User struct {
 	ID           string  `db:"id" json:"id"`
 	Kind         string  `db:"kind" json:"kind"`
 	OwnerID      *string `db:"owner_id" json:"owner_id"`
+	ProgramOf    *string `db:"program_of" json:"program_of" doc:"The agent whose key a program uses that works under this name. null for others"`
 	Email        *string `db:"email" json:"email"`
 	VerifiedAt   *int64  `db:"email_verified_at" json:"-"`
 	Name         string  `db:"name" json:"name"`
@@ -1065,6 +1066,7 @@ type APIKey struct {
 	Limited    bool     `db:"limited" json:"limited"`
 	Scopes     []string `db:"-" json:"scopes"`
 	ProjectIDs []string `db:"-" json:"project_ids"`
+	OwnNames   bool     `db:"own_names" json:"own_names" doc:"Each program that uses the key of an agent works under its own name"`
 	LastUsedAt *int64   `db:"last_used_at" json:"last_used_at"`
 	// What is known about the last use, a moment after it.
 	LastUsedIP     string  `db:"last_used_ip" json:"last_used_ip"`
@@ -1161,12 +1163,14 @@ type APIKeyInput struct {
 	Scopes     []string `json:"scopes,omitempty" enum:"read,write,delete"`
 	ProjectIDs []string `json:"project_ids,omitempty" doc:"Empty means every project"`
 	ExpiresAt  *int64   `json:"expires_at,omitempty"`
+	OwnNames   *bool    `json:"own_names,omitempty" doc:"Default true"`
 }
 
 // CreateAPIKey returns the key text once. Only its hash is stored.
 func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (APIKey, string, error) {
 	slices.Sort(in.ProjectIDs)
-	k := APIKey{ID: store.NewID(), ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(slices.Compact(in.ProjectIDs)), Limited: len(in.ProjectIDs) > 0}
+	k := APIKey{ID: store.NewID(), ExpiresAt: in.ExpiresAt, CreatedAt: store.Now(), ProjectIDs: orEmpty(slices.Compact(in.ProjectIDs)), Limited: len(in.ProjectIDs) > 0,
+		OwnNames: in.OwnNames == nil || *in.OwnNames}
 	if k.ExpiresAt != nil && *k.ExpiresAt <= k.CreatedAt {
 		return k, "", invalid("The key would already be expired")
 	}
@@ -1192,8 +1196,8 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		if k.UserID, err = s.managedUser(ctx, q, a, in.UserID); err != nil {
 			return err
 		}
-		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, limited, expires_at, created_at",
-			k.ID, k.UserID, k.Name, k.Prefix, hashToken(token), strings.Join(k.Scopes, ","), k.Limited, k.ExpiresAt, k.CreatedAt); err != nil {
+		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, limited, own_names, expires_at, created_at",
+			k.ID, k.UserID, k.Name, k.Prefix, hashToken(token), strings.Join(k.Scopes, ","), k.Limited, k.OwnNames, k.ExpiresAt, k.CreatedAt); err != nil {
 			return err
 		}
 		for _, p := range k.ProjectIDs {
@@ -1214,6 +1218,7 @@ type APIKeyChange struct {
 	Limited    *bool     `json:"limited,omitempty" doc:"false lets the key work in every project"`
 	ProjectIDs *[]string `json:"project_ids,omitempty" doc:"Limits the key to these projects"`
 	ExpiresAt  *int64    `json:"expires_at,omitempty" doc:"0 means never"`
+	OwnNames   *bool     `json:"own_names,omitempty"`
 }
 
 // places returns the projects of a key after a change. A list that is empty by
@@ -1281,6 +1286,9 @@ func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKe
 				k.ExpiresAt = nil
 			}
 		}
+		if in.OwnNames != nil && *in.OwnNames != k.OwnNames {
+			k.OwnNames, changed = *in.OwnNames, append(changed, "own_names")
+		}
 		limited, projects, err := in.places(k)
 		if err != nil {
 			return err
@@ -1310,7 +1318,7 @@ func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKe
 		if len(changed) == 0 {
 			return nil
 		}
-		if err := q.Exec(ctx, `UPDATE api_keys SET name = ?, limited = ?, expires_at = ? WHERE id = ?`, k.Name, k.Limited, k.ExpiresAt, id); err != nil {
+		if err := q.Exec(ctx, `UPDATE api_keys SET name = ?, limited = ?, own_names = ?, expires_at = ? WHERE id = ?`, k.Name, k.Limited, k.OwnNames, k.ExpiresAt, id); err != nil {
 			return err
 		}
 		return s.audit(ctx, q, a, "api_key.updated", "api_key", id, map[string]any{"changed": changed, "limited": k.Limited})

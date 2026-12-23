@@ -29,7 +29,7 @@ real foreign keys instead of an untyped `target_id`.
 
 | Table | Columns |
 |---|---|
-| `users` | id, kind (`human`, `agent`), owner_id (agents only), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, theme_font, theme_code_font, is_admin, disabled_at, agent_paused_at (since when the owner of an agent has stopped all its work), created_at, updated_at |
+| `users` | id, kind (`human`, `agent`), owner_id (agents only), program_of (the agent whose key a program uses that works with this account; null for others. No foreign key, because a backup is loaded with one reference of the table to itself), email (unique), email_verified_at, name, avatar_file_id, locale, time_zone (default `UTC`), week_start (`monday`, `sunday`, `saturday`), project_view (`board`, `list`, `backlog`, `calendar`, `timeline`), theme_mode (`system`, `light`, `dark`; null until chosen), theme_ground, theme_accent, theme_font, theme_code_font, is_admin, disabled_at, agent_paused_at (since when the owner of an agent has stopped all its work), created_at, updated_at |
 | `passwords` | user_id (PK), hash (argon2id), updated_at |
 | `password_resets` | token_hash (PK), user_id, expires_at |
 | `email_verifications` | token_hash (PK), user_id, email, expires_at. `email` differs from the user's while a change is pending |
@@ -38,7 +38,8 @@ real foreign keys instead of an untyped `target_id`.
 | `two_factor` | user_id (PK), secret (encrypted), confirmed_at, last_used_step |
 | `recovery_codes` | id, user_id, code_hash, used_at |
 | `sessions` | id, user_id, token_hash (unique), ip, user_agent, last_seen_at, expires_at, created_at |
-| `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, last_used_at, last_used_ip, last_used_via (`api`, `mcp`), last_used_client, last_action, expires_at, revoked_at, created_at |
+| `agent_programs` | (agent_id, program) PK, user_id, name_declined (default false; somebody was asked to name the agent after this program and said no), created_at. Which account a program works with, by what it calls itself, cleaned and in lower case. The first program of an agent works with the agent itself |
+| `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, own_names (default true: each program that uses the key of an agent works under its own name), last_used_at, last_used_ip, last_used_via (`api`, `mcp`), last_used_client, last_action, expires_at, revoked_at, created_at |
 | `api_key_projects` | (api_key_id, project_id) PK. Used when the key is `limited`; no rows then means no project |
 | `api_key_calls` | id, api_key_id, workspace_id, project_id, issue_id, page_id, via (`api`, `mcp`), action, writes, status (`ok` or the code of an error), ip, client, created_at. Kept for 30 days, and the newest 5000 of a key |
 | `workspaces` | id, slug (unique), name, description, logo_file_id (not used yet), standards_enabled (default false), dates_from (since when new issues need dates in every project, null while they do not), created_at, updated_at |
@@ -96,6 +97,7 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 | `handovers` | id, issue_id, author_id, imported_name, done, not_done, location (branch, pull request, files), watch_out, created_at. Every note stays; the newest counts |
 | `questions` | id, issue_id, kind (`question`, `plan`), asked_by, imported_name, body, explanation, options (JSON list of ready answers), state (`open`, `answered`, `withdrawn`, `closed`), answer (only when answered; empty for a plan approved without a word), approved (of an answered plan: approved or sent back, otherwise null), answered_by, answered_name (as imported_name, for who answered), comment_id (the answer in the thread), created_at, closed_at (null while open). At most one open question or plan for each issue |
 | `agent_runs` | id, issue_id, agent_id, api_key_id (no foreign key, as in `events`), program (what it calls itself), started_at, last_seen_at, ended_at, result (`done`, `review`, `given_back`, `taken_back`, `stopped`, `replaced`; null while it goes on), line (what the agent said last about what it does), line_at, url (its session). Each time that an agent worked on an issue. At most one open run for each issue |
+| `run_usage` | (run_id, session, model, helper) PK, input, cache_write, cache_read, output, updated_at. The tokens that a program counted for a run, as the sums so far. `session` is a hash, and `helper` says that helpers of the agent used them |
 | `sprints` | id, project_id, name, goal, state (`planned`, `active`, `closed`), start_date, end_date, started_at, closed_at, rank, created_at |
 | `releases` | id, project_id, name, notes, notes_from (`own`, `draft`, `github`; default `own`), state (`planned`, `released`, `archived`), release_date, released_at, rank, created_at |
 | `issue_releases` | (issue_id, release_id, kind) PK, kind (`affects`, `fixes`; only `fixes` is used), automatic (default false). True when a finished issue joined by itself; reopening then takes it out again |

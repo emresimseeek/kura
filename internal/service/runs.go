@@ -39,6 +39,8 @@ type AgentRun struct {
 	Line   string `db:"line" json:"line"`
 	LineAt *int64 `db:"line_at" json:"line_at"`
 	URL    string `db:"url" json:"url" doc:"The session, when the program gave its address"`
+	// Usage is only in the list of runs.
+	Usage *RunUsage `db:"-" json:"usage" doc:"What it used, when its program told that"`
 }
 
 const runColumns = "id, issue_id, agent_id, api_key_id, program, started_at, last_seen_at, ended_at, result, line, line_at, url"

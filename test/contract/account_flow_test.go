@@ -483,8 +483,8 @@ func TestCallsOfKeys(t *testing.T) {
 	out := w.admin.object(t, "PATCH", path, obj{"project_ids": []string{str(w.proj, "id")}, "expires_at": 9000000000000}, "ApiKey")
 	same(t, "limited key", []any{out["limited"], out["project_ids"], num(out["expires_at"])}, []any{true, []string{str(w.proj, "id")}, int64(9000000000000)})
 	w.admin.send(t, "PATCH", path, obj{"project_ids": []string{}}).refused(t, 422, "invalid")
-	out = w.admin.object(t, "PATCH", path, obj{"limited": false, "expires_at": 0}, "ApiKey")
-	same(t, "key for everything", []any{out["limited"], out["expires_at"]}, []any{false, nil})
+	out = w.admin.object(t, "PATCH", path, obj{"limited": false, "expires_at": 0, "own_names": false}, "ApiKey")
+	same(t, "key for everything", []any{out["limited"], out["expires_at"], out["own_names"]}, []any{false, nil, false})
 	w.admin.send(t, "DELETE", path, nil).want(t, 204)
 	if find(w.admin.list(t, "/me/api-keys?agents=true", "ApiKey[]"), "id", str(made, "id")) != nil {
 		t.Error("a revoked key is still listed")

@@ -34,6 +34,7 @@ type MemberUser struct {
 	ID           string  `db:"id" json:"id"`
 	Kind         string  `db:"kind" json:"kind"`
 	OwnerID      *string `db:"owner_id" json:"owner_id"`
+	ProgramOf    *string `db:"program_of" json:"program_of" doc:"The agent whose key a program uses that works under this name. null for others"`
 	Email        *string `db:"email" json:"email"`
 	Name         string  `db:"name" json:"name"`
 	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
@@ -42,6 +43,8 @@ type MemberUser struct {
 	PausedAt   *int64 `db:"paused_at" json:"paused_at" doc:"Since when the owner of an agent has stopped all its work"`
 	CreatedAt  int64  `db:"created_at" json:"created_at"`
 	UpdatedAt  int64  `db:"updated_at" json:"updated_at"`
+	// Programs are what the programs call themselves that work with this account.
+	Programs []string `db:"-" json:"programs"`
 }
 
 type Member struct {
@@ -323,7 +326,7 @@ func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id st
 
 // Members and agents
 
-const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.email AS "user.email", u.name AS "user.name",
+const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.program_of AS "user.program_of", u.email AS "user.email", u.name AS "user.name",
 	u.avatar_file_id AS "user.avatar_file_id", u.disabled_at AS "user.disabled_at", u.agent_paused_at AS "user.paused_at",
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
 	FROM workspace_members wm JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ?`
@@ -354,6 +357,7 @@ func loadMembers(ctx context.Context, q *store.Q, workspaceID, userID string) ([
 	}
 	for i := range out {
 		out[i].ProjectIDs = orEmpty(projects[out[i].User.ID])
+		out[i].User.Programs = []string{}
 	}
 	return out, nil
 }

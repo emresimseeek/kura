@@ -9,6 +9,7 @@ import { PauseDialog, ResumeDialog } from "./agent-pause";
 const agent: MemberUser = {
   ...makeUser({ id: "agent-1", kind: "agent", name: "Scribe" }),
   paused_at: null,
+  programs: [],
 };
 
 type Dialog = ComponentType<{ agent: MemberUser | null; onClose: () => void }>;

@@ -155,8 +155,8 @@ session is over.
 | POST `/me/two-factor/confirm` | `{code}` | `{recovery_codes}` |
 | POST `/me/two-factor/disable` | `{password}` | 204 |
 | DELETE `/me/providers/{provider}` | | 204 |
-| GET, POST `/me/api-keys` | `{user_id?, name, scopes, project_ids, expires_at?}` | ApiKey[]; POST adds `token` once |
-| PATCH, DELETE `/me/api-keys/{id}` | `{name, limited, project_ids, expires_at}` | ApiKey |
+| GET, POST `/me/api-keys` | `{user_id?, name, scopes, project_ids, expires_at?, own_names?}` | ApiKey[]; POST adds `token` once |
+| PATCH, DELETE `/me/api-keys/{id}` | `{name, limited, project_ids, expires_at, own_names}` | ApiKey |
 | GET `/me/api-keys/{id}/calls` | `?only=writes\|errors&limit=&before=` | ApiKeyCall[] |
 | GET, PATCH `/me/notification-settings` | `{email, kinds, due_reminder_minutes}` | same, with `workspaces: NotificationRule[]` |
 | PUT, DELETE `/me/notification-settings/workspaces/{id}` | `{enabled, email, project_ids}` | NotificationRule |
@@ -168,8 +168,9 @@ caller's own keys together with those of all their agents. With `revoked=true` i
 were revoked, until they are removed.
 
 ```ts
-User = {id, kind: "human"|"agent", owner_id, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
-MemberUser = {id, kind: "human"|"agent", owner_id, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null, created_at, updated_at}
+User = {id, kind: "human"|"agent", owner_id, program_of: id|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
+MemberUser = {id, kind: "human"|"agent", owner_id, program_of: id|null, programs: string[], email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
+  created_at, updated_at}
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline",
   theme_mode: "system"|"light"|"dark"|null, theme_ground: "kura"|"neutral"|"stone"|"zinc"|"mauve"|"olive"|"mist"|"taupe",
@@ -179,7 +180,7 @@ Account = User & {has_password, two_factor, providers: string[], email_verified:
   theme_code_font: "geist-mono"|"jetbrains-mono"|"ibm-plex-mono"|"system"}
 Person = {id, kind: "human"|"agent", name, avatar_file_id}
 Session = {id, ip, user_agent, last_seen_at, expires_at, created_at, current}
-ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, last_used_at, last_used_ip,
+ApiKey = {id, user_id, name, prefix, scopes: ("read"|"write"|"delete")[], limited: boolean, project_ids, own_names: boolean, last_used_at, last_used_ip,
   last_used_via: "api"|"mcp"|null, last_used_client, last_action, expires_at, revoked_at, created_at, last_call: ApiKeyCall|null}
 ApiKeyCall = {id, via: "api"|"mcp", action, writes, status, ip, client, workspace_id, project_id, issue_id, page_id, key, title, created_at}
 NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids: string[]|null}
@@ -233,6 +234,8 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   future, and a project that is added must be one the caller can read. `expires_at: 0` means never, also for
   a key that has expired. `project_ids` replaces the projects of the key and limits it to them. An
   empty list is refused on a limited key; `limited: false` lets it work in every project.
+- `own_names` of an agent's key, on by default, lets each program that uses it work under a name of its own: an account
+  whose `program_of` is that agent. For the key of a person it changes nothing.
 - ApiKeyCall is one call with a key, newest first, written about two seconds after it. `action` is
   the name of an MCP tool, or the method and pattern of a path here, such as `PATCH /issues/{issue}`;
   `(unknown)` stands for a path or tool that does not exist. `status` is `ok` or the `code` of the error,
@@ -729,7 +732,9 @@ Handover = {id, issue_id, author_id, imported_name: string|null, done: string, n
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
-  result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string}
+  result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null}
+RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, shared: number,
+  lines: {model: string, helper: boolean, input: number, cache_write: number, cache_read: number, output: number}[]}
 IssueTemplate = {id, project_id, name, title, description, type_id, priority: "none"|"low"|"medium"|"high"|"urgent", assignee_id, estimate,
   label_ids: string[], fields: {[field_id]: value}, sub_issues: string[], left_out: LeftOut[], is_default: boolean, created_by, created_at, updated_at}
 LeftOut = {field: "type"|"assignee"|"label"|"field", name}
