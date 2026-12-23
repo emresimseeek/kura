@@ -30,6 +30,8 @@ export const details: Record<string, string> = {
   "A field can have {x} options": "Bir alanda en fazla {x} seçenek olabilir",
   "A row can have {x} columns": "Bir satırda en fazla {x} sütun olabilir",
   "The file has more than {x} rows": "Dosyada {x} satırdan fazlası var",
+  "A plan has 1 to {x} entries": "Bir plan 1 ile {x} arasında kayıt içerebilir",
+  "Nothing was created.\n{x}": "Hiçbir şey oluşturulmadı.\n{x}",
 
   // After the name of a field, for a value of the wrong kind.
   "expected string": "metin olmalı",

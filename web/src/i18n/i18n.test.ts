@@ -109,7 +109,8 @@ describe("details of the server", () => {
     const missing: string[] = [];
     let count = 0;
     for (const source of Object.values(sources)) {
-      for (const [, argument = ""] of source.matchAll(/ invalid\((.*"[^"\n]*".*)\)$/gm)) {
+      for (const [, written = ""] of source.matchAll(/ invalid\((.*"[^"\n]*".*)\)$/gm)) {
+        const argument = written.replaceAll("\\n", "\n");
         // Whatever stands between the texts is a name or a value.
         const format = /^fmt\.Sprintf\("([^"]*)"/.exec(argument)?.[1];
         const detail =
