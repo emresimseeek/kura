@@ -497,8 +497,9 @@ func descriptions(ctx context.Context, q *store.Q, issues []Issue) (map[string]s
 }
 
 // linkedRe finds pictures and links, and what is escaped, so that it is none. An address can
-// have a title.
-var linkedRe = regexp.MustCompile(`\\.|(!?)\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^\s()\\]|\\.|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)`)
+// have a title, and the words can have brackets, also those of a picture in a link.
+var linkedRe = regexp.MustCompile(`(?s)\\.|(!?)\[((?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.|\[[^\[\]]*\])*\])*)\]` +
+	`\(\s*(<[^<>\n]*>|(?:[^\s()\\]|\\.|\([^\s()]*\))*)(?:\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?\s*\)`)
 
 // withoutFiles leaves the description of each picture and the name of each file, because a
 // template has no files of its own. Code stays as it is.
@@ -507,11 +508,12 @@ func withoutFiles(md string) string {
 	plain = func(text string) string {
 		return linkedRe.ReplaceAllStringFunc(text, func(link string) string {
 			m := linkedRe.FindStringSubmatch(link)
-			if m[1] == "!" || fileRe.MatchString(m[3]) {
-				return m[2]
-			}
 			// The words of a link can be a picture.
-			if inner := plain(m[2]); inner != m[2] {
+			inner := plain(m[2])
+			if m[1] == "!" || fileRe.MatchString(m[3]) {
+				return inner
+			}
+			if inner != m[2] {
 				return "[" + inner + link[1+len(m[2]):]
 			}
 			return link

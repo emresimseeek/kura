@@ -10,13 +10,18 @@ import (
 func TestWithoutFiles(t *testing.T) {
 	const file = filesPath + "0198-a"
 	for md, want := range map[string]string{
-		"See ![The error](" + file + ") here":               "See The error here",
-		"![a [b] c](https://e.org/x_(1).png \"Title\")":     "a [b] c",
-		"![](" + file + ")":                                 "",
-		"[![Build](https://e.org/b.svg)](https://e.org/b)":  "[Build](https://e.org/b)",
-		"[report.pdf](" + file + ") and [x](https://e.org)": "report.pdf and [x](https://e.org)",
-		"`![a](b)`\n```\n![a](b)\n```\n![c](<d e>)":         "`![a](b)`\n```\n![a](b)\n```\nc",
-		"\\![a](https://e.org) [NOVA-1] ![open](":           "\\![a](https://e.org) [NOVA-1] ![open](",
+		"See ![The error](" + file + ") here":                "See The error here",
+		"![a [b] c](https://e.org/x_(1).png \"Title\")":      "a [b] c",
+		"![](" + file + ")":                                  "",
+		"[![Build](https://e.org/b.svg)](https://e.org/b)":   "[Build](https://e.org/b)",
+		"[![a](" + file + ")](" + file + ") b":               "a b",
+		"[![a [b] c](" + file + ")](" + file + ")":           "a [b] c",
+		"[![a \\] b](" + file + ")](https://e.org)":          "[a \\] b](https://e.org)",
+		"[`a.log`](" + file + ") `[a](" + file + ")`":        "`a.log` `[a](" + file + ")`",
+		"![a](" + file + " (b)) ![c](" + file + " \"\\\"\")": "a c",
+		"[report.pdf](" + file + ") and [x](https://e.org)":  "report.pdf and [x](https://e.org)",
+		"`![a](b)`\n```\n![a](b)\n```\n![c](<d e>)":          "`![a](b)`\n```\n![a](b)\n```\nc",
+		"\\![a](https://e.org) [NOVA-1] ![open](":            "\\![a](https://e.org) [NOVA-1] ![open](",
 	} {
 		if got := withoutFiles(md); got != want {
 			t.Errorf("%q became %q, want %q", md, got, want)

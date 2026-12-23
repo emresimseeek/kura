@@ -3,6 +3,7 @@ package refs
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -107,18 +108,27 @@ func stripCode(md string) string {
 	return eachBlock(md, func(string) string { return "\n" }, stripSpans)
 }
 
-// OutsideCode changes a text with fn, which gets it in pieces, without code blocks and code
-// spans. Those stay as they are.
+// spanRe finds the signs that stand for a code span.
+var spanRe = regexp.MustCompile("\x00([0-9]+)\x00")
+
+// OutsideCode changes a text with fn, which gets it in pieces without code blocks. A code span
+// in them is a sign that fn can move or drop, but not look into. Code stays as it is.
 func OutsideCode(md string, fn func(text string) string) string {
 	return eachBlock(md, func(line string) string { return line }, func(text string) string {
 		var out strings.Builder
+		var spans []string
 		start := 0
 		eachSpan(text, func(from, to int) {
-			out.WriteString(fn(text[start:from]))
-			out.WriteString(text[from:to])
+			out.WriteString(text[start:from] + "\x00" + strconv.Itoa(len(spans)) + "\x00")
+			spans = append(spans, text[from:to])
 			start = to
 		})
-		return out.String() + fn(text[start:])
+		return spanRe.ReplaceAllStringFunc(fn(out.String()+text[start:]), func(sign string) string {
+			if n, err := strconv.Atoi(sign[1 : len(sign)-1]); err == nil && n < len(spans) {
+				return spans[n]
+			}
+			return sign
+		})
 	})
 }
 
