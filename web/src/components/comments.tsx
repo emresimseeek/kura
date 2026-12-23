@@ -52,7 +52,9 @@ export function Comments(props: CommentsProps) {
   return (
     <div className="grid grid-cols-1 gap-6">
       {threads.length === 0 && (
-        <p className="text-muted-foreground">{t("common.comments.empty")}</p>
+        <p data-comments-empty="" className="text-muted-foreground print:hidden">
+          {t("common.comments.empty")}
+        </p>
       )}
       {threads.length > 0 && (
         <ul className="grid grid-cols-1 gap-6">

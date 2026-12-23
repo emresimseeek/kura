@@ -42,7 +42,7 @@ interface ScrollAreaProps {
  */
 export function ScrollArea({ ref, className, tabIndex = 0, belowBar, children }: ScrollAreaProps) {
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col [container-type:size] print:block print:[container-type:normal]">
       {/* Relative, so that hidden texts scroll along. */}
       <div
         ref={ref}
@@ -72,7 +72,10 @@ export function ScrollArea({ ref, className, tabIndex = 0, belowBar, children }:
 export function Actions({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
-      className={cn("ml-auto flex shrink-0 items-center gap-1 *:last:pull-end", className)}
+      className={cn(
+        "ml-auto flex shrink-0 items-center gap-1 *:last:pull-end print:hidden",
+        className,
+      )}
       {...props}
     />
   );
@@ -258,6 +261,7 @@ export function SplitPage({ head, side, sideWhenWide, grows, children, ...props 
     <ScrollArea>
       <div
         data-grows={grows || undefined}
+        data-split-page=""
         className={cn(
           "mx-auto grid grid-cols-1 gap-x-8 gap-y-6 p-(--gutter) [--page:calc(var(--readable)+2*var(--gutter))] [--readable:72ch] *:[--gutter:0px]",
           grows ? "w-fit min-w-[min(100%,var(--page))] max-w-full" : "w-full max-w-(--page)",

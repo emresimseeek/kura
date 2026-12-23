@@ -406,7 +406,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
   const groups = [always, planning, own, past];
   const count = groups.flat().filter(folds).length;
   return (
-    <div className={factsClass}>
+    <div data-print-facts="" className={factsClass}>
       {groups.map((group, index) => {
         const shown = showEmpty ? group : group.filter((fact) => !folds(fact));
         if (shown.length === 0) return null;
@@ -414,6 +414,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
           <div
             // biome-ignore lint/suspicious/noArrayIndexKey: the groups never change places
             key={index}
+            data-print-fact-group=""
             className={factGroupClass}
           >
             {shown.map((fact) => (
@@ -428,7 +429,7 @@ export function Properties({ issue, project, lookup, editable, onUpdate }: Prope
           size="sm"
           edge="start"
           aria-expanded={showEmpty}
-          className="-mt-2 justify-self-start text-muted-foreground"
+          className="-mt-2 justify-self-start text-muted-foreground print:hidden"
           onClick={() => emptyFields.set(!showEmpty)}
         >
           {showEmpty ? t("issues.fields.hideEmpty") : t("issues.fields.showEmpty", { count })}
@@ -567,7 +568,7 @@ function ReleaseValue({
           variant="ghost"
           size="icon-sm"
           edge="end"
-          className="my-0.5 text-muted-foreground"
+          className="my-0.5 text-muted-foreground print:hidden"
           asChild
         >
           <Link

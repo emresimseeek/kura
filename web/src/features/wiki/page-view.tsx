@@ -189,7 +189,10 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
          * One block, so that the line with the save button can stay in view down to its end. Of its
          * parts only the text makes the page wider.
          */}
-        <div className="min-w-0 [&>:not([data-text])]:contain-inline-size [--covered:0px] has-data-pinned:[--covered:3rem] has-data-pinned:[--pinned:4.5rem]">
+        <div
+          data-print-block=""
+          className="min-w-0 [&>:not([data-text])]:contain-inline-size [--covered:0px] has-data-pinned:[--covered:3rem] has-data-pinned:[--pinned:4.5rem]"
+        >
           {trashed && (
             <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
               {wiki.canManage && (
@@ -296,14 +299,16 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
             <LinkedIssues page={page} />
             <LinkedFrom page={page} />
             <PageFiles page={page} />
-            <Section title={t("wiki.comments.title")}>
-              <Comments
-                owner={{ kind: "page", id: page.id }}
-                workspaceId={wiki.workspaceId}
-                editable={editable}
-                canModerate={wiki.canManage}
-              />
-            </Section>
+            <div data-print-comments="">
+              <Section title={t("wiki.comments.title")}>
+                <Comments
+                  owner={{ kind: "page", id: page.id }}
+                  workspaceId={wiki.workspaceId}
+                  editable={editable}
+                  canModerate={wiki.canManage}
+                />
+              </Section>
+            </div>
           </div>
         </div>
       </SplitPage>

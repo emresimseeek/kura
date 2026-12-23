@@ -65,7 +65,7 @@ function useLabelToggle(page: Page) {
 /** What can be added to a page. Each thing then shows in its own place. */
 export function AddLine({ page }: { page: Page }) {
   return (
-    <div className="flex flex-wrap items-center gap-1 text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-1 text-muted-foreground print:hidden">
       <span>{t("wiki.page.add")}</span>
       <AddLabel page={page} />
       <LinkIssue page={page} />
@@ -165,6 +165,7 @@ function IssueRow({ pageId, issue, editable, removable }: IssueRowProps) {
           <IconButton
             edge="end"
             label={t("wiki.issues.unlink", { key: issue.key })}
+            className="print:hidden"
             onClick={() => link.mutate({ issueId: issue.id, linked: false })}
           >
             <X aria-hidden="true" />

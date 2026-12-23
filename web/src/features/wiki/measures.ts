@@ -12,7 +12,7 @@ export const treeColumnClass = (withPage: boolean) =>
     withPage ? "max-lg:hidden" : "max-lg:w-full max-lg:border-r-0"
   }`;
 export const pageColumnClass = (withPage: boolean) =>
-  `flex min-w-0 flex-1 flex-col ${withPage ? "" : "max-lg:hidden"}`;
+  `flex min-w-0 flex-1 flex-col print:block ${withPage ? "" : "max-lg:hidden"}`;
 
 export const treeHeadClass = "flex h-9 shrink-0 items-center gap-2 border-b px-(--gutter)";
 export const treeNavClass = "flex grow flex-col px-(--gutter) py-2 *:[--gutter:0px]";
