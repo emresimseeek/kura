@@ -7,6 +7,7 @@ import { mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
 import { ConfirmDialog } from "./confirm-dialog";
 import { DatePicker } from "./date-picker";
+import { Section } from "./layout";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import {
   DropdownMenu,
@@ -48,6 +49,17 @@ describe("ConfirmDialog", () => {
     await user.click(button);
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
+});
+
+it("a part of a part has a quieter heading than the parts", () => {
+  render(
+    <Section title="Tokens">
+      <Section title="By week" level={3} />
+    </Section>,
+  );
+  const quiet = "text-muted-foreground";
+  expect(screen.getByRole("heading", { level: 2, name: "Tokens" })).not.toHaveClass(quiet);
+  expect(screen.getByRole("heading", { level: 3, name: "By week" })).toHaveClass(quiet);
 });
 
 describe("UserPicker", () => {

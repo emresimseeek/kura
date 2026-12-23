@@ -174,7 +174,7 @@ interface SectionProps {
   detail?: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
-  /** The rank of the heading. */
+  /** The rank of the heading. A part of a part is quieter, so that it does not look like the next. */
   level?: 2 | 3;
   children?: ReactNode;
 }
@@ -197,7 +197,10 @@ export function Section({
     >
       <div>
         <div className="flex min-h-8 items-center gap-2">
-          <Heading id={id} className="min-w-0 truncate font-medium">
+          <Heading
+            id={id}
+            className={cn("min-w-0 truncate font-medium", level === 3 && "text-muted-foreground")}
+          >
             {title}
           </Heading>
           {detail !== undefined && (
