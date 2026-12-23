@@ -169,7 +169,7 @@ were revoked, until they are removed.
 
 ```ts
 User = {id, kind: "human"|"agent", owner_id, program_of: id|null, email, name, avatar_file_id, locale, time_zone, is_admin, disabled_at, created_at, updated_at}
-MemberUser = {id, kind: "human"|"agent", owner_id, program_of: id|null, programs: string[], email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
+MemberUser = {id, kind: "human"|"agent", owner_id, program_of: id|null, programs: string[], suggested_name: string|null, email: string|null, name, avatar_file_id, disabled_at, paused_at: time|null,
   created_at, updated_at}
 Account = User & {has_password, two_factor, providers: string[], email_verified: boolean, pending_email: string|null,
   week_start: "monday"|"sunday"|"saturday", project_view: "board"|"list"|"backlog"|"calendar"|"timeline",
@@ -234,14 +234,15 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   future, and a project that is added must be one the caller can read. `expires_at: 0` means never, also for
   a key that has expired. `project_ids` replaces the projects of the key and limits it to them. An
   empty list is refused on a limited key; `limited: false` lets it work in every project.
-- `own_names` of an agent's key, on by default, lets each program that uses it work under a name of its own: an account
-  whose `program_of` is that agent. For the key of a person it changes nothing.
+- `own_names` of an agent's key, on by default, lets each program that uses it work under a name of its own, see
+  [Programs of an agent](#programs-of-an-agent). Switched off, all programs of this key work as the agent, and the open issues that
+  names had claimed with this key go to it. Switched on again, they have their names again. For the key of a person it changes nothing.
 - ApiKeyCall is one call with a key, newest first, written about two seconds after it. `action` is
   the name of an MCP tool, or the method and pattern of a path here, such as `PATCH /issues/{issue}`;
   `(unknown)` stands for a path or tool that does not exist. `status` is `ok` or the `code` of the error,
   and `writes` is true for a call that was there to change something, also when it was refused.
   What was sent, searched or answered is not kept. `client` is the name and version that an MCP
-  client gives, or the beginning of the `User-Agent`. `ip` is found as for a session.
+  client gives with the call or when it connected, or the beginning of the `User-Agent`. `ip` is found as for a session.
 - The IDs, `key` and `title` say what a call was about, as it is now. They are `null` or empty when that is not known,
   when it is gone, when the call changed several issues, or when the caller cannot see it, which an
   agent may. Only the person who manages the key can list its calls, administrators cannot. The
@@ -284,8 +285,9 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
 | GET `/workspaces/{id}/report` | `?since=&project_id=&person_id=` | Report |
 | POST `/workspaces/{id}/visit` | | 204 |
 | POST `/workspaces/{id}/files` | multipart field `file` | File |
+| POST `/workspaces/{id}/members/{user_id}/merge` | `{into: id}` | Member, the one that it went into |
 | POST `/workspaces/{id}/agents` | `{name}` | Member |
-| PATCH `/agents/{id}` | `{name}` | User |
+| PATCH `/agents/{id}` | `{name?, keep_name?: true}` | User |
 | POST `/agents/{id}/pause`, `/agents/{id}/resume` | `{start_issues}` to resume | `{id, paused_at, issues: number}` |
 | GET, POST `/workspaces/{id}/invitations` | `{email, role, project_ids?}` | Invitation[]; POST adds `url` once |
 | POST `/invitations/{id}/renew` | | Invitation with a new `url`; the old link stops working |
@@ -367,6 +369,34 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 - A file of a template or standard stays as long as that does. It can be read by whoever can read
   the template, or the standard in any project. When the text of an issue, comment or page is
   saved with its address, the server gives that text its own copy and changes the address.
+
+### Programs of an agent
+
+Several programs can work with one key of an agent. Over MCP each of them gets a name of its own, so that issues, comments and
+the history say which one it was. **The key decides what is allowed, and the program only signs.** Its name is what the program says
+about itself, so it proves nothing and gives no right.
+
+- The program is found in this order: what it says in the request (`_meta`), what it said when it connected, and its `User-Agent`
+  when Kura knows it. For the second, the answer to `initialize` has an `Mcp-Session-Id`, which clients send back; it belongs to the
+  key, holds nothing but the name, title and version of the program, and no session is kept. One that says nothing, or only stands in between, works
+  as the agent. So does everything that comes over this API.
+- A name is an account of kind `agent` whose `program_of` is the agent that the key belongs to. It is made at the first call
+  of a tool, not when a program connects, in every workspace of the agent, and at most 12 times; more programs work as the agent. It is
+  what the program calls itself, up to 40 characters without its version, or "Name · Agent" where somebody has that name already.
+- The first program gets no account. It works as the agent, with all that is there: the one that the agent is named after, else the one with the
+  most calls in the last 30 days, else whoever comes first. This is decided once. When another one gets its name, the open issues of the agent that this
+  program wrote on last go to it, with the run that goes on. Nobody is told and nobody is woken.
+- `programs` are the programs that work with an account, for the agent and for its names. `suggested_name` is the name of the first one, while the
+  agent has a general name such as "Agent". PATCH `/agents/{id}` with a `name` or with `keep_name: true` ends the offer.
+- A name can do what its agent can do, and never more. Its role, `limited` and projects are those of the agent, and so are `disabled_at` and `paused_at`. Changing them for a
+  name, a pause of it and a key for it are 422 `invalid`: they belong to the agent. A name joins and leaves workspaces with it.
+- **All names of an agent are one** for `stop` and `pause`, for `plan_first`, for the rule `other` before done, and for how often it can be woken. Its
+  comments, new files, times, questions and filters are open to each of its names. A second look by somebody else needs another agent, with
+  a key of its own.
+- They are different accounts as assignee, as author, in `me`, in the inbox, in mentions and in runs. An issue that one has is taken for the others (409 `held`).
+- `merge` lets a program go on `into` the agent or another of its names, such as after it changed what it calls itself. Open issues go along, old entries keep
+  the old name, and that leaves all workspaces. DELETE of a name does the same into the agent, except that its open issues in this workspace are free
+  again. Neither program gets a new name later. The owner of the agent can merge, whoever can remove the agent can remove a name, and neither can be done with a key.
 
 ## Projects
 
@@ -886,7 +916,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     itself, such as with a merge, is not held back. What it does because of an agent is: `parent_done` after the last child that an agent finished, and
     a pull request that is opened for an issue that no person has.
 - `stop` makes the agent of an open issue `stopped`, in any state but `needs_approval`. It keeps the issue, its open question is closed, `agent.stopped`
-  is written, and nothing wakes it. Every change of that account on the issue is then 409 `stopped`, except an update with nothing but
+  is written, and nothing wakes it. Every change of that agent on the issue, under any of its names, is then 409 `stopped`, except an update with nothing but
   `handover`. So is what would change it from elsewhere: a transfer or deletion of its parent, a link from another issue or a page, and closing,
   releasing or deleting the sprint or release that it would leave. `stop` of the issue says who did it, when, and whether a note has come since.
   - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key, or
@@ -899,7 +929,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   the first change of the agent and ends when the issue is finished (`done`), waits for a person (`review`), is given back, taken
   back or stopped, or when another session or agent takes it (`replaced`). A quiet run goes on. Two sessions with the same key are one run.
   The agent that has the issue can say in `line`, one line of up to 200 characters, what it is doing, and its program in `url`
-  where the session is (https). That makes no event and tells nobody. `""` clears it. Both are words of a program, so show them as text.
+  where the session is (https). Here a key speaks for the name that has the issue. That makes no event and tells nobody. `""` clears it. Both are words of a program, so show them as text.
 - `resend` asks an agent again, from `queued`, `not_started`, `quiet` and `stopped`, and sets `queued`. `take-back`
   takes the issue from the agent in any state: no assignee, and back to the first `todo` status when it was in
   progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
@@ -1657,7 +1687,8 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 - One change can match several kinds and then sends one delivery for each that the webhook asks
   for. Drafts, comments and mentions in them, imports and changes of place send nothing.
 - `project_id` limits a webhook to events of that project; without it the shared wiki is included.
-- `agent_id` makes the webhook a wake-up call for that agent. It can only have the kinds
+- `agent_id` makes the webhook a wake-up call for that agent and for all names of its programs; `assignee` in the payload says for
+  which. With the ID of a name it is for that name alone. It can only have the kinds
   `agent.assigned`, `agent.stopped`, `comment.created` and `mentioned` (422 `invalid`), and they then mean exactly this:
   - `agent.assigned`: the agent was assigned to an issue, or its owner approved, or someone resent, or a person answered its question or decided about its plan.
   - `agent.stopped`: a person stopped it on an issue. That is no wake-up and does not count as one. When it is asked to start again
@@ -1674,7 +1705,7 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
   or by its owner.
 - One request wakes an agent at most once for each webhook and issue or page: `agent.assigned` goes
   before `mentioned`, and that before `comment.created`, among the kinds the webhook asks for.
-- Other agents can wake an agent 10 times on one issue or page within 24 hours, counted anew after a
+- Other agents, and the names of one agent among themselves, can wake an agent 10 times on one issue or page within 24 hours, counted anew after a
   person did something there in the web app, and 60 times an hour in one workspace. Comments and
   assignments of people through an API key or MCP can wake it 10 times in the same way, and so can
   their mentions, because the key may be in the hands of the agent itself. An
@@ -1782,7 +1813,8 @@ follow the rules of this document and call the same services. `task_id` takes an
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
   `required_sections`, `required_fields` and `before_done` for each type. `usual_time: [{type, hours, tasks}]` is the middle time from
   start to done, for each type with at least 5 among the last 200 tasks that were finished within 12 weeks.
-- `whoami` has `today`, the date in the time zone of the user, and for an agent in that of its owner.
+- `whoami` has `today`, the date in the time zone of the user, and for an agent in that of its owner. For an agent `id` and `name` are
+  those that its program works under, and `agent` is the name of the agent that the key belongs to.
 - `update_task_status` takes `start_date` and `due_date` too, because work cannot begin or end without them where a
   project asks for dates.
 - `list_tasks` with only the caller as assignee has a `note` when open tasks in the answer lack dates that

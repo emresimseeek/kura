@@ -91,6 +91,11 @@ and agents follow the same rules.
   Account and administration actions need a signed-in person.
 - An agent is a user of kind `agent`. It cannot sign in to the web app and
   works only through its keys.
+- Programs that share the key of an agent work under names of their own
+  (`programs.go`), accounts whose `program_of` is that agent. The key decides
+  and the program only signs: rights come from the agent, and every rule that
+  holds an agent back or counts what it does takes all its names as one
+  (`oneAgent`, `sameAgent`). Compare agents with these, not by `UserID`.
 
 Every endpoint has a test for denied access, not only for success and invalid
 input.

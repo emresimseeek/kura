@@ -38,7 +38,7 @@ real foreign keys instead of an untyped `target_id`.
 | `two_factor` | user_id (PK), secret (encrypted), confirmed_at, last_used_step |
 | `recovery_codes` | id, user_id, code_hash, used_at |
 | `sessions` | id, user_id, token_hash (unique), ip, user_agent, last_seen_at, expires_at, created_at |
-| `agent_programs` | (agent_id, program) PK, user_id, name_declined (default false; somebody was asked to name the agent after this program and said no), created_at. Which account a program works with, by what it calls itself, cleaned and in lower case. The first program of an agent works with the agent itself |
+| `agent_programs` | (agent_id, program) PK, label (what people see for the program), user_id, name_declined (default false; somebody was asked to name the agent after this program and said no), created_at. Which account a program works with, by what it calls itself, cleaned and in lower case. The first program of an agent works with the agent itself |
 | `api_keys` | id, user_id, name, prefix, key_hash (unique), scopes (`read`, `write`, `delete`), limited, own_names (default true: each program that uses the key of an agent works under its own name), last_used_at, last_used_ip, last_used_via (`api`, `mcp`), last_used_client, last_action, expires_at, revoked_at, created_at |
 | `api_key_projects` | (api_key_id, project_id) PK. Used when the key is `limited`; no rows then means no project |
 | `api_key_calls` | id, api_key_id, workspace_id, project_id, issue_id, page_id, via (`api`, `mcp`), action, writes, status (`ok` or the code of an error), ip, client, created_at. Kept for 30 days, and the newest 5000 of a key |

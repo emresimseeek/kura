@@ -12,6 +12,10 @@ All notable changes are listed here. The format follows
   it in their settings, or join through it when an administrator allows that. `docs/install.md` describes the setup and when an address counts as verified.
 - Administration says when a newer Kura is out. When a version repairs a security fault, administrators also get one notice and one mail.
   The server asks GitHub for the list of releases once a day and sends nothing about itself; the settings have a switch for it.
+- Several programs can share the key of one agent and still be told apart: over MCP each works under its own name, so issues, comments and the
+  history show which one it was. The first program goes on as the agent itself, with everything it has. All names have the rights of the
+  agent, and are one when it is stopped, when a plan is asked for or when somebody else has to finish the work. A key can switch this off (`own_names`).
+- API: names of programs can be merged, `whoami` says which agent a name belongs to, and a webhook of an agent also wakes for its names.
 
 ### Fixed
 
