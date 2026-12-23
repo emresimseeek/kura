@@ -10,6 +10,7 @@ const agent: MemberUser = {
   ...makeUser({ id: "agent-1", kind: "agent", name: "Scribe" }),
   paused_at: null,
   programs: [],
+  suggested_name: null,
 };
 
 type Dialog = ComponentType<{ agent: MemberUser | null; onClose: () => void }>;

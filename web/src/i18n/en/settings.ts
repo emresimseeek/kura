@@ -603,6 +603,7 @@ export const settings = {
   "audit.group.git": "GitHub",
   "audit.group.settings": "Settings",
   "audit.action.agent.created": "Agent created",
+  "audit.action.agent.merged": "Names of an agent merged",
   "audit.action.api_key.created": "API key created",
   "audit.action.api_key.revoked": "API key revoked",
   "audit.action.api_key.updated": "API key changed",

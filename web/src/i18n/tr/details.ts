@@ -183,6 +183,12 @@ export const details: Record<string, string> = {
   "The picture of someone else can only be removed": "Başkasının görseli yalnızca kaldırılabilir",
   "An agent has no password": "Agent'ın parolası yoktur",
   "An agent can be a member or a viewer": "Agent üye ya da izleyici olabilir",
+  "It has the role of {x}": "Rolü {x} ile aynı",
+  "This is the name of a program. Do that with its agent {x}":
+    "Bu, bir programın adı. Bunu {x} adlı agent üzerinde yap",
+  "Only the name of a program can be merged, not an agent":
+    "Yalnızca bir programın adı birleştirilebilir, agent'ın kendisi değil",
+  "Choose another name of the same agent": "Aynı agent'ın başka bir adını seç",
   "Registration is closed or open": "Kayıt ya açık ya kapalı olabilir",
   "Workspaces are created by everyone or by admins":
     "Workspace'leri ya herkes ya da yöneticiler oluşturur",

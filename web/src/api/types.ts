@@ -120,6 +120,8 @@ export type MemberUser = Omit<User, "locale" | "time_zone" | "is_admin"> & {
   paused_at: number | null;
   /** What the programs call themselves that work with this account. */
   programs: string[];
+  /** The name of the first program of an agent, as long as nobody gave the agent a name of its own. */
+  suggested_name: string | null;
 };
 
 /** oidc is the OpenID Connect server of this installation, see `Instance.oidc_name`. */

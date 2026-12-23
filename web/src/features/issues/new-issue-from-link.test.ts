@@ -9,7 +9,12 @@ const member = (
   values: Partial<Member> = {},
   owner?: string,
 ): Member => ({
-  user: { ...makeUser({ id, name, owner_id: owner ?? null }), paused_at: null, programs: [] },
+  user: {
+    ...makeUser({ id, name, owner_id: owner ?? null }),
+    paused_at: null,
+    programs: [],
+    suggested_name: null,
+  },
   role: "member",
   limited: false,
   project_ids: [],

@@ -596,6 +596,7 @@ export const settings: Translation<typeof english> = {
   "audit.group.git": "GitHub",
   "audit.group.settings": "Ayarlar",
   "audit.action.agent.created": "Agent oluşturuldu",
+  "audit.action.agent.merged": "Agent'ın adları birleştirildi",
   "audit.action.api_key.created": "API key oluşturuldu",
   "audit.action.api_key.revoked": "API key iptal edildi",
   "audit.action.api_key.updated": "API key değişti",
