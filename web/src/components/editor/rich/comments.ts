@@ -2,6 +2,7 @@ import { Extension } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import { type EditorState, Plugin, PluginKey, type Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { commentsIn, outsideComments } from "../markdown/syntax";
 
 /** A comment in HTML, with its place in the document. */
 interface Comment {
@@ -17,9 +18,8 @@ function findComments(doc: Node): Comment[] {
     const block = node.type.name === "rawBlock";
     if (!block && !node.marks.some((mark) => mark.type.name === "rawHtml")) return;
     const text = node.textContent;
-    const comments = [...text.matchAll(/<!--[\s\S]*?-->/g)];
-    const rest = comments.reduce((left, [comment]) => left.replace(comment, ""), text);
-    if (block && comments.length > 0 && rest.trim() === "") {
+    const comments = [...commentsIn(text)];
+    if (block && comments.length > 0 && !outsideComments(text).some((piece) => piece.trim())) {
       found.push({ from: position, to: position + node.nodeSize, block });
       return false;
     }

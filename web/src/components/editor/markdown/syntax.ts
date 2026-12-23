@@ -51,6 +51,19 @@ const attribute = "\\s+[A-Za-z_:][\\w.:-]*(?:\\s*=\\s*(?:[^\\s\"'=<>`]+|'[^']*'|
 export const openTag = `<[A-Za-z][A-Za-z0-9-]*(?:${attribute})*\\s*/?>`;
 export const closeTag = "</[A-Za-z][A-Za-z0-9-]*\\s*>";
 
+const comment = /<!--[\s\S]*?-->/g;
+/** Nothing closes a comment behind it, and each one there would be searched to the end of the text. */
+const lastComment = (text: string) => text.lastIndexOf("-->") + 3;
+
+/** The comments in a text of HTML. */
+export const commentsIn = (text: string) => text.slice(0, lastComment(text)).matchAll(comment);
+
+/** The pieces of a text of HTML around its comments. */
+export function outsideComments(text: string): string[] {
+  const last = lastComment(text);
+  return [...text.slice(0, last).split(comment), text.slice(last)];
+}
+
 export const escapable = /[!-/:-@[-`{-~]/;
 export const entity = /&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});/i;
 

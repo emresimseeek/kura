@@ -40,6 +40,8 @@ const tag = new RegExp(
   `${openTag}|${closeTag}|<!--[\\s\\S]*?-->|<\\?[\\s\\S]*?\\?>|<![A-Za-z][^>]*>|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>`,
   "y",
 );
+/** The start of what goes on to its end, however far that is. */
+const longTag = /<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/y;
 const autolink = /<([A-Za-z][A-Za-z\d+.-]{1,31}:[^\s<>]*)>/y;
 const emailLink = /<([\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z\d-]+(?:\.[A-Za-z\d-]+)*)>/y;
 const entityHere = new RegExp(entity.source, "iy");
@@ -58,6 +60,8 @@ export function parseInline(source: string, references: References): Inline[] {
   const brackets: number[] = [];
   /** Lengths of backtick runs that do not appear again, so they are not searched twice. */
   const unclosed = new Set<number>();
+  /** The same for the starts of comments and the like. */
+  const endless = new Set<string>();
   let at = 0;
 
   const addText = (text: string) => {
@@ -106,8 +110,11 @@ export function parseInline(source: string, references: References): Inline[] {
   const angle = () => {
     const link = matchAt(autolink, source, at);
     const email = link ? null : matchAt(emailLink, source, at);
-    const found = link ?? email ?? matchAt(tag, source, at);
+    const start = matchAt(longTag, source, at)?.[0];
+    const known = start !== undefined && endless.has(start);
+    const found = link ?? email ?? (known ? null : matchAt(tag, source, at));
     if (!found) {
+      if (start) endless.add(start);
       addText("<");
       at += 1;
       return;

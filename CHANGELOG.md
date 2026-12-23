@@ -79,6 +79,7 @@ All notable changes are listed here. The format follows
   They stay in it, and show when the cursor comes to them.
 - An issue whose agent has handed in a plan says "Plan waits for approval" and no longer that it waits for an answer. The API tells
   the two apart with `open_question`.
+- A text with a very long run of open comments in HTML or of "`" no longer freezes the browser of whoever opens it.
 - On a phone the title of a screen stays readable beside a running timer. The buttons there show only their icon then.
 - The robot on the picture of an agent no longer covers its letters.
 

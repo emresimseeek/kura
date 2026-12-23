@@ -17,7 +17,7 @@ import "./folds";
 import { inOrder } from "./in-order";
 import { chipAttributes, chipColor, type IssueRefs, useIssueRefs } from "./issue-refs";
 import { parseMarkdown, unfolded } from "./markdown/blocks";
-import type { Block, Inline, Item } from "./markdown/syntax";
+import { type Block, type Inline, type Item, outsideComments } from "./markdown/syntax";
 import {
   findIssueKeys,
   isOwnPath,
@@ -164,7 +164,11 @@ function renderBlock(block: Block): ReactNode {
       );
     case "raw": {
       if (block.kind === "definition") return null;
-      const text = block.text.replace(/<!--[\s\S]*?-->|<br\s*\/?>/gi, "").trim();
+      const pieces = outsideComments(block.text);
+      const text = pieces
+        .map((piece) => piece.replace(/<br\s*\/?>/gi, ""))
+        .join("")
+        .trim();
       return text ? <pre className="raw-html">{text}</pre> : null;
     }
     case "list": {
