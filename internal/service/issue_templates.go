@@ -573,6 +573,9 @@ func (s *Service) CreateIssueFrom(ctx context.Context, a Actor, projectID string
 		if err != nil {
 			return err
 		}
+		if len(children) > 0 && slices.ContainsFunc(parts.types, func(o IssueType) bool { return o.ID == deref(in.TypeID) && o.Level == "subtask" }) {
+			return invalid("The template has sub-issues, which a subtask cannot have. Choose another type")
+		}
 		main, left := parts.fill(in.IssueInput, top, len(children) > 0)
 		plan, below := parts.inputs(children)
 		out.LeftOut = onlyOnce(append(left, below...))

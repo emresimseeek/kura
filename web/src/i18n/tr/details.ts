@@ -348,5 +348,8 @@ export const details: Record<string, string> = {
     "Varsayılan şablonun alt issue'su olamaz. Başka bir ad seç",
   "The default template cannot have sub-issues": "Varsayılan şablonun alt issue'su olamaz",
   "A template can have {x} sub-issues": "Bir şablonda en fazla {x} alt issue olabilir",
+  "The template has sub-issues, which a subtask cannot have. Choose another type":
+    "Şablonun alt issue'ları var, alt görevin ise olamaz. Başka bir tür seç",
+  "Sub-issue {n} of the template ({x}): {y}": "Şablonun {n}. alt issue'su ({x}): {y}",
   "The project has no issue template {x}": "Projede {x} adlı bir issue şablonu yok",
 };

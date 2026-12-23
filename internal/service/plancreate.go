@@ -73,6 +73,9 @@ type planCheck struct {
 	problems  [][]string
 	circles   []string
 	unchecked []string
+	// template says that the entries are the sub-issues of one. Whoever named it has written
+	// no entries, and knows no refs.
+	template bool
 }
 
 const (
@@ -186,11 +189,15 @@ func (c *planCheck) name(i int) string {
 	if i == belowMain {
 		return "Main issue"
 	}
+	title := strings.Join(strings.Fields(deref(c.in.Plan[i].Title)), " ")
+	if c.template {
+		return "Sub-issue " + strconv.Itoa(i+1) + ` of the template ("` + brief(title, 60) + `")`
+	}
 	var about []string
 	if ref := c.in.Plan[i].Ref; ref != "" {
 		about = append(about, "ref "+brief(ref, 60))
 	}
-	if title := strings.Join(strings.Fields(deref(c.in.Plan[i].Title)), " "); title != "" {
+	if title != "" {
 		about = append(about, `"`+brief(title, 60)+`"`)
 	}
 	name := "Entry " + strconv.Itoa(i+1)
@@ -220,7 +227,11 @@ func (c *planCheck) err() error {
 		return nil
 	}
 	if len(c.unchecked) > 0 {
-		lines = append(lines, "Not fully checked, because what is above was refused: entry "+strings.Join(c.unchecked, ", "))
+		what := "entry "
+		if c.template {
+			what = "sub-issue "
+		}
+		lines = append(lines, "Not fully checked, because what is above was refused: "+what+strings.Join(c.unchecked, ", "))
 	}
 	return invalid("Nothing was created.\n" + strings.Join(lines, "\n"))
 }
@@ -327,6 +338,7 @@ func planned(ref string, is Issue) PlanIssue {
 // shows that one and can ask for what it lacks.
 func (s *Service) createPlan(ctx context.Context, q *store.Q, a Actor, acc projectAccess, hash string, in IssuePlanInput) (IssuePlan, error) {
 	c := checkPlan(in)
+	c.template = hash == ""
 	outside, err := s.outsidePlan(ctx, q, a, acc, c)
 	if err != nil {
 		return IssuePlan{}, err
@@ -456,6 +468,10 @@ func (s *Service) eachInput(ctx context.Context, q *store.Q, a Actor, acc projec
 		if err := c.refused(i, err); err != nil {
 			return err
 		}
+	}
+	if in.FromTemplate {
+		// It would wait in the backlog for what it lacks.
+		return nil
 	}
 	fields, err := projectFields(ctx, q, acc.Project.ID)
 	if err != nil {

@@ -374,13 +374,41 @@ type pageTemplate struct {
 	Sections  []sectionView `json:"sections"`
 }
 
-// taskTemplate is what create_task can start from. Subtasks are the titles of all tasks that
-// it makes below the first one.
+// taskTemplate is what create_task can start from. Subtasks are the titles of the tasks that
+// it makes below the first one, and MoreSubtasks is the number of those without a title here.
 type taskTemplate struct {
-	Name     string   `json:"name"`
-	Type     string   `json:"type"`
-	Title    string   `json:"title"`
-	Subtasks []string `json:"subtasks,omitempty"`
+	Name         string   `json:"name"`
+	Type         string   `json:"type"`
+	Title        string   `json:"title"`
+	Subtasks     []string `json:"subtasks,omitempty"`
+	MoreSubtasks int      `json:"more_subtasks,omitempty"`
+}
+
+// mostSubtasks is how many titles of subtasks all templates of an answer have together. They
+// share it equally, and one alone has room for all that a template can have.
+const mostSubtasks = 100
+
+// fewerSubtasks keeps many templates from filling an answer. create_task names every subtask
+// that it makes.
+func fewerSubtasks(all []taskTemplate) {
+	with := 0
+	for _, t := range all {
+		if len(t.Subtasks) > 0 {
+			with++
+		}
+	}
+	for i := range all {
+		t := &all[i]
+		if len(t.Subtasks) == 0 {
+			continue
+		}
+		most := min(len(t.Subtasks), max(1, mostSubtasks/with))
+		t.MoreSubtasks = len(t.Subtasks) - most
+		t.Subtasks = slices.Clone(t.Subtasks[:most])
+		for j, title := range t.Subtasks {
+			t.Subtasks[j] = shortTitle(title)
+		}
+	}
 }
 
 func (c *call) taskTemplates(ctx context.Context, p service.Project, typeID string) ([]taskTemplate, error) {
@@ -392,9 +420,10 @@ func (c *call) taskTemplates(ctx context.Context, p service.Project, typeID stri
 	for _, t := range all {
 		i := slices.IndexFunc(p.Types, func(o service.IssueType) bool { return o.ID == t.TypeID })
 		if i >= 0 && (typeID == "" || typeID == t.TypeID) {
-			out = append(out, taskTemplate{t.Name, p.Types[i].Name, t.Title, t.SubIssues})
+			out = append(out, taskTemplate{Name: t.Name, Type: p.Types[i].Name, Title: t.Title, Subtasks: t.SubIssues})
 		}
 	}
+	fewerSubtasks(out)
 	return out, nil
 }
 

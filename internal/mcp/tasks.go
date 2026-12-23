@@ -236,9 +236,14 @@ type similarTask struct {
 }
 
 // similar names open tasks of the project that may say the same as a new one. That one
-// exists by now, so a failure here is no answer to it.
-func (c *call) similar(ctx context.Context, p service.Project, is service.Issue) []similarTask {
-	found, err := c.s.SimilarIssues(ctx, c.a, p.ID, is.Title, is.ID, deref(is.ParentID))
+// exists by now, so a failure here is no answer to it. The subtasks that came with it from a
+// template are no others.
+func (c *call) similar(ctx context.Context, p service.Project, made service.NewIssue) []similarTask {
+	except := []string{made.ID, deref(made.ParentID)}
+	for _, sub := range made.SubIssues {
+		except = append(except, sub.ID)
+	}
+	found, err := c.s.SimilarIssues(ctx, c.a, p.ID, made.Title, except...)
 	if err != nil {
 		return nil
 	}
@@ -920,7 +925,7 @@ func (t *toolset) tasks() {
 			if err := c.fromTemplate(ctx, p, &out, d); err != nil {
 				return nil, err
 			}
-			if out.Similar = c.similar(ctx, p, d.Issue); len(out.Similar) > 0 {
+			if out.Similar = c.similar(ctx, p, d); len(out.Similar) > 0 {
 				keys := make([]string, len(out.Similar))
 				for i, s := range out.Similar {
 					keys[i] = s.Key

@@ -181,7 +181,17 @@ func TestIssueTemplateAndStandards(t *testing.T) {
 		// Nothing but a title of 301 characters stands in the way of the 30th.
 		raw := e.oneText(`SELECT children FROM issue_templates`)
 		e.sql(`UPDATE issue_templates SET children = ?`, strings.Replace(raw, `"Step 30"`, `"`+strings.Repeat("x", 301)+`"`, 1))
-		e.refused(skip(e.CreateIssueFrom(ctx, e.owner, e.p.ID, full)), "invalid")
+		err := skip(e.CreateIssueFrom(ctx, e.owner, e.p.ID, full))
+		if e.refused(err, "invalid"); err.Error() != "Nothing was created.\nSub-issue 30 of the template (\""+strings.Repeat("x", 59)+"…\"): Title is too long" {
+			t.Errorf("refused with %q", err)
+		}
+		// The type of the topmost one is wrong, and not the issues below it.
+		below := full
+		below.TypeID, below.ParentID = ptr(e.p.kind("Subtask")), &top.ID
+		err = skip(e.CreateIssueFrom(ctx, e.owner, e.p.ID, below))
+		if e.refused(err, "invalid"); err.Error() != "The template has sub-issues, which a subtask cannot have. Choose another type" {
+			t.Errorf("a subtask with sub-issues is refused with %q", err)
+		}
 		if after := e.everything(); after != before {
 			t.Errorf("a refused template left %s, before it was %s", after, before)
 		}

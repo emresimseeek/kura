@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,7 @@ func TestTaskTemplateThroughTools(t *testing.T) {
 		use("get_task", map[string]any{"task_id": "NOVA-5"}, true, `"description":"Steps as always"`)
 		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Relase", "status": "Tood"}, false, `There is no status "Tood"`, `There is no task template "Relase". Available: Release`)
 		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Release", "plan": []any{map[string]any{"title": "Y"}}}, false, "not both")
+		use("create_task", map[string]any{"project": "NOVA", "title": "X", "template": "Release", "type": "Subtask", "parent": "NOVA-1"}, false, "The template has sub-issues, which a subtask cannot have. Choose another type")
 		use("list_tasks", map[string]any{"project": "NOVA"}, true, `"total":6`)
 
 		// What the project asks for holds for the subtasks too.
@@ -52,6 +54,54 @@ func TestTaskTemplateThroughTools(t *testing.T) {
 		use("create_task", map[string]any{"project": "NOVA", "title": "Ship 1.5", "template": "Release", "start_date": "2031-05-01", "due_date": "2031-05-02"}, true,
 			`"title":"Tag it","status":"Backlog","missing":[{"kind":"field","name":"start_date"}`, "Add what missing names")
 	})
+}
+
+// A new task is no duplicate of the subtasks that it came with, only of what was there before.
+func TestTaskTemplateIsNoDuplicateOfItself(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		use := uses(t, connect(t, w.Service, w.owner, service.APIKeyInput{Scopes: []string{"read", "write"}}))
+		top := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Onboard a new cafe")}))(t)
+		below := must(w.CreateIssue(ctx, w.owner, w.p.ID, service.IssueInput{Title: ptr("Onboard cafe: create the account"), ParentID: &top.ID}))(t)
+		must(w.SaveIssueTemplate(ctx, w.owner, top.ID, "Cafe"))(t)
+		must(0, w.DeleteIssue(ctx, w.owner, below.ID, false))(t)
+		must(0, w.DeleteIssue(ctx, w.owner, top.ID, false))(t)
+		args := map[string]any{"project": "NOVA", "title": "Create the account of the cafe", "template": "Cafe"}
+		if text := use("create_task", args, true, `"subtasks":[{"key":"NOVA-6"`); strings.Contains(text, "similar") || strings.Contains(text, "Compare") {
+			t.Errorf("nothing else says the same, but the answer is %s", text)
+		}
+		if text := use("create_task", args, true, `"subtasks":[{"key":"NOVA-8"`, `"similar":[`, "Compare with NOVA-"); strings.Count(text, "NOVA-8") != 1 {
+			t.Errorf("the new subtask is taken for a duplicate: %s", text)
+		}
+	})
+}
+
+// Many templates with many subtasks do not fill the answer, and what is left out is counted.
+func TestFewerSubtasks(t *testing.T) {
+	titles := func(n int) []string {
+		return slices.Repeat([]string{"Write down what was found and who has to know about it"}, n)
+	}
+	one := []taskTemplate{{Subtasks: titles(50)}, {}}
+	if fewerSubtasks(one); len(one[0].Subtasks) != 50 || one[0].MoreSubtasks != 0 || one[1].Subtasks != nil {
+		t.Errorf("one template has %+v", one)
+	}
+	var all []taskTemplate
+	for range 49 {
+		all = append(all, taskTemplate{Subtasks: titles(50)})
+	}
+	all = append(all, taskTemplate{Subtasks: []string{strings.Repeat("x", 300)}})
+	fewerSubtasks(all)
+	for _, one := range all[:49] {
+		if len(one.Subtasks) != 2 || one.MoreSubtasks != 48 {
+			t.Fatalf("one of 50 has %+v", one)
+		}
+	}
+	if last := all[49]; last.MoreSubtasks != 0 || len([]rune(last.Subtasks[0])) != 200 {
+		t.Errorf("the short one has %+v", last)
+	}
+	if size := jsonSize(all); size > 12_000 {
+		t.Errorf("%d bytes of templates", size)
+	}
 }
 
 func TestPageStatesThroughTools(t *testing.T) {
