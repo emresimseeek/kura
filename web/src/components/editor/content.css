@@ -22,10 +22,14 @@
   }
 
   .rich-text {
+    /* A wide table scrolls and makes nothing around it wider. */
+    min-width: 0;
     overflow-wrap: anywhere;
     font-size: 0.875rem;
     line-height: 1.6;
     outline: none;
+    /* What it stands on, for the parts of a table that cover others. */
+    --ground: var(--background);
     /* The frame shows the focus, and on a page the cursor does. */
     box-shadow: none;
 
@@ -68,6 +72,11 @@
 
     & [data-level="3"] {
       font-size: 1rem;
+    }
+
+    /* The ground of a field in the dark, see frame.ts. */
+    .dark &.compact {
+      --ground: color-mix(in oklab, var(--input) 30%, var(--background));
     }
 
     /* In a small field no heading is larger than the title of the form around it. */
@@ -171,14 +180,14 @@
     /*
      * A table is as wide as what is in it and begins where the text does. Where a page has free room
      * beside its text it says so with --beyond, and a table may reach that far over the text at the
-     * right. 100% leaves out how far a list or a quote around it is indented. What does not fit
-     * scrolls in the box. table-box.ts says which it is: data-fits or data-scrolls, and data-more
-     * while there is something at the right.
+     * right, also out of a list or a quote. What does not fit scrolls in the box. table-box.ts says
+     * which it is: data-fits or data-scrolls, and data-more while there is something at the right.
      */
     & .table-box {
       position: relative;
-      width: max-content;
+      width: fit-content;
       max-width: calc(100% + var(--beyond, 0px));
+      margin-right: calc(var(--beyond, 0px) * -1);
     }
 
     & .tableWrapper {
@@ -260,7 +269,7 @@
     }
 
     & th {
-      background: color-mix(in oklab, var(--muted) 60%, var(--background));
+      background: color-mix(in oklab, var(--muted) 60%, var(--ground));
       font-weight: 600;
     }
 
@@ -285,7 +294,7 @@
       }
 
       & td:first-child {
-        background: var(--background);
+        background: var(--ground);
       }
     }
 
@@ -298,7 +307,7 @@
       bottom: 0.75rem;
       width: 2rem;
       z-index: 3;
-      background: linear-gradient(to right, transparent, var(--background));
+      background: linear-gradient(to right, transparent, var(--ground));
       pointer-events: none;
     }
 
@@ -310,7 +319,7 @@
       z-index: 4;
       height: 0.75rem;
       overflow: auto hidden;
-      background: var(--background);
+      background: var(--ground);
 
       & > div {
         height: 1px;
@@ -892,6 +901,11 @@
 
       table &[data-title]::after {
         max-width: 10rem;
+      }
+
+      /* The rest of the first column, which is narrow on a phone. */
+      :is(th, td):first-child &[data-title]::after {
+        max-width: clamp(0px, var(--cell-first) - 6.5rem, 10rem);
       }
     }
 
