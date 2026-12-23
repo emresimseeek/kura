@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"html"
 	"math"
 	"regexp"
 	"slices"
@@ -118,6 +119,9 @@ var (
 	// ownPathRe is where the address of a link, a picture or the definition of a link begins
 	// with a slash, in all the ways that Markdown has to write one.
 	ownPathRe = regexp.MustCompile(`(\]\(\s*<?|(?m:^(?:[ \t>*+0-9.)-]|\[[ xX]\][ \t])*\[(?:[^\[\]\\\n]|\\.)+\]:[ \t]*<?))(?:\\?/|&#0*47;|&#[xX]0*2[fF];|&sol;)`)
+	// pictureRe is the tag that GitHub writes for a picture that somebody pastes or drops.
+	pictureRe = regexp.MustCompile(`(?i)<img(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>`)
+	valueRe   = regexp.MustCompile(`(?i)\s(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))`)
 	fenceRe   = regexp.MustCompile("^[ \t>]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$")
 )
 
@@ -134,11 +138,11 @@ func namedNumbers(text, repo string) (out []int64) {
 }
 
 // textHere makes a text of GitHub one that means the same here: #12 becomes the key of
-// the issue if it is here, and an address there otherwise. A link that has no server
-// leads to GitHub, so that nobody can write one that looks like a person, a page or a
-// file of Kura.
+// the issue if it is here, and an address there otherwise. Pictures are written in
+// Markdown, because tags are only shown as text here. A link that has no server to GitHub, so that nobody can write one that looks like a person, a page or a file of
+// Kura.
 func textHere(text, repo string, keys map[int64]string) string {
-	text = rewriteNumbers(text, func(name string, number int64) string {
+	text = rewriteNumbers(outsideFences(text, picturesInPart), func(name string, number int64) string {
 		at := firstNonEmpty(name, repo)
 		if key := keys[number]; key != "" && strings.EqualFold(at, repo) {
 			return key
@@ -156,9 +160,14 @@ func textHere(text, repo string, keys map[int64]string) string {
 
 // rewriteNumbers replaces every #12 outside of code, links and addresses.
 func rewriteNumbers(text string, change func(repo string, number int64) string) string {
+	return outsideFences(text, func(part string) string { return numbersInPart(part, change) })
+}
+
+// outsideFences hands every paragraph to change, and leaves blocks of code as they are.
+func outsideFences(text string, change func(part string) string) string {
 	var out, part strings.Builder
 	flush := func() {
-		out.WriteString(numbersInPart(part.String(), change))
+		out.WriteString(change(part.String()))
 		part.Reset()
 	}
 	fence := ""
@@ -186,18 +195,10 @@ func rewriteNumbers(text string, change func(repo string, number int64) string) 
 	return out.String()
 }
 
-// numbersInPart does it for one paragraph, in which code can go over several lines.
-func numbersInPart(text string, change func(repo string, number int64) string) string {
-	if !strings.Contains(text, "#") {
-		return text
-	}
-	// The mask has the same length, with nothing to find where nothing may be changed.
+// withoutCode is a paragraph of the same length, with nothing to find where it has code,
+// which can go over several lines.
+func withoutCode(text string) []byte {
 	mask := []byte(text)
-	hide := func(from, to int) {
-		for i := from; i < to; i++ {
-			mask[i] = 'x'
-		}
-	}
 	for i := 0; i < len(text); {
 		switch {
 		case text[i] == '\\' && i+1 < len(text):
@@ -209,14 +210,60 @@ func numbersInPart(text string, change func(repo string, number int64) string) s
 				i += run
 				continue
 			}
-			hide(i, end)
+			hide(mask[i:end])
 			i = end
 		default:
 			i++
 		}
 	}
+	return mask
+}
+
+func hide(part []byte) {
+	for i := range part {
+		part[i] = 'x'
+	}
+}
+
+// picturesInPart writes the pictures of one paragraph in Markdown. A tag whose address
+// cannot stand in there stays.
+func picturesInPart(text string) string {
+	var out strings.Builder
+	done := 0
+	for _, at := range pictureRe.FindAllIndex(withoutCode(text), -1) {
+		values := map[string]string{}
+		for _, m := range valueRe.FindAllStringSubmatch(text[at[0]:at[1]], -1) {
+			if name := strings.ToLower(m[1]); values[name] == "" {
+				values[name] = strings.TrimSpace(html.UnescapeString(m[2] + m[3] + m[4]))
+			}
+		}
+		address := values["src"]
+		if !strings.HasPrefix(address, "https://") && !strings.HasPrefix(address, "http://") && !strings.HasPrefix(address, "/") ||
+			strings.ContainsFunc(address, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("()<>\\`", r)
+			}) {
+			continue
+		}
+		alt := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) || strings.ContainsRune(".,:-", r) {
+				return r
+			}
+			return ' '
+		}, values["alt"])), " ")
+		out.WriteString(text[done:at[0]] + "![" + alt + "](" + address + ")")
+		done = at[1]
+	}
+	return out.String() + text[done:]
+}
+
+// numbersInPart does it for one paragraph.
+func numbersInPart(text string, change func(repo string, number int64) string) string {
+	if !strings.Contains(text, "#") {
+		return text
+	}
+	mask := withoutCode(text)
 	for _, at := range verbatimRe.FindAllIndex(mask, -1) {
-		hide(at[0], at[1])
+		hide(mask[at[0]:at[1]])
 	}
 	var out strings.Builder
 	done := 0

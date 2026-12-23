@@ -1122,7 +1122,8 @@ written back to GitHub.
   release with that name or version, and the first assignee who is a member the assignee, never an agent. An issue below another one
   becomes its child, where the levels of the types allow it. All of this happens once, when an issue comes.
 - `#12` in a text becomes the key of that issue when it is here already, and a link to GitHub otherwise. Nothing in a text from there
-  mentions anybody.
+  mentions anybody. The tag `<img>`, which GitHub writes for a pasted picture, becomes a picture in Markdown. Like every one from
+  another site it is shown as a link.
 - Title and text follow GitHub until somebody changes them here (`title_from`, `text_from`). After that a later one from there is only
   offered: `differs`, GET `/issues/{issue}/github`, and `text` with what to take, or with neither to keep what is here. A
   part that was taken follows again. Labels that are added or taken away there change here too. Status, priority, dates,
