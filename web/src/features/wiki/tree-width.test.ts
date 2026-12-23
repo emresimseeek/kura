@@ -14,7 +14,9 @@ it("draws what was chosen within the same limits", () => {
   const { min, max, page } = treeLimits;
   const ends = `min(${max}px, 100% - ${page}px))`;
   expect(treeWidth(400)).toBe(`clamp(${min}px, 400px, ${ends}`);
-  expect(treeWidth(null)).toBe(`clamp(${min}px, calc(14rem + 2 * var(--gutter)), ${ends}`);
+  expect(treeWidth(null)).toBe(
+    `clamp(${min}px, min(14rem + 2 * var(--gutter) + max(0px, (100vw - 90rem) / 14), 24rem), ${ends}`,
+  );
 });
 
 it("goes back to the usual width when the browser kept something else", () => {

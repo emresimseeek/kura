@@ -10,9 +10,14 @@ All notable changes are listed here. The format follows
 
 - API: every list of issues says since when an agent works on an issue and what it said last (`run_started_at`, `run_line`), why and since when
   an issue waits for a person and whether that is you (`waits_for`, `waits_since`, `waits_for_you`), and which epic it is below (`epic_id`).
+- The head of the timeline says how many issues wait for you, run and are late, and a click goes to the next one. The display menu can show every
+  issue in a row, finished epics and all blocking lines.
 
 ### Changed
 
+- The timeline shows finished and planned issues as numbers for each epic and day, week or month; a number opens its issues. Only what waits, runs,
+  is late or takes several days has a row of its own. "Show completed" is gone, because the numbers show it. The dates of an epic are changed with
+  the button beside its title, no longer by dragging.
 - The week of the calendar is seven lines, on a phone too. A closed day says what is in it and how much waits, runs, is late, planned or finished, and
   opens in place. Today is open at first: what waits for you, then what runs and since when, then what is planned. Work over more than a week has
   a line of its own, and so has what is late from before this week. Work of two to seven days stands on its due date, with its days behind the title.
@@ -27,6 +32,11 @@ All notable changes are listed here. The format follows
 
 - Looking for silent agents no longer keeps others from saving. On SQLite, in a workspace with some 100,000 entries in its history and many silent
   agents, changes could fail with an error for minutes.
+- A wiki page with a wide table stands in the middle again. Its title, text, tables and comments share one left edge, the page is as wide as its
+  widest table needs, and the free room is the same on both sides. Until now only the table grew, to the right. The outline beside it gives up some of
+  its width before a table has to scroll, and the page keeps its left edge while you write.
+- The list of wiki pages is wider in large windows, as long as you have not set a width, and a long name goes on in a second line. Pages whose names
+  begin alike can be told apart.
 
 ## [1.8.0] - 2026-12-23
 

@@ -150,7 +150,7 @@
 }
 
 /* A length that is worked out where it is set, see SplitPage. Below, 72ch may be another width. */
-@property --beside {
+@property --readable {
   syntax: "<length>";
   inherits: true;
   initial-value: 0px;

@@ -43,6 +43,7 @@ import { PageActionsSkeleton, PageSkeleton } from "./skeletons";
 import { useCanEdit, useWiki } from "./space";
 import { useHeadingLinks } from "./use-heading-links";
 import { type PageDraft, usePageDraft } from "./use-page-draft";
+import { useSteadyColumn } from "./use-steady-column";
 
 interface PageViewProps {
   pageId: string;
@@ -137,6 +138,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
   const editable = useCanEdit(page);
   const links = useHeadingLinks(page.id, editable ? draft.text : page.body, content);
   const { headings, onReady } = links;
+  const column = useSteadyColumn(editable && draft.dirty);
   const liveIssues = useMemo(
     () => ({ Block: IssueBlock, start: newIssueBlock(wiki.projectId) }),
     [wiki.projectId],
@@ -178,11 +180,16 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
         publishing={update.isPending || draft.saving}
       />
       <SplitPage
+        ref={column}
+        grows
         sideWhenWide
         side={headings.length > 0 && <Outline headings={headings} onJump={links.jumpTo} />}
       >
-        {/* One block, so that the line with the save button can stay in view down to its end. */}
-        <div className="min-w-0 [--covered:0px] has-data-pinned:[--covered:3rem] has-data-pinned:[--pinned:4.5rem]">
+        {/*
+         * One block, so that the line with the save button can stay in view down to its end. Of its
+         * parts only the text makes the page wider.
+         */}
+        <div className="min-w-0 [&>:not([data-text])]:contain-inline-size [--covered:0px] has-data-pinned:[--covered:3rem] has-data-pinned:[--pinned:4.5rem]">
           {trashed && (
             <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
               {wiki.canManage && (
@@ -256,8 +263,8 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
           </div>
           {!editable && draft.dirty && <LostText value={draft.mine} />}
 
-          {/* Tables may use the free room at the right, and their heads stay on the line above. */}
-          <div ref={content} className="[--beyond:var(--beside)] [--table-top:var(--covered)]">
+          {/* The heads of tables stay on the line above. */}
+          <div ref={content} data-text="" className="[--table-top:var(--covered)]">
             {editable ? (
               <Editor
                 key={draft.editorKey}
@@ -363,9 +370,8 @@ interface StatusLineProps {
   editable: boolean;
 }
 
-/** It covers what scrolls below it, also a table that is wider than the text. */
-const pinnedLineClass =
-  "sticky top-0 z-10 border-border bg-background after:absolute after:top-0 after:-bottom-px after:left-full after:border-border after:border-b after:bg-background group-has-data-beyond/split:after:w-(--beside)";
+/** It covers what scrolls below it. */
+const pinnedLineClass = "sticky top-0 z-10 border-border bg-background";
 
 /**
  * Who changed the page last. While something is not saved, the same line says so, holds the buttons

@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { drawn, findOffEdges, findOffFrame } from "./edges";
 import { slug } from "./env";
 import { forms, look, stopClock } from "./look";
-import { expect, loaded, signedOut, test } from "./test";
+import { type Api, expect, loaded, signedOut, test } from "./test";
 
 // What does not depend on the database has the tag @layout and runs on SQLite only.
 
@@ -50,13 +50,15 @@ function tablePlaces() {
       width: Math.round(width),
     };
   };
+  const section = (title: string) =>
+    [...document.querySelectorAll("section")].find(
+      (section) => section.querySelector("h2")?.textContent === title,
+    );
   const table = document.querySelector(".rich-text table");
   const area = table?.closest("[data-slot=scroll-area]");
-  const outline = [...document.querySelectorAll("section")].find(
-    (section) => section.querySelector("h2")?.textContent === "On this page",
-  );
   return {
     area: rect(area),
+    title: rect(area?.querySelector("h1")?.parentElement),
     text: rect(document.querySelector(".rich-text > p")),
     table: rect(table),
     box: rect(table?.parentElement),
@@ -64,59 +66,176 @@ function tablePlaces() {
     sentence: rect(table?.querySelector("td:nth-child(2)")),
     state: rect(table?.querySelector("td:nth-child(4)")),
     bar: rect(table?.parentElement?.nextElementSibling),
-    outline: rect(outline),
+    code: rect(document.querySelector(".rich-text > .code-block")),
+    comments: rect(section("Comments")),
+    outline: rect(section("On this page")),
   };
 }
 
-test("a wide table takes the free room beside the text of a page", { tag: "@layout" }, async ({
+const sentence = "Contains, on name, email and phone, whatever comes first in the row";
+const wideRow = `| Quick search | ${sentence} | ${sentence} | half_done | Yes |\n`;
+const wideHead =
+  "| Function | Before | After | State | Decided |\n| --- | --- | --- | --- | --- |\n";
+const smallTable = "| Name | Count |\n| --- | --- |\n| Tea | 3 |\n";
+const someWords = `${"Some words. ".repeat(20)}\n\n`;
+
+/** Makes pages with one table each and measures them in a window of a certain width. */
+async function pagesWithTables(page: Page, api: Api) {
+  const project = await api.createProject();
+  return {
+    create: (title: string, body: string) =>
+      api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, { title, body }),
+    show: async (id: string, width: number) => {
+      const size = { width, height: 900 };
+      await page.setViewportSize(size);
+      await page.goto(`/w/${slug}/p/${project.key}/wiki/${id}`);
+      await expect(page.locator(".table-box:is([data-fits], [data-scrolls])")).toBeVisible();
+      await loaded(page);
+      await page.evaluate(drawn, size);
+      return page.evaluate(tablePlaces);
+    },
+  };
+}
+
+/** The free room at both sides of a page. It is the same, but for what is lost by rounding. */
+function expectInTheMiddle({ area }: ReturnType<typeof tablePlaces>, left: number, right: number) {
+  const [before, after] = [left - area.left, area.right - right];
+  expect(Math.abs(before - after), `${before} px left, ${after} px right`).toBeLessThanOrEqual(1);
+  expect(before, "the usual gutter").toBeGreaterThanOrEqual(31);
+}
+
+test("a page grows with its widest table and stays in the middle", { tag: "@layout" }, async ({
   page,
   api,
 }) => {
-  const project = await api.createProject();
-  const sentence = "Contains, on name, email and phone, whatever comes first in the row";
-  const row = `| Quick search | ${sentence} | ${sentence} | half_done | Yes |\n`;
-  const head = "| Function | Before | After | State | Decided |\n| --- | --- | --- | --- | --- |\n";
-  const text = `## Search\n\n${"Some words. ".repeat(20)}\n\n`;
-  const create = (title: string, body: string) =>
-    api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, { title, body });
-  const plain = await create("Plain", `${text}| Name | Count |\n| --- | --- |\n| Tea | 3 |\n`);
-  const wide = await create("Wide", text + head + row.repeat(40));
-  const show = async (id: string, width: number) => {
-    const size = { width, height: 900 };
-    await page.setViewportSize(size);
-    await page.goto(`/w/${slug}/p/${project.key}/wiki/${id}`);
-    await expect(page.locator(".table-box:is([data-fits], [data-scrolls])")).toBeVisible();
-    await loaded(page);
-    await page.evaluate(drawn, size);
-    return page.evaluate(tablePlaces);
-  };
-
-  const before = await show(plain.id, 1920);
+  const { create, show } = await pagesWithTables(page, api);
+  const code = "```sh\nbrew tea\n```\n\n";
+  const small = await create("Small", someWords + smallTable);
+  const wide = await create("Wide", someWords + code + wideHead + wideRow.repeat(13));
   const check = async () => {
-    const { area, text, table, box, state, sentence, outline } = await show(wide.id, 1920);
-    const { left, right } = before.text;
-    expect(text, "the text keeps its place").toMatchObject({ left, right });
-    expect(table.left).toBe(text.left);
-    expect(table.right, "nothing is cut off").toBe(box.right);
-    expect(table.right).toBeGreaterThan(text.right);
-    expect(outline.right, "the outline makes room").toBe(area.right - 32);
-    expect(outline.left - table.right).toBeGreaterThanOrEqual(32);
-    expect(sentence.width).toBeGreaterThan(200);
-    expect(state.width).toBeLessThan(100);
+    for (const width of [1440, 2560]) {
+      const usual = await show(small.id, width);
+      const { area, title, text, table, box, comments, code, sentence, state } = await show(
+        wide.id,
+        width,
+      );
+      await test.step(`${width} px wide`, () => {
+        expectInTheMiddle(usual, usual.text.left, usual.text.right);
+        expect(usual.table.left).toBe(usual.text.left);
+        for (const { left, right } of [usual.title, usual.comments]) {
+          expect({ left, right }).toEqual({ left: usual.text.left, right: usual.text.right });
+        }
 
-    const small = await show(wide.id, 1024);
-    expect(small.box).toMatchObject({ left: small.text.left, right: small.text.right });
-    expect(small.table.right).toBeGreaterThan(small.box.right);
-    expect(small.bar.bottom, "its scroll bar is in view").toBe(small.area.bottom);
+        expect(table.right, "nothing is cut off").toBe(box.right);
+        expect(table.width).toBeGreaterThan(usual.text.width);
+        expectInTheMiddle({ ...usual, area }, table.left, table.right);
+        expect(text.left).toBe(table.left);
+        expect(text.width, "a text is not wider than it is good to read").toBe(usual.text.width);
+        for (const { left, right } of [title, code, comments]) {
+          expect({ left, right }).toEqual({ left: table.left, right: table.right });
+        }
+        expect(state.width).toBeLessThan(sentence.width);
+      });
+    }
+  };
+  await test.step("while editing", check);
+  await api.send("DELETE", `/pages/${small.id}`);
+  await api.send("DELETE", `/pages/${wide.id}`);
+  await test.step("while reading", check);
+});
+
+test("a wide table and the outline of a page share its room", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
+  const { create, show } = await pagesWithTables(page, api);
+  const text = `## Search\n\n${someWords}`;
+  const small = await create("Small", text + smallTable);
+  const wide = await create("Wide", text + wideHead + wideRow.repeat(40));
+  const usual = await show(small.id, 2560);
+  expectInTheMiddle(usual, usual.text.left, usual.outline.right);
+  expect(usual.outline.left - usual.text.right).toBe(32);
+
+  const check = async () => {
+    for (const width of [1500, 2560]) {
+      const places = await show(wide.id, width);
+      const { table, box, outline } = places;
+      expectInTheMiddle(places, table.left, outline.right);
+      expect(table.right, "nothing is cut off").toBe(box.right);
+      expect(outline.left - table.right).toBe(32);
+      // It gives up some of its room before a table has to scroll.
+      if (width > 1500) expect(outline.width).toBe(288);
+      else expect(outline.width).toBeLessThan(288);
+    }
+
+    const low = await show(wide.id, 1024);
+    expect(low.box).toMatchObject({ left: low.text.left, right: low.text.right });
+    expect(low.table.right).toBeGreaterThan(low.box.right);
+    expect(low.bar.bottom, "its scroll bar is in view").toBe(low.area.bottom);
     await page.locator(".tableWrapper").evaluate((box) => box.scrollTo({ left: 100 }));
     await expect.poll(() => page.locator(".table-bar").evaluate((bar) => bar.scrollLeft)).toBe(100);
     const moved = await page.evaluate(tablePlaces);
-    expect(moved.table.left).toBe(small.table.left - 100);
-    expect(moved.first.left, "the first column stays").toBe(small.first.left);
+    expect(moved.table.left).toBe(low.table.left - 100);
+    expect(moved.first.left, "the first column stays").toBe(low.first.left);
   };
   await test.step("while editing", check);
   await api.send("DELETE", `/pages/${wide.id}`);
   await test.step("while reading", check);
+});
+
+test("a page keeps its left edge while one types in a table", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
+  const { create, show } = await pagesWithTables(page, api);
+  const row = `| ${sentence} | ${sentence} | Tea |\n`;
+  const { id } = await create("Teas", `| Before | After | Name |\n| --- | --- | --- |\n${row}`);
+  const before = await show(id, 2560);
+  expectInTheMiddle(before, before.table.left, before.table.right);
+  await page.locator(".rich-text td", { hasText: /^Tea$/ }).click();
+  await page.keyboard.press("End");
+  // Each letter alone, because the first one counts too.
+  for (const letter of " from the hills in the north") {
+    await page.keyboard.type(letter);
+    expect((await page.evaluate(tablePlaces)).title.left).toBe(before.title.left);
+  }
+  const typed = await page.evaluate(tablePlaces);
+  expect(typed.table.right).toBeGreaterThan(before.table.right);
+
+  await page.getByRole("button", { name: "Save page" }).click();
+  await expect(page.getByRole("button", { name: "Save page" })).toHaveCount(0);
+  const saved = await page.evaluate(tablePlaces);
+  expect(saved.table.width).toBe(typed.table.width);
+  expectInTheMiddle(saved, saved.table.left, saved.table.right);
+});
+
+test("the list of pages is wider in a large window", { tag: "@layout" }, async ({ page, api }) => {
+  const project = await api.createProject();
+  const create = (title: string) =>
+    api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, { title });
+  const name = "Full comparison of the cups:";
+  await create(`${name} handles`);
+  const { id } = await create(`${name} colors`);
+  const edge = page.getByRole("separator", { name: "Width of the list of pages" });
+  for (const [width, list] of [
+    [1440, "288"],
+    [1920, "322"],
+    [2560, "368"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/w/${slug}/p/${project.key}/wiki/${id}`);
+    await expect(edge).toHaveAttribute("aria-valuenow", list);
+    // A long name goes on in a second line, so its end can be read.
+    const link = page.getByRole("link", { name: `${name} colors` });
+    await expect(link).toHaveAttribute("aria-current", "page");
+    const cut = () =>
+      link
+        .locator("[data-name]")
+        .evaluate(
+          (name) => name.scrollHeight - name.clientHeight + name.scrollWidth - name.clientWidth,
+        );
+    await expect.poll(cut).toBeLessThanOrEqual(0);
+  }
 });
 
 test("the cursor in a table that scrolls stays in view", { tag: "@layout" }, async ({
