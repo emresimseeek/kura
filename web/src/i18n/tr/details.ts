@@ -332,4 +332,6 @@ export const details: Record<string, string> = {
     "Yeni metindeki {x} başlığı {y} bölümünü bitirirdi. Daha küçük başlıklar kullan ya da yeni bir bölüm için edits kullan. Hiçbir şey değiştirilmedi",
   "The new text leaves a code block open or has HTML that would change what comes after the section. Nothing was changed":
     "Yeni metinde kapanmamış bir kod bloğu ya da bölümden sonrasını değiştirecek HTML var. Hiçbir şey değiştirilmedi",
+  "The entries of a plan can have at most {n} blocked_by together":
+    "Bir planın girdilerinde toplam en fazla {n} blocked_by olabilir",
 };
