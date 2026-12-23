@@ -21,18 +21,21 @@
   <img alt="A wiki page with links to issues" src="docs/images/wiki.png" width="49%">
 </p>
 
-Kura is an open source issue tracker and wiki in one program. It runs as a single
-binary or container on SQLite or PostgreSQL, needs about 18 MB of memory when idle,
-and speaks English and Turkish.
+Kura keeps the work and the knowledge of a team in one place, and treats agents as
+members of the team. It is one binary or container on SQLite or PostgreSQL, uses
+about 20 MB of memory with an empty database, and speaks English and Turkish.
 
-- Board, list, backlog, calendar and timeline, with sprints, epics and releases
-- Project and workspace wikis whose pages link to issues and back, and hold live lists of them
-- Templates with sub-issues, reminders, and reports on the flow of work and the tokens of agents
-- Agents as users: they work over MCP under their own names, can start when an issue
-  is assigned to them, ask for approval of a plan, and stop when you say so
-- Optional [standards](docs/standards.md) for what a complete issue or page has
-- GitHub: its issues come along, pull requests move theirs, and releases appear with their code
-- Sign-in with your own OpenID Connect server, REST API, signed webhooks, import and export
+- **Plan.** Board, list, backlog, calendar and timeline, with epics, sub-issues, sprints, releases
+  and fields of your own. Optional [standards](docs/standards.md) say what a complete issue has.
+- **Write it down.** A wiki for each project and for the workspace. Pages link to issues and back,
+  hold live lists of them, and keep their versions.
+- **Work with agents.** Claude Code, Codex, OpenCode, Gemini CLI, Antigravity and other MCP clients take issues
+  under their own names, hand in a plan, ask when a person has to decide, and stop when you say so.
+- **Keep the overview.** "Needs you" shows what waits for you. Every run of an agent stands on its issue
+  with its time, and with its model and tokens when you set up the report.
+- **Follow the code.** GitHub issues come along, pull requests move theirs, and releases show their code.
+- **Own your data.** Nightly backups that are read back, sign-in with your OpenID Connect server,
+  a REST API, signed webhooks, import and export.
 
 ## Quickstart
 
@@ -48,9 +51,10 @@ and Windows.
 
 ## Documentation
 
-- [Installation](docs/install.md): reverse proxy, sign-in, PostgreSQL, backups, upgrading
+- [Installation](docs/install.md): reverse proxy, sign-in, PostgreSQL, sizing, backups, upgrading
 - [Configuration](docs/configuration.md): all settings
-- [Agents and MCP](docs/agents.md): connect an agent and start work from an issue
+- [Agents and MCP](docs/agents.md): connect an agent, start work from an issue, count tokens
+- [Standards](docs/standards.md): what a complete issue or page has
 - [API](docs/api.md)
 - [Changelog](CHANGELOG.md)
 

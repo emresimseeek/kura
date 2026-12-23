@@ -224,8 +224,8 @@ To go back, stop the server, run `kura files copy --to disk`, remove the
 
 ## Sizing
 
-The binary has about 33 MB. The container image is a download of about 12 MB and
-takes 48 MB on the disk. Its memory, as `docker stats` shows it, with SQLite:
+The binary has about 39 MB. The container image is a download of about 16 MB and
+takes 59 MB on the disk. Its memory, as `docker stats` shows it, with SQLite:
 
 | Issues | Idle for one minute | 10 clients at once | One minute later |
 |---|---|---|---|
