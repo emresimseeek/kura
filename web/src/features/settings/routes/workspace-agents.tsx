@@ -22,6 +22,7 @@ import {
   MergeForm,
   NameOffer,
   NameRows,
+  otherPrograms,
   type Removal,
   RemoveAgentDialog,
   removalOf,
@@ -108,7 +109,7 @@ export default function WorkspaceAgentsRoute() {
               const count = inUse?.filter((key) => key.user_id === member.user.id).length;
               // Said only where it tells the agent from the names below it.
               const programs =
-                namesOf(data, member.user.id).length > 0 && member.user.programs.join(", ");
+                namesOf(data, member.user.id).length > 0 && otherPrograms(member.user);
               const held =
                 own &&
                 count !== undefined &&

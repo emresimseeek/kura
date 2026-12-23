@@ -19,6 +19,10 @@ import { RowText, rowClass } from "./layout";
 /** Below the agent, where its own name begins: 20 px of picture and 8 of gap. */
 const under = "pl-7";
 
+/** The programs that work with an account, without one that it is named after. */
+export const otherPrograms = (user: MemberUser) =>
+  user.programs.filter((program) => program !== user.name).join(", ");
+
 /** Asks once whether an agent that is only called "Agent" gets the name of its first program. */
 export function NameOffer({
   workspaceId,
@@ -91,11 +95,7 @@ export function NameRows({
       {names.map((user) => (
         <li key={user.id} className={cn(rowClass, under)}>
           <UserAvatar user={user} size="sm" decorative />
-          {/* Which programs it stands for, once that is not what it is called. */}
-          <RowText
-            title={user.name}
-            meta={user.programs.filter((program) => program !== user.name).join(", ")}
-          />
+          <RowText title={user.name} meta={otherPrograms(user)} />
           {manage && (
             <Actions className="text-muted-foreground">
               <RowMenu label={t("common.actionsFor", { name: user.name })}>
