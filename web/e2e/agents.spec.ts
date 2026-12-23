@@ -73,11 +73,12 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
     await page.getByRole("banner").getByRole("button", { name: "Create API key" }).click();
     await expect(dialog.getByRole("combobox", { name: "For" })).toContainText(name);
     await expect(dialog.getByRole("radio", { name: "All projects" })).toBeChecked();
-    await dialog.getByLabel("Name").fill(key);
+    await dialog.getByRole("textbox", { name: "Name" }).fill(key);
     if (chosen) {
       await dialog.getByRole("radio", { name: "Only chosen projects" }).click();
       await expect(dialog.getByRole("button", { name: "Create API key" })).toBeDisabled();
       await dialog.getByRole("checkbox", { name: chosen }).click();
+      await dialog.getByRole("checkbox", { name: "Programs work under their own names" }).click();
     }
     await dialog.getByRole("button", { name: "Create API key" }).click();
     const secret = dialog.getByRole("textbox", { name: "Your new key" });
@@ -98,13 +99,17 @@ test("makes a key of an agent for all projects or for chosen ones", async ({ pag
   await expect(row("Everything")).toContainText("All projects");
   await expect(row("One project")).toContainText(project.name);
   await expect(row("One project")).toContainText("Not used yet");
-  const saved = await api.get<{ name: string; limited: boolean; project_ids: string[] }[]>(
-    `/me/api-keys?user_id=${agent.id}`,
-  );
-  expect(saved.find((key) => key.name === "Everything")).toMatchObject({ limited: false });
+  const saved = await api.get<
+    { name: string; limited: boolean; project_ids: string[]; own_names: boolean }[]
+  >(`/me/api-keys?user_id=${agent.id}`);
+  expect(saved.find((key) => key.name === "Everything")).toMatchObject({
+    limited: false,
+    own_names: true,
+  });
   expect(saved.find((key) => key.name === "One project")).toMatchObject({
     limited: true,
     project_ids: [project.id],
+    own_names: false,
   });
 
   await page.getByRole("link", { name: "Everything" }).click();
