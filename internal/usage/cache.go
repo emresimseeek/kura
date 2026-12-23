@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
@@ -26,6 +27,9 @@ const (
 
 // userCacheDir is overridden in tests.
 var userCacheDir = os.UserCacheDir
+
+// pruneOnce: a session has a file for each helper, and one look at the folder is enough.
+var pruneOnce sync.Once
 
 // cachedFile is what is stored per line-based record file. It holds only offsets, prefix
 // hashes, numbers, model names and IDs — never conversation text or file paths.
@@ -81,7 +85,7 @@ func cachePath(program, path string) string {
 		return ""
 	}
 	_ = os.Chmod(dir, 0o700)
-	pruneCache(dir, time.Now())
+	pruneOnce.Do(func() { pruneCache(dir, time.Now()) })
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = filepath.Clean(path)

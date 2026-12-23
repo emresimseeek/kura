@@ -642,14 +642,16 @@ Others can send their own numbers with [PUT `/usage`](api.md#tokens-of-runs).
 What leaves the computer are the names of models, the four numbers, the IDs of runs
 and a hash of the session's ID. No text, no path and no name of a folder does.
 
-For line-based records (`claude-code`, `codex`, `gemini-cli`), `kura usage` continues from where it stopped by keeping state in `kura/usage` inside the user's cache directory (directory mode `0700`, files mode `0600`, named by a hash). Only byte offsets, prefix hashes, token numbers, model names and IDs of runs, requests, answers and tools are stored there — never conversation text or file paths. Files unused for 30 days are removed.
+After the first time, `kura usage` goes on where it stopped with Claude Code, Codex and Gemini CLI. For that it keeps a file for each
+record in the folder `kura/usage` of the user's cache directory, which only the user can read: positions, hashes, numbers, names of
+models and tools, and IDs. No text of the conversation and no path is in there. Files that were not used for 30 days are removed.
 
 **Antigravity**, in `~/.gemini/config/hooks.json` ([hooks](https://antigravity.google/docs/hooks)):
 
 ```json
 {
-  "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "kura usage antigravity", "timeout": 10 }] }]
+  "kura-usage": {
+    "Stop": [{ "type": "command", "command": "kura usage antigravity", "timeout": 10 }]
   }
 }
 ```
