@@ -28,6 +28,7 @@ type HistoryQuery struct {
 func registerDiscussion(r *router) {
 	registerComments(r)
 	registerFiles(r)
+	registerUploads(r)
 	registerLabels(r)
 	registerIssueActions(r)
 	registerTime(r)

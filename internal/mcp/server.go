@@ -29,6 +29,7 @@ Where things belong
 - Epic: a goal with several tasks below it. Task: one result with one assignee. Subtask: a step with its own assignee or status; smaller steps are a checklist in the description.
 - Sprint: tasks planned for fixed dates, in projects with sprints_enabled. Release: a version that ships, with the tasks in it; publish it when it is out.
 - Wiki page: knowledge that outlives a task, such as a decision or how something works. Update the page that covers it before you write another. Comment: what happened on one task.
+- Picture or file: prepare_upload, then send the bytes with curl. Its place in a text is where you put the markdown.
 
 Work on a task
 1. Read get_task with include handover, comments, blockers, pages and code, and once per project get_project: for_agents, statuses, rules, open sprints, planned releases.
@@ -152,6 +153,7 @@ func newServer(s *service.Service, a service.Actor, schemas *sdk.SchemaCache, se
 	t.standards()
 	t.filters()
 	t.items()
+	t.uploads()
 	return t.server
 }
 

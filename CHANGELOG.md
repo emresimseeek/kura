@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Agents upload pictures and files with `prepare_upload`: a one-use link for 10 minutes, sent
+  with curl, that answers with the `File` and its Markdown. The rights of the key are checked
+  again when the bytes arrive, and history says the file came over MCP.
+
 ### Fixed
 
 - `kura usage antigravity` works on Windows. It could not open the conversation database there.

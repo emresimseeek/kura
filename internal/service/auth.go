@@ -1371,6 +1371,17 @@ func (s *Service) revokeKey(ctx context.Context, q *store.Q, a Actor, id string)
 
 // KeyActor resolves a bearer API key. RecordCall or UseKey note that it was used.
 func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, error) {
+	return s.keyActor(ctx, "k.key_hash = ?", hashToken(token), via, ip)
+}
+
+// KeyActorByID resolves an API key that is already known, for work that began
+// with a key and continues later, such as an upload. Revoked, expired and
+// disabled keys fail like an unknown one.
+func (s *Service) KeyActorByID(ctx context.Context, keyID, via, ip string) (Actor, error) {
+	return s.keyActor(ctx, "k.id = ?", keyID, via, ip)
+}
+
+func (s *Service) keyActor(ctx context.Context, where, lookup, via, ip string) (Actor, error) {
 	var row struct {
 		User
 		KeyID    string `db:"key_id"`
@@ -1381,8 +1392,8 @@ func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, e
 	q := s.DB.Q()
 	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited, k.own_names FROM api_keys k JOIN users u ON u.id = k.user_id
 		LEFT JOIN users o ON o.id = u.owner_id
-		WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
-			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, hashToken(token), store.Now())
+		WHERE `+where+` AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
+			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, lookup, store.Now())
 	if store.NotFound(err) {
 		return Actor{}, fail(401, "bad_key", "The API key is not valid")
 	}

@@ -113,7 +113,7 @@ func each(t *testing.T, fn func(t *testing.T, w *world)) {
 		must(s.CreateSprint(ctx, a, w.p.ID, service.SprintInput{Name: ptr("First"), StartDate: ptr("2026-01-01"), EndDate: ptr("2026-01-14")}))(t)
 		w.args = map[string]any{
 			"task_id": one.ID, "ticket_id": "NOVA-1", "target_task_id": two.ID, "relation": "relates", "project": "NOVA", "label": "Urgent",
-			"title": "A title", "name": "A name", "body": "Some text", "query": "One", "url": "https://example.com", "status": "In Progress",
+			"title": "A title", "name": "A name", "size": 5, "body": "Some text", "query": "One", "url": "https://example.com", "status": "In Progress",
 			"assignee": "me", "due_date": "2031-05-01", "sprint": must(s.Sprints(ctx, a, w.p.ID))(t)[0].ID,
 			"page_id":       must(s.CreatePage(ctx, a, space, service.NewPageInput{Title: "Page"}))(t).ID,
 			"comment_id":    must(s.AddComment(ctx, a, one.ID, "", "A comment", ""))(t).ID,
@@ -137,7 +137,7 @@ var extra = map[string]map[string]any{
 	"move_task": {"after_task_id": ""}, "create_page": {"project": "NOVA"},
 	"update_tasks": {"priority": "high"}, "update_label": {"color": "red"}, "update_sprint": {"goal": "Changed"}, "save_release": {"name": "2.0"},
 	"save_filter": {"project": "NOVA", "name": "Mine"}, "save_page_template": {"project": "NOVA", "name": "Meeting"},
-	"watch": {"task_id": "NOVA-1"}, "restore_item": {"task_id": "NOVA-1"},
+	"watch": {"task_id": "NOVA-1"}, "restore_item": {"task_id": "NOVA-1"}, "prepare_upload": {"task_id": "NOVA-1"},
 }
 
 func (w *world) argsFor(tool *sdk.Tool) map[string]any {

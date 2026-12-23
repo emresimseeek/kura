@@ -171,7 +171,7 @@ sprints, releases and people. `me` is the agent itself, under the name that its 
 | Releases | `list_releases`, `get_release`, `save_release`, `publish_release` |
 | Wiki | `list_pages`, `get_page`, `create_page`, `update_page`, `move_page`, `list_page_versions`, `link_page_to_task`, `list_page_comments`, `create_page_comment` |
 | Finding | `search`, `list_filters`, `save_filter`, `list_activity`, `list_notifications`, `watch` |
-| Files, trash, deleting | `get_file`, `list_trash`, `restore_item`, `delete_item` |
+| Files, trash, deleting | `get_file`, `prepare_upload`, `list_trash`, `restore_item`, `delete_item` |
 
 The tools follow the same permissions as the web app, and history shows that a
 change came through MCP.
@@ -214,6 +214,22 @@ change came through MCP.
   done: `1d`, `2w`, `1m`, `1y`, or `1w:mon,thu` for days of the week.
 - `get_file` shows pictures up to 2 MiB and text. It takes the address that stands in
   a description, comment or page.
+
+### Uploading files
+
+For a picture or a file too large to put into a tool call, `prepare_upload` gives a
+one-use link. Give `task_id` or `page_id` to attach the file there, or neither and
+`workspace` for a file for a text that is not saved yet, with `name` and the exact
+`size` in bytes. The answer is `{upload_url, expires_at, method, next}`. Send the
+bytes without a key, then use the `markdown` from the upload's answer:
+
+```sh
+curl -sS --fail-with-body --data-binary "@shot.png" 'https://kura.example.com/api/v1/uploads/TOKEN'
+```
+
+The link works for 10 minutes and once, and your rights are checked again when the
+bytes arrive. The answer is the `File` plus `markdown`: `![name](url)` for pictures
+and `[name](url)` for other files.
 
 Settings, members, workflow, custom fields, standards and administration have no
 tools: they are for people. [api.md](api.md) lists what else has none, and why.

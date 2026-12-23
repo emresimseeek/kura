@@ -54,6 +54,8 @@ type Service struct {
 	hooks *http.Client
 	// limits counts for 15 minutes, daily for a day.
 	limits, daily *limiter
+	// uploads are the links that prepare_upload gave and that are still open.
+	uploads uploadStore
 	// hashing and importing hold one value for each that runs.
 	hashing, importing chan struct{}
 	// hashMemory is what a new password hash needs, in KiB.

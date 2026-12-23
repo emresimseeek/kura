@@ -62,7 +62,7 @@ session is over.
 | 403 | `forbidden`, `session_required` (not possible with a key), `bad_origin`, `bad_password`, `registration_closed`, `email_unverified`, `wrong_email`, `not_linked`, `disabled`, `imported_work` (see moving a project) |
 | 404 | `not_found`, also for things the caller may not know about |
 | 409 | `stale`, `exists`, `ambiguous`, `archived` (the project is read-only), `deleted` (in the trash), `not_deleted`, `parent_deleted`, `in_use`, `needed` (the last one of its kind), `transition`, `wrong_state`, `duplicate_circle`, `from_github`, `not_on_github`, `not_connected`, `git_connected`, `git_sign_in`, `git_no_access`, `git_missing`, `git_account_gone`, `git_releases_taken`, `git_issues_taken`, `git_issues_off`, `git_issues_running` (see GitHub), `last_owner`, `last_admin`, `last_sign_in`, `already_on`, `already_linked`, `already_set_up`, `no_email`, and for a claim or a question `held`, `none_ready`, `approval_needed`, `question_open`, and for an agent `stopped`, `agent_paused`, `plan_needed` (see Issues) |
-| 410 | `expired`, for any link that is unknown, used, withdrawn or too old |
+| 410 | `expired`, for any link that is unknown, used, withdrawn or too old, and for an upload link that is unknown, used or expired |
 | 413 | `too_large` |
 | 422 | `invalid`, `standard_unmet`, `done_unmet` (both with `missing`, see Standards), `git_token`, `git_token_classic`, `git_no_repos`, `git_branch` |
 | 429 | `rate_limited`, `too_many_codes` |
@@ -85,6 +85,7 @@ session is over.
 | Text for agents | 4,000 characters |
 | Tokens of runs | 64 KiB and 50 runs in a request; 20 models and 200 sessions for a run |
 | MCP batch | 50 messages |
+| Open upload links | 20 for each key, each valid for 10 minutes |
 | Password | 10 to 512 bytes |
 | Project key | `[A-Z][A-Z0-9]{1,9}`; upper-cased by the server, made from the name when empty |
 | Workspace slug | `[a-z0-9-]`, at most 40 characters |
@@ -369,6 +370,14 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
   standard. Only the uploader can read such a file until their issue, comment, page, template
   or standard in that workspace uses its address; then it belongs there. Unused ones are removed
   after 24 hours.
+- `POST /uploads/{token}` is the link that `prepare_upload` gives an agent. It needs no session
+  or key, ignores cookies and sends no CORS headers. The body is the raw bytes of exactly the
+  announced size; reading stops one byte after it. A link is valid for 10 minutes and has one
+  successful use; a failed transfer leaves it open. The same 410 `expired` answers unknown,
+  used and expired links. The answer is the `File` as everywhere, with `markdown`:
+  `![name](url)` for pictures and `[name](url)` for other files, the name escaped for Markdown.
+  The rights of the key are checked again at upload time. Keys may have 20 open links at once,
+  and an address may make 30 wrong attempts in 15 minutes.
 - A file of a template or standard stays as long as that does. It can be read by whoever can read
   the template, or the standard in any project. When the text of an issue, comment or page is
   saved with its address, the server gives that text its own copy and changes the address.
@@ -1037,6 +1046,7 @@ Each works for issues and pages: `/issues/{issue}/...` and `/pages/{id}/...`.
 | GET, POST `.../comments` | `{body, parent_id?}` | Comment[] |
 | PATCH, DELETE `/comments/{id}` | `{body, resolved}` | Comment |
 | POST `.../files` | multipart field `file` | File |
+| POST `/uploads/{token}` | raw bytes, no session or key | File & {markdown} |
 | POST `/me/avatar` | multipart field `file` | Account |
 | GET `/files/{id}`, DELETE `/files/{id}` | `?download=1` | bytes |
 | GET `.../history` | `?limit=&before=` | Event[] newest first |
@@ -1861,6 +1871,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 | `list_activity` | `project?, workspace?, page_id?, before?, limit?` or `since, project?, workspace?, limit?` | read |
 | `watch` | `task_id?` or `page_id?`, `workspace?, stop?` | write |
 | `get_file` | `file` (address or ID), `offset?` | read |
+| `prepare_upload` | `task_id?`, `page_id?`, `workspace?`, `name`, `size` | write |
 | `list_trash` | `workspace?` | read |
 | `restore_item` | `task_id?` or `page_id?`, `workspace?, revision?` | write |
 | `delete_item` | `kind: page\|sprint\|release\|filter\|page_template\|time_entry\|file, id` | delete |
@@ -1937,6 +1948,14 @@ follow the rules of this document and call the same services. `task_id` takes an
   `skipped` lists tasks that are not in the project.
 - `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
   `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
+- `prepare_upload` checks the target, the write scope and `size` (more than 0 and at most
+  `max_upload_bytes`), and answers `{upload_url, expires_at, method: "POST", next}`. `next` has a curl
+  example, `curl -sS --fail-with-body --data-binary "@FILE" 'URL'` (`curl.exe` in PowerShell), and
+  says that `markdown` from the upload's answer goes where the picture or file should show: in a
+  description, comment or page.
+  At most one of `task_id` and `page_id` is given; with neither it is a file for a workspace or a
+  text that is not saved yet. The upload is stored as if the agent attached it through MCP, and the
+  rights are checked again when the bytes arrive.
 - `link_page_to_task` takes the link away with `unlink`.
 - `claim_task` answers `{run?, task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
   `include` but `run`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
@@ -2011,7 +2030,7 @@ What has no tool, and why:
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
 | Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |
-| Uploading files, import, export | Large contents do not belong into a tool call. A key can use the API |
+| Import, export | Large contents do not belong into a tool call. A key can use the API |
 | `/workspaces/{id}/needs-you` | What waits there waits for people, not for an agent |
 | Start page, counts of incomplete work, addresses of an issue, wiki spaces | Other tools say the same: `list_tasks` with `total`, `list_activity`, `get_task`, `list_pages` |
 | `/public/*`, calendar feed, `/instance` | Made for browsers and calendars |

@@ -241,6 +241,7 @@ var endpoints = []endpoint{
 	{method: "DELETE", path: "/comments/{id}", area: project, level: write},
 	{method: "POST", path: "/issues/{issue}/files", area: project, level: write, answer: "File"},
 	{method: "POST", path: "/pages/{id}/files", area: project, level: write, answer: "File"},
+	{method: "POST", path: "/uploads/{token}", area: open, answer: "File & {markdown}", flow: "TestUpload"},
 	{method: "POST", path: "/me/avatar", area: account, answer: "Account"},
 	{method: "GET", path: "/files/{id}", area: project, answer: file},
 	{method: "DELETE", path: "/files/{id}", area: project, level: write},

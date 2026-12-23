@@ -327,9 +327,8 @@ func (f File) Inline() bool {
 	return oneOf(f.MimeType, "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif")
 }
 
-// saveFile stores content. The row is written afterwards; content
-// without a row is removed by the scheduled cleaning.
-func (s *Service) saveFile(ctx context.Context, name string, r io.Reader) (File, error) {
+// fileName cleans a name that a file is saved under.
+func fileName(name string) (string, error) {
 	// A path or control character in a name is never intended.
 	name = name[strings.LastIndexAny(name, `/\`)+1:]
 	name = strings.Map(func(r rune) rune {
@@ -338,7 +337,13 @@ func (s *Service) saveFile(ctx context.Context, name string, r io.Reader) (File,
 		}
 		return r
 	}, strings.ToValidUTF8(name, ""))
-	name, err := line("File name", name, 1, 255)
+	return line("File name", name, 1, 255)
+}
+
+// saveFile stores content. The row is written afterwards; content
+// without a row is removed by the scheduled cleaning.
+func (s *Service) saveFile(ctx context.Context, name string, r io.Reader) (File, error) {
+	name, err := fileName(name)
 	if err != nil {
 		return File{}, err
 	}
