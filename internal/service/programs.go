@@ -144,6 +144,19 @@ func recordedClient(said string, now Client) Client {
 	return Client{Name: said}
 }
 
+// shownClient is what people read of the record of a key: a known program has the name there
+// that it has as an agent, with its version. What is stored stays as it was said.
+func shownClient(said string) string {
+	label := KnownPrograms[strings.ToLower(recordedClient(said, Client{}).Name)]
+	if label == "" {
+		return said
+	}
+	if i := strings.LastIndexByte(said, ' '); i > 0 && isVersion(said[i+1:]) {
+		label += said[i:]
+	}
+	return label
+}
+
 // isVersion tells 2.1.0, v3 or latest/2.6 from the second word of a name.
 func isVersion(v string) bool {
 	return !strings.Contains(v, " ") && strings.ContainsFunc(v, unicode.IsDigit)

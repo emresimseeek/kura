@@ -164,9 +164,30 @@ type keyCall struct {
 type keyUse struct {
 	at                      int64
 	ip, via, client, action string
+	// reports says that a program only reported the tokens of its work, see reportsUsage.
+	reports bool
 }
 
-func (c keyCall) use() keyUse { return keyUse{c.CreatedAt, c.IP, c.Via, c.Client, c.Action} }
+func (c keyCall) use() keyUse {
+	return keyUse{at: c.CreatedAt, ip: c.IP, via: c.Via, client: c.Client, action: c.Action, reports: c.Action == reportsUsage}
+}
+
+// reportsUsage is the call that a hook makes after each turn of an agent. It counts as a use
+// of the key, but would hide what the agent did last and which program that was.
+const reportsUsage = "PUT /usage"
+
+// after joins two uses of one key, whichever came first.
+func (u keyUse) after(last keyUse) keyUse {
+	if last.at > u.at {
+		last, u = u, last
+	}
+	at := u.at
+	if u.reports && !last.reports {
+		u = last
+	}
+	u.at, u.action = at, firstNonEmpty(u.action, last.action)
+	return u
+}
 
 // callLog holds the calls that are not written yet.
 type callLog struct {
@@ -214,7 +235,7 @@ func (s *Service) UseKey(a Actor, client string) {
 		return
 	}
 	s.calls.mu.Lock()
-	s.calls.use(a.KeyID, keyUse{store.Now(), a.IP, a.Via, clientName(client), ""})
+	s.calls.use(a.KeyID, keyUse{at: store.Now(), ip: a.IP, via: a.Via, client: clientName(client)})
 	s.calls.mu.Unlock()
 	s.wakeCalls()
 }
@@ -228,11 +249,9 @@ func (s *Service) wakeCalls() {
 
 // use must be called with the lock.
 func (l *callLog) use(keyID string, u keyUse) {
-	last, ok := l.used[keyID]
-	if ok && last.at > u.at {
-		last, u = u, last
+	if last, ok := l.used[keyID]; ok {
+		u = u.after(last)
 	}
-	u.action = firstNonEmpty(u.action, last.action)
 	if l.used == nil {
 		l.used = map[string]keyUse{}
 	}
@@ -266,7 +285,11 @@ func (l *callLog) take() (calls []keyCall, used map[string]keyUse, dropped int) 
 	l.waiting = slices.Delete(l.waiting, 0, n)
 	used = map[string]keyUse{}
 	for _, c := range calls {
-		used[c.KeyID] = c.use()
+		u := c.use()
+		if last, ok := used[c.KeyID]; ok {
+			u = u.after(last)
+		}
+		used[c.KeyID] = u
 	}
 	if len(l.waiting) == 0 {
 		maps.Copy(used, l.used)
@@ -325,7 +348,10 @@ func writeCalls(ctx context.Context, q *store.Q, calls []keyCall, used map[strin
 	for _, id := range slices.Sorted(maps.Keys(used)) {
 		u := used[id]
 		n, err := q.ExecN(ctx, `UPDATE api_keys SET last_used_at = ?, last_used_ip = ?, last_used_via = ?, last_used_client = ?,
-			last_action = COALESCE(NULLIF(?, ''), last_action) WHERE id = ?`, u.at, u.ip, u.via, u.client, u.action, id)
+			last_action = COALESCE(NULLIF(?, ''), last_action) WHERE id = ? AND (last_used_via IS NULL OR NOT ?)`, u.at, u.ip, u.via, u.client, u.action, id, u.reports)
+		if err == nil && n == 0 && u.reports {
+			n, err = q.ExecN(ctx, `UPDATE api_keys SET last_used_at = ? WHERE id = ?`, u.at, id)
+		}
 		if err != nil {
 			return err
 		}
@@ -449,10 +475,12 @@ func (s *Service) APIKeyCalls(ctx context.Context, a Actor, id string, in APIKey
 	return out, nil
 }
 
-// lastCalls puts the newest call of each key into the keys that selectKeys found.
+// lastCalls puts the newest call of each key into the keys that selectKeys found. A report
+// of tokens is only there when nothing else is, see reportsUsage.
 func lastCalls(ctx context.Context, q *store.Q, a Actor, keys []APIKey, where string, args []any) error {
 	var f filter
-	f.add(`c.id IN (SELECT (SELECT MAX(l.id) FROM api_key_calls l WHERE l.api_key_id = k.id) FROM api_keys k WHERE `+where+`)`, args...)
+	f.add(`c.id IN (SELECT COALESCE((SELECT MAX(l.id) FROM api_key_calls l WHERE l.api_key_id = k.id AND l.action <> '`+reportsUsage+`'),
+		(SELECT MAX(l.id) FROM api_key_calls l WHERE l.api_key_id = k.id)) FROM api_keys k WHERE `+where+`)`, args...)
 	rows, err := selectCalls(ctx, q, a, f, len(keys))
 	if err != nil {
 		return err
@@ -502,7 +530,7 @@ func selectCalls(ctx context.Context, q *store.Q, a Actor, f filter, limit int) 
 	}
 	out := make([]callOfKey, len(rows))
 	for i, r := range rows {
-		o := APIKeyCall{ID: r.ID, Via: r.Via, Action: r.Action, Writes: r.Writes, Status: r.Status, IP: r.IP, Client: r.Client,
+		o := APIKeyCall{ID: r.ID, Via: r.Via, Action: r.Action, Writes: r.Writes, Status: r.Status, IP: r.IP, Client: shownClient(r.Client),
 			WorkspaceID: optional(r.Workspace), CreatedAt: r.CreatedAt}
 		if level(r.Level) >= canRead {
 			o.ProjectID = optional(r.Project)

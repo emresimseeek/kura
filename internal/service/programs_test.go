@@ -118,6 +118,15 @@ func TestProgramsInTheRecord(t *testing.T) {
 			t.Errorf("%q is read as %q, not %q", said, got, id)
 		}
 	}
+	for said, want := range map[string]string{
+		"claude-code 2.1": "Claude Code 2.1", "Claude-Code": "Claude Code", "cursor-vscode 1.0": "Cursor 1.0", "code - oss 1.9": "VS Code 1.9",
+		"other tool 1.2.3": "other tool 1.2.3", "claude-codex 1": "claude-codex 1", "claude-code later": "claude-code later",
+		"curl 8.7.1": "curl 8.7.1", "Mozilla/5.0 (X11) Firefox/140": "Mozilla/5.0 (X11) Firefox/140", "": "",
+	} {
+		if got := shownClient(said); got != want {
+			t.Errorf("%q is shown as %q, not %q", said, got, want)
+		}
+	}
 	for sent, label := range KnownPrograms {
 		if _, got := recordedClient((Client{Name: sent, Version: "2.1.0"}).String(), now).program(); got != label {
 			t.Errorf("%q with a version is read as %q", sent, got)

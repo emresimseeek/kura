@@ -1153,6 +1153,7 @@ func selectKeys(ctx context.Context, q *store.Q, where string, args ...any) ([]A
 	for i, k := range keys {
 		slices.Sort(projects[k.ID])
 		keys[i].Scopes, keys[i].ProjectIDs = strings.Split(k.ScopesRaw, ","), orEmpty(projects[k.ID])
+		keys[i].LastUsedClient = shownClient(k.LastUsedClient)
 	}
 	return orEmpty(keys), nil
 }

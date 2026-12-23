@@ -153,6 +153,43 @@ func TestCallsWaitAndDrop(t *testing.T) {
 	})
 }
 
+// A hook reports tokens after every turn. That is a use of the key, but not what its agent
+// did last, whichever of them is written first.
+func TestReportsHideNoAction(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		seen := func(want, client string) {
+			t.Helper()
+			e.ok(e.FlushCalls(ctx))
+			for _, k := range must(e.APIKeys(ctx, e.owner, APIKeyQuery{Agents: true}))(t) {
+				if k.ID == bot.KeyID && (k.LastAction != want || k.LastUsedClient != client || k.LastCall == nil || k.LastCall.Action != want || k.LastCall.Client != client) {
+					t.Errorf("the key did %s from %s, and its last call is %+v; want %s", k.LastAction, k.LastUsedClient, k.LastCall, want)
+				}
+			}
+		}
+		work := func() { e.RecordCall(ctx, bot, Call{Action: "get_task", Client: "claude-code 2.1"}) }
+		report := func() { e.RecordCall(ctx, bot, Call{Action: reportsUsage, Client: "kura 1.8.0", Writes: true}) }
+		report()
+		seen(reportsUsage, "kura 1.8.0")
+		work()
+		report()
+		seen("get_task", "Claude Code 2.1")
+		e.sql(`UPDATE api_keys SET last_used_at = 1 WHERE id = ?`, bot.KeyID)
+		report()
+		seen("get_task", "Claude Code 2.1")
+		if n := e.count(`SELECT COUNT(*) FROM api_keys WHERE id = ? AND last_used_at > 1`, bot.KeyID); n != 1 {
+			t.Error("a report is no use of the key")
+		}
+		if got := e.recorded(e.owner, bot.KeyID, APIKeyCallQuery{}); len(got) != 4 || got[0].Action != reportsUsage || got[2].Client != "Claude Code 2.1" {
+			t.Errorf("the record has %+v", got)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM api_key_calls WHERE client = 'claude-code 2.1'`); n != 1 {
+			t.Error("the record no longer has what the program said")
+		}
+	})
+}
+
 func TestTrimCalls(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		busy, quiet := e.agent(e.owner, "Busy"), e.agent(e.owner, "Quiet")
