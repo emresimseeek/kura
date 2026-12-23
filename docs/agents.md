@@ -36,7 +36,7 @@ Kura keeps a record for you of every call made with your keys and those of your 
 the time, the tool or endpoint, the issue or page it was about, whether it worked, the
 address it came from, and the name of the program. Arguments, texts and search words are not
 kept. The record goes back 30 days and holds the newest 5000 calls of a key. Nobody else can
-read it, and neither can the key itself. The table of your keys shows the last call of each. A click
+read it, and neither can the key itself. The table of your keys shows the last call of each, but no [report of tokens](#report-the-tokens-of-a-run) while there is another call. A click
 on a key opens its record, where equal calls that follow each other are one line. Revoked keys are
 listed when you tick the box above the table.
 
@@ -141,7 +141,7 @@ comments, history and runs say which one it was, and none takes the work of anot
 - An agent that is only called "Agent" gets one offer to take the name of its first program. Kura renames nothing by itself.
 
 In the menu of a name you can rename it, merge it into another one, or remove it. Merge when a program calls itself otherwise
-after an update and so appears twice: it goes on under the name you choose, and old entries keep theirs. After "Remove" its open issues
+after an update and so appears twice: it goes on under the name you choose, with its open issues, unread messages and webhooks, and old entries keep theirs. After "Remove" its open issues
 in this workspace are free, and the program works as the agent from then on.
 
 Kura knows how these programs call themselves: Antigravity, Claude Code, Cline, Codex, Cursor, Gemini CLI, OpenCode, Roo Code,
@@ -150,7 +150,8 @@ what comes over the REST API, and every program after the twelfth name.
 
 The name is what a program says about itself, so it proves nothing. Whoever has the key can use any of these names, but no
 other agent and no person. **For different people, or for different rights, make an agent and a key for each.** To have all programs
-work as the agent itself, switch off "Programs work under their own names" in the form of the key.
+work as the agent itself, switch off "Programs work under their own names" in the form of the key. When no other key gives names, the open issues of the
+names go to the agent.
 
 ### Tools
 
@@ -572,7 +573,9 @@ A standard can also ask for something before a task is finished. `before_done` i
   repository, and Kura believes what it read there, not what a task says. A link that you added yourself proves nothing: the
   pull request has the key in its title or branch.
 - Somebody else finishes the task than the agent that worked on it: a person, or another agent. Nobody finishes
-  its own work by giving the task away first, by making a new one that is done at once or by merging the code.
+  its own work by giving the task away first, by making a new one that is done at once or by merging the code. Kura
+  goes by who had a task or changed its status: a task in the backlog or in "Todo" that nobody ever took can be finished by an agent, also by the one that did
+  the work without taking it.
 
 Another type or another project is no way around them: what was asked for there goes on for you, and a task that is done
 already meets the rules of the project that you move it to. A task that you finished as a duplicate stays one. Open it again
@@ -596,13 +599,21 @@ what another did. When a second program is to check the work of the first, give 
 1. Under Settings, Workspace, Agents, add a second agent, such as "Reviewer", with a key of its own.
 2. Put that key into the program that checks. It can be the same program as the first in a session of its own, or another one.
    Where the key comes from `KURA_API_KEY`, start that session with the other key in it.
-3. In the standards of the project, ask that somebody else finishes the work, and choose a status for review.
+3. In the standards of the project, ask that somebody else finishes the work. Under "Types and statuses" choose a status in progress for review, such
+   as "In Review", and **switch on that it waits for a person**. Kura knows a review only by that, and it is off at first.
 4. Tell the first agent in "For agents" to leave a handover note and to set that status, and the second to look at what has it:
    `list_tasks` with this `status` finds the tasks.
 
-**Leave the task assigned to the first agent.** Whoever has a task while it is in progress or in review counts as working on it, so
-a reviewer that takes it or gets it assigned cannot finish it any more. To wake the reviewer through its [webhook](#wake-an-agent),
-name it in a comment.
+The reviewer finishes the task when all is well. You can assign the task to the reviewer while it is in review, which also wakes it through its
+[webhook](#wake-an-agent), or leave it with the first agent and name the reviewer in a comment. When something is wrong, the reviewer says so in a
+comment and sets the task back to a status in progress, with the first agent as assignee. After the next round it can still finish it.
+
+What makes a reviewer one of those who worked on the task, so that it cannot finish it any more:
+
+- it has the task while that is in progress, also when it sends it back and nobody else has it then;
+- it sets the review status itself;
+- the status for review does not wait for a person: then being assigned there, or sending the task back once, is enough. Send it back to "Todo" in that case, and
+  leave it assigned to the first agent.
 
 ## Report the tokens of a run
 
@@ -838,7 +849,8 @@ these kinds, which then have a narrower meaning:
 | `comment.created` | A person commented on an issue that is assigned to it |
 
 When [several programs](#several-programs-with-one-key) work with the key of an agent, its webhook also wakes for each of their names,
-and a webhook that is set to one of these names wakes for that one alone. The body says who is meant: `mentioned` for the kind
+and a webhook that is set to one of these names wakes for that one alone. When the name is merged or removed, the webhook goes along to the name or
+agent that its program then has. The body says who is meant: `mentioned` for the kind
 `mentioned`, otherwise `assignee`. A receiver that starts programs should choose by this ID, because another program is
 refused the issue with `held`. `whoami` tells a program the `id` of its name.
 

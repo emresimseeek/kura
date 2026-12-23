@@ -202,7 +202,7 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   with `bad_credentials`, like a wrong password. Two-factor sign-in protects the password.
   A linked account at a provider is a sign-in of its own and does not ask for the code.
 - Providers are `google`, `github` and `oidc`, which is an OpenID Connect server that is called
-  `oidc_name` in `/instance`, also while it is switched off. The callback always redirects, to `/` after sign-in, to
+  `oidc_name` in `/instance`, also while it is switched off. That is empty when `KURA_OIDC_NAME` is not set. The callback always redirects, to `/` after sign-in, to
   `/settings/account/security?linked=PROVIDER` after linking, or to the same page (signed
   out: `/sign-in`) with `?error=CODE`. A failure of the start path redirects there too, such as
   `oauth_unreachable` when the server or its keys give no answer. After that it is asked again in 10 seconds at the
@@ -238,20 +238,21 @@ NotificationRule = {workspace_id, enabled: boolean, email: boolean, project_ids:
   empty list is refused on a limited key; `limited: false` lets it work in every project.
 - `own_names` of an agent's key, on by default, lets each program that uses it work under a name of its own, see
   [Programs of an agent](#programs-of-an-agent). Switched off, all programs of this key work as the agent, and the open issues that
-  names had claimed with this key go to it. Switched on again, they have their names again. For the key of a person it changes nothing.
+  names had claimed with this key go to it. When no other valid key of the agent has `own_names`, all open issues of the names do. Switched on again, they have their names again. For the key of a person it changes nothing.
 - ApiKeyCall is one call with a key, newest first, written about two seconds after it. `action` is
   the name of an MCP tool, or the method and pattern of a path here, such as `PATCH /issues/{issue}`;
   `(unknown)` stands for a path or tool that does not exist. `status` is `ok` or the `code` of the error,
   and `writes` is true for a call that was there to change something, also when it was refused.
   What was sent, searched or answered is not kept. `client` is the name and version that an MCP
-  client gives with the call or when it connected, or the beginning of the `User-Agent`. `ip` is found as for a session.
+  client gives with the call or when it connected, or the beginning of the `User-Agent`. A program that Kura knows has its usual name there, such as `Claude Code 2.1`. `ip` is found as for a session.
 - The IDs, `key` and `title` say what a call was about, as it is now. They are `null` or empty when that is not known,
   when it is gone, when the call changed several issues, or when the caller cannot see it, which an
   agent may. Only the person who manages the key can list its calls, administrators cannot. The
   calls of a revoked key can be listed until it is removed after 30 days. A key keeps
   its calls for 30 days, and at most the newest 5000. Under very heavy load some are left out.
 - `last_used_*` and `last_action` of ApiKey tell the last use in the same way. An MCP client that only connects
-  counts as a use, but not as an action. `last_call` is the newest call in the record. Only
+  counts as a use, but not as an action. `last_call` is the newest call in the record. A PUT `/usage` changes only `last_used_at`, and is `last_call` or
+  `last_action` only while the key did nothing else. Only
   GET `/me/api-keys` fills it, everywhere else it is `null`.
 - `time_zone` is an IANA name, `UTC` by default. A due date ends with that day in the zone
   of the person who sees it or is reminded.
@@ -387,7 +388,7 @@ about itself, so it proves nothing and gives no right.
   what the program calls itself, up to 40 characters without its version, or "Name · Agent" where somebody has that name already.
 - The first program gets no account. It works as the agent, with all that is there: the one that the agent is named after, else the one with the
   most calls in the last 30 days, else whoever comes first. This is decided once. When another one gets its name, the open issues of the agent that this
-  program wrote on last go to it, with the run that goes on. Nobody is told and nobody is woken.
+  program claimed last go to it, with the run that goes on. Where the record has no claim, the last change counts, and a comment never does. Nobody is told and nobody is woken.
 - `programs` are the programs that work with an account, for the agent and for its names. `suggested_name` is the name of the first one, while the
   agent has a general name such as "Agent". PATCH `/agents/{id}` with a `name` or with `keep_name: true` ends the offer.
 - A name can do what its agent can do, and never more. Its role, `limited` and projects are those of the agent, and so are `disabled_at` and `paused_at`. Changing them for a
@@ -396,9 +397,9 @@ about itself, so it proves nothing and gives no right.
   comments, new files, times, questions and filters are open to each of its names. A second look by somebody else needs another agent, with
   a key of its own.
 - They are different accounts as assignee, as author, in `me`, in the inbox, in mentions and in runs. An issue that one has is taken for the others (409 `held`).
-- `merge` lets a program go on `into` the agent or another of its names, such as after it changed what it calls itself. Open issues go along, old entries keep
-  the old name, and that leaves all workspaces. DELETE of a name does the same into the agent, except that its open issues in this workspace are free
-  again. Neither program gets a new name later. The owner of the agent can merge, whoever can remove the agent can remove a name, and neither can be done with a key.
+- `merge` lets a program go on `into` the agent or another of its names, such as after it changed what it calls itself. Open issues go along, and so do
+  unread notifications, what the name watches, and webhooks with its `agent_id`. Old entries keep the old name, and that leaves all workspaces. DELETE of a name does the same into the agent, except that its open issues in this workspace are free
+  again and nobody watches for it there. DELETE `/admin/users/{id}` of a name is a merge into the agent. Neither program gets a new name later. The owner of the agent can merge, whoever can remove the agent can remove a name, and neither can be done with a key.
 
 ## Projects
 
@@ -455,7 +456,8 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   last day is over is closed before that, and its open issues move along. While one is not over, the next one waits. A sprint without both dates,
   or whose last day has passed too, never begins by itself.
 - `waits_for_person` marks a status whose issues need a person, such as a review. They are in `needs-you`, and their
-  agent does not become `quiet`. A status of the category `done` cannot have it.
+  agent does not become `quiet`. In the category `in_progress` it makes the status one for review, see the rule `other` in [Standards](#standards).
+  A status of the category `done` cannot have it.
 - Project roles are `lead`, `member` and `viewer`. Only members of the workspace can have one.
 - Moving a project needs manage on it and write in the other workspace. When an import credited
   other people with work in it, or in something moved into it since, it needs manage there as well
@@ -615,7 +617,18 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 | `checked` | A section `How it was checked`, or `Nasıl kontrol edildi`, in its description that is complete as above |
 | `boxes` | No unticked box in its description |
 | `code` | A merged pull request or a commit in `code` with `moves`, whose build did not fail. In each repository the newest one counts, so a second pull request can repair the build of the first. A build that runs or is unknown is no hindrance. The state in `urls` proves nothing, because anybody can write it, and neither does code that only an API key linked, by its address or by hand: the pull request or commit names the issue itself, or a person links it. Asked for only while a repository is connected to the project |
-| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, had it in progress, began it or gave it away itself cannot do that itself, nor make an issue that is done at once. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
+| `other` | Somebody else who finishes it than the agent that worked on it, see below. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
+
+An agent worked on an issue, for `other`, when it
+
+- had it while it was in progress, or began it;
+- brought it into review, or had it until then. An issue is in review while its status is of the category `in_progress` and has `waits_for_person`;
+- made it in progress, in review or done;
+- gave it away itself before the review, or has it when it is finished from another status than one for review.
+
+What happens in review is no work: a reviewer can be assigned, take the issue, give it away and finish it. It can also send the issue back to somebody else,
+and finish it once it is in review again. **Without `waits_for_person` no status is a review**, also one called "In Review": whoever has the issue there, or sends it back to a status
+in progress, counts as having worked on it. An issue that is still in the category `backlog` or `todo`, and that nobody ever took, can be finished by any agent that does not have it.
 
 - They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, `move-all`, for a new
   issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies, an issue
@@ -1670,7 +1683,7 @@ Only administrators, only with a browser session.
 | GET `/admin/overview` | `{users, agents, workspaces, projects, issues, pages, files_bytes}` |
 | GET, PATCH `/admin/users`, `/admin/users/{id}` | `{name, email, is_admin, disabled, email_verified, avatar_file_id: ""}`; AdminUser[], PATCH answers AdminUser |
 | POST `/admin/users` | `{name, email, is_admin?}`; answers `{user: AdminUser, url}`, a link to choose a password |
-| DELETE `/admin/users/{id}` | 204, with the rules of POST `/me/delete` |
+| DELETE `/admin/users/{id}` | 204, with the rules of POST `/me/delete`. For the name of a program see [Programs of an agent](#programs-of-an-agent) |
 | GET, DELETE `/admin/users/{id}/sessions` | Session[]; DELETE ends all |
 | DELETE `/admin/users/{id}/sessions/{session_id}` | 204 |
 | GET `/admin/users/{id}/api-keys` | ApiKey[] |
@@ -1785,7 +1798,7 @@ WebhookBody = {event_id, kind, project_key, issue_key, assignee, actor, sent_at,
 
 ### Other rules
 
-- `/admin/users` has people and agents, and takes `?q=` for name and email. The last active
+- `/admin/users` has people and agents, without the names that no program uses any more, and takes `?q=` for name and email. The last active
   administrator cannot be removed, disabled or demoted (409 `last_admin`). A link to choose a
   password lasts 24 hours, a mailed one an hour; neither switches two-factor sign-in off.
 - An administrator can make a member `owner`, for a workspace that lost its own. Being an

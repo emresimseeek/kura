@@ -18,7 +18,7 @@ and similar choices, such as the daily look for a
 | `KURA_GITHUB_CLIENT_ID`, `KURA_GITHUB_CLIENT_SECRET` | empty, meaning no GitHub sign-in | [Setup](install.md#github-sign-in) |
 | `KURA_OIDC_ISSUER` | empty, meaning no such sign-in | Address of an OpenID Connect server exactly as it calls itself, such as `https://id.example.com/realms/team`. [Setup](install.md#single-sign-on-with-openid-connect) |
 | `KURA_OIDC_CLIENT_ID`, `KURA_OIDC_CLIENT_SECRET` | empty | The client that was created there, needed with the address |
-| `KURA_OIDC_NAME` | `Single sign-on` | What the button on the sign-in page calls it, at most 40 characters |
+| `KURA_OIDC_NAME` | none | What the button on the sign-in page calls it, at most 40 characters. Without one it is "single sign-on" there, and `Single sign-on` in the log |
 | `KURA_OIDC_TRUST_EMAIL` | `false` | `true` counts every email address from there as verified. Only where people cannot enter an address of somebody else |
 | `KURA_SECRET_KEY` | generated in the data folder | 64 hexadecimal characters; encrypts stored secrets |
 | `KURA_MAX_UPLOAD_MB` | `25` | Largest file upload, 1 to 2048 |

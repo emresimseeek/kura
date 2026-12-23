@@ -33,6 +33,11 @@ All notable changes are listed here. The format follows
 ### Changed
 
 - A webhook that is set to an agent also wakes for the names of its programs. `assignee` says whom it is for.
+- The rule that somebody else finishes the work of an agent knows reviews: in a status in progress that waits for a person, a second agent can have the
+  issue, send it back to the first one and finish it after the next round. Until now being assigned there, or sending it back once, shut it out.
+  Mark your status for review as waiting for a person to use this; without the mark all stays as strict as it was.
+- An agent that makes an issue directly in progress or in review counts as having worked on it, so it cannot finish it itself where somebody else has to.
+- Moving an issue to another project is a change of its status in the history also when only one of the two statuses waits for a person.
 - The Markdown export of a wiki says which pages are drafts, archived or replaced by another one, and has their icons, exact titles and all
   attached files, so an import brings them back.
 - Imports of JSON and CSV keep the upload in the data folder while they read it, no longer in the folder for temporary files, so they work with a
@@ -43,6 +48,7 @@ All notable changes are listed here. The format follows
 - Issues of public projects no longer send the hidden comments in HTML of their descriptions to visitors.
 - The Markdown export of a wiki leaves links in code as they are, and also follows links whose address stands apart from their words.
 - What follows a block of code in a list item counts as text again: mentions, issue keys and checkboxes there were overlooked.
+- The record of a key shows known programs under their usual names, such as "Claude Code 2.1".
 - Runs and the record of a key have the name that a program gives when it connects, also when several programs use one key at the same time.
 
 ## [1.7.0] - 2026-12-23
