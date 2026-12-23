@@ -2,6 +2,7 @@ import { Link, useParams, useSearch } from "@tanstack/react-router";
 import {
   CalendarOff,
   ChevronDown,
+  ChevronRight,
   Download,
   Ellipsis,
   Plus,
@@ -58,18 +59,18 @@ import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
 import { formatBytes, parseDay, toFieldTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { DayName, dayHeadClass } from "./calendar/day-number";
+import { DayName } from "./calendar/day-number";
 import {
   calendarEnd,
   calendarSideClass,
+  chevronClass,
+  dayLineClass,
   gridWidth,
+  issueLineClass,
   storedSide,
   storedView,
-  weekColumns,
-  weekHasPeople,
 } from "./calendar/layout";
 import { PeriodTitle, periodButtonClass, type View, weeksOf } from "./calendar/period";
-import { WeekDays } from "./calendar/week-days";
 import { WeekdayNames } from "./calendar/weekday-names";
 import { DateNav } from "./date-nav";
 import { ownTitle } from "./release-code";
@@ -881,105 +882,97 @@ export function MonthSkeleton({ day }: { day: string }) {
   );
 }
 
-export function WeekSkeleton({ day }: { day: string }) {
-  const today = useProbablyToday();
-  const days = weeksOf(day, "week", useWeekStart())[0] ?? [];
-  const people = weekHasPeople.use();
-  const columns = weekColumns(people);
+const dayLineHeight = "h-10 pointer-coarse:h-11 @max-xl:h-12";
+const issueLineHeight = "h-8 pointer-coarse:h-11 @max-xl:h-11";
+
+/** A day that is known, with what is in it still to come. */
+function DaySkeleton({ day, today, open }: { day: string; today: string; open: boolean }) {
+  const Chevron = open ? ChevronDown : ChevronRight;
   return (
-    <div className="flex min-h-full flex-col">
-      <div className={cn(columns, "shrink-0 border-b")}>
-        <span
-          className={cn(
-            "flex h-9 items-center text-muted-foreground text-xs",
-            people && "pl-(--gutter)",
-          )}
-        >
-          {people && t("planning.calendar.person")}
-        </span>
-        <WeekDays days={days} today={today} />
+    <>
+      <div className={dayLineHeight}>
+        <div className={cn(dayLineClass, day === today && "bg-muted/45")}>
+          <Chevron aria-hidden="true" className={chevronClass} />
+          <DayName day={day} today={day === today} />
+          <Waiting className="flex flex-1 items-center @max-xl:mr-2 @max-xl:justify-end">
+            {!open && (
+              <Skeleton
+                className="h-3 @max-xl:hidden"
+                style={{ width: widthOf(parseDay(day).getDate(), 35, 80) }}
+              />
+            )}
+            <Skeleton className="h-3 w-16 @xl:hidden" />
+          </Waiting>
+          <Waiting className="flex items-center justify-end @max-xl:hidden @4xl:col-start-8">
+            <Skeleton className="h-3 w-16" />
+          </Waiting>
+        </div>
       </div>
-      <Loading className={cn(columns, "flex-1")}>
-        <span>
-          {people && (
-            <span className="flex h-15 items-center gap-2 pr-3 pl-(--gutter)">
-              <Skeleton className="size-6 rounded-full" />
-              <span>
-                <Line width={96} />
-                <Line small width={64} />
+      {open &&
+        range(4).map((row) => (
+          <Waiting key={row} className={issueLineHeight}>
+            <div className={issueLineClass}>
+              <span className="@max-xl:hidden" />
+              <Skeleton className="size-4 shrink-0 rounded-full" />
+              <Skeleton className="h-3 w-14 @max-xl:hidden" />
+              <span className="min-w-0 flex-1">
+                <Skeleton className="h-3" style={{ width: widthOf(row, 35, 70) }} />
               </span>
-            </span>
-          )}
-        </span>
-        <DayLines>
-          {(column) => (
-            <div className={cn("grid gap-1.5 px-1", people ? "pt-4" : "pt-2")}>
-              {entries.map(
-                ([at, above], index) =>
-                  at === column && (
-                    <Skeleton
-                      // biome-ignore lint/suspicious/noArrayIndexKey: they never change places
-                      key={index}
-                      className="h-7"
-                      style={{ marginTop: above * 34 }}
-                    />
-                  ),
-              )}
+              <Skeleton className="size-5 shrink-0" />
             </div>
-          )}
-        </DayLines>
-      </Loading>
-    </div>
+          </Waiting>
+        ))}
+    </>
   );
 }
 
-/** The calendar on a phone: the days below each other, or a small month and one day below it. */
-export function CalendarListSkeleton({ day, view }: { day: string; view: View }) {
+/** Today is open and all other days are closed, as in the week. */
+export function WeekSkeleton({ day }: { day: string }) {
   const today = useProbablyToday();
-  const weeks = weeksOf(day, view, useWeekStart());
+  const days = weeksOf(day, "week", useWeekStart())[0] ?? [];
+  return (
+    <ScrollArea tabIndex={-1}>
+      {days.map((date) => (
+        <DaySkeleton key={date} day={date} today={today} open={date === today} />
+      ))}
+    </ScrollArea>
+  );
+}
+
+/** The month on a phone: a small month, and below it one day. */
+export function PhoneMonthSkeleton({ day }: { day: string }) {
+  const today = useProbablyToday();
+  const weeks = weeksOf(day, "month", useWeekStart());
   const month = day.slice(0, 7);
   return (
-    <div className="px-(--gutter) pb-(--gutter)">
-      {view === "month" && (
-        <div className="pt-2 pb-3 text-center">
-          <WeekdayLine days={weeks[0] ?? []} />
-          {weeks.map((days) => (
-            <div key={days[0]} className="flex h-11 items-center">
-              {days.map((date) => (
+    <ScrollArea tabIndex={-1}>
+      <div className="border-b px-(--gutter) pt-2 pb-3 text-center">
+        <WeekdayLine days={weeks[0] ?? []} />
+        {weeks.map((days) => (
+          <div key={days[0]} className="mt-0.5 flex h-11 items-center">
+            {days.map((date) => (
+              <span
+                key={date}
+                className={cn(
+                  "flex h-9 flex-1 items-center justify-center",
+                  !date.startsWith(month) && "text-muted-foreground",
+                )}
+              >
                 <span
-                  key={date}
                   className={cn(
-                    "flex h-9 flex-1 items-center justify-center",
-                    !date.startsWith(month) && "text-muted-foreground",
+                    "flex size-9 items-center justify-center rounded-full",
+                    date === today && "bg-primary text-primary-foreground",
                   )}
                 >
-                  <span
-                    className={cn(
-                      "flex size-9 items-center justify-center rounded-full",
-                      date === today && "bg-primary text-primary-foreground",
-                    )}
-                  >
-                    {parseDay(date).getDate()}
-                  </span>
+                  {parseDay(date).getDate()}
                 </span>
-              ))}
-            </div>
-          ))}
-        </div>
-      )}
-      {(view === "month" ? [day] : weeks.flat()).map((date, index) => (
-        <div key={date} className="border-b pb-3 last:border-b-0">
-          <div className={dayHeadClass}>
-            <DayName day={date} today={today} />
-          </div>
-          <Waiting className="grid gap-1">
-            {range(view === "month" ? 4 : 1 + (index % 2)).map((row) => (
-              <Skeleton key={row} className="h-10" />
+              </span>
             ))}
-          </Waiting>
-        </div>
-      ))}
-    </div>
+          </div>
+        ))}
+      </div>
+      <DaySkeleton day={day} today={today} open />
+    </ScrollArea>
   );
 }
 
@@ -1018,9 +1011,7 @@ export function CalendarScreenSkeleton() {
   const today = useProbablyToday();
   const weekStartsOn = useWeekStart();
   const side = storedSide.use();
-  const narrow = window.innerWidth < gridWidth;
-  const chosen = storedView.use() || (narrow ? "week" : "month");
-  const view: View = chosen === "week" ? "week" : "month";
+  const view: View = storedView.use() === "month" ? "month" : "week";
   const days = weeksOf(today, "week", weekStartsOn).flat();
   const [from = today, to = today] = view === "month" ? [today, today] : [days[0], days.at(-1)];
   return (
@@ -1055,23 +1046,31 @@ export function CalendarScreenSkeleton() {
         }
       />
       <div className="flex min-h-0 flex-1">
-        <div
-          className={cn(
-            "min-w-0 flex-1 overflow-hidden @max-xl:hidden",
-            calendarEnd(false),
-            side && "@4xl:[--end:0px]",
-          )}
-        >
-          {view === "month" ? <MonthSkeleton day={today} /> : <WeekSkeleton day={today} />}
-        </div>
+        {view === "week" ? (
+          <div className="flex min-w-0 flex-1 flex-col">
+            <WeekSkeleton day={today} />
+          </div>
+        ) : (
+          <>
+            <div
+              className={cn(
+                "min-w-0 flex-1 overflow-hidden @max-xl:hidden",
+                calendarEnd(false),
+                side && "@4xl:[--end:0px]",
+              )}
+            >
+              <MonthSkeleton day={today} />
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col @xl:hidden">
+              <PhoneMonthSkeleton day={today} />
+            </div>
+          </>
+        )}
         {side && (
           <div className={cn(calendarSideClass, "@max-4xl:hidden")}>
             <CalendarSideSkeleton />
           </div>
         )}
-        <div className="min-w-0 flex-1 overflow-hidden @xl:hidden">
-          <CalendarListSkeleton day={today} view={view} />
-        </div>
       </div>
     </>
   );

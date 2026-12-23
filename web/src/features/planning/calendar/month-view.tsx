@@ -1,9 +1,13 @@
 import { getISOWeek } from "date-fns";
+import { Check } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Issue, Release, Sprint } from "@/api/types";
 import { t } from "@/i18n";
-import { parseDay } from "@/lib/format";
+import { formatNumber, parseDay } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { fitBars, weekBars, weekHeights, weekRows, weekSprints } from "../calendar-model";
+import type { Work } from "../work";
+import { countText, WorkPopover } from "../work-parts";
 import {
   CreateHint,
   DayCell,
@@ -15,6 +19,7 @@ import {
 } from "./day-cell";
 import { DayNumber } from "./day-number";
 import { EntryBar } from "./entry";
+import { coarse } from "./layout";
 import { WeekdayNames } from "./weekday-names";
 
 /** The line of the number with that of a sprint below it, and a bar with the gap below it. */
@@ -26,13 +31,15 @@ const lowLine = 20;
 const spare = 6;
 /** The least height of a week, however full the others are: room for one bar and "+3 more". */
 const least = 82;
-const coarse = window.matchMedia("(pointer: coarse)").matches;
 
 interface MonthViewProps {
   weeks: string[][];
   /** 0 to 11. */
   month: number;
+  /** The open ones, which stand across their days. */
   issues: Issue[];
+  /** What was finished on a day is a number there. */
+  doneOn: (day: string) => Work[];
   sprints: Sprint[];
   releases: Release[];
   /** The issue that changed last stays in view. */
@@ -104,6 +111,7 @@ function Week({
   several,
   month,
   issues,
+  doneOn,
   sprints,
   releases,
   pinned,
@@ -163,7 +171,8 @@ function Week({
                   .map((release) => (
                     <ReleaseMark key={release.id} release={release} />
                   ))}
-                {context.onCreate && <CreateHint className="absolute top-2 right-2" />}
+                {context.onCreate && <CreateHint className="ml-auto" />}
+                <DoneNumber day={day} works={doneOn(day)} context={context} />
               </div>
             </DayCell>
           );
@@ -204,5 +213,27 @@ function Week({
         })}
       </div>
     </div>
+  );
+}
+
+/** How much was finished on a day, with the issues in a list. */
+function DoneNumber({ day, works, context }: { day: string; works: Work[]; context: DayContext }) {
+  if (works.length === 0) return null;
+  const label = countText("done", works);
+  return (
+    <WorkPopover title={longDay(day)} works={works} status={context.entries.status}>
+      <button
+        type="button"
+        aria-label={`${longDay(day)}: ${label}`}
+        className={cn(
+          "pointer-events-auto relative z-10 flex h-6 shrink-0 items-center gap-1 rounded-sm px-1 text-muted-foreground text-xs tabular-nums outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          !context.onCreate && "ml-auto",
+        )}
+      >
+        <Check aria-hidden="true" className="size-3 @min-[7rem]:hidden" />
+        <span className="@min-[7rem]:hidden">{formatNumber(works.length)}</span>
+        <span className="@max-[7rem]:hidden">{label}</span>
+      </button>
+    </WorkPopover>
   );
 }

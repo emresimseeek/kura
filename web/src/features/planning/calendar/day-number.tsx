@@ -35,19 +35,14 @@ export function DayNumber({
   );
 }
 
-/** The heading of a day in a list. */
-export const dayHeadClass = "flex h-11 min-w-0 items-center gap-1.5";
-
-export function DayName({ day, today }: { day: string; today: string }) {
+/** "Wed 23". The weekday has a width of its own, so that all numbers stand below each other. */
+export function DayName({ day, today }: { day: string; today: boolean }) {
   return (
-    <h3 className="flex min-w-0 items-center gap-1.5">
-      {/* A filled mark stands on the edge itself, other numbers with their text. */}
-      <span aria-hidden="true" className={cn(day !== today && "-ml-1")}>
-        <DayNumber day={day} today={day === today} large />
+    <span aria-hidden="true" className="flex shrink-0 items-center gap-1">
+      <span className={cn("w-8", !today && "text-muted-foreground")}>
+        {parseDay(day).toLocaleDateString(getLocale(), { weekday: "short" })}
       </span>
-      <span className={cn("truncate", day !== today && "text-muted-foreground")}>
-        {parseDay(day).toLocaleDateString(getLocale(), { weekday: "long" })}
-      </span>
-    </h3>
+      <DayNumber day={day} today={today} large />
+    </span>
   );
 }

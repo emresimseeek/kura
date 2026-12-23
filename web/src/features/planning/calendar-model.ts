@@ -1,5 +1,4 @@
 import type { Issue, Sprint } from "@/api/types";
-import { groupBy } from "./group";
 
 /** The first and last day of an issue, or null without dates. One date alone is one day. */
 export function daySpan(issue: Pick<Issue, "start_date" | "due_date">): [string, string] | null {
@@ -53,8 +52,8 @@ function pack<T>(items: { item: T; span: Span }[], days: string[]): (Piece & { i
 }
 
 /**
- * The issues of one week in rows: earlier first, then longer, then open before finished. The one
- * given as `top` comes before all others.
+ * The issues of one week in rows: earlier first, then longer. The one given as `top` comes before all
+ * others.
  */
 export function weekBars(issues: Issue[], days: string[], top?: string): Bar[] {
   const spans = issues.flatMap((issue) => {
@@ -66,37 +65,9 @@ export function weekBars(issues: Issue[], days: string[], top?: string): Bar[] {
       Number(b.item.id === top) - Number(a.item.id === top) ||
       a.span[0].localeCompare(b.span[0]) ||
       b.span[1].localeCompare(a.span[1]) ||
-      Number(a.item.resolved_at !== null) - Number(b.item.resolved_at !== null) ||
       a.item.number - b.item.number,
   );
   return pack(spans, days).map(({ item: issue, ...piece }) => ({ issue, ...piece }));
-}
-
-export interface PersonWeek {
-  /** Null for the issues that nobody has yet. */
-  id: string | null;
-  bars: Bar[];
-}
-
-/**
- * The week by person, whoever has the most first and the issues of nobody last. Null while the work
- * is that of one person or of nobody, because names would say the same in every row.
- */
-export function weekPeople(
-  issues: Issue[],
-  days: string[],
-  name: (id: string) => string,
-): PersonWeek[] | null {
-  const rows = [...groupBy(issues, (issue) => issue.assignee_id ?? "")]
-    .map(([id, own]) => ({ id: id || null, bars: weekBars(own, days) }))
-    .filter(({ bars }) => bars.length > 0);
-  if (rows.filter(({ id }) => id !== null).length < 2) return null;
-  return rows.sort(
-    (a, b) =>
-      Number(a.id === null) - Number(b.id === null) ||
-      b.bars.length - a.bars.length ||
-      name(a.id ?? "").localeCompare(name(b.id ?? "")),
-  );
 }
 
 /** The bars that fit into a number of rows, and for each day how many do not. */
@@ -172,9 +143,8 @@ export function weekSprints(sprints: Sprint[], days: string[]): SprintPiece[] {
   return pack(spans, days).map(({ item: sprint, ...piece }) => ({ sprint, ...piece }));
 }
 
-/** The day with an issue that is closest to a time without any: the next one, or the last before. */
-export function nearestDay(issues: Issue[], first: string, last: string): string | null {
-  const spans = issues.map(daySpan).filter((span) => span !== null);
+/** The day with work that is closest to a time without any: the next one, or the last before. */
+export function nearestDay(spans: Span[], first: string, last: string): string | null {
   const later = spans.map(([start]) => start).filter((day) => day > last);
   const earlier = spans.map(([, end]) => end).filter((day) => day < first);
   return later.sort()[0] ?? earlier.sort().at(-1) ?? null;

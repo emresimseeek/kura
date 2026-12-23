@@ -27,7 +27,7 @@ export interface DayContext {
   /** Undefined without write access. */
   onCreate: ((day: string) => void) | undefined;
   onKeyDown: (event: KeyboardEvent, day: string) => void;
-  /** The issues of a day. */
+  /** The issues of a day, the finished ones with those of other days that ended on it. */
   issuesOf: (day: string) => Issue[];
   entries: EntryContext;
 }
@@ -137,7 +137,16 @@ export function SprintLine({ piece, row }: { piece: SprintPiece; row: number }) 
   );
 }
 
-export function SprintMark({ sprint, className }: { sprint: Sprint; className?: string }) {
+export function SprintMark({
+  sprint,
+  short,
+  className,
+}: {
+  sprint: Sprint;
+  /** There is no room for the name. */
+  short?: boolean;
+  className?: string;
+}) {
   const workspace = useWorkspace();
   const project = useProject();
   const days =
@@ -152,7 +161,7 @@ export function SprintMark({ sprint, className }: { sprint: Sprint; className?: 
       className={cn(markClass, className)}
     >
       <IterationCw aria-hidden="true" className="size-3 shrink-0" />
-      <span className={markName}>{sprint.name}</span>
+      <span className={short ? "sr-only" : markName}>{sprint.name}</span>
     </Link>
   );
 }

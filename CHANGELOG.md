@@ -11,6 +11,18 @@ All notable changes are listed here. The format follows
 - API: every list of issues says since when an agent works on an issue and what it said last (`run_started_at`, `run_line`), why and since when
   an issue waits for a person and whether that is you (`waits_for`, `waits_since`, `waits_for_you`), and which epic it is below (`epic_id`).
 
+### Changed
+
+- The week of the calendar is seven lines, on a phone too. A closed day says what is in it and how much waits, runs, is late, planned or finished, and
+  opens in place. Today is open at first: what waits for you, then what runs and since when, then what is planned. Work over more than a week has
+  a line of its own, and so has what is late from before this week. Work of two to seven days stands on its due date, with its days behind the title.
+- Finished issues stand in the calendar on the day they were finished, no longer across the days they were planned for. In the week they are one
+  folded line with the numbers of each epic, and in the month a number on the day, whose list opens with a click.
+- An issue dropped on a day of the week is due that day and takes as long as before. The ends of an issue can be pulled in the month and the timeline;
+  in the week Shift and an arrow with Alt or Ctrl, or the button for the dates, do the same. Finished issues are not dragged any more.
+- The calendar begins with the week on every screen for whoever has not chosen yet, and with the list "No date" closed. Rows by person in the week are
+  gone: every issue names its person, and the filter shows the work of one.
+
 ### Fixed
 
 - Looking for silent agents no longer keeps others from saving. On SQLite, in a workspace with some 100,000 entries in its history and many silent

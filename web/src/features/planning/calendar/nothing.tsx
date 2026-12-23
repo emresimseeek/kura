@@ -6,11 +6,12 @@ import { cn } from "@/lib/utils";
 import type { View } from "./period";
 
 /**
- * Says why there is nothing to see. In a grid it lies above the days, which can still be used, and
- * in a list it comes first.
+ * Says why there is nothing to see. In a month it lies above the days, which can still be used, and
+ * lines have it below them.
  */
 export function Nothing({
   floating,
+  narrow,
   none,
   filtered,
   writable,
@@ -21,6 +22,8 @@ export function Nothing({
   onOpenList,
 }: {
   floating: boolean;
+  /** Too narrow to drag something onto a day. */
+  narrow: boolean;
   /** There is no issue with a date at all, not only none in these days. */
   none: boolean;
   filtered: boolean;
@@ -32,7 +35,6 @@ export function Nothing({
   /** Undefined when the list is open or empty. */
   onOpenList: (() => void) | undefined;
 }) {
-  if (!none && nearest === null) return null;
   let title = t(
     view === "month" ? "planning.calendar.nothingMonth" : "planning.calendar.nothingWeek",
   );
@@ -54,9 +56,9 @@ export function Nothing({
     text = t(
       !writable
         ? "planning.calendar.emptyRead"
-        : floating
-          ? "planning.calendar.emptyDescription"
-          : "planning.calendar.emptyList",
+        : narrow
+          ? "planning.calendar.emptyList"
+          : "planning.calendar.emptyDescription",
     );
     action = onOpenList && (
       <Button variant="outline" onClick={onOpenList}>
@@ -69,7 +71,8 @@ export function Nothing({
       className={
         floating
           ? "pointer-events-none absolute inset-x-0 bottom-6 z-20 flex justify-center px-6"
-          : "border-b px-(--gutter) py-4"
+          : // It begins where the names of the days do.
+            "px-(--gutter) py-6 @xl:pl-[calc(var(--gutter)+1.5rem)]"
       }
     >
       <div
