@@ -16,6 +16,8 @@ interface BarPlace {
   /** Pixels from the first day of the timeline. */
   left: number;
   width: number;
+  /** Too little of it is left in view for its text. */
+  cut: boolean;
 }
 
 export interface BarProps extends BarPlace {
@@ -42,6 +44,9 @@ const surfaceClass =
 const textClass =
   "sticky left-[calc(var(--names)+0.375rem)] flex h-full w-fit max-w-full items-center";
 
+/** A bar with less in view than this says nothing. A piece of a word would be left. */
+export const textRoom = 84;
+
 const inset = { top: barInset, bottom: barInset };
 
 /** The bar that a finger takes near one of its ends is resized, unless it is too short for that. */
@@ -54,6 +59,7 @@ export function Bar({
   dates,
   left,
   width,
+  cut,
   days,
   movable,
   dragged,
@@ -103,7 +109,7 @@ export function Bar({
           />
         )}
         {work.overdue && <span className="absolute inset-y-0 right-0 w-1 bg-(--tag-red)" />}
-        {width >= 84 && (
+        {width >= textRoom && !cut && (
           <span className={cn(textClass, "px-1.5")}>
             <span className="truncate tabular-nums">
               {t("planning.timeline.days", { count: days })}
@@ -137,6 +143,7 @@ export function NowBar({
   person,
   left,
   width,
+  cut,
 }: BarPlace & { work: Work; status: Status | undefined; person: Person | undefined }) {
   // What fits changes with the time.
   useMinute();
@@ -162,7 +169,7 @@ export function NowBar({
     >
       <span className="sr-only">{`${issue.key} ${issue.title}, `}</span>
       <span className={cn(statusSurface(issue), surfaceClass)}>
-        <span className={cn(textClass, "gap-2 pr-1.5 pl-1")}>
+        <span className={cn(textClass, "gap-2 pr-1.5 pl-1", cut && "invisible")}>
           {person && hasPicture && (
             <UserAvatar user={person} size="xs" decorative className={avatarOnStatus} />
           )}

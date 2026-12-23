@@ -26,6 +26,7 @@ import { cn } from "@/lib/utils";
 import type { DateChange } from "../dates-dialog";
 import { dateStep, type Mode, shifted } from "../timeline-model";
 import type { EpicWork } from "../work";
+import { textRoom } from "./bar";
 import { type BlockingLine, BlockingLines } from "./blocking-lines";
 import { DateBubble } from "./date-bubble";
 import { startDayDrag } from "./day-drag";
@@ -637,6 +638,7 @@ export function TimelineView({
                           suggested={mine && draft.mode === "set" && !draft.dropped}
                           scale={scale}
                           hidden={hiddenSide(row, at)}
+                          cut={at.left < time.left && at.right - time.left < textRoom}
                           actions={actions}
                         />
                       );

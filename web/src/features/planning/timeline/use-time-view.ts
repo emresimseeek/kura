@@ -79,10 +79,14 @@ export function useTimeView(options: Options) {
   /** Changes the zoom around a point, given from the left end of the days. */
   const zoomTo = (next: number, at?: number) => {
     const box = scroller.current;
-    if (!box) return onDayWidth(next);
+    if (!box || next === dayWidth) return onDayWidth(next);
     const todayAt = placeOf(today + 0.5) - box.scrollLeft;
-    const fixed = at ?? (todayAt >= 0 && todayAt <= width ? todayAt : width / 2);
-    held.current = { day: dayAt(box.scrollLeft + fixed), at: fixed };
+    const fixed = at ?? width / 2;
+    // Without a point the present stays in view, and all of it, as when the timeline opens.
+    held.current =
+      at === undefined && todayAt >= 0 && todayAt <= width
+        ? null
+        : { day: dayAt(box.scrollLeft + fixed), at: fixed };
     target.current = null;
     onDayWidth(next);
   };

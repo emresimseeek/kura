@@ -169,13 +169,15 @@ interface IssueLineProps extends RowProps {
   scale: TimeScale;
   /** The side on which the bar is out of view. */
   hidden: "left" | "right" | null;
+  /** Too little of it is left in view for its text. */
+  cut: boolean;
 }
 
 export const IssueLine = memo(function IssueLine(props: IssueLineProps) {
   const { row, index, count, top, status, left, right, span, suggested, scale } = props;
   const { hidden, writable, actions } = props;
   const { issue, work, bar } = row;
-  const place = { left, width: right - left };
+  const place = { left, width: right - left, cut: props.cut };
   return (
     <li
       data-index={index}
