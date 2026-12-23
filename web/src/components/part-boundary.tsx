@@ -69,9 +69,7 @@ function FailedDialog({
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent {...(missing && { "aria-describedby": undefined })}>
-        <DialogTitle className="pr-8">
-          {t(missing ? "common.update.ready" : "common.error.title")}
-        </DialogTitle>
+        <DialogTitle>{t(missing ? "common.update.ready" : "common.error.title")}</DialogTitle>
         {!missing && <DialogDescription>{errorMessage(error)}</DialogDescription>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>

@@ -71,7 +71,7 @@ function AddIssues({ release, onClose }: { release: Release; onClose: () => void
   return (
     <form onSubmit={submit} className="contents">
       <DialogHeader>
-        <DialogTitle className="truncate pr-8">
+        <DialogTitle className="truncate">
           {t("planning.release.addTo", { name: release.name })}
         </DialogTitle>
       </DialogHeader>

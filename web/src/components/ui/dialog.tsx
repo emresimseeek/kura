@@ -147,11 +147,12 @@ function DialogFooter({
   );
 }
 
+/** Its first line leaves room for the button that closes the dialog. */
 function DialogTitle({ className, ...props }: React.ComponentProps<typeof DialogPrimitive.Title>) {
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
-      className={cn("text-sm font-semibold", className)}
+      className={cn("pr-8 text-sm font-semibold", className)}
       {...props}
     />
   );

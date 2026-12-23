@@ -261,7 +261,7 @@ function CompletePage({ refused, ...props }: PartProps<"page">) {
 function Head({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <DialogHeader>
-      <DialogTitle className="pr-8">{title}</DialogTitle>
+      <DialogTitle>{title}</DialogTitle>
       <DialogDescription asChild>
         <div className="grid gap-1">{children}</div>
       </DialogDescription>
