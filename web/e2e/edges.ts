@@ -11,7 +11,10 @@ export function findOffEdges(): string[] {
   const tolerance = 1;
   /** A smaller distance is a mistake, a larger one an indentation or free space. */
   const near = 20;
-  /** Things side by side have less between them. The texts of two buttons without border have 22. */
+  /**
+   * Things side by side have no more than this between them. The texts of two buttons without border
+   * have 22, and the text of a checkbox begins 24 inside: 16 for the box and 8 beside it.
+   */
   const apart = 24;
   /** Content and the open issue are areas of their own, each with the gutter that fits its width. */
   function gutterOf(element: Element): number {
@@ -165,7 +168,7 @@ export function findOffEdges(): string[] {
       const before = Math.max(left, ...line.filter((item) => item !== last).map((i) => i.right));
       const loose =
         last.wrapped ||
-        ((last.ragged || line.every((item) => item.button)) && last.left - before < apart);
+        ((last.ragged || line.every((item) => item.button)) && last.left - before <= apart);
       const short = end < -tolerance && end > -near && !loose;
       if (!last.cutRight && (end > tolerance || short)) {
         problems.push(`right ${end.toFixed(1)}: ${last.name}`);
