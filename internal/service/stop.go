@@ -268,7 +268,7 @@ func (is Issue) goesOn(a Actor) error {
 	if deref(is.AgentState) != agentStopped || !a.forAgent && (a.UserID == "" || a.KeyID == "" && a.Kind != "agent") {
 		return nil
 	}
-	return fail(http.StatusConflict, "held", "A person stopped the agent that has "+is.Key+". Only a person can let it go on, in the web app")
+	return fail(http.StatusConflict, "held", "The work on "+is.Key+" was stopped. Only a person can let it go on, in the web app")
 }
 
 // onlyHandover reports whether in changes nothing and leaves a handover note.
