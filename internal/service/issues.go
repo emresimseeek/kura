@@ -68,6 +68,8 @@ type Issue struct {
 	StandardMissing  StandardGaps   `db:"standard_missing" json:"standard_missing" doc:"What the standard of the type asks for and the issue lacks"`
 	// Started says that this change began the work, which set the start date.
 	Started bool `db:"-" json:"-"`
+	// AgentRests says that the agent has the issue, which waits for a person. See shown.
+	AgentRests bool `db:"agent_rests" json:"-"`
 }
 
 type IssueDetail struct {
@@ -126,8 +128,21 @@ const parentColumn = `CASE WHEN i.deleted_at IS NULL AND EXISTS (SELECT 1 FROM i
 const partColumns = `(SELECT COALESCE(string_agg(il.label_id, ','), '') FROM issue_labels il WHERE il.issue_id = i.id) AS labels_raw,
 	(SELECT COALESCE(string_agg('"' || v.field_id || '":' || v.value, ','), '') FROM custom_field_values v WHERE v.issue_id = i.id) AS fields_raw`
 
+// agentRests holds for an issue that waits for a person while its agent worked last.
+// Its state stays stored, so that the agent goes on where it was when the issue leaves
+// that status, but nobody is told that it works or is quiet meanwhile.
+const agentRests = `(COALESCE(i.agent_state, '') IN ('working', 'quiet') AND EXISTS (SELECT 1 FROM statuses w WHERE w.id = i.status_id AND w.waits_for_person))`
+
+// shown is the issue as an answer has it. The rules need the state that is stored.
+func (is Issue) shown() Issue {
+	if is.AgentRests {
+		is.AgentState = nil
+	}
+	return is
+}
+
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.title,
-	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, i.rank, i.revision,
+	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, ` + agentRests + ` AS agent_rests, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,
@@ -140,13 +155,14 @@ const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS 
 	EXISTS (SELECT 1 FROM issue_links l JOIN issues b ON b.id = l.source_id
 		WHERE l.target_id = i.id AND l.kind = 'blocks' AND b.resolved_at IS NULL AND b.deleted_at IS NULL) AS blocked`
 
-// selectIssues runs rest after "FROM issues i JOIN projects p". It does not
+// selectIssues runs rest after "FROM issues i JOIN projects p", for an answer. It does not
 // check access. Before an answer, checkBlocked has to look at the result.
 func selectIssues(ctx context.Context, q *store.Q, rest string, args ...any) ([]Issue, error) {
 	out := []Issue{}
 	err := q.Select(ctx, &out, `SELECT `+issueColumns+` FROM issues i JOIN projects p ON p.id = i.project_id `+rest, args...)
 	for i := range out {
 		out[i].decode()
+		out[i] = out[i].shown()
 	}
 	return out, err
 }
@@ -200,7 +216,7 @@ func (s *Service) shownIssue(ctx context.Context, q *store.Q, a Actor, id string
 	if err != nil {
 		return is, err
 	}
-	one := []Issue{is}
+	one := []Issue{is.shown()}
 	err = s.checkBlocked(ctx, q, a, one)
 	return one[0], err
 }
@@ -705,13 +721,13 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 		}},
 		{in.AgentState, func(alt *filter, values []string) error {
 			if slices.Contains(values, "none") {
-				alt.add("i.agent_state IS NULL")
+				alt.add("i.agent_state IS NULL OR " + agentRests)
 				values = slices.DeleteFunc(slices.Clone(values), func(v string) bool { return v == "none" })
 			}
 			if len(values) == 0 {
 				return nil
 			}
-			return known("state of an agent", "i.agent_state", agentStates...)(alt, values)
+			return known("state of an agent", "CASE WHEN "+agentRests+" THEN NULL ELSE i.agent_state END", agentStates...)(alt, values)
 		}},
 	} {
 		if err := f.choice(c.values, c.build); err != nil {

@@ -844,6 +844,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   project when no person reported it. The next sign makes it `working` again without a word.
   `waiting` stays until the question is answered or taken back, and the time without a sign starts anew then. So it does when
   the issue leaves a status that waits for a person, or a status of the project loses that mark.
+  While an issue has such a status, `agent_state` is null in place of `working` and `quiet`, also in the filter. The agent
+  keeps the issue, and its state is back when the issue leaves that status, whoever moves it.
 - An agent that needs a decision asks one question on the issue it has, with two to four ready answers
   (`options`, 200 characters each), up to 1,000 characters for the question and 4,000 for the `explanation`, both in Markdown.
   Its state becomes `waiting`, `agent.asked` is written, and those hear of it who are told about a quiet

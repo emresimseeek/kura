@@ -60,6 +60,8 @@ All notable changes are listed here. The format follows
 - The outline of a page leads to the right heading when a quote or a list above it has headings too, and it leaves out
   lines that only look like headings.
 - Ticking a checkbox changes nothing but this box, however the list is written.
+- An agent that hands in its work no longer shows as "Working" while the issue waits for a person. When you send the
+  issue back, or the agent goes on with it, that shows again.
 
 ## [1.6.0] - 2026-12-23
 

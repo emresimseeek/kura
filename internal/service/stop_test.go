@@ -78,7 +78,10 @@ func TestWritesOfStoppedAgent(t *testing.T) {
 			for _, op := range ops {
 				before := e.count(`SELECT COUNT(*) FROM events`)
 				err := op.run(ctx, a)
-				if op.need == canRead {
+				if op.need == canRead && op.person {
+					// Such as a reminder, which changes nothing for anybody else.
+					e.refused(err, "session_required")
+				} else if op.need == canRead {
 					e.ok(err)
 				} else if codeOf(err) != "stopped" && (err != nil || !slices.Contains(hides, op.name)) || e.count(`SELECT COUNT(*) FROM events`) != before {
 					t.Errorf("%s: %s answered %v", who, op.name, err)

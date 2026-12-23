@@ -169,3 +169,48 @@ func TestRunIsSeen(t *testing.T) {
 		}
 	})
 }
+
+// Nothing says that an agent works, or is quiet, while its issue waits for a person.
+func TestAgentRestsWhileAPersonLooks(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		review := must(e.UpdateStatus(ctx, e.owner, e.p.status("In Review"), StatusInput{WaitsForPerson: ptr(true)}))(t).ID
+		progress := e.p.status("In Progress")
+		is := e.issue("Checked by a person", IssueInput{})
+		// The state in the answer, in a list and in the filters.
+		shows := func(when string, answer IssueDetail, want string) {
+			t.Helper()
+			list := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{AgentState: []string{firstNonEmpty(want, "none")}}))(t)
+			other := must(e.Issues(ctx, e.owner, e.ws.ID, IssueFilter{AgentState: []string{"!" + firstNonEmpty(want, "none")}}))(t)
+			if got := deref(answer.AgentState); got != want || deref(e.load(is.ID).AgentState) != want || len(list.Items) != 1 || len(other.Items) != 0 {
+				t.Errorf("%s: the answer has %q and the issue %q, want %q; found %d, and %d by the opposite", when, got, deref(e.load(is.ID).AgentState), want, len(list.Items), len(other.Items))
+			} else if deref(list.Items[0].AgentState) != want {
+				t.Errorf("%s: the list has %q, want %q", when, deref(list.Items[0].AgentState), want)
+			}
+		}
+		set := func(a Actor, status string) IssueDetail {
+			t.Helper()
+			return must(e.UpdateIssue(ctx, a, is.ID, IssueInput{StatusID: &status}))(t)
+		}
+		shows("taken", must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t).Issue, agentWorking)
+		shows("handed in", set(bot, review), "")
+		must(e.AddComment(ctx, bot, is.ID, "", "One more word", ""))(t)
+		shows("after a comment of the agent", e.load(is.ID), "")
+		shows("sent back", set(e.owner, progress), agentWorking)
+		set(bot, review)
+		c := must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		if shows("claimed once more", c.Issue, ""); c.AlreadyHeld == nil {
+			t.Error("the agent had the issue all the time")
+		}
+		shows("taken up again", set(bot, progress), agentWorking)
+		e.sql(`UPDATE issues SET agent_state = 'quiet'`)
+		shows("quiet, and moved by a person", set(e.owner, review), "")
+		// A stop holds there too, also when all work is stopped.
+		if n := must(e.PauseAgent(ctx, e.owner, bot.UserID))(t).Issues; n != 1 {
+			t.Errorf("stopped on %d issues", n)
+		}
+		shows("stopped", e.load(is.ID), agentStopped)
+		shows("stopped and sent back", set(e.owner, progress), agentStopped)
+	})
+}

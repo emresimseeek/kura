@@ -406,6 +406,8 @@ The settings of a project say after how long that is: 30 minutes, 1 hour (at fir
 There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long. After a time in which the server was
 off, an agent first has that time once more to call.
 An agent that waits for an answer is not quiet, and neither is one whose issue has a status that waits for a person.
+Such an issue does not say that the agent works either. That comes back when you send it back, or when the agent goes on and
+gives it a status in progress.
 
 ### Stop an agent
 

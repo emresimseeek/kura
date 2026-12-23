@@ -111,6 +111,7 @@ came back in or from another workspace. With `dates` `on`, `dates_since` counts 
 - `standard_missing` is the JSON list `[{kind, name}]` of docs/api.md, or null when nothing is
   missing or nothing is asked for, so that a partial index finds incomplete issues. It is for
   showing and filtering; checks compute it again.
+- `agent_state` stays `working` or `quiet` while the status waits for a person. Answers show none then.
 - `agent_state_at` is when the state began, and `agent_seen_at` when the agent last did something with the
   issue. Null there means unknown and never counts as quiet. `claimed_at` and `claimed_key_id` say since
   when an agent holds the issue and with which key; the key can be gone.

@@ -108,8 +108,11 @@ func TestStatusThatWaits(t *testing.T) {
 		e.sql(`UPDATE issues SET agent_seen_at = 1 WHERE id = ?`, is.ID)
 		at := time.Now()
 		e.ok(e.MarkQuietAgents(ctx, at.Add(24*time.Hour)))
-		if got := e.state(is.ID); got != agentWorking {
+		if got := e.state(is.ID); got != "" {
 			t.Errorf("while a person looks at it the agent is %s", got)
+		}
+		if e.count(`SELECT COUNT(*) FROM issues WHERE id = ? AND agent_state = ?`, is.ID, agentWorking) != 1 {
+			t.Error("while a person looks at it the agent became quiet")
 		}
 		// Back at work it has the whole time again.
 		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: ptr(e.p.status("In Progress"))}))(t)
