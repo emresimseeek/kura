@@ -26,6 +26,7 @@ import {
   splitWidth,
   userLink,
 } from "./references";
+import { columnAttributes, watchTable } from "./table-box";
 import { isIssueList, type LiveIssues, mostLiveIssues } from "./types";
 import { isPlainClick, useFollow } from "./use-follow";
 import "./content.css";
@@ -179,28 +180,53 @@ function renderBlock(block: Block): ReactNode {
     }
     case "table": {
       const [header = [], ...rows] = block.rows;
-      const cells = (row: Inline[][], tag: "th" | "td") =>
+      const heads = header.map((cell, i) => {
+        const lines = block.rows.map((row) => longestLine(row[i] ?? []));
+        const { chars, ...long } = columnAttributes(Math.max(...lines)) ?? {};
+        const style = { textAlign: block.align[i] ?? undefined, "--chars": chars };
+        return createElement("th", { ...long, style }, <p>{renderInline(cell)}</p>);
+      });
+      const cells = (row: Inline[][]) =>
         inOrder(
           row.map((cell, i) =>
             createElement(
-              tag,
+              "td",
               { style: { textAlign: block.align[i] ?? undefined } },
               <p>{renderInline(cell)}</p>,
             ),
           ),
         );
       return (
-        <div className="tableWrapper">
-          <table>
-            <thead>
-              <tr>{cells(header, "th")}</tr>
-            </thead>
-            <tbody>{inOrder(rows.map((row) => createElement("tr", null, cells(row, "td"))))}</tbody>
-          </table>
+        <div className="table-box" ref={(box) => (box ? watchTable(box) : undefined)}>
+          <div className="tableWrapper">
+            <table>
+              <thead>
+                <tr>{inOrder(heads)}</tr>
+              </thead>
+              <tbody>{inOrder(rows.map((row) => createElement("tr", null, cells(row))))}</tbody>
+            </table>
+          </div>
+          <div className="table-bar" aria-hidden="true" tabIndex={-1}>
+            <div />
+          </div>
         </div>
       );
     }
   }
+}
+
+/** How many characters the longest line of a cell has. */
+function longestLine(nodes: Inline[]): number {
+  let longest = 0;
+  let length = 0;
+  const visit = (node: Inline) => {
+    if (node.type === "break") length = 0;
+    else if ("children" in node) node.children.forEach(visit);
+    else length += "text" in node ? node.text.length : 1;
+    longest = Math.max(longest, length);
+  };
+  nodes.forEach(visit);
+  return longest;
 }
 
 function IssueList({ block }: { block: Block & { type: "code" } }) {

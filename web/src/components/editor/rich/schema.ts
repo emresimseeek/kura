@@ -10,7 +10,6 @@ import {
 } from "@tiptap/core";
 import { Image } from "@tiptap/extension-image";
 import { BulletList, ListItem, OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
-import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
 import { Placeholder, Selection } from "@tiptap/extensions";
 import StarterKit from "@tiptap/starter-kit";
 import { t } from "@/i18n";
@@ -20,6 +19,7 @@ import { CodeBlock } from "./code-block";
 import { Comments } from "./comments";
 import { folds } from "./fold";
 import { pictureView } from "./picture";
+import { tables } from "./table";
 
 /** Kept with the node to write it back the way it was, but not part of the HTML. */
 const kept = <Value>(value: Value) => ({ default: value, rendered: false });
@@ -252,9 +252,6 @@ const Task = TaskItem.extend({
   },
 });
 
-/** Cells hold lines of text, which is all a Markdown table can. */
-const cellContent = { content: "paragraph+" };
-
 /** Every kind of content the editor knows. The names match those in to-doc and to-markdown. */
 export function contentExtensions(placeholder: () => string): Extensions {
   return [
@@ -304,10 +301,7 @@ export function contentExtensions(placeholder: () => string): Extensions {
         checkboxLabel: (_node, checked) => t(checked ? "editor.taskDone" : "editor.taskOpen"),
       },
     }),
-    Table.configure({ cellMinWidth: 80, renderWrapper: true }),
-    TableRow,
-    TableHeader.extend(cellContent),
-    TableCell.extend(cellContent),
+    ...tables,
     Picture.configure({ inline: true }),
     CodeBlock,
     Placeholder.configure({ placeholder }),

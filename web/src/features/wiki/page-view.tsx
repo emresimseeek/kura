@@ -182,7 +182,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
         side={headings.length > 0 && <Outline headings={headings} onJump={links.jumpTo} />}
       >
         {/* One block, so that the line with the save button can stay in view down to its end. */}
-        <div className="min-w-0 has-data-pinned:[--pinned:4.5rem]">
+        <div className="min-w-0 [--covered:0px] has-data-pinned:[--covered:3.0625rem] has-data-pinned:[--pinned:4.5rem]">
           {trashed && (
             <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
               {wiki.canManage && (
@@ -256,7 +256,8 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
           </div>
           {!editable && draft.dirty && <LostText value={draft.mine} />}
 
-          <div ref={content}>
+          {/* Tables may use the free room at the right, and their heads stay below the line above. */}
+          <div ref={content} className="[--beyond:var(--beside)] [--table-top:var(--covered)]">
             {editable ? (
               <Editor
                 key={draft.editorKey}
@@ -362,6 +363,10 @@ interface StatusLineProps {
   editable: boolean;
 }
 
+/** It covers what scrolls below it, also a table that is wider than the text. */
+const pinnedLineClass =
+  "sticky top-0 z-10 border-border bg-background after:absolute after:top-0 after:-bottom-px after:left-full after:bg-background group-has-data-beyond/split:after:w-(--beside)";
+
 /**
  * Who changed the page last. While something is not saved, the same line says so, holds the buttons
  * for it and stays in view.
@@ -379,7 +384,7 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
   return (
     <div
       data-pinned={pinned || undefined}
-      className={cn(statusLineClass, pinned && "sticky top-0 z-10 border-border bg-background")}
+      className={cn(statusLineClass, pinned && pinnedLineClass)}
     >
       <div className={cn(statusTextClass, !changed && statusWrapClass)}>
         {!changed && (

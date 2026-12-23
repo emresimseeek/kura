@@ -53,6 +53,7 @@ export const editor: Translation<typeof english> = {
   pagesHint: "Sayfa aramak için yaz",
 
   tableTools: "Tablo",
+  tableScrolls: "Yana kaydırılan tablo",
   tableDelete: "Tabloyu sil",
   row: "Satır",
   rowAbove: "Üste satır ekle",

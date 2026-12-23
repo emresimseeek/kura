@@ -50,6 +50,7 @@ export const editor = {
   pagesHint: "Type to search for pages",
 
   tableTools: "Table",
+  tableScrolls: "Table that scrolls sideways",
   tableDelete: "Delete table",
   row: "Row",
   rowAbove: "Add row above",

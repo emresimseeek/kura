@@ -1,5 +1,18 @@
 /* The look of Markdown, the same while reading and while editing. */
 
+/* Worked out once for a table. In thousands of cells the browser would need a second for 40cqw. */
+@property --cell-least {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --cell-first {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
 @layer components {
   /* Spacing between blocks, at every depth. The rules below are more specific. */
   :where(.rich-text, .rich-text :is(blockquote, li, li > div, [data-type="detailsContent"]))
@@ -153,6 +166,166 @@
 
     & ol {
       list-style: decimal;
+    }
+
+    /*
+     * A table is as wide as what is in it and begins where the text does. Where a page has free room
+     * beside its text it says so with --beyond, and a table may reach that far over the text at the
+     * right. 100% leaves out how far a list or a quote around it is indented. What does not fit
+     * scrolls in the box. table-box.ts says which it is: data-fits or data-scrolls, and data-more
+     * while there is something at the right.
+     */
+    & .table-box {
+      position: relative;
+      width: max-content;
+      max-width: calc(100% + var(--beyond, 0px));
+    }
+
+    & .tableWrapper {
+      overflow-x: auto;
+      /* The bar below does it. */
+      scrollbar-width: none;
+    }
+
+    & table {
+      /* Not collapsed: the lines of such a table would not come along with cells that stay. */
+      border-spacing: 0;
+      border-collapse: separate;
+      font-size: 0.8125rem;
+      /* Numbers below each other stay in line, in every font. */
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: break-word;
+      /* A text wraps at about 45 characters. With little room it goes down to about 22. */
+      --cell-text: 24em;
+      --cell-least: min(9rem, 40cqw);
+      /* The first column leaves room for the others, because it stays while they scroll. */
+      --cell-first: min(24em, 40cqw);
+    }
+
+    & :is(th, td) {
+      position: relative;
+      min-width: 5rem;
+      padding: 0.375rem 0.625rem;
+      border: 0 solid var(--border);
+      border-width: 0 1px 1px 0;
+      text-align: left;
+      vertical-align: top;
+
+      &:first-child {
+        border-left-width: 1px;
+      }
+
+      /*
+       * A short text is never broken: the column is at least as wide as all of it, up to the least
+       * width of a long one. The browser leaves out a share of the column when it asks how wide the
+       * column has to be, so min-width only makes the text as wide as its column afterwards.
+       */
+      & > p {
+        width: max-content;
+        min-width: 100%;
+        max-width: var(--cell-least);
+      }
+
+      /* A picture has the width that somebody gave it. */
+      & > p:has(img) {
+        width: auto;
+        min-width: 0;
+        max-width: none;
+      }
+
+      /* A word of code and a key with its title are not broken either. */
+      & > p:has(code, .issue-chip):not(:has(img)) {
+        width: auto;
+        min-width: 0;
+        max-width: var(--cell-text);
+      }
+
+      &:first-child > p:has(code, .issue-chip):not(:has(img)) {
+        max-width: var(--cell-first);
+      }
+    }
+
+    & :is(thead, tbody:first-child) > tr:first-child > :is(th, td) {
+      border-top-width: 1px;
+    }
+
+    /* The head of a column with a long text asks for the room, --chars is how long that is. */
+    & [data-long] {
+      width: min(var(--chars) * 0.56em, var(--cell-text));
+      min-width: calc(var(--cell-least) + 1.25rem);
+
+      &:first-child {
+        width: min(var(--chars) * 0.56em, var(--cell-first));
+      }
+    }
+
+    & th {
+      background: color-mix(in oklab, var(--muted) 60%, var(--background));
+      font-weight: 600;
+    }
+
+    /* All of it is there: its head stays while the page scrolls, where the page says how far down. */
+    & .table-box[data-fits] {
+      & > .tableWrapper {
+        overflow: visible;
+      }
+
+      & th {
+        position: sticky;
+        top: var(--table-top, auto);
+        z-index: 2;
+      }
+    }
+
+    & .table-box[data-scrolls] {
+      & :is(td, th):first-child {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+      }
+
+      & td:first-child {
+        background: var(--background);
+      }
+    }
+
+    /* The table fades where it goes on. */
+    & .table-box[data-more]::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0.75rem;
+      width: 2rem;
+      z-index: 3;
+      background: linear-gradient(to right, transparent, var(--background));
+      pointer-events: none;
+    }
+
+    /* The scroll bar stands below the table, or at the end of the screen while the table goes on. */
+    & .table-bar {
+      display: none;
+      position: sticky;
+      bottom: 0;
+      z-index: 4;
+      height: 0.75rem;
+      overflow: auto hidden;
+      background: var(--background);
+
+      & > div {
+        height: 1px;
+      }
+    }
+
+    & .table-box[data-scrolls] > .table-bar {
+      display: block;
+    }
+
+    @media print {
+      & .table-bar,
+      & .table-box::after {
+        display: none;
+      }
     }
 
     & li + li {
@@ -511,32 +684,6 @@
       font-weight: 600;
     }
 
-    & .tableWrapper {
-      overflow-x: auto;
-    }
-
-    & table {
-      border-collapse: collapse;
-      font-size: 0.8125rem;
-      /* Numbers below each other stay in line, in every font. */
-      font-variant-numeric: tabular-nums;
-      overflow-wrap: break-word;
-    }
-
-    & :is(th, td) {
-      position: relative;
-      min-width: 5rem;
-      padding: 0.375rem 0.625rem;
-      border: 1px solid var(--border);
-      text-align: left;
-      vertical-align: top;
-    }
-
-    & th {
-      background: color-mix(in oklab, var(--muted) 60%, transparent);
-      font-weight: 600;
-    }
-
     & img {
       display: inline-block;
       max-width: 100%;
@@ -741,6 +888,10 @@
 
       &[data-category="done"]::after {
         color: var(--muted-foreground);
+      }
+
+      table &[data-title]::after {
+        max-width: 10rem;
       }
     }
 
