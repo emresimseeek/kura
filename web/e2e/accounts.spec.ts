@@ -33,6 +33,9 @@ test("an invited viewer reads everything and changes nothing", async ({ page, ap
   await guest.goto(`/w/${slug}/p/${project.key}/board`);
   await expect(guest.getByRole("link", { name: /Order more filters/ })).toBeVisible();
   await expect(guest.getByRole("button", { name: /New issue/ })).toHaveCount(0);
+  await guest.getByRole("button", { name: "Close sidebar" }).click();
+  await expect(guest.getByRole("button", { name: "Open sidebar" })).toBeVisible();
+  await expect(guest.getByRole("button", { name: /New issue/ })).toHaveCount(0);
   await guest.keyboard.press("c");
   await expect(guest.getByRole("dialog")).toHaveCount(0);
 

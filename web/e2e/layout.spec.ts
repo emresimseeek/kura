@@ -71,3 +71,33 @@ for (const width of [1440, 375]) {
     await expect.poll(past).toBeLessThanOrEqual(0);
   });
 }
+
+test("one button for a new issue, wherever the sidebar is", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const project = await api.createProject();
+  await page.goto(`/w/${slug}/p/${project.key}/board`);
+  await expect(page.getByRole("heading", { level: 1, name: "Board" })).toBeVisible();
+  await loaded(page);
+  const button = page.getByRole("button", { name: "New issue", exact: true });
+  const bar = page.getByRole("banner");
+  await expect(button).toHaveCount(1);
+  await expect(bar.getByRole("button", { name: "New issue", exact: true })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Close sidebar" }).click();
+  await expect(page.getByRole("button", { name: "Open sidebar" })).toBeVisible();
+  await expect(button).toHaveCount(1);
+  await button.click();
+  await expect(page.getByRole("dialog", { name: "New issue" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // The sidebar of a phone lies over the bar, whether the one of the desktop is open or not.
+  await page.getByRole("button", { name: "Open sidebar" }).click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(button).toHaveCount(1);
+  await page.getByRole("button", { name: "Open sidebar" }).click();
+  await expect(page.getByRole("dialog", { name: "Main navigation" })).toBeVisible();
+  await expect(button).toHaveCount(1);
+});
