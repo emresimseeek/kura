@@ -34,9 +34,12 @@ func unknown(what string) error { return fmt.Errorf("%w (%s)", ErrUnknown, what)
 
 var errNoRecord = errors.New("the program names no record of this session")
 
+var errRoomFull = errors.New("read budget reached")
+
 // readers has a program by what it is called on the command line. Each takes standard input
 // and, where the program needs it, the ID of the session.
 var readers = map[string]func(ctx context.Context, in io.Reader, id string) (session, error){
+	"antigravity": antigravity,
 	"claude-code": fromHook(claudeCode),
 	"codex":       fromHook(codex),
 	"gemini-cli":  fromHook(geminiCLI),
@@ -117,7 +120,9 @@ func lines(ctx context.Context, path string, room *int64, fn func(line []byte) e
 			return err
 		}
 		line, err := wholeLine(r, room)
-		if errors.Is(err, io.EOF) {
+		if errors.Is(err, errRoomFull) {
+			return fmt.Errorf("the record of this session is larger than %d MiB", maxRecord>>20)
+		} else if errors.Is(err, io.EOF) {
 			return nil
 		} else if err != nil {
 			return err
@@ -136,7 +141,7 @@ func wholeLine(r *bufio.Reader, room *int64) ([]byte, error) {
 	for {
 		part, err := r.ReadSlice('\n')
 		if *room -= int64(len(part)); *room < 0 {
-			return nil, fmt.Errorf("the record of this session is larger than %d MiB", maxRecord>>20)
+			return nil, errRoomFull
 		}
 		switch {
 		case errors.Is(err, bufio.ErrBufferFull):

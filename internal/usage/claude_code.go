@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -22,20 +23,27 @@ import (
 //     line of type api-request with that ID.
 //   - The result of a tool stands in a line of type user.
 func claudeCode(ctx context.Context, h hook, room *int64) (session, error) {
-	main, err := claudeRecord(ctx, h.Transcript, room)
+	main, stopped, err := claudeRecord(ctx, h.Transcript, room)
 	if err != nil {
 		return session{}, err
 	}
 	out := session{id: h.Session, records: []*record{main}}
+	if stopped {
+		return out, nil
+	}
 	helpers := filepath.Join(strings.TrimSuffix(h.Transcript, ".jsonl"), "subagents")
 	err = filepath.WalkDir(helpers, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "agent-") || filepath.Ext(path) != ".jsonl" {
 			return err
 		}
-		r, err := claudeRecord(ctx, path, room)
+		if stopped {
+			return fs.SkipAll
+		}
+		r, stop, err := claudeRecord(ctx, path, room)
 		if err != nil {
 			return err
 		}
+		stopped = stop
 		r.helper, r.within = true, main
 		out.records = append(out.records, r)
 		return nil
@@ -72,18 +80,34 @@ type claudeBlock struct {
 	Content   json.RawMessage `json:"content"`
 }
 
-func claudeRecord(ctx context.Context, path string, room *int64) (*record, error) {
-	out := &record{}
-	// requests are those that this session made, refs the one of each answer in out.events.
-	requests, refs := map[string]bool{}, map[int]string{}
-	answers, tools := map[string]int{}, map[string]string{}
-	err := lines(ctx, path, room, func(raw []byte) error {
+type claudeState struct {
+	Began    time.Time         `json:"began,omitzero"`
+	Events   []cachedEvent     `json:"events,omitempty"`
+	Requests map[string]bool   `json:"requests,omitempty"`
+	Refs     map[int]string    `json:"refs,omitempty"`
+	Answers  map[string]int    `json:"answers,omitempty"`
+	Tools    map[string]string `json:"tools,omitempty"`
+}
+
+func (s *claudeState) reset() {
+	*s = claudeState{
+		Requests: map[string]bool{},
+		Refs:     map[int]string{},
+		Answers:  map[string]int{},
+		Tools:    map[string]string{},
+	}
+}
+
+func claudeRecord(ctx context.Context, path string, room *int64) (*record, bool, error) {
+	var st claudeState
+	st.reset()
+	stopped, err := readCached(ctx, "claude-code", path, room, &st, st.reset, func(raw []byte) error {
 		var l claudeLine
 		if err := decode(raw, &l, "a line that is no JSON"); err != nil {
 			return err
 		}
 		if l.Type == "api-request" {
-			requests[l.ID] = true
+			st.Requests[l.ID] = true
 		}
 		if l.Type != "assistant" && l.Type != "user" {
 			return nil
@@ -92,8 +116,8 @@ func claudeRecord(ctx context.Context, path string, room *int64) (*record, error
 		if err != nil {
 			return err
 		}
-		if out.began.IsZero() {
-			out.began = at
+		if st.Began.IsZero() {
+			st.Began = at
 		}
 		var m claudeMessage
 		if err := decode(l.Message, &m, "a message"); err != nil {
@@ -102,12 +126,13 @@ func claudeRecord(ctx context.Context, path string, room *int64) (*record, error
 		blocks := textBlocks(m.Content)
 		if l.Type == "user" {
 			for _, b := range blocks {
-				name := tools[b.ToolUseID]
+				name := st.Tools[b.ToolUseID]
 				if b.Type != "tool_result" || !strings.HasPrefix(name, "mcp__") {
 					continue
 				}
 				if s := heard(name, l.result(b, len(blocks))); s != nil {
-					out.events = append(out.events, event{at: at, said: s})
+					ev := event{at: at, said: s}
+					st.Events = append(st.Events, ev.toCached())
 				}
 			}
 			return nil
@@ -118,7 +143,7 @@ func claudeRecord(ctx context.Context, path string, room *int64) (*record, error
 		}
 		for _, b := range blocks {
 			if b.Type == "tool_use" {
-				tools[b.ID] = b.Name
+				st.Tools[b.ID] = b.Name
 			}
 		}
 		if m.ID == "" || m.Model == "" || l.RequestRef == "" || blocks == nil {
@@ -130,22 +155,23 @@ func claudeRecord(ctx context.Context, path string, room *int64) (*record, error
 		if r.err != nil {
 			return r.err
 		}
-		if i, ok := answers[m.ID]; ok {
-			t := &out.events[i].answer.Tokens
+		if i, ok := st.Answers[m.ID]; ok {
+			t := &st.Events[i].Answer.Tokens
 			*t = service.Tokens{Input: max(t.Input, used.Input), CacheWrite: max(t.CacheWrite, used.CacheWrite),
 				CacheRead: max(t.CacheRead, used.CacheRead), Output: max(t.Output, used.Output)}
 			return nil
 		}
-		answers[m.ID], refs[len(out.events)] = len(out.events), l.RequestRef
-		out.events = append(out.events, event{at: at, answer: &service.UsageLine{Model: m.Model, Tokens: used}})
+		st.Answers[m.ID], st.Refs[len(st.Events)] = len(st.Events), l.RequestRef
+		st.Events = append(st.Events, cachedEvent{At: at, Answer: &service.UsageLine{Model: m.Model, Tokens: used}})
 		return nil
 	})
-	for i, ref := range refs {
-		if !requests[ref] {
+	out := &record{began: st.Began, events: toEvents(st.Events)}
+	for i, ref := range st.Refs {
+		if !st.Requests[ref] {
 			out.events[i].answer = nil
 		}
 	}
-	return out, err
+	return out, stopped, err
 }
 
 // result is what a tool answered. A long answer is only a hint in the message, and then

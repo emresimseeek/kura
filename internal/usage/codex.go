@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -21,17 +22,20 @@ import (
 // A helper is a thread of its own. Its end gives a hook the record of whoever started it too.
 func codex(ctx context.Context, h hook, room *int64) (session, error) {
 	if h.Event != "SubagentStop" {
-		id, r, err := codexRecord(ctx, h.Transcript, room)
+		id, r, _, err := codexRecord(ctx, h.Transcript, room)
 		return session{id: id, records: []*record{r}}, err
 	}
 	if h.AgentTranscript == "" || h.Transcript == "" {
 		return session{}, errNoRecord
 	}
-	_, parent, err := codexRecord(ctx, h.Transcript, room)
+	_, parent, stopped, err := codexRecord(ctx, h.Transcript, room)
 	if err != nil {
 		return session{}, err
 	}
-	id, r, err := codexRecord(ctx, h.AgentTranscript, room)
+	if stopped {
+		return session{id: h.Session, records: []*record{}}, nil
+	}
+	id, r, _, err := codexRecord(ctx, h.AgentTranscript, room)
 	if err != nil {
 		return session{}, err
 	}
@@ -60,14 +64,25 @@ func (r codexResult) text() string {
 	return r.Content[0].Text
 }
 
-func codexRecord(ctx context.Context, path string, room *int64) (id string, out *record, err error) {
-	out = &record{}
-	var model string
-	// inherited says that the thread went on from another one, sum is what it used itself, and
-	// first and last are the sums that it wrote down before its first answer and after its last.
-	var inherited, counted, older bool
-	var sum, first, last int64
-	err = lines(ctx, path, room, func(raw []byte) error {
+type codexState struct {
+	ID        string        `json:"id,omitempty"`
+	Inherited bool          `json:"inherited,omitempty"`
+	Helper    bool          `json:"helper,omitempty"`
+	Began     time.Time     `json:"began,omitzero"`
+	Model     string        `json:"model,omitempty"`
+	Counted   bool          `json:"counted,omitempty"`
+	Older     bool          `json:"older,omitempty"`
+	Sum       int64         `json:"sum,omitempty"`
+	First     int64         `json:"first,omitempty"`
+	Last      int64         `json:"last,omitempty"`
+	Events    []cachedEvent `json:"events,omitempty"`
+}
+
+func (s *codexState) reset() { *s = codexState{} }
+
+func codexRecord(ctx context.Context, path string, room *int64) (id string, out *record, stopped bool, err error) {
+	var st codexState
+	stopped, err = readCached(ctx, "codex", path, room, &st, st.reset, func(raw []byte) error {
 		var l struct {
 			Timestamp string          `json:"timestamp"`
 			Type      string          `json:"type"`
@@ -76,7 +91,7 @@ func codexRecord(ctx context.Context, path string, room *int64) (id string, out 
 		if err := decode(raw, &l, "a line that is no JSON"); err != nil {
 			return err
 		}
-		if id == "" {
+		if st.ID == "" {
 			var meta struct {
 				ID     string `json:"id"`
 				Fork   string `json:"forked_from_id"`
@@ -85,8 +100,8 @@ func codexRecord(ctx context.Context, path string, room *int64) (id string, out 
 			if l.Type != "session_meta" || json.Unmarshal(l.Payload, &meta) != nil || meta.ID == "" {
 				return unknown("a beginning without the session")
 			}
-			id, inherited, out.helper = meta.ID, meta.Fork != "" || meta.Parent != "", meta.Parent != ""
-			out.began, err = instant(l.Timestamp)
+			st.ID, st.Inherited, st.Helper = meta.ID, meta.Fork != "" || meta.Parent != "", meta.Parent != ""
+			st.Began, err = instant(l.Timestamp)
 			return err
 		}
 		at, err := instant(l.Timestamp)
@@ -101,7 +116,7 @@ func codexRecord(ctx context.Context, path string, room *int64) (id string, out 
 			if err := decode(l.Payload, &turn, "a turn"); err != nil {
 				return err
 			}
-			model = turn.Model
+			st.Model = turn.Model
 		case "token_usage_record":
 			var u codexUsage
 			if err := decode(l.Payload, &u, "the tokens of an answer"); err != nil {
@@ -110,47 +125,50 @@ func codexRecord(ctx context.Context, path string, room *int64) (id string, out 
 			if u.Thread == "" {
 				return unknown("tokens without a thread")
 			}
-			if u.Thread != id {
+			if u.Thread != st.ID {
 				return nil
 			}
 			if u.Model == "" {
-				u.Model = model
+				u.Model = st.Model
 			}
 			r, all := reader{c: u.Usage}, reader{c: u.Sum}
 			used := service.Tokens{CacheRead: r.sum("cached_input_tokens"), CacheWrite: r.optional("cache_write_input_tokens"), Output: r.sum("output_tokens")}
 			used.Input = r.sum("input_tokens") - used.CacheRead - used.CacheWrite
 			whole := r.sum("total_tokens")
-			last = all.sum("total_tokens")
+			st.Last = all.sum("total_tokens")
 			if r.err != nil || all.err != nil || used.Input < 0 || u.Model == "" {
 				return unknown("the tokens of an answer")
 			}
-			if !counted {
-				counted, first = true, last-whole
+			if !st.Counted {
+				st.Counted, st.First = true, st.Last-whole
 			}
-			sum += whole
-			out.events = append(out.events, event{at: at, answer: &service.UsageLine{Model: u.Model, Tokens: used}})
+			st.Sum += whole
+			st.Events = append(st.Events, cachedEvent{At: at, Answer: &service.UsageLine{Model: u.Model, Tokens: used}})
 		case "event_msg":
 			said, tokens, err := codexEvent(l.Payload)
 			if err != nil {
 				return err
 			}
-			older = older || tokens && !counted
+			st.Older = st.Older || tokens && !st.Counted
 			if said != nil {
-				out.events = append(out.events, event{at: at, said: said})
+				ev := event{at: at, said: said}
+				st.Events = append(st.Events, ev.toCached())
 			}
 		}
 		return nil
 	})
+	out = &record{began: st.Began, helper: st.Helper, events: toEvents(st.Events)}
+	id = st.ID
 	switch {
 	case err != nil:
-	case id == "":
+	case id == "" && !stopped:
 		err = unknown("an empty file")
-	case !inherited && (older || first != 0):
+	case !st.Inherited && (st.Older || st.First != 0):
 		err = unknown("answers from before version 0.160")
-	case last-first != sum:
+	case st.Last-st.First != st.Sum:
 		err = unknown("answers are missing")
 	}
-	return id, out, err
+	return id, out, stopped, err
 }
 
 // codexEvent reads what a tool said, and whether tokens were counted the older way. A thread
