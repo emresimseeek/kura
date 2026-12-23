@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -92,6 +94,8 @@ func TestImportTrees(t *testing.T) {
 		{name: "an export", comment: own, entries: []zipEntry{{"B.md", "# Not a title"}, {"B/10.md", ""}, {"B/2.md", ""}, {"B/README.md", ""}, {"A.md", ""}, {"_archived/Old.md", ""},
 			{"_archived/Below.md", "---\nparent: \"B/2.md\"\n---\n"}, {"_archived/Own.md", "---\nparent: \"_archived/Own.md\"\n---\n"}},
 			tree: []string{"B", "  10", "  2", "    Below", "  README", "A", "Old", "Own"}},
+		{name: "paths of an export in another form", comment: own, entries: []zipEntry{{"O\u0308n.md", ""}, {"_archived/Old.md", "---\nparent: \"O\u0308n.md\"\n---\n"}},
+			tree: []string{"Ön", "  Old"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, err := previewed(t, zipOf(t, c.comment, c.entries...), c.newPage)
@@ -317,6 +321,68 @@ func TestWikiThereAndBack(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE via = 'import' AND kind = 'page.created'`); n != len(done.Pages) {
 			t.Errorf("%d entries in the history", n)
+		}
+	})
+}
+
+// Names that a path cannot say, and links with the full address, survive the way back too.
+func TestWikiNamesThereAndBack(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space := e.space(e.p.ID)
+		page := func(title, body, parent string) PageDetail {
+			return must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: title, Body: &body, ParentID: &parent}))(t)
+		}
+		const composed, apart = "G\u00f6r\u00fc\u015fme", "Go\u0308ru\u0308s\u0327me"
+		one, two := page(composed, "", ""), page(apart, "", "")
+		page("Below one", "", one.ID)
+		page("Below two", "", two.ID)
+		old := page("Old", "", "")
+		must(e.UpdatePage(ctx, e.owner, old.ID, PageInput{ReplacedBy: &two.ID}))(t)
+		names := []string{apart + ".txt", "Plan: Q1? (final).txt", ".env.example", strings.Repeat("\u00e7", 90) + ".pdf", "same.txt"}
+		files := page("Files", "", "")
+		var used File
+		for _, name := range names {
+			used = must(e.AddFile(ctx, e.owner, "", files.ID, name, strings.NewReader("x")))(t)
+		}
+		base := e.Cfg.BaseURL
+		text := "[words](" + base + "/p/" + one.ID + "#part) <" + base + "/p/" + one.ID + "> [f](" + base + "/api/v1/files/" + used.ID + ") [other](" + base + "/i/NONE-1)"
+		must(e.UpdatePage(ctx, e.owner, files.ID, PageInput{Body: &text}))(t)
+
+		raw := e.wikiZipOf(e.owner, space)
+		paths := slices.Collect(maps.Keys(contentsOf(t, raw)))
+		if !slices.ContainsFunc(paths, func(p string) bool { return strings.HasSuffix(p, "\u00e7.pdf") && len(path.Base(p)) <= 120 }) {
+			t.Errorf("the long name has no extension: %q", paths)
+		}
+		to := e.space(e.project("Again", "AGAIN").ID)
+		done := must(e.importWiki(e.owner, to, raw, WikiImportInput{}))(t)
+		if done.LeftOutCount+done.MissingCount+done.Settings != 0 {
+			t.Errorf("not all came back: %+v", done)
+		}
+		ids := map[string]string{}
+		for _, p := range done.Pages {
+			ids[p.Title] = *p.PageID
+		}
+		for title, above := range map[string]string{"Below one": composed, "Below two": apart} {
+			if p := must(e.Page(ctx, e.owner, ids[title]))(t); ids[above] == "" || deref(p.ParentID) != ids[above] {
+				t.Errorf("%q is not below %q", title, above)
+			}
+		}
+		if p := must(e.Page(ctx, e.owner, ids["Old"]))(t); p.ReplacedBy == nil || *p.ReplacedBy.ID != ids[apart] {
+			t.Errorf("the old page is replaced by %+v", p.ReplacedBy)
+		}
+		p := must(e.Page(ctx, e.owner, ids["Files"]))(t)
+		var got []string
+		for _, f := range p.Files {
+			if got = append(got, f.Name); f.Name == "same.txt" {
+				used = f
+			}
+		}
+		if !sameItems(got, names) {
+			t.Errorf("the files are %q", got)
+		}
+		if want := "[words](/p/" + ids[composed] + "#part) <" + base + "/p/" + one.ID + "> [f](/api/v1/files/" + used.ID + ") [other](/i/NONE-1)"; p.Body != want {
+			t.Errorf("the text is\n%s\nwant\n%s", p.Body, want)
 		}
 	})
 }

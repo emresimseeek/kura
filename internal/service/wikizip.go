@@ -16,6 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/emresimseeek/kura/internal/refs"
 	"github.com/emresimseeek/kura/internal/store"
 )
@@ -74,18 +76,31 @@ const (
 var reservedNames = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
 
 // safeName turns a title into a file name that works on every system.
-func safeName(title string) string {
-	name := strings.Map(func(r rune) rune {
+func safeName(title string) string { return safely(title, false) }
+
+// safeFile is safeName for a file, which keeps its extension when the name is too long.
+func safeFile(name string) string { return safely(name, true) }
+
+// safely writes names in NFC, as an import compares them. Two that differ only in this would
+// be one file there and on some systems.
+func safely(name string, extension bool) string {
+	name = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || strings.ContainsRune(`/\<>:"|?*`, r) {
 			return '-'
 		}
 		return r
-	}, strings.ToValidUTF8(title, ""))
-	for len(name) > 120 {
+	}, norm.NFC.String(strings.ToValidUTF8(name, "")))
+	name = strings.Trim(name, " .")
+	ext := ""
+	if extension && len(path.Ext(name)) <= 20 {
+		ext = path.Ext(name)
+		name = strings.TrimSuffix(name, ext)
+	}
+	for len(name)+len(ext) > 120 {
 		_, n := utf8.DecodeLastRuneInString(name)
 		name = name[:len(name)-n]
 	}
-	name = strings.Trim(name, " .")
+	name = strings.TrimRight(name, " .") + ext
 	if reservedNames.MatchString(name) {
 		name = "_" + name
 	}
@@ -205,7 +220,7 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 	filePaths, filesOf := map[string]string{}, map[string][]File{}
 	for i, f := range attached {
 		filesOf[*f.PageID] = append(filesOf[*f.PageID], f)
-		filePaths[f.ID] = path.Join(zipFiles, strconv.Itoa(i+1), safeName(f.Name))
+		filePaths[f.ID] = path.Join(zipFiles, strconv.Itoa(i+1), safeFile(f.Name))
 	}
 
 	// textOf is the content of the file of a page.
@@ -214,6 +229,10 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 		used := map[string]bool{}
 		text := refs.Retarget(p.Body, func(l refs.Link, _ string) (string, bool) {
 			target := l.Target.Of(p.Body)
+			// "Copy link" gives the full address of a page. A link without words needs it.
+			if local, ok := strings.CutPrefix(target, s.Cfg.BaseURL+"/"); ok && l.Kind != refs.BracketsLink {
+				target = "/" + local
+			}
 			m := localLink.FindStringSubmatch(target)
 			if m == nil {
 				return "", false
@@ -260,6 +279,15 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 		}
 		if len(unused) > 0 {
 			top.add("files", unused)
+		}
+		names := map[string]string{}
+		for _, f := range filesOf[p.ID] {
+			if at := filePaths[f.ID]; path.Base(at) != f.Name {
+				names[at] = f.Name
+			}
+		}
+		if len(names) > 0 {
+			top.add("file_names", names)
 		}
 		// Only for whoever reads the file. Nobody confirmed the page of an import.
 		if p.ConfirmedAt != nil {

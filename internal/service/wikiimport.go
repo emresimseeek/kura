@@ -103,7 +103,7 @@ type wikiPage struct {
 	// titled says that the title was in the text, and not only the name of the file.
 	titled bool
 	// Of an export: paths of the page above, of the one that replaces it, and of files that
-	// the text does not use.
+	// the text does not use, in NFC like all paths here.
 	above, replacedBy string
 	attached          []string
 
@@ -145,6 +145,8 @@ type wikiReader struct {
 	pages, tops []*wikiPage
 	// places has the pages, files and folders that links can lead to.
 	places index[any]
+	// names are those of files in an export that the path cannot say.
+	names map[string]string
 }
 
 // MayImportPages checks before the file is read whether the caller can write in the wiki.
@@ -274,7 +276,7 @@ func (r *wikiReader) open() error {
 		return errTooManyEntries
 	}
 	r.own = z.Comment == zipMark
-	r.entries = map[*wikiPage]*zip.File{}
+	r.entries, r.names = map[*wikiPage]*zip.File{}, map[string]string{}
 
 	type entry struct {
 		path string
@@ -460,11 +462,20 @@ func (r *wikiReader) understand(p *wikiPage, text string) {
 			p.draft = yamlText(value) == "draft"
 			taken = p.draft || yamlText(value) == "published"
 		case "parent":
-			p.above, taken = yamlText(value), r.own
+			p.above, taken = norm.NFC.String(yamlText(value)), r.own
 		case "replaced_by":
-			p.replacedBy, taken = yamlText(value), r.own
+			p.replacedBy, taken = norm.NFC.String(yamlText(value)), r.own
 		case "files":
 			taken = r.own && json.Unmarshal([]byte(value), &p.attached) == nil
+			for i, v := range p.attached {
+				p.attached[i] = norm.NFC.String(v)
+			}
+		case "file_names":
+			var names map[string]string
+			taken = r.own && json.Unmarshal([]byte(value), &names) == nil
+			for at, v := range names {
+				r.names[norm.NFC.String(at)] = v
+			}
 		case "confirmed":
 			if taken = r.own; taken {
 				r.res.Confirmed++
@@ -872,7 +883,11 @@ func (r *wikiReader) keep(ctx context.Context, f *wikiFile) error {
 		return nil
 	}
 	f.seen = true
-	name, err := line("File name", path.Base(f.path), 1, 255)
+	name := path.Base(f.path)
+	if exact, err := line("File name", r.names[f.path], 1, 255); err == nil && !strings.ContainsAny(exact, `/\`) {
+		name = exact
+	}
+	name, err := line("File name", name, 1, 255)
 	if err != nil {
 		f.bad = "name"
 		r.leaveOut(f.path, f.bad)
