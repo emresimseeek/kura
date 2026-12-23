@@ -243,6 +243,58 @@ func TestCodeMovesOnlyForward(t *testing.T) {
 	})
 }
 
+// Opening a pull request is the work of an agent, and merging one is not.
+func TestOpenedPullOfAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		mia, bot := e.join("Mia Member", "member"), e.agent(e.owner, "Bot")
+		review := must(e.UpdateStatus(ctx, e.owner, e.p.status("In Review"), StatusInput{WaitsForPerson: ptr(true)}))(t).ID
+		e.planFirst(e.p.kind("Task"), true)
+		fake, app, repo := newLife()
+		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+		e.sql(`UPDATE project_repos SET opened_status_id = ?`, review)
+		claimed, free, stopped := e.issue("Claimed", IssueInput{}), e.issue("Free", IssueInput{}), e.issue("Stopped", IssueInput{TypeID: ptr(e.p.kind("Bug"))})
+		planned, person := e.issue("Planned", IssueInput{}), e.issue("Of a person", IssueInput{AssigneeID: &mia.UserID})
+		for _, is := range []IssueDetail{claimed, planned, stopped} {
+			must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		}
+		e.stop(stopped.Issue, e.owner)
+		must(e.ApprovePlan(ctx, e.owner, e.plan(bot, planned.ID).ID, ""))(t)
+
+		pulls := map[string]int64{}
+		for _, is := range []IssueDetail{claimed, free, stopped, planned, person} {
+			pulls[is.ID] = repo.Open(githubtest.Pull{Title: is.Key + " Work", Branch: "work-" + strings.ToLower(is.Key)})
+		}
+		r.look()
+		for _, tt := range []struct {
+			is            IssueDetail
+			want, refused string
+		}{
+			{claimed, "In Progress", "Opened, but the issue could not go to In Review. The issue cannot go to In Review before a person has approved a plan for it. Hand one in"},
+			{free, "Todo", "Opened, but the issue could not go to In Review. The issue cannot go to In Review before a person has approved a plan for it. Hand one in"},
+			{stopped, "In Progress", "Opened, but the issue could not go to In Review. The work on " + stopped.Key + " was stopped. Only a person can let it go on, in the web app"},
+			{planned, "In Review", ""},
+			{person, "In Review", ""},
+		} {
+			if got, code := r.status(tt.is.ID), r.load(tt.is.ID).Code; got != tt.want || len(code) != 1 || deref(code[0].Refused) != tt.refused {
+				t.Errorf("%s is %s, want %s: %+v", tt.is.Title, got, tt.want, code)
+			}
+		}
+		if got := e.state(stopped.ID); got != agentStopped {
+			t.Errorf("an opened pull request left the agent %s", got)
+		}
+		for _, is := range []IssueDetail{claimed, stopped} {
+			repo.Merge(pulls[is.ID], "squash")
+		}
+		r.look()
+		for _, is := range []IssueDetail{claimed, stopped} {
+			if got := r.status(is.ID); got != "Done" {
+				t.Errorf("merged, %s is %s", is.Title, got)
+			}
+		}
+	})
+}
+
 // Merging a pull request from outside accepts what it says then, and not what its author
 // writes into it later.
 func TestMergeVouchesOnce(t *testing.T) {

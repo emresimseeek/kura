@@ -300,3 +300,126 @@ func TestNewUndo(t *testing.T) {
 		}
 	}
 }
+
+// What the history of the fields does not say, but what the issue was like all the same.
+func TestUndoBringsBackTheAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		todo, done := e.p.status("Todo"), e.p.status("Done")
+		mia, bot := e.join("Mia Member", "member"), e.agent(e.owner, "Bot")
+		own, _ := e.hook(nowhere, "", bot.UserID, "agent.assigned", "agent.stopped")
+		writes := func(id string) error { return skip(e.AddComment(ctx, bot, id, "", "I go on", "")) }
+
+		is := e.issue("Stopped", IssueInput{StatusID: &todo})
+		must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		e.stop(is.Issue, e.owner)
+		// More than once, and with both at the same time.
+		for _, in := range []IssueInput{{StatusID: &done}, {AssigneeID: ptr("")}, {StatusID: &done}, {StatusID: &done, AssigneeID: &mia.UserID}} {
+			id := e.changes(mia, is.ID, in)
+			if got := e.state(is.ID); got != "" {
+				t.Fatalf("changed, the agent is %s", got)
+			}
+			e.queued(own)
+			e.undone(mia, id)
+			if got := e.load(is.ID); deref(got.AgentState) != agentStopped || deref(got.AssigneeID) != bot.UserID || got.Stop == nil || deref(got.Stop.By) != mia.UserID {
+				t.Errorf("taken back it is %+v, stopped %+v", got.Issue, got.Stop)
+			}
+			e.refused(writes(is.ID), "stopped")
+			if got := kinds(e.queued(own)); strings.Contains(got, "agent.assigned") {
+				t.Errorf("the stopped agent hears %q", got)
+			}
+		}
+		// One that was started again before is not stopped by it.
+		must(e.ResendAgent(ctx, mia, is.ID))(t)
+		e.undone(mia, e.changes(mia, is.ID, IssueInput{StatusID: &done}))
+		e.ok(writes(is.ID))
+		// A stop that came after a change of another field stays as it is.
+		id := e.changes(mia, is.ID, IssueInput{Priority: ptr("high")})
+		e.stop(is.Issue, e.owner)
+		e.undone(mia, id)
+		if got := e.load(is.ID); got.Stop == nil || deref(got.Stop.By) != e.owner.UserID {
+			t.Errorf("after another field the stop is %+v", got.Stop)
+		}
+
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentApproval: ptr(true)}))(t)
+		asked := must(e.CreateIssue(ctx, mia, e.p.ID, IssueInput{Title: ptr("Ask first"), AssigneeID: &bot.UserID}))(t)
+		for range 2 {
+			e.undone(e.owner, e.changes(e.owner, asked.ID, IssueInput{StatusID: &done}))
+			if got := e.state(asked.ID); got != agentNeedsApproval {
+				t.Errorf("taken back the agent is %q", got)
+			}
+			e.refused(skip(e.ClaimIssue(ctx, bot, asked.ID, ClaimInput{})), "approval_needed")
+		}
+		must(e.ApproveAgent(ctx, e.owner, asked.ID))(t)
+		e.undone(e.owner, e.changes(e.owner, asked.ID, IssueInput{StatusID: &done}))
+		must(e.ClaimIssue(ctx, bot, asked.ID, ClaimInput{}))(t)
+	})
+}
+
+func TestUndoBringsBackTheTimes(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		todo, done := e.p.status("Todo"), e.p.status("Done")
+
+		// A series for the last day of the month goes on so.
+		series := e.issue("Monthly", IssueInput{DueDate: ptr("2099-01-31"), Recurrence: ptr("1m")})
+		next := func(is IssueDetail) IssueDetail {
+			t.Helper()
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: &done}))(t)
+			var id string
+			e.ok(e.DB.Q().Get(ctx, &id, `SELECT id FROM issues WHERE title = 'Monthly' AND resolved_at IS NULL`))
+			return e.load(id)
+		}
+		short := next(series)
+		e.same("a short month", deref(short.DueDate), "2099-02-28")
+		e.same("another day", e.undone(e.owner, e.changes(e.owner, short.ID, IssueInput{DueDate: ptr("2099-02-20")})), short.Key+": due_date")
+		original := e.issue("Original", IssueInput{})
+		id := e.does(func(ctx context.Context) error {
+			return skip(e.CloseDuplicate(ctx, e.owner, short.ID, "duplicates", original.ID))
+		})
+		e.same("a duplicate", e.undone(e.owner, id), short.Key+": status_id")
+		long := next(short)
+		e.same("the month after", deref(long.DueDate), "2099-03-31")
+		// For good it is another day, and a rule alone cannot be taken back.
+		april := next(long)
+		must(e.UpdateIssue(ctx, e.owner, april.ID, IssueInput{DueDate: ptr("2099-04-29")}))(t)
+		if got := next(april); deref(got.DueDate) != "2099-05-29" {
+			t.Errorf("moved for good it goes on at %s", deref(got.DueDate))
+		}
+		other := e.issue("Other", IssueInput{DueDate: ptr("2099-02-28"), Recurrence: ptr("1m")})
+		e.sql(`UPDATE issues SET recurrence_day = 31 WHERE id = ?`, other.ID)
+		e.same("a rule", e.changes(e.owner, other.ID, IssueInput{Recurrence: ptr("2m")}), "")
+
+		// Opened by mistake, it was finished when it was, and is in the release that it was in.
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ReleaseAuto: ptr(true)}))(t)
+		before := e.issue("Before", IssueInput{StatusID: &done})
+		first := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("2.0")}))(t).ID
+		within := e.issue("Within", IssueInput{StatusID: &done})
+		earlier := must(e.CreateRelease(ctx, e.owner, e.p.ID, ReleaseInput{Name: ptr("1.9"), ReleaseDate: ptr("2099-01-01")}))(t).ID
+		for _, tt := range []struct {
+			is   IssueDetail
+			want []string
+		}{{before, []string{}}, {within, []string{first}}} {
+			e.sql(`UPDATE issues SET resolved_at = 1900000000000 WHERE id = ?`, tt.is.ID)
+			for range 2 {
+				id := e.changes(e.owner, tt.is.ID, IssueInput{StatusID: &todo})
+				if got := e.load(tt.is.ID); len(got.ReleaseIDs) != 0 {
+					t.Errorf("%s is open and in %v", tt.is.Title, got.ReleaseIDs)
+				}
+				e.undone(e.owner, id)
+				if got := e.load(tt.is.ID); got.ResolvedAt == nil || *got.ResolvedAt != 1900000000000 || !slices.Equal(got.ReleaseIDs, tt.want) {
+					t.Errorf("%s was finished at %v and is in %v, want %v", tt.is.Title, got.ResolvedAt, got.ReleaseIDs, tt.want)
+				}
+			}
+			// It joined by itself, so it leaves by itself.
+			must(e.UpdateIssue(ctx, e.owner, tt.is.ID, IssueInput{StatusID: &todo}))(t)
+			if got := e.load(tt.is.ID); len(got.ReleaseIDs) != 0 {
+				t.Errorf("%s is open for good and in %v", tt.is.Title, got.ReleaseIDs)
+			}
+		}
+		must(e.UpdateIssue(ctx, e.owner, before.ID, IssueInput{StatusID: &done}))(t)
+		if got := e.load(before.ID); !slices.Equal(got.ReleaseIDs, []string{earlier}) {
+			t.Errorf("finished anew it is in %v", got.ReleaseIDs)
+		}
+	})
+}

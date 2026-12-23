@@ -407,7 +407,14 @@ export interface ReportItem {
   by: string | null;
   at: number;
   /** The beginning of the last one. */
-  comment: { author_id: string | null; text: string; created_at: number; github: boolean } | null;
+  comment: {
+    author_id: string | null;
+    /** The author in an imported file, when author_id is null. */
+    imported_name: string | null;
+    text: string;
+    created_at: number;
+    github: boolean;
+  } | null;
   /** The title is from GitHub, so it can be by a stranger. */
   github: boolean;
 }
@@ -785,7 +792,7 @@ export interface IssueDetail extends Issue {
   handover_count: number;
   /** The newest question or plan, whatever became of it. */
   question: Question | null;
-  /** The newest plan, also when a question came after it. */
+  /** The newest plan that waits or was decided about, also when a question came after it. */
   plan: Question | null;
   /** The run that goes on. */
   run: AgentRun | null;

@@ -89,6 +89,9 @@ func TestPlanFirst(t *testing.T) {
 
 		second := e.plan(bot, is.ID)
 		must(e.WithdrawQuestion(ctx, bot, second.ID))(t)
+		if d := e.load(is.ID); d.Plan == nil || d.Plan.ID != x.ID || deref(d.Plan.Answer) != "Tests first" || d.Question.ID != second.ID {
+			t.Errorf("without the second plan the issue has %+v", d.Plan)
+		}
 		e.refused(skip(e.ApprovePlan(ctx, mia, second.ID, "")), "wrong_state")
 		held()
 
@@ -112,6 +115,32 @@ func TestPlanFirst(t *testing.T) {
 		state(planApproved)
 		e.ok(set(bot, IssueInput{StatusID: &testing}))
 		e.ok(set(bot, IssueInput{StatusID: &review}))
+	})
+}
+
+// A duplicate is closed without the work that a plan is for, however far that is.
+func TestDuplicateNeedsNoPlan(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		e.planFirst(e.p.kind("Task"), true)
+		original := e.issue("Original", IssueInput{})
+		for state, prepare := range map[string]func(id string){
+			planNeeded:   func(string) {},
+			planWaiting:  func(id string) { e.plan(bot, id) },
+			planSentBack: func(id string) { must(e.SendBackPlan(ctx, e.owner, e.plan(bot, id).ID, "No"))(t) },
+		} {
+			is := e.issue("Again", IssueInput{})
+			must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+			prepare(is.ID)
+			if got := must(e.PlanState(ctx, e.load(is.ID).Issue))(t); got != state {
+				t.Fatalf("the plan is %q, want %q", got, state)
+			}
+			must(e.CloseDuplicate(ctx, bot, is.ID, "duplicates", original.ID))(t)
+			if e.load(is.ID).ResolvedAt == nil {
+				t.Errorf("with a plan %s the duplicate is still open", state)
+			}
+		}
 	})
 }
 
@@ -143,12 +172,66 @@ func TestPlanNotNeeded(t *testing.T) {
 		must(e.TakeBackAgent(ctx, e.owner, passed.ID))(t)
 		must(e.ClaimIssue(ctx, two, passed.ID, ClaimInput{}))(t)
 		e.refused(skip(e.UpdateIssue(ctx, two, passed.ID, done)), "plan_needed")
-		// Another project is no way around it, and off means off.
+		// Another project is no way around it, and off means off. The refusal says what is held.
 		other := e.project("Other", "OTHER")
 		must(e.UpdateIssue(ctx, e.owner, passed.ID, IssueInput{Title: ptr("Passed")}))(t)
-		e.refused(skip(e.TransferIssue(ctx, two, passed.ID, TransferInput{ProjectID: other.ID})), "plan_needed")
+		for want, err := range map[string]error{
+			"The issue cannot go to another project before": skip(e.TransferIssue(ctx, two, passed.ID, TransferInput{ProjectID: other.ID})),
+			"The issue cannot get another type before":      skip(e.UpdateIssue(ctx, two, passed.ID, IssueInput{TypeID: ptr(e.p.kind("Bug"))})),
+			"The issue cannot go to Done before":            skip(e.UpdateIssue(ctx, two, passed.ID, done)),
+			"A new issue cannot go to Done before":          skip(e.CreateIssue(ctx, two, e.p.ID, IssueInput{Title: ptr("New"), StatusID: done.StatusID})),
+		} {
+			if e.refused(err, "plan_needed"); !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("refused with %v, want %s", err, want)
+			}
+		}
 		e.planFirst(task, false)
 		must(e.TransferIssue(ctx, two, passed.ID, TransferInput{ProjectID: other.ID}))(t)
+	})
+}
+
+// An issue that comes into being, or gets the type, where only a plan leads.
+func TestPlanNotBypassed(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		task, bug, done := e.p.kind("Task"), e.p.kind("Bug"), e.p.status("Done")
+		review := must(e.UpdateStatus(ctx, e.owner, e.p.status("In Review"), StatusInput{WaitsForPerson: ptr(true)}))(t).ID
+		plain := e.project("Plain", "PLAIN")
+		e.planFirst(task, true)
+
+		// Another type, or another project, once it is there.
+		for _, status := range []string{review, done} {
+			is := must(e.CreateIssue(ctx, bot, e.p.ID, IssueInput{Title: ptr("Bug"), TypeID: &bug, StatusID: &status}))(t)
+			e.refused(skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{TypeID: &task})), "plan_needed")
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{TypeID: &task}))(t)
+		}
+		is := must(e.CreateIssue(ctx, bot, plain.ID, IssueInput{Title: ptr("Finished"), StatusID: ptr(plain.status("Done"))}))(t)
+		to := TransferInput{ProjectID: e.p.ID}
+		if err := skip(e.TransferIssue(ctx, bot, is.ID, to)); codeOf(err) != "plan_needed" || !strings.HasSuffix(err.Error(), "It is finished, so a person has to do that") {
+			t.Errorf("a finished one from another project: %v", err)
+		}
+		must(e.TransferIssue(ctx, e.owner, is.ID, to))(t)
+		is = must(e.CreateIssue(ctx, bot, e.p.ID, IssueInput{Title: ptr("Early"), TypeID: &bug}))(t)
+		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{TypeID: &task}))(t)
+
+		// A copy has no plan.
+		from := e.issue("Original", IssueInput{StatusID: &review})
+		if got := must(e.DuplicateIssue(ctx, bot, from.ID, nil))(t); got.StatusID != e.p.status("Todo") {
+			t.Errorf("the copy of an agent begins in %s", got.StatusID)
+		}
+		if got := must(e.DuplicateIssue(ctx, e.owner, from.ID, nil))(t); got.StatusID != review {
+			t.Errorf("the copy of a person begins in %s", got.StatusID)
+		}
+
+		// Rows of a file.
+		file := ImportInput{ProjectID: e.p.ID, Data: []byte("title,type,status\nOne,Task,Done\nTwo,Task,In Review\nThree,Task,Todo\nFour,Bug,Done\n")}
+		if got := must(e.Import(ctx, bot, e.ws.ID, file))(t); got.Created != 2 || len(got.Failed) != 2 || !strings.Contains(got.Failed[0].Detail, "before a person has approved a plan") {
+			t.Errorf("the import of an agent: %+v", got)
+		}
+		if got := must(e.Import(ctx, e.owner, e.ws.ID, file))(t); got.Created != 4 {
+			t.Errorf("the import of a person: %+v", got)
+		}
 	})
 }
 

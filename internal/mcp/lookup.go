@@ -244,15 +244,27 @@ func (c *call) labelIDs(ctx context.Context, workspaceID string, refs []string) 
 	if err != nil {
 		return nil, err
 	}
-	out := []string{}
-	for _, ref := range refs {
+	return allOf(refs, func(ref string) (string, error) {
 		l, err := pick("label", ref, all, func(l service.Label) (string, []string) { return l.ID, []string{l.Name} })
-		if err != nil {
+		return l.ID, err
+	})
+}
+
+// allOf finds the ID of every ref. A refusal has all that mean nothing.
+func allOf(refs []string, find func(ref string) (string, error)) ([]string, error) {
+	out, refused := []string{}, []error{}
+	for _, ref := range refs {
+		id, err := find(ref)
+		if err := failure(err); err != nil {
 			return nil, err
 		}
-		out = append(out, l.ID)
+		if err != nil {
+			refused = append(refused, err)
+			continue
+		}
+		out = append(out, id)
 	}
-	return out, nil
+	return out, together(refused)
 }
 
 func (c *call) sprints(ctx context.Context, projectID string) ([]service.Sprint, error) {
@@ -352,15 +364,10 @@ func (c *call) release(ctx context.Context, projectID, ref string) (service.Rele
 }
 
 func (c *call) releaseIDs(ctx context.Context, projectID string, refs []string) ([]string, error) {
-	out := []string{}
-	for _, ref := range refs {
+	return allOf(refs, func(ref string) (string, error) {
 		r, err := c.release(ctx, projectID, ref)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r.ID)
-	}
-	return out, nil
+		return r.ID, err
+	})
 }
 
 func statusKeys(s service.Status) (string, []string) { return s.ID, []string{s.Name, s.Slug} }

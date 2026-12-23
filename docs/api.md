@@ -295,8 +295,8 @@ Report = {since: time, until: time, projects: {project_id: id, released: {id, na
   groups: {review: ReportItem[], stuck: ReportItem[], finished: ReportItem[], new: ReportItem[]},
   counts: {review: number, stuck: number, finished: number, new: number}}[]}
 ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval",
-  by: id|null, at: time, comment: {author_id, text: string, created_at, github: boolean}|null, github: boolean}
-NeedsYou = {total: number, items: {reason: "question"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[],
+  by: id|null, at: time, comment: {author_id, imported_name, text: string, created_at, github: boolean}|null, github: boolean}
+NeedsYou = {total: number, items: {reason: "question"|"plan"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[],
   github: {project_id, issues: number, later: number}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
 ```
@@ -407,9 +407,10 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - `plan_first` of a type makes agents hand in a plan first, see Issues. `plan_first_at` says since when. Subtasks have no such switch.
 - `parent_done` is what happens when the last open child of an issue is finished. `tell` lets the assignee of the parent know, or
   the reporter when an agent or nobody has it, and who manages the project when that is no person either. `finish` gives the parent the first `done` status, and tells instead, with the reason, when transitions,
-  standards or the rules before done refuse that or an agent works on it, and without one when a child is a duplicate of the parent, where the work goes on. An archived parent is left alone. Reopening a child changes nothing above it.
+  standards or the rules before done refuse that, an agent works on it or was stopped on it, or the last child was finished by an agent and the parent still needs a plan, and without one when a child is a duplicate of the parent, where the work goes on. An archived parent is left alone. Reopening a child changes nothing above it.
+  Somebody hears of the parent also when so many issues move at once that nobody gets a message for each.
 - `archive_after_days` is 0 for never, or 7, 14, 30 or 90. Finished issues are archived that long after `resolved_at`, except those in the active sprint or
-  a planned release, and those with an open child.
+  a planned release, and those with an open child. One that is taken out of the archive stays out until it is finished anew.
 - `sprints_auto` begins the next planned sprint on its first day, in the time zone of who turned it on (`sprints_auto_by`). A sprint whose
   last day is over is closed before that, and its open issues move along. While one is not over, the next one waits. A sprint without both dates,
   or whose last day has passed too, never begins by itself.
@@ -812,7 +813,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   status with the same title, description, type, priority, assignee, reporter, parent,
   estimate, labels and custom fields. Its due date is the next one in the future, and the
   start date keeps its distance, unless it was only set because the work began. A monthly issue for the 31st is due on the last day of a shorter
-  month and on the 31st again after it. The rule moves to the new issue, so reopening the old one
+  month and on the 31st again after it, as long as nobody moves it to another date there. The rule moves to the new issue, so reopening the old one
   creates nothing. Without a date the next one counts from today in the caller's time zone, and for an
   agent in that of its owner. No agent is started for the copy.
 - Assigning an issue to an agent, in any way, sets `queued` and writes `agent.assigned`. If the
@@ -857,18 +858,24 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   issue is `waiting`, there is one open question or plan at a time, and the events are the same, with `plan`, `approved` or
   `sent_back` as `old_value`. An agent can hand in a plan for any issue it has.
   - People with write access approve it or send it back, with a `text` that says what to change, and not with a key (403 `session_required`).
-    `answer` refuses a plan. What they write becomes a comment, and both wake the agent. `plan` of an issue is the newest one, and
-    `approved` says how it went.
+    `answer` refuses a plan. What they write becomes a comment, and both wake the agent. `plan` of an issue is the newest one that
+    waits or was decided about, so not one that was taken back or closed, and `approved` says how it went.
   - For a type with `plan_first` an agent needs an approved plan before it can give the issue a status of the category `done`, one that waits
-    for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue. It does
-    not hold for an issue that the agent took before the switch was turned on. An issue without a plan cannot go to another project either.
+    for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue, for a
+    row of a CSV that the agent imports, and for an issue in such a status that it gives this type or takes to a project that asks for one. A copy that the
+    agent makes begins in the first `todo` status instead. It does
+    not hold for an issue that the agent took before the switch was turned on. An issue without a plan cannot go to another project either,
+    but it can be closed as a duplicate.
     One approved plan is enough for good, and Kura
-    itself, such as with a merge, is not held back.
+    itself, such as with a merge, is not held back. What it does because of an agent is: `parent_done` after the last child that an agent finished, and
+    a pull request that is opened for an issue that no person has.
 - `stop` makes the agent of an open issue `stopped`, in any state but `needs_approval`. It keeps the issue, its open question is closed, `agent.stopped`
   is written, and nothing wakes it. Every change of that account on the issue is then 409 `stopped`, except an update with nothing but
-  `handover`. `stop` of the issue says who did it, when, and whether a note has come since.
-  - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key that is
-    409 `stopped` too. What Kura does by itself, such as with a merge, is not held back.
+  `handover`. So is what would change it from elsewhere: a transfer or deletion of its parent, a link from another issue or a page, and closing,
+  releasing or deleting the sprint or release that it would leave. `stop` of the issue says who did it, when, and whether a note has come since.
+  - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key, or
+    for another agent, that is 409 `held`. What Kura does by itself, such as with a merge, is not held back, but `parent_done` leaves a stopped issue open, and an
+    opened pull request does not move it.
   - An issue assigned to an agent whose work is paused is `stopped` at once, unless its owner has to approve first. That sends no
     `agent.stopped` to webhooks, because nothing had begun. Until its owner lets it work again, approve and `resend` are 409 `agent_paused`.
   - Kura refuses what an agent writes. It cannot end the program.
@@ -886,13 +893,16 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   back in the same way, and `agent.removed` is written before that with the agent as `old_value`.
 - `/projects/{id}/issues/plan` makes an `issue` and up to 50 more of its `plan`, all of them or none, under the same rules as one alone. `parent` is
   the `ref` of an entry above, an ID or a key; without it the main issue, and `none` for no parent. `blocked_by` takes refs in any order, IDs and
-  keys. `parent_id` is refused in an entry. All that is wrong comes in one 422 `invalid`, whose `detail` has a line for each entry; what stands below
+  keys, at most 500 in all entries together. `parent_id` is refused in an entry. All that is wrong comes in one 422 `invalid`, whose `detail` has a line for each entry with every
+  input that is wrong. What a rule says about a whole entry, such as the standard of its type, comes once its inputs are right. How an entry fits below
   a refused one is not checked, and the last line says so. The same call by the same account again makes nothing and answers with the same issues and
   `already_created: true`, while the main one is neither finished nor in the trash. Those that are in the trash meanwhile are left out. Whoever got one of
   the issues, and the owner of an agent that needs approval first, is told once (`issue.planned`),
   agents are asked to start as always, and mentions in the texts tell nobody.
 - `/undo` takes back what the caller changed within the last hour, by up to 20 values of the header `Kura-Change`: status, priority, assignee, sprint, dates,
-  labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. An issue that was closed as a duplicate is open again and repeats again, and keeps the link. A field is skipped with a `reason`: `changed`
+  labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. An issue that was closed as a duplicate is open again and repeats again, and keeps the link. An issue that
+  is finished again has the `resolved_at` that it had, and is in the planned release that it had left. An agent that was stopped, or waited for approval, is
+  so again: not asked to start, and the stop is by the caller, from now on. A field is skipped with a `reason`: `changed`
   again since (`by` says by whom), what it was is `gone`, an agent has `begun`, the next issue of a series is there (`repeated`), or
   `no_access`, which also counts for an archived project. `id` and `key` are empty for an issue that the caller can no longer see. The fields have the
   names of the history, such as `archived_at`. Labels go back one by one, so a skipped field can be in `changed` too. An unknown value is ignored. Transitions, standards and the rules before done are not asked again. An
@@ -974,8 +984,10 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   requests moved at once, `release.taken_over`, how many releases of GitHub from before the connection were taken
   over, and `issue.taken_over`, the same for its issues. They are in `/live`, and neither in the activity nor for webhooks. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
-  or text as stored. Changed descriptions and bodies are named without values. In
-  `comment.created`, `new_value` is the comment ID.
+  or text as stored. Changed descriptions and bodies are named without values. `recurrence_day` is only there: the 31 of a monthly
+  issue in a shorter month, which a move to another date takes away. In
+  `comment.created`, `new_value` is the comment ID, and in `issue.reopened`, `old_value` is the `resolved_at` that the issue had,
+  when one issue was changed.
 
 ## Planning
 
@@ -1234,7 +1246,8 @@ Pull requests and commits are linked to the issues that they are about.
   `merged_status_id` as soon as no other pull request for the issue is open that was there before. Only forward: an issue that is
   further on stays. A key behind `refs`, or in a pull request whose title begins with `Revert`, links and moves nothing (`moves`),
   and a link by hand moves nothing that has happened already.
-- The rules for statuses and the standards hold as for a member. When they refuse, `refused` says why, and there is no
+- The rules for statuses and the standards hold as for a member. An opened pull request does not move an issue whose agent is stopped, nor one that
+  still needs a plan, unless a person has it. A merged one does. When they refuse, `refused` says why, and there is no
   second try. The history names Kura and the pull request: `issue.updated` with the field `pull_opened` or `pull_merged` and
   the address. When more than 20 issues of a project move at once, nobody gets a message for each. Whoever would have gets one
   notification, an event `repository.moved` with their number.
@@ -1466,6 +1479,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, imported_name, note,
   created_at}]`. Issues are in their releases as if somebody had chosen them.
+  An issue has `outside: true` when somebody without write rights wrote it at GitHub, so that no agent takes the copy without a person
+  either; CSV does not say so. A link has `resolved_at`, that of an issue that was finished as a duplicate through it, otherwise `null`.
   Each of `releases` that is public at GitHub has `github: {tag, url, published_at, prerelease}`. That is only for
   the reader: an import connects nothing and leaves it out. Accounts and connected repositories are never in a file.
   `project` carries `release_auto`, `standards`, `dates` and `dates_since`, the time from which that holds, and `standards: [{type_id, body, sections, fields, done, asks_from}]` are the
@@ -1476,7 +1491,7 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   handover notes of the issues, and `questions: [{id, issue_id, kind, asked_by, imported_name, body, explanation,
   options: string[], state, answer, approved, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
   asked and planned. `state` is `open`, `answered`, `withdrawn` or `closed`; an open question arrives as `closed`, because an
-  import starts no agent. `project` carries `agent_quiet_minutes`, `agent_take_back` and `agent_text`; the text
+  import starts no agent, and so does an approved plan that an API key imports, because no key approves one; `failed` says so. `project` carries `agent_quiet_minutes`, `agent_take_back` and `agent_text`; the text
   is left out when an API key imports, and `failed` says so. Who works on an issue right now is not included, and neither are the runs of agents.
 - Anybody can write such a file, so it proves nothing about others. Issues, comments, time entries,
   handover notes, questions, page versions and links in it count as the work of their people only when someone who manages the
@@ -1683,9 +1698,9 @@ follow the rules of this document and call the same services. `task_id` takes an
   and which tool reads the rest. Without `include` nothing is cut, and `handover_at` says that there is a note.
 - `update_task` takes `handover: {done, not_done, where, watch_out}`, a new note.
 - `get_task` has `question: {state, by, at, question, explanation?, options?, answer?, answered_by?, answered_at?}`, the newest
-  one of the task. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
+  one of the task, also when a plan came after it. `ask_question` answers `{question?, plan?, next?}`; `next` says how to read the answer later.
 - `get_task` and `claim_task` have `plan: {state: "needed"|"waiting"|"approved"|"sent_back", by?, at?, plan?, answer?, answered_by?, answered_at?,
-  next?}` when there is one or an agent has to hand one in, and `stopped: {by?, at, note}` when a person stopped the agent.
+  next?}` when there is one or an agent has to hand one in, and not one that was taken back, and `stopped: {by?, at, note}` when a person stopped the agent.
 - `update_task` takes `doing`, the `line` of the run. Alone it answers `{key, doing}`. When it could not be kept beside another change, `next` says why.
 - `create_task` takes `plan`, a list of up to 50 more tasks: the inputs of `create_task` without `project` and `workspace`, and `ref`, `parent` and `blocked_by` as in
   `/projects/{id}/issues/plan`. An input that does not exist is refused too. It then answers `{already_created?, tasks: [{ref?, key, title,

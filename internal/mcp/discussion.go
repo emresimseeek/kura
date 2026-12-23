@@ -117,7 +117,7 @@ func (c *call) valueNames(ctx context.Context, workspaceID string, projects ...s
 }
 
 func activityView(names map[string]string, e service.Event) activity {
-	if e.Field == "archived_at" {
+	if e.Field == "archived_at" || e.Kind == "issue.reopened" {
 		e.OldValue, e.NewValue = isoValue(e.OldValue), isoValue(e.NewValue)
 	}
 	return activity{At: at(e.CreatedAt), ID: e.ID, Actor: names[deref(e.ActorID)], Via: e.Via, Kind: e.Kind, Field: e.Field,

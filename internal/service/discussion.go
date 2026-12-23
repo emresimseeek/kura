@@ -567,8 +567,8 @@ func (s *Service) SetWatching(ctx context.Context, a Actor, issueID, pageID stri
 		if err != nil {
 			return err
 		}
-		if !a.allows(ScopeWrite) {
-			return errForbidden
+		if err := a.mayKeep(); err != nil {
+			return err
 		}
 		if on {
 			return s.watch(ctx, q, a.UserID, c.IssueID, c.PageID)
@@ -721,7 +721,7 @@ func (s *Service) recordLink(ctx context.Context, q *store.Q, a Actor, one, two 
 }
 
 // LinkIssue links an issue to target, an ID or key in the same workspace. The
-// caller needs to read the target only.
+// caller needs to read the target only, but may not be stopped on it.
 func (s *Service) LinkIssue(ctx context.Context, a Actor, ref, kind, target string) (IssueLink, error) {
 	var out IssueLink
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -768,6 +768,10 @@ func (s *Service) link(ctx context.Context, q *store.Q, a Actor, is Issue, acc p
 		return "", invalid("Both issues must be in the same workspace")
 	case other.DeletedAt != nil:
 		return "", fail(409, "deleted", "The other issue is in the trash")
+	}
+	// A link changes both, so a stop on either holds, as in UnlinkIssues.
+	if err := other.heldBack(ctx, q, a); err != nil {
+		return "", err
 	}
 	source, dest := is.ID, other.ID
 	switch kind {
@@ -1383,6 +1387,9 @@ func (s *Service) TransferIssue(ctx context.Context, a Actor, ref string, in Tra
 			}
 			sub, err := loadIssue(ctx, q, id)
 			if err != nil {
+				return err
+			}
+			if err := sub.heldBack(ctx, q, a); err != nil {
 				return err
 			}
 			status, kind, err := issueWorkflow(ctx, q, sub)

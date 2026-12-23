@@ -501,6 +501,7 @@ export const issues = {
   "history.what.start_date": "the start date",
   "history.what.due_date": "the due date",
   "history.what.recurrence": "the repeat",
+  "history.what.recurrence_day": "the day of the month on which it repeats",
   "history.what.field": "“{name}”",
   "history.labels.added": "{actor} added the label {names}",
   "history.labels.removed": "{actor} removed the label {names}",

@@ -45,6 +45,9 @@ type Actor struct {
 	// handsOver is set for a call that leaves nothing but a handover note, which a
 	// stopped agent may still do.
 	handsOver bool
+	// forAgent is set where Kura acts because of what an agent did. What a plan or a stop
+	// keeps from the agent, Kura does not do in its place then.
+	forAgent bool
 }
 
 func (a Actor) allows(scope string) bool {
@@ -144,6 +147,10 @@ func (a Actor) permits(got, need level) error {
 	}
 	return nil
 }
+
+// mayKeep checks that the caller may write things of its own, such as what it watches,
+// where reading is enough otherwise.
+func (a Actor) mayKeep() error { return a.permits(canWrite, canWrite) }
 
 // usable is the level that the caller can use with the key at hand.
 func (a Actor) usable(got level) level {

@@ -52,8 +52,10 @@ func (s *Service) childFinished(ctx context.Context, q *store.Q, a Actor, p Proj
 	if parent.ResolvedAt != nil || parent.ArchivedAt != nil || parent.DeletedAt != nil || parent.ChildDoneCount < parent.ChildCount {
 		return nil
 	}
+	// Also after a change of many issues at once. The parent is none of those, so nothing
+	// else would tell of it.
 	by := systemActor
-	by.Quiet = a.Quiet
+	by.forAgent = a.forAgent || a.Kind == "agent"
 	if by.Zone, err = zoneOf(ctx, q, a); err != nil {
 		return err
 	}
@@ -81,7 +83,11 @@ func (s *Service) childFinished(ctx context.Context, q *store.Q, a Actor, p Proj
 // finishParent gives an issue the first status for finished work, or returns the error code
 // of what is against it.
 func (s *Service) finishParent(ctx context.Context, q *store.Q, by Actor, p Project, parent Issue) (string, error) {
-	if parent.ClaimedAt != nil {
+	switch {
+	case deref(parent.AgentState) == agentStopped:
+		// Whoever stopped the work decides how it goes on, and not the last child.
+		return codeStopped, nil
+	case parent.ClaimedAt != nil:
 		return "held", nil
 	}
 	var done string
@@ -115,13 +121,15 @@ func (s *Service) parentHears(ctx context.Context, q *store.Q, p Project, parent
 
 // ripe finds finished issues that a project archives after some days, by the given time.
 // Those in the running sprint or a planned release, or with an open child, are still part
-// of the work. days is the number for the project, as SQL.
+// of the work, and what somebody took out of the archive stays out until it is finished
+// anew. days is the number for the project, as SQL.
 func ripe(days string, now time.Time) filter {
 	var f filter
 	f.add("i.resolved_at IS NOT NULL AND i.archived_at IS NULL AND i.deleted_at IS NULL AND i.resolved_at + "+days+" * ? <= ?", (24 * time.Hour).Milliseconds(), now.UnixMilli())
 	f.add("NOT EXISTS (SELECT 1 FROM sprints sp WHERE sp.id = i.sprint_id AND sp.state = 'active')")
 	f.add("NOT EXISTS (SELECT 1 FROM issue_releases ir JOIN releases r ON r.id = ir.release_id WHERE ir.issue_id = i.id AND ir.kind = 'fixes' AND r.state = 'planned')")
 	f.add("NOT EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = i.id AND c.resolved_at IS NULL AND c.deleted_at IS NULL)")
+	f.add("NOT EXISTS (SELECT 1 FROM events ev WHERE ev.issue_id = i.id AND ev.field = 'archived_at' AND ev.new_value IS NULL AND ev.created_at >= i.resolved_at)")
 	return f
 }
 

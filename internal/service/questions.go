@@ -221,6 +221,16 @@ func (is Issue) takenAt() int64 {
 	return *is.ClaimedAt
 }
 
+// LastQuestion is the newest question of an issue that the caller has read, or nil. A plan
+// that came after it does not count.
+func (s *Service) LastQuestion(ctx context.Context, is Issue) (*Question, error) {
+	found, err := selectQuestions(ctx, s.DB.Q(), `WHERE issue_id = ? AND kind = 'question' ORDER BY id DESC LIMIT 1`, is.ID)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	return &found[0], nil
+}
+
 // PlanState tells an agent how it stands with the plan of an issue: needed, waiting,
 // approved, sent_back, or empty.
 func (s *Service) PlanState(ctx context.Context, is Issue) (string, error) {
@@ -231,11 +241,13 @@ func (s *Service) PlanState(ctx context.Context, is Issue) (string, error) {
 	return state, err
 }
 
+const codePlanNeeded = "plan_needed"
+
 // planHolds keeps an agent from handing in or finishing an issue whose type asks for a
 // plan first, while no person has approved one, and from giving it another type because of
 // that. before is nil for a new issue. It is called when the status or the type changes.
 func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue) error {
-	if a.Kind != "agent" {
+	if a.Kind != "agent" && !a.forAgent {
 		return nil
 	}
 	was := is
@@ -256,7 +268,9 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 		return err
 	}
 	moves := before == nil || is.StatusID != was.StatusID
-	held := moves && (to.Category == "done" || to.Waits)
+	// Another type is no way around a plan either: not away from one that needs it, and not
+	// to one once the issue is where only a plan leads.
+	held := (moves || retyped) && (to.Category == "done" || to.Waits)
 	if moves && !held && before != nil && to.Category == inProgress {
 		category, err := statusCategory(ctx, q, was.StatusID)
 		if err != nil {
@@ -265,7 +279,6 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 		held = category == inProgress
 	}
 	if !held && retyped {
-		// Giving an issue a type that needs a plan is no way around one.
 		if err := q.Get(ctx, &held, `SELECT EXISTS (SELECT 1 FROM issue_types WHERE plan_first_at <= ? AND id = ?)`, was.takenAt(), was.TypeID); err != nil {
 			return err
 		}
@@ -277,15 +290,23 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 	if err != nil || state == planApproved {
 		return err
 	}
-	what := "go to " + to.Name
-	if !moves || retyped && to.Category != "done" && !to.Waits {
-		what = "get another type"
+	what := "The issue cannot go to " + to.Name
+	switch {
+	case before == nil:
+		return fail(http.StatusConflict, codePlanNeeded, "A new issue cannot go to "+to.Name+" before a person has approved a plan for it. Create it with another status first, then hand one in")
+	case is.ProjectID != was.ProjectID:
+		what = "The issue cannot go to another project"
+	case !moves || retyped && to.Category != "done" && !to.Waits:
+		what = "The issue cannot get another type"
 	}
 	next := map[string]string{
 		planWaiting:  "Its plan waits for a person. Do not go on before that",
 		planSentBack: "Its plan was sent back. Hand in another one",
 	}[state]
-	return fail(http.StatusConflict, "plan_needed", "The issue cannot "+what+" before a person has approved a plan for it. "+firstNonEmpty(next, "Hand one in"))
+	if before != nil && was.ResolvedAt != nil {
+		next = "It is finished, so a person has to do that"
+	}
+	return fail(http.StatusConflict, codePlanNeeded, what+" before a person has approved a plan for it. "+firstNonEmpty(next, "Hand one in"))
 }
 
 // WithdrawQuestion takes a question back that the caller asked and nobody has

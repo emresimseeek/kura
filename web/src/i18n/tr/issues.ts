@@ -463,6 +463,7 @@ export const issues: Translation<typeof english> = {
   "history.what.start_date": "başlangıç tarihini",
   "history.what.due_date": "bitiş tarihini",
   "history.what.recurrence": "tekrarı",
+  "history.what.recurrence_day": "tekrar gününü",
   "history.what.field": "“{name}” alanını",
   "history.labels.added": "{actor} label ekledi: {names}",
   "history.labels.removed": "{actor} label kaldırdı: {names}",

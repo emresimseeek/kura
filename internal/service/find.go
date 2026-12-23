@@ -90,8 +90,8 @@ func (s *Service) filterAccess(ctx context.Context, q *store.Q, a Actor, f Saved
 	if shared {
 		need = canWrite
 	}
-	if !a.allows(ScopeWrite) {
-		return none, errForbidden
+	if err := a.mayKeep(); err != nil {
+		return none, err
 	}
 	if f.ProjectID == nil {
 		if limited, err := s.limitedIn(ctx, q, a, f.WorkspaceID); err != nil {

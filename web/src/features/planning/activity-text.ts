@@ -65,6 +65,7 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
       case "estimate":
         return t("planning.activity.estimate", { actor });
       case "recurrence":
+      case "recurrence_day":
         return t("planning.activity.recurrence", { actor });
       case "parent_id":
         return t(page ? "planning.activity.pageMoved" : "planning.activity.parent", { actor });

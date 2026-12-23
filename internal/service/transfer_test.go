@@ -260,6 +260,12 @@ func TestImportAgentWork(t *testing.T) {
 		if e.count(`SELECT COUNT(*) FROM projects WHERE id = ? AND agent_text = '' AND agent_quiet_minutes = 120`, res.ProjectID) != 1 {
 			t.Error("a key wrote the text for agents")
 		}
+		// And no key approves a plan, whoever the file says did.
+		plans := must(selectQuestions(ctx, q, `WHERE kind = 'plan' AND issue_id IN (SELECT id FROM issues WHERE project_id = ?)`, res.ProjectID))(t)
+		if len(plans) != 1 || plans[0].State != "closed" || plans[0].Approved != nil || plans[0].AnsweredName != nil || plans[0].Body == "" ||
+			!slices.ContainsFunc(res.Failed, func(f ImportFailure) bool { return strings.Contains(f.Detail, "approved plans were closed") }) {
+			t.Errorf("a key brought the plan %+v, failed %+v", plans, res.Failed)
+		}
 	})
 }
 
@@ -384,5 +390,32 @@ func TestExportWithGitHub(t *testing.T) {
 				t.Errorf("the copy of %s follows GitHub: %s", one.Name, toJSON(one))
 			}
 		}
+	})
+}
+
+// Whose words an issue has, and where its work goes on, is still so in the copy.
+func TestImportKeepsWhatHoldsBack(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx, fake := t.Context(), e.withGitHub()
+		repo, app := fake.NewRepo("nova-works/rocket", false), fake.NewApp("nova-works")
+		_, _, link := e.connected(app, app.Install(repo), repo)
+		theirs, copied, own := e.issue("Theirs", IssueInput{}), e.issue("Copied", IssueInput{}), e.issue("Own", IssueInput{})
+		e.known(link, gitIssue{Number: 7, IssueID: &theirs.ID, Outside: true})
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, copied.ID)
+		first, second, third := e.issue("First", IssueInput{}), e.issue("Second", IssueInput{}), e.issue("Third", IssueInput{})
+		must(e.CloseDuplicate(ctx, e.owner, first.ID, "duplicates", second.ID))(t)
+		must(e.CloseDuplicate(ctx, e.owner, second.ID, "duplicates", third.ID))(t)
+
+		must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(e.export(e.p.ID)), Key: "COPY"}))(t)
+		bot := e.agent(e.owner, "Bot")
+		in := func(is IssueDetail) string { return strings.Replace(is.Key, e.p.Key, "COPY", 1) }
+		for _, is := range []IssueDetail{theirs, copied} {
+			e.refused(skip(e.ClaimIssue(ctx, bot, in(is), ClaimInput{})), "approval_needed")
+		}
+		must(e.ClaimIssue(ctx, bot, in(own), ClaimInput{}))(t)
+		if e.count(`SELECT COUNT(*) FROM git_issues`) != 1 {
+			t.Error("the copy is connected to GitHub")
+		}
+		e.refused(skip(e.CloseDuplicate(ctx, e.owner, in(third), "duplicates", in(first))), "duplicate_circle")
 	})
 }

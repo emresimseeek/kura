@@ -99,10 +99,24 @@ func (s *Service) PauseAgent(ctx context.Context, a Actor, id string) (AgentPaus
 		return out, err
 	}
 	// From here on nothing new comes along, so each issue can have a transaction of its own.
+	out.Issues, err = s.stopAll(ctx, a, id)
+	return out, err
+}
+
+// stopAll stops an agent on each open issue that it has, as long as it is paused, and
+// counts them.
+func (s *Service) stopAll(ctx context.Context, a Actor, id string) (n int, err error) {
 	working := filter{}
 	working.add("i.assignee_id = ? AND i.resolved_at IS NULL AND COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped')", id)
-	out.Issues, err = s.eachMatching(ctx, working, func(q *store.Q, p Project, is *Issue) error { return s.stopWork(ctx, q, a, p, is, false) })
-	return out, err
+	_, err = s.eachMatching(ctx, working, func(q *store.Q, p Project, is *Issue) error {
+		// Its owner can have let it work again meanwhile.
+		if paused, err := isPaused(ctx, q, id); err != nil || !paused {
+			return err
+		}
+		q.AfterCommit(func() { n++ })
+		return s.stopWork(ctx, q, a, p, is, false)
+	})
+	return n, err
 }
 
 // ResumeAgent lets an agent work again, and with startIssues also starts it on the
@@ -248,12 +262,13 @@ func heldBackOn(ctx context.Context, q *store.Q, a Actor, ids []string) error {
 }
 
 // goesOn checks that a may end the stop of an issue, which is for people. What Kura does
-// for merged code goes on all the same.
+// for merged code goes on all the same. The code is not that of heldBack, because nobody
+// stopped a.
 func (is Issue) goesOn(a Actor) error {
-	if deref(is.AgentState) != agentStopped || a.UserID == "" || a.KeyID == "" && a.Kind != "agent" {
+	if deref(is.AgentState) != agentStopped || !a.forAgent && (a.UserID == "" || a.KeyID == "" && a.Kind != "agent") {
 		return nil
 	}
-	return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped. Only a person can let it go on, in the web app")
+	return fail(http.StatusConflict, "held", "The work on "+is.Key+" was stopped. Only a person can let it go on, in the web app")
 }
 
 // onlyHandover reports whether in changes nothing and leaves a handover note.

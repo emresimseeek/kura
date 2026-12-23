@@ -208,9 +208,12 @@ func sprintChanges(p Project, before, after Sprint, afterID *string) (events cha
 
 // moveSprintIssues moves the issues of a sprint that match where to another
 // sprint, or out of sprints when to is empty, and returns the history entries.
-func moveSprintIssues(ctx context.Context, q *store.Q, p Project, from, to, where string) ([]Event, error) {
+func moveSprintIssues(ctx context.Context, q *store.Q, a Actor, p Project, from, to, where string) ([]Event, error) {
 	var ids []string
 	if err := q.Select(ctx, &ids, `SELECT id FROM issues WHERE sprint_id = ?`+where+` ORDER BY id`, from); err != nil {
+		return nil, err
+	}
+	if err := heldBackOn(ctx, q, a, ids); err != nil {
 		return nil, err
 	}
 	if err := q.Exec(ctx, `UPDATE issues SET sprint_id = ?, updated_at = ? WHERE sprint_id = ?`+where, optional(to), store.Now(), from); err != nil {
@@ -233,7 +236,7 @@ func (s *Service) DeleteSprint(ctx context.Context, a Actor, id string) error {
 		if !a.allows(ScopeDelete) {
 			return errForbidden
 		}
-		events, err := moveSprintIssues(ctx, q, p, id, "", "")
+		events, err := moveSprintIssues(ctx, q, a, p, id, "", "")
 		if err != nil {
 			return err
 		}
@@ -316,7 +319,7 @@ func (s *Service) closeSprint(ctx context.Context, q *store.Q, a Actor, p Projec
 	// One millisecond early, so that the reports see the moves below as
 	// made after the close.
 	closed := store.Now() - 1
-	events, err := moveSprintIssues(ctx, q, p, id, moveTo, " AND resolved_at IS NULL")
+	events, err := moveSprintIssues(ctx, q, a, p, id, moveTo, " AND resolved_at IS NULL")
 	if err != nil {
 		return err
 	}

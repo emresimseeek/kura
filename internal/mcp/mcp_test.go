@@ -577,6 +577,40 @@ func TestAskQuestion(t *testing.T) {
 		x := must(w.Issue(ctx, w.owner, "NOVA-1"))(t).Question
 		must(w.AnswerQuestion(ctx, w.owner, x.ID, "Green"))(t)
 		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"answer":"Green"`, "Both work")
+
+		// A plan takes neither the answer away nor, when it is taken back, what was said about the one before.
+		must(w.UpdateType(ctx, w.owner, w.p.Types[1].ID, service.TypeInput{PlanFirst: ptr(true)}))(t)
+		plan := func(text string) {
+			use("ask_question", map[string]any{"task_id": "NOVA-1", "plan": text}, true, `"state":"waiting"`, "")
+		}
+		plan("One")
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"answer":"Green"`, "")
+		use("claim_task", map[string]any{"task_id": "NOVA-1"}, true, `"answer":"Green"`, "")
+		must(w.SendBackPlan(ctx, w.owner, must(w.Issue(ctx, w.owner, "NOVA-1"))(t).Plan.ID, "Add tests"))(t)
+		plan("Two")
+		use("ask_question", map[string]any{"task_id": "NOVA-1", "withdraw": true}, true, `"state":"withdrawn"`, "")
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"plan":"One","answer":"Add tests"`, `"plan":"Two"`)
+	})
+}
+
+// Only the agent that was stopped is told to end.
+func TestStoppedThroughTools(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		as := func(name string) client {
+			bot := must(w.CreateAgent(ctx, w.owner, w.ws, name))(t)
+			return connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.User.ID, Scopes: []string{"read", "write"}})
+		}
+		bot, rook := as("Bot"), as("Rook")
+		bot.call("claim_task", map[string]any{"task_id": "NOVA-1"})
+		must(w.StopAgent(ctx, w.owner, "NOVA-1"))(t)
+		done := map[string]any{"task_id": "NOVA-1", "status": "Done"}
+		if text, ok := bot.call("update_task_status", done); ok || !strings.Contains(text, "stopped: ") || !strings.Contains(text, "Leave a handover") {
+			t.Errorf("the stopped agent hears %s", text)
+		}
+		if text, ok := rook.call("update_task_status", done); ok || !strings.Contains(text, "held: ") || !strings.Contains(text, "take another one") || strings.Contains(text, "handover") {
+			t.Errorf("another agent hears %s", text)
+		}
 	})
 }
 

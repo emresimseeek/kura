@@ -139,7 +139,7 @@ func reportView(people, statuses map[string]string, is service.ReportItem) repor
 		v.From = fromGitHub
 	}
 	if m := is.Comment; m != nil {
-		v.Comment = &lastComment{By: people[deref(m.AuthorID)], At: at(m.CreatedAt), Text: m.Text}
+		v.Comment = &lastComment{By: credited(people, m.AuthorID, m.Imported), At: at(m.CreatedAt), Text: m.Text}
 		if m.GitHub {
 			v.Comment.From = fromGitHub
 		}

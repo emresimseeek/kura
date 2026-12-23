@@ -24,7 +24,8 @@ import (
 // issue.children_done says that the last child of an issue is finished, with an error code in
 // NewValue when the issue itself could not be, and issue.planned how many issues one call made,
 // this one among them. release.taken_over, issue.taken_over and
-// repository.moved have a number in NewValue. Reports should count issue.resolved and issue.reopened,
+// repository.moved have a number in NewValue. issue.reopened has in OldValue when the issue had
+// been finished, where one issue was changed. Reports should count issue.resolved and issue.reopened,
 // which stay right when statuses are changed or deleted later.
 type Event struct {
 	ID          string  `db:"id" json:"id"`
@@ -56,6 +57,9 @@ type Event struct {
 	Tell []string `db:"-" json:"-"`
 	// CanUndo events are changes that their author can take back.
 	CanUndo bool `db:"-" json:"-"`
+	// Rejoins are the releases that an issue is in again which Undo finishes again. It
+	// joins no other one by itself. nil for every other event.
+	Rejoins []string `db:"-" json:"-"`
 	// Ref is the comment, sprint or release behind the event, and Texts are the
 	// texts it changed when Field does not say so. Only webhooks tell them.
 	Ref   string   `db:"-" json:"-"`

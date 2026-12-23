@@ -91,7 +91,7 @@ type IssueDetail struct {
 	// Question is the newest question or plan, whatever became of it.
 	Question *Question `json:"question"`
 	// Plan is the newest plan, which stays here when there are questions after it.
-	Plan *Question `json:"plan" doc:"The newest plan, also when a question came after it"`
+	Plan *Question `json:"plan" doc:"The newest plan that waits or that a person decided about, also when a question came after it. One that was taken back or closed is left out"`
 	// Run is the one that goes on.
 	Run *AgentRun `json:"run" doc:"The present run of the agent. null when none works on it"`
 	// RunCount counts all runs, the present one too.
@@ -431,7 +431,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 	if len(questions) > 0 {
 		d.Question = &questions[0]
 	}
-	plans, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = 'plan' ORDER BY id DESC LIMIT 1`, is.ID)
+	plans, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = 'plan' AND state IN ('open', 'answered') ORDER BY id DESC LIMIT 1`, is.ID)
 	if err != nil {
 		return d, err
 	}
@@ -1128,7 +1128,7 @@ type IssueInput struct {
 	AsDuplicate bool `json:"-"`
 	// TakesBack is for Undo: the issue was like that before, so no rule is asked again and
 	// nothing new follows from it.
-	TakesBack bool `json:"-"`
+	TakesBack *takenBack `json:"-"`
 	// Parts changes the description of an issue that exists.
 	Parts TextChange `json:"-"`
 }
@@ -1198,6 +1198,9 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 	}
 	if deref(is.Recurrence) != deref(before.Recurrence) || is.repeatsFrom() != before.repeatsFrom() {
 		is.RecurrenceDay = nil
+		if in.TakesBack != nil {
+			is.RecurrenceDay = in.TakesBack.RecurrenceDay
+		}
 	}
 	if in.Archived != nil && *in.Archived != (is.ArchivedAt != nil) {
 		is.ArchivedAt = nil
@@ -1267,7 +1270,7 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		was := ""
 		if !isNew {
 			was = before.StatusID
-			if !in.TakesBack {
+			if in.TakesBack == nil {
 				if err := checkTransition(ctx, q, acc, was, is.StatusID); err != nil {
 					return err
 				}
@@ -1280,8 +1283,11 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 		if err := s.enterStatus(ctx, q, a, is, was, category); err != nil {
 			return err
 		}
-		if in.TakesBack {
+		if in.TakesBack != nil {
 			is.StartDate, is.Started = start, false
+			if before.ResolvedAt == nil && is.ResolvedAt != nil && in.TakesBack.ResolvedAt != nil {
+				is.ResolvedAt = in.TakesBack.ResolvedAt
+			}
 		}
 		if category == inProgress && !isNew && a.KeyID != "" && deref(in.DueDate) != "" {
 			if err := s.canBeKept(ctx, q, a, was, *in.DueDate); err != nil {
@@ -1554,7 +1560,8 @@ func issueChanges(p Project, before, after Issue) []Event {
 	add("recurrence", before.Recurrence, after.Recurrence)
 	add("archived_at", since(before.ArchivedAt), since(after.ArchivedAt))
 	if kind := resolution(before.ResolvedAt != nil, after.ResolvedAt != nil); kind != "" {
-		events = append(events, issueEvent(p, after.ID, kind))
+		// It is empty for issue.resolved.
+		events = append(events, issueEvent(p, after.ID, kind).changed("", since(before.ResolvedAt), nil))
 	}
 	return events
 }
@@ -1613,27 +1620,36 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in
 
 // newIssue makes an issue in a project loaded with canWrite, whose workspace is shared.
 func (s *Service) newIssue(ctx context.Context, q *store.Q, a Actor, acc projectAccess, in IssueInput) (Issue, error) {
-	is := Issue{ID: store.NewID(), ProjectID: acc.Project.ID, Priority: "none", ReporterID: &a.UserID}
 	if in.Title == nil {
-		return is, invalid("Title is required")
+		return Issue{}, errNoTitle
 	}
-	var err error
-	if in.StatusID == nil || *in.StatusID == "" {
-		in.StatusID = nil
-		if is.StatusID, err = openStatus(ctx, q, is.ProjectID); err != nil {
-			return is, err
-		}
-	}
-	if in.TypeID == nil || *in.TypeID == "" {
-		in.TypeID = nil
-		if err := q.Get(ctx, &is.TypeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard' ORDER BY rank LIMIT 1`, is.ProjectID); err != nil {
-			return is, err
-		}
+	is, err := plainIssue(ctx, q, a, acc.Project, &in)
+	if err != nil {
+		return is, err
 	}
 	if err := s.editIssue(ctx, q, a, acc, &is, in, true); err != nil {
 		return is, err
 	}
 	return is, s.addIssue(ctx, q, a, acc.Project, &is, in)
+}
+
+var errNoTitle = invalid("Title is required")
+
+// plainIssue is a new issue before anything of in is applied. An empty status or type in
+// it means the first one that fits.
+func plainIssue(ctx context.Context, q *store.Q, a Actor, p Project, in *IssueInput) (is Issue, err error) {
+	is = Issue{ID: store.NewID(), ProjectID: p.ID, Priority: "none", ReporterID: &a.UserID}
+	if deref(in.StatusID) == "" {
+		in.StatusID = nil
+		if is.StatusID, err = openStatus(ctx, q, p.ID); err != nil {
+			return is, err
+		}
+	}
+	if deref(in.TypeID) == "" {
+		in.TypeID = nil
+		err = q.Get(ctx, &is.TypeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard' ORDER BY rank LIMIT 1`, p.ID)
+	}
+	return is, err
 }
 
 // addIssue stores a checked new issue with everything that follows from it.
@@ -1762,7 +1778,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 	}
-	if is.StatusID != before.StatusID || is.TypeID != before.TypeID {
+	if !in.AsDuplicate && (is.StatusID != before.StatusID || is.TypeID != before.TypeID) {
 		if err := planHolds(ctx, q, a, &before, *is); err != nil {
 			return err
 		}
@@ -1773,15 +1789,21 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	}
 	resolved := before.ResolvedAt == nil && is.ResolvedAt != nil
 	rule, day := is.Recurrence, is.RecurrenceDay
-	if resolved && !in.TakesBack {
+	if resolved && in.TakesBack == nil {
 		// The rule moves on to the next copy, so reopening does not make another.
 		is.Recurrence, is.RecurrenceDay = nil, nil
 	}
 	events := issueChanges(p, before, *is)
-	repeats := resolved && !in.TakesBack && rule != nil
+	repeats := resolved && in.TakesBack == nil && rule != nil
 	if repeats && before.Recurrence == nil {
 		// It came with the same change and is gone again.
 		events = append(events, issueEvent(p, is.ID, "issue.updated").changed("recurrence", rule, nil))
+	}
+	if was, now := dayText(before.RecurrenceDay), dayText(is.RecurrenceDay); was != now && !repeats {
+		events = append(events, issueEvent(p, is.ID, "issue.updated").changed(recurrenceDay, optional(was), optional(now)))
+	}
+	if in.TakesBack != nil {
+		in.TakesBack.rejoin(events)
 	}
 	parts, err := s.setIssueParts(ctx, q, p, *is, in, false)
 	if err != nil {
@@ -1798,7 +1820,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if len(events) == 0 {
 		return s.agentWorked(ctx, q, a, is)
 	}
-	if in.AsDuplicate || in.TakesBack {
+	if in.AsDuplicate || in.TakesBack != nil {
 		if _, err := issueGaps(ctx, q, is); err != nil {
 			return err
 		}
@@ -1814,7 +1836,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		is.Revision++
 		is.ChecklistTotal, is.ChecklistDone = refs.Checklist(is.Description)
 	}
-	if resolved && !in.AsDuplicate && !in.TakesBack {
+	if resolved && !in.AsDuplicate && in.TakesBack == nil {
 		why, err := s.meetDone(ctx, q, a, p, before, *is, in.DoneReason, "")
 		if err != nil {
 			return err
@@ -1875,16 +1897,21 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 	if err != nil {
 		return err
 	}
-	if deref(is.AssigneeID) != deref(before.AssigneeID) {
-		if is.AssigneeID != nil {
-			if err := s.watch(ctx, q, *is.AssigneeID, &is.ID, nil); err != nil {
-				return err
-			}
-		}
-		if err := s.assignAgent(ctx, q, a, p, is); err != nil {
+	given := deref(is.AssigneeID) != deref(before.AssigneeID)
+	if given && is.AssigneeID != nil {
+		if err := s.watch(ctx, q, *is.AssigneeID, &is.ID, nil); err != nil {
 			return err
 		}
-	} else if err := s.agentWorked(ctx, q, a, is); err != nil {
+	}
+	switch {
+	case in.TakesBack.holds(*is):
+		err = s.holdAgain(ctx, q, a, p, is, *in.TakesBack.Held)
+	case given:
+		err = s.assignAgent(ctx, q, a, p, is)
+	default:
+		err = s.agentWorked(ctx, q, a, is)
+	}
+	if err != nil {
 		return err
 	}
 	if is.StatusID != before.StatusID {
@@ -1897,7 +1924,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 			return err
 		}
 	}
-	if resolved && !in.TakesBack && is.ParentID != nil {
+	if resolved && in.TakesBack == nil && is.ParentID != nil {
 		return s.childFinished(ctx, q, a, p, *is)
 	}
 	return nil
@@ -1925,6 +1952,17 @@ func (s *Service) ticksFollow(ctx context.Context, q *store.Q, a Actor, p Projec
 	}
 	wanted, err := webhookWants(ctx, q, p.WorkspaceID, &p.ID, "issue.updated")
 	return !wanted, err
+}
+
+// recurrenceDay is the field of the history for RecurrenceDay.
+const recurrenceDay = "recurrence_day"
+
+// dayText is a RecurrenceDay as the history writes it.
+func dayText(day *int) string {
+	if day == nil {
+		return ""
+	}
+	return strconv.Itoa(*day)
 }
 
 // repeatsFrom is the date a rule counts from, or empty when that is today.
@@ -2003,6 +2041,15 @@ func (s *Service) DuplicateIssue(ctx context.Context, a Actor, ref string, title
 			if is.Title, err = issueTitle(*title); err != nil {
 				return err
 			}
+		}
+		err = planHolds(ctx, q, a, nil, is)
+		if _, code, _ := StatusOf(err); code == codePlanNeeded {
+			// The copy has no plan, so it begins where a new issue does.
+			if is.StatusID, err = openStatus(ctx, q, acc.Project.ID); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
 		}
 		if err := s.copyIssue(ctx, q, a, acc.Project, from.ID, &is); err != nil {
 			return err
@@ -2399,6 +2446,9 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 	if err := q.Select(ctx, &ids, `SELECT id FROM issues WHERE `+f.String(), f.args...); err != nil {
 		return err
 	}
+	if err := heldBackOn(ctx, q, a, ids); err != nil {
+		return err
+	}
 	if err := q.Exec(ctx, `UPDATE issues SET deleted_at = ?, updated_at = ? WHERE `+f.String(), append([]any{value, now}, f.args...)...); err != nil {
 		return err
 	}
@@ -2498,10 +2548,7 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 	case u.Kind != "agent":
 		return setAgentState(ctx, q, a, is, "")
 	case a.UserID != deref(u.OwnerID) && (p.AgentApproval || a.Kind == "agent" && outside):
-		if err := setAgentState(ctx, q, a, is, agentNeedsApproval); err != nil {
-			return err
-		}
-		return s.record(ctx, q, a, issueEvent(p, is.ID, "agent.approval_needed").changed("", nil, &u.ID))
+		return s.askApproval(ctx, q, a, p, is)
 	}
 	if paused, err := isPaused(ctx, q, u.ID); err != nil {
 		return err
@@ -2512,6 +2559,14 @@ func (s *Service) assignAgent(ctx context.Context, q *store.Q, a Actor, p Projec
 		return err
 	}
 	return s.agentWorked(ctx, q, a, is)
+}
+
+// askApproval makes the assigned agent wait until its owner approves.
+func (s *Service) askApproval(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue) error {
+	if err := setAgentState(ctx, q, a, is, agentNeedsApproval); err != nil {
+		return err
+	}
+	return s.record(ctx, q, a, issueEvent(p, is.ID, "agent.approval_needed").changed("", nil, is.AssigneeID))
 }
 
 // queueAgent asks the assigned agent to start, through a webhook. Without a

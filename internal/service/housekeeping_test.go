@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/emresimseeek/kura/internal/store"
 )
 
 // told lists who was told that the children of an issue are finished, with the reason.
@@ -53,6 +55,16 @@ func TestLastChild(t *testing.T) {
 		finish(under(bots, "Child", IssueInput{}))
 		is("an agent has it", bots, false, "Olga Owner:")
 
+		// The child was one of so many that moved at once that these are told together.
+		merged := e.issue("Merged", IssueInput{TypeID: &epic, AssigneeID: &mia.UserID})
+		child := under(merged, "Child", IssueInput{}).Issue
+		kura := systemActor
+		kura.Quiet = true
+		e.ok(e.DB.Tx(ctx, func(q *store.Q) error {
+			return e.changeIssue(ctx, q, kura, projectAccess{Project: e.p.Project, Level: canWrite}, &child, IssueInput{StatusID: &done})
+		}))
+		is("with many others", merged, false, "Mia Member:")
+
 		// Up level by level, with Kura as the one who did it.
 		set(parentFinish)
 		top := e.issue("Top", IssueInput{TypeID: &epic})
@@ -86,14 +98,69 @@ func TestLastChild(t *testing.T) {
 		finish(under(busy, "Child", IssueInput{}))
 		is("an agent works on it", busy, false, "Olga Owner:held")
 		strict := e.issue("Strict", IssueInput{TypeID: &epic})
-		child := under(strict, "Child", IssueInput{})
+		last := under(strict, "Child", IssueInput{})
 		e.standards(true)
 		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, epic, StandardInput{Done: &[]string{DoneChecked}, NewOnly: ptr(false)}))(t)
 		e.asks(e.p)
-		finish(child)
+		finish(last)
 		is("a rule before done", strict, false, "Olga Owner:done_unmet")
-		if got := e.load(child.ID); got.ResolvedAt == nil {
+		if got := e.load(last.ID); got.ResolvedAt == nil {
 			t.Error("the child was held back")
+		}
+	})
+}
+
+// The last child is no way for an agent around a stop or a plan.
+func TestLastChildOfAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		done, sub := e.p.status("Done"), e.p.kind("Subtask")
+		bot, other := e.agent(e.owner, "Bot"), e.agent(e.owner, "Other")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ParentDone: ptr(parentFinish)}))(t)
+		under := func(a Actor, parent IssueDetail) IssueDetail {
+			t.Helper()
+			return must(e.CreateIssue(ctx, a, e.p.ID, IssueInput{Title: ptr("Child"), ParentID: &parent.ID, TypeID: &sub}))(t)
+		}
+		finish := func(a Actor, is IssueDetail) {
+			t.Helper()
+			must(e.UpdateIssue(ctx, a, is.ID, IssueInput{StatusID: &done}))(t)
+		}
+		open := func(what string, parent IssueDetail, reason string) {
+			t.Helper()
+			if got := e.load(parent.ID); got.ResolvedAt != nil || !slices.Equal(e.told(parent.ID), []string{"Olga Owner:" + reason}) {
+				t.Errorf("%s: finished %v, told %q", what, got.ResolvedAt != nil, e.told(parent.ID))
+			}
+		}
+		for _, a := range []Actor{bot, other, e.key(e.owner, "", nil), e.owner} {
+			stopped := e.issue("Stopped", IssueInput{})
+			must(e.ClaimIssue(ctx, bot, stopped.ID, ClaimInput{}))(t)
+			e.stop(stopped.Issue, e.owner)
+			finish(a, under(a, stopped))
+			if open("stopped", stopped, "stopped"); e.state(stopped.ID) != agentStopped {
+				t.Errorf("after the last child of %s the agent is %s", a.Name, e.state(stopped.ID))
+			}
+		}
+
+		epic, task := e.p.kind("Epic"), e.p.kind("Task")
+		e.planFirst(task, true)
+		planned := e.issue("Planned", IssueInput{})
+		finish(bot, under(bot, planned))
+		open("without a plan", planned, "plan_needed")
+		// Also one level further up, where Kura finishes the one between.
+		e.planFirst(task, false)
+		e.planFirst(epic, true)
+		top := e.issue("Top", IssueInput{TypeID: &epic})
+		story := e.issue("Story", IssueInput{TypeID: &task, ParentID: &top.ID})
+		finish(bot, under(bot, story))
+		if e.load(story.ID).ResolvedAt == nil {
+			t.Error("the one between is open")
+		}
+		open("two levels up", top, "plan_needed")
+		// A person needs none.
+		alone := e.issue("Alone", IssueInput{TypeID: &epic})
+		finish(e.owner, e.issue("Child", IssueInput{TypeID: &task, ParentID: &alone.ID}))
+		if e.load(alone.ID).ResolvedAt == nil {
+			t.Error("the last child of a person did not finish the parent")
 		}
 	})
 }
@@ -140,6 +207,19 @@ func TestArchiveFinished(t *testing.T) {
 		}
 		if n := e.count(`SELECT COUNT(*) FROM notifications`); n != notices {
 			t.Error("somebody was told")
+		}
+
+		// Somebody wants to see it, until it is finished anew.
+		archived := func() bool { t.Helper(); return e.load(old.ID).ArchivedAt != nil }
+		must(e.UpdateIssue(ctx, e.owner, old.ID, IssueInput{Archived: ptr(false)}))(t)
+		e.sql(`UPDATE events SET created_at = ? WHERE issue_id = ? AND field = 'archived_at' AND new_value IS NULL`, at+2, old.ID)
+		e.ok(e.ArchiveFinished(ctx, now.Add(time.Hour)))
+		if got := must(e.CountRipe(ctx, e.owner, e.p.ID, 7))(t); archived() || got.Count != 0 {
+			t.Errorf("taken out of the archive it is back there: %v, %d more to come", archived(), got.Count)
+		}
+		e.sql(`UPDATE issues SET resolved_at = ? WHERE id = ?`, at+3, old.ID)
+		if e.ok(e.ArchiveFinished(ctx, now.Add(time.Hour))); !archived() {
+			t.Error("finished anew it stays out of the archive")
 		}
 	})
 }

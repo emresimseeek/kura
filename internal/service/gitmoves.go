@@ -239,6 +239,14 @@ func (s *Service) advance(ctx context.Context, q *store.Q, pr ProjectRepo, m due
 	}
 	a := systemActor
 	a.Quiet = quiet
+	if step == moveOpened {
+		// Agents open pull requests, and nobody has looked at anything then, unlike at a merge.
+		// Only where a person has the issue it is not the work of one.
+		if a.forAgent, err = isAgent(ctx, q, is.AssigneeID); err != nil {
+			return false, err
+		}
+		a.forAgent = a.forAgent || is.AssigneeID == nil
+	}
 	// The start date is a day where the person lives who connected the two.
 	if a.Zone, err = connectorZone(ctx, q, pr.ID); err != nil {
 		return false, err

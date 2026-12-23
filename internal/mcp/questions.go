@@ -53,19 +53,16 @@ const (
 	nextPlan   = "Read what you need, then say what you are going to do with ask_question and plan. Until a person has approved it, the task cannot go to review or done."
 )
 
-// planView is the newest plan of a task. It is nil for one that was taken back or closed.
+// planView shows a plan that waits or that a person decided about.
 func planView(people map[string]string, x service.Question) *plan {
 	v := &plan{By: credited(people, x.AskedBy, x.Imported), At: at(x.CreatedAt), Plan: x.Body}
-	switch {
-	case x.State == "open":
+	if x.State == "open" {
 		v.State = "waiting"
-	case x.State != "answered":
-		return nil
-	default:
-		v.State, v.Answer, v.AnsweredBy, v.AnsweredAt = "sent_back", deref(x.Answer), credited(people, x.AnsweredBy, x.AnsweredName), atPtr(x.ClosedAt)
-		if deref(x.Approved) {
-			v.State = "approved"
-		}
+		return v
+	}
+	v.State, v.Answer, v.AnsweredBy, v.AnsweredAt = "sent_back", deref(x.Answer), credited(people, x.AnsweredBy, x.AnsweredName), atPtr(x.ClosedAt)
+	if deref(x.Approved) {
+		v.State = "approved"
 	}
 	return v
 }
@@ -74,19 +71,13 @@ func planView(people map[string]string, x service.Question) *plan {
 // is asked for.
 func (c *call) planOf(ctx context.Context, people map[string]string, d service.IssueDetail) (*plan, error) {
 	if d.Plan != nil {
-		if v := planView(people, *d.Plan); v != nil {
-			return v, nil
-		}
+		return planView(people, *d.Plan), nil
 	}
-	state, err := c.s.PlanState(ctx, d.Issue)
-	switch {
 	// Only agents hand in plans.
-	case err != nil, state == "", state == planNeeded && c.a.Kind != "agent":
+	if state, err := c.s.PlanState(ctx, d.Issue); err != nil || state != planNeeded || c.a.Kind != "agent" {
 		return nil, err
-	case state == planNeeded:
-		return &plan{State: state, Next: nextPlan}, nil
 	}
-	return &plan{State: state}, nil
+	return &plan{State: planNeeded, Next: nextPlan}, nil
 }
 
 // asked is the answer to a question or plan that was put on a task.

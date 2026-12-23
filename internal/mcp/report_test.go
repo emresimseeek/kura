@@ -52,6 +52,20 @@ func TestReportThroughTools(t *testing.T) {
 	})
 }
 
+// Whose words the last comment has, also without an account.
+func TestLastCommentBy(t *testing.T) {
+	people := map[string]string{"u": "Olga"}
+	for want, m := range map[string]service.ReportComment{
+		"Olga":                {AuthorID: ptr("u")},
+		"Stranger (imported)": {Imported: ptr("Stranger")},
+		"":                    {},
+	} {
+		if got := reportView(people, nil, service.ReportItem{Comment: &m}).Comment.By; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 func TestDoing(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		bot := must(w.CreateAgent(t.Context(), w.owner, w.ws, "Bot"))(t)
