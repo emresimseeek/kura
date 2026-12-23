@@ -86,6 +86,7 @@ All notable changes are listed here. The format follows
   that week.
 - What somebody else adds at the end of a wiki page or an issue arrives in the open editor also when the text ends with code or a
   table. Until now the page said "Unsaved changes", and saving it lost the other text.
+- On a phone the first tick of a checkbox no longer moves the page to its top or opens the keyboard.
 
 ## [1.6.0] - 2026-12-23
 

@@ -57,6 +57,23 @@ function tick(index: number) {
 
 const here = () => ({ from: editor.state.selection.from, to: editor.state.selection.from });
 
+describe("a tick on a phone", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("leaves the focus where it is, or the page would move and the keyboard open", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
+    open("- [ ] one\n  - [ ] two\n\n1. [x] three\n");
+    const focus = vi.spyOn(editor.view.dom, "focus");
+    tick(1);
+    expect(value).toBe("- [ ] one\n  - [x] two\n\n1. [x] three\n");
+    tick(0);
+    tick(2);
+    expect(value).toBe("- [x] one\n  - [x] two\n\n1. [ ] three\n");
+    expect(focus).not.toHaveBeenCalled();
+    expect(editor.view.hasFocus()).toBe(false);
+  });
+});
+
 describe("ticks change one sign", () => {
   it.each([
     ["signs of other programs", "* [ ] a\n* [ ] b\n\n\n+ c\n", 1, "* [ ] a\n* [x] b\n\n\n+ c\n"],

@@ -2,6 +2,8 @@ import {
   type Extensions,
   InputRule,
   type InputRuleMatch,
+  isAndroid,
+  isiOS,
   Mark,
   markInputRule,
   mergeAttributes,
@@ -234,6 +236,26 @@ const Task = TaskItem.extend({
       renderHTML: ({ checked }) => ({ "data-checked": String(checked) }),
     },
   }),
+  addNodeView() {
+    const create = this.parent?.();
+    if (!create) return null;
+    return (props) => {
+      const item = create(props);
+      const { editor, getPos } = props;
+      // The library puts the focus into the text first. On a phone that moves the page away and opens
+      // the keyboard, and a tick needs neither.
+      const tick = (event: Event) => {
+        const box = event.target;
+        const isOwn = box instanceof HTMLInputElement && box.closest("li") === item.dom;
+        const position = getPos();
+        if (!isOwn || !editor.isEditable || position === undefined) return;
+        event.stopPropagation();
+        editor.view.dispatch(editor.state.tr.setNodeAttribute(position, "checked", box.checked));
+      };
+      if (isiOS() || isAndroid()) item.dom.addEventListener("change", tick, { capture: true });
+      return item;
+    };
+  },
   addInputRules() {
     return [
       new InputRule({
