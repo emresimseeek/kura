@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-23
+
 ### Added
 
 - Create agent starts with a choice of programs with their logos. The choice gives the name, the logo as the picture and the words that connect that
@@ -585,6 +587,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.9.1]: https://github.com/emresimseeek/kura/releases/tag/v1.9.1
 [1.9.0]: https://github.com/emresimseeek/kura/releases/tag/v1.9.0
 [1.8.0]: https://github.com/emresimseeek/kura/releases/tag/v1.8.0
 [1.7.0]: https://github.com/emresimseeek/kura/releases/tag/v1.7.0
