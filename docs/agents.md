@@ -130,7 +130,7 @@ name that the program works under, and in `agent` with the name of the agent tha
 
 ### Several programs with one key
 
-You can give the same key to several programs. Each then works under a name of its own, so that issues,
+You can give the same key to several programs. Each one that Kura knows then works under a name of its own, so that issues,
 comments, history and runs say which one it was, and none takes the work of another. There is nothing to set up:
 
 - The first program works as the agent itself and keeps everything that is there. The next one appears as
@@ -145,9 +145,9 @@ In the menu of a name you can rename it, merge it into another one, or remove it
 after an update and so appears twice: it goes on under the name you choose, with its open issues, unread messages and webhooks, and old entries keep theirs. After "Remove" its open issues
 in this workspace are free, and the program works as the agent from then on.
 
-Kura knows how these programs call themselves: Antigravity, Claude Code, Cline, Codex, Cursor, Gemini CLI, OpenCode, Roo Code,
-VS Code and Zed. Every other one appears with the name that it gives, and one that gives none works as the agent. So does
-what comes over the REST API, and every program after the twelfth name.
+Kura knows these programs: Antigravity, Claude Code, Cline, Codex, Cursor, Gemini CLI, OpenCode, Roo Code,
+VS Code and Zed. Every other one, such as a script of your own, works as the agent itself, and so does
+what comes over the REST API.
 
 The name is what a program says about itself, so it proves nothing. Whoever has the key can use any of these names, but no
 other agent and no person. **For different people, or for different rights, make an agent and a key for each.** To have all programs

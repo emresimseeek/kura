@@ -17,7 +17,7 @@ import (
 // docs/api.md, "Programs of an agent", has the rules.
 
 // KnownPrograms are programs that call themselves otherwise than people do, by what they
-// send in lower case. One that is missing here appears under the name that it gives.
+// send in lower case. Only these get a name of their own; any other one works as the agent.
 var KnownPrograms = map[string]string{
 	"antigravity-client":    "Antigravity",
 	"claude-code":           "Claude Code",
@@ -33,19 +33,13 @@ var KnownPrograms = map[string]string{
 	"zed":                   "Zed",
 }
 
-// namelessPrograms say nothing about who calls: they stand between Kura and a program, or
-// kept the name of an example.
-var namelessPrograms = []string{"mcp", "mcp-client", "mcp-remote", "example-client", "kura-stdio"}
-
 // httpLibraries are what the record of a key has for programs that did not say who they
 // are. None of them is a program that worked.
 var httpLibraries = []string{"aiohttp", "apache-httpclient", "axios", "bun", "curl", "deno", "go-http-client", "got", "java-http-client",
 	"mozilla", "node", "node-fetch", "okhttp", "python", "python-httpx", "python-requests", "reqwest", "ruby", "undici"}
 
 const (
-	// maxPrograms is how many names an agent can have. More programs work as the agent.
-	maxPrograms = 12
-	// maxProgramName is the length of the name that an unknown program gives itself.
+	// maxProgramName is how much of the name that a program gives itself is kept.
 	maxProgramName = 40
 	// maxSaid is how much of what a program says about itself is looked at.
 	maxSaid = 200
@@ -54,7 +48,6 @@ const (
 // Client is what a program says about itself.
 type Client struct {
 	Name    string `json:"name"`
-	Title   string `json:"title,omitempty"`
 	Version string `json:"version,omitempty"`
 }
 
@@ -63,7 +56,7 @@ func (c Client) String() string { return clientName(c.Name + " " + c.Version) }
 
 // cut keeps a program from sending a book.
 func (c Client) cut() Client {
-	return Client{cutRunes(c.Name, maxSaid), cutRunes(c.Title, maxSaid), cutRunes(c.Version, maxSaid)}
+	return Client{cutRunes(c.Name, maxSaid), cutRunes(c.Version, maxSaid)}
 }
 
 func cutRunes(v string, n int) string {
@@ -104,18 +97,14 @@ func cleanProgram(v string) string {
 	return strings.TrimSpace(cutRunes(v, maxProgramName))
 }
 
-// program returns how a program is found and how it is shown, both empty for one that
-// says nothing. Its version is no part of either, so that an update makes no new agent.
+// program returns how a program is found, and how it is shown when people know it. Its
+// version is no part of either, so that an update makes no new agent.
 func (c Client) program() (id, label string) {
-	name := cleanProgram(c.Name)
-	id = strings.ToLower(name)
+	id = strings.ToLower(cleanProgram(c.Name))
 	if known := KnownPrograms[id]; known != "" {
 		return strings.ToLower(known), known
 	}
-	if id == "" || slices.Contains(namelessPrograms, id) || strings.Contains(id, "inspector") {
-		return "", ""
-	}
-	return id, firstNonEmpty(cleanProgram(c.Title), name)
+	return id, ""
 }
 
 // recordedClient is the way back from Client.String, as far as there is one. now is the
@@ -252,17 +241,7 @@ func (a Actor) as(program string) (Actor, bool) {
 	return a, true
 }
 
-// names counts the accounts below the agent that its programs use.
-func (a Actor) names() int {
-	used := map[string]bool{}
-	for _, x := range a.signatures {
-		used[x.UserID] = true
-	}
-	delete(used, a.AgentID)
-	return len(used)
-}
-
-// KnownProgramLabel returns the canonical display label for a known program ID, or empty if unknown.
+// knownProgramLabel returns the canonical display label for a known program ID, or empty if unknown.
 func knownProgramLabel(id string) string {
 	for _, label := range KnownPrograms {
 		if strings.ToLower(label) == id {
@@ -293,7 +272,9 @@ func (s *Service) Sign(ctx context.Context, a Actor, c Client) (Actor, error) {
 	if !a.ownNames || id == "" {
 		return a, nil
 	}
-	if named, ok := a.as(id); ok || a.names() >= maxPrograms {
+	// A name is for a program that people know. A script or a test that calls itself something
+	// would only fill the list of agents, so it gets none; one from an earlier version stays.
+	if named, ok := a.as(id); ok || !isKnownProgram(id) {
 		return named, nil
 	}
 	return s.newProgram(ctx, a, c, id, label)
@@ -363,7 +344,7 @@ func (s *Service) newProgram(ctx context.Context, a Actor, c Client, id, label s
 		}
 		// Somebody can have been faster.
 		var ok bool
-		if named, ok = a.as(id); ok || a.names() >= maxPrograms {
+		if named, ok = a.as(id); ok {
 			return nil
 		}
 		x := signature{Program: id, UserID: store.NewID()}
@@ -433,7 +414,7 @@ func firstProgram(ctx context.Context, q *store.Q, a Actor, c Client) error {
 	all := []tally{{id: id, label: label}}
 	for _, r := range rows {
 		id, label := recordedClient(r.Client, c).program()
-		if id == "" {
+		if !isKnownProgram(id) {
 			continue
 		}
 		i := slices.IndexFunc(all, func(t tally) bool { return t.id == id })
@@ -455,11 +436,9 @@ func firstProgram(ctx context.Context, q *store.Q, a Actor, c Client) error {
 	}
 	// The first of equal ones is whoever calls now.
 	most := slices.MaxFunc(all, func(x, y tally) int { return cmp.Compare(x.calls, y.calls) })
-	if isKnownProgram(most.id) {
-		if err := q.Exec(ctx, `UPDATE users SET program = ?, updated_at = ? WHERE id = ? AND kind = 'agent' AND program IS NULL`,
-			most.id, store.Now(), a.AgentID); err != nil {
-			return err
-		}
+	if err := q.Exec(ctx, `UPDATE users SET program = ?, updated_at = ? WHERE id = ? AND kind = 'agent' AND program IS NULL`,
+		most.id, store.Now(), a.AgentID); err != nil {
+		return err
 	}
 	return addProgram(ctx, q, a.AgentID, most.id, most.label, a.AgentID)
 }

@@ -375,19 +375,19 @@ Label = {id, workspace_id, name, color}   // color: gray red orange amber green 
 
 ### Programs of an agent
 
-Several programs can work with one key of an agent. Over MCP each of them gets a name of its own, so that issues, comments and
+Several programs can work with one key of an agent. Over MCP each one that Kura knows gets a name of its own, so that issues, comments and
 the history say which one it was. **The key decides what is allowed, and the program only signs.** Its name is what the program says
 about itself, so it proves nothing and gives no right.
 
 - The program is found in this order: what it says in the request (`_meta`), what it said when it connected, and its `User-Agent`
   when Kura knows it. For the second, the answer to `initialize` has an `Mcp-Session-Id`, which clients send back; it belongs to the
-  key, holds nothing but the name, title and version of the program, and no session is kept. One that says nothing, or only stands in between, works
-  as the agent. So does everything that comes over this API.
+  key, holds nothing but the name and version of the program, and no session is kept. A program that Kura does not know, such as a script,
+  works as the agent, unless it got a name before 1.9.1. So does everything that comes over this API.
 - A name is an account of kind `agent` whose `program_of` is the agent that the key belongs to. It is made at the first call
-  of a tool, not when a program connects, in every workspace of the agent, and at most 12 times; more programs work as the agent. It is
-  what the program calls itself, up to 40 characters without its version, or "Name · Agent" where somebody has that name already.
+  of a tool, not when a program connects, in every workspace of the agent. It is
+  the usual name of the program, such as "Codex", or "Codex · Agent" where somebody has that name already.
 - The first program gets no account. It works as the agent, with all that is there: the one that the agent is named after, else the one with the
-  most calls in the last 30 days, else whoever comes first. This is decided once. When another one gets its name, the open issues of the agent that this
+  most calls in the last 30 days, else the first one that comes. This is decided once. When another one gets its name, the open issues of the agent that this
   program claimed last go to it, with the run that goes on. Where the record has no claim, the last change counts, and a comment never does. Nobody is told and nobody is woken.
 - `programs` are the programs that work with an account, for the agent and for its names. `suggested_name` is the name of the first one, while the
   agent has a general name such as "Agent". PATCH `/agents/{id}` with a `name` or with `keep_name: true` ends the offer.

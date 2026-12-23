@@ -6,6 +6,27 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Create agent starts with a choice of programs with their logos. The choice gives the name, the logo as the picture and the words that connect that
+  program; "Enter manually" is the last one. The edit dialog of an agent has the same choice. API: accounts have `program`, and `POST` and `PATCH`
+  of agents take it.
+- `kura usage antigravity` reports the tokens of Antigravity from its `Stop` hook.
+- Wiki pages and issues print, and save as PDF, without the menus and buttons: black on white, tables with their head on every sheet, long lines
+  of code wrapped, and the properties of an issue below its title.
+
+### Changed
+
+- The agents page lists each key below the agent that works with it, with the names of its programs. "Last action" and "From" are of the same call.
+- Only programs that Kura knows get a name of their own below an agent. A script or a test that calls itself something works as the agent.
+  Names that are there already stay until somebody removes them.
+- `kura usage` reads transcripts of any size, and of a transcript that grew only the new part.
+
+### Fixed
+
+- In a project where somebody else has to finish the work, an agent could finish an issue that nobody ever took. Now a person can, or another agent
+  after somebody took it.
+
 ## [1.9.0] - 2026-12-23
 
 ### Added
