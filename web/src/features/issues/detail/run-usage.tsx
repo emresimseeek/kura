@@ -33,11 +33,10 @@ export function RunUsage({ usage, className }: { usage: Usage; className?: strin
           className,
         )}
       >
-        <span className="truncate">
-          {t("issues.runs.usage", {
-            model: modelsText(usage.lines),
-            tokens: formatCompact(usage.tokens),
-          })}
+        {/* A long name is cut, the number never. */}
+        <span className="truncate">{modelsText(usage.lines)}</span>{" "}
+        <span className="shrink-0 whitespace-pre">
+          {` · ${t("issues.runs.usage", { tokens: formatCompact(usage.tokens) })}`}
         </span>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 gap-3 p-3">

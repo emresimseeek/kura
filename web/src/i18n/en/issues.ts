@@ -216,7 +216,7 @@ export const issues = {
   "runs.title": "Runs",
   "runs.untilNow": "{time} – now",
   "runs.session": "Session at {host}",
-  "runs.usage": "{model} · {tokens} tokens",
+  "runs.usage": "{tokens} tokens",
   "runs.moreModels": "{model} +{more}",
   "runs.helpers": "Helpers · {model}",
   "runs.total": "Total",

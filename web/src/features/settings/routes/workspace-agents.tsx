@@ -16,6 +16,7 @@ import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/user-avatar";
+import { WorkspaceUsage } from "@/features/planning/usage-report";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import {
@@ -201,6 +202,7 @@ export default function WorkspaceAgentsRoute() {
           )}
         </Section>
       )}
+      <WorkspaceUsage workspaceId={workspace.id} />
       <Modal
         open={naming !== null}
         onOpenChange={() => setNaming(null)}

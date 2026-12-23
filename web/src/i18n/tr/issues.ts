@@ -216,7 +216,7 @@ export const issues: Translation<typeof english> = {
   "runs.title": "Çalışmalar",
   "runs.untilNow": "{time} – şimdi",
   "runs.session": "Oturum: {host}",
-  "runs.usage": "{model} · {tokens} token",
+  "runs.usage": "{tokens} token",
   "runs.moreModels": "{model} +{more}",
   "runs.helpers": "Subagent'lar · {model}",
   "runs.total": "Toplam",
