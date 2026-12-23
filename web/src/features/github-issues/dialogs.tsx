@@ -17,7 +17,11 @@ import {
 } from "@/components/ui/dialog";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
-import { MoreComments, OutsideComment, OutsideText } from "./parts";
+import { cn } from "@/lib/utils";
+import { MoreComments, Notice, OutsideComment, OutsideText } from "./parts";
+import { sameComment, useSeen, useSettled } from "./reading";
+
+const sameRevision = (a: GitHubText, b: GitHubText) => a.revision === b.revision;
 
 /** Title and text of both sides beside each other, or below each other where there is little room. */
 export function CompareDialog({
@@ -37,14 +41,7 @@ export function CompareDialog({
           <DialogTitle>{t("git.issue.compareAll")}</DialogTitle>
         </DialogHeader>
         {there.data ? (
-          <Comparison
-            // A text that changes while somebody reads it is a new question.
-            key={there.data.revision}
-            issue={issue}
-            github={github}
-            there={there.data}
-            onClose={onClose}
-          />
+          <Comparison issue={issue} github={github} there={there.data} onClose={onClose} />
         ) : (
           <DialogBody>
             {there.isError ? (
@@ -62,7 +59,7 @@ export function CompareDialog({
 function Comparison({
   issue,
   github,
-  there,
+  there: live,
   onClose,
 }: {
   issue: IssueDetail;
@@ -70,6 +67,7 @@ function Comparison({
   there: GitHubText;
   onClose: () => void;
 }) {
+  const { seen: there, newer, show } = useSeen(live, sameRevision);
   const take = useTakeGitHubText(issue.project_id, issue.id);
   const id = useId();
   const workspace = useWorkspace();
@@ -131,7 +129,18 @@ function Comparison({
           ))}
         </div>
       </DialogBody>
-      <FormError error={take.error} messages={{ stale: t("git.box.stale") }} />
+      {newer && !take.isPending ? (
+        <Notice
+          text={t("git.box.newer")}
+          action={t("git.box.show")}
+          onAction={() => {
+            take.reset();
+            show();
+          }}
+        />
+      ) : (
+        <FormError error={take.error} messages={{ stale: t("git.box.newer") }} />
+      )}
       <DialogFooter>
         {both && (
           <fieldset className="flex items-center gap-4 sm:mr-auto">
@@ -154,14 +163,14 @@ function Comparison({
         )}
         <Button
           variant="outline"
-          disabled={take.isPending}
+          disabled={take.isPending || newer}
           onClick={() => (offered ? send({ title: false, body: false }) : onClose())}
         >
           {t("git.issue.keep")}
         </Button>
         <Button
           pending={take.isPending}
-          disabled={!takes.title && !takes.body}
+          disabled={newer || (!takes.title && !takes.body)}
           onClick={() => send(takes)}
         >
           {t("git.issue.use")}
@@ -175,6 +184,8 @@ function Comparison({
 export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose: () => void }) {
   const there = useGitHubText(issue.id);
   const waiting = there.data?.comments.filter((comment) => comment.place === "waiting");
+  // When one leaves, the next one moves up to where its buttons were.
+  const settled = useSettled(String(waiting?.length));
   // After the last one there is nothing left to read, whoever decided about it.
   const isDone = waiting?.length === 0;
   useEffect(() => {
@@ -189,7 +200,7 @@ export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose
         </DialogHeader>
         <DialogBody>
           {waiting ? (
-            <ul className="grid grid-cols-1 gap-6">
+            <ul className={cn("grid grid-cols-1 gap-6", !settled && "pointer-events-none")}>
               {waiting.map((comment) => (
                 <Waiting key={comment.id} projectId={issue.project_id} comment={comment} />
               ))}
@@ -206,20 +217,32 @@ export function CommentsDialog({ issue, onClose }: { issue: IssueDetail; onClose
   );
 }
 
-function Waiting({ projectId, comment }: { projectId: string; comment: GitComment }) {
+function Waiting({ projectId, comment: live }: { projectId: string; comment: GitComment }) {
+  const { seen: comment, newer, show } = useSeen(live, sameComment);
   const decide = useDecideGitHubComment(projectId);
   const send = (accept: boolean) =>
     decide.mutate({ id: comment.id, revision: comment.revision, accept });
   const sent = decide.isPending ? decide.variables.accept : undefined;
   return (
     <OutsideComment comment={comment}>
-      <FormError error={decide.error} messages={{ stale: t("git.box.stale") }} />
+      {newer && !decide.isPending ? (
+        <Notice
+          text={t("git.box.newer")}
+          action={t("git.box.show")}
+          onAction={() => {
+            decide.reset();
+            show();
+          }}
+        />
+      ) : (
+        <FormError error={decide.error} messages={{ stale: t("git.box.newer") }} />
+      )}
       <div className="mt-2 flex gap-2">
         <Button
           variant="outline"
           size="sm"
           pending={sent === true}
-          disabled={decide.isPending}
+          disabled={decide.isPending || newer}
           onClick={() => send(true)}
         >
           {t("git.box.accept")}

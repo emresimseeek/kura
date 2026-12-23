@@ -282,7 +282,7 @@ func TestGitIssuesTakeOver(t *testing.T) {
 		e.refused(skip(e.TakeGitIssues(ctx, e.owner, link, choice)), "git_issues_running")
 		r.settle()
 		pr := must(e.ProjectRepos(ctx, e.owner, e.p.ID))(t)[0]
-		if pr.IssuesPast != "done" || pr.IssuesDone != 3 && pr.IssuesDone != 4 || pr.IssuesDone != pr.IssuesTotal {
+		if pr.IssuesPast != "done" || pr.IssuesDone != 3 || pr.IssuesTotal != 3 {
 			t.Errorf("progress %+v", pr)
 		}
 		a, b, c := r.here(parent), r.here(child), r.here(never)
@@ -312,7 +312,7 @@ func TestGitIssuesTakeOver(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM notifications`); n != 0 {
 			t.Errorf("%d notifications", n)
 		}
-		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'issue.taken_over'`); n != 1 {
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'issue.taken_over' AND new_value = '3'`); n != 1 {
 			t.Errorf("%d lines in the history", n)
 		}
 
@@ -368,7 +368,7 @@ func TestGitIssuesTakeOverBreaksOff(t *testing.T) {
 			if got := r.issues(); got != want {
 				t.Fatalf("broken off at call %d:\n%s\nwant\n%s", at, got, want)
 			}
-			if n := e.count(`SELECT COUNT(*) FROM project_repos WHERE issues_past = 'done' AND issues_done = issues_total`); n != 1 {
+			if n := e.count(`SELECT COUNT(*) FROM project_repos WHERE issues_past = 'done' AND issues_done = 3 AND issues_total = 3`); n != 1 {
 				t.Fatalf("broken off at call %d: it does not end", at)
 			}
 		}

@@ -34,7 +34,8 @@ interface StandardFormProps {
   customFields: { value: StandardField; label: string }[];
   /** Only a standard of the workspace has a name of its own. */
   typeName?: { value: string; known: string[] };
-  /** Whether merged code can be asked for. Undefined where only some projects have a repository. */
+  /** Whether merged code can be asked for. Undefined where only some projects have a repository, or
+   * where nobody can say. */
   hasRepository?: boolean;
   /** The mutation that saves it. */
   save: { isPending: boolean; error: unknown };

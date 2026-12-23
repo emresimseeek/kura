@@ -214,7 +214,11 @@ export const git = {
   "box.duplicate": "Duplicate of",
   "box.accepted": "{key} is in the project now",
   "box.duplicated": "Linked as a duplicate of {key}",
-  "box.stale": "The author changed the text in the meantime. This is the new one.",
+  "box.newer": "There is a newer text or comment.",
+  "box.show": "Show",
+  "box.gone":
+    "It is not in this list any more. Somebody decided about it, or it is gone from GitHub.",
+  "box.goOn": "Go on",
   "box.more": {
     one: "{count} more waits at GitHub. It comes when these are decided.",
     other: "{count} more wait at GitHub. They come when these are decided.",

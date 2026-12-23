@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { setUnauthenticatedHandler } from "@/api/client";
 import { keys } from "@/api/keys";
 import { followSession, sessionExpired } from "@/api/session";
-import { clearDrafts } from "@/lib/drafts";
+import { clearDrafts, leaveFor } from "@/lib/drafts";
 import type { router as appRouter } from "@/router";
 
 /** When the session ends, here or in another tab, forgets everything and opens sign-in. */
@@ -20,8 +20,8 @@ export function watchSession(queryClient: QueryClient, router: typeof appRouter)
     onExpired: forget,
     onSignedOut: () => {
       clearDrafts();
-      window.location.assign("/sign-in");
+      leaveFor("/sign-in");
     },
-    onOther: () => window.location.assign("/"),
+    onOther: () => leaveFor("/"),
   });
 }

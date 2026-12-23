@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 // Unsaved text, kept in the browser until it is saved, dropped or the person signs out. The names
 // hold the account ID, see hooks/use-draft.ts, so another account never sees it.
@@ -8,6 +8,8 @@ const writeDelay = 300;
 
 const values = new Map<string, unknown>();
 const unwritten = new Set<string>();
+/** Forms with changes that no draft keeps. */
+const unsaved = new Set<symbol>();
 const listeners = new Set<() => void>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -31,8 +33,8 @@ window.addEventListener("pagehide", writeAll);
 document.addEventListener("visibilitychange", writeAll);
 window.addEventListener("beforeunload", (event) => {
   writeAll();
-  // Text the browser could not keep would be lost.
-  if (unwritten.size > 0) event.preventDefault();
+  // Text the browser could not keep would be lost, and so would what no draft keeps.
+  if (unwritten.size > 0 || unsaved.size > 0) event.preventDefault();
 });
 
 export function readDraft<T>(name: string): T | null {
@@ -55,6 +57,28 @@ export function writeDraft<T>(name: string, value: T | null) {
   if (value === null) writeAll();
   else timer ??= setTimeout(writeAll, writeDelay);
   for (const listener of listeners) listener();
+}
+
+/** For a form without a draft. While it has changes, the browser asks before the page goes. */
+export function useUnsaved(changed: boolean) {
+  useEffect(() => {
+    if (!changed) return;
+    const form = Symbol();
+    unsaved.add(form);
+    return () => {
+      unsaved.delete(form);
+    };
+  }, [changed]);
+}
+
+/**
+ * Leaves without a question, because nothing of the page belongs to the person any more. Without an
+ * address the page is loaded again.
+ */
+export function leaveFor(address?: string) {
+  unsaved.clear();
+  if (address) window.location.assign(address);
+  else window.location.reload();
 }
 
 /** For signing out. */

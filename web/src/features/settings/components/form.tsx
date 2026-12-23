@@ -20,6 +20,7 @@ import { RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { copyText } from "@/lib/clipboard";
+import { useUnsaved } from "@/lib/drafts";
 import type { ErrorMessages } from "@/lib/errors";
 import { cn } from "@/lib/utils";
 import { checkRowClass, codeClass, codeLinesClass, switchRowClass } from "./measures";
@@ -284,10 +285,13 @@ export function Form({
   inline,
   children,
 }: FormProps) {
+  const [changed, setChanged] = useState(false);
+  useUnsaved(changed);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setChanged(false);
     // The failure is kept by the mutation and shown below.
-    onSubmit(new FormData(event.currentTarget)).catch(() => {});
+    onSubmit(new FormData(event.currentTarget)).catch(() => setChanged(true));
   };
   const button = (
     <Button type="submit" pending={pending} disabled={disabled}>
@@ -295,7 +299,11 @@ export function Form({
     </Button>
   );
   return (
-    <form onSubmit={submit} className={inline ? "grid gap-4" : "contents"}>
+    <form
+      onSubmit={submit}
+      onChange={() => setChanged(true)}
+      className={inline ? "grid gap-4" : "contents"}
+    >
       {inline ? children : <DialogBody>{children}</DialogBody>}
       <FormError error={error} messages={messages} />
       {inline ? (

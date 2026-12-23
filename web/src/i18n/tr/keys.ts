@@ -127,7 +127,6 @@ export const keys: Translation<typeof english> = {
   "what.agent": "{itemOf} agent'ını",
   "what.run": "{itemOf} agent'ının şu an ne yaptığını",
   "what.runs": "{itemOf} çalışmalarını",
-  "what.github": "{itemOf} GitHub bağlantısını",
   "what.status": "{itemOf} durumunu",
   "what.assignee": "{itemOf} atananını",
   "what.dueDate": "{itemOf} bitiş tarihini",

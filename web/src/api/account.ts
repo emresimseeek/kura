@@ -9,7 +9,7 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { setLocale } from "@/i18n";
-import { clearDrafts } from "@/lib/drafts";
+import { clearDrafts, leaveFor } from "@/lib/drafts";
 import { defaultLook, forgetOlderMode, getLook, type Look, olderMode, setLook } from "@/lib/theme";
 import { api } from "./client";
 import { keys } from "./keys";
@@ -78,7 +78,7 @@ export const accountQuery = queryOptions({
     if (before && before.id !== account.id) {
       // Somebody else signed in with this browser. Nothing of the page is theirs, and their account
       // must not get into this cache, or the data in it would be stored as theirs.
-      window.location.reload();
+      leaveFor();
       return new Promise<never>(() => {});
     }
     adopt(client, account);
@@ -159,7 +159,7 @@ async function leave() {
   clearDrafts();
   await sessionLeft();
   // A full load drops everything the page holds in memory.
-  window.location.assign("/sign-in");
+  leaveFor("/sign-in");
 }
 
 export function useSignOut() {

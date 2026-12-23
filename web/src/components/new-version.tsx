@@ -4,7 +4,10 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
-/** Unsaved text is kept by lib/drafts.ts, and the address says what is open. */
+/**
+ * Unsaved text is kept by lib/drafts.ts, or the browser asks first where a form keeps none. The
+ * address says what is open.
+ */
 function ReloadButton() {
   return (
     <Button

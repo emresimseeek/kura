@@ -129,7 +129,6 @@ export const keys = {
   "what.agent": "the agent of {itemOf}",
   "what.run": "what the agent of {itemOf} does now",
   "what.runs": "the runs of {itemOf}",
-  "what.github": "the connection of {itemOf} to GitHub",
   "what.status": "the status of {itemOf}",
   "what.assignee": "the assignee of {itemOf}",
   "what.dueDate": "the due date of {itemOf}",

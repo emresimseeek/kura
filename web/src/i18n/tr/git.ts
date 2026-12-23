@@ -186,7 +186,10 @@ export const git: Translation<typeof english> = {
   "box.duplicate": "Şunun kopyası",
   "box.accepted": "{key} artık projede",
   "box.duplicated": "{key} issue'sunun kopyası olarak bağlandı",
-  "box.stale": "Yazan bu arada metni değiştirdi. Bu yenisi.",
+  "box.newer": "Daha yeni bir metin ya da yorum var.",
+  "box.show": "Göster",
+  "box.gone": "Artık bu listede değil. Biri karar verdi ya da GitHub'da artık yok.",
+  "box.goOn": "Devam et",
   "box.more": "GitHub'da {count} issue daha bekliyor. Bunlara karar verilince gelirler.",
   "box.empty": "Bekleyen bir şey yok",
   "box.emptyHint":

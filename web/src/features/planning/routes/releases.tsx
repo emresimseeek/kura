@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { releaseHead, useFocusNext, versionLink } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
+import { useUnsaved } from "@/lib/drafts";
 import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useKeptScroll, useKeptState } from "../kept";
@@ -78,6 +79,7 @@ function Releases() {
   const focusNext = useFocusNext();
 
   const [draft, setDraft] = useState(nothingEntered);
+  useUnsaved(draft !== nothingEntered);
   const plan = usePlanRelease(project.workspace_id, project.id);
   // While none is planned the form stands there. A version of somebody else takes its place too.
   const formShown = useRef(false);

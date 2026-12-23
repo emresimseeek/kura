@@ -166,8 +166,6 @@ const paths: Record<string, Words> = {
   "POST /issues/{issue}/agent/stop": ["stop", "agent"],
   "PATCH /issues/{issue}/run": ["change", "run"],
   "GET /issues/{issue}/runs": ["read", "runs"],
-  "POST /issues/{issue}/github/text": ["change", "item"],
-  "DELETE /issues/{issue}/github": ["remove", "github"],
   "POST /issues/{issue}/questions": ["write", "question"],
   "POST /questions/{id}/answer": ["write", "answer"],
   "POST /issues/{issue}/move": ["move", "item"],
