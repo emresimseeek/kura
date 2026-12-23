@@ -199,6 +199,11 @@
       scroll-padding-right: 2rem;
     }
 
+    /* Round corners, as all that takes the focus has, would cut off those of the table. */
+    & :is(.tableWrapper, .table-bar) {
+      border-radius: 0;
+    }
+
     & table {
       /* Not collapsed: the lines of such a table would not come along with cells that stay. */
       border-spacing: 0;
