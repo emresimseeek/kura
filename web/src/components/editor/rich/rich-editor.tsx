@@ -2,14 +2,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Extension } from "@tiptap/core";
 import { type Editor, EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import { Paperclip } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton } from "@/components/icon-button";
 import { openIssue } from "@/features/issues";
 import { t } from "@/i18n";
 import { contentClass, frameClass } from "../frame";
 import { useIssueRefs } from "../issue-refs";
-import type { EditorProps } from "../types";
+import type { EditorPictures, EditorProps } from "../types";
 import { useFollow } from "../use-follow";
 import { chipsKey, IssueChips } from "./chips";
 import { markdownSlice, plainSlice, sliceText } from "./clipboard";
@@ -22,7 +22,7 @@ import { contentExtensions } from "./schema";
 import { Suggestions } from "./suggestions";
 import { TableToolbar } from "./table-toolbar";
 import { Toolbar } from "./toolbar";
-import { isUploading, Uploads, uploadFiles } from "./uploads";
+import { insertPicture, isUploading, Uploads, uploadFiles } from "./uploads";
 import { ValueSync } from "./value-sync";
 import "../content.css";
 
@@ -34,7 +34,7 @@ interface Latest extends EditorContext {
 const external = "externalValue";
 
 /** Options for an editor that lives as long as the component and reads everything else late. */
-function createOptions(getLatest: () => Latest) {
+function createOptions(getLatest: () => Latest, cursor: { current: boolean }) {
   const syncs = new WeakMap<Editor, ValueSync>();
 
   const Keys = Extension.create({
@@ -98,6 +98,9 @@ function createOptions(getLatest: () => Latest) {
           },
         },
       },
+      onFocus: () => {
+        cursor.current = true;
+      },
       onBeforeCreate: ({ editor }) => {
         const sync = new ValueSync(getLatest().props.value, editor.schema);
         syncs.set(editor, sync);
@@ -116,12 +119,14 @@ function createOptions(getLatest: () => Latest) {
 }
 
 export default function RichEditor(props: EditorProps) {
-  const { value, compact, onUpload, workspaceId, onSelectionAction } = props;
+  const { value, compact, onUpload, workspaceId, onSelectionAction, onPictures } = props;
   const queryClient = useQueryClient();
   const follow = useFollow();
   const [editingLink, setEditingLink] = useState(false);
+  /** Whether somebody has put the cursor into the text. Until then, pictures go to its end. */
+  const cursor = useRef(false);
   const latest = useRef<Latest>({ props, queryClient, follow, editLink: () => false });
-  const [{ options, syncs }] = useState(() => createOptions(() => latest.current));
+  const [{ options, syncs }] = useState(() => createOptions(() => latest.current, cursor));
   const editor = useEditor(options);
 
   useLayoutEffect(() => {
@@ -145,6 +150,20 @@ export default function RichEditor(props: EditorProps) {
     // One that waited too long for its place on the screen is replaced by another.
     if (!editor.isDestroyed) latest.current.props.onReady?.();
   }, [editor]);
+
+  const pictures = useMemo<EditorPictures>(() => {
+    const place = () =>
+      cursor.current ? editor.state.selection.to : editor.state.doc.content.size;
+    return {
+      upload: (files) => uploadFiles(editor, () => latest.current, files, place()),
+      insert: (picture) => insertPicture(editor, picture, place()),
+    };
+  }, [editor]);
+
+  useEffect(() => {
+    onPictures?.(pictures);
+    return () => onPictures?.(null);
+  }, [onPictures, pictures]);
 
   const issueKeys = useEditorState({
     editor,

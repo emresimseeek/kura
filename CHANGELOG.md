@@ -8,9 +8,13 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- Agents upload pictures and files with `prepare_upload`: a one-use link for 10 minutes, sent
-  with curl, that answers with the `File` and its Markdown. The rights of the key are checked
-  again when the bytes arrive, and history says the file came over MCP.
+- Agents add pictures and other files with `prepare_upload`. It gives an address for one upload that works for ten minutes, and the agent sends
+  the file there with `curl`, without its key. The answer has the Markdown that shows the picture in a text.
+
+### Changed
+
+- "Add file" on a wiki page puts pictures into the text. The list of files below a page or an issue has only those that the text does not show;
+  on a page, pictures in it are shown and can be put into the text.
 
 ### Fixed
 

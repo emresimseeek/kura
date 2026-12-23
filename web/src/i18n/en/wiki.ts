@@ -125,6 +125,7 @@ export const wiki = {
   "linkedFrom.title": "Linked from",
   "files.title": "Files",
   "files.add": "Add file",
+  "files.putInText": "Put into the text",
   "files.remove": "Delete {name}",
   "files.removeTitle": "Delete {name}?",
   "files.removeDescription": "The file is removed for everyone. This cannot be undone.",

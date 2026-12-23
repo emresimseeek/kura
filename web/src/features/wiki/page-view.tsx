@@ -1,6 +1,7 @@
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { Archive, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { fileUrl } from "@/api/client";
 import { useAttach } from "@/api/discussion";
 import { limits } from "@/api/limits";
 import { useFindUser } from "@/api/members";
@@ -9,7 +10,7 @@ import type { Page } from "@/api/types";
 import { usePage, useRestorePage, useUpdatePage } from "@/api/wiki";
 import { Comments } from "@/components/comments";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Editor, type EditorSelection, Markdown } from "@/components/editor";
+import { Editor, type EditorPictures, type EditorSelection, Markdown } from "@/components/editor";
 import { isPlainClick } from "@/components/editor/use-follow";
 import { ErrorState, FormError } from "@/components/error-state";
 import { Section, SplitPage } from "@/components/layout";
@@ -131,6 +132,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
   const attach = useAttach({ kind: "page", id: page.id });
   const [history, setHistory] = useState(false);
   const [purging, setPurging] = useState(false);
+  const [pictures, setPictures] = useState<EditorPictures | null>(null);
   const purge = usePurge(wiki.workspaceId);
   const navigate = useNavigate();
   const content = useRef<HTMLDivElement>(null);
@@ -143,6 +145,8 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
     () => ({ Block: IssueBlock, start: newIssueBlock(wiki.projectId) }),
     [wiki.projectId],
   );
+  // Unsaved text counts while it is edited, except during a conflict, where the saved text is shown.
+  const shownText = editable && !draft.conflict ? draft.text : page.body;
 
   // A page to read is there at once, an editor says it itself.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once is enough.
@@ -281,6 +285,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
                 onHeadingLink={links.copyLink}
                 liveIssues={liveIssues}
                 onReady={onReady}
+                onPictures={setPictures}
               />
             ) : page.body ? (
               <Markdown
@@ -295,10 +300,18 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
           </div>
 
           <div className="mt-6 grid grid-cols-1 gap-8">
-            {editable && <AddLine page={page} />}
+            {editable && <AddLine page={page} pictures={pictures} />}
             <LinkedIssues page={page} />
             <LinkedFrom page={page} />
-            <PageFiles page={page} />
+            <PageFiles
+              page={page}
+              text={shownText}
+              onPutInText={
+                editable && pictures
+                  ? (file) => pictures.insert({ url: fileUrl(file.id), name: file.name })
+                  : undefined
+              }
+            />
             <div data-print-comments="">
               <Section title={t("wiki.comments.title")}>
                 <Comments

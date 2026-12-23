@@ -1,10 +1,11 @@
 import { type Editor, Extension } from "@tiptap/core";
-import type { Node } from "@tiptap/pm/model";
+import type { Node, Schema } from "@tiptap/pm/model";
 import { type EditorState, Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
+import { pictureTypes } from "@/lib/files";
 import type { GetContext } from "./context";
 
 type Change = { add: { id: string; name: string; at: number }[] } | { remove: string };
@@ -79,8 +80,6 @@ export function isUploading(state: EditorState): boolean {
   return (uploadsKey.getState(state)?.find().length ?? 0) > 0;
 }
 
-const pictures = /^image\/(?:png|jpeg|gif|webp|avif)$/;
-
 /** Stores files one after the other, so they appear in the order they were given. */
 export async function uploadFiles(
   editor: Editor,
@@ -97,7 +96,7 @@ export async function uploadFiles(
     try {
       const stored = await getContext().props.onUpload?.(file);
       if (editor.isDestroyed) return;
-      if (stored) insertFile(editor, id, stored, pictures.test(file.type));
+      if (stored) insertFile(editor, id, stored, pictureTypes.test(file.type));
     } catch (error) {
       if (editor.isDestroyed) return;
       toast.error(t("editor.uploadFailed", { name: file.name }), {
@@ -114,21 +113,14 @@ export async function uploadFiles(
   }
 }
 
-function insertFile(
-  editor: Editor,
-  id: string,
-  file: { url: string; name: string },
-  picture: boolean,
-) {
+function pictureNode(schema: Schema, file: { url: string; name: string }): Node {
+  return schema.node("image", { src: file.url, alt: file.name });
+}
+
+/** Puts a file into the text at a place, in a paragraph of its own where no words take it. */
+function insertNode(editor: Editor, at: number, node: Node) {
   const { state } = editor;
   const { schema, tr } = state;
-  const at = find(uploadsKey.getState(state) ?? DecorationSet.empty, id)[0]?.from;
-  // Someone deleted the place it was meant for.
-  if (at === undefined) return;
-  const node: Node = picture
-    ? schema.node("image", { src: file.url, alt: file.name })
-    : schema.text(file.name || file.url, [schema.mark("link", { href: file.url })]);
-
   const $at = state.doc.resolve(at);
   if ($at.parent.inlineContent && !$at.parent.type.spec.code) {
     tr.insert(at, node);
@@ -137,4 +129,25 @@ function insertFile(
     tr.insert(between, schema.node("paragraph", null, node));
   }
   editor.view.dispatch(tr);
+}
+
+/** Puts a picture that is stored already into the text at a place. */
+export function insertPicture(editor: Editor, file: { url: string; name: string }, at: number) {
+  insertNode(editor, at, pictureNode(editor.state.schema, file));
+}
+
+function insertFile(
+  editor: Editor,
+  id: string,
+  file: { url: string; name: string },
+  picture: boolean,
+) {
+  const state = editor.state;
+  const at = find(uploadsKey.getState(state) ?? DecorationSet.empty, id)[0]?.from;
+  // Someone deleted the place it was meant for.
+  if (at === undefined) return;
+  const node: Node = picture
+    ? pictureNode(state.schema, file)
+    : state.schema.text(file.name || file.url, [state.schema.mark("link", { href: file.url })]);
+  insertNode(editor, at, node);
 }

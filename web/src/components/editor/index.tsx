@@ -8,7 +8,13 @@ import { Markdown } from "./markdown-view";
 import type { EditorProps } from "./types";
 
 export { Markdown } from "./markdown-view";
-export type { EditorProps, EditorSelection, LiveIssues, LiveIssuesProps } from "./types";
+export type {
+  EditorPictures,
+  EditorProps,
+  EditorSelection,
+  LiveIssues,
+  LiveIssuesProps,
+} from "./types";
 
 const RichEditor = lazyPart(() =>
   import("./rich/rich-editor").catch(() => import("./plain-editor")),

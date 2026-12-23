@@ -128,6 +128,7 @@ export const wiki: Translation<typeof english> = {
   "linkedFrom.title": "Bu sayfaya bağlananlar",
   "files.title": "Dosyalar",
   "files.add": "Dosya ekle",
+  "files.putInText": "Metne koy",
   "files.remove": "{name} dosyasını sil",
   "files.removeTitle": "{name} silinsin mi?",
   "files.removeDescription": "Dosya herkes için silinir. Bu işlem geri alınamaz.",
