@@ -88,6 +88,7 @@ All notable changes are listed here. The format follows
   table. Until now the page said "Unsaved changes", and saving it lost the other text.
 - On a phone the first tick of a checkbox no longer moves the page to its top or opens the keyboard.
 - Closing a dialog that was opened from a menu gives the focus back to the button of that menu, so the keyboard goes on from there.
+- In Turkish the finished issues in the list of projects stand on one line from 100 issues on.
 
 ## [1.6.0] - 2026-12-23
 
