@@ -354,7 +354,7 @@ func (s *Service) newProgram(ctx context.Context, a Actor, c Client, id, label s
 		if err := s.record(ctx, q, a, events...); err != nil {
 			return err
 		}
-		open, err := lastWrittenBy(ctx, q, a.AgentID, c)
+		open, err := workOf(ctx, q, a.AgentID, c)
 		if err != nil {
 			return err
 		}
@@ -420,20 +420,24 @@ func firstProgram(ctx context.Context, q *store.Q, a Actor, c Client) error {
 	return addProgram(ctx, q, a.AgentID, most.id, most.label, a.AgentID)
 }
 
-// lastWrittenBy returns the open issues of the agent itself on which a program wrote last.
-// They are its work, and it would hear otherwise that somebody else has them.
-func lastWrittenBy(ctx context.Context, q *store.Q, agentID string, c Client) ([]string, error) {
+// workOf returns the open issues of the agent itself that a program works on: it claimed
+// them last, or where nobody did, it wrote on them last with more than a comment. They are
+// its work, and it would hear otherwise that somebody else has them.
+func workOf(ctx context.Context, q *store.Q, agentID string, c Client) ([]string, error) {
 	var rows []struct {
 		IssueID string `db:"issue_id"`
 		Client  string `db:"client"`
+		Claims  bool   `db:"claims"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT c.issue_id, c.client FROM api_key_calls c JOIN issues i ON i.id = c.issue_id
-		WHERE `+callsOf+` AND c.writes AND c.status = 'ok' AND i.assignee_id = ? AND i.resolved_at IS NULL ORDER BY c.id`, agentID, agentID); err != nil {
+	if err := q.Select(ctx, &rows, `SELECT c.issue_id, c.client, c.action = 'claim_task' AS claims FROM api_key_calls c JOIN issues i ON i.id = c.issue_id
+		WHERE `+callsOf+` AND c.writes AND c.status = 'ok' AND c.action <> 'create_task_comment' AND i.assignee_id = ? AND i.resolved_at IS NULL ORDER BY c.id`, agentID, agentID); err != nil {
 		return nil, err
 	}
-	last := map[string]string{}
+	last, claimed := map[string]string{}, map[string]bool{}
 	for _, r := range rows {
-		last[r.IssueID] = r.Client
+		if r.Claims || !claimed[r.IssueID] {
+			last[r.IssueID], claimed[r.IssueID] = r.Client, r.Claims
+		}
 	}
 	want, _ := c.program()
 	var out []string
@@ -492,19 +496,22 @@ func openIssuesOf(ctx context.Context, q *store.Q, userID string) (ids []string,
 }
 
 // endNames makes all programs of a key the agent itself again. What its names hold through
-// this key goes back to the agent, whose workspaces must be locked.
+// this key goes back to the agent, whose workspaces must be locked. When no other key gives
+// names, nobody can work under one any more, so everything that the names have goes back.
 func (s *Service) endNames(ctx context.Context, q *store.Q, a Actor, k APIKey) error {
 	var ids []string
-	if err := q.Select(ctx, &ids, `SELECT id FROM issues WHERE claimed_key_id = ? AND resolved_at IS NULL
-		AND assignee_id IN (SELECT id FROM users WHERE program_of = ?) ORDER BY id`, k.ID, k.UserID); err != nil {
+	if err := q.Select(ctx, &ids, `SELECT id FROM issues WHERE resolved_at IS NULL AND assignee_id IN (SELECT id FROM users WHERE program_of = ?)
+		AND (claimed_key_id = ? OR NOT EXISTS (SELECT 1 FROM api_keys o WHERE o.user_id = ? AND o.id <> ? AND o.own_names AND o.revoked_at IS NULL
+			AND (o.expires_at IS NULL OR o.expires_at > ?))) ORDER BY id`, k.UserID, k.ID, k.UserID, k.ID, store.Now()); err != nil {
 		return err
 	}
 	return s.passOn(ctx, q, a, ids, k.UserID)
 }
 
 // retireName ends a name: its programs work as another account of the same agent from now
-// on, which gets its open issues. It leaves every workspace, and all entries keep it. The
-// agent must be locked.
+// on, which gets its open issues, what it has not read, what it watches and the webhooks
+// that wake it. It leaves every workspace, and all entries keep it. The agent must be
+// locked.
 func (s *Service) retireName(ctx context.Context, q *store.Q, a Actor, id, into string) error {
 	open, err := openIssuesOf(ctx, q, id)
 	if err != nil {
@@ -513,8 +520,29 @@ func (s *Service) retireName(ctx context.Context, q *store.Q, a Actor, id, into 
 	if err := s.passOn(ctx, q, a, open, into); err != nil {
 		return err
 	}
-	if err := q.Exec(ctx, `UPDATE agent_programs SET user_id = ? WHERE user_id = ?`, into, id); err != nil {
+	for _, move := range []string{
+		`UPDATE agent_programs SET user_id = ? WHERE user_id = ?`,
+		`UPDATE webhooks SET agent_id = ? WHERE agent_id = ?`,
+	} {
+		if err := q.Exec(ctx, move, into, id); err != nil {
+			return err
+		}
+	}
+	if err := q.Exec(ctx, `UPDATE notifications SET user_id = ? WHERE user_id = ? AND read_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM notifications o WHERE o.user_id = ? AND o.event_id = notifications.event_id)`, into, id, into); err != nil {
 		return err
+	}
+	var watched []struct {
+		IssueID *string `db:"issue_id"`
+		PageID  *string `db:"page_id"`
+	}
+	if err := q.Select(ctx, &watched, `SELECT issue_id, page_id FROM watchers WHERE user_id = ? ORDER BY id`, id); err != nil {
+		return err
+	}
+	for _, w := range watched {
+		if err := s.watch(ctx, q, into, w.IssueID, w.PageID); err != nil {
+			return err
+		}
 	}
 	var workspaces []string
 	if err := q.Select(ctx, &workspaces, `SELECT workspace_id FROM workspace_members WHERE user_id = ? ORDER BY workspace_id`, id); err != nil {

@@ -309,6 +309,13 @@ func needOtherAdmin(ctx context.Context, q *store.Q, id string) error {
 // What they wrote stays, without a name.
 func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string) error {
 	// All workspaces in which something changes come first, in the order of lockProject.
+	agent, err := mainAgent(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if agent != id {
+		return s.removeName(ctx, q, a, id, agent)
+	}
 	const leaving = `IN (SELECT id FROM users WHERE ? IN (id, owner_id, program_of))`
 	var workspaces []string
 	if err := q.Select(ctx, &workspaces, `SELECT workspace_id FROM workspace_members WHERE user_id `+leaving+`
@@ -375,16 +382,30 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		return err
 	}
 	q.AfterCommit(func() { s.Live.Disconnect(id) })
-	if u.ProgramOf != nil {
-		// The program works as the agent itself from now on, and gets no new name.
-		if err := q.Exec(ctx, `UPDATE agent_programs SET user_id = ? WHERE user_id = ?`, u.ProgramOf, id); err != nil {
-			return err
-		}
-	}
 	if err := q.Exec(ctx, `DELETE FROM users WHERE ? IN (id, program_of)`, id); err != nil {
 		return err
 	}
 	return markIssueIDs(ctx, q, assigned)
+}
+
+// removeName takes the name of a program away from its agent, as which the program works
+// from now on. The account stays without a workspace, because the history tells by it whose
+// work something was.
+func (s *Service) removeName(ctx context.Context, q *store.Q, a Actor, id, agent string) error {
+	if _, err := lockAgent(ctx, q, agent); err != nil {
+		return err
+	}
+	var used bool
+	if err := q.Get(ctx, &used, `SELECT EXISTS (SELECT 1 FROM agent_programs WHERE user_id = ?)`, id); err != nil {
+		return err
+	}
+	if !used {
+		return errNotFound
+	}
+	if err := s.audit(ctx, q, a, "user.deleted", "user", id, map[string]any{"kind": "agent", "program_of": agent}); err != nil {
+		return err
+	}
+	return s.retireName(ctx, q, a, id, agent)
 }
 
 // Invitations to the caller

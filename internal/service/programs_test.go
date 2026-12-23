@@ -32,9 +32,14 @@ func (e *env) as(token, program string) Actor {
 func (e *env) worked(a Actor, program, issueID string, times int) {
 	e.t.Helper()
 	for range times {
-		e.sql(`INSERT INTO api_key_calls (id, api_key_id, via, action, writes, status, client, issue_id, created_at) VALUES (?, ?, 'mcp', 'update_task', TRUE, 'ok', ?, ?, ?)`,
-			store.NewID(), a.KeyID, program, optional(issueID), store.Now())
+		e.called(a, program, "update_task", issueID)
 	}
+}
+
+func (e *env) called(a Actor, program, tool, issueID string) {
+	e.t.Helper()
+	e.sql(`INSERT INTO api_key_calls (id, api_key_id, via, action, writes, status, client, issue_id, created_at) VALUES (?, ?, 'mcp', ?, TRUE, 'ok', ?, ?, ?)`,
+		store.NewID(), a.KeyID, tool, program, optional(issueID), store.Now())
 }
 
 // programsOf lists the accounts of an agent as "name: programs", the agent first.
@@ -508,6 +513,156 @@ func TestNameThatIsTaken(t *testing.T) {
 		if got := e.programsOf(two.UserID); got != "Çırak: first; engine · Çırak: engine; rocket · Çırak: rocket" {
 			t.Errorf("the names are %s", got)
 		}
+	})
+}
+
+// Whoever claimed an issue works on it. A comment by another program is no reason to lose it.
+func TestCommentTakesNoWorkAlong(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		agent := e.agent(e.owner, "Agent")
+		token, _ := e.newKey(agent.UserID)
+		e.worked(agent, "first 1.0", "", 9)
+		claimed, given, own := e.issue("Claimed", IssueInput{}), e.issue("Given", IssueInput{}), e.issue("Claimed by the other", IssueInput{})
+		for _, is := range []IssueDetail{claimed, given, own} {
+			must(e.ClaimIssue(ctx, agent, is.ID, ClaimInput{}))(t)
+		}
+		e.called(agent, "first 1.0", "claim_task", claimed.ID)
+		e.called(agent, "first 1.0", "update_task", claimed.ID)
+		e.called(agent, "second 1.0", "update_task", claimed.ID)
+		e.called(agent, "second 1.0", "create_task_comment", claimed.ID)
+		e.called(agent, "first 1.0", "update_task", given.ID)
+		e.called(agent, "second 1.0", "create_task_comment", given.ID)
+		e.called(agent, "first 1.0", "claim_task", own.ID)
+		e.called(agent, "second 1.0", "claim_task", own.ID)
+		e.called(agent, "first 1.0", "update_task", own.ID)
+
+		second := e.as(token, "second")
+		for is, want := range map[string]string{claimed.ID: agent.UserID, given.ID: agent.UserID, own.ID: second.UserID} {
+			if got := deref(e.load(is).AssigneeID); got != want {
+				t.Errorf("%s has %s", e.load(is).Title, got)
+			}
+		}
+	})
+}
+
+// When no key gives names any more, nobody could ever work on what only a name has.
+func TestLastOwnNamesOff(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		agent := e.agent(e.owner, "Agent").UserID
+		token, id := e.newKey(agent)
+		_, beside := e.newKey(agent)
+		e.as(token, "first")
+		name := e.as(token, "second").UserID
+		is := e.issue("Given to a name", IssueInput{AssigneeID: &name})
+		turn := func(id string, on bool) {
+			t.Helper()
+			must(e.UpdateAPIKey(ctx, e.owner, id, APIKeyChange{OwnNames: &on}))(t)
+		}
+		turn(id, false)
+		if got := deref(e.load(is.ID).AssigneeID); got != name {
+			t.Errorf("the other key gives names, and %s has the issue", got)
+		}
+		turn(id, true)
+		// A key that nobody can use any more gives none.
+		e.sql(`UPDATE api_keys SET expires_at = 1 WHERE id = ?`, beside)
+		e.sql(`UPDATE api_keys SET revoked_at = 1 WHERE user_id = ? AND id NOT IN (?, ?)`, agent, id, beside)
+		turn(id, false)
+		if c := must(e.ClaimIssue(ctx, e.as(token, "second"), is.ID, ClaimInput{}))(t); deref(c.Issue.AssigneeID) != agent || e.runs(is.ID) != "open" {
+			t.Errorf("claimed it has %s", deref(c.Issue.AssigneeID))
+		}
+	})
+}
+
+// What waits for a name goes with its program: news, what it watches, and what wakes it.
+func TestRetiredNameLeavesNothingBehind(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		agent := e.agent(e.owner, "Agent").UserID
+		token, _ := e.newKey(agent)
+		e.as(token, "first")
+		for how, retire := range map[string]func(old, now string) error{
+			"merged": func(old, now string) error {
+				return skip(e.MergeName(ctx, e.owner, e.ws.ID, old, MergeInput{Into: now}))
+			},
+			"removed": func(old, now string) error { return e.RemoveMember(ctx, e.owner, e.ws.ID, old) },
+			"deleted": func(old, now string) error { return e.AdminDeleteUser(ctx, e.admin(), old) },
+		} {
+			old, into := e.as(token, "old "+how), Actor{UserID: agent, Kind: "agent", Scopes: []string{"read"}}
+			if how == "merged" {
+				into = e.as(token, "new "+how)
+			}
+			both, one := e.issue("Both watch", IssueInput{}), e.issue("One watches", IssueInput{})
+			for _, id := range []string{both.ID, one.ID} {
+				e.ok(e.DB.Tx(ctx, func(q *store.Q) error { return e.watch(ctx, q, old.UserID, &id, nil) }))
+			}
+			e.ok(e.DB.Tx(ctx, func(q *store.Q) error { return e.watch(ctx, q, into.UserID, &both.ID, nil) }))
+			hook, _ := e.hook(nowhere, "", old.UserID, wakeKinds...)
+			read := must(e.AddComment(ctx, e.owner, one.ID, "", "Read already", ""))(t)
+			e.sql(`UPDATE notifications SET read_at = 1 WHERE user_id = ?`, old.UserID)
+			must(e.AddComment(ctx, e.owner, one.ID, "", "Not read yet", ""))(t)
+			must(e.AddComment(ctx, e.owner, both.ID, "", "Both hear it", ""))(t)
+
+			e.ok(retire(old.UserID, into.UserID))
+			waiting := func(issueID string) int {
+				return e.count(`SELECT COUNT(*) FROM notifications n JOIN events e ON e.id = n.event_id WHERE n.user_id = ? AND e.issue_id = ? AND n.read_at IS NULL`, into.UserID, issueID)
+			}
+			if a, b := waiting(one.ID), waiting(both.ID); a != 1 || b != 1 {
+				t.Errorf("%s: %d and %d comments wait, after %s", how, a, b, read.ID)
+			}
+			if n := e.count(`SELECT COUNT(*) FROM watchers WHERE user_id = ?`, old.UserID); n != 0 {
+				t.Errorf("%s: it still watches %d", how, n)
+			}
+			// Removing a name from a workspace ends what it did there, as for every member.
+			want := 1
+			if how == "removed" {
+				want = 0
+			}
+			if n := e.count(`SELECT COUNT(*) FROM watchers WHERE user_id = ? AND issue_id = ?`, into.UserID, one.ID); n != want {
+				t.Errorf("%s: %d watch the issue", how, n)
+			}
+			e.queued(hook)
+			e.issue("Wakes it", IssueInput{AssigneeID: &into.UserID})
+			if got := kinds(e.queued(hook)); got != "agent.assigned" {
+				t.Errorf("%s: the webhook hears %q", how, got)
+			}
+		}
+	})
+}
+
+// The history finds the agent of a name by its account, so an administrator who deletes one
+// must not open the rule that somebody else finishes the work.
+func TestDeletedNameStillCounts(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		e.asks(e.p, DoneOther)
+		agent := e.agent(e.owner, "Agent").UserID
+		token, _ := e.newKey(agent)
+		first, name := e.as(token, "first"), e.as(token, "second")
+		is, done := e.issue("Work", IssueInput{}), ptr(e.p.status("Done"))
+		must(e.ClaimIssue(ctx, name, is.ID, ClaimInput{}))(t)
+		listed := func() (n int) {
+			t.Helper()
+			for _, u := range must(e.AdminUsers(ctx, e.admin(), ""))(t) {
+				if u.ID == name.UserID {
+					n++
+				}
+			}
+			return n
+		}
+		if listed() != 1 {
+			t.Error("the name is not in the list")
+		}
+		e.ok(e.AdminDeleteUser(ctx, e.admin(), name.UserID))
+		if got := deref(e.load(is.ID).AssigneeID); got != agent || listed() != 0 || e.as(token, "second").UserID != agent {
+			t.Errorf("the issue has %s, and the name is in the list %d times", got, listed())
+		}
+		e.refused(e.AdminDeleteUser(ctx, e.admin(), name.UserID), "not_found")
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: ptr("")}))(t)
+		e.refused(skip(e.UpdateIssue(ctx, first, is.ID, IssueInput{StatusID: done})), "done_unmet")
+		must(e.UpdateIssue(ctx, e.agent(e.owner, "Other"), is.ID, IssueInput{StatusID: done}))(t)
 	})
 }
 

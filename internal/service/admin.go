@@ -103,12 +103,13 @@ func (s *Service) adminUser(ctx context.Context, q *store.Q, id string) (AdminUs
 	return users[0], nil
 }
 
-// AdminUsers lists people and agents whose name or email contains search.
+// AdminUsers lists people and agents whose name or email contains search. Names that no
+// program uses any more, after a merge for example, are only there for the history.
 func (s *Service) AdminUsers(ctx context.Context, a Actor, search string) ([]AdminUser, error) {
 	if err := a.admin(); err != nil {
 		return nil, err
 	}
-	users, err := s.adminUsers(ctx, s.DB.Q(), "1 = 1")
+	users, err := s.adminUsers(ctx, s.DB.Q(), "u.program_of IS NULL OR EXISTS (SELECT 1 FROM agent_programs ap WHERE ap.user_id = u.id)")
 	name, email := store.Normalize(search), strings.ToLower(strings.TrimSpace(search))
 	if err != nil || email == "" {
 		return users, err
