@@ -131,14 +131,14 @@ export function PageTree({ currentId }: { currentId?: string }) {
               description={t("wiki.tree.emptyDescription")}
               action={
                 wiki.canWrite ? (
-                  <>
+                  <div className="grid gap-2">
                     <Button variant="outline" onClick={() => setCreating(true)}>
                       {t("wiki.page.create")}
                     </Button>
                     <Button variant="outline" onClick={() => setImporting(true)}>
                       {t("imports.title")}
                     </Button>
-                  </>
+                  </div>
                 ) : undefined
               }
             />

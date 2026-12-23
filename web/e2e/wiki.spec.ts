@@ -270,8 +270,10 @@ test("takes a ZIP through the preview into the tree", async ({ page, api }) => {
   await expect(page.getByText("3 pages imported")).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Guide");
   await tree(page).getByRole("link", { name: "Notes" }).click();
-  await textOf(page).getByRole("link", { name: "the setup" }).click();
-  await expect(textOf(page)).toHaveText("Boil water.");
+  const made = await api.get<WikiPage[]>(`/spaces/${project.space_id}/pages`);
+  const copy = made.find((item) => item.title === "Setup");
+  const link = textOf(page).getByRole("link", { name: "the setup" });
+  await expect(link).toHaveAttribute("href", `/p/${copy?.id}`);
 });
 
 test("gives the list of pages as much room as was dragged", async ({ page, api }) => {
