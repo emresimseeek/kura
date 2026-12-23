@@ -162,6 +162,8 @@ export const issues = {
   "agent.not_started": "Not started",
   "agent.quiet": "Quiet",
   "agent.waiting": "Waiting for an answer",
+  "agent.waitingPlan": "Plan waits for approval",
+  "agent.waitingAny": "Waiting for an answer or approval",
   "agent.stopped": "Stopped",
   "agent.about.needs_approval":
     "{name} waits for your approval before it starts. To decline, change the assignee.",

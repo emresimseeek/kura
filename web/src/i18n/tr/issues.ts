@@ -162,6 +162,8 @@ export const issues: Translation<typeof english> = {
   "agent.not_started": "Başlamadı",
   "agent.quiet": "Sessiz",
   "agent.waiting": "Cevap bekliyor",
+  "agent.waitingPlan": "Planı onay bekliyor",
+  "agent.waitingAny": "Cevap ya da onay bekliyor",
   "agent.stopped": "Durduruldu",
   "agent.about.needs_approval":
     "{name} başlamak için onayını bekliyor. Onaylamak istemezsen atananı değiştir.",

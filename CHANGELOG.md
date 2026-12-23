@@ -66,6 +66,8 @@ All notable changes are listed here. The format follows
   issue back, or the agent goes on with it, that shows again.
 - Hidden comments in HTML, such as the hints in a form for issues at GitHub, no longer stand in the text while you read it.
   They stay in it, and show when the cursor comes to them.
+- An issue whose agent has handed in a plan says "Plan waits for approval" and no longer that it waits for an answer. The API tells
+  the two apart with `open_question`.
 
 ## [1.6.0] - 2026-12-23
 

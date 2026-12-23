@@ -56,7 +56,7 @@ func TestPlanFirst(t *testing.T) {
 		e.refused(skip(e.AskQuestion(ctx, bot, is.ID, QuestionInput{Plan: "Mine", Options: twoWays})), "invalid")
 		e.refused(skip(e.AskQuestion(ctx, bot, is.ID, QuestionInput{Plan: strings.Repeat("ş", maxPlan+1)})), "invalid")
 		x := e.plan(bot, is.ID)
-		if d := e.load(is.ID); deref(d.AgentState) != agentWaiting || d.Plan == nil || d.Plan.ID != x.ID || d.Question.ID != x.ID {
+		if d := e.load(is.ID); deref(d.AgentState) != agentWaiting || deref(d.OpenQuestion) != kindPlan || d.Plan == nil || d.Plan.ID != x.ID || d.Question.ID != x.ID {
 			t.Errorf("the issue is %s with the plan %+v", deref(d.AgentState), d.Plan)
 		}
 		state(planWaiting)

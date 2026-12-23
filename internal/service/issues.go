@@ -70,6 +70,8 @@ type Issue struct {
 	Started bool `db:"-" json:"-"`
 	// AgentRests says that the agent has the issue, which waits for a person. See shown.
 	AgentRests bool `db:"agent_rests" json:"-"`
+	// OpenQuestion is what the agent waits for.
+	OpenQuestion *string `db:"open_question" json:"open_question" enum:"question,plan" doc:"What an agent in the state waiting has handed in: a question that wants an answer, or a plan that wants approval"`
 }
 
 type IssueDetail struct {
@@ -142,7 +144,8 @@ func (is Issue) shown() Issue {
 }
 
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.title,
-	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, ` + agentRests + ` AS agent_rests, i.rank, i.revision,
+	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, ` + agentRests + ` AS agent_rests,
+	CASE WHEN i.agent_state = 'waiting' THEN (SELECT x.kind FROM questions x WHERE x.issue_id = i.id AND x.state = 'open') END AS open_question, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,

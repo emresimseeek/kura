@@ -453,7 +453,11 @@ function useDimensions(workspaceId: string, projectId: string | undefined, neede
       name: "agent_state",
       label: t("common.agent"),
       options: [
-        ...agentStates.map((state) => ({ value: state, label: t(`issues.agent.${state}`) })),
+        ...agentStates.map((state) => ({
+          value: state,
+          // The filter does not tell a plan from a question.
+          label: t(state === "waiting" ? "issues.agent.waitingAny" : `issues.agent.${state}`),
+        })),
         { ...none(t("issues.filter.noAgent")), value: "none" },
       ],
     },

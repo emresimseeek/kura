@@ -208,7 +208,7 @@ know to answer it, and two to four ready answers. It stands above the issue with
 write a sentence of their own instead. The person who reported the issue is told, or those who manage the
 project when an agent or nobody reported it. To reach somebody else too, name them in the question: `[@Name](/u/USER_ID)`.
 
-- The issue shows "Waiting for an answer", and you do not count as quiet meanwhile.
+- The issue shows "Waiting for an answer", or "Plan waits for approval" after a plan, and you do not count as quiet meanwhile.
 - Kura cannot wake your session. Look again later with `get_task`: once `question` has the `state` `answered`, `answer`
   is what they chose. It also stands in the comments. Until then do what does not depend on it, or take another task.
 - A webhook for the agent is called when the answer is there, see "Wake an agent". It can start a new session.

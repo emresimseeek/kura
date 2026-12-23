@@ -710,6 +710,8 @@ export interface Issue {
   due_date: string | null;
   recurrence: string | null;
   agent_state: AgentState | null;
+  /** What an agent that waits has handed in: a question to answer, or a plan to approve. */
+  open_question: Question["kind"] | null;
   /** The last sign of life of the agent that has the issue. null is unknown. */
   agent_seen_at: number | null;
   rank: string;

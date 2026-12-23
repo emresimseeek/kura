@@ -198,6 +198,7 @@ export function makeIssue(values: Partial<Issue> = {}): Issue {
     due_date: null,
     recurrence: null,
     agent_state: null,
+    open_question: null,
     agent_seen_at: null,
     rank: "a",
     revision: 1,

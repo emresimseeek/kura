@@ -78,7 +78,15 @@ export function BlockedMark({ issue }: { issue: Issue }) {
   );
 }
 
-export function AgentMark({ state, seenAt }: { state: AgentState | null; seenAt?: number | null }) {
+/** What the agent of an issue does or waits for, in few words. */
+export function agentStateText(state: AgentState, asked: Issue["open_question"]) {
+  return t(
+    state === "waiting" && asked === "plan" ? "issues.agent.waitingPlan" : `issues.agent.${state}`,
+  );
+}
+
+function AgentMark({ issue }: { issue: Issue }) {
+  const { agent_state: state, agent_seen_at: seenAt } = issue;
   if (!state) return null;
   const waiting = state !== "queued" && state !== "working";
   return (
@@ -91,7 +99,7 @@ export function AgentMark({ state, seenAt }: { state: AgentState | null; seenAt?
       }
     >
       <Bot aria-hidden="true" />
-      {t(`issues.agent.${state}`)}
+      {agentStateText(state, issue.open_question)}
     </Mark>
   );
 }
@@ -164,7 +172,7 @@ export function FieldMarks({
   return (
     <>
       <BlockedMark issue={issue} />
-      <AgentMark state={issue.agent_state} seenAt={issue.agent_seen_at} />
+      <AgentMark issue={issue} />
       {shown.has("standard") && <IncompleteMark issue={issue} project={project} />}
       {shown.has("start") && issue.start_date && (
         <Mark title={t("issues.field.start")}>

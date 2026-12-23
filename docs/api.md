@@ -711,7 +711,7 @@ IssueInput = {title, description, type_id, status_id, priority, assignee_id, par
   release_ids: string[], archived: boolean, revision, page_id, handover: {done, not_done, location, watch_out}, done_reason}
 Issue = {id, project_id, number, key, type_id, parent_id, status_id, sprint_id, title, priority: "none"|"low"|"medium"|"high"|"urgent",
   assignee_id, reporter_id, estimate, start_date, due_date, recurrence, agent_state: null|"needs_approval"|"queued"|"working"|"not_started"|"quiet"|"waiting"|"stopped",
-  agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
+  open_question: null|"question"|"plan", agent_seen_at, rank, revision, resolved_at, archived_at, deleted_at, created_at, updated_at,
   label_ids: string[], fields: {[field_id]: value}, comment_count, blocked: boolean, child_count, child_done_count,
   checklist_total: number, checklist_done: number, pull_request_state: null|"open"|"draft"|"merged"|"closed",
   build_state: "running"|"passed"|"failed"|null, standard_missing: StandardMissing[]}

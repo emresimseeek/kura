@@ -9,6 +9,7 @@ import { formatClockTime, formatSpan } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
+import { agentStateText } from "../marks";
 
 /** The times that agents worked on the issue, newest first. */
 export function Runs({ issue, lookup }: { issue: IssueDetail; lookup: Lookup }) {
@@ -48,7 +49,10 @@ function RunRow({ run, issue, lookup }: { run: AgentRun; issue: IssueDetail; loo
   const result = () => {
     if (run.result) return t(`issues.runs.result.${run.result}`);
     const state = issue.agent_state;
-    return t(`issues.agent.${state === "quiet" || state === "waiting" ? state : "working"}`);
+    return agentStateText(
+      state === "quiet" || state === "waiting" ? state : "working",
+      issue.open_question,
+    );
   };
   return (
     <li className="col-span-full grid min-h-9 grid-cols-subgrid items-center gap-y-0.5 py-1">

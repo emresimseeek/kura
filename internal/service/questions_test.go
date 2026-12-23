@@ -33,7 +33,7 @@ func TestQuestion(t *testing.T) {
 		}
 
 		x := e.ask(bot, is.ID)
-		if d := e.load(is.ID); deref(d.AgentState) != agentWaiting || d.Question == nil || d.Question.ID != x.ID || len(d.Question.Options) != 2 {
+		if d := e.load(is.ID); deref(d.AgentState) != agentWaiting || deref(d.OpenQuestion) != kindQuestion || d.Question == nil || d.Question.ID != x.ID || len(d.Question.Options) != 2 {
 			t.Errorf("the issue is %s with the question %+v", deref(d.AgentState), d.Question)
 		}
 		e.refused(ask(bot, good), "question_open")
@@ -58,6 +58,9 @@ func TestQuestion(t *testing.T) {
 		}
 		if got := e.state(is.ID); got != agentWorking {
 			t.Errorf("after the answer the agent is %s", got)
+		}
+		if d := e.load(is.ID); d.OpenQuestion != nil {
+			t.Errorf("after the answer it still waits for the %s", *d.OpenQuestion)
 		}
 		e.refused(skip(e.AnswerQuestion(ctx, e.owner, x.ID, "SQLite")), "wrong_state")
 		e.refused(skip(e.WithdrawQuestion(ctx, bot, x.ID)), "wrong_state")
