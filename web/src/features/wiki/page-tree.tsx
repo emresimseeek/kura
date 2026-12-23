@@ -12,7 +12,7 @@ import {
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
 import { Archive, ChevronRight, ListX, type LucideIcon, PencilLine, Plus } from "lucide-react";
-import { useId, useState } from "react";
+import { type ReactElement, useId, useRef, useState } from "react";
 import type { PageNode } from "@/api/types";
 import { useMovePage, usePages } from "@/api/wiki";
 import { EmptyState } from "@/components/empty-state";
@@ -22,6 +22,7 @@ import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -256,27 +257,31 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         ) : (
           <span className="size-6 shrink-0" />
         )}
-        <Link
-          {...link(page.id)}
-          draggable={false}
-          title={page.title}
-          aria-current={page.id === currentId ? "page" : undefined}
-          className={cn(
-            treeNameClass,
-            "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-          )}
-        >
-          <PageIcon icon={page.icon} />
-          <span className={cn("truncate", page.replaced_by && "text-muted-foreground")}>
-            {page.title}
-            {page.replaced_by && <span className="sr-only"> ({t("wiki.state.replaced")})</span>}
-          </span>
-          {page.state === "draft" && <IconMark icon={PencilLine} label={t("wiki.state.draft")} />}
-          {page.standard_missing.length > 0 && <IncompleteMark page={page} />}
-          {page.archived_at !== null && (
-            <IconMark icon={Archive} label={t("wiki.state.archived")} />
-          )}
-        </Link>
+        <FullName name={page.title}>
+          <Link
+            {...link(page.id)}
+            draggable={false}
+            aria-current={page.id === currentId ? "page" : undefined}
+            className={cn(
+              treeNameClass,
+              "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+            )}
+          >
+            <PageIcon icon={page.icon} />
+            <span
+              data-name=""
+              className={cn("truncate", page.replaced_by && "text-muted-foreground")}
+            >
+              {page.title}
+              {page.replaced_by && <span className="sr-only"> ({t("wiki.state.replaced")})</span>}
+            </span>
+            {page.state === "draft" && <IconMark icon={PencilLine} label={t("wiki.state.draft")} />}
+            {page.standard_missing.length > 0 && <IncompleteMark page={page} />}
+            {page.archived_at !== null && (
+              <IconMark icon={Archive} label={t("wiki.state.archived")} />
+            )}
+          </Link>
+        </FullName>
         {wiki.canWrite && (
           <PageActions
             page={page}
@@ -300,6 +305,27 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         </ul>
       )}
     </li>
+  );
+}
+
+/** Shows a name in full beside the list on hover and focus, where the row cuts it off. */
+function FullName({ name, children }: { name: string; children: ReactElement }) {
+  const [open, setOpen] = useState(false);
+  const link = useRef<HTMLButtonElement>(null);
+  const isCut = () => {
+    const text = link.current?.querySelector("[data-name]");
+    return text ? text.scrollWidth > text.clientWidth : false;
+  };
+  return (
+    <Tooltip open={open} onOpenChange={(next) => setOpen(next && isCut())}>
+      <TooltipTrigger ref={link} asChild>
+        {children}
+      </TooltipTrigger>
+      {/* Past the button at the end of the row. */}
+      <TooltipContent side="right" sideOffset={36}>
+        {name}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

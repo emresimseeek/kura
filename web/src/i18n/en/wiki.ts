@@ -17,6 +17,7 @@ export const wiki = {
   "tree.empty": "No pages yet",
   "tree.emptyDescription": "Notes, decisions and guides belong here.",
   "tree.showArchived": "Show archived pages",
+  "tree.width": "Width of the list of pages",
   "tree.expand": "Pages below {title}",
   "state.draft": "Draft",
   "state.archived": "Archived",

@@ -20,6 +20,7 @@ export const wiki: Translation<typeof english> = {
   "tree.empty": "Henüz sayfa yok",
   "tree.emptyDescription": "Notlar, kararlar ve rehberler burada durur.",
   "tree.showArchived": "Arşivlenen sayfaları göster",
+  "tree.width": "Sayfa listesinin genişliği",
   "tree.expand": "{title} altındaki sayfalar",
   "state.draft": "Taslak",
   "state.archived": "Arşivde",

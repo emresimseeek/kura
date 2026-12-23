@@ -16,11 +16,12 @@ import {
 import { TopBar, useOptionalProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { useLastPage } from "../last-page";
-import { pageColumnClass, treeButtonClass, treeColumnClass, wikiName } from "../measures";
+import { pageColumnClass, treeButtonClass, wikiName } from "../measures";
 import { PageTree } from "../page-tree";
 import { PageView } from "../page-view";
 import { WikiScreenSkeleton } from "../skeletons";
 import { usePageLink, useWiki, WikiContext, type WikiSpace } from "../space";
+import { TreeColumn } from "../tree-column";
 
 export default function WikiRoute() {
   const workspace = useWorkspace();
@@ -72,9 +73,9 @@ export default function WikiRoute() {
     <WikiContext value={value}>
       {!pageId && <TopBar title={title} />}
       <div className="flex min-h-0 flex-1">
-        <div className={treeColumnClass(pageId !== undefined)}>
+        <TreeColumn withPage={pageId !== undefined}>
           <PageTree currentId={pageId} />
-        </div>
+        </TreeColumn>
         <div className={pageColumnClass(pageId !== undefined)}>
           {pageId ? (
             <PageView

@@ -6,9 +6,9 @@ import { t } from "@/i18n";
 export const wikiName = (inProject: boolean) =>
   t(inProject ? "common.nav.wiki" : "common.nav.workspaceWiki");
 
-/** The list of pages. Beside a page on a wide screen, alone on a phone. */
+/** The list of pages, see TreeColumn. */
 export const treeColumnClass = (withPage: boolean) =>
-  `flex w-[calc(14rem+2*var(--gutter))] shrink-0 flex-col border-r ${
+  `relative flex w-(--tree) shrink-0 flex-col border-r ${
     withPage ? "max-lg:hidden" : "max-lg:w-full max-lg:border-r-0"
   }`;
 export const pageColumnClass = (withPage: boolean) =>

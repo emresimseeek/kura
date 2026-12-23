@@ -22,7 +22,6 @@ import {
   statusLineClass,
   statusTextClass,
   treeButtonClass,
-  treeColumnClass,
   treeHeadClass,
   treeListClass,
   treeNameClass,
@@ -30,6 +29,7 @@ import {
   treeRowClass,
   wikiName,
 } from "./measures";
+import { TreeColumn } from "./tree-column";
 
 /** Whether the wiki in the address can be changed. Undefined as long as that is not known. */
 function useCanWrite(): boolean | undefined {
@@ -156,9 +156,9 @@ function WikiPicture({ withPage, inProject }: { withPage: boolean; inProject: bo
         }
       />
       <div className="flex min-h-0 flex-1">
-        <div className={treeColumnClass(withPage)}>
+        <TreeColumn withPage={withPage} picture>
           <TreeSkeleton />
-        </div>
+        </TreeColumn>
         <div className={pageColumnClass(withPage)}>{withPage && <PageSkeleton />}</div>
       </div>
     </>

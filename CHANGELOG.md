@@ -45,6 +45,9 @@ All notable changes are listed here. The format follows
   day they were created or finished and by who reported them.
 - The JSON export of a project has its issue templates, and says which pages were confirmed and replaced. An import brings the templates
   and replaced pages along, but no confirmation.
+- The list of pages in a wiki can be made wider or narrower: drag the edge beside it, or use the arrow keys on it. A double click
+  brings the usual width back. This browser remembers it, and the page always keeps enough room. A page name that is still cut
+  off shows in full beside the list, now also with the keyboard.
 
 ### Changed
 

@@ -247,6 +247,43 @@ test("nests, moves, trashes and restores pages", async ({ page, api }) => {
   await expect(row("Guide")).toBeVisible();
 });
 
+test("gives the list of pages as much room as was dragged", async ({ page, api }) => {
+  const project = await api.createProject();
+  const wikiPage = await createPage(api, project, "Full comparison of flat and conical burrs");
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.goto(addressOf(project, wikiPage));
+  const edge = page.getByRole("separator", { name: "Width of the list of pages" });
+  const usual = "288";
+  await expect(edge).toHaveAttribute("aria-valuenow", usual);
+  const width = () => tree(page).evaluate((list) => list.getBoundingClientRect().width);
+  const before = await width();
+
+  const box = await edge.boundingBox();
+  if (!box) throw new Error("The edge is not on the screen");
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, 400);
+  await page.mouse.down();
+  await page.mouse.move(x + 120, 420, { steps: 4 });
+  await page.mouse.up();
+  await expect(edge).toHaveAttribute("aria-valuenow", "408");
+  expect(await width()).toBe(before + 120);
+
+  await page.reload();
+  await expect(edge).toHaveAttribute("aria-valuenow", "408");
+  // The page keeps its room in a smaller window, and the choice stays.
+  await edge.press("End");
+  await expect(edge).toHaveAttribute("aria-valuenow", "640");
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await expect(edge).toHaveAttribute("aria-valuenow", "354");
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await expect(edge).toHaveAttribute("aria-valuenow", "640");
+
+  await edge.dblclick();
+  await expect(edge).toHaveAttribute("aria-valuenow", usual);
+  await page.reload();
+  await expect(edge).toHaveAttribute("aria-valuenow", usual);
+});
+
 test("goes on with the page read last, as long as it is there", async ({ page, api, browser }) => {
   const project = await api.createProject();
   await createPage(api, project, "First");
