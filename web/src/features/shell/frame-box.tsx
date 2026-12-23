@@ -60,7 +60,8 @@ export function FrameBox({ sidebar, menu, tools, aside, children }: FrameBoxProp
         <div className="panel content-area flex min-w-0 flex-1 flex-col">
           <header
             data-edges=""
-            className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter)"
+            // Narrow, a running timer leaves the title little room, so the parts stand closer.
+            className="flex h-11 shrink-0 items-center gap-2 border-b px-(--gutter) @max-xl:has-data-[slot=running-timer]:gap-1"
           >
             {menu}
             <div ref={setBreadcrumb} className="flex min-w-0 flex-1 items-center" />

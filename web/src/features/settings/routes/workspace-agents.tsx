@@ -1,4 +1,4 @@
-import { Bot, CircleStop, KeyRound, Pencil, Play, Trash2 } from "lucide-react";
+import { Bot, CircleStop, KeyRound, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount, useApiKeys } from "@/api/account";
 import {
@@ -58,7 +58,10 @@ export default function WorkspaceAgentsRoute() {
   const here = owners.filter((owner) => owner.workspaces.includes(workspace.id));
   const keys = inUse?.filter((key) => here.some((owner) => owner.id === key.user_id));
   const create = access.writeShared && (
-    <Button onClick={() => setNaming("new")}>{t("settings.agents.create")}</Button>
+    <Button onClick={() => setNaming("new")}>
+      <Plus aria-hidden="true" className="bar-icon" />
+      {t("settings.agents.create")}
+    </Button>
   );
 
   return (

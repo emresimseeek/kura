@@ -102,7 +102,7 @@ function Button({
     >
       {pending && !asChild ? (
         <>
-          <Loader2Icon aria-hidden="true" className="animate-spin" />
+          <Loader2Icon data-slot="spinner" aria-hidden="true" className="animate-spin" />
           {children}
         </>
       ) : (

@@ -6,6 +6,7 @@ import {
   GitBranch,
   History,
   Inbox,
+  Plus,
   RefreshCw,
   Trash2,
 } from "lucide-react";
@@ -63,7 +64,14 @@ export default function ProjectCodeRoute() {
     <SettingsPage
       title={t("settings.page.code")}
       description={notice}
-      actions={offered && <Button onClick={choose}>{t("git.repo.connect")}</Button>}
+      actions={
+        offered && (
+          <Button onClick={choose}>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("git.repo.connect")}
+          </Button>
+        )
+      }
     >
       <Loaded
         query={{ ...repos, data: loading ? undefined : repos.data }}

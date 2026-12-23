@@ -1,4 +1,4 @@
-import { Pencil } from "lucide-react";
+import { Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { useAccount } from "@/api/account";
 import {
@@ -42,7 +42,12 @@ export default function AdminUsersRoute() {
     <SettingsPage
       title={t("settings.page.users")}
       description={<AgentsHint />}
-      actions={<Button onClick={() => setEditing("new")}>{t("settings.users.create")}</Button>}
+      actions={
+        <Button onClick={() => setEditing("new")}>
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("settings.users.create")}
+        </Button>
+      }
     >
       <div className="grid grid-cols-1 gap-4">
         <SearchField label={t("settings.users.search")} value={search} onChange={setSearch} />

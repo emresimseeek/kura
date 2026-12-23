@@ -1,4 +1,4 @@
-import { FolderKanban, Link2, Trash2 } from "lucide-react";
+import { FolderKanban, Link2, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount } from "@/api/account";
 import {
@@ -60,7 +60,12 @@ export default function WorkspaceMembersRoute() {
         </>
       }
       actions={
-        manage && <Button onClick={() => setInviting(true)}>{t("settings.members.invite")}</Button>
+        manage && (
+          <Button onClick={() => setInviting(true)}>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("settings.members.invite")}
+          </Button>
+        )
       }
     >
       <Loaded query={members} skeleton={<MembersSkeleton role={manage} />}>

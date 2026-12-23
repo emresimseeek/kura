@@ -1,4 +1,4 @@
-import { TextCursorInput } from "lucide-react";
+import { Plus, TextCursorInput } from "lucide-react";
 import { useState } from "react";
 import { useDeleteField, useSaveField } from "@/api/projects";
 import type { CustomField } from "@/api/types";
@@ -21,7 +21,10 @@ export default function ProjectFieldsRoute() {
   const [editing, setEditing] = useState<CustomField | "new" | null>(null);
   const [removing, setRemoving] = useState<CustomField | null>(null);
   const add = manage && (
-    <Button onClick={() => setEditing("new")}>{t("settings.fields.add")}</Button>
+    <Button onClick={() => setEditing("new")}>
+      <Plus aria-hidden="true" className="bar-icon" />
+      {t("settings.fields.add")}
+    </Button>
   );
 
   return (
