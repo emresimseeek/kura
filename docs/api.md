@@ -1391,6 +1391,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   `key` and `urls`, `project` carries `next_issue_number`, and each of `pages` carries `label_ids`,
   `issues: [{id, origin, created_at}]` and `revisions: [{revision, title, body, author_id, imported_name, note,
   created_at}]`. Issues are in their releases as if somebody had chosen them.
+  An issue has `outside: true` when somebody without write rights wrote it at GitHub, so that no agent takes the copy without a person
+  either; CSV does not say so. A link has `resolved_at`, that of an issue that was finished as a duplicate through it, otherwise `null`.
   Each of `releases` that is public at GitHub has `github: {tag, url, published_at, prerelease}`. That is only for
   the reader: an import connects nothing and leaves it out. Accounts and connected repositories are never in a file.
   `project` carries `release_auto`, `standards`, `dates` and `dates_since`, the time from which that holds, and `standards: [{type_id, body, sections, fields, done, asks_from}]` are the

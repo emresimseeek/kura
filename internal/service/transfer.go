@@ -145,33 +145,35 @@ type dumpPerson struct {
 }
 
 type dumpIssue struct {
-	ID          string         `db:"id" json:"id"`
-	Number      int64          `db:"number" json:"number"`
-	Key         string         `db:"-" json:"key"`
-	TypeID      string         `db:"type_id" json:"type_id"`
-	ParentID    *string        `db:"parent_id" json:"parent_id"`
-	StatusID    string         `db:"status_id" json:"status_id"`
-	SprintID    *string        `db:"sprint_id" json:"sprint_id"`
-	Title       string         `db:"title" json:"title"`
-	Description string         `db:"description" json:"description"`
-	Priority    string         `db:"priority" json:"priority"`
-	AssigneeID  *string        `db:"assignee_id" json:"assignee_id"`
-	ReporterID  *string        `db:"reporter_id" json:"reporter_id"`
-	Imported    *string        `db:"imported_name" json:"imported_name"`
-	Estimate    *float64       `db:"estimate" json:"estimate"`
-	StartDate   *string        `db:"start_date" json:"start_date"`
-	DueDate     *string        `db:"due_date" json:"due_date"`
-	Recurrence  *string        `db:"recurrence" json:"recurrence"`
-	Rank        string         `db:"rank" json:"rank"`
-	Revision    int64          `db:"revision" json:"revision"`
-	ResolvedAt  *int64         `db:"resolved_at" json:"resolved_at"`
-	ArchivedAt  *int64         `db:"archived_at" json:"archived_at"`
-	CreatedAt   int64          `db:"created_at" json:"created_at"`
-	UpdatedAt   int64          `db:"updated_at" json:"updated_at"`
-	LabelIDs    []string       `db:"-" json:"label_ids"`
-	ReleaseIDs  []string       `db:"-" json:"release_ids"`
-	Fields      map[string]any `db:"-" json:"fields"`
-	URLs        []IssueURL     `db:"-" json:"urls"`
+	ID          string   `db:"id" json:"id"`
+	Number      int64    `db:"number" json:"number"`
+	Key         string   `db:"-" json:"key"`
+	TypeID      string   `db:"type_id" json:"type_id"`
+	ParentID    *string  `db:"parent_id" json:"parent_id"`
+	StatusID    string   `db:"status_id" json:"status_id"`
+	SprintID    *string  `db:"sprint_id" json:"sprint_id"`
+	Title       string   `db:"title" json:"title"`
+	Description string   `db:"description" json:"description"`
+	Priority    string   `db:"priority" json:"priority"`
+	AssigneeID  *string  `db:"assignee_id" json:"assignee_id"`
+	ReporterID  *string  `db:"reporter_id" json:"reporter_id"`
+	Imported    *string  `db:"imported_name" json:"imported_name"`
+	Estimate    *float64 `db:"estimate" json:"estimate"`
+	StartDate   *string  `db:"start_date" json:"start_date"`
+	DueDate     *string  `db:"due_date" json:"due_date"`
+	Recurrence  *string  `db:"recurrence" json:"recurrence"`
+	Rank        string   `db:"rank" json:"rank"`
+	Revision    int64    `db:"revision" json:"revision"`
+	ResolvedAt  *int64   `db:"resolved_at" json:"resolved_at"`
+	ArchivedAt  *int64   `db:"archived_at" json:"archived_at"`
+	CreatedAt   int64    `db:"created_at" json:"created_at"`
+	UpdatedAt   int64    `db:"updated_at" json:"updated_at"`
+	// Outside says that the text is by a stranger, so that no agent chooses the copy itself.
+	Outside    bool           `db:"outside" json:"outside"`
+	LabelIDs   []string       `db:"-" json:"label_ids"`
+	ReleaseIDs []string       `db:"-" json:"release_ids"`
+	Fields     map[string]any `db:"-" json:"fields"`
+	URLs       []IssueURL     `db:"-" json:"urls"`
 }
 
 type dumpLink struct {
@@ -181,6 +183,8 @@ type dumpLink struct {
 	Kind      string  `db:"kind" json:"kind"`
 	CreatedBy *string `db:"created_by" json:"created_by"`
 	CreatedAt int64   `db:"created_at" json:"created_at"`
+	// ResolvedAt is that of the source when it was finished as a duplicate of the target.
+	ResolvedAt *int64 `db:"resolved_at" json:"resolved_at"`
 }
 
 type dumpComment struct {
@@ -382,8 +386,8 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&d.Releases, `SELECT id, project_id, name, notes, state, release_date, released_at, rank, created_at
 			FROM releases WHERE project_id = ? ORDER BY rank, id`, []any{id}},
 		{&d.Issues, `SELECT id, number, type_id, parent_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id, imported_name, estimate,
-			start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at
-			FROM issues WHERE project_id = ? AND deleted_at IS NULL ORDER BY number`, []any{id}},
+			start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, NOT (` + notOutside + `) AS outside
+			FROM issues i WHERE project_id = ? AND deleted_at IS NULL ORDER BY number`, []any{id}},
 		{&labels, `SELECT issue_id, label_id AS id FROM issue_labels WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&releases, `SELECT issue_id, release_id AS id FROM issue_releases WHERE kind = 'fixes' AND issue_id IN (` + liveIssues + `)`, []any{id}},
 		{&values, `SELECT issue_id, field_id, value FROM custom_field_values WHERE issue_id IN (` + liveIssues + `)`, []any{id}},
@@ -391,7 +395,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&origins, `SELECT gi.id, gi.issue_id, gi.url, gi.number, gi.created_at, gr.name AS repo FROM git_issues gi JOIN project_repos pr ON pr.id = gi.project_repo_id
 			JOIN git_repos gr ON gr.id = pr.repo_id WHERE gi.issue_id IN (` + liveIssues + `) ORDER BY gi.id`, []any{id}},
 		// Joined, because SQLite tries all pairs of two lists.
-		{&d.Links, `SELECT l.id, l.source_id, l.target_id, l.kind, l.created_by, l.created_at
+		{&d.Links, `SELECT l.id, l.source_id, l.target_id, l.kind, l.created_by, l.created_at, l.resolved_at
 			FROM issue_links l JOIN issues a ON a.id = l.source_id JOIN issues b ON b.id = l.target_id
 			WHERE a.project_id = ? AND a.deleted_at IS NULL AND b.project_id = ? AND b.deleted_at IS NULL ORDER BY l.id`, []any{id, id}},
 		{&d.Comments, `SELECT id, issue_id, page_id, parent_id, author_id, imported_name, body, resolved_at, edited_at, created_at FROM comments
@@ -1715,9 +1719,9 @@ func (m *importer) issues(ctx context.Context) error {
 		}
 		checks, checked := refs.Checklist(desc)
 		if err := m.q.Insert(ctx, "issues", `id, project_id, number, type_id, status_id, sprint_id, title, description, priority, assignee_id, reporter_id, imported_name,
-			estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done`,
+			estimate, start_date, due_date, recurrence, rank, revision, resolved_at, archived_at, created_at, updated_at, checklist_total, checklist_done, outside`,
 			id, m.p.ID, is.Number, typeID, statusID, sprintID, title, desc, is.Priority, assignee, reporter, imported,
-			is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, max(is.Revision, 1), resolved, is.ArchivedAt, is.CreatedAt, is.UpdatedAt, checks, checked); err != nil {
+			is.Estimate, is.StartDate, is.DueDate, is.Recurrence, is.Rank, max(is.Revision, 1), resolved, is.ArchivedAt, is.CreatedAt, is.UpdatedAt, checks, checked, is.Outside); err != nil {
 			return err
 		}
 		for _, l := range is.LabelIDs {
@@ -1794,8 +1798,8 @@ func (m *importer) issues(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := m.q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at",
-			store.NewID(), from, to, l.Kind, by, l.CreatedAt); err != nil {
+		if err := m.q.Insert(ctx, "issue_links", "id, source_id, target_id, kind, created_by, created_at, resolved_at",
+			store.NewID(), from, to, l.Kind, by, l.CreatedAt, l.ResolvedAt); err != nil {
 			return err
 		}
 	}
