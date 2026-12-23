@@ -113,6 +113,14 @@ func TestIssueTemplates(t *testing.T) {
 		if made.Title != "Release 2" || made.Description != "" || len(made.LabelIDs) != 0 || made.Estimate != nil || made.Fields[area.ID] != "App" || made.Priority != "high" {
 			t.Errorf("made %+v", made)
 		}
+		// The name of a person does not outlive the account.
+		e.ok(e.AdminDeleteUser(ctx, e.admin(), gus.UserID))
+		if got := toJSON(must(e.IssueTemplates(ctx, mia, e.p.ID))(t)[0].LeftOut); !strings.HasSuffix(got, `,{"field":"assignee","name":""}]`) {
+			t.Errorf("without the account: %s", got)
+		}
+		if raw := e.oneText(`SELECT fields || children FROM issue_templates`); strings.Contains(raw, "Gus") || strings.Contains(e.export(e.p.ID), "Gus") {
+			t.Errorf("the template still names a deleted account: %s", raw)
+		}
 		made = must(e.CreateIssueFrom(ctx, e.owner, e.p.ID, NewIssueInput{Template: saved.ID, IssueInput: IssueInput{DropLabels: &[]string{bug.ID}}}))(t)
 		if len(made.LabelIDs) != 0 {
 			t.Errorf("labels are %v", made.LabelIDs)

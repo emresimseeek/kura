@@ -45,7 +45,7 @@ type IssueTemplate struct {
 // LeftOut is something of a template that is gone or no longer allowed.
 type LeftOut struct {
 	Field string `json:"field" enum:"type,assignee,label,field"`
-	Name  string `json:"name" doc:"What it was called when the template was saved"`
+	Name  string `json:"name" doc:"What it was called when the template was saved. Empty for an assignee whose account was deleted"`
 }
 
 type IssueTemplateInput struct {
@@ -92,7 +92,8 @@ type templateRow struct {
 
 // templateIssue is an issue in the JSON of a template: in fields the topmost one, whose
 // title and description have columns, and in children one below it. What it points at is
-// named too, because it can be gone when somebody uses the template.
+// named too, because it can be gone when somebody uses the template. The name of an assignee
+// is only there from a file, because it must not outlive the account.
 type templateIssue struct {
 	Title       string          `json:"title,omitempty"`
 	Description string          `json:"description,omitempty"`
@@ -136,10 +137,12 @@ type templateParts struct {
 	types  []IssueType
 	labels []Label
 	people map[string]bool
+	// names are those of the assignees who are not among people. A deleted account has none.
+	names  map[string]string
 	fields []CustomField
 }
 
-func (s *Service) templateParts(ctx context.Context, q *store.Q, p Project) (parts templateParts, err error) {
+func (s *Service) templateParts(ctx context.Context, q *store.Q, p Project, rows ...templateRow) (parts templateParts, err error) {
 	if err := q.Select(ctx, &parts.types, `SELECT `+typeColumns+` FROM issue_types WHERE project_id = ? ORDER BY rank, id`, p.ID); err != nil {
 		return parts, err
 	}
@@ -148,6 +151,24 @@ func (s *Service) templateParts(ctx context.Context, q *store.Q, p Project) (par
 	}
 	if parts.people, err = s.audience(ctx, q, p.WorkspaceID, p.ID); err != nil {
 		return parts, err
+	}
+	parts.names = map[string]string{}
+	var gone []string
+	for _, r := range rows {
+		for _, t := range append(r.children(), r.top()) {
+			if t.Assignee != nil && !parts.people[t.Assignee.ID] {
+				gone = append(gone, t.Assignee.ID)
+			}
+		}
+	}
+	if len(gone) > 0 {
+		var named []templateRef
+		if err := q.SelectIn(ctx, &named, `SELECT id, name FROM users WHERE id IN (?)`, gone); err != nil {
+			return parts, err
+		}
+		for _, u := range named {
+			parts.names[u.ID] = u.Name
+		}
 	}
 	parts.fields, err = projectFields(ctx, q, p.ID)
 	return parts, err
@@ -184,7 +205,7 @@ func (parts templateParts) input(t templateIssue, below, above bool) (IssueInput
 		if parts.people[t.Assignee.ID] {
 			in.AssigneeID = &t.Assignee.ID
 		} else {
-			left = append(left, LeftOut{"assignee", t.Assignee.Name})
+			left = append(left, LeftOut{"assignee", cmp.Or(parts.names[t.Assignee.ID], t.Assignee.Name)})
 		}
 	}
 	for _, l := range t.Labels {
@@ -267,7 +288,7 @@ func (s *Service) IssueTemplates(ctx context.Context, a Actor, projectID string)
 	if err := q.Select(ctx, &rows, `SELECT * FROM issue_templates WHERE project_id = ? ORDER BY rank, id`, projectID); err != nil {
 		return nil, err
 	}
-	parts, err := s.templateParts(ctx, q, acc.Project)
+	parts, err := s.templateParts(ctx, q, acc.Project, rows...)
 	if err != nil {
 		return nil, err
 	}
@@ -382,29 +403,13 @@ func wholeIssue(ctx context.Context, q *store.Q, is Issue, parts templateParts) 
 			return top, nil, invalid("A template can have " + strconv.Itoa(maxPlanIssues) + " sub-issues")
 		}
 	}
-	names := map[string]string{}
-	var who []string
-	for _, is := range all {
-		if is.AssigneeID != nil {
-			who = append(who, *is.AssigneeID)
-		}
-	}
-	if len(who) > 0 {
-		var people []templateRef
-		if err := q.SelectIn(ctx, &people, `SELECT id, name FROM users WHERE id IN (?)`, who); err != nil {
-			return top, nil, err
-		}
-		for _, p := range people {
-			names[p.ID] = p.Name
-		}
-	}
 	keep := func(is Issue, above int) (templateIssue, error) {
 		t := templateIssue{Title: is.Title, Description: withoutFiles(is.Description), Priority: is.Priority, Estimate: is.Estimate, Above: above}
 		if i := slices.IndexFunc(parts.types, func(o IssueType) bool { return o.ID == is.TypeID }); i >= 0 {
 			t.Type = templateType{templateRef{is.TypeID, parts.types[i].Name}, parts.types[i].Level}
 		}
 		if is.AssigneeID != nil {
-			t.Assignee = &templateRef{*is.AssigneeID, names[*is.AssigneeID]}
+			t.Assignee = &templateRef{ID: *is.AssigneeID}
 		}
 		for _, l := range parts.labels {
 			if slices.Contains(is.LabelIDs, l.ID) {
@@ -510,7 +515,7 @@ func (s *Service) UpdateIssueTemplate(ctx context.Context, a Actor, id string, i
 			r.Name, r.NameKey, r.IsDefault, r.UpdatedAt, id); err != nil {
 			return orConflict(err, templateTaken)
 		}
-		parts, err := s.templateParts(ctx, q, acc.Project)
+		parts, err := s.templateParts(ctx, q, acc.Project, r)
 		if err != nil {
 			return err
 		}
@@ -564,7 +569,7 @@ func (s *Service) CreateIssueFrom(ctx context.Context, a Actor, projectID string
 			return invalid("The project has no issue template " + strconv.Quote(brief(ref, 80)))
 		}
 		top, children := rows[0].top(), rows[0].children()
-		parts, err := s.templateParts(ctx, q, acc.Project)
+		parts, err := s.templateParts(ctx, q, acc.Project, rows...)
 		if err != nil {
 			return err
 		}

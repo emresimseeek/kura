@@ -724,6 +724,18 @@ func (s *Service) dumpPeople(ctx context.Context, q *store.Q, d *dump, emails bo
 		}
 	}
 	d.People = orEmpty(found)
+	names := map[string]string{}
+	for _, p := range found {
+		names[p.ID] = p.Name
+	}
+	// The table has only their IDs, and where the file goes they can mean nobody.
+	for i := range d.IssueTemplates {
+		for _, is := range d.IssueTemplates[i].all() {
+			if is.Assignee != nil {
+				is.Assignee.Name = cmp.Or(names[is.Assignee.ID], is.Assignee.Name)
+			}
+		}
+	}
 	return err
 }
 
@@ -1566,6 +1578,10 @@ func (m *importer) templateIssue(is *templateIssue, users map[string]bool) error
 	}
 	points := []*templateRef{&is.Type.templateRef}
 	if is.Assignee != nil {
+		if m.ids[is.Assignee.ID] != "" {
+			// Somebody here, whose account says the name.
+			is.Assignee.Name = ""
+		}
 		points = append(points, is.Assignee)
 	}
 	for i := range is.Labels {

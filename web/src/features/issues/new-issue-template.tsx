@@ -6,8 +6,9 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { OptionPicker } from "./picker";
 
-/** Something that was left out, with what it is, such as "label bug". */
-export const leftOutName = ({ field, name }: LeftOut) => `${t(`issues.leftOut.${field}`)} ${name}`;
+/** Something that was left out, with what it is, such as "label bug". A deleted account has no name. */
+export const leftOutName = ({ field, name }: LeftOut) =>
+  `${t(`issues.leftOut.${field}`)} ${name || t("common.unknownUser")}`;
 
 /** One sentence about all that was left out, or null. */
 export const leftOutText = (items: LeftOut[]) =>

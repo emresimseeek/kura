@@ -741,8 +741,10 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
 - Levels: an epic has no parent, a subtask needs one, and a parent is in the same project.
 - `template` is the ID or name of an issue template of the project. What is given beside it wins, also when it is empty. The issues
   below it are made in the same step, all or none, and are in `sub_issues`; one that lacks what the project asks for waits in the
-  backlog, without an agent, and people hear of the whole once. A template that does not exist is 422 `invalid`, and nothing is made. `left_out` names what the template had and what is gone or no longer allowed. Without `template` both
-  lists are empty, also where the project has a default one: only the form of the web app starts with that.
+  backlog, without an agent, and people hear of the whole once. A template that does not exist is 422 `invalid`, and nothing is made.
+  Whoever the description mentions is told each time, as with every new issue, and the texts of the issues below tell nobody.
+  `left_out` names what the template had and what is gone or no longer allowed, with an empty `name` for an assignee whose account was
+  deleted. Without `template` both lists are empty, also where the project has a default one: only the form of the web app starts with that.
 - An issue template holds the title, description, type, priority, assignee, labels, estimate and custom fields of an issue and of all
   issues below it, at most 50 of those. Status, dates, sprint, releases, comments, relations and files are not kept: a picture
   in a text becomes its description, and the link to a file its name. POST `/issues/{issue}/template` with the `name` of one that is
