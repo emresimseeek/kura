@@ -57,8 +57,14 @@ func (s *Service) childFinished(ctx context.Context, q *store.Q, a Actor, p Proj
 	if by.Zone, err = zoneOf(ctx, q, a); err != nil {
 		return err
 	}
+	// Where the work of a duplicate goes on in the parent itself, that is not done yet.
+	var goesOn bool
+	if err := q.Get(ctx, &goesOn, `SELECT EXISTS (SELECT 1 FROM issue_links l JOIN issues c ON c.id = l.source_id
+		WHERE l.kind = 'duplicates' AND l.target_id = ? AND c.parent_id = l.target_id AND c.resolved_at IS NOT NULL AND c.deleted_at IS NULL)`, parent.ID); err != nil {
+		return err
+	}
 	why := ""
-	if p.ParentDone == parentFinish {
+	if p.ParentDone == parentFinish && !goesOn {
 		if why, err = s.finishParent(ctx, q, by, p, parent); err != nil || why == "" {
 			return err
 		}

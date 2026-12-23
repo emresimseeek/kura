@@ -75,6 +75,11 @@ func TestLastChild(t *testing.T) {
 		finish(under(series, "Weekly", IssueInput{Recurrence: ptr("1w")}))
 		is("a series", series, false)
 
+		// The work of a duplicate goes on in the parent itself.
+		original := e.issue("Original", IssueInput{TypeID: &epic})
+		must(e.CloseDuplicate(ctx, e.owner, under(original, "The same", IssueInput{}).ID, "duplicates", original.ID))(t)
+		is("a duplicate of the parent", original, false, "Olga Owner:")
+
 		// What is against it is said instead, and holds back no child.
 		busy := e.issue("Busy", IssueInput{TypeID: &epic, AssigneeID: &bot.UserID})
 		must(e.AddComment(ctx, bot, busy.ID, "", "On it", ""))(t)

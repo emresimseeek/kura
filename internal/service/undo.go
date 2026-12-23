@@ -61,11 +61,11 @@ func actionOf(ctx context.Context, q *store.Q, e Event) *string {
 // closes, a status that is deleted or a move to another project change issues too, but
 // that is more than Undo could take back, so they do not call it.
 //
-// repeats says that finishing the issue made the next one of a series. The rule that went
-// there is part of the action then, so that Undo knows.
-func canUndo(events []Event, repeats bool) {
+// series says that finishing the issue made the next one of a series, or ended the series
+// because the issue is a duplicate. The rule is part of the action then, so that Undo knows.
+func canUndo(events []Event, series bool) {
 	for i, e := range events {
-		events[i].CanUndo = e.Kind == "issue.updated" && (slices.Contains(undoFields, e.Field) || repeats && e.Field == "recurrence")
+		events[i].CanUndo = e.Kind == "issue.updated" && (slices.Contains(undoFields, e.Field) || series && e.Field == "recurrence")
 	}
 }
 
@@ -204,7 +204,11 @@ func (s *Service) undoIssue(ctx context.Context, a Actor, id string, actions []s
 		if err != nil {
 			return err
 		}
-		u := newUndo(is, events, actions)
+		var duplicate bool
+		if err := q.Get(ctx, &duplicate, `SELECT EXISTS (SELECT 1 FROM issue_links WHERE source_id = ? AND kind = 'duplicates' AND resolved_at = ?)`, is.ID, is.ResolvedAt); err != nil {
+			return err
+		}
+		u := newUndo(is, events, actions, duplicate)
 		if err := s.keepGone(ctx, q, acc.Project, &u); err != nil {
 			return err
 		}
@@ -266,11 +270,14 @@ type undo struct {
 	// back is the value by field, empty for none. Labels go back one by one.
 	back      map[string]string
 	add, drop []string
-	skipped   []UndoSkipped
+	// rule makes an issue the one of a series again that ended with it.
+	rule    *string
+	skipped []UndoSkipped
 }
 
 // newUndo decides what goes back: each field that still has what the actions gave it.
-func newUndo(is Issue, events []Event, actions []string) undo {
+// duplicate says that the issue is finished as one, which made no next one of its series.
+func newUndo(is Issue, events []Event, actions []string, duplicate bool) undo {
 	u := undo{is: is, events: events, actions: actions, back: map[string]string{}}
 	for _, field := range undone(events, actions) {
 		if field == "label_ids" {
@@ -288,9 +295,13 @@ func newUndo(is Issue, events []Event, actions []string) undo {
 		case oneOf(field, "status_id", "assignee_id") && is.ClaimedAt != nil && *is.ClaimedAt >= last.CreatedAt:
 			u.leave(field, undoBegun, nil)
 			continue
-		case field == "status_id" && slices.ContainsFunc(events, func(e Event) bool { return e.Field == "recurrence" && u.mine(e) }):
+		case field == "status_id" && !duplicate && slices.ContainsFunc(events, func(e Event) bool { return e.Field == "recurrence" && u.mine(e) }):
 			u.leave(field, undoRepeated, nil)
 			continue
+		case field == "status_id" && duplicate:
+			if _, rule := u.steps("recurrence"); u.mine(rule) {
+				u.rule = rule.OldValue
+			}
 		}
 		// One request can change it twice, as when a parent is finished with its last child.
 		first := last
@@ -427,6 +438,9 @@ func (u *undo) settleDates() {
 func (u *undo) input() (in IssueInput, fields []string) {
 	u.settleDates()
 	in.TakesBack = true
+	if _, ok := u.back["status_id"]; ok {
+		in.Recurrence = u.rule
+	}
 	for _, field := range undoFields {
 		value, ok := u.back[field]
 		switch field {

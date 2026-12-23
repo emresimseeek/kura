@@ -75,7 +75,7 @@ type ReportItem struct {
 	By      *string        `json:"by"`
 	At      int64          `json:"at"`
 	Comment *ReportComment `json:"comment" doc:"The last one"`
-	// GitHub tells that the title is from there.
+	// GitHub tells that the title is from there, also in a copy of what a stranger wrote.
 	GitHub bool `json:"github" doc:"Whether the title is from GitHub, so that it can be by a stranger"`
 }
 
@@ -283,7 +283,7 @@ func reportRows(ctx context.Context, q *store.Q, projects []string, since int64)
 			i.agent_state, i.agent_state_at, i.created_at, i.resolved_at, i.archived_at,
 			x.kind AS asked, x.asked_by, x.created_at AS asked_at, m.actor_id AS moved_by, m.created_at AS moved_at, d.actor_id AS finished_by,
 			s.actor_id AS stopped_by, c.actor_id AS created_by, COALESCE(c.via, '') = 'import' AS imported,
-			EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.title_from = 'github') AS github
+			i.outside OR EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.title_from = 'github') AS github
 		FROM issues i JOIN projects p ON p.id = i.project_id JOIN statuses st ON st.id = i.status_id
 		LEFT JOIN questions x ON x.issue_id = i.id AND x.state = 'open'
 		LEFT JOIN events m ON st.waits_for_person AND m.id = `+last+`field = 'status_id')

@@ -201,6 +201,21 @@ func TestUndoAsksNoRules(t *testing.T) {
 	})
 }
 
+// A series that ended because the issue is a duplicate goes on when that is taken back.
+func TestUndoDuplicate(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		todo := e.p.status("Todo")
+		one, two := e.issue("One", IssueInput{}), e.issue("Two", IssueInput{StatusID: &todo, Recurrence: ptr("1w")})
+		id := e.does(func(ctx context.Context) error {
+			return skip(e.CloseDuplicate(ctx, e.owner, two.ID, "duplicates", one.ID))
+		})
+		e.same("a duplicate", e.undone(e.owner, id), two.Key+": status_id")
+		if got := e.load(two.ID); got.ResolvedAt != nil || got.StatusID != todo || deref(got.Recurrence) != "1w" {
+			t.Errorf("taken back it is %+v", got.Issue)
+		}
+	})
+}
+
 func TestUndoMany(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
@@ -254,7 +269,7 @@ func TestNewUndo(t *testing.T) {
 		{"both dates against each other", Issue{StartDate: ptr("2030-01-05"), DueDate: ptr("2030-01-09")},
 			[]Event{event("start_date", "2030-01-10", "2030-01-05", "x", "me"), event("due_date", "2030-01-20", "2030-01-09", "", "mia")}, "start_date changed mia"},
 	} {
-		u := newUndo(tt.is, tt.events, []string{"x"})
+		u := newUndo(tt.is, tt.events, []string{"x"}, false)
 		u.settleDates()
 		var got []string
 		for _, field := range undoFields {

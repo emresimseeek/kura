@@ -1850,7 +1850,7 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 		events[0].Mentions = newMentions(before.Description, is.Description)
 	}
-	canUndo(events, repeats)
+	canUndo(events, repeats || in.AsDuplicate)
 	if err := s.record(ctx, q, a, events...); err != nil {
 		return err
 	}

@@ -190,6 +190,12 @@ func TestReport(t *testing.T) {
 			t.Errorf("the new one reads %+v", it)
 		}
 
+		// A copy of what a stranger wrote at GitHub has the words of the stranger too.
+		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, groups.New[0].ID)
+		if it := report(e.owner, ReportQuery{}).Projects[0].Groups.New[0]; !it.GitHub {
+			t.Error("the title of a stranger is not marked")
+		}
+
 		// Longer ago than a report goes back, and in the future.
 		if r := report(e.owner, ReportQuery{Since: 1}); r.Until-r.Since != maxReportAge.Milliseconds() || !strings.Contains(told(r, names), "new "+old.Title) {
 			t.Errorf("a long report has %d ms: %s", r.Until-r.Since, told(r, names))
