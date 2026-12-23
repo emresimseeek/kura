@@ -32,7 +32,7 @@ describe("VersionLine", () => {
 
   it("leads to the notes and to the steps of the newer version", () => {
     const shown = line(newer);
-    expect(shown).toHaveTextContent(/^Version 1\.9\.0 is out since Jan 2, 2020/);
+    expect(shown).toHaveTextContent(/^Version 1\.9\.0 came out on Jan 2, 2020\./);
     expect([...shown.querySelectorAll("a")].map((a) => a.href)).toEqual([
       url,
       "https://github.com/emresimseeek/kura/blob/v1.9.0/docs/install.md#upgrading",
