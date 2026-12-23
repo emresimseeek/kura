@@ -426,6 +426,11 @@ export const settings: Translation<typeof english> = {
   "users.endAll": "Tüm oturumları kapat",
   "users.removeAvatar": "Avatarı kaldır",
   "users.deleteHint": "Oturumlar, key'ler ve agent'lar silinir. İçerik adsız kalır.",
+  "users.program": "Bir programın adı",
+  "users.programOf": "{agent} ile çalışan program",
+  "users.deleteNameHint": "Program bundan sonra tüm workspace'lerde {agent} adıyla çalışır.",
+  "users.deleteNameHintUnknown":
+    "Program bundan sonra tüm workspace'lerde agent'ının adıyla çalışır.",
   "users.disable": "Devre dışı bırak",
   "users.disableTitle": "{name} devre dışı bırakılsın mı?",
   "users.disableHint":

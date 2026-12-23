@@ -61,7 +61,7 @@ export default function AdminUsersRoute() {
                     title={user.name}
                     meta={[
                       user.email,
-                      user.kind === "agent" && t("common.agent"),
+                      user.kind === "agent" && kindOf(user, agentOf(user, data)),
                       user.is_admin && t("settings.users.admin"),
                       user.disabled_at !== null && t("settings.users.disabled"),
                       user.last_seen_at &&
@@ -100,7 +100,11 @@ export default function AdminUsersRoute() {
         ) : (
           current && (
             <DialogBody>
-              <EditUser user={current} onDone={() => setEditing(null)} />
+              <EditUser
+                user={current}
+                agent={agentOf(current, users.data)}
+                onDone={() => setEditing(null)}
+              />
             </DialogBody>
           )
         )}
@@ -108,6 +112,15 @@ export default function AdminUsersRoute() {
     </SettingsPage>
   );
 }
+
+/** The agent that a name belongs to, unless the search leaves it out. */
+const agentOf = (user: AdminUser, users: AdminUser[] = []) =>
+  users.find((other) => other.id === user.program_of);
+
+const kindOf = (user: AdminUser, agent?: AdminUser) => {
+  if (user.program_of === null) return t("common.agent");
+  return agent ? t("settings.users.programOf", { agent: agent.name }) : t("settings.users.program");
+};
 
 function NewUser({ onDone }: { onDone: () => void }) {
   const create = useCreateUser();
@@ -151,7 +164,16 @@ function NewUser({ onDone }: { onDone: () => void }) {
   );
 }
 
-function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
+function EditUser({
+  user,
+  agent,
+  onDone,
+}: {
+  user: AdminUser;
+  /** Of a name, see agentOf. */
+  agent?: AdminUser;
+  onDone: () => void;
+}) {
   const account = useAccount();
   const update = useUpdateUser();
   const remove = useDeleteUser();
@@ -271,7 +293,13 @@ function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
         open={asking === "delete"}
         onOpenChange={() => setAsking(null)}
         title={t("settings.deleteTitle", { name: user.name })}
-        description={t("settings.users.deleteHint")}
+        description={
+          !isName
+            ? t("settings.users.deleteHint")
+            : agent
+              ? t("settings.users.deleteNameHint", { agent: agent.name })
+              : t("settings.users.deleteNameHintUnknown")
+        }
         confirmLabel={t("common.delete")}
         confirmText={user.name}
         onConfirm={async () => {

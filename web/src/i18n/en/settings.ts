@@ -430,6 +430,10 @@ export const settings = {
   "users.endAll": "End all sessions",
   "users.removeAvatar": "Remove avatar",
   "users.deleteHint": "Sessions, keys and agents are removed. Content stays without a name.",
+  "users.program": "Name of a program",
+  "users.programOf": "Program of {agent}",
+  "users.deleteNameHint": "The program then works as {agent}, in all workspaces.",
+  "users.deleteNameHintUnknown": "The program then works as its agent, in all workspaces.",
   "users.disable": "Disable",
   "users.disableTitle": "Disable {name}?",
   "users.disableHint":
