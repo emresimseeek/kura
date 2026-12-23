@@ -260,6 +260,12 @@ func TestImportAgentWork(t *testing.T) {
 		if e.count(`SELECT COUNT(*) FROM projects WHERE id = ? AND agent_text = '' AND agent_quiet_minutes = 120`, res.ProjectID) != 1 {
 			t.Error("a key wrote the text for agents")
 		}
+		// And no key approves a plan, whoever the file says did.
+		plans := must(selectQuestions(ctx, q, `WHERE kind = 'plan' AND issue_id IN (SELECT id FROM issues WHERE project_id = ?)`, res.ProjectID))(t)
+		if len(plans) != 1 || plans[0].State != "closed" || plans[0].Approved != nil || plans[0].AnsweredName != nil || plans[0].Body == "" ||
+			!slices.ContainsFunc(res.Failed, func(f ImportFailure) bool { return strings.Contains(f.Detail, "approved plans were closed") }) {
+			t.Errorf("a key brought the plan %+v, failed %+v", plans, res.Failed)
+		}
 	})
 }
 

@@ -152,6 +152,51 @@ func TestPlanNotNeeded(t *testing.T) {
 	})
 }
 
+// An issue that comes into being, or gets the type, where only a plan leads.
+func TestPlanNotBypassed(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		task, bug, done := e.p.kind("Task"), e.p.kind("Bug"), e.p.status("Done")
+		review := must(e.UpdateStatus(ctx, e.owner, e.p.status("In Review"), StatusInput{WaitsForPerson: ptr(true)}))(t).ID
+		plain := e.project("Plain", "PLAIN")
+		e.planFirst(task, true)
+
+		// Another type, or another project, once it is there.
+		for _, status := range []string{review, done} {
+			is := must(e.CreateIssue(ctx, bot, e.p.ID, IssueInput{Title: ptr("Bug"), TypeID: &bug, StatusID: &status}))(t)
+			e.refused(skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{TypeID: &task})), "plan_needed")
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{TypeID: &task}))(t)
+		}
+		is := must(e.CreateIssue(ctx, bot, plain.ID, IssueInput{Title: ptr("Finished"), StatusID: ptr(plain.status("Done"))}))(t)
+		to := TransferInput{ProjectID: e.p.ID}
+		if err := skip(e.TransferIssue(ctx, bot, is.ID, to)); codeOf(err) != "plan_needed" || !strings.HasSuffix(err.Error(), "It is finished, so a person has to do that") {
+			t.Errorf("a finished one from another project: %v", err)
+		}
+		must(e.TransferIssue(ctx, e.owner, is.ID, to))(t)
+		is = must(e.CreateIssue(ctx, bot, e.p.ID, IssueInput{Title: ptr("Early"), TypeID: &bug}))(t)
+		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{TypeID: &task}))(t)
+
+		// A copy has no plan.
+		from := e.issue("Original", IssueInput{StatusID: &review})
+		if got := must(e.DuplicateIssue(ctx, bot, from.ID, nil))(t); got.StatusID != e.p.status("Todo") {
+			t.Errorf("the copy of an agent begins in %s", got.StatusID)
+		}
+		if got := must(e.DuplicateIssue(ctx, e.owner, from.ID, nil))(t); got.StatusID != review {
+			t.Errorf("the copy of a person begins in %s", got.StatusID)
+		}
+
+		// Rows of a file.
+		file := ImportInput{ProjectID: e.p.ID, Data: []byte("title,type,status\nOne,Task,Done\nTwo,Task,In Review\nThree,Task,Todo\nFour,Bug,Done\n")}
+		if got := must(e.Import(ctx, bot, e.ws.ID, file))(t); got.Created != 2 || len(got.Failed) != 2 || !strings.Contains(got.Failed[0].Detail, "before a person has approved a plan") {
+			t.Errorf("the import of an agent: %+v", got)
+		}
+		if got := must(e.Import(ctx, e.owner, e.ws.ID, file))(t); got.Created != 4 {
+			t.Errorf("the import of a person: %+v", got)
+		}
+	})
+}
+
 // Two people who decide at once, and one who approves what was just stopped.
 func TestPlanDecidedTwice(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

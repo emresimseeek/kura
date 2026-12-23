@@ -831,16 +831,20 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     `answer` refuses a plan. What they write becomes a comment, and both wake the agent. `plan` of an issue is the newest one, and
     `approved` says how it went.
   - For a type with `plan_first` an agent needs an approved plan before it can give the issue a status of the category `done`, one that waits
-    for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue. It does
+    for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue, for a
+    row of a CSV that the agent imports, and for an issue in such a status that it gives this type or takes to a project that asks for one. A copy that the
+    agent makes begins in the first `todo` status instead. It does
     not hold for an issue that the agent took before the switch was turned on. An issue without a plan cannot go to another project either.
     One approved plan is enough for good, and Kura
-    itself, such as with a merge, is not held back. What it does because of an agent is: `parent_done` after the last child that an agent finished.
+    itself, such as with a merge, is not held back. What it does because of an agent is: `parent_done` after the last child that an agent finished, and
+    a pull request that is opened for an issue that no person has.
 - `stop` makes the agent of an open issue `stopped`, in any state but `needs_approval`. It keeps the issue, its open question is closed, `agent.stopped`
   is written, and nothing wakes it. Every change of that account on the issue is then 409 `stopped`, except an update with nothing but
   `handover`. So is what would change it from elsewhere: a transfer or deletion of its parent, a link from another issue or a page, and closing,
   releasing or deleting the sprint or release that it would leave. `stop` of the issue says who did it, when, and whether a note has come since.
   - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key that is
-    409 `stopped` too. What Kura does by itself, such as with a merge, is not held back, but `parent_done` leaves a stopped issue open.
+    409 `stopped` too. What Kura does by itself, such as with a merge, is not held back, but `parent_done` leaves a stopped issue open, and an
+    opened pull request does not move it.
   - An issue assigned to an agent whose work is paused is `stopped` at once, unless its owner has to approve first. That sends no
     `agent.stopped` to webhooks, because nothing had begun. Until its owner lets it work again, approve and `resend` are 409 `agent_paused`.
   - Kura refuses what an agent writes. It cannot end the program.
@@ -1178,7 +1182,8 @@ Pull requests and commits are linked to the issues that they are about.
   `merged_status_id` as soon as no other pull request for the issue is open that was there before. Only forward: an issue that is
   further on stays. A key behind `refs`, or in a pull request whose title begins with `Revert`, links and moves nothing (`moves`),
   and a link by hand moves nothing that has happened already.
-- The rules for statuses and the standards hold as for a member. When they refuse, `refused` says why, and there is no
+- The rules for statuses and the standards hold as for a member. An opened pull request does not move an issue whose agent is stopped, nor one that
+  still needs a plan, unless a person has it. A merged one does. When they refuse, `refused` says why, and there is no
   second try. The history names Kura and the pull request: `issue.updated` with the field `pull_opened` or `pull_merged` and
   the address. When more than 20 issues of a project move at once, nobody gets a message for each. Whoever would have gets one
   notification, an event `repository.moved` with their number.
@@ -1396,7 +1401,7 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
   handover notes of the issues, and `questions: [{id, issue_id, kind, asked_by, imported_name, body, explanation,
   options: string[], state, answer, approved, answered_by, answered_name, comment_id, created_at, closed_at}]` what agents
   asked and planned. `state` is `open`, `answered`, `withdrawn` or `closed`; an open question arrives as `closed`, because an
-  import starts no agent. `project` carries `agent_quiet_minutes`, `agent_take_back` and `agent_text`; the text
+  import starts no agent, and so does an approved plan that an API key imports, because no key approves one; `failed` says so. `project` carries `agent_quiet_minutes`, `agent_take_back` and `agent_text`; the text
   is left out when an API key imports, and `failed` says so. Who works on an issue right now is not included, and neither are the runs of agents.
 - Anybody can write such a file, so it proves nothing about others. Issues, comments, time entries,
   handover notes, questions, page versions and links in it count as the work of their people only when someone who manages the

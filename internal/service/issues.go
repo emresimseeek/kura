@@ -1961,6 +1961,15 @@ func (s *Service) DuplicateIssue(ctx context.Context, a Actor, ref string, title
 				return err
 			}
 		}
+		err = planHolds(ctx, q, a, nil, is)
+		if _, code, _ := StatusOf(err); code == codePlanNeeded {
+			// The copy has no plan, so it begins where a new issue does.
+			if is.StatusID, err = openStatus(ctx, q, acc.Project.ID); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
 		if err := s.copyIssue(ctx, q, a, acc.Project, from.ID, &is); err != nil {
 			return err
 		}

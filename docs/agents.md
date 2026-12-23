@@ -227,6 +227,7 @@ the task, read what you need, and hand in what you are going to do with `plan` o
 
 Until a plan is approved, an agent can take the task, read, comment, ask and hand over. A move to a status that is done or
 waits for a person is refused with `plan_needed`, and so are one from a status in progress to another, and another type. A
+pull request that is opened for it moves it no further either, and it stays open when its last child is done. A
 task that an agent took before the project asked for plans goes on without one. Kura holds back the status, not the program.
 
 **What you are doing**

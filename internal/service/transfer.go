@@ -2030,6 +2030,7 @@ func (m *importer) agentWork(ctx context.Context) error {
 			return err
 		}
 	}
+	unapproved := false
 	for _, x := range m.d.Questions {
 		// Files from before there were plans do not say what it is.
 		x.Kind = firstNonEmpty(x.Kind, kindQuestion)
@@ -2061,6 +2062,11 @@ func (m *importer) agentWork(ctx context.Context) error {
 				return err
 			}
 		}
+		if x.Approved != nil && *x.Approved && m.a.Person() != nil {
+			// No key approves a plan, so none brings an approval along either.
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName = "closed", nil, nil, nil, nil
+			unapproved = true
+		}
 		if x.State == "open" {
 			x.State = "closed"
 		}
@@ -2078,6 +2084,9 @@ func (m *importer) agentWork(ctx context.Context) error {
 		if err := insertQuestion(ctx, m.q, x); err != nil {
 			return err
 		}
+	}
+	if unapproved {
+		m.res.Failed = append(m.res.Failed, ImportFailure{Detail: "An API key cannot bring approvals along, so approved plans were closed"})
 	}
 	return nil
 }
@@ -2310,6 +2319,9 @@ func (s *Service) importRow(ctx context.Context, a Actor, projectID string, t cs
 			}
 		}
 		if err := s.editIssue(ctx, q, a, acc, &is, in, true); err != nil {
+			return err
+		}
+		if err := planHolds(ctx, q, a, nil, is); err != nil {
 			return err
 		}
 		if err := insertIssue(ctx, q, acc.Project, &is); err != nil {
