@@ -318,7 +318,7 @@ export const settings = {
   "finished.title": "Finished issues",
   "parentDone.title": "When the last child is finished",
   "parentDone.off": "Nothing",
-  "parentDone.tell": "Tell me",
+  "parentDone.tell": "Tell the person responsible",
   "parentDone.finish": "Finish the parent",
   "parentDone.hint":
     "The parent can finish with it, or the person responsible for the parent is told.",

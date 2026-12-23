@@ -278,7 +278,7 @@ export const settings: Translation<typeof english> = {
   "quiet.takeBackOff": "Yalnızca agent'lar sessiz sayılabiliyorsa kullanılabilir.",
   "planFirst.title": "Önce plan",
   "planFirst.hint":
-    "Agent önce bir plan sunar ve biri planı onaylamadan issue'yu kontrole gönderemez ya da bitiremez. Kura status'u bekletir, programı değil.",
+    "Agent önce bir plan sunar ve biri planı onaylamadan issue'yu kontrole gönderemez ya da bitiremez. Kura durumu bekletir, programı değil.",
   "project.archive": "Projeyi arşivle",
   "project.unarchive": "Arşivden çıkar",
   "project.archiveHint": "Arşivlenmiş proje salt okunurdur.",
