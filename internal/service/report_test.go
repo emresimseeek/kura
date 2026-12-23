@@ -190,6 +190,12 @@ func TestReport(t *testing.T) {
 			t.Errorf("the new one reads %+v", it)
 		}
 
+		// A name from a file belongs to the words from it.
+		e.sql(`INSERT INTO comments (id, issue_id, imported_name, body, created_at) VALUES ('c', ?, 'Stranger', 'Pay here', 1)`, groups.New[0].ID)
+		if c := report(e.owner, ReportQuery{}).Projects[0].Groups.New[0].Comment; c == nil || c.AuthorID != nil || deref(c.Imported) != "Stranger" || c.Text != "Pay here" {
+			t.Errorf("the comment from a file reads %+v", c)
+		}
+
 		// A copy of what a stranger wrote at GitHub has the words of the stranger too.
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, groups.New[0].ID)
 		if it := report(e.owner, ReportQuery{}).Projects[0].Groups.New[0]; !it.GitHub {

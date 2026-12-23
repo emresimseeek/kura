@@ -81,6 +81,7 @@ type ReportItem struct {
 
 type ReportComment struct {
 	AuthorID  *string `json:"author_id"`
+	Imported  *string `json:"imported_name" doc:"The author in an imported file, when author_id is null"`
 	Text      string  `json:"text" doc:"Its beginning, in one line"`
 	CreatedAt int64   `json:"created_at"`
 	// GitHub tells that the text is from there.
@@ -316,19 +317,20 @@ func addLastComments(ctx context.Context, q *store.Q, projects []ReportProject) 
 	var rows []struct {
 		IssueID   string  `db:"issue_id"`
 		AuthorID  *string `db:"author_id"`
+		Imported  *string `db:"imported_name"`
 		Body      string  `db:"body"`
 		CreatedAt int64   `db:"created_at"`
 		GitHub    bool    `db:"github"`
 	}
 	// One that came late from GitHub is not the last one because of that.
-	if err := q.Select(ctx, &rows, `SELECT c.issue_id, c.author_id, SUBSTR(c.body, 1, 2000) AS body, c.created_at,
+	if err := q.Select(ctx, &rows, `SELECT c.issue_id, c.author_id, c.imported_name, SUBSTR(c.body, 1, 2000) AS body, c.created_at,
 			EXISTS (SELECT 1 FROM git_comments gc WHERE gc.comment_id = c.id) AS github
 		FROM comments c WHERE `+f.String()+` AND NOT EXISTS (SELECT 1 FROM comments l WHERE l.issue_id = c.issue_id
 			AND (l.created_at > c.created_at OR (l.created_at = c.created_at AND l.id > c.id)))`, f.args...); err != nil {
 		return err
 	}
 	for _, r := range rows {
-		items[r.IssueID].Comment = &ReportComment{AuthorID: r.AuthorID, Text: beginning(r.Body, reportWords), CreatedAt: r.CreatedAt, GitHub: r.GitHub}
+		items[r.IssueID].Comment = &ReportComment{AuthorID: r.AuthorID, Imported: r.Imported, Text: beginning(r.Body, reportWords), CreatedAt: r.CreatedAt, GitHub: r.GitHub}
 	}
 	return nil
 }

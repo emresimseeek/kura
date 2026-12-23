@@ -12,6 +12,7 @@ import { RelativeTime } from "@/components/relative-time";
 import { PanelLink } from "@/features/issues";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { creditName } from "@/lib/credit";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { SummarySkeleton, summaryRowClass } from "./skeletons";
@@ -158,14 +159,22 @@ function listFilters(name: ReportGroup, project: Project, personId: string | und
   }).toString();
 }
 
+/** Whose words stand there. Without an account they must not look like those of Kura. */
+function saidBy(
+  comment: NonNullable<ReportItem["comment"]>,
+  findUser: ReturnType<typeof useFindUser>,
+) {
+  if (comment.author_id) return findUser(comment.author_id)?.name;
+  return comment.github ? "GitHub" : creditName(undefined, comment.imported_name);
+}
+
 function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
   const workspace = useWorkspace();
   const findUser = useFindUser(workspace.id);
   const { issue: openRef } = useSearch({ strict: false });
   const open = openRef === item.key || openRef === item.id;
   const { comment } = item;
-  const author =
-    comment?.github && !comment.author_id ? "GitHub" : findUser(comment?.author_id)?.name;
+  const author = comment ? saidBy(comment, findUser) : undefined;
   const stuck = group === "stuck";
   const about = stuck ? reason(item, findUser) : findUser(item.by)?.name;
   // In one line with a comment of the same person the name would stand there twice.

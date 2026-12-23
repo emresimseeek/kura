@@ -407,7 +407,14 @@ export interface ReportItem {
   by: string | null;
   at: number;
   /** The beginning of the last one. */
-  comment: { author_id: string | null; text: string; created_at: number; github: boolean } | null;
+  comment: {
+    author_id: string | null;
+    /** The author in an imported file, when author_id is null. */
+    imported_name: string | null;
+    text: string;
+    created_at: number;
+    github: boolean;
+  } | null;
   /** The title is from GitHub, so it can be by a stranger. */
   github: boolean;
 }

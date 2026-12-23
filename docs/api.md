@@ -293,7 +293,7 @@ Report = {since: time, until: time, projects: {project_id: id, released: {id, na
   groups: {review: ReportItem[], stuck: ReportItem[], finished: ReportItem[], new: ReportItem[]},
   counts: {review: number, stuck: number, finished: number, new: number}}[]}
 ReportItem = {id, key, title, status_id, assignee_id, reason: ""|"question"|"plan"|"not_started"|"quiet"|"stopped"|"approval",
-  by: id|null, at: time, comment: {author_id, text: string, created_at, github: boolean}|null, github: boolean}
+  by: id|null, at: time, comment: {author_id, imported_name, text: string, created_at, github: boolean}|null, github: boolean}
 NeedsYou = {total: number, items: {reason: "question"|"approval"|"not_started"|"quiet"|"status", since: time, issue: Issue, question: Question|null}[],
   github: {project_id, issues: number, later: number}[]}
 Label = {id, workspace_id, name, color}   // color: gray red orange amber green teal blue indigo purple pink
