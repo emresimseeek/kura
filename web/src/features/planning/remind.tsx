@@ -30,7 +30,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Label } from "@/components/ui/label";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { useProbablyToday } from "@/hooks/use-today";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -200,10 +200,10 @@ function RemindForm({
       </DialogHeader>
       <DialogBody>
         <div className="grid grid-cols-2 gap-4">
-          <div className="grid gap-2">
-            <Label asChild>
+          <Field>
+            <FieldLabel asChild>
               <span aria-hidden="true">{t("planning.remind.day")}</span>
-            </Label>
+            </FieldLabel>
             <DatePicker
               label={t("planning.remind.day")}
               value={when.date}
@@ -211,7 +211,7 @@ function RemindForm({
               onChange={(date) => date && setWhen({ ...when, date })}
               className="w-full border-input"
             />
-          </div>
+          </Field>
           <TextField
             type="time"
             label={t("planning.remind.time")}

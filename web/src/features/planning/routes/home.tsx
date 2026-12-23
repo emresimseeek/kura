@@ -25,7 +25,7 @@ import { formatDay } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useActivityText } from "../activity-text";
 import { EntryRow } from "../entry-row";
-import { notificationText } from "../notification-text";
+import { noticeTime, notificationText } from "../notification-text";
 import {
   HomeEntriesSkeleton,
   HomeIssuesSkeleton,
@@ -158,7 +158,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                     </span>
                   </span>
                   <RelativeTime
-                    value={item.created_at}
+                    value={noticeTime(item)}
                     className="shrink-0 text-muted-foreground text-xs tabular-nums"
                   />
                 </button>

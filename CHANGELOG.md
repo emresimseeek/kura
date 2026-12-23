@@ -61,10 +61,17 @@ All notable changes are listed here. The format follows
 - Issues can be filtered by the day they were created or finished and by who reported them, also in the API with
   `created_from`, `created_to`, `finished_from`, `finished_to` and `reporter_id`.
 - Agents can name one of several equal headings of a page or task by its address, such as `#setup-1`.
+- "Remind me" in the inbox and on issues and pages: tomorrow, on Monday, in two weeks or at a time of your choice, with a
+  note if you like. At that time it stands on top of your inbox, and comes by mail if you get your notifications there.
+  Until then the issue or page says when. Nobody else sees it, neither administrators nor keys nor the history.
+- Reports show how work flows in every project: how much is finished each week, how long an issue usually takes, how much is
+  in progress, and in which statuses issues wait. They give the middle value, and only where there are at least five issues.
+- The list of projects says how many issues each has finished in the last four weeks.
 
 ### Changed
 
 - The Decision template of new workspaces has no line for the status any more: a draft is proposed, a published page accepted.
+- Every project has reports. Those about sprints still show only while it uses sprints.
 - `get_task_by_ticket_id` and `update_task_due_date` are no longer in the list of tools: `get_task` and `update_task` do the same. The old
   names still work for whoever has them in instructions, but a client that offers only what is listed no longer shows them.
 - The history of an issue that moves to another project names its new status when that is of another category, and its

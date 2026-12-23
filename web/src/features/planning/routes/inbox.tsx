@@ -45,6 +45,7 @@ import { DayGroups } from "../day-groups";
 import {
   gitNotice,
   noticeText,
+  noticeTime,
   notificationText,
   notificationTitle,
   subjectOf,
@@ -264,8 +265,7 @@ export default function InboxRoute() {
             const isUnread = item.read_at === null;
             const byCode = item.event.kind === "repository.moved";
             const reminder = item.event.kind === "reminder";
-            // A reminder counts from when it was meant to come.
-            const time = reminder ? item.event.created_at : item.created_at;
+            const time = noticeTime(item);
             const about = subjectOf(item);
             const remind = about && {
               about,

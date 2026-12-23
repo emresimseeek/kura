@@ -106,6 +106,9 @@ export function Chart({
   // The present stays named, also where there is no room for every label.
   const firstLabel = running ? (labels.length - 1) % every : 0;
   const isRunning = (index: number) => running && index === labels.length - 1;
+  /** Quieter where it is not over yet, without the lines behind it showing through. */
+  const shade = (color: string, index: number) =>
+    isRunning(index) ? `color-mix(in oklab, ${color} 50%, var(--background))` : color;
   const barWidth = Math.max(2, Math.min(24, (band * 0.7) / series.length - 2));
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -149,7 +152,8 @@ export function Chart({
             </li>
           ))}
         </ul>
-        {note && <p className="text-muted-foreground tabular-nums">{note}</p>}
+        {/* With a format of its own the note is the unit of the axis, which a table does not have. */}
+        {note && !(table && format) && <p className="text-muted-foreground tabular-nums">{note}</p>}
       </div>
       {table && (
         <DataTable labels={labels} labelHeading={labelHeading} series={series} shown={shown} />
@@ -185,9 +189,10 @@ export function Chart({
               <text
                 // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
                 key={index}
-                x={x(index)}
+                // Words are wider than a date, so the last one ends with the lines.
+                x={isRunning(index) ? width : x(index)}
                 y={chartHeight - 6}
-                textAnchor="middle"
+                textAnchor={isRunning(index) ? "end" : "middle"}
                 fill="var(--muted-foreground)"
               >
                 {label.length > longestLabel ? `${label.slice(0, longestLabel - 1)}…` : label}
@@ -240,9 +245,8 @@ export function Chart({
                   width={barWidth}
                   height={y(0) - y(value ?? 0)}
                   rx={2}
-                  opacity={isRunning(index) ? 0.5 : undefined}
-                  fill={item.tone === "solid" ? "var(--primary)" : "var(--muted)"}
-                  stroke={item.tone === "solid" ? "none" : "var(--muted-foreground)"}
+                  fill={shade(item.tone === "solid" ? "var(--primary)" : "var(--muted)", index)}
+                  stroke={item.tone === "solid" ? "none" : shade("var(--muted-foreground)", index)}
                 />
               ))
             ),

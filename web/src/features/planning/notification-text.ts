@@ -66,6 +66,11 @@ export function subjectOf({ event, details }: Notification): Reminded | undefine
   if (event.page_id) return { kind: "page", id: event.page_id };
 }
 
+/** The time to show. A reminder that was held up counts from when it was meant to come. */
+export function noticeTime({ event, created_at }: Notification): number {
+  return event.kind === "reminder" ? event.created_at : created_at;
+}
+
 /** What happened, in a few words. */
 export function notificationText({ event, note }: Notification): string {
   if (event.kind === "reminder") {
