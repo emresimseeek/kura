@@ -25,6 +25,7 @@ func TestRuns(t *testing.T) {
 		one, two := e.agent(e.owner, "One"), e.agent(e.owner, "Two")
 		review := must(e.UpdateStatus(ctx, e.owner, e.p.status("In Review"), StatusInput{WaitsForPerson: ptr(true)}))(t).ID
 		testing := must(e.CreateStatus(ctx, e.owner, e.p.ID, StatusInput{Name: ptr("Testing"), Category: ptr("in_progress")}))(t).ID
+		checking := must(e.CreateStatus(ctx, e.owner, e.p.ID, StatusInput{Name: ptr("Checking"), Category: ptr("in_progress")}))(t).ID
 		progress, done := e.p.status("In Progress"), e.p.status("Done")
 
 		// Each step says what the runs are after it.
@@ -58,6 +59,10 @@ func TestRuns(t *testing.T) {
 				{func(id string) error { return skip(e.TakeBackAgent(ctx, e.owner, id)) }, "taken_back"}},
 			"given to another agent": {{take(one), "open"}, {set(e.owner, IssueInput{AssigneeID: &two.UserID}), "replaced"}, {say(two), "replaced open"},
 				{set(one, IssueInput{AssigneeID: &one.UserID}), "replaced replaced open"}},
+			"in a status that waits for a person from now on": {{take(one), "open"}, {set(one, IssueInput{StatusID: &checking}), "open"},
+				{func(string) error {
+					return skip(e.UpdateStatus(ctx, e.owner, checking, StatusInput{WaitsForPerson: ptr(true)}))
+				}, "review"}},
 			"in a status that is deleted": {{take(one), "open"}, {set(one, IssueInput{StatusID: &testing}), "open"},
 				{func(string) error { return e.DeleteStatus(ctx, e.owner, testing, done) }, "done"}},
 		} {

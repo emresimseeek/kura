@@ -1157,6 +1157,10 @@ func (s *Service) UpdateStatus(ctx context.Context, a Actor, id string, in Statu
 			if err := s.refileIssues(ctx, q, a, p, before, st); err != nil {
 				return e, err
 			}
+		} else if st.WaitsForPerson && !before.WaitsForPerson {
+			if err := followRuns(ctx, q, a, "project_id = ? AND status_id = ?", projectID, id); err != nil {
+				return e, err
+			}
 		}
 		event := projectEvent(p, "status.updated")
 		e.add(event, "name", before.Name, st.Name)
