@@ -205,6 +205,9 @@ export const details: Record<string, string> = {
   "Reminders come 5 minutes to 30 days before":
     "Hatırlatma, bitişten 5 dakika ile 30 gün önce arasında gelebilir",
 
+  "Only a published page of the same workspace that you can read can replace this one":
+    "Bunun yerine yalnızca aynı workspace'te yayımlanmış ve okuyabildiğin bir sayfa geçebilir",
+  "This page already replaces that one": "Bu sayfa zaten onun yerine geçiyor",
   "The template belongs to another wiki": "Şablon başka bir wiki'ye ait",
   "A page cannot move to another workspace": "Sayfa başka bir workspace'e taşınamaz",
   "A page cannot be moved below itself": "Sayfa kendi altına taşınamaz",

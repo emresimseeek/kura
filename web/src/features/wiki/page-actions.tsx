@@ -1,17 +1,29 @@
 import {
   Archive,
   ArchiveRestore,
+  BadgeCheck,
+  Clock,
   Copy,
   FilePlus,
   FolderInput,
   MoreHorizontal,
   PencilLine,
+  Replace,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { limits } from "@/api/limits";
 import type { PageNode } from "@/api/types";
-import { useDuplicatePage, useTrashPage, useUpdatePage } from "@/api/wiki";
+import {
+  useConfirmPage,
+  useDuplicatePage,
+  usePage,
+  useTrashPage,
+  useUnconfirmPage,
+  useUpdatePage,
+} from "@/api/wiki";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,10 +33,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { RemindDialog } from "@/features/planning/remind";
+import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
+import { errorMessage } from "@/lib/errors";
 import { MoveDialog } from "./move-dialog";
 import { NewPageDialog } from "./new-page-dialog";
-import { useOpenPage } from "./space";
+import { ReplaceDialog } from "./replace-dialog";
+import { useCanEdit, useOpenPage } from "./space";
 
 interface PageActionsProps {
   page: PageNode;
@@ -34,12 +50,18 @@ interface PageActionsProps {
   className?: string;
 }
 
-/** The menu of a page, in the tree and on the page itself. Only for writers. */
+/** The menu of a page, in the tree and on the page itself. Readers can only be reminded of it. */
 export function PageActions({ page, current, size = "icon-xs", className }: PageActionsProps) {
-  const [dialog, setDialog] = useState<"new" | "move" | "archive" | "trash" | null>(null);
+  const [dialog, setDialog] = useState<
+    "new" | "move" | "replace" | "remind" | "archive" | "trash" | null
+  >(null);
+  const editable = useCanEdit(page);
   const duplicate = useDuplicatePage();
   const update = useUpdatePage(page.id);
   const trash = useTrashPage();
+  // Not in the menu, which is gone when the answer comes.
+  const confirm = useConfirmPage(page.id);
+  const unconfirm = useUnconfirmPage(page.id);
   const openPage = useOpenPage();
   const close = () => setDialog(null);
   const archived = page.archived_at !== null;
@@ -57,51 +79,88 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
             <MoreHorizontal aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-48">
-          <DropdownMenuItem onSelect={() => setDialog("new")}>
-            <FilePlus aria-hidden="true" />
-            {t("wiki.page.addBelow")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setDialog("move")}>
-            <FolderInput aria-hidden="true" />
-            {t("wiki.move.open")}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() =>
-              duplicate.mutate(
-                {
-                  id: page.id,
-                  title: (title) => t("wiki.page.copyOf", { title }).slice(0, limits.title),
-                },
-                { onSuccess: (copy) => openPage(copy.id) },
-              )
-            }
-          >
-            <Copy aria-hidden="true" />
-            {t("wiki.page.duplicate")}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          {page.state === "published" && (
-            <DropdownMenuItem onSelect={() => update.mutate({ state: "draft" })}>
-              <PencilLine aria-hidden="true" />
-              {t("wiki.page.makeDraft")}
-            </DropdownMenuItem>
+        <DropdownMenuContent align="end" className="w-56">
+          {editable && (
+            <>
+              <DropdownMenuItem onSelect={() => setDialog("new")}>
+                <FilePlus aria-hidden="true" />
+                {t("wiki.page.addBelow")}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setDialog("move")}>
+                <FolderInput aria-hidden="true" />
+                {t("wiki.move.open")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() =>
+                  duplicate.mutate(
+                    {
+                      id: page.id,
+                      title: (title) => t("wiki.page.copyOf", { title }).slice(0, limits.title),
+                    },
+                    { onSuccess: (copy) => openPage(copy.id) },
+                  )
+                }
+              >
+                <Copy aria-hidden="true" />
+                {t("wiki.page.duplicate")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {current && (
+                <ConfirmItems
+                  pageId={page.id}
+                  onConfirm={(revision) =>
+                    confirm.mutate(revision, {
+                      onError: (error) =>
+                        toast.error(errorMessage(error, { stale: t("wiki.state.stale") })),
+                    })
+                  }
+                  onUnconfirm={() => unconfirm.mutate()}
+                />
+              )}
+              <DropdownMenuItem onSelect={() => setDialog("replace")}>
+                <Replace aria-hidden="true" />
+                {t("wiki.state.replacedBy")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
           )}
-          <DropdownMenuItem
-            onSelect={() => (archived ? update.mutate({ archived: false }) : setDialog("archive"))}
-          >
-            {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
-            {t(archived ? "wiki.page.unarchive" : "wiki.page.archive")}
+          <DropdownMenuItem onSelect={() => setDialog("remind")}>
+            <Clock aria-hidden="true" />
+            {t("planning.remind.open")}
           </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={() => setDialog("trash")}>
-            <Trash2 aria-hidden="true" />
-            {t("wiki.page.trash")}
-          </DropdownMenuItem>
+          {editable && (
+            <>
+              <DropdownMenuSeparator />
+              {page.state === "published" && (
+                <DropdownMenuItem onSelect={() => update.mutate({ state: "draft" })}>
+                  <PencilLine aria-hidden="true" />
+                  {t("wiki.page.makeDraft")}
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                onSelect={() =>
+                  archived ? update.mutate({ archived: false }) : setDialog("archive")
+                }
+              >
+                {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
+                {t(archived ? "wiki.page.unarchive" : "wiki.page.archive")}
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onSelect={() => setDialog("trash")}>
+                <Trash2 aria-hidden="true" />
+                {t("wiki.page.trash")}
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <NewPageDialog parentId={dialog === "new" ? page.id : null} onClose={close} />
       <MoveDialog page={dialog === "move" ? page : null} onClose={close} />
+      <ReplaceDialog page={dialog === "replace" ? page : null} onClose={close} />
+      <RemindDialog
+        about={{ kind: "page", id: page.id }}
+        open={dialog === "remind"}
+        onOpenChange={close}
+      />
       <ConfirmDialog
         open={dialog === "archive"}
         onOpenChange={close}
@@ -122,6 +181,40 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
           if (current) openPage();
         }}
       />
+    </>
+  );
+}
+
+/**
+ * Saying that the page is right, about the version on screen. Unsaved text belongs to no version, so it
+ * has to be saved or discarded first.
+ */
+function ConfirmItems({
+  pageId,
+  onConfirm,
+  onUnconfirm,
+}: {
+  pageId: string;
+  onConfirm: (revision: number) => void;
+  onUnconfirm: () => void;
+}) {
+  const { data: page } = usePage(pageId);
+  const [unsaved] = useDraft<TextChange>(`page.${pageId}`);
+  if (!page) return null;
+  return (
+    <>
+      {(!page.confirmed || page.confirmed.changed) && (
+        <DropdownMenuItem disabled={unsaved !== null} onSelect={() => onConfirm(page.revision)}>
+          <BadgeCheck aria-hidden="true" />
+          {t("wiki.state.confirm")}
+        </DropdownMenuItem>
+      )}
+      {page.confirmed && (
+        <DropdownMenuItem onSelect={onUnconfirm}>
+          <Undo2 aria-hidden="true" />
+          {t("wiki.state.unconfirm")}
+        </DropdownMenuItem>
+      )}
     </>
   );
 }

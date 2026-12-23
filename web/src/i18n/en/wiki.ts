@@ -140,6 +140,10 @@ export const wiki = {
   "state.changed": "Changed since {name} confirmed it",
   "state.stale": "The page has changed. Read it again.",
   "state.replacedBy": "Replaced by",
+  "state.replacedNotice": "Replaced by",
+  "state.replacedByNone": "No page",
+  "state.replaceDescription": "A line on top of {title} leads to the page you choose.",
+  "state.searchPages": "Search pages",
   "state.replacedHidden": "Replaced by a page you cannot read",
   "state.replaced": "Replaced",
 } as const;

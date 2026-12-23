@@ -642,15 +642,19 @@ func (s *Service) savePage(ctx context.Context, q *store.Q, a Actor, sp Space, b
 
 func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInput) (PageDetail, error) {
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		p, sp, err := s.lockPage(ctx, q, a, id, canWrite)
+		var others []string
+		if by := deref(in.ReplacedBy); by != "" {
+			var err error
+			if others, err = spaceOfReplacer(ctx, q, id, by); err != nil {
+				return err
+			}
+		}
+		p, sp, err := s.lockPage(ctx, q, a, id, canWrite, others...)
 		if err != nil {
 			return err
 		}
 		if p.DeletedAt != nil {
 			return errPageDeleted
-		}
-		if in.ReplacedBy != nil {
-			return errUnfinished
 		}
 		before := p
 		if in.Body, err = in.Parts.change(p.Body, p.Title, "body", in.Body, in.Revision, p.Revision); err != nil {
@@ -691,6 +695,23 @@ func (s *Service) UpdatePage(ctx context.Context, a Actor, id string, in PageInp
 			}
 			if old != new {
 				add("label_ids", optional(old), optional(new))
+			}
+		}
+		if in.ReplacedBy != nil {
+			replaced, err := s.replacePage(ctx, q, a, sp, p, *in.ReplacedBy)
+			if err != nil {
+				return err
+			}
+			if replaced {
+				// Without the ID, because not everybody who reads this can read the other page.
+				was, is := "", ""
+				if p.ReplacedByID != nil {
+					was = "true"
+				}
+				if *in.ReplacedBy != "" {
+					is = "true"
+				}
+				add("replaced_by", optional(was), optional(is))
 			}
 		}
 		if in.Archived != nil && *in.Archived != (p.ArchivedAt != nil) {

@@ -661,6 +661,16 @@ func known(what, name string, allowed ...string) func(alt *filter, values []stri
 
 // conditions adds what in asks for, except the project and the trash.
 func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *filter, visible []string) error {
+	person := func(name string) func(alt *filter, values []string) error {
+		return func(alt *filter, values []string) error {
+			for i, id := range values {
+				if id == "me" {
+					values[i] = a.UserID
+				}
+			}
+			return column(name, true)(alt, values)
+		}
+	}
 	for _, c := range []struct {
 		values []string
 		build  func(alt *filter, values []string) error
@@ -669,14 +679,8 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 		{in.Category, known("category", "(SELECT st.category FROM statuses st WHERE st.id = i.status_id)", "backlog", "todo", "in_progress", "done")},
 		{in.TypeID, column("i.type_id", false)},
 		{in.Priority, known("priority", "i.priority", "none", "low", "medium", "high", "urgent")},
-		{in.AssigneeID, func(alt *filter, values []string) error {
-			for i, id := range values {
-				if id == "me" {
-					values[i] = a.UserID
-				}
-			}
-			return column("i.assignee_id", true)(alt, values)
-		}},
+		{in.AssigneeID, person("i.assignee_id")},
+		{in.ReporterID, person("i.reporter_id")},
 		{in.LabelID, inTable("issue_labels", "label_id")},
 		{in.SprintID, func(alt *filter, values []string) error {
 			if slices.Contains(values, "active") {
@@ -728,6 +732,9 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 			f.add(d.column+" "+d.op+" ?", d.value)
 		}
 	}
+	if err := in.momentConditions(ctx, q, a, f); err != nil {
+		return err
+	}
 	for _, p := range []struct{ name, column, value, empty, filled string }{
 		{"due_date", "i.due_date", in.DueDate, "none", "any"},
 		{"start_date", "i.start_date", in.StartDate, "none", "any"},
@@ -758,6 +765,40 @@ func (in IssueFilter) conditions(ctx context.Context, q *store.Q, a Actor, f *fi
 	}
 	if in.UpdatedSince > 0 {
 		f.add("i.updated_at >= ?", in.UpdatedSince)
+	}
+	return nil
+}
+
+// momentConditions adds the filters on days for what is stored as a moment. A day is the
+// one of the caller, and both ends are included.
+func (in IssueFilter) momentConditions(ctx context.Context, q *store.Q, a Actor, f *filter) error {
+	var zone *time.Location
+	for _, d := range []struct {
+		name, value, condition string
+		// limit is the first moment inside, or the first one after the day.
+		limit func(day string, zone *time.Location) (time.Time, error)
+	}{
+		{"created_from", in.CreatedFrom, "i.created_at >= ?", startOf}, {"created_to", in.CreatedTo, "i.created_at < ?", endOf},
+		{"finished_from", in.FinishedFrom, "i.resolved_at >= ?", startOf}, {"finished_to", in.FinishedTo, "i.resolved_at < ?", endOf},
+	} {
+		if d.value == "" {
+			continue
+		}
+		if err := date(d.name, d.value); err != nil {
+			return err
+		}
+		if zone == nil {
+			name, err := zoneOf(ctx, q, a)
+			if err != nil {
+				return err
+			}
+			zone = location(name)
+		}
+		at, err := d.limit(d.value, zone)
+		if err != nil {
+			return err
+		}
+		f.add(d.condition, at.UnixMilli())
 	}
 	return nil
 }

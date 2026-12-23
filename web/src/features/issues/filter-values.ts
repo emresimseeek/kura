@@ -29,6 +29,11 @@ export type IssueFilters = Pick<
   | "start_from"
   | "start_to"
   | "start_date"
+  | "created_from"
+  | "created_to"
+  | "finished_from"
+  | "finished_to"
+  | "reporter_id"
   | "standard"
   | "ready"
   | "blocked"
@@ -131,6 +136,11 @@ export function readFilters(source: Record<string, unknown>): IssueFilters {
     start_from: day(source.start_from),
     start_to: day(source.start_to),
     start_date: oneOf(source.start_date, ["none", "any"]),
+    created_from: day(source.created_from),
+    created_to: day(source.created_to),
+    finished_from: day(source.finished_from),
+    finished_to: day(source.finished_to),
+    reporter_id: list(source.reporter_id),
     standard: oneOf(source.standard, ["incomplete", "complete"]),
     ready: flag(source.ready) || undefined,
     blocked: flag(source.blocked),

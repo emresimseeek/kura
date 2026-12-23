@@ -27,7 +27,7 @@ import { useSearchResults } from "@/api/planning";
 import { useProjects } from "@/api/projects";
 import type { SearchResult } from "@/api/types";
 import { StatusIcon } from "@/components/issue-icons";
-import { Marked } from "@/components/marked";
+import { HitTitle, Marked } from "@/components/marked";
 import { ProjectIcon } from "@/components/project-icon";
 import { ShortcutKeys } from "@/components/shortcut-keys";
 import {
@@ -211,9 +211,7 @@ function PaletteContent({ onClose, onCloseThen, onNewIssue }: PaletteContentProp
                     {status && <StatusIcon status={status} decorative />}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">
-                      {result.title_parts ? <Marked parts={result.title_parts} /> : result.title}
-                    </span>
+                    <HitTitle hit={result} />
                     {result.passage && (
                       <span className="block wrap-anywhere text-muted-foreground text-xs">
                         <Marked parts={result.passage} />

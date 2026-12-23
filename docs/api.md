@@ -1349,6 +1349,9 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 - `replaced_by` names the page to read instead: a published one of the same workspace that the caller can read, not the page itself, and none that is
   replaced by it, directly or by way of others (422 `invalid`). `""` takes it back. Whoever cannot read that page gets `{id: null, title: null}`. While it is
   in the trash the mark is not shown, and when it is deleted for good the mark is gone.
+- In the history both are `page.updated`: `confirmed` with the version before and now, and `replaced_by` with `true` or null, because not everybody
+  who reads it can open the other page. Nobody is notified and no webhook is called.
+- Moving a project to another workspace ends every `replaced_by` between its wiki and the pages that stay.
 - `sections` of a template work as in a standard. While standards are off, a template only gives the
   text to start with.
 - `?archived=true` returns archived pages as well. `archived` also applies to the pages below.

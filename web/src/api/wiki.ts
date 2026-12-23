@@ -191,6 +191,8 @@ export function useConfirmPage(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (revision: number) => api.put<Page>(`/pages/${id}/confirmation`, { revision }),
+    // Whoever asks says why it was refused, which is more than the general text for that code.
+    meta: { silent: true },
     onSuccess: (page) => queryClient.setQueryData(keys.page(id), page),
     onSettled: () => refreshPages(queryClient),
   });

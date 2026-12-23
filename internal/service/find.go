@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -332,7 +333,8 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 		LEFT JOIN projects p ON p.id = i.project_id
 		LEFT JOIN pages pg ON pg.id = d.page_id
 		LEFT JOIN spaces sp ON sp.id = pg.space_id
-		WHERE `+strings.Join(f.parts, " AND ")+` ORDER BY `+order+`, d.id LIMIT 50`, f.args...); err != nil {
+		WHERE `+strings.Join(f.parts, " AND ")+`
+		ORDER BY CASE WHEN d.kind = 'page' AND `+replacedSQL+` THEN 1 ELSE 0 END, `+order+`, d.id LIMIT 50`, f.args...); err != nil {
 		return nil, err
 	}
 	byKey := len(out)
@@ -344,7 +346,34 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 			out = append(out, h)
 		}
 	}
+	if err := s.showStates(ctx, q, a, out[byKey:]); err != nil {
+		return nil, err
+	}
 	return out, showFound(ctx, q, out[byKey:], store.SearchWords(in.Q))
+}
+
+// showStates adds to the pages among the hits whether they are confirmed or replaced.
+func (s *Service) showStates(ctx context.Context, q *store.Q, a Actor, hits []SearchHit) error {
+	at := map[string]*SearchHit{}
+	for i, h := range hits {
+		if h.Kind == "page" {
+			at[h.ID] = &hits[i]
+		}
+	}
+	if len(at) == 0 {
+		return nil
+	}
+	var pages []PageNode
+	if err := q.SelectIn(ctx, &pages, `SELECT `+nodeColumns+` FROM pages pg WHERE pg.id IN (?)`, slices.Collect(maps.Keys(at))); err != nil {
+		return err
+	}
+	if err := s.pageStates(ctx, q, a, nodesOf(pages)...); err != nil {
+		return err
+	}
+	for _, p := range pages {
+		at[p.ID].Confirmed, at[p.ID].ReplacedBy = p.Confirmed, p.ReplacedBy
+	}
+	return nil
 }
 
 // showFound adds to each hit where the words stand in its title and text. The

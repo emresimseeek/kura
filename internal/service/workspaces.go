@@ -1063,9 +1063,7 @@ How it works, from the point of view of the person using it.
 
 - [ ] 
 `},
-	{"Decision", "scale", []string{"Context", "Decision", "Consequences"}, `**Status:** proposed
-
-**Date:** 
+	{"Decision", "scale", []string{"Context", "Decision", "Consequences"}, `**Date:** 
 
 **Decided by:** 
 

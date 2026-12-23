@@ -267,7 +267,10 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
           )}
         >
           <PageIcon icon={page.icon} />
-          <span className="truncate">{page.title}</span>
+          <span className={cn("truncate", page.replaced_by && "text-muted-foreground")}>
+            {page.title}
+            {page.replaced_by && <span className="sr-only"> ({t("wiki.state.replaced")})</span>}
+          </span>
           {page.state === "draft" && <IconMark icon={PencilLine} label={t("wiki.state.draft")} />}
           {page.standard_missing.length > 0 && <IncompleteMark page={page} />}
           {page.archived_at !== null && (

@@ -802,6 +802,10 @@ func (s *Service) MoveProject(ctx context.Context, a Actor, id string, in MovePr
 					WHERE o.id = pages.template_id AND n.workspace_id = ? AND n.project_id IS NULL ORDER BY n.rank, n.id LIMIT 1)
 				WHERE template_id IS NOT NULL AND space_id IN (SELECT id FROM spaces WHERE project_id = ?)
 				AND template_id NOT IN (SELECT id FROM page_templates WHERE project_id = ?)`, []any{p.WorkspaceID, id, id}},
+			// A page and the one that replaces it belong to one workspace.
+			{`UPDATE pages SET replaced_by = NULL WHERE replaced_by IS NOT NULL
+				AND (space_id IN (SELECT id FROM spaces WHERE project_id = ?)) <> (replaced_by IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.project_id = ?))`,
+				[]any{id, id}},
 			{`UPDATE events SET workspace_id = ? WHERE project_id = ?`, []any{p.WorkspaceID, id}},
 			// The account that reads the repository belongs to the old workspace.
 			{`UPDATE project_repos SET ` + endConnection + ` WHERE project_id = ? AND enabled`, []any{id}},

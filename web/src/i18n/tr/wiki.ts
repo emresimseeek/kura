@@ -143,6 +143,10 @@ export const wiki: Translation<typeof english> = {
   "state.changed": "{name} onayladıktan sonra değişti",
   "state.stale": "Sayfa değişti. Yeniden oku.",
   "state.replacedBy": "Yerine geçen sayfa",
+  "state.replacedNotice": "Yerine geçen sayfa:",
+  "state.replacedByNone": "Yok",
+  "state.replaceDescription": "{title} sayfasının üstündeki satır, seçtiğin sayfaya götürür.",
+  "state.searchPages": "Sayfa ara",
   "state.replacedHidden": "Yerine, görme iznin olmayan bir sayfa geçti",
   "state.replaced": "Yerine başkası geçti",
 };

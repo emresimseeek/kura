@@ -77,6 +77,7 @@ type ListName =
   | "type_id"
   | "priority"
   | "assignee_id"
+  | "reporter_id"
   | "label_id"
   | "sprint_id"
   | "parent_id"
@@ -86,8 +87,13 @@ type ListName =
 type EmptyName = `field_empty.${string}`;
 /** A filter for whether there is a value at all. */
 type PresenceName = "due_date" | "start_date" | EmptyName;
-type RangeStart = "due_from" | "start_from" | `field_from.${string}`;
-type RangeEnd = "due_to" | "start_to" | `field_to.${string}`;
+type RangeStart =
+  | "due_from"
+  | "start_from"
+  | "created_from"
+  | "finished_from"
+  | `field_from.${string}`;
+type RangeEnd = "due_to" | "start_to" | "created_to" | "finished_to" | `field_to.${string}`;
 
 /** Something to filter by, with the control that fits its values. */
 type Dimension = { label: string } & (
@@ -96,7 +102,8 @@ type Dimension = { label: string } & (
       kind: "range";
       name: RangeStart;
       end: RangeEnd;
-      presence: PresenceName;
+      /** Left out where a missing value is no question, or one that the status answers. */
+      presence?: PresenceName;
       type: "date" | "number";
     }
   | { kind: "text"; name: `field.${string}`; presence: EmptyName }
@@ -116,7 +123,7 @@ function namesOf(dimension: Dimension): FilterName[] {
     case "options":
       return dimension.presence ? [dimension.name, dimension.presence] : [dimension.name];
     case "range":
-      return [dimension.name, dimension.end, dimension.presence];
+      return [dimension.name, dimension.end, ...(dimension.presence ? [dimension.presence] : [])];
     case "text":
       return [dimension.name, dimension.presence];
     case "choice":
@@ -302,6 +309,14 @@ function useDimensions(
     { kind: "options", name: "assignee_id", label: t("issues.field.assignee"), options: people },
     {
       kind: "options",
+      name: "reporter_id",
+      label: t("issues.field.reporter"),
+      options: people.map((option) =>
+        option.value === "none" ? { ...option, label: t("issues.filter.noValue") } : option,
+      ),
+    },
+    {
+      kind: "options",
       name: "type_id",
       label: t("issues.field.type"),
       options: project ? typeOptions(project) : [],
@@ -362,6 +377,20 @@ function useDimensions(
       presence: "start_date",
       type: "date",
       label: t("issues.field.start"),
+    },
+    {
+      kind: "range",
+      name: "created_from",
+      end: "created_to",
+      type: "date",
+      label: t("issues.field.created"),
+    },
+    {
+      kind: "range",
+      name: "finished_from",
+      end: "finished_to",
+      type: "date",
+      label: t("issues.filter.finished"),
     },
     {
       kind: "choice",
@@ -751,6 +780,8 @@ function FilterPanel({
     }
     case "range": {
       const { name, end, presence, type } = dimension;
+      const set = (edge: RangeStart | RangeEnd, value: string | undefined) =>
+        change({ ...(presence && { [presence]: undefined }), [edge]: value });
       const edges = [
         { edge: name, label: t(type === "date" ? "issues.filter.from" : "issues.filter.atLeast") },
         { edge: end, label: t(type === "date" ? "issues.filter.to" : "issues.filter.atMost") },
@@ -764,7 +795,7 @@ function FilterPanel({
                 label={`${dimension.label}: ${label}`}
                 placeholder={label}
                 value={filters[edge] ?? null}
-                onChange={(day) => change({ [presence]: undefined, [edge]: day ?? undefined })}
+                onChange={(day) => set(edge, day ?? undefined)}
               />
             ) : (
               <TypedInput
@@ -772,11 +803,17 @@ function FilterPanel({
                 type="number"
                 label={label}
                 value={filters[edge] ?? ""}
-                onChange={(number) => change({ [presence]: undefined, [edge]: number })}
+                onChange={(number) => set(edge, number)}
               />
             ),
           )}
-          <PresenceToggle dimension={dimension} filters={filters} onChange={onChange} />
+          {presence && (
+            <PresenceToggle
+              dimension={{ ...dimension, presence }}
+              filters={filters}
+              onChange={onChange}
+            />
+          )}
         </div>
       );
     }

@@ -101,6 +101,14 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
         return t(after === "draft" ? "planning.activity.draft" : "planning.activity.published", {
           actor,
         });
+      case "confirmed":
+        return t(after ? "planning.activity.confirmed" : "planning.activity.unconfirmed", {
+          actor,
+        });
+      case "replaced_by":
+        return t(after ? "planning.activity.replaced" : "planning.activity.notReplaced", {
+          actor,
+        });
       case "revision":
         return t("planning.activity.revision", { actor, number: after ?? "" });
       default:

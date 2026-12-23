@@ -9,7 +9,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { StatusIcon } from "@/components/issue-icons";
 import { ScrollArea, Toolbar } from "@/components/layout";
-import { Marked } from "@/components/marked";
+import { HitTitle, Marked } from "@/components/marked";
 import { SearchField } from "@/components/search-field";
 import { Button } from "@/components/ui/button";
 import { openIssue } from "@/features/issues";
@@ -139,9 +139,7 @@ export default function SearchRoute() {
                       {status && <StatusIcon status={status} />}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate">
-                        {hit.title_parts ? <Marked parts={hit.title_parts} /> : hit.title}
-                      </span>
+                      <HitTitle hit={hit} />
                       <span className="block truncate text-muted-foreground text-xs tabular-nums @xl:hidden">
                         {[hit.key, place].filter(Boolean).join(" · ")}
                       </span>

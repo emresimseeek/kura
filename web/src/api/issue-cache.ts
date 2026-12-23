@@ -235,6 +235,7 @@ const readable = new Set([
   "type_id",
   "priority",
   "assignee_id",
+  "reporter_id",
   "label_id",
   "sprint_id",
   "parent_id",
@@ -277,6 +278,8 @@ export function belongs(
   const me = queryClient.getQueryData<Account>(keys.account)?.id;
   const is = (own: string | null) => (value: string) =>
     value === "none" ? own === null : value === own;
+  const person = (own: string | null) => (value: string) =>
+    is(own)(value === "me" ? (me ?? "") : value);
 
   const isReady = (): Answer => {
     if (issue.assignee_id !== null || issue.blocked) return false;
@@ -301,9 +304,8 @@ export function belongs(
     }),
     choice(query.type_id, is(issue.type_id)),
     choice(query.priority, (value) => value === issue.priority),
-    choice(query.assignee_id, (value) =>
-      is(issue.assignee_id)(value === "me" ? (me ?? "") : value),
-    ),
+    choice(query.assignee_id, person(issue.assignee_id)),
+    choice(query.reporter_id, person(issue.reporter_id)),
     choice(query.label_id, (value) => issue.label_ids.includes(value)),
     choice(query.sprint_id, (value) => {
       if (value !== "active") return is(issue.sprint_id)(value);

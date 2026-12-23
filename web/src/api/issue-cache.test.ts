@@ -35,6 +35,9 @@ describe("belongs", () => {
     expect(check({ project_id: [`!${project.id}`] })).toBe(false);
     expect(check({ assignee_id: ["me"] }, issueIn("todo", { assignee_id: "me-id" }))).toBe(true);
     expect(check({ assignee_id: ["none"] }, issueIn("todo", { assignee_id: "me-id" }))).toBe(false);
+    expect(check({ reporter_id: ["!me"] }, issueIn("todo", { reporter_id: "me-id" }))).toBe(false);
+    // The days of a moment depend on the time zone of the account, so the server answers.
+    expect(check({ created_from: "2026-01-01" }, issueIn("todo"))).toBeUndefined();
     expect(check({}, issueIn("todo", { archived_at: 1 }))).toBe(false);
   });
 

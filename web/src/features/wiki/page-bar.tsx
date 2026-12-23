@@ -15,7 +15,7 @@ import { TopBar } from "@/features/shell";
 import { t } from "@/i18n";
 import { wikiName } from "./measures";
 import { PageActions } from "./page-actions";
-import { useCanEdit, usePageLink, useWiki } from "./space";
+import { usePageLink, useWiki } from "./space";
 import { ancestors } from "./tree-data";
 
 /** More pages above than this are folded in the middle of the path. */
@@ -33,7 +33,6 @@ interface PageBarProps {
 
 /** The bar of an open page: where the page lies, and what can be done with all of it. */
 export function PageBar({ page, treeButton, onHistory, onPublish, publishing }: PageBarProps) {
-  const editable = useCanEdit(page);
   const watch = useWatchPage(page.id);
   return (
     <TopBar
@@ -53,7 +52,7 @@ export function PageBar({ page, treeButton, onHistory, onPublish, publishing }: 
           <IconButton label={t("wiki.history.open")} onClick={onHistory}>
             <History aria-hidden="true" />
           </IconButton>
-          {editable && <PageActions page={page} current size="icon-sm" />}
+          {page.deleted_at === null && <PageActions page={page} current size="icon-sm" />}
           {onPublish && (
             <Button className="ml-2" pending={publishing} onClick={onPublish}>
               {t("wiki.page.publish")}

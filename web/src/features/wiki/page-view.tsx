@@ -29,7 +29,7 @@ import { creditName } from "@/lib/credit";
 import { cn } from "@/lib/utils";
 import { HistoryDialog } from "./history-dialog";
 import { useRememberPage } from "./last-page";
-import { statusLineClass, statusTextClass, wikiName } from "./measures";
+import { statusLineClass, statusTextClass, statusWrapClass, wikiName } from "./measures";
 import { Notice } from "./notice";
 import type { Heading } from "./outline";
 import { PageBar } from "./page-bar";
@@ -373,7 +373,7 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
       data-pinned={pinned || undefined}
       className={cn(statusLineClass, pinned && "sticky top-0 z-10 border-border bg-background")}
     >
-      <div className={statusTextClass}>
+      <div className={cn(statusTextClass, !changed && statusWrapClass)}>
         {!changed && (
           <>
             <PageByline page={page} />

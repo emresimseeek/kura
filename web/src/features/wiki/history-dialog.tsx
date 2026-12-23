@@ -28,11 +28,13 @@ import { useCanEdit, useWiki } from "./space";
 
 interface HistoryDialogProps {
   page: Page;
+  /** Opens with what has changed since this version. */
+  since?: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
-export function HistoryDialog({ page, open, onOpenChange }: HistoryDialogProps) {
+export function HistoryDialog({ page, since, open, onOpenChange }: HistoryDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-4xl">
@@ -50,7 +52,7 @@ export function HistoryDialog({ page, open, onOpenChange }: HistoryDialogProps) 
               <TabsTrigger value="events">{t("wiki.history.events")}</TabsTrigger>
             </TabsList>
             <TabsContent value="versions" className="flex min-h-0 flex-col">
-              <History page={page} onDone={() => onOpenChange(false)} />
+              <History page={page} since={since} onDone={() => onOpenChange(false)} />
             </TabsContent>
             <TabsContent value="events" className="min-h-0 overflow-y-auto">
               <Events page={page} />
@@ -62,11 +64,15 @@ export function HistoryDialog({ page, open, onOpenChange }: HistoryDialogProps) 
   );
 }
 
-function History({ page, onDone }: { page: Page; onDone: () => void }) {
+function History({
+  page,
+  since,
+  onDone,
+}: Pick<HistoryDialogProps, "page" | "since"> & { onDone: () => void }) {
   const wiki = useWiki();
   const revisions = useRevisions(page.id);
   const findUser = useFindUser(wiki.workspaceId);
-  const [chosen, setChosen] = useState<number>();
+  const [chosen, setChosen] = useState(since);
   const selected = chosen ?? revisions.data?.[0]?.revision;
 
   if (revisions.isPending) return <ListSkeleton rows={4} />;
@@ -107,6 +113,7 @@ function History({ page, onDone }: { page: Page; onDone: () => void }) {
           page={page}
           revision={revisions.data[index] as Revision}
           previous={revisions.data[index + 1]?.revision}
+          against={selected === since ? "current" : "previous"}
           onDone={onDone}
         />
       )}
@@ -157,13 +164,15 @@ interface ComparisonProps {
   page: Page;
   revision: Revision;
   previous: number | undefined;
+  /** What it is compared with at first. */
+  against: "previous" | "current";
   onDone: () => void;
 }
 
-function Comparison({ page, revision, previous, onDone }: ComparisonProps) {
+function Comparison({ page, revision, previous, against, onDone }: ComparisonProps) {
   const editable = useCanEdit(page);
   const current = revision.revision === page.revision;
-  const [mode, setMode] = useState<"previous" | "current">("previous");
+  const [mode, setMode] = useState(against);
   const [confirming, setConfirming] = useState(false);
   const version = useRevision(page.id, revision.revision);
   const before = useRevision(page.id, mode === "previous" ? previous : undefined);

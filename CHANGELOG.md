@@ -54,10 +54,17 @@ All notable changes are listed here. The format follows
   and sign. They are written as `> [!NOTE]`, or chosen with `/`.
 - Folded parts in texts: a label that opens and closes what is below it. A link to a heading in it opens it, and on
   paper everything is open.
+- A person can confirm a wiki page in its menu. Below the title stands who did and when, and once the title or text changed,
+  a way to what is different since. Ticked boxes do not count, and no agent and no key can confirm.
+- A wiki page can name the page that replaces it. A line on top leads there, or says that you cannot read it, and in
+  search a replaced page comes after all others.
+- Issues can be filtered by the day they were created or finished and by who reported them, also in the API with
+  `created_from`, `created_to`, `finished_from`, `finished_to` and `reporter_id`.
 - Agents can name one of several equal headings of a page or task by its address, such as `#setup-1`.
 
 ### Changed
 
+- The Decision template of new workspaces has no line for the status any more: a draft is proposed, a published page accepted.
 - `get_task_by_ticket_id` and `update_task_due_date` are no longer in the list of tools: `get_task` and `update_task` do the same. The old
   names still work for whoever has them in instructions, but a client that offers only what is listed no longer shows them.
 - The history of an issue that moves to another project names its new status when that is of another category, and its

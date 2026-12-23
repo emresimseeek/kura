@@ -1,4 +1,4 @@
-import { isSaved, pinnedFilters, readFilters } from "./filter-values";
+import { filtersIn, filterText, isSaved, pinnedFilters, readFilters } from "./filter-values";
 
 describe("pinnedFilters", () => {
   it("leaves out finished issues like the count of the server", () => {
@@ -18,5 +18,21 @@ describe("pinnedFilters", () => {
     expect(isSaved(saved, readFilters(saved.query))).toBe(true);
     expect(isSaved(saved, pinnedFilters(saved))).toBe(true);
     expect(isSaved(saved, { priority: ["high"] })).toBe(false);
+  });
+});
+
+describe("readFilters", () => {
+  it("keeps days and reporters through the address, and drops what is no day", () => {
+    const text = filterText({
+      created_from: "2027-03-01",
+      finished_to: "2027-03-05",
+      reporter_id: ["!me", "none"],
+    });
+    expect(filtersIn(text, [])).toEqual({
+      created_from: "2027-03-01",
+      finished_to: "2027-03-05",
+      reporter_id: ["!me", "none"],
+    });
+    expect(readFilters({ created_to: "tomorrow", finished_from: "2027-3-1" })).toEqual({});
   });
 });

@@ -80,19 +80,13 @@ function TreeSkeleton() {
 
 /** The buttons of an open page, after the one for the list. Compare PageBar. */
 export function PageActionsSkeleton() {
-  const canWrite = useCanWrite();
   return (
     <>
-      {[Bell, History].map((Icon) => (
+      {[Bell, History, Ellipsis].map((Icon) => (
         <Button key={Icon.displayName} variant="ghost" size="icon-sm" inert>
           <Icon aria-hidden="true" />
         </Button>
       ))}
-      <Allowed when={canWrite}>
-        <Button variant="ghost" size="icon-sm" inert>
-          <Ellipsis aria-hidden="true" />
-        </Button>
-      </Allowed>
     </>
   );
 }

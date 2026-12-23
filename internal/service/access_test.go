@@ -74,6 +74,9 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 	remove := func(name string, run func(ctx context.Context, a Actor) error) operation {
 		return operation{name: name, need: canWrite, deletes: true, run: run}
 	}
+	confirm := func(name string, run func(ctx context.Context, a Actor) error) operation {
+		return operation{name: name, need: canWrite, person: true, run: run}
+	}
 	manage := func(name string, run func(ctx context.Context, a Actor) error) operation {
 		return operation{name: name, need: canManage, person: true, run: run}
 	}
@@ -214,6 +217,14 @@ func (e *env) operations(f fixture, elsewhere ProjectDetail) []operation {
 		write("UpdatePage", func(ctx context.Context, a Actor) error {
 			return skip(s.UpdatePage(ctx, a, pg, PageInput{Body: ptr("Text"), Note: ptr("Second")}))
 		}),
+		confirm("ConfirmPage", func(ctx context.Context, a Actor) error {
+			p, err := s.Page(ctx, a, pg)
+			if err != nil {
+				return err
+			}
+			return skip(s.ConfirmPage(ctx, a, pg, p.Revision))
+		}),
+		confirm("UnconfirmPage", func(ctx context.Context, a Actor) error { return s.UnconfirmPage(ctx, a, pg) }),
 		write("MovePage", func(ctx context.Context, a Actor) error {
 			return skip(s.MovePage(ctx, a, pg, MovePageInput{AfterID: ptr("")}))
 		}),
