@@ -1900,3 +1900,4 @@ that is needed. It creates nothing by itself. `/new` takes the last workspace in
 
 The names are not all those of the API. Any other name is ignored without a word. A value that is unknown, not allowed or has more than
 one match is left out, and the form names it; texts that are too long are cut. What a link says wins over its template.
+A comment in HTML in the description becomes text that everybody sees, and words behind the language of a code block are named in the form.
