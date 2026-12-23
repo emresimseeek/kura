@@ -15,6 +15,8 @@ All notable changes are listed here. The format follows
 - Several programs can share the key of one agent and still be told apart: over MCP each works under its own name, so issues, comments and the
   history show which one it was. The first program goes on as the agent itself, with everything it has. All names have the rights of the
   agent, and are one when it is stopped, when a plan is asked for or when somebody else has to finish the work. A key can switch this off (`own_names`).
+- Settings, Agents shows the names of programs below their agent, where they can be renamed, merged and removed. An agent that is only
+  called "Agent" gets one offer to take the name of its first program. The form of an agent's key has the switch for own names.
 - API: names of programs can be merged, `whoami` says which agent a name belongs to, and a webhook of an agent also wakes for its names.
 - Tokens of agents: an issue shows which model a run used and how many tokens, and Reports add them up by week, model, agent and epic. The numbers come
   from the record of the program and never from the agent, and every sum says how many runs it covers. Nothing is shown where nothing was reported.

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { useIssueAction } from "./issues";
 import { keys } from "./keys";
-import type { AgentPause, AgentRun, Issue, Question } from "./types";
+import type { AgentPause, AgentRun, Issue, Member, Question } from "./types";
 import { useAction } from "./use-action";
 
 /** Approves the plan of an agent or sends it back, which then goes on. The text becomes a comment. */
@@ -30,6 +30,18 @@ export function useResumeAgent() {
   return useAction(
     ({ id, startIssues }: { id: string; startIssues: boolean }) =>
       api.post<AgentPause>(`/agents/${id}/resume`, { start_issues: startIssues }),
+    [["workspace"], ["issues"], ["issue"]],
+  );
+}
+
+/**
+ * Lets a program go on under another name of the same agent, with its open issues. The dialog shows
+ * the error.
+ */
+export function useMergeName(workspaceId: string) {
+  return useAction(
+    ({ id, into }: { id: string; into: string }) =>
+      api.post<Member>(`/workspaces/${workspaceId}/members/${id}/merge`, { into }),
     [["workspace"], ["issues"], ["issue"]],
   );
 }

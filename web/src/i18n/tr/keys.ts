@@ -34,6 +34,9 @@ export const keys: Translation<typeof english> = {
   configHint: "Adres ve header içeren JSON alan programlar için.",
   command: "Komut satırı",
   commandHint: "Key'in kimin adına çalıştığını sorar. Hızlıca denemek için.",
+  ownNames: "Programlar kendi adıyla çalışsın",
+  ownNamesHint:
+    "Bu key'i kullanan her program kendi adını alır. Hepsi bu key'in yetkileriyle çalışır.",
   waiting: "İlk çağrı bekleniyor",
   waitingHint: "Bir program key'i kullanınca burada görünür.",
   works: "Bağlandı, {time}",

@@ -1,6 +1,6 @@
 import { fireEvent, screen } from "@testing-library/react";
 import { type ComponentType, useState } from "react";
-import type { MemberUser } from "@/api/types";
+import type { Member, MemberUser } from "@/api/types";
 import { makeUser, makeWorkspace } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
@@ -13,12 +13,30 @@ const agent: MemberUser = {
   suggested_name: null,
 };
 
-type Dialog = ComponentType<{ agent: MemberUser | null; onClose: () => void }>;
+type Dialog = ComponentType<{
+  agent: MemberUser | null;
+  members: Member[];
+  onClose: () => void;
+}>;
 
 function Shown({ Dialog }: { Dialog: Dialog }) {
   const [chosen, setChosen] = useState<MemberUser | null>(agent);
-  return <Dialog agent={chosen} onClose={() => setChosen(null)} />;
+  return <Dialog agent={chosen} members={[]} onClose={() => setChosen(null)} />;
 }
+
+it("counts and names the programs of the agent too", async () => {
+  const name: MemberUser = { ...agent, id: "name-1", name: "Quill", program_of: agent.id };
+  const member = { role: "member", limited: false, joined_at: 1 } as const;
+  const members = [agent, name].map((user) => ({ ...member, project_ids: [], user }));
+  const calls = mockApi({
+    "GET /workspaces": [makeWorkspace()],
+    "GET /workspaces/workspace-1/issues": { items: [], total: 3 },
+  });
+  renderWithClient(<PauseDialog agent={agent} members={members} onClose={() => {}} />);
+  expect(await screen.findByText("This stops its work on 3 issues.")).toBeInTheDocument();
+  expect(screen.getByText("This also stops Quill.")).toBeInTheDocument();
+  expect(calls.at(-1)?.query.assignee_id).toBe("agent-1,name-1");
+});
 
 beforeEach(() => {
   // As in a browser the dialog has one animation to come and another one to go.

@@ -37,12 +37,15 @@ export function Rows<T>({
   items,
   rowKey,
   empty,
+  below,
   children,
 }: {
   items: readonly T[];
   rowKey: (item: T) => string;
   /** With an icon it stands for a whole page, without one it is a quiet line in a part of it. */
   empty: { title: string; description?: string; icon?: LucideIcon; action?: ReactNode };
+  /** What belongs to an item and stands under its row, before the line. */
+  below?: (item: T) => ReactNode;
   children: (item: T) => ReactNode;
 }) {
   if (items.length === 0) {
@@ -56,9 +59,16 @@ export function Rows<T>({
   }
   return (
     <ul className={rowsClass}>
-      {items.map((item) => (
-        <Row key={rowKey(item)}>{children(item)}</Row>
-      ))}
+      {items.map((item) =>
+        below ? (
+          <li key={rowKey(item)}>
+            <div className={rowClass}>{children(item)}</div>
+            {below(item)}
+          </li>
+        ) : (
+          <Row key={rowKey(item)}>{children(item)}</Row>
+        ),
+      )}
     </ul>
   );
 }

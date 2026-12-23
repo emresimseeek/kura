@@ -13,6 +13,7 @@ import type {
   Invitation,
   InvitationRole,
   Member,
+  MemberUser,
   NewInvitation,
   Person,
   User,
@@ -144,11 +145,23 @@ export function useCreateAgent(workspaceId: string) {
   );
 }
 
+/** Gives an agent or the name of a program another name. It never gets an offer for one again. */
 export function useRenameAgent(workspaceId: string) {
-  return useMembersChange(workspaceId, (input: { id: string; name: string }) =>
-    api.patch<User>(`/agents/${input.id}`, { name: input.name }),
+  return useMembersChange(workspaceId, ({ id, name }: { id: string; name: string }) =>
+    api.patch<User>(`/agents/${id}`, { name }),
   );
 }
+
+/** Declines `suggested_name`, which is not offered again. */
+export function useKeepAgentName(workspaceId: string) {
+  return useMembersChange(workspaceId, (id: string) =>
+    api.patch<User>(`/agents/${id}`, { keep_name: true }),
+  );
+}
+
+/** The names that programs of an agent work under, without the agent itself. */
+export const namesOf = (members: Member[], agentId: string | undefined): MemberUser[] =>
+  members.map((member) => member.user).filter((user) => agentId && user.program_of === agentId);
 
 export function useInvitations(workspaceId: string) {
   return useQuery({

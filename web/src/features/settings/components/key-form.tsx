@@ -18,7 +18,14 @@ import {
   RadioRow,
   SelectField,
 } from "./form";
-import { type KeyOwner, OwnerName, origin, ScopeBadges, useAllProjects } from "./key-parts";
+import {
+  type KeyOwner,
+  OwnerName,
+  origin,
+  ScopeBadges,
+  useAllProjects,
+  useKeyOwners,
+} from "./key-parts";
 
 const scopeNames: ApiKeyScope[] = ["read", "write", "delete"];
 const expiryDays = [7, 30, 90, 365];
@@ -87,6 +94,11 @@ function ProjectsField({
   );
 }
 
+/** Only for the key of an agent. A person stays that person in every program. */
+function OwnNamesRow(props: { checked: boolean; onChange: (on: boolean) => void }) {
+  return <CheckRow label={t("keys.ownNames")} description={t("keys.ownNamesHint")} {...props} />;
+}
+
 /** Makes a key, then shows it once with what a program needs to use it. */
 export function NewKeyDialog({
   open,
@@ -138,7 +150,9 @@ function NewKey({
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<ApiKeyScope[]>(["read", "write"]);
   const [places, setPlaces] = useState<Places>({ all: true, chosen: [] });
+  const [ownNames, setOwnNames] = useState(true);
   const [days, setDays] = useState("90");
+  const forAgent = owners.find((item) => item.id === owner)?.kind === "agent";
 
   return (
     <Form
@@ -150,6 +164,7 @@ function NewKey({
             scopes,
             // None means all, also those made later.
             project_ids: places.all ? [] : places.chosen,
+            ...(forAgent && { own_names: ownNames }),
             expires_at: days ? inDays(days) : undefined,
           }),
         )
@@ -189,6 +204,7 @@ function NewKey({
         ))}
       </FieldSet>
       <ProjectsField projects={projects} value={places} onChange={setPlaces} />
+      {forAgent && <OwnNamesRow checked={ownNames} onChange={setOwnNames} />}
       <SelectField
         label={t("settings.keys.expiry")}
         value={days}
@@ -307,7 +323,9 @@ function EditKey({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
     all: !apiKey.limited,
     chosen: apiKey.project_ids,
   });
+  const [ownNames, setOwnNames] = useState(apiKey.own_names);
   const [days, setDays] = useState(apiKey.expires_at === null ? "" : asItIs);
+  const owner = useKeyOwners().find((item) => item.id === apiKey.user_id);
 
   const samePlaces =
     places.all === !apiKey.limited &&
@@ -321,6 +339,7 @@ function EditKey({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
           id: apiKey.id,
           ...(name !== apiKey.name && { name }),
           ...(!samePlaces && (places.all ? { limited: false } : { project_ids: places.chosen })),
+          ...(ownNames !== apiKey.own_names && { own_names: ownNames }),
           ...(!sameEnd && { expires_at: days ? inDays(days) : 0 }),
         });
         onDone();
@@ -344,6 +363,7 @@ function EditKey({ apiKey, onDone }: { apiKey: ApiKey; onDone: () => void }) {
         <p className="text-muted-foreground">{t("keys.scopesStay")}</p>
       </div>
       <ProjectsField projects={projects} value={places} onChange={setPlaces} />
+      {owner?.kind === "agent" && <OwnNamesRow checked={ownNames} onChange={setOwnNames} />}
       <SelectField
         label={t("settings.keys.expiry")}
         value={days}

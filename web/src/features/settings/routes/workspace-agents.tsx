@@ -2,15 +2,14 @@ import { Bot, CircleStop, KeyRound, Pencil, Play, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount, useApiKeys } from "@/api/account";
 import {
+  namesOf,
   useCreateAgent,
   useMembers,
-  useRemoveMember,
   useRenameAgent,
   useUpdateMember,
   useWorkspaceAccess,
 } from "@/api/members";
-import type { Member, WorkspaceRole } from "@/api/types";
-import { ConfirmDialog } from "@/components/confirm-dialog";
+import type { MemberUser, WorkspaceRole } from "@/api/types";
 import { Actions, Section } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
 import { TextField } from "@/components/text-field";
@@ -19,6 +18,14 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdow
 import { UserAvatar } from "@/components/user-avatar";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import {
+  MergeForm,
+  NameOffer,
+  NameRows,
+  type Removal,
+  RemoveAgentDialog,
+  removalOf,
+} from "../components/agent-names";
 import { PauseDialog, ResumeDialog } from "../components/agent-pause";
 import { KeyTable } from "../components/api-keys";
 import { Form, Modal } from "../components/form";
@@ -34,12 +41,13 @@ export default function WorkspaceAgentsRoute() {
   const account = useAccount();
   const members = useMembers(workspace.id);
   const update = useUpdateMember(workspace.id);
-  const remove = useRemoveMember(workspace.id);
-  const [naming, setNaming] = useState<Member | "new" | null>(null);
+  const [naming, setNaming] = useState<MemberUser | "new" | null>(null);
   const [keyFor, setKeyFor] = useState<string | null>(null);
-  const [removing, setRemoving] = useState<Member | null>(null);
-  const [pausing, setPausing] = useState<Member | null>(null);
-  const [resuming, setResuming] = useState<Member | null>(null);
+  const [merging, setMerging] = useState<MemberUser | null>(null);
+  const [removing, setRemoving] = useState<Removal | null>(null);
+  const [pausing, setPausing] = useState<MemberUser | null>(null);
+  const [resuming, setResuming] = useState<MemberUser | null>(null);
+  const all = members.data ?? [];
   const access = useWorkspaceAccess(workspace);
   const owners = useKeyOwners();
   const allKeys = useApiKeys().data;
@@ -56,7 +64,7 @@ export default function WorkspaceAgentsRoute() {
       <Loaded query={members} skeleton={<AgentsSkeleton />}>
         {(data) => (
           <Rows
-            items={data.filter((member) => member.user.kind === "agent")}
+            items={data.filter(({ user }) => user.kind === "agent" && !user.program_of)}
             rowKey={(member) => member.user.id}
             empty={{
               icon: Bot,
@@ -68,12 +76,39 @@ export default function WorkspaceAgentsRoute() {
                 </Button>
               ),
             }}
+            below={({ user }) => {
+              const own = user.owner_id === account.id;
+              const names = namesOf(data, user.id);
+              return (
+                <>
+                  {own && (
+                    <NameOffer
+                      workspaceId={workspace.id}
+                      agent={user}
+                      alone={names.length === 0 && user.programs.length === 1}
+                    />
+                  )}
+                  <NameRows
+                    agent={user}
+                    names={names}
+                    own={own}
+                    manage={own || access.manage}
+                    onRename={setNaming}
+                    onMerge={setMerging}
+                    onRemove={(user) => setRemoving(removalOf(user, data))}
+                  />
+                </>
+              );
+            }}
           >
             {(member) => {
               const own = member.user.owner_id === account.id;
               const manage = own || access.manage;
               const owner = data.find((item) => item.user.id === member.user.owner_id)?.user.name;
               const count = inUse?.filter((key) => key.user_id === member.user.id).length;
+              // Said only where it tells the agent from the names below it.
+              const programs =
+                namesOf(data, member.user.id).length > 0 && member.user.programs.join(", ");
               const held =
                 own &&
                 count !== undefined &&
@@ -83,7 +118,12 @@ export default function WorkspaceAgentsRoute() {
                   <UserAvatar user={member.user} size="sm" decorative />
                   <RowText
                     title={member.user.name}
-                    meta={[owner, held, member.user.paused_at !== null && t("issues.agent.stopped")]
+                    meta={[
+                      owner,
+                      held,
+                      programs,
+                      member.user.paused_at !== null && t("issues.agent.stopped"),
+                    ]
                       .filter(Boolean)
                       .join(" · ")}
                   />
@@ -115,17 +155,17 @@ export default function WorkspaceAgentsRoute() {
                       <RowMenu label={t("common.actionsFor", { name: member.user.name })}>
                         {own && (
                           <>
-                            <DropdownMenuItem onSelect={() => setNaming(member)}>
+                            <DropdownMenuItem onSelect={() => setNaming(member.user)}>
                               <Pencil aria-hidden="true" />
                               {t("settings.rename")}
                             </DropdownMenuItem>
                             {member.user.paused_at === null ? (
-                              <DropdownMenuItem onSelect={() => setPausing(member)}>
+                              <DropdownMenuItem onSelect={() => setPausing(member.user)}>
                                 <CircleStop aria-hidden="true" />
                                 {t("settings.agents.stopAll")}
                               </DropdownMenuItem>
                             ) : (
-                              <DropdownMenuItem onSelect={() => setResuming(member)}>
+                              <DropdownMenuItem onSelect={() => setResuming(member.user)}>
                                 <Play aria-hidden="true" />
                                 {t("settings.agents.resume")}
                               </DropdownMenuItem>
@@ -135,7 +175,7 @@ export default function WorkspaceAgentsRoute() {
                         )}
                         <DropdownMenuItem
                           variant="destructive"
-                          onSelect={() => setRemoving(member)}
+                          onSelect={() => setRemoving(removalOf(member.user, data))}
                         >
                           <Trash2 aria-hidden="true" />
                           {t("settings.remove")}
@@ -175,29 +215,40 @@ export default function WorkspaceAgentsRoute() {
         ownerId={keyFor ?? undefined}
         onClose={() => setKeyFor(null)}
       />
-      <ConfirmDialog
-        open={removing !== null}
-        onOpenChange={() => setRemoving(null)}
-        title={t("settings.members.removeTitle", { name: removing?.user.name ?? "" })}
-        description={t("settings.agents.removeHint")}
-        confirmLabel={t("settings.remove")}
-        onConfirm={() => remove.mutateAsync(removing?.user.id ?? "")}
+      <Modal
+        open={merging !== null}
+        onOpenChange={() => setMerging(null)}
+        title={t("settings.agents.mergeTitle", { name: merging?.name ?? "" })}
+      >
+        {merging && (
+          <MergeForm
+            workspaceId={workspace.id}
+            name={merging}
+            members={all}
+            onDone={() => setMerging(null)}
+          />
+        )}
+      </Modal>
+      <RemoveAgentDialog
+        workspaceId={workspace.id}
+        removal={removing}
+        onClose={() => setRemoving(null)}
       />
-      <PauseDialog agent={pausing?.user ?? null} onClose={() => setPausing(null)} />
-      <ResumeDialog agent={resuming?.user ?? null} onClose={() => setResuming(null)} />
+      <PauseDialog agent={pausing} members={all} onClose={() => setPausing(null)} />
+      <ResumeDialog agent={resuming} members={all} onClose={() => setResuming(null)} />
     </SettingsPage>
   );
 }
 
-function NameForm({ agent, onDone }: { agent: Member | null; onDone: () => void }) {
+function NameForm({ agent, onDone }: { agent: MemberUser | null; onDone: () => void }) {
   const workspace = useWorkspace();
   const create = useCreateAgent(workspace.id);
   const rename = useRenameAgent(workspace.id);
-  const [name, setName] = useState(agent?.user.name ?? "");
+  const [name, setName] = useState(agent?.name ?? "");
   return (
     <Form
       onSubmit={async () => {
-        if (agent) await rename.mutateAsync({ id: agent.user.id, name });
+        if (agent) await rename.mutateAsync({ id: agent.id, name });
         else await create.mutateAsync(name);
         onDone();
       }}

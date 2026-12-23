@@ -135,7 +135,9 @@ function AddForm({ onDone }: { onDone: () => void }) {
   const members = useMembers(useWorkspace().id).data ?? [];
   const setRole = useSetProjectMember(project.id);
   const others = members.filter(
-    (member) => !project.members.some((item) => item.user_id === member.user.id),
+    // The programs of an agent go where the agent goes.
+    (member) =>
+      !member.user.program_of && !project.members.some((item) => item.user_id === member.user.id),
   );
   const [userId, setUserId] = useState("");
   const [role, setSelected] = useState<ProjectRole>("member");

@@ -105,6 +105,35 @@ describe("fillFromLink", () => {
     expect(fill({ assignee: "u2" }, { project: closed }).assigneeId).toBe("u2");
   });
 
+  it("gives the name of a program the access of its agent", () => {
+    const closed = makeProjectDetail({
+      visibility: "private",
+      members: [
+        { user_id: "u2", role: "member" },
+        { user_id: "a1", role: "member" },
+      ],
+    });
+    const name = (agent: string) => {
+      const item = member("n1", "Quill", {}, "u2");
+      return { ...item, user: { ...item.user, program_of: agent } };
+    };
+    const assigned = (agent: string) =>
+      fill(
+        { assignee: "Quill" },
+        {
+          project: closed,
+          members: [
+            member("u2", "Deniz"),
+            member("a1", "Helper", {}, "u2"),
+            member("a2", "Other", {}, "u2"),
+            name(agent),
+          ],
+        },
+      ).assigneeId;
+    expect(assigned("a1")).toBe("n1");
+    expect(assigned("a2")).toBeUndefined();
+  });
+
   it("cuts what is too long between characters, and says so", () => {
     const options = fill({ title: "🙂".repeat(301), description: "x".repeat(8001) });
     expect(options.title).toBe("🙂".repeat(300));

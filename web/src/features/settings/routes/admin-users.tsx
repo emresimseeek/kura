@@ -68,7 +68,9 @@ export default function AdminUsersRoute() {
                       .join(" · ")}
                   />
                   <Actions className="text-muted-foreground">
-                    {user.owner_id === account.id && <AgentKeysLink agent={user} />}
+                    {user.owner_id === account.id && !user.program_of && (
+                      <AgentKeysLink agent={user} />
+                    )}
                     <IconButton
                       label={t("settings.users.manage", { name: user.name })}
                       onClick={() => setEditing(user)}
@@ -155,6 +157,8 @@ function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
   const [verified, setVerified] = useState(user.email_verified);
   const [asking, setAsking] = useState<"disable" | "delete" | null>(null);
   const human = user.kind === "human";
+  // The name of a program has no keys of its own, and is disabled with its agent.
+  const isName = user.program_of !== null;
   const disabled = user.disabled_at !== null;
 
   return (
@@ -227,19 +231,21 @@ function EditUser({ user, onDone }: { user: AdminUser; onDone: () => void }) {
           <FormError error={reset.error} />
         </div>
       )}
-      <UserAccess user={user} />
+      {!isName && <UserAccess user={user} />}
       {user.id !== account.id && (
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            onClick={() =>
-              disabled
-                ? update.mutate({ id: user.id, disabled: false }, { onSuccess: onDone })
-                : setAsking("disable")
-            }
-          >
-            {disabled ? t("settings.users.enable") : t("settings.users.disable")}
-          </Button>
+          {!isName && (
+            <Button
+              variant="outline"
+              onClick={() =>
+                disabled
+                  ? update.mutate({ id: user.id, disabled: false }, { onSuccess: onDone })
+                  : setAsking("disable")
+              }
+            >
+              {disabled ? t("settings.users.enable") : t("settings.users.disable")}
+            </Button>
+          )}
           <Button variant="outline" onClick={() => setAsking("delete")}>
             {t("common.delete")}
           </Button>

@@ -2,17 +2,21 @@ import { useQueries } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { usePauseAgent, useResumeAgent } from "@/api/agents";
 import { issueListQuery } from "@/api/issues";
-import type { IssueQuery, MemberUser } from "@/api/types";
+import { namesOf } from "@/api/members";
+import type { IssueQuery, Member, MemberUser } from "@/api/types";
 import { useWorkspaces } from "@/api/workspaces";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Line, Loading } from "@/components/skeletons";
 import { useKept } from "@/hooks/use-kept";
 import { t } from "@/i18n";
+import { listText } from "@/lib/format";
 import { CheckRow } from "./form";
 
 interface AgentDialogProps {
   /** The dialog is open while there is one. */
   agent: MemberUser | null;
+  /** Of the workspace. The programs of the agent are found among them. */
+  members: Member[];
   onClose: () => void;
 }
 
@@ -35,14 +39,18 @@ const countLoads = (
 );
 
 /**
- * How many of its issues an agent has in this state, in every workspace of the person. Counted while
- * the dialog asks, not while its answer changes the number.
+ * How many issues an agent and its programs have in this state, in every workspace of the person.
+ * Counted while the dialog asks, not while its answer changes the number.
  */
-function useAgentIssues(agent: MemberUser | null, asks: boolean, query: IssueQuery) {
+function useAgentIssues(accounts: (MemberUser | null)[], asks: boolean, query: IssueQuery) {
   const { data: workspaces = [] } = useWorkspaces();
   return useQueries({
     queries: workspaces.map(({ id }) => ({
-      ...issueListQuery(id, { ...query, assignee_id: [agent?.id ?? ""], limit: 1 }),
+      ...issueListQuery(id, {
+        ...query,
+        assignee_id: accounts.map((user) => user?.id ?? ""),
+        limit: 1,
+      }),
       staleTime: 0,
       enabled: asks,
     })),
@@ -57,11 +65,16 @@ function useAgentIssues(agent: MemberUser | null, asks: boolean, query: IssueQue
 }
 
 /** Asks before all work of an own agent is stopped. */
-export function PauseDialog({ agent, onClose }: AgentDialogProps) {
+export function PauseDialog({ agent, members, onClose }: AgentDialogProps) {
   const open = agent !== null;
   const pause = usePauseAgent();
   const shown = useShown(agent);
-  const { count, isPending } = useAgentIssues(shown, open && !pause.isPending, stoppable);
+  const names = namesOf(members, shown?.id);
+  const { count, isPending } = useAgentIssues(
+    [shown, ...names],
+    open && !pause.isPending,
+    stoppable,
+  );
   return (
     <ConfirmDialog
       open={open}
@@ -78,6 +91,11 @@ export function PauseDialog({ agent, onClose }: AgentDialogProps) {
                     : t("settings.agents.stopAllNone")}
                 </p>
               )}
+          {names.length > 0 && (
+            <p>
+              {t("settings.agents.stopsNames", { names: listText(names.map((user) => user.name)) })}
+            </p>
+          )}
           <p>{t("settings.agents.stopAllHint")}</p>
         </div>
       }
@@ -90,11 +108,15 @@ export function PauseDialog({ agent, onClose }: AgentDialogProps) {
 }
 
 /** Asks whether an own agent also goes on with the issues on which it was stopped. */
-export function ResumeDialog({ agent, onClose }: AgentDialogProps) {
+export function ResumeDialog({ agent, members, onClose }: AgentDialogProps) {
   const open = agent !== null;
   const resume = useResumeAgent();
   const shown = useShown(agent);
-  const { count, isPending } = useAgentIssues(shown, open && !resume.isPending, stopped);
+  const { count, isPending } = useAgentIssues(
+    [shown, ...namesOf(members, shown?.id)],
+    open && !resume.isPending,
+    stopped,
+  );
   const [declined, setDeclined] = useState(false);
   useEffect(() => {
     if (open) setDeclined(false);

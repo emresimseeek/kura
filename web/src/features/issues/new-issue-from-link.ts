@@ -62,6 +62,14 @@ function allNamed<T extends { id: string; name: string }>(items: T[], ref: strin
 function hasAccess(member: Member | undefined, project: ProjectDetail, members: Member[]): boolean {
   if (!member) return false;
   const { user, role, limited } = member;
+  // A program works with the rights of its agent.
+  if (user.program_of) {
+    return hasAccess(
+      members.find((item) => item.user.id === user.program_of),
+      project,
+      members,
+    );
+  }
   const open =
     role === "owner" ||
     role === "admin" ||
