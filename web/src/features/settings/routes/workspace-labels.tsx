@@ -1,4 +1,4 @@
-import { Tag } from "lucide-react";
+import { Plus, Tag } from "lucide-react";
 import { useState } from "react";
 import { useCreateLabel, useDeleteLabel, useLabels, useUpdateLabel } from "@/api/labels";
 import { useWorkspaceAccess } from "@/api/members";
@@ -23,7 +23,10 @@ export default function WorkspaceLabelsRoute() {
   const [removing, setRemoving] = useState<Label | null>(null);
   const { manage, writeShared: canEdit } = useWorkspaceAccess(workspace);
   const create = canEdit && (
-    <Button onClick={() => setEditing("new")}>{t("settings.labels.create")}</Button>
+    <Button onClick={() => setEditing("new")}>
+      <Plus aria-hidden="true" className="bar-icon" />
+      {t("settings.labels.create")}
+    </Button>
   );
 
   return (

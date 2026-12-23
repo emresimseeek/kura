@@ -1,5 +1,5 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { KeyRound } from "lucide-react";
+import { KeyRound, Plus } from "lucide-react";
 import { useState } from "react";
 import { useApiKeys } from "@/api/account";
 import { Choice } from "@/components/choice";
@@ -34,7 +34,12 @@ export default function ApiKeysRoute() {
       fill
       title={t("settings.page.apiKeys")}
       description={<AgentsHint />}
-      actions={<Button onClick={() => setCreating(true)}>{t("settings.keys.create")}</Button>}
+      actions={
+        <Button onClick={() => setCreating(true)}>
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("settings.keys.create")}
+        </Button>
+      }
     >
       <Loaded
         // The choice of an owner above the table would push it down later.

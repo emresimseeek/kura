@@ -1,4 +1,4 @@
-import { FileText, Pencil, Trash2 } from "lucide-react";
+import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { useDraftUpload } from "@/api/issue-extras";
 import { limits } from "@/api/limits";
@@ -71,7 +71,10 @@ export function TemplateManager({
     <div className="grid grid-cols-1 gap-2">
       {canWrite && (
         <TopBarActions>
-          <Button onClick={() => setEditing("new")}>{t("wiki.templates.create")}</Button>
+          <Button onClick={() => setEditing("new")}>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("wiki.templates.create")}
+          </Button>
         </TopBarActions>
       )}
       {own?.length === 0 ? (

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Package, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
@@ -537,7 +537,12 @@ export function ApiKeysScreenSkeleton() {
       fill
       title={t("settings.page.apiKeys")}
       description={<AgentsHint />}
-      actions={<Button>{t("settings.keys.create")}</Button>}
+      actions={
+        <Button>
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("settings.keys.create")}
+        </Button>
+      }
     >
       <KeysSkeleton />
     </SettingsPage>
@@ -703,7 +708,10 @@ export function WorkspaceMembersScreenSkeleton() {
       }
       actions={
         <Allowed when={manages}>
-          <Button>{t("settings.members.invite")}</Button>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("settings.members.invite")}
+          </Button>
         </Allowed>
       }
     >
@@ -730,7 +738,10 @@ export function WorkspaceAgentsScreenSkeleton() {
       title={t("settings.page.agents")}
       actions={
         <Allowed when={useWritesShared()}>
-          <Button>{t("settings.agents.create")}</Button>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("settings.agents.create")}
+          </Button>
         </Allowed>
       }
     >
@@ -747,7 +758,10 @@ export function WorkspaceLabelsScreenSkeleton() {
       title={t("settings.page.labels")}
       actions={
         <Allowed when={useWritesShared()}>
-          <Button>{t("settings.labels.create")}</Button>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("settings.labels.create")}
+          </Button>
         </Allowed>
       }
     >
@@ -764,7 +778,10 @@ export function WorkspaceGithubScreenSkeleton() {
       description={manages === false ? t("git.managersOnly") : undefined}
       actions={
         <Allowed when={manages}>
-          <Button>{t("git.connect")}</Button>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("git.connect")}
+          </Button>
         </Allowed>
       }
     >
@@ -786,7 +803,10 @@ export function WorkspaceStandardsScreenSkeleton() {
       description={readOnly(manages)}
       actions={
         <Allowed when={manages}>
-          <Button>{t("standards.list.add")}</Button>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("standards.list.add")}
+          </Button>
         </Allowed>
       }
     >
@@ -838,7 +858,10 @@ export function WorkspaceTemplatesScreenSkeleton() {
       title={t("settings.page.templates")}
       actions={
         <Allowed when={useWritesShared()}>
-          <Button>{t("wiki.templates.create")}</Button>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("wiki.templates.create")}
+          </Button>
         </Allowed>
       }
     >
@@ -1054,7 +1077,10 @@ export function ProjectFieldsScreenSkeleton() {
       description={readOnly(manages)}
       actions={
         <Allowed when={manages}>
-          <Button>{t("settings.fields.add")}</Button>
+          <Button>
+            <Plus aria-hidden="true" className="bar-icon" />
+            {t("settings.fields.add")}
+          </Button>
         </Allowed>
       }
     >
@@ -1115,7 +1141,12 @@ export function ProjectReleasesScreenSkeleton() {
     <SettingsPage
       title={t("settings.page.releases")}
       description={readOnly(useManagesProject())}
-      actions={<Button variant="outline">{t("settings.releases.open")}</Button>}
+      actions={
+        <Button variant="outline">
+          <Package aria-hidden="true" className="bar-icon" />
+          {t("settings.releases.open")}
+        </Button>
+      }
     >
       <SwitchSkeleton
         label={t("settings.releases.auto")}
@@ -1173,7 +1204,12 @@ export function AdminUsersScreenSkeleton() {
     <SettingsPage
       title={t("settings.page.users")}
       description={<AgentsHint />}
-      actions={<Button>{t("settings.users.create")}</Button>}
+      actions={
+        <Button>
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("settings.users.create")}
+        </Button>
+      }
     >
       <div className="grid grid-cols-1 gap-4">
         <SearchField label={t("settings.users.search")} value="" onChange={() => {}} />
@@ -1332,7 +1368,12 @@ export function AdminWebhooksScreenSkeleton() {
   return (
     <SettingsPage
       title={t("settings.page.webhooks")}
-      actions={<Button>{t("settings.webhooks.create")}</Button>}
+      actions={
+        <Button>
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("settings.webhooks.create")}
+        </Button>
+      }
     >
       <WebhooksSkeleton />
     </SettingsPage>

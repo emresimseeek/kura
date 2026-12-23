@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useWorkspaceAccess } from "@/api/members";
 import { useProjects } from "@/api/projects";
@@ -39,7 +40,12 @@ export default function WorkspaceStandardsRoute() {
   const incomplete = useWorkspaceIncomplete(workspace.id, asking);
   const [open, setOpen] = useState<WorkspaceStandard | "new" | null>(null);
   const [removing, setRemoving] = useState<WorkspaceStandard | null>(null);
-  const add = manage && <Button onClick={() => setOpen("new")}>{t("standards.list.add")}</Button>;
+  const add = manage && (
+    <Button onClick={() => setOpen("new")}>
+      <Plus aria-hidden="true" className="bar-icon" />
+      {t("standards.list.add")}
+    </Button>
+  );
 
   return (
     <SettingsPage

@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { Package } from "lucide-react";
 import { useReleaseRepo } from "@/api/git";
 import { useUpdateProject } from "@/api/projects";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ export default function ProjectReleasesRoute() {
             to="/w/$slug/p/$projectKey/releases"
             params={{ slug: workspace.slug, projectKey: project.key }}
           >
+            <Package aria-hidden="true" className="bar-icon" />
             {t("settings.releases.open")}
           </Link>
         </Button>

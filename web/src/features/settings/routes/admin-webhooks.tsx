@@ -1,4 +1,12 @@
-import { History, KeyRound, Pencil, Send, Trash2, Webhook as WebhookIcon } from "lucide-react";
+import {
+  History,
+  KeyRound,
+  Pencil,
+  Plus,
+  Send,
+  Trash2,
+  Webhook as WebhookIcon,
+} from "lucide-react";
 import { useState } from "react";
 import {
   useAdminWorkspaces,
@@ -40,7 +48,12 @@ export default function AdminWebhooksRoute() {
   return (
     <SettingsPage
       title={t("settings.page.webhooks")}
-      actions={<Button onClick={() => setEditing("new")}>{t("settings.webhooks.create")}</Button>}
+      actions={
+        <Button onClick={() => setEditing("new")}>
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("settings.webhooks.create")}
+        </Button>
+      }
     >
       <FormError error={test.error} />
       <Loaded query={webhooks} skeleton={<WebhooksSkeleton />}>

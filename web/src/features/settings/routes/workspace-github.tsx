@@ -1,4 +1,4 @@
-import { ExternalLink, FolderGit2, FolderPlus, Trash2 } from "lucide-react";
+import { ExternalLink, FolderGit2, FolderPlus, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { ApiError } from "@/api/client";
 import { useGitAccounts, useGitRepoChoices, useRemoveGitAccount } from "@/api/git";
@@ -46,7 +46,12 @@ export default function WorkspaceGithubRoute() {
   return (
     <SettingsPage
       title={t("settings.page.github")}
-      actions={<Button onClick={() => connect("app")}>{t("git.connect")}</Button>}
+      actions={
+        <Button onClick={() => connect("app")}>
+          <Plus aria-hidden="true" className="bar-icon" />
+          {t("git.connect")}
+        </Button>
+      }
     >
       <Loaded query={accounts} skeleton={<RowsSkeleton two rows={2} icons={1} />}>
         {(data) => (
