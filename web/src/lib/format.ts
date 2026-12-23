@@ -18,8 +18,11 @@ export function toFieldTime(time: number): string {
   return `${toDay(date)}T${date.toTimeString().slice(0, 5)}`;
 }
 
-/** Today as YYYY-MM-DD in an IANA time zone. */
-export function today(timeZone: string): string {
+/**
+ * Gives the day of a time as YYYY-MM-DD in an IANA time zone. For many times ask once and keep the
+ * function, because making a format takes much longer than using it.
+ */
+export function dayReader(timeZone: string): (timestamp: number) => string {
   try {
     const format = new Intl.DateTimeFormat("en", {
       timeZone,
@@ -27,15 +30,20 @@ export function today(timeZone: string): string {
       month: "2-digit",
       day: "2-digit",
     });
-    const parts = Object.fromEntries(
-      format.formatToParts(new Date()).map((part) => [part.type, part.value]),
-    );
-    return `${parts.year}-${parts.month}-${parts.day}`;
+    return (timestamp) => {
+      const parts = Object.fromEntries(
+        format.formatToParts(timestamp).map((part) => [part.type, part.value]),
+      );
+      return `${parts.year}-${parts.month}-${parts.day}`;
+    };
   } catch {
     // The server can know a zone that this browser does not.
-    return toDay(new Date());
+    return (timestamp) => toDay(new Date(timestamp));
   }
 }
+
+/** Today as YYYY-MM-DD in an IANA time zone. */
+export const today = (timeZone: string): string => dayReader(timeZone)(Date.now());
 
 /**
  * A calendar date such as "12 Mar", with the year when it is not this year. Below a heading that

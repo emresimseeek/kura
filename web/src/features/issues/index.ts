@@ -2,7 +2,7 @@ export { currentIssues } from "./actions/current";
 export { useIssueActions } from "./actions/list";
 export { runIssueAction } from "./actions/request";
 export { DisplayMenu, DisplaySwitch } from "./display-menu";
-export { FilterChoice, IssueToolbar, useFilterWords } from "./filter-bar";
+export { FilterChoice, IssueToolbar, useEpics, useFilterWords } from "./filter-bar";
 export { hasFilters, type IssueFilters, useIssueFilters } from "./filters";
 export { type Lookup, useLookup, useProjectDetails } from "./lookup";
 export { BlockedMark, DueMark, PanelLink } from "./marks";

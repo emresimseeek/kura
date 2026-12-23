@@ -15,7 +15,7 @@ export function statusSurface(issue: Pick<Issue, "resolved_at">): string {
 }
 
 /** The colors for statusSurface and iconOnStatus. Gray would look heavier than the others with the same share. */
-export function statusTint(status: Status | undefined): CSSProperties {
+export function statusTint(status: Pick<Status, "color"> | undefined): CSSProperties {
   const color = colorValue(status?.color ?? "gray");
   const gray = color === colorValue("gray");
   return {
