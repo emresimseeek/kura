@@ -225,7 +225,7 @@ export const issues = {
     one: "{count} issue is archived",
     other: "{count} issues are archived",
   },
-  "undo.status": "{key} is in {status} again",
+  "undo.status": "{key} has the status {status} again",
   "undo.one": "{key} is as it was before",
   "undo.many": { one: "{count} issue changed back", other: "{count} issues changed back" },
   "undo.restored": "{key} is out of the trash again",
