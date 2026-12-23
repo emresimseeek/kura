@@ -51,35 +51,67 @@ function markColumns(doc: Node): DecorationSet {
   return DecorationSet.create(doc, marks);
 }
 
-/**
- * The first column stays while a table scrolls sideways, and its first row while the page does.
- * Moves the cursor out from below them. The editor then does the rest as always.
- */
-function uncoverCursor(view: EditorView) {
+/** The cell with the cursor and what is around it. */
+function cursorPlace(view: EditorView) {
   const { node } = view.domAtPos(view.state.selection.head);
   const cell = (node instanceof Element ? node : node.parentElement)?.closest("td, th");
-  const table = cell?.closest("table");
-  const [first] = table?.rows[0]?.cells ?? [];
-  if (!(cell instanceof HTMLTableCellElement) || !table || !first) return;
-  const free = 5;
-  const cursor = view.coordsAtPos(view.state.selection.head);
-  const fixed = first.getBoundingClientRect();
-  const scroller = table.closest(".tableWrapper");
-  if (scroller && cell.cellIndex > 0 && isPinned(first, "left")) {
-    const { left, width } = cell.getBoundingClientRect();
-    // All of the cell, if there is room for it.
-    const start = width < scroller.clientWidth - fixed.width ? left : cursor.left - free;
-    scroller.scrollLeft -= Math.max(0, fixed.right - start);
-  }
-  const area = table.closest("[data-slot=scroll-area]");
-  if (area && cell.parentElement !== first.parentElement && isPinned(first, "top")) {
-    area.scrollTop -= Math.max(0, fixed.bottom + free - cursor.top);
-  }
+  const box = cell?.closest<HTMLElement>(".table-box");
+  const scroller = cell?.closest(".tableWrapper");
+  const [first] = cell?.closest("table")?.rows[0]?.cells ?? [];
+  if (!(cell instanceof HTMLTableCellElement) || !box || !scroller || !first) return null;
+  return { cell, box, scroller, first, scrolls: box.hasAttribute("data-scrolls") };
 }
 
-function isPinned(cell: Element, side: "left" | "top"): boolean {
-  const style = getComputedStyle(cell);
-  return style.position === "sticky" && style[side] !== "auto";
+/** Browsers scroll to where a cell that stays would be without that, when somebody types in it. */
+function keepScrolled(view: EditorView) {
+  const place = cursorPlace(view);
+  if (!place?.scrolls || place.cell.cellIndex > 0) return;
+  const { scroller } = place;
+  const { scrollLeft } = scroller;
+  requestAnimationFrame(() => {
+    scroller.scrollLeft = scrollLeft;
+  });
+}
+
+/**
+ * Scrolls to the cursor in a table. The editor then does the rest as always, but it knows nothing of
+ * what covers a cell, and it stops at one that stays in place because it takes that for visible.
+ */
+function showCursor(view: EditorView) {
+  const place = cursorPlace(view);
+  if (!place) return;
+  const { cell, box, scroller, first } = place;
+  const free = 5;
+  const fade = 32;
+  const cursor = view.coordsAtPos(view.state.selection.head);
+  const fixed = first.getBoundingClientRect();
+
+  if (place.scrolls && cell.cellIndex > 0) {
+    const { right } = scroller.getBoundingClientRect();
+    const whole = cell.getBoundingClientRect();
+    // All of the cell, if there is room for it.
+    const shown =
+      whole.width <= right - fixed.right
+        ? whole
+        : { left: cursor.left - free, right: cursor.right + free };
+    const before = shown.left - fixed.right;
+    const after = shown.right - (cell.nextElementSibling ? right - fade : right);
+    if (before < 0) scroller.scrollLeft += before;
+    else if (after > 0) scroller.scrollLeft += Math.min(after, before);
+  }
+
+  const area = box.closest("[data-slot=scroll-area], [data-slot=dialog-body]");
+  if (area) {
+    const { top, bottom } = area.getBoundingClientRect();
+    const { scrollMarginTop, scrollMarginBottom } = getComputedStyle(box);
+    const { position, top: pinnedAt } = getComputedStyle(first);
+    const belowHead =
+      position === "sticky" && pinnedAt !== "auto" && cell.parentElement !== first.parentElement;
+    const start = top + Number.parseFloat(scrollMarginTop) + (belowHead ? fixed.height : 0) + free;
+    const end = bottom - Number.parseFloat(scrollMarginBottom) - free;
+    if (cursor.top < start) area.scrollTop -= start - cursor.top;
+    else if (cursor.bottom > end) area.scrollTop += cursor.bottom - end;
+  }
 }
 
 const columnsKey = new PluginKey<DecorationSet>("tableColumns");
@@ -132,8 +164,9 @@ const TableInBox = Table.extend({
         },
         props: {
           decorations: (state) => columnsKey.getState(state),
+          handleDOMEvents: { input: keepScrolled },
           handleScrollToSelection: (view) => {
-            uncoverCursor(view);
+            showCursor(view);
             return false;
           },
         },

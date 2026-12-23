@@ -188,12 +188,15 @@
       width: fit-content;
       max-width: calc(100% + var(--beyond, 0px));
       margin-right: calc(var(--beyond, 0px) * -1);
+      /* What the page and the bar below cover, also for the cursor, see rich/table.ts. */
+      scroll-margin-block: var(--table-top, 0px) 0.75rem;
     }
 
     & .tableWrapper {
       overflow-x: auto;
       /* The bar below does it. */
       scrollbar-width: none;
+      scroll-padding-right: 2rem;
     }
 
     & table {
@@ -201,6 +204,8 @@
       border-spacing: 0;
       border-collapse: separate;
       font-size: 0.8125rem;
+      /* Rows of whole pixels, also at 125 and 150 %. Else the lines of cells that stay are one off. */
+      line-height: 1.25rem;
       /* Numbers below each other stay in line, in every font. */
       font-variant-numeric: tabular-nums;
       overflow-wrap: break-word;
@@ -293,8 +298,9 @@
         z-index: 1;
       }
 
+      /* Begins a pixel lower and never covers the line of the row above. */
       & td:first-child {
-        background: var(--ground);
+        background: linear-gradient(var(--ground) 0 0) 0 1px no-repeat;
       }
     }
 
