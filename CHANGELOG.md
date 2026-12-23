@@ -51,6 +51,10 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- A table in a wiki page uses the free room at the right of the text, as far as it needs it, while the text and everything
+  else keep their place. Sentences get columns to read in, and keys and short texts are not broken. The outline moves to
+  the edge for such a table. Where the room is still too small, also in issues and comments, the first column stays while
+  the rest scrolls, and the scroll bar is in view with the table. The head of a long table stays while the page scrolls.
 - The Decision template of new workspaces has no line for the status any more: a draft is proposed, a published page accepted.
 - Every project has reports. Those about sprints still show only while it uses sprints.
 - A checkbox in a wiki page or an issue is saved as soon as it is ticked, when nothing else is unsaved. Several in a

@@ -1,4 +1,4 @@
-import { findOffEdges } from "./edges";
+import { drawn, findOffEdges } from "./edges";
 import { slug } from "./env";
 import { forms, look } from "./look";
 import { expect, loaded, test } from "./test";
@@ -37,6 +37,86 @@ for (const { name, sizes } of forms) {
     await look(page, `/w/${slug}/p/${project.key}/wiki/${open.id}`, sizes, links);
   });
 }
+
+/** Where the parts of a page with one table stand, in whole pixels. */
+function tablePlaces() {
+  const rect = (element?: Element | null) => {
+    const { left = 0, right = 0, bottom = 0, width = 0 } = element?.getBoundingClientRect() ?? {};
+    return {
+      left: Math.round(left),
+      right: Math.round(right),
+      bottom: Math.round(bottom),
+      width: Math.round(width),
+    };
+  };
+  const table = document.querySelector(".rich-text table");
+  const area = table?.closest("[data-slot=scroll-area]");
+  const outline = [...document.querySelectorAll("section")].find(
+    (section) => section.querySelector("h2")?.textContent === "On this page",
+  );
+  return {
+    area: rect(area),
+    text: rect(document.querySelector(".rich-text > p")),
+    table: rect(table),
+    box: rect(table?.parentElement),
+    first: rect(table?.querySelector("td")),
+    sentence: rect(table?.querySelector("td:nth-child(2)")),
+    state: rect(table?.querySelector("td:nth-child(4)")),
+    bar: rect(table?.parentElement?.nextElementSibling),
+    outline: rect(outline),
+  };
+}
+
+test("a wide table takes the free room beside the text of a page", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const sentence = "Contains, on name, email and phone, whatever comes first in the row";
+  const row = `| Quick search | ${sentence} | ${sentence} | half_done | Yes |\n`;
+  const head = "| Function | Before | After | State | Decided |\n| --- | --- | --- | --- | --- |\n";
+  const text = `## Search\n\n${"Some words. ".repeat(20)}\n\n`;
+  const create = (title: string, body: string) =>
+    api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, { title, body });
+  const plain = await create("Plain", `${text}| Name | Count |\n| --- | --- |\n| Tea | 3 |\n`);
+  const wide = await create("Wide", text + head + row.repeat(40));
+  const show = async (id: string, width: number) => {
+    const size = { width, height: 900 };
+    await page.setViewportSize(size);
+    await page.goto(`/w/${slug}/p/${project.key}/wiki/${id}`);
+    await expect(page.locator(".table-box:is([data-fits], [data-scrolls])")).toBeVisible();
+    await loaded(page);
+    await page.evaluate(drawn, size);
+    return page.evaluate(tablePlaces);
+  };
+
+  const before = await show(plain.id, 1920);
+  const check = async () => {
+    const { area, text, table, box, state, sentence, outline } = await show(wide.id, 1920);
+    const { left, right } = before.text;
+    expect(text, "the text keeps its place").toMatchObject({ left, right });
+    expect(table.left).toBe(text.left);
+    expect(table.right, "nothing is cut off").toBe(box.right);
+    expect(table.right).toBeGreaterThan(text.right);
+    expect(outline.right, "the outline makes room").toBe(area.right - 32);
+    expect(outline.left - table.right).toBeGreaterThanOrEqual(32);
+    expect(sentence.width).toBeGreaterThan(200);
+    expect(state.width).toBeLessThan(100);
+
+    const small = await show(wide.id, 1024);
+    expect(small.box).toMatchObject({ left: small.text.left, right: small.text.right });
+    expect(small.table.right).toBeGreaterThan(small.box.right);
+    expect(small.bar.bottom, "its scroll bar is in view").toBe(small.area.bottom);
+    await page.locator(".tableWrapper").evaluate((box) => box.scrollTo({ left: 100 }));
+    await expect.poll(() => page.locator(".table-bar").evaluate((bar) => bar.scrollLeft)).toBe(100);
+    const moved = await page.evaluate(tablePlaces);
+    expect(moved.table.left).toBe(small.table.left - 100);
+    expect(moved.first.left, "the first column stays").toBe(small.first.left);
+  };
+  await test.step("while editing", check);
+  await api.send("DELETE", `/pages/${wide.id}`);
+  await test.step("while reading", check);
+});
 
 for (const width of [1440, 375]) {
   test(`long names keep to their place, ${width} px wide`, { tag: "@layout" }, async ({
