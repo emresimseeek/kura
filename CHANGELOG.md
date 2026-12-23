@@ -84,6 +84,8 @@ All notable changes are listed here. The format follows
 - The robot on the picture of an agent no longer covers its letters.
 - The week on the start page begins on its first day in the hour after midnight too, where the clocks were changed at midnight
   that week.
+- What somebody else adds at the end of a wiki page or an issue arrives in the open editor also when the text ends with code or a
+  table. Until now the page said "Unsaved changes", and saving it lost the other text.
 
 ## [1.6.0] - 2026-12-23
 

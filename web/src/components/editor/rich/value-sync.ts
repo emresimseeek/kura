@@ -238,12 +238,14 @@ export class ValueSync {
 
     const mapping = new Mapping(this.steps);
     const from = mapping.map(start, -1);
-    const to = mapping.map(end, 1);
+    // The blank line that the editor adds at the end is a step, but nobody typed it.
+    const present = withoutTrailingBlank(state.doc);
+    const to = Math.max(from, Math.min(mapping.map(end, 1), present.content.size));
     if (!state.doc.slice(from, to).eq(base.slice(start, end))) return null;
 
     const { head } = state.selection;
     let tr = state.tr.replace(from, to, next.slice(start, ends.b + overlap));
-    if (this.steps.length === 0 && !withoutTrailingBlank(tr.doc).eq(next)) {
+    if (present.eq(base) && !withoutTrailingBlank(tr.doc).eq(next)) {
       tr = state.tr.replaceWith(0, state.doc.content.size, next.content);
     }
     if (head > from && head < to) {
