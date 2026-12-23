@@ -162,16 +162,21 @@ function Import({
           </p>
         )}
         <FormError error={upload.error} messages={{ exists: t("common.project.keyTaken") }} />
-        <Button
-          type="submit"
-          className="justify-self-start"
-          pending={upload.isPending}
-          disabled={!file || tooLarge || !allowed}
-        >
-          {t("planning.transfer.submit")}
-        </Button>
-        <div aria-live="polite">
-          {upload.data && <Result result={upload.data} workspace={workspace} projects={projects} />}
+        {/* One part of the form, because empty the second one takes no room. */}
+        <div className="grid grid-cols-1">
+          <Button
+            type="submit"
+            className="justify-self-start"
+            pending={upload.isPending}
+            disabled={!file || tooLarge || !allowed}
+          >
+            {t("planning.transfer.submit")}
+          </Button>
+          <div aria-live="polite">
+            {upload.data && (
+              <Result result={upload.data} workspace={workspace} projects={projects} />
+            )}
+          </div>
         </div>
       </form>
     </Section>
@@ -221,7 +226,7 @@ function Result({
 }) {
   const project = projects.find((item) => item.id === result.project_id);
   return (
-    <div className="grid gap-2">
+    <div className="mt-4 grid gap-2">
       <p>
         {t("planning.transfer.created", { count: result.created })}{" "}
         {project && (
