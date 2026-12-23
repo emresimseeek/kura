@@ -43,6 +43,7 @@ import {
 } from "@/components/skeletons";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Toggle } from "@/components/ui/toggle";
@@ -54,7 +55,7 @@ import { TopBar } from "@/features/shell/top-bar";
 import { useProbablyToday } from "@/hooks/use-today";
 import { useWeekStart } from "@/hooks/use-week-start";
 import { getLocale, t } from "@/i18n";
-import { formatBytes, parseDay } from "@/lib/format";
+import { formatBytes, parseDay, toFieldTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { DayName, dayHeadClass } from "./calendar/day-number";
 import {
@@ -260,6 +261,8 @@ export const activityProjectClass = "@max-3xl:order-1 @max-3xl:w-full";
 export const activityPersonClass =
   "min-w-0 max-w-48 justify-start border-input font-normal text-foreground @max-3xl:ml-auto";
 export const activityPeriodClass = "@max-3xl:order-1 @max-3xl:w-full";
+export const activitySpanClass = "contents @3xl:ml-auto @3xl:flex @3xl:items-center @3xl:gap-2";
+export const activityTimeClass = "w-auto @max-3xl:order-2 @max-3xl:col-span-2 @max-3xl:w-full";
 
 /** The projects of the summary, with what happened in them. */
 export function SummarySkeleton() {
@@ -298,9 +301,27 @@ export function ActivityScreenSkeleton() {
             </span>
           </Button>
           {!view && (
-            <ChoiceSkeleton className={cn(activityPeriodClass, "@3xl:ml-auto")}>
-              {since ? undefined : t("planning.report.sinceVisit")}
-            </ChoiceSkeleton>
+            <div className={activitySpanClass}>
+              {typeof since === "number" && (
+                <Input
+                  type="datetime-local"
+                  readOnly
+                  tabIndex={-1}
+                  aria-label={t("planning.report.time")}
+                  className={activityTimeClass}
+                  value={toFieldTime(since)}
+                  // Without a last day a browser leaves room for a year of six digits.
+                  max={toFieldTime(since)}
+                />
+              )}
+              <ChoiceSkeleton className={activityPeriodClass}>
+                {typeof since === "number"
+                  ? t("planning.report.sinceTime")
+                  : since
+                    ? undefined
+                    : t("planning.report.sinceVisit")}
+              </ChoiceSkeleton>
+            </div>
           )}
         </div>
       </Toolbar>
