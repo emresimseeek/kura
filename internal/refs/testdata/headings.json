@@ -16,5 +16,9 @@
   { "name": "in a callout", "markdown": "> [!NOTE]\n> ## Inside\n\n## Outside", "headings": ["2 outside"] },
   { "name": "in a folded part", "markdown": "# Before\n\n<details>\n<summary>More</summary>\n\n## Inside\n\nText\n\nLined\n---\n\n> # Quoted\n\n</details>\n\n# After", "headings": ["1 before", "2 inside", "2 lined", "1 after"] },
   { "name": "beside almost folded parts", "markdown": "<details>\n# No label\n</details>\n\n<details>\n<summary>a</summary>\n# No empty line\n</details>\n\n<details>\n<summary>b</summary>\n\n```\n</details>\n\n# Code\n```\n\n# In\n\n<!--\n\n</details>\n\n# Out", "headings": ["1 in", "1 out"] },
-  { "name": "in folded parts after code marks in a comment", "markdown": "<details>\n<summary>a</summary>\n\n<!--\n````x\n-->\n\n# Alone\n\n<details>\n<summary>b</summary>\n\n```\n</details>\n````\n\n# In b\n\n~~~\n```\n~~~\n\n</details>\n\n# Out", "headings": ["1 alone", "1 in-b", "1 out"] }
+  { "name": "in folded parts after code marks in a comment", "markdown": "<details>\n<summary>a</summary>\n\n<!--\n````x\n-->\n\n# Alone\n\n<details>\n<summary>b</summary>\n\n```\n</details>\n````\n\n# In b\n\n~~~\n```\n~~~\n\n</details>\n\n# Out", "headings": ["1 alone", "1 in-b", "1 out"] },
+  { "name": "code with a sign of code", "markdown": "## Text `` ` ``Title\n\n## One ` two\n\n## `` `a` `` and ` b `c", "headings": ["2 text-title", "2 one--two", "2 a-and-bc"] },
+  { "name": "below the address of a link", "markdown": "[1]: https://e.org \"T\"\nTitle\n===\n\n[a b]: </x y>\n  [2]: /z\nTwo\n---\n\nText\n[3]: /z\n---", "headings": ["1 title", "2 two", "2 text-3-z"] },
+  { "name": "below a table", "markdown": "| a | b |\n|---|:-:|\n| c | d |\nNo title\n===\n\nText\na | b\n- | -\nRow\n---\nTitle\n===\n\na | b\n|---|\n===", "headings": ["1 title", "1 a--b----"] },
+  { "name": "below a quote or list", "markdown": "> # Quoted\nOne\n===\n\n> Text\n> ===\nTwo\n===\n\n> Text\nstill quoted\n===\n\n- # Listed\nThree\n---\n\n> ```\n> code\n> ```\nFour\n===\n\n> Text\n>\nFive\n===\n\n> Text\n-\nstill quoted\n===", "headings": ["1 one", "1 two", "2 three", "1 four", "1 five"] }
 ]

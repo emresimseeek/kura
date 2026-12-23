@@ -33,9 +33,11 @@ var (
 	underlineRe = regexp.MustCompile(`^(?:=+|-+)$`)
 	ruleRe      = regexp.MustCompile(`^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 	itemRe      = regexp.MustCompile(`^([-+*]|[0-9]{1,9}[.)])([ \t]+|$)`)
-	linkRe      = regexp.MustCompile(`!?\[([^\[\]]*)\]\([^()\s]*(?:[ \t]+[^()]*)?\)`)
-	escapeRe    = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
-	emphasis    = strings.NewReplacer("*", "", "`", "", "~~", "", "__", "")
+	// definitionRe is the address of a link that stands apart from its words.
+	definitionRe = regexp.MustCompile(`^\[(?:\\.|[^\[\]\\^])(?:\\.|[^\[\]\\])*\]:[ \t]*(?:<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?$`)
+	linkRe       = regexp.MustCompile(`!?\[([^\[\]]*)\]\([^()\s]*(?:[ \t]+[^()]*)?\)`)
+	escapeRe     = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
+	emphasis     = strings.NewReplacer("*", "", "`", "", "~~", "", "__", "")
 )
 
 // NewOutline finds the headings of a Markdown text. It follows the block
@@ -51,8 +53,9 @@ func NewOutline(md string) Outline {
 	}
 	var para []string // the open paragraph outside of lists and quotes
 	paraStart := 0
-	list := -1    // the column where the text of the open list item starts
-	lazy := false // a paragraph in a list or quote is open and goes on without marks
+	table, divider := false, -1 // para is a table, and the line below its head
+	list := -1                  // the column where the text of the open list item starts
+	lazy := false               // a paragraph in a list or quote is open and goes on without marks
 	fence, fenceAt := "", 0
 	html, htmlEnd := false, (*regexp.Regexp)(nil) // an HTML block is open, and what ends it
 	for i, line := range o.Lines {
@@ -61,6 +64,9 @@ func NewOutline(md string) Outline {
 		blank := rest == ""
 		if fold > 0 && i == fold {
 			para, lazy, list, fence, html, fold = nil, false, -1, "", false, 0
+			continue
+		}
+		if i == divider {
 			continue
 		}
 		if html {
@@ -103,7 +109,7 @@ func NewOutline(md string) Outline {
 			continue
 		}
 		if inList {
-			lazy = true
+			lazy = goesOn(rest, lazy)
 			continue
 		}
 		if m := atxRe.FindStringSubmatch(rest); m != nil {
@@ -111,7 +117,7 @@ func NewOutline(md string) Outline {
 			para, lazy, list = nil, false, -1
 			continue
 		}
-		if para != nil && underlineRe.MatchString(rest) {
+		if para != nil && !table && underlineRe.MatchString(rest) {
 			level := 1
 			if rest[0] == '-' {
 				level = 2
@@ -137,31 +143,61 @@ func NewOutline(md string) Outline {
 			continue
 		}
 		if rest[0] == '>' {
-			para, lazy, list = nil, true, -1
+			para, lazy, list = nil, goesOn(rest, lazy && list < 0), -1
 			continue
 		}
-		// Inside a paragraph, a list starts only with a bullet or 1 and with text.
-		if m := itemRe.FindStringSubmatch(rest); m != nil && (para == nil || (len(m[0]) < len(rest) && (len(m[1]) == 1 || m[1][:len(m[1])-1] == "1"))) {
+		// Inside a paragraph, also one of a quote, a list starts only with a bullet or 1 and with text.
+		if m := itemRe.FindStringSubmatch(rest); m != nil && ((para == nil && (!lazy || list >= 0)) || (len(m[0]) < len(rest) && (len(m[1]) == 1 || m[1][:len(m[1])-1] == "1"))) {
 			width, _ := indentation(m[2])
 			if width == 0 || width > 4 {
 				width = 1
 			}
-			para, lazy, list = nil, true, indent+len(m[1])+width
+			para, lazy, list = nil, goesOn(rest[len(m[0]):], false), indent+len(m[1])+width
 			// The item can start with a code block.
 			if run, tail := fenceRun(rest[len(m[0]):]); run != "" && (run[0] == '~' || !strings.Contains(tail, "`")) {
 				fence, fenceAt, lazy, o.fences[i] = run, list, false, true
 			}
 			continue
 		}
+		if (para == nil || !table) && startsTable(o.Lines, i) {
+			para, lazy, list, table, divider = []string{}, false, -1, true, i+1
+			continue
+		}
 		if lazy {
 			continue
 		}
 		if list = -1; para == nil {
-			paraStart = i
+			if definitionRe.MatchString(rest) {
+				continue
+			}
+			paraStart, table = i, false
 		}
 		para = append(para, rest)
 	}
 	return o
+}
+
+// goesOn reports whether a paragraph is open after a line in a list or quote, so
+// that the next line belongs to it even without marks. It is told whether one
+// was open before.
+func goesOn(rest string, open bool) bool {
+	// The web app reads no more marks in each other either.
+	for range 40 {
+		mark := itemRe.FindString(rest)
+		if strings.HasPrefix(rest, ">") {
+			mark = ">"
+		}
+		if mark == "" || ruleRe.MatchString(rest) {
+			break
+		}
+		_, rest = indentation(rest[len(mark):])
+	}
+	if rest == "" || atxRe.MatchString(rest) || ruleRe.MatchString(rest) || (open && underlineRe.MatchString(rest)) || (!open && definitionRe.MatchString(rest)) {
+		return false
+	}
+	run, tail := fenceRun(rest)
+	_, html := htmlBlock(rest, open)
+	return !html && (run == "" || (run[0] == '`' && strings.Contains(tail, "`")))
 }
 
 // indentation returns the width of the space before a line, and the line

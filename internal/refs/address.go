@@ -85,34 +85,31 @@ func plainSigns(s string) string {
 			}
 		}
 	}
-	for i := 0; i < len(s); {
-		switch {
-		case s[i] == '\\' && i+1 < len(s) && strings.IndexByte(punctuation, s[i+1]) >= 0:
-			plain(s[i+1 : i+2])
-			i += 2
-		case s[i] == '`':
-			n := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
-			start := i + n
-			i = start
-			for end := start; end < len(s); {
-				at := strings.IndexByte(s[end:], '`')
-				if at < 0 {
-					break
-				}
-				end += at
-				run := len(s[end:]) - len(strings.TrimLeft(s[end:], "`"))
-				if run == n {
-					plain(s[start:end])
-					i = end + run
-					break
-				}
-				end += run
+	text := func(text string) {
+		for i := 0; i < len(text); i++ {
+			switch {
+			case text[i] == '\\' && i+1 < len(text) && strings.IndexByte(punctuation, text[i+1]) >= 0:
+				i++
+				plain(text[i : i+1])
+			case text[i] == '`':
+				b.WriteRune(sign) // It is never closed.
+			default:
+				b.WriteByte(text[i])
 			}
-		default:
-			b.WriteByte(s[i])
-			i++
 		}
 	}
+	start := 0
+	eachSpan(s, func(from, to int) {
+		text(s[start:from])
+		start = to
+		code := strings.Trim(s[from:to], "`")
+		// One space on both sides only parts the code from its marks.
+		if strings.HasPrefix(code, " ") && strings.HasSuffix(code, " ") && strings.TrimSpace(code) != "" {
+			code = code[1 : len(code)-1]
+		}
+		plain(code)
+	})
+	text(s[start:])
 	return b.String()
 }
 
