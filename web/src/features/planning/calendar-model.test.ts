@@ -27,6 +27,20 @@ test("puts early and long issues first", () => {
   expect(bars[3]).toMatchObject({ before: false, after: true });
 });
 
+test("puts what waits and what runs before the rest of the same days", () => {
+  const bars = weekBars(
+    [
+      issue(1, "2026-12-23"),
+      { ...issue(2, "2026-12-23"), run_started_at: 1 },
+      { ...issue(3, "2026-12-23"), waits_for: "question" } as Issue,
+      { ...issue(4, "2026-12-23"), waits_for: "approval", waits_for_you: true } as Issue,
+      issue(5, "2026-12-23", "2026-12-24"),
+    ],
+    week,
+  );
+  expect(bars.map(({ issue }) => issue.number)).toEqual([5, 4, 3, 2, 1]);
+});
+
 test("counts what does not fit on a day", () => {
   const issues = [1, 2, 3, 4].map((number) => issue(number, "2026-12-22"));
   const all = fitBars(weekBars(issues, week), 7, 4);

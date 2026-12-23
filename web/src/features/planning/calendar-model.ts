@@ -51,9 +51,13 @@ function pack<T>(items: { item: T; span: Span }[], days: string[]): (Piece & { i
     });
 }
 
+/** What waits for the person who looks comes first, then what waits for others, then what runs. */
+const urgency = (issue: Issue) =>
+  issue.waits_for_you ? 0 : issue.waits_for ? 1 : issue.run_started_at ? 2 : 3;
+
 /**
- * The issues of one week in rows: earlier first, then longer. The one given as `top` comes before all
- * others.
+ * The issues of one week in rows: earlier first, then longer, and on the same days the most urgent,
+ * so that it is not among those that do not fit. The one given as `top` comes before all others.
  */
 export function weekBars(issues: Issue[], days: string[], top?: string): Bar[] {
   const spans = issues.flatMap((issue) => {
@@ -65,6 +69,7 @@ export function weekBars(issues: Issue[], days: string[], top?: string): Bar[] {
       Number(b.item.id === top) - Number(a.item.id === top) ||
       a.span[0].localeCompare(b.span[0]) ||
       b.span[1].localeCompare(a.span[1]) ||
+      urgency(a.item) - urgency(b.item) ||
       a.item.number - b.item.number,
   );
   return pack(spans, days).map(({ item: issue, ...piece }) => ({ issue, ...piece }));
