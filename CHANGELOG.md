@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-23
+
 ### Added
 
 - Activity has a summary: what waits for review, what is stuck and why, what was finished and what is new, for each project, since your
@@ -392,6 +394,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.6.0]: https://github.com/emresimseeek/kura/releases/tag/v1.6.0
 [1.5.0]: https://github.com/emresimseeek/kura/releases/tag/v1.5.0
 [1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0
 [1.3.0]: https://github.com/emresimseeek/kura/releases/tag/v1.3.0

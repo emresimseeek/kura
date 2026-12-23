@@ -5,7 +5,7 @@ name: kura
 services:
   kura:
     # To update, set KURA_VERSION in .env. See docs/install.md.
-    image: ghcr.io/emresimseeek/kura:${KURA_VERSION:-1.5.0}
+    image: ghcr.io/emresimseeek/kura:${KURA_VERSION:-1.6.0}
     # To build from a source checkout instead, uncomment and run "docker compose build".
     # build: .
     restart: unless-stopped
