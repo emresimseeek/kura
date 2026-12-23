@@ -11,7 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { Archive, ChevronRight, ListX, type LucideIcon, PencilLine, Plus } from "lucide-react";
+import { Archive, ChevronRight, ListX, PencilLine, Plus } from "lucide-react";
 import { type ReactElement, useId, useRef, useState } from "react";
 import type { PageNode } from "@/api/types";
 import { useMovePage, usePages } from "@/api/wiki";
@@ -26,6 +26,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { missingName } from "@/features/standards";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { IconMark } from "./icon-mark";
+import { ImportDialog } from "./import-dialog";
 import {
   treeHeadClass,
   treeListClass,
@@ -66,6 +68,7 @@ export function PageTree({ currentId }: { currentId?: string }) {
   const [showArchived, setShowArchived] = useState(false);
   const [onlyIncomplete, setOnlyIncomplete] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const pages = usePages(wiki.spaceId, true);
   const move = useMovePage();
   const [target, setTarget] = useState<Target | null>(null);
@@ -128,9 +131,14 @@ export function PageTree({ currentId }: { currentId?: string }) {
               description={t("wiki.tree.emptyDescription")}
               action={
                 wiki.canWrite ? (
-                  <Button variant="outline" onClick={() => setCreating(true)}>
-                    {t("wiki.page.create")}
-                  </Button>
+                  <>
+                    <Button variant="outline" onClick={() => setCreating(true)}>
+                      {t("wiki.page.create")}
+                    </Button>
+                    <Button variant="outline" onClick={() => setImporting(true)}>
+                      {t("imports.title")}
+                    </Button>
+                  </>
                 ) : undefined
               }
             />
@@ -178,6 +186,10 @@ export function PageTree({ currentId }: { currentId?: string }) {
         </div>
       )}
       <NewPageDialog parentId={creating ? "" : null} onClose={() => setCreating(false)} />
+      <ImportDialog
+        spaces={importing ? [{ id: wiki.spaceId }] : null}
+        onClose={() => setImporting(false)}
+      />
     </div>
   );
 }
@@ -333,14 +345,4 @@ function FullName({ name, children }: { name: string; children: ReactElement }) 
 function IncompleteMark({ page }: { page: PageNode }) {
   const names = page.standard_missing.map((item) => missingName(item)).join(", ");
   return <IconMark icon={ListX} label={t("issues.mark.missing", { names })} />;
-}
-
-/** An icon only, because the row is narrow and the title needs the room. */
-function IconMark({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
-  return (
-    <span title={label} className="shrink-0 text-muted-foreground">
-      <Icon aria-hidden="true" className="size-3.5" />
-      <span className="sr-only">{label}</span>
-    </span>
-  );
 }

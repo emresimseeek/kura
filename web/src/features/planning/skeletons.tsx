@@ -9,6 +9,7 @@ import {
   Search,
   Settings2,
   Table2,
+  Upload,
 } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { limits } from "@/api/limits";
@@ -1200,6 +1201,14 @@ export function TransferSkeleton() {
               {t("planning.transfer.submit")}
             </Button>
           </div>
+        </Section>
+      )}
+      {canWrite && (
+        <Section title={t("imports.section")} description={t("imports.hint")}>
+          <Button variant="outline" inert>
+            <Upload aria-hidden="true" />
+            {t("imports.title")}
+          </Button>
         </Section>
       )}
     </div>

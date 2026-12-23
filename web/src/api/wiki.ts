@@ -20,6 +20,7 @@ import type {
   StoredFile,
   Template,
   TemplateInput,
+  WikiImport,
 } from "./types";
 
 export function spacesQuery(workspaceId: string) {
@@ -73,6 +74,29 @@ export function useCreatePage(spaceId: string) {
     mutationFn: (input: PageCreate) => api.post<Page>(`/spaces/${spaceId}/pages`, input),
     meta: { silent: true },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["pages"] }),
+  });
+}
+
+export interface ImportPages {
+  file: File;
+  /** The page below which the new ones come. */
+  parentId?: string;
+  /** The title of a new page that holds them. */
+  newPage?: string;
+}
+
+/** Makes pages from a ZIP of Markdown files. The preview is the same request, and nothing is kept. */
+export function useImportPages(spaceId: string, { preview }: { preview: boolean }) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ file, parentId, newPage }: ImportPages) =>
+      api.upload<WikiImport>(`/spaces/${spaceId}/import`, file, {
+        ...(parentId && { parent_id: parentId }),
+        ...(newPage && { new_page: newPage }),
+        ...(preview && { dry_run: "true" }),
+      }),
+    meta: { silent: true },
+    onSuccess: () => (preview ? undefined : refreshPages(queryClient)),
   });
 }
 

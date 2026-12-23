@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Download } from "lucide-react";
+import { Download, Upload } from "lucide-react";
 import { useId, useState } from "react";
 import { apiUrl } from "@/api/client";
 import { limits } from "@/api/limits";
@@ -13,6 +13,7 @@ import { ErrorState, FormError } from "@/components/error-state";
 import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { ImportDialog } from "@/features/wiki/import-dialog";
 import { t, translateDetail } from "@/i18n";
 import { formatBytes } from "@/lib/format";
 import { TransferSkeleton, transferFormats } from "./skeletons";
@@ -37,6 +38,7 @@ export function TransferPanel({ workspace, projectId }: TransferPanelProps) {
       <Export projects={projects.data} initial={projectId} />
       <WikiExport workspaceId={workspace.id} />
       <Import workspace={workspace} projects={projects.data} initial={projectId} />
+      <WikiImport workspace={workspace} projects={projects.data} initial={projectId} />
     </div>
   );
 }
@@ -172,6 +174,38 @@ function Import({
           {upload.data && <Result result={upload.data} workspace={workspace} projects={projects} />}
         </div>
       </form>
+    </Section>
+  );
+}
+
+/** For the wikis that the person can write to. */
+function WikiImport({
+  workspace,
+  projects,
+  initial,
+}: {
+  workspace: Workspace;
+  projects: Project[];
+  initial?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const { writeShared } = useWorkspaceAccess(workspace);
+  const writable = new Set(projects.filter(canWriteProject).map((project) => project.id));
+  const spaces = (useSpaces(workspace.id).data ?? []).filter((space) =>
+    space.project_id === null ? writeShared : writable.has(space.project_id),
+  );
+  if (spaces.length === 0) return null;
+  return (
+    <Section title={t("imports.section")} description={t("imports.hint")}>
+      <Button variant="outline" onClick={() => setOpen(true)}>
+        <Upload aria-hidden="true" />
+        {t("imports.title")}
+      </Button>
+      <ImportDialog
+        spaces={open ? spaces : null}
+        initial={spaces.find((space) => initial && space.project_id === initial)?.id}
+        onClose={() => setOpen(false)}
+      />
     </Section>
   );
 }

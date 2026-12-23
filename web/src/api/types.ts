@@ -2038,6 +2038,50 @@ export interface ImportResult {
   failed: { row?: number; id?: string; detail: string }[];
 }
 
+/** What came, or in a dry run would come, from a ZIP of Markdown files. */
+export interface WikiImport {
+  /** In the order of the tree, each after the page above it. */
+  pages: ImportedPage[];
+  files: number;
+  /** The first new page. null in a dry run. */
+  page_id: string | null;
+  /** At most 1,000, like left_out. The counts are of all. */
+  missing: { path: string; target: string }[];
+  missing_count: number;
+  left_out: { path: string; reason: LeftOutReason }[];
+  left_out_count: number;
+  /** Links of the form [[Page]], which stay text. */
+  wiki_links: number;
+  /** Pages with settings on top of which something is not taken. */
+  settings: number;
+  /** Pages that somebody confirmed where they come from. */
+  confirmed: number;
+}
+
+export interface ImportedPage {
+  path: string;
+  /** The path of the page above. */
+  parent: string | null;
+  title: string;
+  icon: string;
+  state: PageState;
+  archived: boolean;
+  page_id: string | null;
+}
+
+export type LeftOutReason =
+  | "unused"
+  | "hidden"
+  | "too_large"
+  | "not_text"
+  | "name"
+  | "encoding"
+  | "deep"
+  | "twice"
+  | "link"
+  | "encrypted"
+  | "broken";
+
 // Public projects, readable without a session
 
 export interface PublicProject {

@@ -167,6 +167,15 @@ export const details: Record<string, string> = {
   "This export was made by another version of Kura":
     "Bu export başka bir Kura sürümüyle oluşturulmuş",
   "The file has too many records": "Dosyada çok fazla kayıt var",
+  "The file is not a ZIP file": "Bu dosya bir ZIP dosyası değil",
+  "The ZIP can have 10,000 entries": "ZIP'te en fazla 10.000 dosya ve klasör olabilir",
+  "The ZIP has no Markdown files that can be imported":
+    "ZIP'te içe aktarılabilecek Markdown dosyası yok",
+  "An import can have 5,000 pages": "Bir import'ta en fazla 5.000 sayfa olabilir",
+  "The texts of all pages can have 64 MB together":
+    "Tüm sayfaların metinleri birlikte en fazla 64 MB olabilir",
+  "The files in the ZIP can have 1 GB together when unpacked":
+    "ZIP'teki dosyalar açıldığında birlikte en fazla 1 GB olabilir",
   "The file lists something twice that must be unique":
     "Dosyada tek olması gereken bir şey iki kez var",
   "The file must be UTF-8 text": "Dosya UTF-8 metin olmalı",

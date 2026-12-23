@@ -247,6 +247,33 @@ test("nests, moves, trashes and restores pages", async ({ page, api }) => {
   await expect(row("Guide")).toBeVisible();
 });
 
+test("takes a ZIP through the preview into the tree", async ({ page, api }) => {
+  const from = await api.createProject();
+  const guide = await createPage(api, from, "Guide");
+  const setup = await createPage(api, from, "Setup", { parent_id: guide.id, body: "Boil water." });
+  await createPage(api, from, "Notes", { body: `See [the setup](/p/${setup.id}).` });
+  const zip = await page.request.get(`/api/v1/spaces/${from.space_id}/export`);
+
+  const project = await api.createProject();
+  await page.goto(addressOf(project));
+  await tree(page).getByRole("button", { name: "Import Markdown" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import Markdown" });
+  await dialog
+    .getByLabel("ZIP file")
+    .setInputFiles({ name: "docs.zip", mimeType: "application/zip", buffer: await zip.body() });
+  await dialog.getByRole("button", { name: "Preview" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("3 pages");
+  await expect(dialog.getByRole("navigation").getByText("Setup")).toBeVisible();
+  expect(await api.get(`/spaces/${project.space_id}/pages`)).toEqual([]);
+
+  await dialog.getByRole("button", { name: "Import 3 pages" }).click();
+  await expect(page.getByText("3 pages imported")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Guide");
+  await tree(page).getByRole("link", { name: "Notes" }).click();
+  await textOf(page).getByRole("link", { name: "the setup" }).click();
+  await expect(textOf(page)).toHaveText("Boil water.");
+});
+
 test("gives the list of pages as much room as was dragged", async ({ page, api }) => {
   const project = await api.createProject();
   const wikiPage = await createPage(api, project, "Full comparison of flat and conical burrs");
