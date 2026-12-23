@@ -238,7 +238,8 @@ type SearchHit struct {
 	TitleParts []TextPart `db:"-" json:"title_parts,omitempty"`
 	// Passage is the sentence of the text that was found.
 	Passage []TextPart `db:"-" json:"passage,omitempty"`
-	// Confirmed and ReplacedBy are those of a page. Replaced ones come after all others.
+	// State, Confirmed and ReplacedBy are those of a page. Replaced ones come after all others.
+	State      string        `db:"-" json:"state,omitempty" enum:"draft,published"`
 	Confirmed  *Confirmation `db:"-" json:"confirmed,omitempty"`
 	ReplacedBy *Replacement  `db:"-" json:"replaced_by,omitempty"`
 }
@@ -352,7 +353,7 @@ func (s *Service) Search(ctx context.Context, a Actor, workspaceID string, in Se
 	return out, showFound(ctx, q, out[byKey:], store.SearchWords(in.Q))
 }
 
-// showStates adds to the pages among the hits whether they are confirmed or replaced.
+// showStates adds to the pages among the hits whether they are drafts, confirmed or replaced.
 func (s *Service) showStates(ctx context.Context, q *store.Q, a Actor, hits []SearchHit) error {
 	at := map[string]*SearchHit{}
 	for i, h := range hits {
@@ -371,7 +372,8 @@ func (s *Service) showStates(ctx context.Context, q *store.Q, a Actor, hits []Se
 		return err
 	}
 	for _, p := range pages {
-		at[p.ID].Confirmed, at[p.ID].ReplacedBy = p.Confirmed, p.ReplacedBy
+		h := at[p.ID]
+		h.State, h.Confirmed, h.ReplacedBy = p.State, p.Confirmed, p.ReplacedBy
 	}
 	return nil
 }

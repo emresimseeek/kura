@@ -1581,6 +1581,7 @@ export interface SearchResult {
   /** The sentence of the text that was found. */
   passage?: TextPart[];
   /** Only of a page. */
+  state?: PageNode["state"];
   confirmed?: Confirmation;
   replaced_by?: Replacement;
 }

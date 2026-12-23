@@ -134,6 +134,13 @@ func TestReplacePage(t *testing.T) {
 			t.Errorf("found %q", got)
 		}
 
+		// Whoever looks for the page to read instead must see which ones are drafts.
+		for _, h := range must(e.Search(ctx, member, e.ws.ID, SearchInput{Q: "release", Kind: "page"}))(t) {
+			if want := map[bool]string{true: "draft", false: "published"}[h.ID == draft]; h.State != want {
+				t.Errorf("%q is found as %q, want %q", h.Title, h.State, want)
+			}
+		}
+
 		e.ok(e.DeletePage(ctx, e.owner, next, false))
 		if got := is(member, old); got != "" {
 			t.Errorf("replaced by %q, which is in the trash", got)

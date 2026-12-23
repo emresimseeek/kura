@@ -53,14 +53,13 @@ function Pages({ page, onClose }: { page: PageNode; onClose: () => void }) {
   // Those of this wiki are likely, so they are there before anything is typed.
   const own = usePages(page.space_id);
   const search = useSearchResults(wiki.workspaceId, { q, kind: "page" });
-  const drafts = new Set(own.data?.filter((item) => item.state === "draft").map(({ id }) => id));
   const icons = new Map(own.data?.map((item) => [item.id, item.icon]));
 
   const source = q ? search : own;
-  const listed: { id: string; title: string }[] = q
+  const listed: (Pick<PageNode, "id" | "title"> & Partial<Pick<PageNode, "state">>)[] = q
     ? (search.data ?? [])
     : flatten(buildTree(own.data ?? [])).map((item) => item.page);
-  const offered = listed.filter((item) => item.id !== page.id && !drafts.has(item.id));
+  const offered = listed.filter((item) => item.id !== page.id && item.state !== "draft");
   const withNone = !q && page.replaced_by !== null;
   const active = useActiveItem([...(withNone ? [none] : []), ...offered.map(({ id }) => id)]);
 

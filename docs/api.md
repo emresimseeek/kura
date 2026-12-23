@@ -1399,7 +1399,7 @@ Template = {id, workspace_id, project_id, name, icon, body, sections: {heading, 
 
 | Method and path | Answer |
 |---|---|
-| GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], confirmed?: Confirmation, replaced_by?: Replacement}]` |
+| GET `/workspaces/{id}/search?q=&project_id=&kind=` | `[{kind: "issue"\|"page"\|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[], state?: "draft"\|"published", confirmed?: Confirmation, replaced_by?: Replacement}]` |
 | GET `/me/notifications?unread=&workspace_id=&kind=&before=&limit=` | `{unread, items: [{id, event: Event, actor: Person\|null, title, key?, read_at, created_at, details?, note?, status_id?}]}` |
 | POST `/me/notifications/read` | body `{ids}` or `{all: true}`, with `read: false` to mark as unread; 204 |
 | DELETE `/me/notifications?ids=&read=&all=` | the given ones, those already read (`read=true`) or all (`all=true`); 204 |
@@ -1419,7 +1419,7 @@ A search hit says where its words stand. `title_parts` is the title in parts, wh
 160 characters, without the signs of Markdown and with `…` where it was cut. A word that is only in what is not
 shown, such as the address of a link, gives the sentence as it was written, signs included. Put the `text` of all
 parts together to get the whole. It is what people wrote, so show it as text and never as HTML.
-`confirmed` and `replaced_by` are those of a page, and replaced pages come after all other hits.
+`state`, `confirmed` and `replaced_by` are those of a page, and replaced pages come after all other hits.
 There is no `passage` when the title says it all, or when the issue was found by its key. The title
 of a comment is that of its issue or page and has no parts.
 
