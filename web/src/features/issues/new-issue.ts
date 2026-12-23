@@ -1,5 +1,9 @@
 import { useEffect } from "react";
-import type { Issue } from "@/api/types";
+import type { Issue, Priority } from "@/api/types";
+import { persisted } from "@/lib/persisted";
+
+/** The project of the issue that was created last. */
+export const lastProject = persisted("new-issue-project", "");
 
 export interface NewIssueOptions {
   /** Without it the person picks a project. */
@@ -17,6 +21,13 @@ export interface NewIssueOptions {
   /** YYYY-MM-DD, such as the day of the calendar that was clicked. */
   startDate?: string;
   dueDate?: string;
+  priority?: Priority;
+  labelIds?: string[];
+  templateId?: string;
+  /** Filled from an address. A draft that waits stays apart from it, also without a title or text. */
+  fromLink?: boolean;
+  /** What of that address was left out or cut, as sentences. */
+  notes?: string[];
 }
 
 export interface NewIssueRequest {

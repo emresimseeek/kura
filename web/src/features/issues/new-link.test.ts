@@ -9,9 +9,18 @@ describe("parseNewIssueLink", () => {
     });
   });
 
-  it("leaves out what is empty, twice or unknown", () => {
-    const link = parseNewIssueLink({ title: " ", labels: ["a", "b"], redirect: "/settings" });
+  it("leaves out what is empty or unknown", () => {
+    const link = parseNewIssueLink({ title: " ", type: null, redirect: "/settings" });
     expect(Object.values(link).filter((value) => value !== undefined)).toEqual([]);
     expect(link).not.toHaveProperty("redirect");
+  });
+
+  it("takes the first of a name that stands there twice, and all labels", () => {
+    const link = parseNewIssueLink({ title: ["", "One", "Two"], labels: ["bug", 7] });
+    expect(link).toMatchObject({ title: "One", labels: "bug,7" });
+  });
+
+  it("gives a text back that the router read as JSON", () => {
+    expect(parseNewIssueLink({ description: { a: 1 } }).description).toBe('{"a":1}');
   });
 });

@@ -342,4 +342,11 @@ export const details: Record<string, string> = {
     "Yeni metinde kapanmamış bir kod bloğu ya da bölümden sonrasını değiştirecek HTML var. Hiçbir şey değiştirilmedi",
   "The entries of a plan can have at most {n} blocked_by together":
     "Bir planın girdilerinde toplam en fazla {n} blocked_by olabilir",
+  "Template name": "Şablonun adı",
+  "A project can have {x} issue templates": "Bir projede en fazla {x} issue şablonu olabilir",
+  "The default template cannot have sub-issues. Choose another name":
+    "Varsayılan şablonun alt issue'su olamaz. Başka bir ad seç",
+  "The default template cannot have sub-issues": "Varsayılan şablonun alt issue'su olamaz",
+  "A template can have {x} sub-issues": "Bir şablonda en fazla {x} alt issue olabilir",
+  "The project has no issue template {x}": "Projede {x} adlı bir issue şablonu yok",
 };

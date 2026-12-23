@@ -1,0 +1,132 @@
+import type { Label, Member } from "@/api/types";
+import { makeIssueTemplate, makeProjectDetail, makeUser } from "@/test/fixtures";
+import { fillFromLink, type LinkPlace } from "./new-issue-from-link";
+import type { NewIssueLink } from "./new-link";
+
+const member = (
+  id: string,
+  name: string,
+  values: Partial<Member> = {},
+  owner?: string,
+): Member => ({
+  user: { ...makeUser({ id, name, owner_id: owner ?? null }), paused_at: null },
+  role: "member",
+  limited: false,
+  project_ids: [],
+  joined_at: 1,
+  ...values,
+});
+const label = (id: string, name: string) => ({ id, name, color: "gray" }) as Label;
+
+const project = makeProjectDetail();
+const place: LinkPlace = {
+  project,
+  unknownProject: false,
+  labels: [label("l1", "bug"), label("l2", "Işık")],
+  members: [
+    member("u1", "Ada"),
+    member("u2", "Deniz"),
+    member("u3", "Deniz"),
+    member("u4", "Guest", { limited: true }),
+    member("a1", "Helper", {}, "u4"),
+  ],
+  templates: [makeIssueTemplate()],
+  me: "u1",
+};
+const fill = (link: NewIssueLink, values: Partial<LinkPlace> = {}) =>
+  fillFromLink(link, { ...place, ...values });
+
+describe("fillFromLink", () => {
+  it("finds everything by name, without case and accents", () => {
+    expect(
+      fill({
+        title: "Login\n fails",
+        description: "On Friday",
+        type: "task",
+        status: "IN PROGRESS",
+        priority: "High",
+        template: "bug report",
+        assignee: "me",
+        labels: "BUG, isik, bug",
+        start: "2030-01-07",
+        due: "2030-01-08",
+      }),
+    ).toEqual({
+      fromLink: true,
+      projectId: project.id,
+      title: "Login fails",
+      description: "On Friday",
+      typeId: "type-task",
+      statusId: project.statuses[2]?.id,
+      priority: "high",
+      templateId: "template-1",
+      assigneeId: "u1",
+      labelIds: ["l1", "l2"],
+      startDate: "2030-01-07",
+      dueDate: "2030-01-08",
+      notes: [],
+    });
+  });
+
+  it("finds by ID as well", () => {
+    expect(fill({ assignee: "U2", labels: "l2" })).toMatchObject({
+      assigneeId: "u2",
+      labelIds: ["l2"],
+      notes: [],
+    });
+  });
+
+  it("leaves out what is unknown and names it in one line", () => {
+    const options = fill(
+      { project: "NOPE", type: "Idea", priority: "huge", labels: "bug,bgu", due: "2030-02-30" },
+      { unknownProject: true },
+    );
+    expect(options).toMatchObject({ labelIds: ["l1"], typeId: undefined, dueDate: undefined });
+    expect(options.notes).toEqual([
+      "Left out: project NOPE, type Idea, priority huge, label bgu, due date 2030-02-30",
+    ]);
+  });
+
+  it("leaves out a name that two people share, and people without access", () => {
+    expect(fill({ assignee: "Deniz" }).notes).toEqual(["Left out: assignee Deniz"]);
+    expect(fill({ assignee: "Guest" }).notes).toEqual(["Left out: assignee Guest"]);
+    // An agent reaches no further than the person it belongs to.
+    expect(fill({ assignee: "Helper" }).notes).toEqual(["Left out: assignee Helper"]);
+    const closed = makeProjectDetail({
+      visibility: "private",
+      members: [{ user_id: "u2", role: "member" }],
+    });
+    expect(fill({ assignee: "me" }, { project: closed }).assigneeId).toBeUndefined();
+    expect(fill({ assignee: "u2" }, { project: closed }).assigneeId).toBe("u2");
+  });
+
+  it("cuts what is too long between characters, and says so", () => {
+    const options = fill({ title: "🙂".repeat(301), description: "x".repeat(8001) });
+    expect(options.title).toBe("🙂".repeat(300));
+    expect(options.description).toHaveLength(8000);
+    expect(options.notes).toEqual([
+      "The title was cut after 300 characters.",
+      "The description was cut after 8,000 characters.",
+    ]);
+  });
+
+  it("puts the address below the text, once, and only one of the web", () => {
+    const link = "https://example.com/a?b=1";
+    expect(fill({ link }).description).toBe(link);
+    expect(fill({ description: "See", link }).description).toBe(`See\n\n${link}`);
+    expect(fill({ description: `See ${link}`, link }).description).toBe(`See ${link}`);
+    const other = fill({ link: "javascript:alert(1)" });
+    expect(other.description).toBeUndefined();
+    expect(other.notes).toEqual(["Left out: link javascript:alert(1)"]);
+  });
+
+  it("leaves out a start after the end", () => {
+    const options = fill({ start: "2030-01-09", due: "2030-01-08" });
+    expect(options).toMatchObject({ startDate: undefined, dueDate: "2030-01-08" });
+  });
+
+  it("is empty without anything, and still says that it comes from a link", () => {
+    const options = fill({});
+    expect(options).toMatchObject({ fromLink: true, title: undefined, notes: [] });
+  });
+});

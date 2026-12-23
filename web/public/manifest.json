@@ -2,6 +2,11 @@
   "name": "Kura",
   "short_name": "Kura",
   "start_url": "/",
+  "share_target": {
+    "action": "/new",
+    "method": "GET",
+    "params": { "title": "title", "text": "description", "url": "link" }
+  },
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#ffffff",

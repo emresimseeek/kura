@@ -12,6 +12,7 @@ import {
 import type { Issue } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { RemindDialog } from "@/features/planning/remind";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { reportFailed, trashToast, useTrashIssues } from "../bulk-result";
@@ -22,12 +23,13 @@ import { followIssue } from "./current";
 import { type ChangeAction, sharedProject } from "./list";
 import { findProject } from "./projects";
 import type { Place } from "./request";
+import { TemplateForm } from "./template-form";
 import { TransferForm } from "./transfer-form";
 
 /** An action that asks for something first. */
 export interface IssueTask {
-  action: ChangeAction | "duplicateOf" | "transfer" | "trash";
-  /** Only issues that the person can change. */
+  action: ChangeAction | "duplicateOf" | "remind" | "template" | "transfer" | "trash";
+  /** Only issues that the person can change, but for a reminder. */
   issues: Issue[];
   at: Place;
 }
@@ -49,6 +51,18 @@ export default function IssueTaskView({
   if (!first) return null;
   if (action === "trash") {
     return <TrashDialog issues={issues} onDone={onDone} onTrashed={onTrashed} />;
+  }
+  if (action === "remind") {
+    return <RemindDialog open onOpenChange={onDone} about={{ kind: "issue", id: first.id }} />;
+  }
+  if (action === "template") {
+    return (
+      <Dialog open onOpenChange={onDone}>
+        <DialogContent>
+          <TemplateForm issue={first} onDone={onDone} />
+        </DialogContent>
+      </Dialog>
+    );
   }
   if (action === "transfer") {
     return (

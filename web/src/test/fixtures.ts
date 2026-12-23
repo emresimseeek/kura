@@ -3,6 +3,7 @@ import type {
   Instance,
   Issue,
   IssueDetail,
+  IssueTemplate,
   Project,
   ProjectDetail,
   Status,
@@ -151,6 +152,29 @@ export function makeProjectDetail(values: Partial<ProjectDetail> = {}): ProjectD
     members: [],
     space_id: "space-1",
     required_fields: {},
+    ...values,
+  };
+}
+
+export function makeIssueTemplate(values: Partial<IssueTemplate> = {}): IssueTemplate {
+  return {
+    id: "template-1",
+    project_id: "project-1",
+    name: "Bug report",
+    title: "Something is broken",
+    description: "What happened, and where?",
+    type_id: "type-task",
+    priority: "none",
+    assignee_id: null,
+    estimate: null,
+    label_ids: [],
+    fields: {},
+    sub_issues: [],
+    left_out: [],
+    is_default: false,
+    created_by: "user-1",
+    created_at: 1,
+    updated_at: 1,
     ...values,
   };
 }

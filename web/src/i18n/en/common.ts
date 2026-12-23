@@ -267,6 +267,8 @@ export const common = {
   "comments.delete": "Delete comment",
   "comments.deleteDescription": "This cannot be undone. Replies stay.",
   "project.copyFrom": "Copy settings from",
+  "project.copyHint":
+    "Copies statuses, types, fields, standards, templates, the text for agents and the switches, but no issues, pages, members or sprints. After that each project goes its own way.",
   "project.finishedRecently": "Finished, 4 weeks",
   "project.inFourWeeks": "{count} in 4 weeks",
 } as const;

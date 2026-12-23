@@ -1,8 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { limits, projectKeyPattern } from "@/api/limits";
-import { useCreateProject } from "@/api/projects";
+import { useCreateProject, useProjects } from "@/api/projects";
 import { useCreateWorkspace } from "@/api/workspaces";
+import { LabeledChoice } from "@/components/choice";
 import { FormError } from "@/components/error-state";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
@@ -99,15 +100,17 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate();
   const workspace = useWorkspace();
   const create = useCreateProject(workspace.id);
+  const projects = useProjects(workspace.id).data ?? [];
   const form = useForm({
-    defaultValues: { name: "", key: "" },
+    defaultValues: { name: "", key: "", source: "" },
   });
 
-  const submit = form.handleSubmit(async ({ name, key }) => {
+  const submit = form.handleSubmit(async ({ name, key, source }) => {
     try {
       const project = await create.mutateAsync({
         name: name.trim(),
         key: key.trim().toUpperCase() || undefined,
+        copy_from: source || undefined,
       });
       onDone();
       await navigate({
@@ -143,6 +146,30 @@ function ProjectForm({ onDone }: { onDone: () => void }) {
             validate: (key) => isKey(key.trim().toUpperCase()) || t("common.project.keyInvalid"),
           })}
         />
+        {projects.length > 0 && (
+          <Controller
+            name="source"
+            control={form.control}
+            render={({ field }) => (
+              <div className="grid gap-2">
+                <LabeledChoice
+                  label={t("common.project.copyFrom")}
+                  value={field.value}
+                  onChange={field.onChange}
+                  options={[
+                    { value: "", label: t("common.none") },
+                    ...projects.map((project) => ({ value: project.id, label: project.name })),
+                  ]}
+                />
+                {field.value && (
+                  <p role="status" className="text-muted-foreground">
+                    {t("common.project.copyHint")}
+                  </p>
+                )}
+              </div>
+            )}
+          />
+        )}
       </DialogBody>
       <FormError error={create.error} messages={{ exists: t("common.project.keyTaken") }} />
       <DialogFooter>

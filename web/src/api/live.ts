@@ -52,6 +52,8 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     case "template.updated":
       // The template decides which of its pages are incomplete.
       return [keys.templates(workspace), ["pages"], ["page"]];
+    case "issue_template.updated":
+      return project ? [keys.issueTemplates(project)] : [];
     case "git.updated":
       // An account, a connected repository, or what was read from it.
       return project

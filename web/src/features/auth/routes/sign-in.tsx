@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { startSession } from "@/api/account";
 import { ApiError, api, isApiError } from "@/api/client";
@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { rules, submitShown } from "../fields";
 import { ProviderButtons } from "../providers";
+import { keepReturnPath } from "../return-path";
 import { AuthShell, linkClass } from "../shell";
 
 export default function SignInRoute() {
@@ -27,6 +28,9 @@ export default function SignInRoute() {
   const form = useForm({ defaultValues: { email: "", password: "", code: "" } });
   const { errors } = form.formState;
   const rule = rules();
+
+  // One from an earlier try that was given up.
+  useEffect(() => keepReturnPath(undefined), []);
 
   const submit = submitShown(form, async ({ email, password, code }) => {
     try {

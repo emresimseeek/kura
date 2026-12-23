@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   Archive,
   ArchiveRestore,
   ArrowRightLeft,
@@ -11,6 +12,7 @@ import {
   GitBranch,
   Hash,
   IterationCw,
+  LayoutTemplate,
   Link2,
   type LucideIcon,
   SignalHigh,
@@ -32,6 +34,8 @@ export type IssueActionId =
   | CopyAction
   | "duplicate"
   | "duplicateOf"
+  | "remind"
+  | "template"
   | "transfer"
   | "archive"
   | "unarchive"
@@ -94,7 +98,14 @@ export function issueActions(issues: Issue[], find: FindProject): IssueAction[][
     },
     single && { id: "duplicateOf", label: t("issues.action.duplicateOf"), icon: CopyCheck },
   ];
-  const copy: (IssueAction | false)[] = [
+  // Changes nothing for others, so readers have it too.
+  const own: (IssueAction | false)[] = [
+    single &&
+      issues[0]?.deleted_at === null && {
+        id: "remind",
+        label: t("planning.remind.open"),
+        icon: AlarmClock,
+      },
     { id: "copyLink", label: t("issues.action.copyLink"), icon: Link2 },
     { id: "copyKey", label: t("issues.action.copyKey"), icon: Hash },
     { id: "copyTitle", label: t("issues.action.copyTitle"), icon: Type },
@@ -103,13 +114,14 @@ export function issueActions(issues: Issue[], find: FindProject): IssueAction[][
   ];
   const whole: (IssueAction | false)[] = [
     single && { id: "duplicate", label: t("extras.duplicate.action"), icon: Copy },
+    single && { id: "template", label: t("issues.template.save"), icon: LayoutTemplate },
     single && { id: "transfer", label: t("issues.action.transfer"), icon: ArrowRightLeft },
     archived
       ? { id: "unarchive", label: t("issues.action.unarchive"), icon: ArchiveRestore }
       : { id: "archive", label: t("issues.action.archive"), icon: Archive },
     { id: "trash", label: t("issues.action.trash"), icon: Trash2, destructive: true },
   ];
-  return (editable.length > 0 ? [change, copy, whole] : [copy]).map((group) =>
+  return (editable.length > 0 ? [change, own, whole] : [own]).map((group) =>
     group.filter((action) => action !== false && action !== undefined),
   );
 }

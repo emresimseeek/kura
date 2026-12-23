@@ -5,7 +5,7 @@ import { type ReactNode, useEffect } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
 import { limits } from "@/api/limits";
-import { canManageProject } from "@/api/projects";
+import { canManageProject, canWriteProject } from "@/api/projects";
 import type { ProjectDetail } from "@/api/types";
 import { canManageWorkspace, canWriteWorkspace, workspacesQuery } from "@/api/workspaces";
 import { Actions, Section } from "@/components/layout";
@@ -1064,9 +1064,11 @@ export function ProjectFieldsScreenSkeleton() {
 }
 
 export function ProjectIssueTemplatesScreenSkeleton() {
+  const project = useKnownProject();
+  const writes = !project || canWriteProject(project);
   return (
     <SettingsPage title={t("settings.page.issueTemplates")}>
-      <RowsSkeleton icons={1} />
+      <RowsSkeleton picture="size-4" icons={writes ? 1 : 0} />
     </SettingsPage>
   );
 }

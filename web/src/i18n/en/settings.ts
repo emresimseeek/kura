@@ -637,6 +637,8 @@ export const settings = {
   "audit.detail.kind": "Kind",
   "page.issueTemplates": "Issue templates",
   "issueTemplates.empty": "No templates yet. “Save as template” in the menu of an issue makes one.",
+  "issueTemplates.taken": "Another template has this name. Choose a different one.",
+  "issueTemplates.deleteHint": "Issues that were made from it stay as they are.",
   "issueTemplates.default": "Default",
   "issueTemplates.makeDefault": "Make default",
   "issueTemplates.noDefault": "No longer the default",

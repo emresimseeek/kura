@@ -52,6 +52,39 @@ describe("guards", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme/inbox"));
   });
 
+  it("lead where someone wanted to go after a provider, and only once", async () => {
+    mockApi({
+      "GET /instance": { ...instance, providers: ["github"] },
+      "GET /me": problem(401, "unauthenticated"),
+    });
+    const guest = renderApp("/sign-in?redirect=%2Fw%2Facme%2Finbox");
+    const button = await screen.findByRole("link", { name: /GitHub/ });
+    // The browser would leave the page here.
+    button.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.click(button);
+    guest.unmount();
+
+    mockApi(signedIn);
+    const back = renderApp("/");
+    await waitFor(() => expect(back.router.state.location.pathname).toBe("/w/acme/inbox"));
+    back.unmount();
+    const { router } = renderApp("/");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme"));
+  });
+
+  it("forget that place when the sign-in begins anew, and never leave the site for it", async () => {
+    sessionStorage.setItem("kura.return-path", "//evil.example.com");
+    mockApi(signedIn);
+    const { router, unmount } = renderApp("/");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme"));
+    unmount();
+    sessionStorage.setItem("kura.return-path", "/w/acme/inbox");
+    mockApi({ "GET /instance": instance, "GET /me": problem(401, "unauthenticated") });
+    renderApp("/sign-in");
+    await screen.findByRole("heading", { name: "Sign in" });
+    expect(sessionStorage).toHaveLength(0);
+  });
+
   it("return to sign-in when the session ends", async () => {
     const calls = mockApi(signedIn);
     const { router, queryClient } = renderApp("/w/acme/inbox");

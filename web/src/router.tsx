@@ -22,6 +22,7 @@ import { workspacesQuery } from "@/api/workspaces";
 import { isOwnPath } from "@/components/editor/references";
 import { ErrorState } from "@/components/error-state";
 import { retryFailed } from "@/components/part-boundary";
+import { takeReturnPath } from "@/features/auth/return-path";
 import {
   ForgotPasswordScreenSkeleton,
   InviteScreenSkeleton,
@@ -307,6 +308,9 @@ const startRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/",
   beforeLoad: async ({ context }) => {
+    // Back from a provider, which knows only this page.
+    const wanted = safePath(takeReturnPath());
+    if (wanted) throw redirect({ href: wanted });
     const workspaces = await atHand(context.queryClient, workspacesQuery);
     const last = workspaces.find((workspace) => workspace.slug === lastWorkspace.get());
     const workspace = last ?? workspaces[0];

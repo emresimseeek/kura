@@ -631,6 +631,8 @@ export const settings: Translation<typeof english> = {
   "page.issueTemplates": "Issue şablonları",
   "issueTemplates.empty":
     "Henüz şablon yok. Bir issue'nun menüsündeki “Şablon olarak kaydet” bir tane oluşturur.",
+  "issueTemplates.taken": "Bu adda başka bir şablon var. Farklı bir ad seç.",
+  "issueTemplates.deleteHint": "Ondan oluşturulan issue'lar olduğu gibi kalır.",
   "issueTemplates.default": "Varsayılan",
   "issueTemplates.makeDefault": "Varsayılan yap",
   "issueTemplates.noDefault": "Varsayılan olmaktan çıkar",

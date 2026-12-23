@@ -16,6 +16,12 @@ describe("reconnectDelay", () => {
 });
 
 describe("staleKeys", () => {
+  it("loads only the issue templates of the project after one of them changed", () => {
+    expect(
+      staleKeys({ kind: "issue_template.updated", workspace_id: "w", project_id: "p" }),
+    ).toEqual([keys.issueTemplates("p")]);
+  });
+
   it("covers what waits from GitHub when a repository was read", () => {
     const stale = staleKeys({ kind: "repository.read", workspace_id: "w", project_id: "p" });
     expect(stale).toContainEqual(["github-box", "p"]);

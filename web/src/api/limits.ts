@@ -7,6 +7,8 @@ export const limits = {
   keyName: 60,
   selectOption: 100,
   title: 300,
+  /** The text that an address gives to a new issue, in characters. */
+  linkText: 8_000,
   /** Description, body and comment, in bytes. Compare with byteLength(text). */
   textBytes: 500_000,
   /** A whole JSON request, in bytes. */

@@ -2,6 +2,7 @@ import { type FormEvent, type ReactNode, useId, useMemo, useRef, useState } from
 import { toast } from "sonner";
 import { isApiError } from "@/api/client";
 import { useDraftUpload } from "@/api/issue-extras";
+import { useIssueTemplates } from "@/api/issue-templates";
 import { useCreateIssue, useIssue } from "@/api/issues";
 import { limits } from "@/api/limits";
 import { useSprints } from "@/api/planning";
@@ -11,6 +12,7 @@ import type {
   FieldValue,
   Issue,
   IssueCreate,
+  IssueTemplate,
   ProjectDetail,
   ProjectStandard,
   StandardField,
@@ -55,7 +57,9 @@ import { FieldInput } from "./detail/field-input";
 import { BoxedContext, calmFieldClass, Property, readNumber } from "./detail/parts";
 import { RepeatPicker, repeatText } from "./detail/repeat";
 import { useLookup } from "./lookup";
-import type { NewIssueOptions } from "./new-issue";
+import { lastProject, type NewIssueOptions } from "./new-issue";
+import { AlsoCreates, leftOutText, TemplatePicker } from "./new-issue-template";
+import { filledBy, firstTemplate, refill } from "./new-issue-values";
 import { openIssue } from "./open-issue";
 import { OptionPicker } from "./picker";
 import {
@@ -67,7 +71,7 @@ import {
   TypePicker,
 } from "./property-pickers";
 import { type CloseSimilar, SimilarIssues } from "./similar-issues";
-import { StandardOffer, useStartingText } from "./starting-text";
+import { TextOffer, useStartingText } from "./starting-text";
 import { whenOf } from "./when";
 import { WhenField } from "./when-field";
 
@@ -76,9 +80,6 @@ interface NewIssueDialogProps {
   /** The issue that was created last, or null. */
   onDone: (created: Issue | null) => void;
 }
-
-/** The project of the issue that was created last. */
-const lastProject = persisted("new-issue-project", "");
 
 /** Whether the form lists the fields that few issues need. */
 const moreFields = persisted("new-issue-more-fields", false);
@@ -92,14 +93,23 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
   const project = useProjectDetail(projectId);
   // While standards are on, the text starts with the one of the type, so the form waits for it.
   const standards = useProjectStandards(projectId);
+  // One of them can be the start of every new issue. The form works without them as well.
+  const templates = useIssueTemplates(projectId);
   // Choosing another project keeps the form and what is in it until that project is loaded.
-  const [shown, setShown] = useState<{ project: ProjectDetail; standards?: ProjectStandard[] }>();
+  const [shown, setShown] = useState<{
+    project: ProjectDetail;
+    standards?: ProjectStandard[];
+    templates?: IssueTemplate[];
+  }>();
   if (
     project.data &&
     !standards.isPending &&
-    (shown?.project !== project.data || shown.standards !== standards.data)
+    !templates.isPending &&
+    (shown?.project !== project.data ||
+      shown.standards !== standards.data ||
+      shown.templates !== templates.data)
   ) {
-    setShown({ project: project.data, standards: standards.data });
+    setShown({ project: project.data, standards: standards.data, templates: templates.data });
   }
   const asked = useMemo(
     () => (shown ? standardsForNew(shown.project, shown.standards) : []),
@@ -133,6 +143,7 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
             options={options}
             project={shown.project}
             standards={asked}
+            templates={shown.templates ?? noTemplates}
             loading={shown.project.id !== projectId}
             problem={problem}
             closeSimilar={closeSimilar}
@@ -178,34 +189,30 @@ export default function NewIssueDialog({ options, onDone }: NewIssueDialogProps)
   );
 }
 
-type Values = Omit<IssueCreate, "title" | "description" | "page_id" | "fields">;
+const noTemplates: IssueTemplate[] = [];
+
+type Values = Omit<IssueCreate, "title" | "description" | "page_id" | "fields" | "template">;
 
 interface Text {
   title: string;
   /** Left out for as long as it is only what the standard of the type gives. */
   description?: string;
   type_id?: string;
+  template_id?: string;
 }
 
 const emptyText: Text = { title: "" };
 
-function startValues(options: NewIssueOptions, project: ProjectDetail, typeId?: string): Values {
-  // Everything but the assignee belongs to one project.
+function startValues(options: NewIssueOptions, project: ProjectDetail): Values {
+  // Everything but the days belongs to one project.
   const here = !options.projectId || options.projectId === project.id;
-  const type =
-    project.types.find((item) => item.id === typeId) ??
-    project.types.find((item) => item.level === "standard");
   return {
-    type_id: type?.id,
     // Left out for as long as nobody chose one. The server decides then.
     status_id: project.statuses.find((item) => here && item.id === options.statusId)?.id,
-    priority: "none",
-    assignee_id: options.assigneeId,
     parent_id: here ? options.parentId : undefined,
     sprint_id: here ? options.sprintId : undefined,
     start_date: options.startDate,
     due_date: options.dueDate,
-    label_ids: [],
   };
 }
 
@@ -213,6 +220,7 @@ function NewIssueForm({
   options,
   project,
   standards,
+  templates,
   loading,
   problem,
   picker,
@@ -222,6 +230,7 @@ function NewIssueForm({
   options: NewIssueOptions;
   project: ProjectDetail;
   standards: ProjectStandard[];
+  templates: IssueTemplate[];
   /** Another project was chosen, which is not here yet. */
   loading: boolean;
   /** Why that project cannot be loaded. */
@@ -237,11 +246,12 @@ function NewIssueForm({
   const lookup = useLookup(workspace.id, projects);
   const moreId = useId();
   const form = useRef<HTMLFormElement>(null);
-  const title = useRef<HTMLInputElement>(null);
+  const titleField = useRef<HTMLInputElement>(null);
 
   // What someone typed survives closing the dialog. Given text does so once it was edited, unless
   // another text waits already.
-  const given = options.title !== undefined || options.description !== undefined;
+  const given =
+    options.fromLink || options.title !== undefined || options.description !== undefined;
   const [typed, setTyped, typedSent] = useDraft<Text>("new-issue");
   const [free] = useState(typed === null);
   const [own, setOwn] = useState<Text>({
@@ -250,11 +260,30 @@ function NewIssueForm({
   });
   const text = given ? own : (typed ?? emptyText);
 
-  const [chosen, setValues] = useState(() =>
-    startValues(options, project, options.typeId ?? (given ? undefined : typed?.type_id)),
+  /** The one that a form starts with that holds nothing of anybody yet. */
+  const startWith = () =>
+    text.title || text.description ? undefined : firstTemplate(options, project, templates);
+  // It stays as it was when it was chosen, also when it is replaced or deleted meanwhile.
+  const [template, setTemplate] = useState(() =>
+    options.templateId
+      ? firstTemplate(options, project, templates)
+      : given || !typed
+        ? startWith()
+        : templates.find((item) => item.id === typed.template_id),
   );
-  const [fields, setFields] = useState<Record<string, FieldValue>>({});
-  const [estimate, setEstimate] = useState("");
+  const current = templates.find((item) => item.id === template?.id);
+  /** What the form was filled with. What differs from it was changed by hand. */
+  const [filled, setFilled] = useState(() => filledBy(options, project, template));
+  const [chosen, setValues] = useState<Values>(() => {
+    const before = given ? undefined : typed?.type_id;
+    const kept = !options.typeId && project.types.find((type) => type.id === before)?.id;
+    const { estimate: _, fields: __, ...values } = filled;
+    return { ...startValues(options, project), ...values, type_id: kept || filled.type_id };
+  });
+  const [fields, setFields] = useState(filled.fields);
+  const [estimate, setEstimate] = useState(filled.estimate);
+  /** Someone removed the title that the template gave. */
+  const [titleCleared, setTitleCleared] = useState(false);
   const [valuesOf, setValuesOf] = useState(project.id);
   const [more, setMore] = useState(false);
   const [round, setRound] = useState(0);
@@ -264,23 +293,34 @@ function NewIssueForm({
   const beforeDone = useBeforeDone();
   // What had a value when the other fields were folded stays, also while it is emptied to be written anew.
   const [kept, setKept] = useState<ReadonlySet<StandardField>>(new Set());
-  let values = chosen;
-  if (valuesOf !== project.id) {
-    // Another project has other statuses, types and fields.
-    values = {
-      ...chosen,
-      ...startValues(options, project),
-      priority: chosen.priority,
-      assignee_id: chosen.assignee_id,
-      start_date: chosen.start_date,
-      due_date: chosen.due_date,
-      label_ids: chosen.label_ids,
-    };
-    setValuesOf(project.id);
-    setValues(values);
+  /** Fills the form anew and returns its values. What was changed by hand stays. */
+  const fill = (next: IssueTemplate | undefined, base: Values, from: NewIssueOptions): Values => {
+    const start = filledBy(from, project, next);
+    const { priority = "none", assignee_id, label_ids = [] } = base;
+    const now = { priority, assignee_id, label_ids, estimate, fields };
+    const { estimate: points, fields: own, ...values } = refill(now, filled, start);
+    setTemplate(next);
+    setFilled(start);
+    setEstimate(points);
+    setFields(own);
+    setTitleCleared(false);
     setAsked(false);
     beforeDone.clear();
-    setFields({});
+    return { ...base, ...values };
+  };
+  let values = chosen;
+  if (valuesOf !== project.id) {
+    // Another project has other statuses, types, fields and templates.
+    const { start_date, due_date } = chosen;
+    const base = { ...chosen, ...startValues(options, project), start_date, due_date };
+    values = fill(startWith(), base, { ...options, typeId: undefined });
+    setFields((now) =>
+      Object.fromEntries(
+        Object.entries(now).filter(([id]) => project.fields.some((field) => field.id === id)),
+      ),
+    );
+    setValuesOf(project.id);
+    setValues(values);
   }
   // A refusal is about what was sent.
   const settle = () => {
@@ -292,17 +332,30 @@ function NewIssueForm({
   };
   const setText = (change: Partial<Text>) => {
     settle();
-    const next = { ...text, type_id: values.type_id, ...change };
+    const next = { ...text, type_id: values.type_id, template_id: template?.id, ...change };
     if (given) setOwn(next);
     if (!given || free) setTyped(next.title || next.description ? next : null);
   };
   const body = useStartingText({
     standards,
     typeId: values.type_id,
+    template: template?.description,
     startedFor: given ? undefined : typed?.type_id,
     own: text.description || undefined,
     setOwn: (description, type_id) => setText({ description, type_id }),
   });
+  const title = text.title || (titleCleared ? "" : (template?.title ?? ""));
+  const chooseTemplate = (id: string) => {
+    if (id === (template?.id ?? "")) return;
+    const next = templates.find((item) => item.id === id);
+    // Without a template a type that was chosen by hand stays as well.
+    const byHand = !next && chosen.type_id !== filled.type_id;
+    const values = fill(next, chosen, byHand ? { ...options, typeId: chosen.type_id } : options);
+    setValues(values);
+    const { type_id } = values;
+    const description = body.changeTemplate(next?.description, type_id);
+    setText({ description, type_id, template_id: next?.id });
+  };
 
   const type = project.types.find((item) => item.id === values.type_id);
   const parent = useIssue(workspace.id, values.parent_id).data;
@@ -310,15 +363,17 @@ function NewIssueForm({
   const required = project.fields.filter((field) => field.required);
   const { standard } = body;
   const shownFields = project.fields.filter(
-    (field) => field.required || standard.fields.includes(`field:${field.id}`),
+    (field) =>
+      field.required ||
+      fields[field.id] !== undefined ||
+      standard.fields.includes(`field:${field.id}`),
   );
   const fieldValue = (id: string, fallback: FieldValue) => fields[id] ?? fallback;
   const missing = required.filter((field) => isEmpty(fieldValue(field.id, field.default_value)));
   const points = readNumber(estimate);
   const estimateInvalid = estimate.trim() !== "" && !(points >= 0);
   const needsParent = type?.level === "subtask" && !values.parent_id;
-  const ready =
-    text.title.trim() !== "" && missing.length === 0 && !needsParent && !estimateInvalid;
+  const ready = title.trim() !== "" && missing.length === 0 && !needsParent && !estimateInvalid;
 
   const gaps = [
     ...missingSections(body.text, standard.sections),
@@ -351,7 +406,7 @@ function NewIssueForm({
 
   const submit = (statusId = values.status_id) => {
     setTried(true);
-    if (!text.title.trim()) title.current?.focus();
+    if (!title.trim()) titleField.current?.focus();
     if (!ready || loading || create.isPending) return;
     // Only the backlog takes it as it is, and nothing incomplete goes to an agent.
     const waits = project.statuses.some(
@@ -368,23 +423,36 @@ function NewIssueForm({
         status_id: statusId,
         parent_id: type?.level === "epic" ? undefined : values.parent_id,
         projectId: project.id,
-        title: text.title.trim(),
+        title: title.trim(),
         description: body.written,
-        estimate: estimate.trim() ? points : undefined,
+        // What was emptied here must not come back from the template.
+        assignee_id: values.assignee_id ?? (current ? "" : undefined),
+        estimate: estimate.trim() ? points : current ? 0 : undefined,
         fields,
+        template: current?.id,
         page_id: options.pageId,
         done_reason: beforeDone.reason,
       },
       {
         onError: beforeDone.onError,
         onSuccess: (issue) => {
-          toast.success(t("issues.create.done", { key: issue.key }), {
+          const count = issue.sub_issues.length;
+          const done = count
+            ? t("issues.create.doneWith", { key: issue.key, count })
+            : t("issues.create.done", { key: issue.key });
+          // Said above already, unless it changed since.
+          const news = issue.left_out.filter(
+            (item) => !current?.left_out.some((known) => known.name === item.name),
+          );
+          toast.success(done, {
+            description: leftOutText(news),
             action: { label: t("issues.create.open"), onClick: () => openIssue(issue.key) },
           });
           // Text that was typed in the meantime is for the next one.
           if (given) setOwn((now) => (now === text ? emptyText : now));
           if (typed) typedSent(typed);
           body.startAgain();
+          setTitleCleared(false);
           setTried(false);
           setAsked(false);
           beforeDone.clear();
@@ -444,8 +512,18 @@ function NewIssueForm({
               </Button>
             }
           />
+          {(templates.length > 0 || template) && (
+            <TemplatePicker templates={templates} value={template} onChange={chooseTemplate} />
+          )}
         </div>
         {problem}
+        <Notes
+          lines={[
+            ...(options.notes ?? []),
+            leftOutText(template?.left_out ?? []),
+            template && !current && !loading ? t("issues.template.gone") : null,
+          ]}
+        />
         <div className="grid gap-1">
           <SimilarIssues
             key={round}
@@ -456,20 +534,23 @@ function NewIssueForm({
           >
             {(room) => (
               <Input
-                ref={title}
+                ref={titleField}
                 data-title
                 autoFocus
                 maxLength={limits.title}
                 aria-label={t("issues.field.title")}
                 placeholder={t("issues.field.title")}
-                aria-invalid={tried && !text.title.trim()}
-                value={text.title}
+                aria-invalid={tried && !title.trim()}
+                value={title}
                 className={cn("font-medium", room)}
-                onChange={(event) => setText({ title: event.target.value })}
+                onChange={(event) => {
+                  setTitleCleared(!event.target.value);
+                  setText({ title: event.target.value });
+                }}
               />
             )}
           </SimilarIssues>
-          {tried && !text.title.trim() && (
+          {tried && !title.trim() && (
             <p role="alert" className="text-destructive text-xs">
               {t("issues.draft.titleRequired")}
             </p>
@@ -484,7 +565,7 @@ function NewIssueForm({
           workspaceId={workspace.id}
           placeholder={t("issues.description.placeholder")}
         />
-        <StandardOffer body={body} typeName={type?.name ?? ""} />
+        <TextOffer body={body} typeName={type?.name ?? ""} />
         {(standard.fields.length > 0 || standard.sections.some((section) => section.required)) && (
           <Checklist
             showComplete
@@ -577,7 +658,7 @@ function NewIssueForm({
               />
             </Property>
           )}
-          {shows("estimate", estimate) && (
+          {(shows("estimate", estimate) || filled.estimate) && (
             <Property label={t("issues.field.estimate")} field="estimate">
               <Input
                 inputMode="decimal"
@@ -655,6 +736,7 @@ function NewIssueForm({
           <FormError error={create.error} />
         )}
       </DialogBody>
+      <AlsoCreates key={current?.id} titles={current?.sub_issues ?? []} />
       <div className="flex shrink-0 flex-wrap items-center gap-3">
         <div className="mr-auto flex items-center gap-2">
           <Checkbox
@@ -681,6 +763,21 @@ function NewIssueForm({
         </div>
       </div>
     </form>
+  );
+}
+
+/** What the form does not show, one quiet line for each. */
+function Notes({ lines }: { lines: (string | null)[] }) {
+  const shown = lines.filter(Boolean);
+  if (shown.length === 0) return null;
+  return (
+    <div role="status" className="text-muted-foreground">
+      {shown.map((line) => (
+        <p key={line} className="break-words">
+          {line}
+        </p>
+      ))}
+    </div>
   );
 }
 

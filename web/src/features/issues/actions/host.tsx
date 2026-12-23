@@ -15,6 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { RemindMenu } from "@/features/planning/remind";
 import { useWorkspace } from "@/features/shell";
 import { useShortcut } from "@/hooks/use-shortcut";
 import { t } from "@/i18n";
@@ -145,6 +146,13 @@ export function IssueActionHost() {
       }
     }
 
+    const ask = (action: IssueTask["action"], issues: Issue[]) => {
+      returnTo.current = document.activeElement;
+      setTask({ action, issues, at: at ?? placeFor(issues, action) });
+    };
+    // Readers are reminded as well.
+    if (action === "remind") return ask(action, [first]);
+
     const writable = writableIssues(issues, find);
     const [only] = writable;
     if (!only) return;
@@ -174,8 +182,7 @@ export function IssueActionHost() {
         for (const issue of writable) update.mutate({ id: issue.id, archived: false });
         return;
       default:
-        returnTo.current = document.activeElement;
-        setTask({ action, issues: writable, at: at ?? placeFor(writable, action) });
+        ask(action, writable);
     }
   };
 
@@ -336,9 +343,18 @@ function MenuItems({
       {groups.map((group, index) => (
         <Fragment key={group[0]?.id}>
           {index > 0 && <DropdownMenuSeparator />}
-          {group.map((action) => (
-            <ActionItem key={action.id} action={action} onSelect={() => onSelect(action.id)} />
-          ))}
+          {group.map((action) =>
+            action.id === "remind" && first ? (
+              // The usual days are one step away. Another day opens the same form as the command.
+              <RemindMenu
+                key={action.id}
+                about={{ kind: "issue", id: first.id }}
+                onOther={() => onSelect(action.id)}
+              />
+            ) : (
+              <ActionItem key={action.id} action={action} onSelect={() => onSelect(action.id)} />
+            ),
+          )}
         </Fragment>
       ))}
     </>

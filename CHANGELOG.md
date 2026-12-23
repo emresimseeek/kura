@@ -67,6 +67,14 @@ All notable changes are listed here. The format follows
 - Reports show how work flows in every project: how much is finished each week, how long an issue usually takes, how much is
   in progress, and in which statuses issues wait. They give the middle value, and only where there are at least five issues.
 - The list of projects says how many issues each has finished in the last four weeks.
+- "Save as template" in the menu of an issue keeps it with all its sub-issues. A new issue can start from a template of the
+  project, and the sub-issues are created with it, all or none. The settings of the project have a page for them, where one
+  without sub-issues can be made the default of the form.
+- A link opens the filled form of a new issue, such as `/new?project=NOVA&title=Login+fails&labels=bug`. It creates nothing by
+  itself, and says what it had to leave out. The menu of a template copies its link, and on Android the installed app is in the
+  share menu.
+- A new project can copy the settings of another one: statuses, types, fields, standards, templates, the text for agents and
+  the switches.
 
 ### Changed
 
