@@ -28,3 +28,11 @@ SET program = (
 )
 WHERE kind = 'agent' AND program_of IS NULL AND program IS NULL
   AND (SELECT COUNT(*) FROM agent_programs ap WHERE ap.user_id = users.id) = 1;
+
+-- Scripts and programs that Kura does not know have no mark.
+UPDATE users
+SET program = NULL
+WHERE program NOT IN (
+  'antigravity', 'claude code', 'cline', 'codex', 'cursor',
+  'gemini cli', 'opencode', 'roo code', 'vs code', 'zed'
+);

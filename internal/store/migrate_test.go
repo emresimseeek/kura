@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -352,6 +353,53 @@ func TestMigrateAgentPrograms(t *testing.T) {
 			run(`DELETE FROM users WHERE id = 'b'`)
 			if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM agent_programs`); err != nil || n != 1 {
 				t.Errorf("%d programs are left, %v", n, err)
+			}
+		})
+	}
+}
+
+// What an agent runs is found in its names, but only programs that Kura knows have a mark.
+func TestMigrateProgramOfAgents(t *testing.T) {
+	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
+		t.Run(string(d), func(t *testing.T) {
+			t.Parallel()
+			ctx, db := t.Context(), storetest.Empty(t, d)
+			if err := db.MigrateTo(ctx, "0016_waiting_statuses"); err != nil {
+				t.Fatal(err)
+			}
+			q := db.Q()
+			run := func(query string) {
+				t.Helper()
+				if err := q.Exec(ctx, query); err != nil {
+					t.Fatalf("%s: %v", query, err)
+				}
+			}
+			run(`INSERT INTO users (id, kind, name, email, created_at, updated_at) VALUES ('person', 'human', 'Codex', 'ada@example.com', 1, 1)`)
+			run(`INSERT INTO users (id, kind, owner_id, name, created_at, updated_at) VALUES
+				('named', 'agent', 'person', ' Claude Code', 1, 1), ('one', 'agent', 'person', 'Agent', 1, 1),
+				('script', 'agent', 'person', 'Agent', 1, 1), ('several', 'agent', 'person', 'Agent', 1, 1)`)
+			run(`INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at) VALUES
+				('below', 'agent', 'person', 'one', 'My Cursor', 1, 1), ('check', 'agent', 'person', 'one', 'check', 1, 1)`)
+			run(`INSERT INTO agent_programs (agent_id, program, user_id, created_at) VALUES
+				('named', 'zed', 'named', 1), ('one', 'codex', 'one', 1), ('one', 'cursor', 'below', 1), ('one', 'check', 'check', 1),
+				('script', 'probe', 'script', 1), ('several', 'codex', 'several', 1), ('several', 'zed', 'several', 1)`)
+			if err := db.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var rows []struct {
+				ID      string `db:"id"`
+				Program string `db:"program"`
+			}
+			if err := q.Select(ctx, &rows, `SELECT id, COALESCE(program, '') AS program FROM users ORDER BY id`); err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, r := range rows {
+				got[r.ID] = r.Program
+			}
+			want := map[string]string{"person": "", "named": "claude code", "one": "codex", "below": "cursor", "check": "", "script": "", "several": ""}
+			if !maps.Equal(got, want) {
+				t.Errorf("the programs are %v, want %v", got, want)
 			}
 		})
 	}

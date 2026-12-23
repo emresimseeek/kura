@@ -1030,3 +1030,34 @@ func TestSessionsOfPrograms(t *testing.T) {
 		}
 	})
 }
+
+func TestProgramOfAnAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		made := must(e.CreateAgentWith(ctx, e.owner, e.ws.ID, CreateAgentInput{Program: ptr(" Claude Code ")}))(t).User
+		if made.Name != "Claude Code" || deref(made.Program) != "claude code" {
+			t.Errorf("the agent is %q with the program %q", made.Name, deref(made.Program))
+		}
+		e.refused(skip(e.CreateAgentWith(ctx, e.owner, e.ws.ID, CreateAgentInput{Name: "X", Program: ptr("rocket")})), "invalid")
+		e.refused(skip(e.CreateAgentWith(ctx, e.owner, e.ws.ID, CreateAgentInput{})), "invalid")
+		e.refused(skip(e.UpdateAgent(ctx, e.owner, made.ID, AgentInput{Program: ptr("rocket")})), "invalid")
+		if u := must(e.UpdateAgent(ctx, e.owner, made.ID, AgentInput{Program: ptr("codex")}))(t); u.Name != "Claude Code" || deref(u.Program) != "codex" {
+			t.Errorf("after the change it is %q with %q", u.Name, deref(u.Program))
+		}
+		if u := must(e.UpdateAgent(ctx, e.owner, made.ID, AgentInput{Program: ptr("")}))(t); u.Program != nil {
+			t.Errorf("it still has the program %q", *u.Program)
+		}
+
+		// One without a program takes that of the first known one that calls, and keeps it.
+		plain := e.agent(e.owner, "Ada")
+		token, _ := e.newKey(plain.UserID)
+		for _, step := range []struct{ calls, want string }{{"my-script", ""}, {"opencode", "opencode"}, {"cursor", "opencode"}} {
+			e.as(token, step.calls)
+			for _, m := range must(e.Members(ctx, e.owner, e.ws.ID))(t) {
+				if m.User.ID == plain.UserID && deref(m.User.Program) != step.want {
+					t.Errorf("after %s its program is %q, not %q", step.calls, deref(m.User.Program), step.want)
+				}
+			}
+		}
+	})
+}
