@@ -465,6 +465,7 @@ export const issues = {
   "time.note": "Note",
   "time.noNote": "No note",
   "time.day": "Day",
+  "time.days": "{count} d",
   "time.hours": "{count} h",
   "time.minutes": "{count} min",
 

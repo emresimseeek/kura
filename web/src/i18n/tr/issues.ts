@@ -427,6 +427,7 @@ export const issues: Translation<typeof english> = {
   "time.note": "Not",
   "time.noNote": "Not yok",
   "time.day": "Gün",
+  "time.days": "{count} g",
   "time.hours": "{count} sa",
   "time.minutes": "{count} dk",
 

@@ -15,18 +15,21 @@ export function formatDuration(seconds: number): string {
 
 /**
  * "1 day 4 hours": how long something went on by the clock, nights included. Two units are enough,
- * and what is left over is cut, not rounded.
+ * and what is left over is cut, not rounded. Short it is "1 d 4 h".
  */
-export function formatElapsed(seconds: number): string {
+export function formatElapsed(seconds: number, short = false): string {
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
   const parts = [
-    days > 0 && t("issues.when.days", { count: days }),
-    hours % 24 > 0 && t("issues.took.hours", { count: hours % 24 }),
-    days === 0 && minutes % 60 > 0 && t("issues.took.minutes", { count: minutes % 60 }),
+    days > 0 && t(short ? "issues.time.days" : "issues.when.days", { count: days }),
+    hours % 24 > 0 && t(short ? "issues.time.hours" : "issues.took.hours", { count: hours % 24 }),
+    days === 0 &&
+      minutes % 60 > 0 &&
+      t(short ? "issues.time.minutes" : "issues.took.minutes", { count: minutes % 60 }),
   ].filter(Boolean);
-  return parts.length > 0 ? parts.join(" ") : t("issues.took.moment");
+  if (parts.length > 0) return parts.join(" ");
+  return short ? `< ${t("issues.time.minutes", { count: 1 })}` : t("issues.took.moment");
 }
 
 /** A running clock such as "1:04:09". */
