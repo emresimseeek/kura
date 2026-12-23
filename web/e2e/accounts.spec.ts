@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { password, slug } from "./env";
 import { type Api, expect, signedOut, test } from "./test";
 
-const address = (name: string) => `${name}.${Date.now()}@example.com`;
+// Two tests may ask in the same millisecond, and a second invitation ends the link of the first.
+const address = (name: string) => `${name}.${randomUUID()}@example.com`;
 
 /** Invites someone through the form and lets them join in a new window. */
 async function join(page: Page, guest: Page, email: string, role: string) {
