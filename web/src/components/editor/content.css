@@ -153,10 +153,6 @@
           inset: -0.5rem;
         }
       }
-
-      @media print {
-        display: none;
-      }
     }
 
     & .heading-link:focus-visible:where(:root:not([data-focus-ring="off"]) *),
@@ -359,13 +355,6 @@
 
     & .table-box[data-scrolls] > .table-bar {
       display: block;
-    }
-
-    @media print {
-      & .table-bar,
-      & .table-box::after {
-        display: none;
-      }
     }
 
     & li + li {

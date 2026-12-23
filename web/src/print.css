@@ -1,0 +1,188 @@
+@page {
+  margin: 15mm;
+}
+
+/*
+ * Print styles for wiki pages and issues (and "save as PDF"). Kept unlayered so they override
+ * utility classes cleanly without !important.
+ */
+@media print {
+  /* Dark theme prints dark text on white, code highlighting included. */
+  :root,
+  .dark,
+  [data-ground],
+  [data-ground].dark {
+    color-scheme: light;
+    --background: #ffffff;
+    --foreground: oklch(0.191 0 0);
+    --card: #ffffff;
+    --card-foreground: oklch(0.191 0 0);
+    --popover: #ffffff;
+    --popover-foreground: oklch(0.191 0 0);
+    --primary: oklch(0.191 0 0);
+    --primary-foreground: #ffffff;
+    --muted: oklch(0.965 0 0);
+    --muted-foreground: oklch(0.45 0 0);
+    --secondary: oklch(0.965 0 0);
+    --secondary-foreground: oklch(0.191 0 0);
+    --accent: oklch(0.965 0 0);
+    --accent-foreground: oklch(0.191 0 0);
+    --destructive: oklch(0.5 0.2 27);
+    --border: oklch(0.85 0 0);
+    --input: oklch(0.65 0 0);
+    --ring: oklch(0.54 0 0);
+    --sidebar: #ffffff;
+    --sidebar-accent: oklch(0.965 0 0);
+    --tag-red: oklch(0.58 0.21 26);
+    --tag-orange: oklch(0.63 0.18 47);
+    --tag-amber: oklch(0.657 0.138 75);
+    --tag-green: oklch(0.58 0.14 150);
+    --tag-teal: oklch(0.58 0.1 185);
+    --tag-blue: oklch(0.56 0.17 255);
+    --tag-indigo: oklch(0.5 0.17 277);
+    --tag-purple: oklch(0.54 0.2 303);
+    --tag-pink: oklch(0.6 0.2 355);
+    --tag-gray: oklch(0.55 0 0);
+    --frame: 0px;
+    --frame-end: 0px;
+    --gutter: 0px;
+  }
+
+  /* Release every scroll box and fixed height so all pages print from title to end. */
+  html,
+  body,
+  main,
+  .panel,
+  [data-slot="scroll-area"],
+  [data-slot="scroll-area"] > div,
+  [data-slot="scroll-area"] > div > div {
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+    position: static;
+  }
+
+  /* SplitPage prints as a single full-width column without sticky side panels or scroll boxes. */
+  [data-grows],
+  [data-slot="scroll-area"] > div > div {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    padding: 0;
+    margin: 0;
+  }
+
+  #root,
+  #root > div {
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+    position: static;
+  }
+
+  html,
+  body,
+  main,
+  .panel,
+  #root {
+    display: block;
+    background: #ffffff;
+    color: oklch(0.191 0 0);
+  }
+
+  body {
+    font-size: 10.5pt;
+    line-height: 1.5;
+  }
+
+  .panel {
+    border: 0;
+    border-radius: 0;
+  }
+
+  .content-area,
+  [data-slot="scroll-area"] {
+    container-type: normal;
+  }
+
+  [data-grows] .rich-text > *,
+  [data-grows]
+    .rich-text
+    :is(ul, ol, li, li > div, blockquote, .fold, [data-type="detailsContent"])
+    > * {
+    contain: none;
+    max-width: none;
+  }
+
+  .sticky {
+    position: static;
+  }
+
+  /* Hide app chrome, overlays, and editor/table controls. */
+  [data-sonner-toaster],
+  .heading-link,
+  .table-bar,
+  .table-box::after,
+  .code-tools {
+    display: none;
+  }
+
+  /* Wide tables wrap to the paper and repeat their header on each sheet. */
+  .rich-text .table-box,
+  .rich-text .tableWrapper {
+    overflow: visible;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .rich-text table {
+    width: 100%;
+    max-width: 100%;
+    table-layout: auto;
+    border-collapse: collapse;
+  }
+
+  .rich-text thead {
+    display: table-header-group;
+  }
+
+  .rich-text tr,
+  .rich-text pre,
+  .rich-text .code-block,
+  .rich-text img,
+  .rich-text figure {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .rich-text :is(th, td) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    white-space: normal;
+  }
+
+  .rich-text pre,
+  .rich-text .code-block > pre {
+    padding-top: 0.75rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    background: oklch(0.97 0 0);
+    border-color: oklch(0.85 0 0);
+  }
+
+  /* Keep headings attached to the content that follows them. */
+  .rich-text [data-level],
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+}
