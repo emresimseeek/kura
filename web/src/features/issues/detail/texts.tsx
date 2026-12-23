@@ -160,8 +160,9 @@ export function DescriptionField({ issue, texts, editable, workspaceId }: Descri
     );
   }
   return (
-    // Only as high as the text, with the first line where it stands without the editor.
-    <div className="grid grid-cols-1 gap-2 [&_.rich-text]:min-h-6">
+    // Only as high as the text, with the first line where it stands without the editor. The scroll bar
+    // of a table stays above the line with the save button, which has two rows where it is narrow.
+    <div className="grid grid-cols-1 gap-2 has-data-pinned:[--table-bottom:2.75rem] @max-xl:has-data-pinned:[--table-bottom:4.25rem] [&_.rich-text]:min-h-6">
       <Editor
         key={texts.editorKey}
         value={texts.text}
@@ -214,7 +215,7 @@ function SaveState({ issue, texts, workspaceId }: Omit<DescriptionFieldProps, "e
     );
   }
   return (
-    <div className="sticky bottom-0 z-10 grid gap-2 bg-background py-2">
+    <div data-pinned className="sticky bottom-0 z-10 grid gap-2 bg-background py-2">
       {texts.tooLarge && (
         <p role="alert" className="text-destructive">
           {t("issues.draft.tooLarge")}
@@ -222,7 +223,7 @@ function SaveState({ issue, texts, workspaceId }: Omit<DescriptionFieldProps, "e
       )}
       <FormError error={texts.error} />
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <p role="status" className="mr-auto text-muted-foreground text-xs">
+        <p role="status" className="mr-auto text-muted-foreground text-xs @max-xl:w-full">
           {t(
             texts.saving
               ? "issues.draft.saving"

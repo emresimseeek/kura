@@ -182,7 +182,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
         side={headings.length > 0 && <Outline headings={headings} onJump={links.jumpTo} />}
       >
         {/* One block, so that the line with the save button can stay in view down to its end. */}
-        <div className="min-w-0 [--covered:0px] has-data-pinned:[--covered:3.0625rem] has-data-pinned:[--pinned:4.5rem]">
+        <div className="min-w-0 [--covered:0px] has-data-pinned:[--covered:3rem] has-data-pinned:[--pinned:4.5rem]">
           {trashed && (
             <Notice icon={<Trash2 aria-hidden="true" />} text={t("wiki.page.inTrash")}>
               {wiki.canManage && (
@@ -256,7 +256,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
           </div>
           {!editable && draft.dirty && <LostText value={draft.mine} />}
 
-          {/* Tables may use the free room at the right, and their heads stay below the line above. */}
+          {/* Tables may use the free room at the right, and their heads stay on the line above. */}
           <div ref={content} className="[--beyond:var(--beside)] [--table-top:var(--covered)]">
             {editable ? (
               <Editor
