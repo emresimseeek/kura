@@ -209,6 +209,35 @@ test("a page keeps its left edge while one types in a table", { tag: "@layout" }
   expectInTheMiddle(saved, saved.table.left, saved.table.right);
 });
 
+test("the list of pages is wider in a large window", { tag: "@layout" }, async ({ page, api }) => {
+  const project = await api.createProject();
+  const create = (title: string) =>
+    api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, { title });
+  const name = "Full comparison of the cups:";
+  await create(`${name} handles`);
+  const { id } = await create(`${name} colors`);
+  const edge = page.getByRole("separator", { name: "Width of the list of pages" });
+  for (const [width, list] of [
+    [1440, "288"],
+    [1920, "322"],
+    [2560, "368"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/w/${slug}/p/${project.key}/wiki/${id}`);
+    await expect(edge).toHaveAttribute("aria-valuenow", list);
+    // A long name goes on in a second line, so its end can be read.
+    const link = page.getByRole("link", { name: `${name} colors` });
+    await expect(link).toHaveAttribute("aria-current", "page");
+    const cut = () =>
+      link
+        .locator("[data-name]")
+        .evaluate(
+          (name) => name.scrollHeight - name.clientHeight + name.scrollWidth - name.clientWidth,
+        );
+    await expect.poll(cut).toBeLessThanOrEqual(0);
+  }
+});
+
 test("the cursor in a table that scrolls stays in view", { tag: "@layout" }, async ({
   page,
   api,

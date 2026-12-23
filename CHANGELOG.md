@@ -11,6 +11,8 @@ All notable changes are listed here. The format follows
 - A wiki page with a wide table stands in the middle again. Its title, text, tables and comments share one left edge, the page is as wide as its
   widest table needs, and the free room is the same on both sides. Until now only the table grew, to the right. The outline beside it gives up some of
   its width before a table has to scroll, and the page keeps its left edge while you write.
+- The list of wiki pages is wider in large windows, as long as you have not set a width, and a long name goes on in a second line. Pages whose names
+  begin alike can be told apart.
 
 ## [1.8.0] - 2026-12-23
 

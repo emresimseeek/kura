@@ -241,8 +241,9 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
         {...drag.listeners}
         className={cn(
           treeRowClass,
-          "group relative hover:bg-muted",
-          page.id === currentId && "bg-muted font-medium",
+          "group relative hover:bg-muted lg:h-auto lg:min-h-8 lg:items-start lg:py-1",
+          // Not a heavier font: its letters are wider, so a name could take a second line when opened.
+          page.id === currentId && "bg-muted [-webkit-text-stroke:0.35px]",
           drag.isDragging && "opacity-50",
           zone === "inside" && "outline-2 outline-ring",
         )}
@@ -276,13 +277,17 @@ function TreeItem({ node, currentId, openByDefault, target }: TreeItemProps) {
             aria-current={page.id === currentId ? "page" : undefined}
             className={cn(
               treeNameClass,
-              "outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              "outline-none lg:-my-1 lg:h-auto lg:items-start lg:py-1.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             )}
           >
-            <PageIcon icon={page.icon} />
+            <PageIcon icon={page.icon} className="lg:mt-0.5" />
+            {/* A second line beside a page, where names that begin alike could not be told apart. */}
             <span
               data-name=""
-              className={cn("truncate", page.replaced_by && "text-muted-foreground")}
+              className={cn(
+                "min-w-0 leading-5 max-lg:truncate lg:line-clamp-2 lg:text-balance",
+                page.replaced_by && "text-muted-foreground",
+              )}
             >
               {page.title}
               {page.replaced_by && <span className="sr-only"> ({t("wiki.state.replaced")})</span>}
@@ -326,7 +331,8 @@ function FullName({ name, children }: { name: string; children: ReactElement }) 
   const link = useRef<HTMLButtonElement>(null);
   const isCut = () => {
     const text = link.current?.querySelector("[data-name]");
-    return text ? text.scrollWidth > text.clientWidth : false;
+    if (!text) return false;
+    return text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight;
   };
   return (
     <Tooltip open={open} onOpenChange={(next) => setOpen(next && isCut())}>
