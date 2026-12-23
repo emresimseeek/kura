@@ -29,7 +29,7 @@ export function RunUsage({ usage, className }: { usage: Usage; className?: strin
     <Popover>
       <PopoverTrigger
         className={cn(
-          "relative flex min-w-0 max-w-full justify-self-start rounded-sm text-left text-muted-foreground text-xs tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-3",
+          "relative flex min-w-0 max-w-[calc(100%-1.75rem)] justify-self-start rounded-sm text-left text-muted-foreground text-xs tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-expanded:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-3",
           className,
         )}
       >
@@ -49,7 +49,7 @@ export function RunUsage({ usage, className }: { usage: Usage; className?: strin
           <thead className="text-muted-foreground">
             <tr>
               {numbers.map(({ key, name }) => (
-                <th key={key} scope="col" className="pl-2 align-bottom font-normal first:pl-0">
+                <th key={key} scope="col" className="pb-2 pl-2 align-bottom font-normal first:pl-0">
                   {t(name)}
                 </th>
               ))}

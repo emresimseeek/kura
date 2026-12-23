@@ -41,7 +41,7 @@ interface ChartProps {
   format?: (value: number) => string;
   /** Writes a number at the axis, where the usual form is too long. */
   axis?: (value: number) => string;
-  /** Says instead of a dash why there is no value. */
+  /** Says why there is no value. Without it a dash stands there, and nothing in the chart. */
   missing?: string;
   /** What there is no room for in the chart: more columns of the table. */
   more?: Column[];
@@ -100,10 +100,11 @@ export function Chart({
   running = false,
   format,
   axis = formatNumber,
-  missing = "–",
+  missing,
   more = [],
 }: ChartProps) {
-  const shown = (value: number | null) => (value === null ? missing : (format ?? rounded)(value));
+  const shown = (value: number | null) =>
+    value === null ? (missing ?? "–") : (format ?? rounded)(value);
   const [ref, width] = useWidth();
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
@@ -264,19 +265,35 @@ export function Chart({
                   )}
               </g>
             ) : (
-              item.values.map((value, index) => (
-                <rect
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its position
-                  key={`${item.name}-${index}`}
-                  x={x(index) + (at - series.length / 2) * (barWidth + 2) + 1}
-                  y={y(value ?? 0)}
-                  width={barWidth}
-                  height={y(0) - y(value ?? 0)}
-                  rx={2}
-                  fill={shade(item.tone === "solid" ? "var(--primary)" : "var(--muted)", index)}
-                  stroke={item.tone === "solid" ? "none" : shade("var(--muted-foreground)", index)}
-                />
-              ))
+              item.values.map((value, index) =>
+                value === null && missing !== undefined ? (
+                  // No bar would look like nothing.
+                  <text
+                    // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its position
+                    key={`${item.name}-${index}`}
+                    x={x(index)}
+                    y={y(0) - 8}
+                    textAnchor="middle"
+                    fill="var(--muted-foreground)"
+                  >
+                    ?
+                  </text>
+                ) : (
+                  <rect
+                    // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its position
+                    key={`${item.name}-${index}`}
+                    x={x(index) + (at - series.length / 2) * (barWidth + 2) + 1}
+                    y={y(value ?? 0)}
+                    width={barWidth}
+                    height={y(0) - y(value ?? 0)}
+                    rx={2}
+                    fill={shade(item.tone === "solid" ? "var(--primary)" : "var(--muted)", index)}
+                    stroke={
+                      item.tone === "solid" ? "none" : shade("var(--muted-foreground)", index)
+                    }
+                  />
+                ),
+              )
             ),
           )}
         </svg>
