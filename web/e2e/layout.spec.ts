@@ -118,6 +118,42 @@ test("a wide table takes the free room beside the text of a page", { tag: "@layo
   await test.step("while reading", check);
 });
 
+test("the cursor in a table that scrolls stays in view", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  const line = (cell: string) => `|${` ${cell} |`.repeat(12)}\n`;
+  const table = line("Month") + line("---") + line("1024").repeat(40);
+  const { id } = await api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, {
+    title: "Months",
+    body: `${table}\n${"Some words.\n\n".repeat(30)}`,
+  });
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.goto(`/w/${slug}/p/${project.key}/wiki/${id}`);
+  await loaded(page);
+  await expect(page.locator(".table-box[data-scrolls]")).toBeVisible();
+  const rows = page.locator(".table-box tr");
+  // The first cell of a new row stays in place at the side, and still has to be scrolled to.
+  await rows.last().locator("td").last().click();
+  await page.locator(".table-box").evaluate((box) => {
+    const area = box.closest("[data-slot=scroll-area]");
+    if (area)
+      area.scrollTop += box.getBoundingClientRect().bottom - area.getBoundingClientRect().bottom;
+  });
+  await page.keyboard.press("Tab");
+  await expect(rows).toHaveCount(42);
+  await expect(rows.last().locator("td").first()).toBeInViewport({ ratio: 1 });
+  await page.keyboard.type("New");
+  const bar = page.locator(".table-bar");
+  const reached = () =>
+    bar.evaluate((bar) => {
+      const { left, top, height } = bar.getBoundingClientRect();
+      return document.elementFromPoint(left + 20, top + height / 2) === bar;
+    });
+  expect(await reached(), "nothing covers the scroll bar").toBe(true);
+});
+
 for (const width of [1440, 375]) {
   test(`long names keep to their place, ${width} px wide`, { tag: "@layout" }, async ({
     page,
