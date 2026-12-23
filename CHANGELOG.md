@@ -8,6 +8,20 @@ All notable changes are listed here. The format follows
 
 ### Added
 
+- Sign-in with your own OpenID Connect server, beside Google and GitHub, and with a name of your choice on the button. People link
+  it in their settings, or join through it when an administrator allows that. `docs/install.md` describes the setup and when an address counts as verified.
+- Administration says when a newer Kura is out. When a version repairs a security fault, administrators also get one notice and one mail.
+  The server asks GitHub for the list of releases once a day and sends nothing about itself; the settings have a switch for it.
+
+### Fixed
+
+- Issues and descriptions of public projects no longer show their hidden comments in HTML to visitors.
+- What follows a block of code in a list item counts as text again: mentions, issue keys and checkboxes there were overlooked.
+
+## [1.7.0] - 2026-12-23
+
+### Added
+
 - Each heading of a wiki page has a link of its own, which a button beside it copies. It opens the page at that
   heading, also after the page has moved to another project. The outline of a page consists of such links.
 - Callouts in texts: a note, a tip, something important, a warning or a caution stands beside a line with its name
@@ -49,10 +63,6 @@ All notable changes are listed here. The format follows
 - The list of pages in a wiki can be made wider or narrower: drag the edge beside it, or use the arrow keys on it. A double click
   brings the usual width back. This browser remembers it, and the page always keeps enough room. A page name that is still cut
   off shows in full beside the list, now also with the keyboard.
-- Sign-in with your own OpenID Connect server, beside Google and GitHub, and with a name of your choice on the button. People link
-  it in their settings, or join through it when an administrator allows that. `docs/install.md` describes the setup and when an address counts as verified.
-- Administration says when a newer Kura is out. When a version repairs a security fault, administrators also get one notice and one mail.
-  The server asks GitHub for the list of releases once a day and sends nothing about itself; the settings have a switch for it.
 
 ### Changed
 
@@ -93,8 +103,6 @@ All notable changes are listed here. The format follows
 - On a phone the first tick of a checkbox no longer moves the page to its top or opens the keyboard.
 - Closing a dialog that was opened from a menu gives the focus back to the button of that menu, so the keyboard goes on from there.
 - In Turkish the finished issues in the list of projects stand on one line from 100 issues on.
-- Issues and descriptions of public projects no longer show their hidden comments in HTML to visitors.
-- What follows a block of code in a list item counts as text again: mentions, issue keys and checkboxes there were overlooked.
 
 ## [1.6.0] - 2026-12-23
 
@@ -486,6 +494,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.7.0]: https://github.com/emresimseeek/kura/releases/tag/v1.7.0
 [1.6.0]: https://github.com/emresimseeek/kura/releases/tag/v1.6.0
 [1.5.0]: https://github.com/emresimseeek/kura/releases/tag/v1.5.0
 [1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0

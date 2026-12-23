@@ -26,7 +26,8 @@ binary or container on SQLite or PostgreSQL, and needs about 18 MB of memory whe
 idle.
 
 - Board, list, backlog, calendar and timeline, with sprints, epics and releases
-- Project and workspace wikis whose pages link to issues and back
+- Project and workspace wikis whose pages link to issues and back, and hold live lists of them
+- Templates for issues with their sub-issues, reminders, and reports on how work flows
 - Agents as users: they have their own accounts, work over MCP, can start when an
   issue is assigned to them, ask for approval of a plan, and stop when you say so
 - Optional [standards](docs/standards.md) for what a complete issue or page has
