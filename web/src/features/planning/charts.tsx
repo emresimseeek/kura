@@ -299,7 +299,7 @@ export function Chart({
         </svg>
         <div aria-live="polite">
           {active !== null && (
-            <Tooltip left={x(active)} flip={x(active) > width / 2}>
+            <Tooltip at={x(active)} width={width}>
               <p className="font-medium">{labels[active]}</p>
               {series.map((item) => (
                 <p key={item.name} className="flex justify-between gap-3 tabular-nums">
@@ -315,11 +315,17 @@ export function Chart({
   );
 }
 
-function Tooltip({ left, flip, children }: { left: number; flip: boolean; children: ReactNode }) {
+/**
+ * Beside a place in a chart of this width, on the side with more room and never past the edge. It is
+ * as wide as its text wherever it stands: 100% is its own width here, which only a transform knows.
+ */
+function Tooltip({ at, width, children }: { at: number; width: number; children: ReactNode }) {
+  const left =
+    at > width / 2 ? `max(0px, ${at - 8}px - 100%)` : `min(${at + 8}px, ${width}px - 100%)`;
   return (
     <div
-      className="pointer-events-none absolute top-2 min-w-32 rounded-lg border bg-popover px-2 py-1 text-popover-foreground text-xs shadow-md"
-      style={{ left, transform: flip ? "translateX(calc(-100% - 8px))" : "translateX(8px)" }}
+      className="pointer-events-none absolute top-2 left-0 w-max min-w-32 max-w-64 rounded-lg border bg-popover px-2 py-1 text-popover-foreground text-xs shadow-md"
+      style={{ transform: `translateX(${left})` }}
     >
       {children}
     </div>
