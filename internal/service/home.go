@@ -34,7 +34,7 @@ func (s *Service) Home(ctx context.Context, a Actor, workspaceID string) (Home, 
 	}
 	zone := location(u.TimeZone)
 	now := time.Now().In(zone)
-	first := now.AddDate(0, 0, -(int(now.Weekday()-weekStarts[u.WeekStart])+7)%7)
+	first := weekOf(now, weekStarts[u.WeekStart])
 	today := now.Format(time.DateOnly)
 	out.WeekFrom, out.WeekTo = first.Format(time.DateOnly), first.AddDate(0, 0, 6).Format(time.DateOnly)
 

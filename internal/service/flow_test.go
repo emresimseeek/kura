@@ -22,6 +22,32 @@ func TestUsual(t *testing.T) {
 	}
 }
 
+// In these zones the clocks go forward at midnight, so the hour after it is missing on one day.
+func TestWeekOf(t *testing.T) {
+	for _, tc := range []struct {
+		zone, now string
+		first     time.Weekday
+		want      string
+	}{
+		{"America/Santiago", "2026-09-06T04:30:00Z", time.Sunday, "2026-09-06"},
+		{"America/Santiago", "2026-09-08T03:30:00Z", time.Sunday, "2026-09-06"},
+		{"America/Havana", "2027-03-16T04:30:00Z", time.Sunday, "2027-03-14"},
+		{"Europe/Istanbul", "2027-03-14T20:59:59Z", time.Monday, "2027-03-08"},
+		{"Europe/Istanbul", "2027-03-14T21:00:00Z", time.Monday, "2027-03-15"},
+		{"UTC", "2027-01-01T00:00:00Z", time.Saturday, "2026-12-26"},
+	} {
+		week := weekOf(moment(t, tc.now).In(location(tc.zone)), tc.first)
+		if got := week.Format(time.DateOnly); got != tc.want {
+			t.Errorf("%s in %s: the week begins on %s, want %s", tc.now, tc.zone, got, tc.want)
+		}
+		for n := range 60 {
+			if day := week.AddDate(0, 0, -7*n); day.Weekday() != tc.first {
+				t.Errorf("%s in %s: %d weeks before is a %s", tc.now, tc.zone, n, day.Weekday())
+			}
+		}
+	}
+}
+
 // history builds the steps of an issue. A status is written "project/name category", and
 // one that was deleted "project/gone".
 type history []progressStep

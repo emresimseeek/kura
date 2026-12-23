@@ -85,9 +85,11 @@ func calendarOf(ctx context.Context, q *store.Q, a Actor) (*time.Location, time.
 	return location(u.Zone), weekStarts[u.WeekStart], orNotFound(err)
 }
 
-// weekOf is the first day of the week that a day is in.
-func weekOf(day time.Time, first time.Weekday) time.Time {
-	return day.AddDate(0, 0, -(int(day.Weekday()-first)+7)%7)
+// weekOf is the first day of the week that a moment is in, at midnight UTC. Days are counted
+// there, because in other zones an hour of a day can be missing.
+func weekOf(now time.Time, first time.Weekday) time.Time {
+	year, month, day := now.Date()
+	return time.Date(year, month, day-(int(now.Weekday()-first)+7)%7, 0, 0, 0, 0, time.UTC)
 }
 
 // Flow reports on a project. Weeks begin on the first day of the week of the caller, and

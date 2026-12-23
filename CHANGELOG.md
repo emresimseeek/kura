@@ -82,6 +82,8 @@ All notable changes are listed here. The format follows
 - A text with a very long run of open comments in HTML or of "`" no longer freezes the browser of whoever opens it.
 - On a phone the title of a screen stays readable beside a running timer. The buttons there show only their icon then.
 - The robot on the picture of an agent no longer covers its letters.
+- The week on the start page begins on its first day in the hour after midnight too, where the clocks were changed at midnight
+  that week.
 
 ## [1.6.0] - 2026-12-23
 
