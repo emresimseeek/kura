@@ -49,7 +49,8 @@ type run struct {
 type said struct {
 	runs []run
 	// asked is true when the task was only read. That names a run only where none stands,
-	// such as in a session that goes on with the work of the day before.
+	// such as in a session that goes on with the work of the day before. But it can tell that
+	// one has ended, because somebody took the task back.
 	asked bool
 }
 
@@ -71,7 +72,7 @@ func (s standing) after(what said) standing {
 		return boolInt(a.ID == now) - boolInt(b.ID == now)
 	})
 	for _, r := range runs {
-		if what.asked && (len(s) > 0 || r.Ended) {
+		if what.asked && !r.Ended && len(s) > 0 {
 			continue
 		}
 		s = slices.DeleteFunc(slices.Clone(s), func(id string) bool { return id == r.ID })
@@ -152,7 +153,8 @@ func (s session) split() Report {
 // modelName is the name of a model as Kura takes it. Some are addresses that have the account
 // in them, or files, and of these only the last part is a name.
 func modelName(v string) string {
-	if strings.HasPrefix(v, "arn:") || strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~") || strings.HasPrefix(v, ".") || strings.Contains(v, `\`) {
+	if strings.HasPrefix(v, "arn:") || strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~") || strings.HasPrefix(v, ".") ||
+		strings.Contains(v, `\`) || strings.Contains(v, ":/") || strings.Contains(v, "//") {
 		v = strings.TrimRight(v, `/\`)
 		v = v[strings.LastIndexAny(v, `/\`)+1:]
 	}

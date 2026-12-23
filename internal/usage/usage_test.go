@@ -273,6 +273,9 @@ func TestSplit(t *testing.T) {
 		{"a look at the own task", at(seen("a", false), 1), map[string]int64{"a": 1}},
 		{"a look at a done one", at(seen("a", true), 1), map[string]int64{"": 1}},
 		{"a look at another one", at(claim("a"), seen("b", false), 1), map[string]int64{"a": 1}},
+		{"a look tells that it was taken back", at(claim("a"), 1, seen("a", true), 2), map[string]int64{"a": 1, "": 2}},
+		{"the one before goes on after a take-back", at(claim("a"), claim("b"), 1, seen("b", true), 2), map[string]int64{"b": 1, "a": 2}},
+		{"a look at another one that is done", at(claim("a"), seen("b", true), 1), map[string]int64{"a": 1}},
 		{"a change of many", at(claim("a"), many("a", "b"), 1), map[string]int64{"a": 1}},
 	}
 	for _, tt := range tests {
@@ -347,6 +350,11 @@ func TestModelName(t *testing.T) {
 		"/home/ann/models/model-a.gguf":                                       "model-a.gguf",
 		"~/models/model-a/":                                                   "model-a",
 		`C:\models\model-a.gguf`:                                              "model-a.gguf",
+		"file:///Users/ann/secret/model-a.gguf":                               "model-a.gguf",
+		"file:/Users/ann/secret/model-a.gguf":                                 "model-a.gguf",
+		"C:/Users/ann/model-a.gguf":                                           "model-a.gguf",
+		"local//Users/ann/model-a.gguf":                                       "model-a.gguf",
+		"model-a:7b":                                                          "model-a:7b",
 		strings.Repeat("ş", 90):                                               strings.Repeat("ş", 80),
 	} {
 		if got := modelName(in); got != want {
