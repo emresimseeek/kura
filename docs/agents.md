@@ -522,6 +522,138 @@ a key cannot.
 
 Kura holds back the status of a task. It cannot see whether a check really took place.
 
+## Report the tokens of a run
+
+Kura can show which model an agent used for an issue and how many tokens. The
+numbers come from the record that the agent's program keeps on its own computer,
+never from the agent: a model that is asked for them makes a number up. The
+command `kura usage` reads that record and sends the sums. It works with these programs:
+
+| Program | Command | Seen working with |
+|---|---|---|
+| Claude Code | `kura usage claude-code` | 2.1.353 |
+| Codex | `kura usage codex` | 0.175.0; needs 0.160 or later |
+| Gemini CLI | `kura usage gemini-cli` | 0.73.0 |
+| OpenCode | `kura usage opencode SESSION` | 2.6.6 |
+
+Others can send their own numbers with [PUT `/usage`](api.md#tokens-of-runs).
+
+1. Put the `kura` program from [Releases](https://github.com/emresimseeek/kura/releases)
+   on the computer where the agent works, on its `PATH`.
+2. Set `KURA_URL` to the address of your Kura and `KURA_API_KEY` to **the key that the
+   program itself uses for Kura**, in the environment in which the program starts.
+   Kura takes numbers only for runs that began with the same key. It needs the scope `write`.
+3. Add the hook of your program from below. Kura never writes into the settings of a program.
+
+What leaves the computer are the names of models, the four numbers, the IDs of runs
+and a hash of the session's ID. No text, no path and no name of a folder does.
+
+**Claude Code**, in `~/.claude/settings.json` or the `.claude/settings.json` of a project
+([hooks](https://code.claude.com/docs/en/hooks)):
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "kura usage claude-code", "async": true }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "kura usage claude-code", "timeout": 10 }] }]
+  }
+}
+```
+
+**Codex**, in `~/.codex/hooks.json`. Codex asks you to trust a new hook before it runs
+([hooks](https://developers.openai.com/codex/hooks)). Leave out `async` here: `codex exec` ends
+without waiting for such hooks.
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "kura usage codex", "timeout": 10 }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "kura usage codex", "timeout": 10 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "kura usage codex", "timeout": 3 }] }]
+  }
+}
+```
+
+**Gemini CLI**, in `~/.gemini/settings.json`. Its times are milliseconds:
+
+```json
+{
+  "hooks": {
+    "AfterAgent": [{ "hooks": [{ "type": "command", "command": "kura usage gemini-cli", "timeout": 10000 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "kura usage gemini-cli", "timeout": 10000 }] }]
+  }
+}
+```
+
+**OpenCode** has plugins in place of hooks. Save this as `~/.config/opencode/plugins/kura-usage.ts`:
+
+```ts
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { Plugin } from "@opencode/plugin"
+
+const run = promisify(execFile)
+
+export default Plugin.define({
+  id: "kura-usage",
+  setup(ctx) {
+    const stop = new AbortController()
+    // Reports the session together with those of its subagents.
+    async function report(sessionID: string) {
+      let session = await ctx.session.get({ sessionID })
+      while (session.parentID) session = await ctx.session.get({ sessionID: session.parentID })
+      const ids = [session.id]
+      for (const parentID of ids) {
+        const helpers = await ctx.session.list({ parentID, limit: 100 })
+        ids.push(...helpers.data.map((helper) => helper.id))
+      }
+      const all = await Promise.all(
+        ids.map((id) => run("opencode", ["session", "export", id], { maxBuffer: Infinity })),
+      )
+      execFile("kura", ["usage", "opencode", session.id]).stdin?.end(all.map((one) => one.stdout).join(""))
+    }
+    void (async () => {
+      const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
+      for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        await report(event.data.sessionID).catch(() => {})
+      }
+    })()
+    return () => stop.abort()
+  },
+})
+```
+
+OpenCode also needs two things to be so:
+
+- Kura's entry below `mcp.servers` in its settings has `"codemode": false`. Otherwise the model
+  calls Kura by code that it writes, and the record does not say which run it began.
+- For `opencode run` the service is started before, with `opencode service start` and the two
+  variables in its environment. Without it the program ends before a plugin can report.
+
+### What is counted
+
+- Every answer of the model counts for the issue that the agent claimed last before it, until
+  that work ends. Then the one claimed before goes on. Helpers count for the issue that the agent was on when they began.
+- What was used before the first claim or after the end belongs to no issue and is not sent.
+- A session that was branched from another one reports only its own answers.
+- Some requests are missing in the records and so in Kura, such as those for the title of a session or for shortening a long one.
+- The command sends the sums so far, at the end of every turn. When one report is lost, the next has everything.
+
+### When no numbers appear
+
+The command never stops or delays the work of a program: it always ends with 0, after at most
+10 seconds, and says in one line on standard error what went wrong. To see what it would send,
+save the input of the hook, for example with `tee /tmp/hook.json | kura usage codex` as its
+command, and run it by hand:
+
+```sh
+kura usage codex --dry-run < /tmp/hook.json
+```
+
+- `none, not sent` in every line: the agent never claimed an issue in this session, or the record does not have the answers of Kura's tools.
+- "a form that this version of Kura does not know": the program changed its record. Nothing is sent rather than a wrong number. Look for a newer Kura.
+- "Kura did not take": the run began with another key, or ended more than 30 days ago.
+
 ## Tell agents about a project
 
 Under Settings, project, "For agents", people who manage a project write what every agent

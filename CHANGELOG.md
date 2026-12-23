@@ -22,6 +22,9 @@ All notable changes are listed here. The format follows
   from the record of the program and never from the agent, and every sum says how many runs it covers. Settings, Agents has the sums of the
   workspace by project and agent. Nothing is shown where nothing was reported.
   Programs send them with PUT `/usage`, and find their run in the field `run` of the answers about a task.
+- `kura usage`, a command for the computer where an agent works: the hook of a program calls it, it reads the record of the session and reports the
+  tokens to the issues that the session worked on. `docs/agents.md` has the settings for four programs. `--dry-run` shows what it would send.
+  It never disturbs the program, and sends nothing when it does not know the form of a record.
 - A ZIP of Markdown files becomes pages of a wiki, in the settings under Import and export or with the button of an empty wiki. A preview shows the
   tree, the links that lead nowhere and what is left out before anything is made. Links and pictures between the files keep working. In the API it is
   POST `/spaces/{id}/import`, with `dry_run` for the preview.

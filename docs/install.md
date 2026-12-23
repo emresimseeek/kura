@@ -519,9 +519,9 @@ in their sections.
 | `./kura health` | Exit with an error if the server does not answer |
 | `./kura version` | Print the version |
 
-One more command runs on a client's computer instead: `kura mcp` serves MCP over
-stdio and reads `KURA_URL` and `KURA_API_KEY`. See
-[agents](agents.md#mcp).
+Two more commands run on a client's computer instead and read `KURA_URL` and `KURA_API_KEY`:
+`kura mcp` serves MCP over stdio, see [agents](agents.md#mcp), and `kura usage` reports
+the [tokens of a run](agents.md#report-the-tokens-of-a-run).
 
 ## Accounts
 

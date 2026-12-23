@@ -990,7 +990,8 @@ UsageShare = {id: string|null, name, runs: number, reported: number, input: numb
   `ended` is true once the work is over, also in the answer to the change that ended it. The same words deeper in an answer, or in a text, mean nothing.
 - PUT `/usage` takes the sums so far of one session: `session` is a SHA-256 in hex of the program and its session, and each run is in it
   once. For every number Kura keeps the larger one of the old and the new, so a report that comes twice, or after a later one, changes
-  nothing. Several sessions of one run are added up. Send no text, no path and no name of a folder.
+  nothing. Several sessions of one run are added up. Send no text, no path and no name of a folder. The command `kura usage` does all this for
+  [some programs](agents.md#report-the-tokens-of-a-run).
 - It needs the key of an agent with the scope `write`, else 403 `forbidden`, and works also while the agent is stopped. **A key reports only runs that began with it**,
   in projects that it reaches, until 30 days after they ended. All others are in `refused`, and nothing says why: somebody else's, unknown ones, those too old
   and those with more than 20 models or 200 sessions. The rest is saved.

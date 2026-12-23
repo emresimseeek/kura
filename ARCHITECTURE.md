@@ -25,7 +25,7 @@ CLI ──────┘             ▲              │
 
 | Package | Responsibility |
 |---|---|
-| `cmd/kura` | Commands: `serve`, `migrate`, `user`, `files`, `backup`, `restore`, `health`, `mcp` |
+| `cmd/kura` | Commands: `serve`, `migrate`, `user`, `files`, `backup`, `restore`, `health`, `mcp`, `usage` |
 | `internal/api` | REST handlers: decode, authenticate, call a service, encode |
 | `internal/mcp` | MCP tools, over the same service methods |
 | `internal/service` | Rules, permissions, queries, transactions, events |
@@ -42,6 +42,7 @@ CLI ──────┘             ▲              │
 | `internal/refs` | Finds issue, person and page references, links, comments, headings and their sections in Markdown |
 | `internal/recurrence` | Next date of rules such as `2w` or `1m` |
 | `internal/ics` | Calendar feeds |
+| `internal/usage` | Reads the records that programs of agents keep of their sessions, for `kura usage` |
 | `web/` | The React app |
 
 Dependencies point one way:
@@ -52,6 +53,7 @@ Dependencies point one way:
 - `store` does not decide who may do what, and does not import `service`.
 - `live`, `config`, `files`, `github`, `webhook`, `mailer`, `refs`, `recurrence`
   and `ics` import no other Kura package.
+- `usage` runs on the computer of an agent and takes only types from `service`. It calls the server over HTTP.
 
 ---
 
