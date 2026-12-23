@@ -1,11 +1,22 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { ApiError } from "@/api/client";
 import { makeUser } from "@/test/fixtures";
 import { mockApi } from "@/test/mock-api";
 import { renderWithClient } from "@/test/render";
 import { ConfirmDialog } from "./confirm-dialog";
 import { DatePicker } from "./date-picker";
+import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { UserPicker } from "./user-picker";
 
@@ -104,6 +115,47 @@ describe("Popover", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+function MenuWithDialog() {
+  const [open, setOpen] = useState(false);
+  const item = <DropdownMenuItem onSelect={() => setOpen(true)}>Rename</DropdownMenuItem>;
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger>Actions</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          {item}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>More</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>{item}</DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Name</DialogTitle>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+describe("a dialog that an item of a menu opens", () => {
+  it.each([
+    ["the menu", "{Enter}"],
+    ["a menu in it", "{ArrowDown}{ArrowRight}{Enter}"],
+  ])("gives the focus back to the button of the menu: %s", async (_name, keys) => {
+    const user = userEvent.setup();
+    render(<MenuWithDialog />);
+    await user.tab();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    await user.keyboard(keys);
+    await screen.findByRole("dialog", { name: "Name" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Actions" })).toHaveFocus());
   });
 });
 

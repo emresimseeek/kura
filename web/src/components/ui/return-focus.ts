@@ -7,6 +7,17 @@ document.addEventListener("focusin", (event) => {
 });
 
 /**
+ * An item of a menu is gone when the dialog that it opens closes. The button of the menu names it,
+ * and for a menu in another one that is an item again.
+ */
+function remaining(element: EventTarget | null): EventTarget | null {
+  if (!(element instanceof Element)) return element;
+  const name = element.closest("[role=menu]")?.getAttribute("aria-labelledby");
+  const opener = name ? document.getElementById(name) : null;
+  return opener && opener !== element ? remaining(opener) : element;
+}
+
+/**
  * Gives the focus back to where it was when a dialog closes. The library does so only for dialogs
  * with a trigger of their own, not for those that a key, a menu or other code opens.
  */
@@ -17,7 +28,7 @@ export function useReturnFocus(onCloseAutoFocus?: (event: Event) => void) {
     if (!content) return;
     const active = document.activeElement;
     // A field with autoFocus has taken it already.
-    before.current = content.contains(active) ? previous : active;
+    before.current = remaining(content.contains(active) ? previous : active);
   }, []);
   return {
     ref,
