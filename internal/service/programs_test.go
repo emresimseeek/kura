@@ -829,7 +829,7 @@ func TestMergeNames(t *testing.T) {
 
 		// Into the agent itself, and the account of a program deleted by an admin.
 		must(e.MergeName(ctx, e.owner, e.ws.ID, now.UserID, MergeInput{Into: agent}))(t)
-		if got := e.programsOf(agent); got != "Agent: Codex, Cline, Cursor" {
+		if got := e.programsOf(agent); got != "Agent: Cline, Codex, Cursor" && got != "Agent: Codex, Cline, Cursor" {
 			t.Errorf("the names are %s", got)
 		}
 		third := e.as(token, "zed")

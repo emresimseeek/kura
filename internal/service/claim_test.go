@@ -276,7 +276,7 @@ func TestSilentInAnotherProject(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		token, _ := e.newKey(e.agent(e.owner, "Bot").UserID)
-		first, second := e.as(token, "alpha"), e.as(token, "beta")
+		first, second := e.as(token, "codex-mcp-client"), e.as(token, "opencode")
 		if first.UserID == second.UserID {
 			t.Fatal("both programs have one name")
 		}

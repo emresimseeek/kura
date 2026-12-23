@@ -767,7 +767,7 @@ func TestUntakenNeedsSomeone(t *testing.T) {
 		done := ptr(e.p.status("Done"))
 
 		// Without DoneOther an agent can finish an untaken issue.
-		free := e.issue("No rule", IssueInput{})
+		free := e.issue("No rule", IssueInput{Description: ptr("## What to do\nWork.\n\n## Done when\nDone.")})
 		e.ok(skip(e.UpdateIssue(ctx, bot, free.ID, IssueInput{StatusID: done})))
 
 		e.asks(e.p, DoneOther)
