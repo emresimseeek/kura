@@ -285,8 +285,9 @@ func (g *StandardMissing) judge(merged []doneCode) {
 // ownWork reports whether the one who finishes an issue is an agent that did the work. An
 // agent did it when the issue is or was assigned to it while it was in progress, when it
 // gave the issue away itself, or when it made the issue finished as it is. All names of an
-// agent are one here, because its key could sign with any of them. Kura finishes issues by itself when code is merged or
-// an issue is closed elsewhere. Nobody here looked at it then, so work of an agent waits.
+// agent are one here, because its key could sign with any of them. Kura finishes issues by
+// itself when code is merged or an issue is closed elsewhere. Nobody here looked at it then,
+// so work of an agent waits.
 func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, error) {
 	if a.Kind != "agent" && a.UserID != "" {
 		return false, nil

@@ -97,8 +97,7 @@ func isPaused(ctx context.Context, q *store.Q, userID string) (paused bool, err 
 }
 
 // PauseAgent stops all work of an agent under all of its names, in every workspace. Only its
-// owner may do that.
-// Once more it stops what it had missed.
+// owner may do that. Once more it stops what it had missed.
 func (s *Service) PauseAgent(ctx context.Context, a Actor, id string) (AgentPause, error) {
 	out, err := s.setPaused(ctx, a, id, true)
 	if err != nil {

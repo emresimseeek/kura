@@ -67,6 +67,8 @@ func TestWritesOfStoppedAgent(t *testing.T) {
 		f := e.fixture()
 		bot := e.agent(e.owner, "Bot")
 		all := e.key(e.owner, bot.UserID, []string{"read", "write", "delete"})
+		must(e.Sign(ctx, all, Client{Name: "first"}))(t)
+		named := must(e.Sign(ctx, all, Client{Name: "second"}))(t)
 		must(e.ClaimIssue(ctx, all, f.issue.ID, ClaimInput{}))(t)
 		e.stop(f.issue.Issue, e.owner)
 
@@ -89,12 +91,15 @@ func TestWritesOfStoppedAgent(t *testing.T) {
 			}
 		}
 		ops := slices.DeleteFunc(e.operations(f, elsewhere), func(op operation) bool { return op.need == canManage })
-		paused := all
-		paused.paused = true
+		paused, pausedName := all, named
+		paused.paused, pausedName.paused = true, true
 		tries("all its work stopped", paused, ops)
+		tries("all its work stopped, another program", pausedName, ops)
 		onIssue := []string{"UpdateIssue", "MoveIssue", "ClaimIssue", "AskQuestion", "TakeBackAgent", "LinkIssue", "AddIssueURL", "UpdateIssueURL", "AddTime",
 			"StartTimer", "AddComment", "AddFile", "LinkPageIssue", "DeleteIssueURL", "UnlinkIssues", "DeleteFile", "DeleteIssue", "SetReleaseIssues", "MoveAll"}
-		tries("stopped on the issue", all, slices.DeleteFunc(ops, func(op operation) bool { return !slices.Contains(onIssue, op.name) }))
+		ops = slices.DeleteFunc(ops, func(op operation) bool { return !slices.Contains(onIssue, op.name) })
+		tries("stopped on the issue", all, ops)
+		tries("stopped on the issue, another program", named, ops)
 	})
 }
 

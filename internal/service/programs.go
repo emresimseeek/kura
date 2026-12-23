@@ -16,9 +16,9 @@ import (
 // work is stopped, checked or counted, all names of one agent are one.
 // docs/api.md, "Accounts", has the rules.
 
-// knownPrograms are programs that call themselves otherwise than people do, by what they
+// KnownPrograms are programs that call themselves otherwise than people do, by what they
 // send in lower case. One that is missing here appears under the name that it gives.
-var knownPrograms = map[string]string{
+var KnownPrograms = map[string]string{
 	"antigravity-client":    "Antigravity",
 	"claude-code":           "Claude Code",
 	"cline":                 "Cline",
@@ -75,7 +75,7 @@ func cutRunes(v string, n int) string {
 // they use.
 func ClientOf(agent string) (Client, bool) {
 	name, version, _ := strings.Cut(agent, "/")
-	if knownPrograms[strings.ToLower(name)] == "" {
+	if KnownPrograms[strings.ToLower(name)] == "" {
 		return Client{}, false
 	}
 	version, _, _ = strings.Cut(version, " ")
@@ -109,7 +109,7 @@ func cleanProgram(v string) string {
 func (c Client) program() (id, label string) {
 	name := cleanProgram(c.Name)
 	id = strings.ToLower(name)
-	if known := knownPrograms[id]; known != "" {
+	if known := KnownPrograms[id]; known != "" {
 		return strings.ToLower(known), known
 	}
 	if id == "" || slices.Contains(namelessPrograms, id) || strings.Contains(id, "inspector") {
@@ -129,7 +129,7 @@ func recordedClient(said string, now Client) Client {
 	if is(strings.ToLower(clientName(now.Name))) {
 		return now
 	}
-	for name := range knownPrograms {
+	for name := range KnownPrograms {
 		if is(name) {
 			return Client{Name: name}
 		}
@@ -399,7 +399,7 @@ func firstProgram(ctx context.Context, q *store.Q, a Actor, c Client) error {
 		all[i].calls += r.Calls
 	}
 	name := strings.ToLower(strings.TrimSpace(a.AgentName))
-	for _, known := range knownPrograms {
+	for _, known := range KnownPrograms {
 		if strings.ToLower(known) == name && !slices.ContainsFunc(all, func(t tally) bool { return t.id == name }) {
 			all = append(all, tally{id: name, label: known})
 		}
