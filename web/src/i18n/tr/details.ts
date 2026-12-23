@@ -173,8 +173,10 @@ export const details: Record<string, string> = {
   "The ZIP has no Markdown files that can be imported":
     "ZIP'te içe aktarılabilecek Markdown dosyası yok",
   "An import can have 5,000 pages": "Bir import'ta en fazla 5.000 sayfa olabilir",
-  "The texts of all pages can have 64 MB together":
-    "Tüm sayfaların metinleri birlikte en fazla 64 MB olabilir",
+  "The texts of all pages can have 16 MB together":
+    "Tüm sayfaların metinleri birlikte en fazla 16 MB olabilir",
+  "The texts can mention 20,000 different issues and pages":
+    "Metinlerde en fazla 20.000 farklı issue ve sayfa geçebilir",
   "The files in the ZIP can have 1 GB together when unpacked":
     "ZIP'teki dosyalar açıldığında birlikte en fazla 1 GB olabilir",
   "The file lists something twice that must be unique":
