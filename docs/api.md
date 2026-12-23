@@ -1503,7 +1503,8 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
 ```
 
 - Public answers never contain people, comments, history, time, custom fields, links, files,
-  agents or wiki pages, nor archived and trashed issues. `labels` has only labels used in the
+  agents or wiki pages, nor archived and trashed issues. Comments in HTML are left out of descriptions,
+  because nobody sees them while reading. `labels` has only labels used in the
   project. `limit` is at most 200, the order is `rank`, and other parameters are ignored. A
   project that is not `public`, or is archived, answers 404.
 - JSON: `{format: "kura", version: 1, project, statuses, types, transitions, fields, labels, sprints,

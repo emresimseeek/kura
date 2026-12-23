@@ -2622,9 +2622,10 @@ func (s *Service) PublicIssue(ctx context.Context, projectID, ref string) (Publi
 
 const linkLabel = `\[((?:\\.|\[[^\[\]]*\]|[^\[\]\\])*)\]`
 
-// publicText removes mentions of people, pages, files and every other link
-// into this server from a text.
+// publicText removes mentions of people, pages, files and every other link into this
+// server from a text, and its comments in HTML: nobody sees those while reading.
 func (s *Service) publicText(md string) string {
+	md = refs.WithoutComments(md)
 	base := regexp.QuoteMeta(s.Cfg.BaseURL)
 	local := `(?:` + base + `)?/`
 	for _, rule := range []struct{ pattern, with string }{

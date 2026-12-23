@@ -170,7 +170,7 @@ func TestPublicProject(t *testing.T) {
 	used := str(w.admin.object(t, "POST", "/workspaces/"+w.ws+"/labels", obj{"name": "used " + letters(6), "color": "red"}, "Label"), "id")
 	w.admin.object(t, "POST", "/workspaces/"+w.ws+"/labels", obj{"name": "unused " + letters(6), "color": "red"}, "Label")
 
-	first := author.issue(t, p, obj{"title": "First", "description": "For everyone", "label_ids": []string{used}, "assignee_id": author.id,
+	first := author.issue(t, p, obj{"title": "First", "description": "For everyone<!-- Hidden hint -->", "label_ids": []string{used}, "assignee_id": author.id,
 		"fields": obj{field: "Hidden customer"}})
 	second := author.issue(t, p, obj{"title": "Second"})
 	child := author.issue(t, p, obj{"title": "Child", "type_id": issueType(p, "subtask"), "parent_id": first["id"]})
