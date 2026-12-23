@@ -1,19 +1,27 @@
 import { type ReactNode, useId } from "react";
 import { useFindUser } from "@/api/members";
 import type { Project, UsageReport, UsageShare } from "@/api/types";
-import { sumOf, tokensOf, useProjectUsage, useWorkspaceUsage } from "@/api/usage";
+import { sumOf, tokensOf, type useProjectUsage, useWorkspaceUsage } from "@/api/usage";
 import { ErrorState } from "@/components/error-state";
 import { Section } from "@/components/layout";
 import { UserAvatar } from "@/components/user-avatar";
+import { useKept } from "@/hooks/use-kept";
 import { t } from "@/i18n";
 import { formatCompact, formatDay, formatNumber } from "@/lib/format";
 import { Chart } from "./charts";
 import { chartsClass, usageRowClass } from "./skeletons";
 import { shortened } from "./usage";
 
-/** What the agents used in a project. Nothing at all before the first run that reported. */
-export function ProjectUsage({ project }: { project: Project }) {
-  const usage = useProjectUsage(project.id);
+type UsageQuery = Pick<
+  ReturnType<typeof useProjectUsage>,
+  "data" | "error" | "isFetched" | "refetch"
+>;
+
+/**
+ * What the agents used in a project. Nothing at all before the first run that reported. The page
+ * asks, because it waits for this too: a second one that asks would begin again after a failure.
+ */
+export function ProjectUsage({ project, usage }: { project: Project; usage: UsageQuery }) {
   const { data } = usage;
   return (
     <Usage usage={usage}>
@@ -49,17 +57,21 @@ export function WorkspaceUsage({ workspaceId }: { workspaceId: string }) {
   );
 }
 
+const isAskedAgain = (_: unknown, next: unknown) => next === null;
+
 function Usage({
-  usage: { data, error, refetch },
+  usage: { data, error, isFetched, refetch },
   children,
 }: {
-  usage: Pick<ReturnType<typeof useProjectUsage>, "data" | "error" | "refetch">;
+  usage: UsageQuery;
   children: ReactNode;
 }) {
-  if (!data && error) {
+  // It failed. While it is asked again there is no error, and the last one stays until the answer.
+  const failure = useKept(error, isAskedAgain);
+  if (!data && isFetched) {
     return (
       <Section title={t("planning.usage.title")}>
-        <ErrorState error={error} onRetry={() => void refetch()} />
+        <ErrorState error={failure} retrying={!error} onRetry={() => void refetch()} />
       </Section>
     );
   }

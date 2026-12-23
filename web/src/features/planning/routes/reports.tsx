@@ -27,6 +27,8 @@ export default function ReportsRoute() {
   const flow = useFlow(project.id);
   const usage = useProjectUsage(project.id);
   const { data } = flow;
+  // Only the first answer, also when it is an error. Asked again, it waits in its own part.
+  const waits = usage.isPending && !usage.isFetched;
   // With sprints there is a second part, which says itself what it waits for.
   const empty =
     data?.finished === 0 &&
@@ -38,7 +40,7 @@ export default function ReportsRoute() {
       <TopBar title={t("common.nav.reports")} />
       <ScrollArea>
         {/* What agents used stands between the others, so it comes with them. */}
-        {(flow.isPending || (usage.isPending && !empty)) && <ReportsSkeleton />}
+        {(flow.isPending || (waits && !empty)) && <ReportsSkeleton />}
         {flow.isError && !data && (
           <ErrorState error={flow.error} onRetry={() => void flow.refetch()} />
         )}
@@ -49,10 +51,10 @@ export default function ReportsRoute() {
             description={t("planning.flow.emptyDescription")}
           />
         )}
-        {data && !empty && !usage.isPending && (
+        {data && !empty && !waits && (
           <div className={reportsClass}>
             <FlowReport flow={data} project={project} />
-            <ProjectUsage project={project} />
+            <ProjectUsage project={project} usage={usage} />
             {project.sprints_enabled && <SprintReports projectId={project.id} />}
           </div>
         )}
