@@ -72,7 +72,7 @@ export default function WikiRoute() {
   return (
     <WikiContext value={value}>
       {!pageId && <TopBar title={title} />}
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 print:block">
         <TreeColumn withPage={pageId !== undefined}>
           <PageTree currentId={pageId} />
         </TreeColumn>

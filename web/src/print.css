@@ -2,6 +2,11 @@
   margin: 15mm;
 }
 
+/* The print clone is created only when printing or emulating print media. */
+table[data-print-table] {
+  display: none;
+}
+
 /*
  * Print styles for wiki pages and issues (and "save as PDF"). Kept unlayered so they override
  * utility classes cleanly without !important.
@@ -28,7 +33,7 @@
     --accent: oklch(0.965 0 0);
     --accent-foreground: oklch(0.191 0 0);
     --destructive: oklch(0.5 0.2 27);
-    --border: oklch(0.85 0 0);
+    --border: oklch(0.8 0 0);
     --input: oklch(0.65 0 0);
     --ring: oklch(0.54 0 0);
     --sidebar: #ffffff;
@@ -48,24 +53,26 @@
     --gutter: 0px;
   }
 
-  /* Release every scroll box and fixed height so all pages print from title to end. */
+  /*
+   * Release every scroll box, fixed height, flex/grid wrapper and containment so Chromium fragments
+   * tables, breaks and headings natively across sheets.
+   */
   html,
   body,
   main,
   .panel,
   [data-slot="scroll-area"],
   [data-slot="scroll-area"] > div,
-  [data-slot="scroll-area"] > div > div {
+  [data-split-page],
+  [data-split-page] > *,
+  [data-print-block] {
+    display: block;
     height: auto;
     min-height: 0;
     max-height: none;
     overflow: visible;
     position: static;
-  }
-
-  /* SplitPage prints as a single full-width column without sticky side panels or scroll boxes. */
-  [data-grows],
-  [data-slot="scroll-area"] > div > div {
+    contain: none;
     width: 100%;
     max-width: none;
     min-width: 0;
@@ -73,13 +80,45 @@
     margin: 0;
   }
 
+  /* What reaches over the text, for the pointer, would make the sheet wider and all of it smaller. */
+  main textarea {
+    width: 100%;
+  }
+
+  /* A long title takes a second line, for the same reason. */
+  [data-print-facts] * {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    text-align: start;
+  }
+
+  [data-grows] .rich-text > *,
+  [data-grows]
+    .rich-text
+    :is(ul, ol, li, li > div, blockquote, .fold, [data-type="detailsContent"])
+    > * {
+    contain: none;
+    max-width: none;
+  }
+
+  [data-grows] {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+  }
+
   #root,
   #root > div {
+    display: block;
     height: auto;
     min-height: 0;
     max-height: none;
     overflow: visible;
     position: static;
+    width: 100%;
+    padding: 0;
+    margin: 0;
   }
 
   html,
@@ -87,13 +126,12 @@
   main,
   .panel,
   #root {
-    display: block;
     background: #ffffff;
     color: oklch(0.191 0 0);
   }
 
   body {
-    font-size: 10.5pt;
+    font-size: 10pt;
     line-height: 1.5;
   }
 
@@ -107,21 +145,45 @@
     container-type: normal;
   }
 
-  [data-grows] .rich-text > *,
-  [data-grows]
-    .rich-text
-    :is(ul, ol, li, li > div, blockquote, .fold, [data-type="detailsContent"])
-    > * {
-    contain: none;
-    max-width: none;
-  }
-
   .sticky {
     position: static;
   }
 
-  /* Hide app chrome, overlays, and editor/table controls. */
+  /* Compact issue properties block directly below the title. */
+  [data-print-facts] {
+    display: block;
+    margin-block: 0.75rem 1.25rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--border);
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-print-fact-group] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1.5rem;
+    row-gap: 0.125rem;
+    margin-bottom: 0.5rem;
+  }
+
+  [data-print-fact-group]:last-child {
+    margin-bottom: 0;
+  }
+
+  [data-print-facts] button {
+    padding-inline: 0;
+    margin: 0;
+    width: auto;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    min-height: 1.5rem;
+  }
+
+  /* Hide app chrome, overlays, empty comments section, and editor/table controls. */
   [data-sonner-toaster],
+  [data-print-comments]:has([data-comments-empty]),
   .heading-link,
   .table-bar,
   .table-box::after,
@@ -129,23 +191,39 @@
     display: none;
   }
 
-  /* Wide tables wrap to the paper and repeat their header on each sheet. */
+  /* Wide tables wrap to the paper, repeat their header, and keep complete borders on every sheet. */
   .rich-text .table-box,
   .rich-text .tableWrapper {
+    display: block;
     overflow: visible;
     width: 100%;
     max-width: 100%;
+  }
+
+  /* The last line of the table would lie half outside the paper. */
+  .rich-text .table-box {
+    padding-right: 1px;
   }
 
   .rich-text table {
     width: 100%;
     max-width: 100%;
     table-layout: auto;
-    border-collapse: collapse;
+    /* A column can be narrower than on the screen. A date and a short name still stay whole. */
+    --cell-least: 6.5em;
   }
 
   .rich-text thead {
     display: table-header-group;
+  }
+
+  /* Show the print clone with a proper <thead> and hide the editor's tbody-only table. */
+  .rich-text .tableWrapper:has(> table[data-print-table]) > table:not([data-print-table]) {
+    display: none;
+  }
+
+  .rich-text table[data-print-table] {
+    display: table;
   }
 
   .rich-text tr,
@@ -157,21 +235,35 @@
     page-break-inside: avoid;
   }
 
-  .rich-text :is(th, td) {
+  /* Cells that stay on the screen while it scrolls would cover the lines of others on paper. */
+  .rich-text .table-box :is(th, td, td:first-child) {
+    position: static;
     min-width: 0;
-    overflow-wrap: anywhere;
-    word-break: break-word;
     white-space: normal;
   }
 
-  .rich-text pre,
-  .rich-text .code-block > pre {
+  /* An address breaks anywhere. */
+  .rich-text .table-box :is(th, td) a {
+    overflow-wrap: anywhere;
+  }
+
+  body .rich-text pre,
+  body .rich-text .code-block > pre,
+  body .rich-text.ProseMirror pre:not(.raw-html),
+  body .rich-text pre code {
     padding-top: 0.75rem;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+    word-break: break-word;
     overflow: visible;
     background: oklch(0.97 0 0);
-    border-color: oklch(0.85 0 0);
+    border-color: oklch(0.8 0 0);
+  }
+
+  body .rich-text pre code {
+    padding-top: 0;
+    border: 0;
+    background: transparent;
   }
 
   /* Keep headings attached to the content that follows them. */
@@ -184,5 +276,9 @@
   h6 {
     break-after: avoid;
     page-break-after: avoid;
+  }
+
+  [data-split-page] > [data-edges]:last-child {
+    margin-top: 1rem;
   }
 }

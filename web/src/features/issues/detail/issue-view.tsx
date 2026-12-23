@@ -108,6 +108,8 @@ function Loaded({
       head={
         <>
           <Notices issue={issue} project={project} lookup={lookup} complete={complete} />
+          {/* On the screen it stands in the bar above. */}
+          <p className="hidden text-muted-foreground print:block">{issue.key}</p>
           <TitleField issue={issue} texts={texts} editable={editable} />
           <StandardCheck
             issue={issue}
@@ -162,7 +164,7 @@ function Rest({
 }) {
   return (
     <>
-      <div className="grid grid-cols-1 gap-3">
+      <div data-print-block="" className="grid grid-cols-1 gap-3">
         <GitHubLine issue={issue} editable={editable} />
         <DescriptionField
           issue={issue}
@@ -176,7 +178,7 @@ function Rest({
         // A newer plan starts folded.
         <DecidedPlan key={issue.plan.id} plan={issue.plan} lookup={lookup} />
       )}
-      <Tabs defaultValue="comments" className="gap-3">
+      <Tabs defaultValue="comments" className="gap-3 print:mt-6">
         {/* Stays in view above a long discussion. */}
         <div className="sticky top-0 z-10 bg-background print:hidden">
           <TabsList variant="line">
@@ -244,7 +246,7 @@ function Parts({
     <div
       {...files.zone}
       className={cn(
-        "grid grid-cols-1 gap-8",
+        "grid grid-cols-1 gap-8 print:mt-6 print:gap-6",
         // The buttons belong close to the description.
         some && "-mt-4",
         files.zone.className,

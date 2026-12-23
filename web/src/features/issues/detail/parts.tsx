@@ -261,7 +261,7 @@ export function RelatedIssue({ issue, lookup, kind, removeLabel, onRemove }: Rel
           size="icon-xs"
           edge="end"
           label={removeLabel ?? t("common.delete")}
-          className="relative z-10 text-muted-foreground"
+          className="relative z-10 text-muted-foreground print:hidden"
           onClick={onRemove}
         >
           <X aria-hidden="true" />
