@@ -322,7 +322,7 @@ export default function InboxRoute() {
                       </span>
                       <span className={cn("shrink-0 whitespace-pre", smallOnly)}>
                         {" · "}
-                        <RelativeTime value={time} />
+                        <RelativeTime short value={time} />
                       </span>
                     </span>
                   </span>

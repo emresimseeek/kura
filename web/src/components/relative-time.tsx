@@ -26,8 +26,15 @@ export function useMinute() {
   useSyncExternalStore(subscribe, currentMinute);
 }
 
-/** "5 min. ago", with the exact time on hover. */
-export function RelativeTime({ value, className }: { value: number; className?: string }) {
+interface RelativeTimeProps {
+  value: number;
+  /** "5 min. ago", for a row or a column without room. */
+  short?: boolean;
+  className?: string;
+}
+
+/** "5 minutes ago", with the exact time on hover. */
+export function RelativeTime({ value, short, className }: RelativeTimeProps) {
   useMinute();
   return (
     <time
@@ -35,7 +42,7 @@ export function RelativeTime({ value, className }: { value: number; className?: 
       title={formatDateTime(value)}
       className={className}
     >
-      {formatRelative(value)}
+      {formatRelative(value, Date.now(), short)}
     </time>
   );
 }

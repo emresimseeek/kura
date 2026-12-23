@@ -26,7 +26,10 @@ describe("calendar dates", () => {
 describe("formatRelative", () => {
   it("picks the largest fitting unit in the current language", () => {
     const now = Date.UTC(2026, 0, 15);
-    expect(formatRelative(now - 5 * 60_000, now)).toBe("5 min. ago");
+    expect(formatRelative(now - 5 * 60_000, now)).toBe("5 minutes ago");
+    expect(formatRelative(now - 5 * 60_000, now, true)).toBe("5 min. ago");
+    expect(formatRelative(now - 7 * 86_400_000, now, true)).toBe("last week");
+    expect(formatRelative(now, now, true)).toBe("now");
     expect(formatRelative(now + 2 * 86_400_000, now)).toBe("in 2 days");
     setLocale("tr");
     expect(formatRelative(now - 86_400_000, now)).toBe("dün");

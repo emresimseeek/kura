@@ -237,6 +237,7 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
         {about}
       </span>
       <RelativeTime
+        short
         value={item.at}
         className="w-20 shrink-0 text-right text-muted-foreground text-xs tabular-nums @max-xl:w-auto"
       />

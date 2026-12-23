@@ -134,7 +134,7 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
             {reason !== "quiet" && (
               <span className="shrink-0 whitespace-pre">
                 {" · "}
-                <RelativeTime value={since} />
+                <RelativeTime short value={since} />
               </span>
             )}
           </p>

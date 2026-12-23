@@ -35,6 +35,7 @@ export function EntryRow({
         </span>
       </span>
       <RelativeTime
+        short
         value={event.created_at}
         className="shrink-0 text-muted-foreground text-xs tabular-nums"
       />

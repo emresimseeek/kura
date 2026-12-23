@@ -139,6 +139,7 @@ function Overview({ data }: { data: ReturnType<typeof useHome>["data"] }) {
                     </span>
                   </span>
                   <RelativeTime
+                    short
                     value={noticeTime(item)}
                     className="shrink-0 text-muted-foreground text-xs tabular-nums"
                   />

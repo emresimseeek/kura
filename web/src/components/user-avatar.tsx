@@ -6,12 +6,36 @@ import { t } from "@/i18n";
 import { initials } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
+const small = "-right-1 -bottom-1 size-2.5";
+
+/**
+ * The robot of an agent stands so far over the corner that it leaves the letters free. In the small
+ * pictures these move up and to the left by half of what aside says.
+ */
 const sizes = {
-  xs: { box: "size-4", text: "text-xs", letters: 1 },
-  sm: { box: "size-5", text: "text-xs", letters: 1 },
-  md: { box: "size-6", text: "text-xs", letters: 2 },
-  lg: { box: "size-10", text: "text-sm", letters: 2 },
-  xl: { box: "size-16", text: "text-lg", letters: 2 },
+  xs: { box: "size-4", text: "text-xs", letters: 1, robot: small, aside: "pr-1 pb-1" },
+  sm: { box: "size-5", text: "text-xs", letters: 1, robot: small, aside: "pr-1 pb-1" },
+  md: {
+    box: "size-6",
+    text: "text-xs",
+    letters: 2,
+    robot: "-right-1 -bottom-1 size-3",
+    aside: "pb-1",
+  },
+  lg: {
+    box: "size-10",
+    text: "text-sm",
+    letters: 2,
+    robot: "-right-1 -bottom-1 size-4",
+    aside: "",
+  },
+  xl: {
+    box: "size-16",
+    text: "text-lg",
+    letters: 2,
+    robot: "-right-0.5 -bottom-0.5 size-5",
+    aside: "",
+  },
 };
 
 interface UserAvatarProps {
@@ -57,13 +81,19 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
         {user.avatar_file_id && (
           <AvatarImage src={fileUrl(user.avatar_file_id)} alt="" className={shape} />
         )}
-        <AvatarFallback className={cn("font-medium", style.text, shape)}>
+        <AvatarFallback className={cn("font-medium", style.text, shape, agent && style.aside)}>
           {[...initials(user.name)].slice(0, style.letters).join("")}
         </AvatarFallback>
       </Avatar>
       {agent && (
-        <span className="absolute -right-0.5 -bottom-0.5 flex size-[55%] max-h-5 max-w-5 items-center justify-center rounded-sm bg-foreground text-background ring-1 ring-background">
-          <Bot aria-hidden="true" className="size-[80%]" />
+        <span
+          className={cn(
+            "absolute flex items-center justify-center rounded-xs bg-foreground text-background ring-1 ring-background",
+            style.robot,
+          )}
+        >
+          {/* So small that thin lines would run into a grey spot. */}
+          <Bot aria-hidden="true" className="size-[85%]" strokeWidth={2.75} />
         </span>
       )}
     </span>

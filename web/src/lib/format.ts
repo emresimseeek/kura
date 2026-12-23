@@ -109,14 +109,16 @@ const steps: [Intl.RelativeTimeFormatUnit, number][] = [
   ["minute", 60],
 ];
 
-/** "5 minutes ago", "in 2 days", "now". */
-export function formatRelative(timestamp: number, now = Date.now()): string {
-  const format = new Intl.RelativeTimeFormat(getLocale(), { numeric: "auto", style: "short" });
+/**
+ * "5 minutes ago", "in 2 days", "now". Short is for a narrow column: "5 min. ago", but still "last
+ * week", because the short form of that saves no room and reads badly.
+ */
+export function formatRelative(timestamp: number, now = Date.now(), short = false): string {
   const seconds = (timestamp - now) / 1000;
-  for (const [unit, size] of steps) {
-    if (Math.abs(seconds) >= size) return format.format(Math.trunc(seconds / size), unit);
-  }
-  return format.format(0, "second");
+  const [unit, size] = steps.find(([, size]) => Math.abs(seconds) >= size) ?? ["second", Infinity];
+  const count = Math.trunc(seconds / size);
+  const style = short && Math.abs(count) > 1 ? "short" : "long";
+  return new Intl.RelativeTimeFormat(getLocale(), { numeric: "auto", style }).format(count, unit);
 }
 
 /** "Nova, Atlas and Website". */

@@ -56,6 +56,7 @@ All notable changes are listed here. The format follows
 - Links to a heading of a page count as links to that page and stand under "Linked from".
 - `get_release` of the agent tools answers with 30 changes of the code at most: pull requests and commits with a task first, the number
   of the others and the address that shows them.
+- Times such as "50 minutes ago" and "last week" are written out where there is room.
 
 ### Fixed
 
@@ -69,6 +70,7 @@ All notable changes are listed here. The format follows
 - An issue whose agent has handed in a plan says "Plan waits for approval" and no longer that it waits for an answer. The API tells
   the two apart with `open_question`.
 - On a phone the title of a screen stays readable beside a running timer. The buttons there show only their icon then.
+- The robot on the picture of an agent no longer covers its letters.
 
 ## [1.6.0] - 2026-12-23
 
