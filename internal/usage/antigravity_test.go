@@ -50,7 +50,7 @@ func makeAgyDB(t *testing.T, convID string) (transcriptPath, dbPath string) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	transcriptPath = filepath.Join(appData, "brain", convID, ".system_generated", "logs", "transcript.jsonl")
+	transcriptPath = filepath.Join(appData, "brain", convID, ".system_generated", "logs", "transcript_full.jsonl")
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)

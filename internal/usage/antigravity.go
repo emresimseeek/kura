@@ -25,7 +25,7 @@ import (
 // As seen in 1.6.1:
 //
 //   - The database sits at <app data>/conversations/<conversationId>.db, while
-//     transcriptPath is <app data>/brain/<conversationId>/.system_generated/logs/transcript.jsonl.
+//     transcriptPath is <app data>/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl.
 //   - gen_metadata(idx, data, size) holds one protobuf message per model request. Field 1.4
 //     holds token counts (2 input without cache, 3 output including thinking, 5 cache read
 //     when non-zero, 11 answer ID) and field 1.19 holds the model name. Field 1.17 repeats
@@ -63,7 +63,12 @@ func antigravityDBPath(convID, transcriptPath string) (string, error) {
 		return "", unknown("a conversation ID")
 	}
 	dir := filepath.Clean(transcriptPath)
-	want := []string{"transcript.jsonl", "logs", ".system_generated", convID, "brain"}
+	// The docs call it transcript.jsonl, and 1.6.1 also gives transcript_full.jsonl.
+	if name := filepath.Base(dir); !strings.HasPrefix(name, "transcript") || filepath.Ext(name) != ".jsonl" {
+		return "", unknown("the path of the transcript")
+	}
+	dir = filepath.Dir(dir)
+	want := []string{"logs", ".system_generated", convID, "brain"}
 	for _, w := range want {
 		if filepath.Base(dir) != w {
 			return "", unknown("the path of the transcript")
