@@ -30,6 +30,8 @@ export const keys = {
   notifications: ["notifications"],
   notificationList: (query: NotificationQuery = {}) => ["notifications", "list", query],
   unreadCount: ["notifications", "unread-count"],
+  /** Those to come. One that has come is a notification, whose message loads these again too. */
+  reminders: ["notifications", "reminders"],
 
   workspaces: ["workspaces"],
   workspace: (id: string) => ["workspace", id],
@@ -99,6 +101,9 @@ export const keys = {
     choice,
   ],
   releaseForm: (releaseId: string) => ["release-form", releaseId],
+  issueTemplates: (projectId: string) => ["project", projectId, "issue-templates"],
+  /** With a root of its own: it reads much history, so not every change loads it again. */
+  flow: (projectId: string) => ["flow", projectId],
   projectStandards: (projectId: string) => ["project", projectId, "standards"],
   projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],
   similar: (projectId: string, title: string, except?: string) => [

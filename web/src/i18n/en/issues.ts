@@ -596,4 +596,17 @@ export const issues = {
   "empty.backlog": "The backlog is empty",
   "empty.backlogDescription":
     "Collect what could be done later here, and move it to the board when it is time.",
+  "template.label": "Template",
+  "template.none": "No template",
+  "template.save": "Save as template",
+  "template.name": "Name of the template",
+  "template.replace": "Replace {name}?",
+  "template.pictures": "Pictures in the text become their description.",
+  "template.alsoCreates": {
+    one: "Also creates {count} sub-issue",
+    other: "Also creates {count} sub-issues",
+  },
+  "template.useText": "Use the text of the template?",
+  "template.leftOut": "Left out: {names}",
+  "filter.finished": "Finished",
 } as const;

@@ -12,6 +12,7 @@ import {
   GitBranch,
   IterationCw,
   KeyRound,
+  LayoutTemplate,
   ListChecks,
   ListTree,
   type LucideIcon,
@@ -72,6 +73,11 @@ export const projectPages = [
     to: "/settings/w/$slug/p/$projectKey/standards",
     label: "settings.page.standards",
     icon: ListChecks,
+  },
+  {
+    to: "/settings/w/$slug/p/$projectKey/issue-templates",
+    label: "settings.page.issueTemplates",
+    icon: LayoutTemplate,
   },
   {
     to: "/settings/w/$slug/p/$projectKey/sprints",

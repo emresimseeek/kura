@@ -1063,6 +1063,14 @@ export function ProjectFieldsScreenSkeleton() {
   );
 }
 
+export function ProjectIssueTemplatesScreenSkeleton() {
+  return (
+    <SettingsPage title={t("settings.page.issueTemplates")}>
+      <RowsSkeleton icons={1} />
+    </SettingsPage>
+  );
+}
+
 export function ProjectStandardsScreenSkeleton() {
   const manages = useManagesProject();
   const project = useKnownProject();

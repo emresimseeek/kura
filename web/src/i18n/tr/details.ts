@@ -326,10 +326,10 @@ export const details: Record<string, string> = {
     "{x}. ve {y}. değişiklik üst üste biniyor. İkisini birleştir. Hiçbir şey değiştirilmedi",
   "Give the heading of the section": "Bölümün başlığını yaz",
   "No section has the heading {x} (0 matches). {y}": "{x} başlıklı bir bölüm yok",
-  "{n} sections have the heading {x}: {y}. {z}":
-    "{x} başlığı {n} bölümde var. Hangisi olduğu anlaşılsın diye edits kullan ya da başlığın önüne seviyesinin işaretlerini koy",
+  "{n} sections have the heading {x}: {y}. Name the one you mean by its address, such as #{z}":
+    "{x} başlığı {n} bölümde var. Hangisini istediğini adresiyle yaz, örneğin #{z}",
   "The new text has the heading {x}, which would end the section {y}. Use smaller headings in it, or edits to add another section. Nothing was changed":
     "Yeni metindeki {x} başlığı {y} bölümünü bitirirdi. Daha küçük başlıklar kullan ya da yeni bir bölüm için edits kullan. Hiçbir şey değiştirilmedi",
-  "The new text leaves a code block open, which would swallow the sections after it. Nothing was changed":
-    "Yeni metinde kapanmamış bir kod bloğu var. Sonraki bölümleri içine alırdı. Hiçbir şey değiştirilmedi",
+  "The new text leaves a code block open or has HTML that would change what comes after the section. Nothing was changed":
+    "Yeni metinde kapanmamış bir kod bloğu ya da bölümden sonrasını değiştirecek HTML var. Hiçbir şey değiştirilmedi",
 };

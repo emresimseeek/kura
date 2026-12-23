@@ -175,7 +175,8 @@ describe("shell", () => {
     await user.type(screen.getByLabelText("Key"), "app");
     await user.click(screen.getByRole("button", { name: "Create project" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme/p/APP/board"));
-    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ name: "App", key: "APP" });
+    const sent = calls.find((call) => call.method === "POST" && call.path.endsWith("/projects"));
+    expect(sent?.body).toEqual({ name: "App", key: "APP" });
   });
 });
 

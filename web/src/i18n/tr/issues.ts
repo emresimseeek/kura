@@ -553,4 +553,17 @@ export const issues: Translation<typeof english> = {
   "empty.backlog": "Backlog boş",
   "empty.backlogDescription":
     "Daha sonra yapılabilecekleri burada topla, zamanı gelince board'a taşı.",
+  "template.label": "Şablon",
+  "template.none": "Şablon yok",
+  "template.save": "Şablon olarak kaydet",
+  "template.name": "Şablonun adı",
+  "template.replace": "{name} değiştirilsin mi?",
+  "template.pictures": "Metindeki resimlerin yerini açıklamaları alır.",
+  "template.alsoCreates": {
+    one: "{count} alt issue da oluşturur",
+    other: "{count} alt issue da oluşturur",
+  },
+  "template.useText": "Şablonun metni kullanılsın mı?",
+  "template.leftOut": "Alınmadı: {names}",
+  "filter.finished": "Bitirilme",
 };

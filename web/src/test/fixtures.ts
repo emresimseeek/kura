@@ -105,6 +105,7 @@ export function makeProject(values: Partial<Project> = {}): Project {
     access: "manage",
     issue_count: 12,
     done_count: 3,
+    finished_recently: 2,
     next_due_date: null,
     statuses: [],
     types: [],

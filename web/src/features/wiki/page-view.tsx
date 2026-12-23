@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { openNewIssue } from "@/features/issues";
+import { ReminderLine } from "@/features/planning/remind";
 import { TopBar } from "@/features/shell";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { useShortcut } from "@/hooks/use-shortcut";
@@ -29,11 +30,13 @@ import { cn } from "@/lib/utils";
 import { HistoryDialog } from "./history-dialog";
 import { useRememberPage } from "./last-page";
 import { statusLineClass, statusTextClass, wikiName } from "./measures";
+import { Notice } from "./notice";
 import type { Heading } from "./outline";
 import { PageBar } from "./page-bar";
 import { PageCheck } from "./page-check";
 import { IconPicker, PageIcon } from "./page-icon";
 import { AddLine, LinkedFrom, LinkedIssues, PageFiles, PageLabels } from "./page-meta";
+import { PageState, ReplacedNotice } from "./page-state";
 import { PageActionsSkeleton, PageSkeleton } from "./skeletons";
 import { useCanEdit, useWiki } from "./space";
 import { useHeadingLinks } from "./use-heading-links";
@@ -207,6 +210,7 @@ function LoadedPage({ page, treeButton }: { page: Page; treeButton: ReactNode })
               )}
             </Notice>
           )}
+          <ReplacedNotice page={page} />
 
           <div className="flex items-start">
             {editable ? (
@@ -333,19 +337,6 @@ function Outline({ headings, onJump }: { headings: Heading[]; onJump: (index: nu
   );
 }
 
-function Notice({ icon, text, children }: { icon: ReactNode; text: string; children: ReactNode }) {
-  return (
-    <div
-      role="status"
-      className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2 [&>svg]:size-4 [&>svg]:shrink-0"
-    >
-      {icon}
-      <p className="min-w-0 flex-1">{text}</p>
-      {children}
-    </div>
-  );
-}
-
 function PageByline({ page }: { page: Page }) {
   const wiki = useWiki();
   const editor = useFindUser(wiki.workspaceId)(page.updated_by);
@@ -391,6 +382,8 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
                 {t("wiki.state.draft")}
               </span>
             )}
+            <PageState page={page} />
+            <ReminderLine kind="page" id={page.id} />
           </>
         )}
         <p role="status" className={cn("shrink-0 empty:hidden", changed && "@max-xl:sr-only")}>

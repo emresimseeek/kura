@@ -137,4 +137,12 @@ export const wiki: Translation<typeof english> = {
   "history.versions": "Sürümler",
   "history.events": "Hareketler",
   "save.note": "Ne değişti? (isteğe bağlı)",
+  "state.confirm": "Onayla",
+  "state.unconfirm": "Onayı geri al",
+  "state.confirmed": "{name} onayladı, {when}",
+  "state.changed": "{name} onayladıktan sonra değişti",
+  "state.stale": "Sayfa değişti. Yeniden oku.",
+  "state.replacedBy": "Yerine geçen sayfa",
+  "state.replacedHidden": "Yerine, görme iznin olmayan bir sayfa geçti",
+  "state.replaced": "Yerine başkası geçti",
 };

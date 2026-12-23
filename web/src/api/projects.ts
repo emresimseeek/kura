@@ -75,9 +75,11 @@ export interface ProjectCreate {
   key?: string;
   description?: string;
   icon?: string;
+  /** The ID of a project of the workspace whose settings the new one gets. */
+  copy_from?: string;
 }
 
-export interface ProjectInput extends Partial<ProjectCreate> {
+export interface ProjectInput extends Partial<Omit<ProjectCreate, "copy_from">> {
   visibility?: Visibility;
   sprints_enabled?: boolean;
   agent_approval?: boolean;

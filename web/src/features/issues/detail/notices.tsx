@@ -7,6 +7,7 @@ import { canWriteProject } from "@/api/projects";
 import type { IssueDetail, ProjectDetail } from "@/api/types";
 import { useMinute } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
+import { ReminderLine } from "@/features/planning/remind";
 import { t } from "@/i18n";
 import { formatClockTime, formatRelative } from "@/lib/format";
 import { formatElapsed } from "../duration";
@@ -84,6 +85,7 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
           )}
         </Notice>
       )}
+      <ReminderLine kind="issue" id={issue.id} />
       {issue.question?.state === "open" ? (
         issue.question.kind === "plan" ? (
           <OpenPlan plan={issue.question} lookup={lookup} writable={writable} />

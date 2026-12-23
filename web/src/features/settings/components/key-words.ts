@@ -135,6 +135,11 @@ const paths: Record<string, Words> = {
   "GET /projects/{id}/standards/incomplete": ["read", "standards"],
   "GET /projects/{id}/issue-links": ["read", "issues"],
   "GET /projects/{id}/velocity": ["read", "reports"],
+  "GET /projects/{id}/flow": ["read", "reports"],
+  "GET /projects/{id}/issue-templates": ["read", "issueTemplates"],
+  "POST /issues/{issue}/template": ["create", "issueTemplate"],
+  "PATCH /issue-templates/{id}": ["change", "issueTemplate"],
+  "DELETE /issue-templates/{id}": ["delete", "issueTemplate"],
   "POST /projects/{id}/move": ["move", "place"],
   // Only people change how a project works, so these are refused.
   "PUT /projects/{id}/members/{user_id}": ["change", "people"],

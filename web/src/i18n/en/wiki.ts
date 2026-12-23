@@ -134,4 +134,12 @@ export const wiki = {
   "history.versions": "Versions",
   "history.events": "Activity",
   "save.note": "What changed? (optional)",
+  "state.confirm": "Confirm",
+  "state.unconfirm": "Take back the confirmation",
+  "state.confirmed": "Confirmed by {name}, {when}",
+  "state.changed": "Changed since {name} confirmed it",
+  "state.stale": "The page has changed. Read it again.",
+  "state.replacedBy": "Replaced by",
+  "state.replacedHidden": "Replaced by a page you cannot read",
+  "state.replaced": "Replaced",
 } as const;

@@ -157,6 +157,8 @@ export const keys: Translation<typeof english> = {
   "what.pageLinkGone": "bir issue ile sayfa arasındaki bağlantıyı",
   "what.templates": "sayfa şablonlarını",
   "what.template": "bir sayfa şablonu",
+  "what.issueTemplates": "{placeOf} issue şablonlarını",
+  "what.issueTemplate": "bir issue şablonu",
   "what.standards": "{placeOf} standartlarını",
   "what.sprints": "{placeOf} sprint'lerini",
   "what.sprint": "{placeIn} bir sprint",

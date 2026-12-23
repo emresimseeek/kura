@@ -186,6 +186,25 @@ export function useWatchPage(id: string) {
   });
 }
 
+/** Says that the version on screen is right. Refused when somebody has saved another one since. */
+export function useConfirmPage(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (revision: number) => api.put<Page>(`/pages/${id}/confirmation`, { revision }),
+    onSuccess: (page) => queryClient.setQueryData(keys.page(id), page),
+    onSettled: () => refreshPages(queryClient),
+  });
+}
+
+/** Takes the confirmation back, whoever gave it. */
+export function useUnconfirmPage(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.delete(`/pages/${id}/confirmation`),
+    onSettled: () => refreshPages(queryClient),
+  });
+}
+
 /** Issues of the workspace that match a search, for linking one to a page. */
 export function useIssueMatches(workspaceId: string, q: string) {
   const query = { q, limit: 20 };

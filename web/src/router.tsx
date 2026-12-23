@@ -33,6 +33,7 @@ import {
 } from "@/features/auth/skeletons";
 import { FromGitHubScreenSkeleton } from "@/features/github-issues/skeletons";
 import { loadIssuePanel } from "@/features/issues/lazy";
+import { parseNewIssueLink } from "@/features/issues/new-link";
 import { type IssueSearch, parseIssueSearch } from "@/features/issues/search";
 import {
   AllIssuesScreenSkeleton,
@@ -77,6 +78,7 @@ import {
   ProjectCodeScreenSkeleton,
   ProjectFieldsScreenSkeleton,
   ProjectGeneralScreenSkeleton,
+  ProjectIssueTemplatesScreenSkeleton,
   ProjectReleasesScreenSkeleton,
   ProjectSprintsScreenSkeleton,
   ProjectStandardsScreenSkeleton,
@@ -328,6 +330,15 @@ const issueLinkRoute = createRoute({
   staticData: { skeleton: IssuePageScreenSkeleton, sidebar: SidebarSkeleton },
 });
 
+/** The filled form of a new issue. Other programs link to it, and phones share to it. */
+const newIssueLinkRoute = createRoute({
+  getParentRoute: () => accountRoute,
+  path: "/new",
+  validateSearch: parseNewIssueLink,
+  component: layout(() => import("@/features/issues/routes/new-issue-link")),
+  staticData: { skeleton: HomeScreenSkeleton, sidebar: SidebarSkeleton },
+});
+
 const pageLinkRoute = createRoute({
   getParentRoute: () => accountRoute,
   path: "/p/$id",
@@ -353,6 +364,13 @@ const workspaceHomeRoute = createRoute({
   path: "/",
   loader: (from) => workspaceView(from, "home"),
   ...screen(HomeScreenSkeleton, () => import("@/features/planning/routes/home")),
+});
+
+const newIssueRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "/new",
+  validateSearch: parseNewIssueLink,
+  ...screen(HomeScreenSkeleton, () => import("@/features/issues/routes/new-issue-link")),
 });
 
 const projectsRoute = createRoute({
@@ -743,6 +761,15 @@ const projectStandardsRoute = createRoute({
   ),
 });
 
+const projectIssueTemplatesRoute = createRoute({
+  getParentRoute: () => projectSettingsRoute,
+  path: "/issue-templates",
+  ...screen(
+    ProjectIssueTemplatesScreenSkeleton,
+    () => import("@/features/settings/routes/project-issue-templates"),
+  ),
+});
+
 const projectSprintsRoute = createRoute({
   getParentRoute: () => projectSettingsRoute,
   path: "/sprints",
@@ -831,9 +858,11 @@ const routeTree = rootRoute.addChildren([
     startRoute,
     userRoute,
     issueLinkRoute,
+    newIssueLinkRoute,
     pageLinkRoute,
     workspaceRoute.addChildren([
       workspaceHomeRoute,
+      newIssueRoute,
       projectsRoute,
       inboxRoute,
       needsYouRoute,
@@ -886,6 +915,7 @@ const routeTree = rootRoute.addChildren([
           projectTransitionsRoute,
           projectFieldsRoute,
           projectStandardsRoute,
+          projectIssueTemplatesRoute,
           projectSprintsRoute,
           projectReleasesRoute,
           projectCodeRoute,

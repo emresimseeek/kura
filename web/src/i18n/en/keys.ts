@@ -159,6 +159,8 @@ export const keys = {
   "what.pageLinkGone": "the link between an issue and a page",
   "what.templates": "the page templates",
   "what.template": "a page template",
+  "what.issueTemplates": "the issue templates of {placeOf}",
+  "what.issueTemplate": "an issue template",
   "what.standards": "the standards of {placeOf}",
   "what.sprints": "the sprints of {placeOf}",
   "what.sprint": "a sprint in {placeIn}",

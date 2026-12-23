@@ -63,6 +63,7 @@ import type {
   IssueQuery,
   IssueTransfer,
   MoveAll,
+  NewIssue,
   PinnedFilter,
   ProjectDetail,
   ProjectLink,
@@ -393,7 +394,7 @@ export function useCreateIssue() {
   const refresh = useRefreshIssues();
   return useMutation({
     mutationFn: ({ projectId, ...input }: IssueCreate & { projectId: string }) =>
-      api.post<IssueDetail>(`/projects/${projectId}/issues`, input),
+      api.post<NewIssue>(`/projects/${projectId}/issues`, input),
     onSuccess: (issue) => {
       queryClient.setQueryData(keys.issue(issue.id), issue);
       const project = queryClient.getQueryData<ProjectDetail>(keys.project(issue.project_id));

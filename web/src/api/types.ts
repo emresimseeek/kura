@@ -480,6 +480,8 @@ export interface Project {
   access: ProjectAccess;
   issue_count: number;
   done_count: number;
+  /** How many issues were finished in the last 28 days. */
+  finished_recently: number;
   /** The earliest due date among open issues. */
   next_due_date: string | null;
   statuses: Status[];
@@ -929,7 +931,55 @@ export interface IssueInput {
   done_reason?: string;
 }
 
-export type IssueCreate = IssueInput & { title: string };
+export type IssueCreate = IssueInput & {
+  title: string;
+  /** The ID or name of an issue template. What is given beside it wins, also when it is empty. */
+  template?: string;
+};
+
+/** The answer to a new issue. */
+export interface NewIssue extends IssueDetail {
+  /** Those that came from the template, in its order. */
+  sub_issues: Pick<Issue, "id" | "key" | "title" | "status_id">[];
+  left_out: LeftOut[];
+}
+
+/** An issue and what stands below it, saved to make new ones from. */
+export interface IssueTemplate {
+  id: string;
+  project_id: string;
+  name: string;
+  title: string;
+  description: string;
+  type_id: string;
+  priority: Priority;
+  assignee_id: string | null;
+  estimate: number | null;
+  label_ids: string[];
+  /** Values by custom field ID. */
+  fields: Record<string, FieldValue>;
+  /** The titles of all issues below it, in their order. */
+  sub_issues: string[];
+  left_out: LeftOut[];
+  /** The form for a new issue starts with it. */
+  is_default: boolean;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+/** Something of a template that is gone or no longer allowed. */
+export interface LeftOut {
+  field: "type" | "assignee" | "label" | "field";
+  /** What it was called when the template was saved. */
+  name: string;
+}
+
+export interface IssueTemplateInput {
+  name?: string;
+  /** Not for a template with sub-issues. The one before is no longer the default. */
+  is_default?: boolean;
+}
 
 export interface IssueMove {
   status_id?: string;
@@ -999,6 +1049,12 @@ export interface IssueQuery {
   start_from?: string;
   start_to?: string;
   start_date?: "none" | "any";
+  created_from?: string;
+  created_to?: string;
+  finished_from?: string;
+  finished_to?: string;
+  /** User IDs, "none" or "me". */
+  reporter_id?: string[];
   /** Whether standard_missing has something. While standards are off, everything is complete. */
   standard?: "incomplete" | "complete";
   /** Planned, not blocked, without an assignee, complete, and no epic. */
@@ -1148,6 +1204,40 @@ export interface Sprint {
   done_count: number;
   points: number;
   done_points: number;
+}
+
+/** The last 12 weeks of a project. Times are medians in seconds, null when too few issues tell. */
+export interface Flow {
+  /** The first day, later than 12 weeks ago when there were too many issues to read. */
+  from: string;
+  weeks: FlowWeek[];
+  finished: number;
+  /** From the start to done. */
+  seconds: number | null;
+  /** Of the finished issues that have a due date. */
+  due: { kept: number; total: number };
+  /** Where finished issues waited, the longest first. */
+  statuses: FlowStatus[];
+  /** Finished issues that no time counts, because their history does not tell it. */
+  unknown: number;
+}
+
+export interface FlowWeek {
+  /** Its first day. */
+  start: string;
+  finished: number;
+  created: number;
+  seconds: number | null;
+  /** The present week, which is not over. */
+  is_open: boolean;
+}
+
+export interface FlowStatus {
+  /** null for the statuses that were deleted, all together. */
+  id: string | null;
+  name: string;
+  seconds: number;
+  issues: number;
 }
 
 export type ReleaseState = "planned" | "released" | "archived";
@@ -1350,13 +1440,34 @@ export interface PageNode {
   archived_at: number | null;
   deleted_at: number | null;
   updated_at: number;
+  revision: number;
   /** Required sections of the template that the page lacks. Empty while standards are off. */
   standard_missing: StandardMissing[];
+  /** null when nobody has confirmed it. */
+  confirmed: Confirmation | null;
+  /** null when no other page took its place. */
+  replaced_by: Replacement | null;
+}
+
+/** Who read a page and called it right. */
+export interface Confirmation {
+  /** null when the account is gone. */
+  by: string | null;
+  at: number;
+  /** The version that was read. */
+  revision: number;
+  /** Whether the title or text changed since. Ticked boxes do not count. */
+  changed: boolean;
+}
+
+/** The page to read instead. Both are null when the reader cannot open it. */
+export interface Replacement {
+  id: string | null;
+  title: string | null;
 }
 
 export interface Page extends PageNode {
   body: string;
-  revision: number;
   /** The template it was made from, which stays the one it is checked against. */
   template_id: string | null;
   created_by: string | null;
@@ -1390,6 +1501,8 @@ export interface PageInput {
   revision?: number;
   note?: string;
   label_ids?: string[];
+  /** The ID of a page that takes its place. "" takes that back. */
+  replaced_by?: string;
 }
 
 export interface PageMove {
@@ -1458,6 +1571,9 @@ export interface SearchResult {
   title_parts?: TextPart[];
   /** The sentence of the text that was found. */
   passage?: TextPart[];
+  /** Only of a page. */
+  confirmed?: Confirmation;
+  replaced_by?: Replacement;
 }
 
 export interface Notification {
@@ -1471,6 +1587,28 @@ export interface Notification {
   created_at: number;
   /** Only in a notice of the server itself, whose event has no workspace. */
   details?: BackupNotice | GitNotice;
+  /** Only in a reminder, when something was noted. */
+  note?: string;
+  /** Only in a reminder of an issue: what its status is now. */
+  status_id?: string;
+}
+
+/** One that is still to come. Exactly one of issue_id and page_id is set. */
+export interface Reminder {
+  id: string;
+  issue_id: string | null;
+  page_id: string | null;
+  note: string;
+  remind_at: number;
+}
+
+/** The day and time where the person lives. */
+export interface ReminderInput {
+  /** YYYY-MM-DD */
+  date: string;
+  /** HH:MM */
+  time: string;
+  note?: string;
 }
 
 /** What a notice about a GitHub account says, such as git.expires. */

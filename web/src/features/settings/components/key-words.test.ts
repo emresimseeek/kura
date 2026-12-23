@@ -91,6 +91,13 @@ describe("words", () => {
       // Only people decide about texts of GitHub. A key is refused.
       "POST /issues/{issue}/github/text",
       "DELETE /issues/{issue}/github",
+      // Nor is a program reminded, and it never says that it read a page.
+      "PUT /pages/{id}/confirmation",
+      "DELETE /pages/{id}/confirmation",
+      "PUT /issues/{issue}/reminder",
+      "DELETE /issues/{issue}/reminder",
+      "PUT /pages/{id}/reminder",
+      "DELETE /pages/{id}/reminder",
     ]);
   });
 });

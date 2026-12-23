@@ -635,4 +635,10 @@ export const settings = {
   "audit.detail.url_changed": "New URL",
   "audit.detail.all": "All sessions",
   "audit.detail.kind": "Kind",
+  "page.issueTemplates": "Issue templates",
+  "issueTemplates.empty": "No templates yet. “Save as template” in the menu of an issue makes one.",
+  "issueTemplates.default": "Default",
+  "issueTemplates.makeDefault": "Make default",
+  "issueTemplates.noDefault": "No longer the default",
+  "issueTemplates.subIssues": { one: "{count} sub-issue", other: "{count} sub-issues" },
 } as const;

@@ -266,4 +266,6 @@ export const common = {
   "comments.deleted": "This comment was deleted.",
   "comments.delete": "Delete comment",
   "comments.deleteDescription": "This cannot be undone. Replies stay.",
+  "project.copyFrom": "Copy settings from",
+  "project.finishedRecently": "Finished, 4 weeks",
 } as const;

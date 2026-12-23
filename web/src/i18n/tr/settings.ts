@@ -628,4 +628,11 @@ export const settings: Translation<typeof english> = {
   "audit.detail.url_changed": "Yeni URL",
   "audit.detail.all": "Tüm oturumlar",
   "audit.detail.kind": "Tür",
+  "page.issueTemplates": "Issue şablonları",
+  "issueTemplates.empty":
+    "Henüz şablon yok. Bir issue'nun menüsündeki “Şablon olarak kaydet” bir tane oluşturur.",
+  "issueTemplates.default": "Varsayılan",
+  "issueTemplates.makeDefault": "Varsayılan yap",
+  "issueTemplates.noDefault": "Varsayılan olmaktan çıkar",
+  "issueTemplates.subIssues": { one: "{count} alt issue", other: "{count} alt issue" },
 };
