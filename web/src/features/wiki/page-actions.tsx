@@ -2,7 +2,6 @@ import {
   Archive,
   ArchiveRestore,
   BadgeCheck,
-  Clock,
   Copy,
   FilePlus,
   FolderInput,
@@ -33,7 +32,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { RemindDialog } from "@/features/planning/remind";
+import { RemindDialog, RemindMenu } from "@/features/planning/remind";
 import { type TextChange, useDraft } from "@/hooks/use-draft";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
@@ -106,10 +105,7 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
               </DropdownMenuItem>
             </>
           )}
-          <DropdownMenuItem onSelect={() => setDialog("remind")}>
-            <Clock aria-hidden="true" />
-            {t("planning.remind.open")}
-          </DropdownMenuItem>
+          <RemindMenu about={{ kind: "page", id: page.id }} onOther={() => setDialog("remind")} />
           {editable && (
             <>
               <DropdownMenuSeparator />

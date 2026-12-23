@@ -23,7 +23,7 @@ export function PageState({ page }: { page: Page }) {
   const exact = formatDateTime(confirmed.at);
   if (!confirmed.changed) {
     return (
-      <span title={exact} className="min-w-0 truncate @xl:ml-2">
+      <span title={exact} className="min-w-0 truncate">
         {t("wiki.state.confirmed", { name, when: formatRelative(confirmed.at) })}
       </span>
     );
@@ -35,7 +35,7 @@ export function PageState({ page }: { page: Page }) {
         title={exact}
         onClick={() => setComparing(true)}
         // The room to press is larger than the line of text.
-        className="relative flex min-w-0 rounded-sm outline-none after:absolute after:-inset-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring @xl:ml-2"
+        className="relative flex min-w-0 rounded-sm outline-none after:absolute after:-inset-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="truncate underline underline-offset-2">
           {t("wiki.state.changed", { name })}

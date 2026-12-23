@@ -25,8 +25,8 @@ export const treeOptionsClass = "grid shrink-0 gap-2 border-t px-(--gutter) py-2
 /** Who changed a page last, below its title. */
 export const statusLineClass = "mb-2 grid grid-cols-1 gap-2 border-transparent border-b py-2";
 export const statusTextClass = "flex h-8 min-w-0 items-center gap-2 text-muted-foreground text-xs";
-/** On a narrow screen what is said about the page takes a second line, in the same height. */
+/** What is said about the page. On a narrow screen it goes on below, two lines in the same height. */
 export const statusWrapClass =
-  "@max-xl:h-auto @max-xl:min-h-8 @max-xl:flex-wrap @max-xl:content-center @max-xl:gap-y-0";
+  "gap-x-4 @max-xl:h-auto @max-xl:min-h-8 @max-xl:flex-wrap @max-xl:content-center @max-xl:gap-y-0";
 /** Without its text the button of the list is as wide as the icons beside it. */
 export const treeButtonClass = "lg:hidden @max-xl:w-7 @max-xl:px-0 @max-xl:[--pull:6px]";
