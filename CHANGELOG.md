@@ -6,6 +6,10 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `kura usage antigravity` works on Windows. It could not open the conversation database there.
+
 ## [1.9.1] - 2026-12-23
 
 ### Added

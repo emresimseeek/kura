@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -85,17 +86,24 @@ const (
 	agyMcpToolType  = "type.googleapis.com/exa.cortex.core.tools.McpTool"
 )
 
+func sqliteFileURI(slashPath string) string {
+	if !strings.HasPrefix(slashPath, "/") {
+		slashPath = "/" + slashPath
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     slashPath,
+		RawQuery: "mode=ro&_pragma=busy_timeout(2000)",
+	}
+	return u.String()
+}
+
 func readAntigravityDB(ctx context.Context, convID, dbPath string) (session, error) {
 	abs, err := filepath.Abs(dbPath)
 	if err != nil {
 		return session{}, err
 	}
-	u := url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(abs),
-		RawQuery: "mode=ro&_pragma=busy_timeout(2000)",
-	}
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", sqliteFileURI(filepath.ToSlash(abs)))
 	if err != nil {
 		return session{}, err
 	}
@@ -164,7 +172,10 @@ type agyAnswer struct {
 func readAntigravityMeta(ctx context.Context, db *sql.DB) ([]agyAnswer, error) {
 	rows, err := db.QueryContext(ctx, `SELECT data FROM gen_metadata ORDER BY idx`)
 	if err != nil {
-		return nil, unknown("missing gen_metadata table")
+		if strings.Contains(err.Error(), "no such table") {
+			return nil, unknown("missing gen_metadata table")
+		}
+		return nil, fmt.Errorf("cannot read the record: %w", err)
 	}
 	defer rows.Close()
 	var out []agyAnswer
@@ -277,7 +288,10 @@ type agyToolEvent struct {
 func readAntigravitySteps(ctx context.Context, db *sql.DB) (map[string]agyStepTime, []agyToolEvent, time.Time, error) {
 	rows, err := db.QueryContext(ctx, `SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx`)
 	if err != nil {
-		return nil, nil, time.Time{}, unknown("missing steps table")
+		if strings.Contains(err.Error(), "no such table") {
+			return nil, nil, time.Time{}, unknown("missing steps table")
+		}
+		return nil, nil, time.Time{}, fmt.Errorf("cannot read the record: %w", err)
 	}
 	defer rows.Close()
 	stepTimes := map[string]agyStepTime{}

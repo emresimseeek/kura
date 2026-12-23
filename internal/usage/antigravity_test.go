@@ -159,3 +159,42 @@ func TestAntigravityUnknown(t *testing.T) {
 		t.Errorf("missing id: got %v, want ErrUnknown", err)
 	}
 }
+
+func TestSQLiteFileURI(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{
+			in:   "C:/Users/a b/x.db",
+			want: "file:///C:/Users/a%20b/x.db?mode=ro&_pragma=busy_timeout(2000)",
+		},
+		{
+			in:   "/home/a/x.db",
+			want: "file:///home/a/x.db?mode=ro&_pragma=busy_timeout(2000)",
+		},
+		{
+			in:   "/home/a/x#1?2.db",
+			want: "file:///home/a/x%231%3F2.db?mode=ro&_pragma=busy_timeout(2000)",
+		},
+	}
+	for _, tc := range tests {
+		if got := sqliteFileURI(tc.in); got != tc.want {
+			t.Errorf("sqliteFileURI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestAntigravityNotADatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "not.db")
+	if err := os.WriteFile(path, []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := readAntigravityDB(t.Context(), "11111111-2222-3333-4444-555555555555", path)
+	if err == nil {
+		t.Fatal("got nil error, want error")
+	}
+	if errors.Is(err, ErrUnknown) || strings.Contains(err.Error(), "missing") {
+		t.Errorf("got %q, want non-ErrUnknown read error", err)
+	}
+}
