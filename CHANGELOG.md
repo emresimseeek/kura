@@ -27,6 +27,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- There is one button for a new issue instead of two: beside the name of the workspace, and next to the button that opens the sidebar
+  while that is hidden, as on a phone.
 - `get_task_by_ticket_id` and `update_task_due_date` are no longer in the list of tools: `get_task` and `update_task` do the same. The old
   names still work for whoever has them in instructions, but a client that offers only what is listed no longer shows them.
 

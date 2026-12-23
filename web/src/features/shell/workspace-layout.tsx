@@ -40,6 +40,7 @@ function WorkspaceShell() {
     <>
       <Frame
         sidebar={<Sidebar onSearch={() => setPaletteOpen(true)} onNewIssue={() => newIssue()} />}
+        onNewIssue={canWrite ? () => newIssue() : undefined}
         aside={<IssuePanelHost />}
       >
         {/* Another workspace starts with fresh screens. */}

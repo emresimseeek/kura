@@ -123,7 +123,6 @@ export function HomeEntriesSkeleton({ picture = null }: { picture?: string | nul
 
 export function HomeScreenSkeleton() {
   const { slug = "" } = useParams({ strict: false });
-  const workspace = useKnownWorkspace();
   const link = (
     to: "/w/$slug/my-issues" | "/w/$slug/inbox" | "/w/$slug/activity",
     text: string,
@@ -134,17 +133,7 @@ export function HomeScreenSkeleton() {
   );
   return (
     <>
-      <TopBar
-        title={t("common.nav.home")}
-        actions={
-          <Allowed when={workspace && canWriteWorkspace(workspace)}>
-            <Button>
-              <Plus aria-hidden="true" />
-              {t("common.palette.newIssue")}
-            </Button>
-          </Allowed>
-        }
-      />
+      <TopBar title={t("common.nav.home")} />
       <ScrollArea>
         <div className={homeClass}>
           <div className={homeColumnClass}>
@@ -978,17 +967,7 @@ export function CalendarScreenSkeleton() {
   const [from = today, to = today] = view === "month" ? [today, today] : [days[0], days.at(-1)];
   return (
     <>
-      <TopBar
-        title={t("common.nav.calendar")}
-        actions={
-          <Allowed when={project && canWriteProject(project)}>
-            <Button>
-              <Plus aria-hidden="true" />
-              {t("issues.create.title")}
-            </Button>
-          </Allowed>
-        }
-      />
+      <TopBar title={t("common.nav.calendar")} />
       <IssueToolbarSkeleton
         project={project}
         lead={

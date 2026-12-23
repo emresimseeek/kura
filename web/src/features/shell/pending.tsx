@@ -1,12 +1,16 @@
 import { useLocation, useRouter, useSearch } from "@tanstack/react-router";
-import { PanelLeft } from "lucide-react";
+import { PanelLeft, SquarePen } from "lucide-react";
 import { type ComponentType, use } from "react";
 import { markedAccount } from "@/api/session";
+import { canWriteWorkspace } from "@/api/workspaces";
+import { Allowed } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { IssuePanelSkeleton } from "@/features/issues/skeletons";
 import { t } from "@/i18n";
-import { FrameBox } from "./frame-box";
+import { cn } from "@/lib/utils";
+import { FrameBox, sidebarOpen } from "./frame-box";
+import { useKnownWorkspace } from "./scope";
 import { LoadingContext, noTopBar, TopBarContext } from "./top-bar";
 
 declare module "@tanstack/react-router" {
@@ -26,6 +30,8 @@ export function PendingScreen() {
   const router = useRouter();
   const path = useLocation({ select: (location) => location.pathname });
   const { issue } = useSearch({ strict: false });
+  const workspace = useKnownWorkspace();
+  const open = sidebarOpen.use();
   const framed = use(TopBarContext) !== noTopBar;
   const [routes] = router.getMatchedRoutes(path);
   const last = <Key extends "skeleton" | "sidebar">(key: Key) =>
@@ -52,9 +58,20 @@ export function PendingScreen() {
           <FrameBox
             sidebar={<Sidebar />}
             menu={
-              <Button variant="ghost" size="icon-sm" edge="start">
-                <PanelLeft aria-hidden="true" />
-              </Button>
+              <>
+                <Button variant="ghost" size="icon-sm" edge="start">
+                  <PanelLeft aria-hidden="true" />
+                </Button>
+                {path.startsWith("/w/") && (
+                  <span className={cn("contents", open && "md:hidden")}>
+                    <Allowed when={workspace && canWriteWorkspace(workspace)}>
+                      <Button variant="ghost" size="icon-sm">
+                        <SquarePen aria-hidden="true" />
+                      </Button>
+                    </Allowed>
+                  </span>
+                )}
+              </>
             }
             aside={issue && <IssuePanelSkeleton issueRef={issue} />}
           >
