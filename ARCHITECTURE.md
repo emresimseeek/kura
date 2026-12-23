@@ -181,6 +181,7 @@ rules of `Normalize`. Matches are parts of a text and never markup.
      and so does an issue that changes its status, or more than one issue.
      `lockOrder` and `issueToChange` take it before the issue.
   3. Issues, several by ID, then releases. In the wiki the space, then the page.
+     The row of an issue in `git_issues` comes after the issue (`gitIssueToChange`).
   4. Accounts of people.
 - Manual ordering uses a `rank` string (a fractional index), so a move updates
   one row.

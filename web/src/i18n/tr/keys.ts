@@ -208,6 +208,7 @@ export const keys: Translation<typeof english> = {
   "why.deleted": "Reddedildi: çöp kutusunda",
   "why.transition": "Reddedildi: bu durum geçişine izin yok",
   "why.wrong_state": "Reddedildi: bu haliyle yapılamaz",
+  "why.duplicate_circle": "Reddedildi: diğer issue zaten bunun kopyası",
   "why.held": "Reddedildi: başkasında",
   "why.none_ready": "Başlamaya hazır bir şey yoktu",
   "why.approval_needed": "Reddedildi: önce bir kişinin onayı gerekir",

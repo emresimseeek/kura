@@ -69,6 +69,7 @@ export const common: Translation<typeof english> = {
   "error.standard_missing": "Önce standardın istediklerini doldur: {names}",
   "error.transition": "Bu projenin kuralları bu durum değişikliğine izin vermiyor.",
   "error.wrong_state": "Bu artık mümkün değil. Durum değişmiş.",
+  "error.duplicate_circle": "O issue zaten kopya olarak bitirilmiş; işi bu issue'da sürüyor.",
   "error.held": "Bu issue başkasında.",
   "error.none_ready": "Başlamaya hazır issue yok.",
   "error.approval_needed": "Burada agent başlamadan önce bir kişinin onayı gerekir.",

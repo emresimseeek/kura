@@ -212,6 +212,7 @@ export const keys = {
   "why.deleted": "Refused: it is in the trash",
   "why.transition": "Refused: this change of status is not allowed",
   "why.wrong_state": "Refused: not possible in its state",
+  "why.duplicate_circle": "Refused: the other issue is a duplicate of this one",
   "why.held": "Refused: somebody else has it",
   "why.none_ready": "Nothing was ready to start",
   "why.approval_needed": "Refused: a person has to approve first",

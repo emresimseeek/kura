@@ -226,6 +226,9 @@ func (s *Service) decide(ctx context.Context, a Actor, id string, fn func(q *sto
 		if err != nil {
 			return err
 		}
+		if _, err := gitIssueToChange(ctx, q, `id = ?`, id); err != nil {
+			return orNotFound(err)
+		}
 		if gi, _, err = s.boxed(ctx, q, a, id); err != nil {
 			return err
 		}

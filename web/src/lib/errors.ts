@@ -85,6 +85,7 @@ const texts: Record<
   standard_unmet: () => t("common.error.standard_unmet"),
   done_unmet: () => t("common.error.done_unmet"),
   wrong_state: () => t("common.error.wrong_state"),
+  duplicate_circle: () => t("common.error.duplicate_circle"),
   held: () => t("common.error.held"),
   none_ready: () => t("common.error.none_ready"),
   approval_needed: () => t("common.error.approval_needed"),

@@ -68,6 +68,8 @@ export const common = {
   "error.standard_missing": "Fill in what the standard asks for first: {names}",
   "error.transition": "The rules of this project do not allow this change of status.",
   "error.wrong_state": "This is not possible any more. The state has changed.",
+  "error.duplicate_circle":
+    "That issue was itself finished as a duplicate, and its work goes on in this one.",
   "error.held": "Somebody else has this issue.",
   "error.none_ready": "No issue is ready to start.",
   "error.approval_needed": "A person has to approve before an agent starts here.",

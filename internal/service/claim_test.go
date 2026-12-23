@@ -401,3 +401,30 @@ func TestRemovedAgent(t *testing.T) {
 		}
 	})
 }
+
+// A project with thousands of issues is asked for ready ones by their links. SQLite could
+// as well go through all issues of the project for each of them.
+func TestReadyGoesByLinks(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("PostgreSQL chooses by the size of the table")
+		}
+		var f filter
+		f.add("i.project_id = ?", e.p.ID)
+		f.ready([]string{e.p.ID})
+		var plan []struct {
+			ID      int    `db:"id"`
+			Parent  int    `db:"parent"`
+			NotUsed int    `db:"notused"`
+			Detail  string `db:"detail"`
+		}
+		e.ok(e.DB.Q().Select(t.Context(), &plan, `EXPLAIN QUERY PLAN SELECT i.id FROM issues i WHERE `+f.String(), f.args...))
+		found := false
+		for _, step := range plan {
+			found = found || strings.HasPrefix(step.Detail, "SEARCH b ") && strings.HasSuffix(step.Detail, "(id=?)")
+		}
+		if !found {
+			t.Errorf("the plan: %+v", plan)
+		}
+	})
+}

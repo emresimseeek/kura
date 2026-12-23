@@ -33,6 +33,7 @@ export type ErrorCode =
   | "needed"
   | "transition"
   | "wrong_state"
+  | "duplicate_circle"
   | "held"
   | "none_ready"
   | "approval_needed"
