@@ -108,6 +108,8 @@ function Loaded({
       head={
         <>
           <Notices issue={issue} project={project} lookup={lookup} complete={complete} />
+          {/* On the screen it stands in the bar above. */}
+          <p className="hidden text-muted-foreground print:block">{issue.key}</p>
           <TitleField issue={issue} texts={texts} editable={editable} />
           <StandardCheck
             issue={issue}

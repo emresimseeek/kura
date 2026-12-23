@@ -169,7 +169,7 @@ const row =
 export const rowClass = `${row} w-full rounded-none px-(--gutter)`;
 
 /** A line of a list inside a section. Its text stands on the edge, its fill 8 px outside. */
-export const innerRowClass = `${row} -mx-2 w-[calc(100%+1rem)] rounded-md px-2`;
+export const innerRowClass = `${row} -mx-2 w-[calc(100%+1rem)] rounded-md px-2 print:mx-0 print:w-full print:px-0`;
 
 interface SectionProps {
   title: ReactNode;

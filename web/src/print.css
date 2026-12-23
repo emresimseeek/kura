@@ -80,6 +80,19 @@ table[data-print-table] {
     margin: 0;
   }
 
+  /* What reaches over the text, for the pointer, would make the sheet wider and all of it smaller. */
+  main textarea {
+    width: 100%;
+  }
+
+  /* A long title takes a second line, for the same reason. */
+  [data-print-facts] * {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    text-align: start;
+  }
+
   [data-grows] .rich-text > *,
   [data-grows]
     .rich-text
@@ -187,12 +200,17 @@ table[data-print-table] {
     max-width: 100%;
   }
 
+  /* The last line of the table would lie half outside the paper. */
+  .rich-text .table-box {
+    padding-right: 1px;
+  }
+
   .rich-text table {
     width: 100%;
     max-width: 100%;
     table-layout: auto;
-    border-collapse: collapse;
-    border: 1px solid var(--border);
+    /* A column can be narrower than on the screen. A date and a short name still stay whole. */
+    --cell-least: 6.5em;
   }
 
   .rich-text thead {
@@ -217,12 +235,16 @@ table[data-print-table] {
     page-break-inside: avoid;
   }
 
-  .rich-text :is(th, td) {
+  /* Cells that stay on the screen while it scrolls would cover the lines of others on paper. */
+  .rich-text .table-box :is(th, td, td:first-child) {
+    position: static;
     min-width: 0;
-    border: 1px solid var(--border);
-    overflow-wrap: anywhere;
-    word-break: break-word;
     white-space: normal;
+  }
+
+  /* An address breaks anywhere. */
+  .rich-text .table-box :is(th, td) a {
+    overflow-wrap: anywhere;
   }
 
   body .rich-text pre,
