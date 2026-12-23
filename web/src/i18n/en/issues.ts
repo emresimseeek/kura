@@ -617,7 +617,7 @@ export const issues = {
   "template.gone": "The template was deleted. What it filled in stays.",
   "template.leftOut": "Left out: {names}",
   "template.keeps":
-    "Keeps the title, description, type, priority, assignee, labels, estimate and fields, also of all sub-issues. Status, dates, comments and files are not part of it.",
+    "Keeps the title, text and fields of the issue and of all its sub-issues, but no status, dates, comments or files.",
   "template.submit": "Save template",
   "template.replaceSubmit": "Replace template",
   "template.saved": "Template {name} saved",

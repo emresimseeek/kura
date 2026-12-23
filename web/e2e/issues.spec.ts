@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
-import { slug } from "./env";
-import { type Api, expect, type Project, test } from "./test";
+import { admin, password, slug } from "./env";
+import { type Api, expect, type Project, signedOut, test } from "./test";
 
 type Issue = {
   title: string;
@@ -81,6 +81,48 @@ test("names a similar issue while a title is typed, and finishes a duplicate", a
   const name = await statusNames(api, project);
   expect(name((await read(api, key)).status_id)).toBe("Done");
   expect(name((await read(api, first.key)).status_id)).toBe("Todo");
+});
+
+test("an address opens the filled form after the sign-in, and only its button creates", async ({
+  api,
+  browser,
+}) => {
+  const project = await api.createProject();
+  const { types } = await api.get<{ types: { id: string; level: string }[] }>(
+    `/projects/${project.id}`,
+  );
+  const parent = await api.createIssue(project, "Open a shop", { priority: "high" });
+  const type_id = types.find((type) => type.level === "subtask")?.id;
+  await api.createIssue(project, "Find a place", { type_id, parent_id: parent.id });
+  await api.post(`/issues/${parent.id}/template`, { name: "New shop" });
+
+  const context = await browser.newContext({ storageState: signedOut });
+  const page = await context.newPage();
+  const search = new URLSearchParams({
+    project: project.key,
+    template: "new shop",
+    title: "Open in Tarnwick",
+    labels: "nothing",
+  });
+  await page.goto(`/new?${search}`);
+  await page.getByLabel("Email").fill(admin.email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Password").press("Enter");
+  const dialog = page.getByRole("dialog", { name: "New issue" });
+  await expect(dialog.getByLabel("Title")).toHaveValue("Open in Tarnwick");
+  await expect(dialog.getByText("Left out: label nothing")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Also creates 1 sub-issue" })).toBeVisible();
+  await expect(page).toHaveURL(view(project, "list"));
+
+  await dialog.getByRole("button", { name: "Create issue" }).click();
+  await expect(page.getByText(`${project.key}-3 created with 1 sub-issue`)).toBeVisible();
+  expect(await read(api, `${project.key}-3`)).toMatchObject({ priority: "high" });
+  expect(await read(api, `${project.key}-4`)).toMatchObject({ title: "Find a place" });
+  // Loading again opens nothing.
+  await page.reload();
+  await expect(card(page, "Open in Tarnwick")).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await context.close();
 });
 
 test("keeps the rare fields of a new issue behind a button", async ({ page, api }) => {

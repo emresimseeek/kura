@@ -266,7 +266,7 @@ export const common: Translation<typeof english> = {
   "comments.deleteDescription": "Bu işlem geri alınamaz. Yanıtlar kalır.",
   "project.copyFrom": "Ayarları şuradan kopyala",
   "project.copyHint":
-    "Durumları, türleri, alanları, standartları, şablonları, agent metnini ve açık/kapalı ayarları kopyalar; issue, sayfa, üye ve sprint'leri kopyalamaz. Sonrasında iki proje birbirinden bağımsızdır.",
+    "Ayarlarını, şablonlarını ve agent metnini kopyalar; issue, sayfa, üye ve sprint'leri kopyalamaz. Sonrasında ikisi birbirinden bağımsızdır.",
   "project.finishedRecently": "Biten, 4 hafta",
   "project.inFourWeeks": "4 haftada {count}",
 };

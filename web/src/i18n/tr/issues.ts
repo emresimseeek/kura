@@ -574,7 +574,7 @@ export const issues: Translation<typeof english> = {
   "template.gone": "Şablon silindi. Doldurdukları duruyor.",
   "template.leftOut": "Alınmadı: {names}",
   "template.keeps":
-    "Başlığı, açıklamayı, türü, önceliği, atananı, label'ları, tahmini ve alanları saklar; alt issue'larınkini de. Durum, tarihler, yorumlar ve dosyalar şablona girmez.",
+    "Issue'nun ve tüm alt issue'larının başlığını, metnini ve alanlarını saklar; durum, tarih, yorum ve dosyalar girmez.",
   "template.submit": "Şablonu kaydet",
   "template.replaceSubmit": "Şablonu değiştir",
   "template.saved": "{name} şablonu kaydedildi",

@@ -489,7 +489,8 @@ function NewIssueForm({
       className="contents"
     >
       <DialogBody className="gap-3">
-        <div className="flex min-w-0 gap-2">
+        {/* A long name gets a line of its own on a phone, and is cut only there. */}
+        <div className="flex min-w-0 flex-wrap gap-2 *:max-w-full">
           {picker}
           <TypePicker
             project={project}

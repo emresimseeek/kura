@@ -45,7 +45,9 @@ export function TemplateForm({ issue, onDone }: { issue: Issue; onDone: () => vo
     >
       <DialogHeader>
         <DialogTitle>{t("issues.template.save")}</DialogTitle>
-        <DialogDescription>{t("issues.template.keeps")}</DialogDescription>
+        <DialogDescription>
+          {t("issues.template.keeps")} {t("issues.template.pictures")}
+        </DialogDescription>
       </DialogHeader>
       <DialogBody>
         <TextField
@@ -62,7 +64,6 @@ export function TemplateForm({ issue, onDone }: { issue: Issue; onDone: () => vo
             setName(event.target.value);
           }}
         />
-        <p className="text-muted-foreground">{t("issues.template.pictures")}</p>
       </DialogBody>
       <FormError error={save.error} />
       <DialogFooter>
