@@ -328,7 +328,7 @@ var endpoints = []endpoint{
 	// Search, inbox, live updates
 	{method: "GET", path: "/workspaces/{id}/search", area: workspace,
 		answer: `{kind: "issue"|"page"|"comment", id, title, key?, issue_id?, page_id?, project_id?, status_id?, title_parts?: TextPart[], passage?: TextPart[],
-			confirmed?: Confirmation, replaced_by?: Replacement}[]`},
+			state?: "draft"|"published", confirmed?: Confirmation, replaced_by?: Replacement}[]`},
 	{method: "GET", path: "/me/notifications", area: account, keys: true,
 		answer: "{unread: int, items: {id, event: Event, actor: Person|null, title, key?, read_at, created_at, note?, status_id?}[]}"},
 	{method: "POST", path: "/me/notifications/read", area: account},
