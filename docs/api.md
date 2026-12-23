@@ -399,8 +399,9 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - `parent_done` is what happens when the last open child of an issue is finished. `tell` lets the assignee of the parent know, or
   the reporter when an agent or nobody has it, and who manages the project when that is no person either. `finish` gives the parent the first `done` status, and tells instead, with the reason, when transitions,
   standards or the rules before done refuse that, an agent works on it or was stopped on it, or the last child was finished by an agent and the parent still needs a plan, and without one when a child is a duplicate of the parent, where the work goes on. An archived parent is left alone. Reopening a child changes nothing above it.
+  Somebody hears of the parent also when so many issues move at once that nobody gets a message for each.
 - `archive_after_days` is 0 for never, or 7, 14, 30 or 90. Finished issues are archived that long after `resolved_at`, except those in the active sprint or
-  a planned release, and those with an open child.
+  a planned release, and those with an open child. One that is taken out of the archive stays out until it is finished anew.
 - `sprints_auto` begins the next planned sprint on its first day, in the time zone of who turned it on (`sprints_auto_by`). A sprint whose
   last day is over is closed before that, and its open issues move along. While one is not over, the next one waits. A sprint without both dates,
   or whose last day has passed too, never begins by itself.
