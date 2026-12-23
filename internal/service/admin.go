@@ -352,7 +352,7 @@ func (s *Service) AdminWorkspaces(ctx context.Context, a Actor) ([]AdminWorkspac
 	}
 	of := map[string][]Person{}
 	for _, o := range owners {
-		of[o.WorkspaceID] = append(of[o.WorkspaceID], Person{o.ID, o.Kind, o.Name, o.AvatarFileID})
+		of[o.WorkspaceID] = append(of[o.WorkspaceID], Person{o.ID, o.Kind, o.Name, o.AvatarFileID, o.Program})
 	}
 	for i := range out {
 		out[i].Owners = orEmpty(of[out[i].ID])

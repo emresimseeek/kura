@@ -35,6 +35,7 @@ type MemberUser struct {
 	Kind         string  `db:"kind" json:"kind"`
 	OwnerID      *string `db:"owner_id" json:"owner_id"`
 	ProgramOf    *string `db:"program_of" json:"program_of" doc:"The agent whose key a program uses that works under this name. null for others"`
+	Program      *string `db:"program" json:"program" doc:"The program of an agent, such as claude code. null for people and unknown"`
 	Email        *string `db:"email" json:"email"`
 	Name         string  `db:"name" json:"name"`
 	AvatarFileID *string `db:"avatar_file_id" json:"avatar_file_id"`
@@ -330,7 +331,7 @@ func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id st
 // Members and agents
 
 // memberSQL shows a name below an agent as stopped or disabled when the agent is.
-const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.program_of AS "user.program_of", u.email AS "user.email", u.name AS "user.name",
+const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.program_of AS "user.program_of", u.program AS "user.program", u.email AS "user.email", u.name AS "user.name",
 	u.avatar_file_id AS "user.avatar_file_id", m.disabled_at AS "user.disabled_at", m.agent_paused_at AS "user.paused_at",
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
 	FROM workspace_members wm JOIN users u ON u.id = wm.user_id JOIN users m ON m.id = COALESCE(u.program_of, u.id) WHERE wm.workspace_id = ?`
@@ -483,10 +484,11 @@ func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Pe
 		Kind         string  `db:"kind"`
 		Name         string  `db:"name"`
 		AvatarFileID *string `db:"avatar_file_id"`
+		Program      *string `db:"program"`
 	}
 	var f filter
 	f.in("id", slices.Sorted(maps.Keys(ids)))
-	if err := q.Select(ctx, &rows, `SELECT id, kind, name, avatar_file_id FROM users WHERE `+f.String()+` ORDER BY LOWER(name), id`, f.args...); err != nil {
+	if err := q.Select(ctx, &rows, `SELECT id, kind, name, avatar_file_id, program FROM users WHERE `+f.String()+` ORDER BY LOWER(name), id`, f.args...); err != nil {
 		return nil, err
 	}
 	out := make([]Person, len(rows))
@@ -728,8 +730,33 @@ func (s *Service) leave(ctx context.Context, q *store.Q, workspaceID, id string)
 	return nil
 }
 
+// CreateAgentInput describes a new agent.
+type CreateAgentInput struct {
+	Name    string  `json:"name"`
+	Program *string `json:"program,omitempty" doc:"Known program ID such as claude code"`
+}
+
+func validateProgram(v *string) (*string, error) {
+	if v == nil {
+		return nil, nil
+	}
+	p := strings.ToLower(strings.TrimSpace(*v))
+	if p == "" {
+		return nil, nil
+	}
+	if !isKnownProgram(p) {
+		return nil, invalid("Unknown program")
+	}
+	return &p, nil
+}
+
 // CreateAgent adds an agent that belongs to the caller.
 func (s *Service) CreateAgent(ctx context.Context, a Actor, workspaceID, name string) (Member, error) {
+	return s.CreateAgentWith(ctx, a, workspaceID, CreateAgentInput{Name: name})
+}
+
+// CreateAgentWith adds an agent that belongs to the caller, optionally linked to a known program.
+func (s *Service) CreateAgentWith(ctx context.Context, a Actor, workspaceID string, in CreateAgentInput) (Member, error) {
 	var m Member
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := a.Person(); err != nil {
@@ -738,12 +765,20 @@ func (s *Service) CreateAgent(ctx context.Context, a Actor, workspaceID, name st
 		if _, err := s.workspaceRole(ctx, q, a, workspaceID, canWrite); err != nil {
 			return err
 		}
-		name, err := line("Name", name, 1, 80)
+		program, err := validateProgram(in.Program)
+		if err != nil {
+			return err
+		}
+		name := in.Name
+		if strings.TrimSpace(name) == "" && program != nil {
+			name = knownProgramLabel(*program)
+		}
+		name, err = line("Name", name, 1, 80)
 		if err != nil {
 			return err
 		}
 		id, now := store.NewID(), store.Now()
-		if err := q.Insert(ctx, "users", "id, kind, owner_id, name, created_at, updated_at", id, "agent", a.UserID, name, now, now); err != nil {
+		if err := q.Insert(ctx, "users", "id, kind, owner_id, program, name, created_at, updated_at", id, "agent", a.UserID, program, name, now, now); err != nil {
 			return err
 		}
 		if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", workspaceID, id, "member", now); err != nil {
@@ -760,18 +795,19 @@ func (s *Service) CreateAgent(ctx context.Context, a Actor, workspaceID, name st
 	return m, err
 }
 
-// AgentInput changes an agent. One of the two is needed.
+// AgentInput changes an agent. At least one field is needed.
 type AgentInput struct {
 	Name     *string `json:"name,omitempty"`
+	Program  *string `json:"program,omitempty" doc:"Known program ID such as claude code, or empty string to clear"`
 	KeepName bool    `json:"keep_name,omitempty" doc:"Declines suggested_name, which is not offered again"`
 }
 
-// UpdateAgent renames an agent or the name below it of a program, or keeps the name that it
-// has. Either way nobody is asked about the name again.
+// UpdateAgent renames an agent or the name below it of a program, changes its program, or
+// keeps the name that it has. Renaming or keeping the name ends any offer for one.
 func (s *Service) UpdateAgent(ctx context.Context, a Actor, id string, in AgentInput) (User, error) {
 	var u User
-	if in.Name == nil && !in.KeepName {
-		return u, invalid("Name is required")
+	if in.Name == nil && in.Program == nil && !in.KeepName {
+		return u, invalid("Name or program is required")
 	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.managedUser(ctx, q, a, id); err != nil {
@@ -780,21 +816,33 @@ func (s *Service) UpdateAgent(ctx context.Context, a Actor, id string, in AgentI
 		if id == "" || id == a.UserID {
 			return errNotFound
 		}
-		var before string
-		if err := q.Get(ctx, &before, `SELECT name FROM users WHERE id = ?`, id); err != nil {
+		var before struct {
+			Name    string  `db:"name"`
+			Program *string `db:"program"`
+		}
+		if err := q.Get(ctx, &before, `SELECT name, program FROM users WHERE id = ?`, id); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE agent_programs SET name_declined = TRUE WHERE agent_id = ? AND user_id = ?`, id, id); err != nil {
-			return err
+		if in.Name != nil || in.KeepName {
+			if err := q.Exec(ctx, `UPDATE agent_programs SET name_declined = TRUE WHERE agent_id = ? AND user_id = ?`, id, id); err != nil {
+				return err
+			}
 		}
-		name := before
+		name := before.Name
 		if in.Name != nil {
 			var err error
 			if name, err = line("Name", *in.Name, 1, 80); err != nil {
 				return err
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE users SET name = ?, updated_at = ? WHERE id = ?`, name, store.Now(), id); err != nil {
+		program := before.Program
+		if in.Program != nil {
+			var err error
+			if program, err = validateProgram(in.Program); err != nil {
+				return err
+			}
+		}
+		if err := q.Exec(ctx, `UPDATE users SET name = ?, program = ?, updated_at = ? WHERE id = ?`, name, program, store.Now(), id); err != nil {
 			return err
 		}
 		if err := q.Get(ctx, &u, `SELECT * FROM users WHERE id = ?`, id); err != nil {
@@ -806,7 +854,8 @@ func (s *Service) UpdateAgent(ctx context.Context, a Actor, id string, in AgentI
 		}
 		var events changes
 		for _, w := range workspaces {
-			events.add(Event{WorkspaceID: w, Kind: "member.updated"}, "name", before, name)
+			events.add(Event{WorkspaceID: w, Kind: "member.updated"}, "name", before.Name, name)
+			events.add(Event{WorkspaceID: w, Kind: "member.updated"}, "program", deref(before.Program), deref(program))
 		}
 		return s.record(ctx, q, a, events...)
 	})

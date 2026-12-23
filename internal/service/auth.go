@@ -28,6 +28,7 @@ type User struct {
 	Kind         string  `db:"kind" json:"kind"`
 	OwnerID      *string `db:"owner_id" json:"owner_id"`
 	ProgramOf    *string `db:"program_of" json:"program_of" doc:"The agent whose key a program uses that works under this name. null for others"`
+	Program      *string `db:"program" json:"program" doc:"The program of an agent, such as claude code. null for people and unknown"`
 	Email        *string `db:"email" json:"email"`
 	VerifiedAt   *int64  `db:"email_verified_at" json:"-"`
 	Name         string  `db:"name" json:"name"`
@@ -1393,7 +1394,7 @@ func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, e
 		return Actor{}, err
 	}
 	if a.Kind == "agent" {
-		a.AgentID, a.AgentName, a.ownNames = row.ID, row.Name, row.OwnNames
+		a.AgentID, a.AgentName, a.ownNames, a.program = row.ID, row.Name, row.OwnNames, row.Program
 		if a.signatures, err = signaturesOf(ctx, q, row.ID); err != nil {
 			return Actor{}, err
 		}
