@@ -1537,8 +1537,8 @@ the client tries again after its longest delay.
 PublicProject = {id, key, name, description, icon, statuses: Status[], types: IssueType[], labels: Label[]}
 PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: "none"|"low"|"medium"|"high"|"urgent", start_date, due_date,
   label_ids: string[], child_count, child_done_count, created_at, updated_at, resolved_at}
-WikiImport = {pages: {path, parent: string|null, title, icon, state: "draft"|"published", archived: boolean, page_id: id|null}[], files: int, page_id: id|null,
-  missing: {path, target}[], missing_count: int, left_out: {path, reason: "unused"|"hidden"|"too_large"|"not_text"|"name"|"encoding"|"deep"|"twice"|"link"|"encrypted"|"broken"}[], left_out_count: int, wiki_links: int, settings: int, confirmed: int}
+WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "draft"|"published", archived: boolean, page_id: id|null}[], files: int, page_id: id|null,
+  missing: {path: string, target: string}[], missing_count: int, left_out: {path: string, reason: "unused"|"hidden"|"too_large"|"not_text"|"name"|"encoding"|"deep"|"twice"|"link"|"encrypted"|"broken"}[], left_out_count: int, wiki_links: int, settings: int, confirmed: int}
 ```
 
 - Public answers never contain people, comments, history, time, custom fields, links, files,
