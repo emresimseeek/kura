@@ -1,6 +1,7 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -81,6 +82,35 @@ func TestImportBody(t *testing.T) {
 		}
 		if status, body, read := send(w.session("Mia"), service.MaxImportBytes+10<<20, -1, "project_id", w.p); status != 413 || read > maxImportRequest+1<<20 {
 			w.t.Errorf("a large file of unknown size: %d after %d bytes, %s", status, read, body)
+		}
+	})
+}
+
+// TestImportDryRun covers that a preview asked for in another way never makes the pages.
+func TestImportDryRun(t *testing.T) {
+	each(t, func(w *world) {
+		var space string
+		if err := w.s.DB.Q().Get(w.t.Context(), &space, `SELECT id FROM spaces WHERE project_id = ?`, w.p); err != nil {
+			w.t.Fatal(err)
+		}
+		var raw bytes.Buffer
+		z := zip.NewWriter(&raw)
+		must(z.Create("a.md"))(w.t)
+		must(0, z.Close())(w.t)
+		for _, x := range []struct {
+			value  string
+			status int
+			made   bool
+		}{{"true", 200, false}, {"True", 200, false}, {"1", 200, false}, {"yes", 422, false}, {" true", 422, false}, {"false", 200, true}, {"", 200, true}} {
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			must(0, form.WriteField("dry_run", x.value))(w.t)
+			must(must(form.CreateFormFile("file", "a.zip"))(w.t).Write(raw.Bytes()))(w.t)
+			must(0, form.Close())(w.t)
+			status, answer := w.call(endpoint{method: "POST", url: prefix + "/spaces/" + space + "/import", body: body.Bytes(), kind: form.FormDataContentType()}, w.session("Mia"))
+			if made := status == 200 && !strings.Contains(answer, `"page_id":null}`); status != x.status || made != x.made {
+				w.t.Errorf("dry_run=%q: %d %s", x.value, status, answer)
+			}
 		}
 	})
 }

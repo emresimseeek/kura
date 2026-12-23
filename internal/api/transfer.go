@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/emresimseeek/kura/internal/files"
@@ -132,13 +133,20 @@ func registerTransfer(r *router) {
 		if err != nil {
 			return err
 		}
+		dryRun := false
+		if v := form.fields["dry_run"]; v != "" {
+			// Whoever asks for a preview in another way must not get the pages.
+			if dryRun, err = strconv.ParseBool(v); err != nil {
+				return &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: "dry_run is true or false"}
+			}
+		}
 		over, err := r.s.ImportTurn(req.Context())
 		defer func() { over() }()
 		if err != nil {
 			return err
 		}
 		res, err := r.s.ImportPages(req.Context(), a, req.PathValue("id"), service.WikiImportInput{
-			ParentID: form.fields["parent_id"], NewPage: form.fields["new_page"], DryRun: form.fields["dry_run"] == "true", File: form.file, Size: form.file.Size})
+			ParentID: form.fields["parent_id"], NewPage: form.fields["new_page"], DryRun: dryRun, File: form.file, Size: form.file.Size})
 		if err != nil {
 			return err
 		}
