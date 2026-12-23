@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-23
+
 ### Added
 
 - API: every list of issues says since when an agent works on an issue and what it said last (`run_started_at`, `run_line`), why and since when
@@ -562,6 +564,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.9.0]: https://github.com/emresimseeek/kura/releases/tag/v1.9.0
 [1.8.0]: https://github.com/emresimseeek/kura/releases/tag/v1.8.0
 [1.7.0]: https://github.com/emresimseeek/kura/releases/tag/v1.7.0
 [1.6.0]: https://github.com/emresimseeek/kura/releases/tag/v1.6.0
