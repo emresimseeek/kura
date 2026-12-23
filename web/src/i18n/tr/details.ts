@@ -382,4 +382,11 @@ export const details: Record<string, string> = {
   "A run can have at most {x} models": "Bir çalışmada en fazla {x} model olabilir",
   "A number of tokens must be between 0 and 10,000,000,000":
     "Token sayısı 0 ile 10.000.000.000 arasında olmalı",
+  "Give either task_id or page_id, not both":
+    "task_id ya da page_id ver, ikisini birden değil",
+  "Give task_id, page_id or workspace": "task_id, page_id ya da workspace ver",
+  "size must be more than 0": "size 0'dan büyük olmalı",
+  "The body must be exactly the size that prepare_upload was told":
+    "İçerik, prepare_upload'a bildirilen boyutla tam olarak aynı olmalı",
+  "The file did not arrive completely": "Dosya tam olarak ulaşmadı",
 };

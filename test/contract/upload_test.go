@@ -40,3 +40,39 @@ func TestUpload(t *testing.T) {
 	same(t, "content", string(w.admin.send(t, "GET", "/files/"+str(file, "id"), nil).want(t, 200).body), content)
 	w.admin.send(t, "POST", "/uploads/"+token, obj{"again": true}).refused(t, 410, "expired")
 }
+
+// TestUploadWorkspaceFileIntoPage uploads a workspace file via prepare_upload, embeds the
+// returned markdown in create_page, and verifies the file belongs to that page and another
+// member can read it.
+func TestUploadWorkspaceFileIntoPage(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	key := w.admin.key(t, "page-uploader", obj{"scopes": allScopes})
+	m := key.tools(t, "http")
+	const content = "diagram-bytes"
+	prepared := m.use(t, "prepare_upload", obj{"workspace": str(w.ws, "slug"), "name": "diagram.txt", "size": len(content)})
+	uploadURL := str(prepared, "upload_url")
+	if !strings.HasPrefix(uploadURL, w.srv.url+"/api/v1/uploads/") {
+		t.Fatalf("prepare_upload answered %v", prepared)
+	}
+	req, err := http.NewRequest("POST", uploadURL, strings.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &response{status: resp.StatusCode, header: resp.Header, body: raw, sent: "POST upload", srv: w.srv}
+	file := r.want(t, 200).decode(t, "File & {markdown}").(obj)
+	fileID := str(file, "id")
+	md := str(file, "markdown")
+	page := m.use(t, "create_page", obj{"project": str(w.proj, "key"), "title": "With upload", "body": "See " + md})
+	same(t, "page_id", w.admin.object(t, "GET", "/files/"+fileID+"/meta", nil, "File")["page_id"], page["id"])
+	same(t, "member read", string(w.callers[member].send(t, "GET", "/files/"+fileID, nil).want(t, 200).body), content)
+}

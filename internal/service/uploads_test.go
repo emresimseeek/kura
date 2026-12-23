@@ -28,7 +28,7 @@ func TestUploadThroughLink(t *testing.T) {
 			t.Errorf("the link is %+v", ticket)
 		}
 		f := must(upload(ticket, int64(len(body)), strings.NewReader(body)))(t)
-		if f.Name != "shot.png" || f.Size != int64(len(body)) || f.MIMEType != "image/png" || f.Markdown() != "![shot.png]("+f.URL+")" {
+		if f.Name != "shot.png" || f.Size != int64(len(body)) || f.MimeType != "image/png" || f.Markdown() != "![shot.png]("+f.URL+")" {
 			t.Errorf("the upload is %+v, markdown %s", f, f.Markdown())
 		}
 		if deref(f.IssueID) != is.ID || deref(f.UploadedBy) != key.UserID || e.read(e.owner, f.ID) != "hello" {

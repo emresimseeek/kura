@@ -65,6 +65,7 @@ const tools: Record<string, Words> = {
   list_filters: ["read", "filters"],
   save_filter: ["change", "filter"],
   get_file: ["read", "file"],
+  prepare_upload: ["add", "file"],
   list_trash: ["read", "trash"],
   restore_item: ["restore", "item", "thing"],
   watch: ["change", "watching", "thing"],
