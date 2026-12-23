@@ -1,0 +1,5 @@
+{"info":{"id":"ses-3","time":{"created":1767607201000}},
+"messages":[
+{"id":"m1","type":"assistant","time":{"created":1767607202000,"completed":1767607202000},"model":{"id":"model-a","providerID":"lab"},"tokens":{"input":1,"output":1,"reasoning":1,"cache":{"read":100,"write":10}},"content":[
+{"type":"tool","id":"call-1","name":"execute","state":{"status":"completed","content":[{"type":"text","text":"I have it."}],"metadata":{"toolCalls":[{"tool":"kura.claim_task","status":"completed"}]}},"time":{"created":1767607203000,"completed":1767607203000}}]}
+]}

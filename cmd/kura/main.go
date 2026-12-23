@@ -31,7 +31,7 @@ import (
 // version is set by the release build.
 var version = ""
 
-const usage = `Kura is an issue tracker and wiki.
+const helpText = `Kura is an issue tracker and wiki.
 
 Usage: kura [command]
 
@@ -50,6 +50,7 @@ Usage: kura [command]
   files copy --to s3|disk           copy all files to or from the S3 bucket
   health                            check that the server answers
   mcp                               serve MCP over stdio for a remote server
+  usage PROGRAM [--dry-run]         report the tokens of a session, from a hook
   version                           print the version
 
 Settings are read from the environment, see the documentation.
@@ -92,11 +93,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return healthCommand(ctx)
 	case "mcp":
 		return mcpCommand(ctx)
+	case "usage":
+		usageCommand(ctx, args, in, out, os.Stderr)
+		return nil
 	case "version", "--version":
 		fmt.Fprintln(out, "kura", versionName())
 		return nil
 	case "help", "--help", "-h":
-		fmt.Fprint(out, usage)
+		fmt.Fprint(out, helpText)
 		return nil
 	}
 	return fmt.Errorf("unknown command %q, see kura help", command)
