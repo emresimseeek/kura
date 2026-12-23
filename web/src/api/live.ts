@@ -47,6 +47,9 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
         keys.needsYou(workspace),
         ...openItems,
       ];
+    case "issue.usage":
+      // The program of an agent tells it at every turn, and nothing else of the issue changed.
+      return message.issue_id ? [keys.issueRuns(message.issue_id)] : [];
     case "filter.updated":
       return [keys.filters(workspace)];
     case "template.updated":
@@ -244,7 +247,8 @@ function createUpdater(queryClient: QueryClient) {
     };
     for (const message of messages) {
       // A notification names the issue it is about, which has a message of its own.
-      const about = message.kind === "notification" ? undefined : message.issue_id;
+      const alone = message.kind === "notification" || message.kind === "issue.usage";
+      const about = alone ? undefined : message.issue_id;
       if (!about || !message.workspace_id) mark(message);
       else {
         count += 1;

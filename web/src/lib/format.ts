@@ -83,6 +83,11 @@ export function formatNumber(value: number): string {
   return value.toLocaleString(getLocale());
 }
 
+/** "1.2M", for numbers whose size says enough. The words follow the language: "1,2 Mn". */
+export function formatCompact(value: number): string {
+  return value.toLocaleString(getLocale(), { notation: "compact", maximumFractionDigits: 1 });
+}
+
 export function formatBytes(bytes: number): string {
   const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"];
   let value = bytes;

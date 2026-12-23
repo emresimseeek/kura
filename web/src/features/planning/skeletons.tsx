@@ -709,6 +709,9 @@ export const waitBarClass = "@max-xl:order-last @max-xl:col-span-2";
 export const waitCountClass =
   "text-right text-muted-foreground text-xs tabular-nums @max-xl:hidden";
 export const waitTimeClass = "text-right tabular-nums";
+/** Something that agents used tokens for: its share, its runs and its tokens. Narrow, the first two change places. */
+export const usageRowClass =
+  "grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 @max-sm:py-2 @sm:grid-cols-[minmax(0,1fr)_minmax(2rem,6rem)_6.5rem_4.5rem]";
 /** Leaves room for the title and the button beside it, one or two charts in a line. */
 export const sprintChoiceClass = "max-w-36 @xl:max-w-64 @4xl:max-w-36 @6xl:max-w-64";
 

@@ -25,6 +25,8 @@ export interface Series {
 interface ChartProps {
   kind: "line" | "bar";
   title: string;
+  /** 3 below a heading of its own. */
+  level?: 2 | 3;
   /** Names of the columns along the x axis. */
   labels: string[];
   labelHeading: string;
@@ -37,6 +39,17 @@ interface ChartProps {
   running?: boolean;
   /** Writes a number in full, for the tooltip and the table. */
   format?: (value: number) => string;
+  /** Writes a number at the axis, where the usual form is too long. */
+  axis?: (value: number) => string;
+  /** Says instead of a dash why there is no value. */
+  missing?: string;
+  /** What there is no room for in the chart: more columns of the table. */
+  more?: Column[];
+}
+
+interface Column {
+  name: string;
+  cells: string[];
 }
 
 /** Fits a date with its year. */
@@ -78,6 +91,7 @@ const rounded = (value: number) => formatNumber(Math.round(value * 10) / 10);
 export function Chart({
   kind,
   title,
+  level,
   labels,
   labelHeading,
   series,
@@ -85,14 +99,17 @@ export function Chart({
   note,
   running = false,
   format,
+  axis = formatNumber,
+  missing = "–",
+  more = [],
 }: ChartProps) {
-  const shown = (value: number | null) => (value === null ? "–" : (format ?? rounded)(value));
+  const shown = (value: number | null) => (value === null ? missing : (format ?? rounded)(value));
   const [ref, width] = useWidth();
   const [active, setActive] = useState<number | null>(null);
   const [table, setTable] = useState(false);
   const marks = ticks(Math.max(0, ...series.flatMap((item) => item.values.map((v) => v ?? 0))));
   const top = marks.at(-1) ?? 1;
-  const start = axisWidth(formatNumber(top));
+  const start = axisWidth(axis(top));
   const plotWidth = width - start;
   const plotHeight = chartHeight - margin.top - margin.bottom;
   const band = plotWidth / Math.max(labels.length, 1);
@@ -131,6 +148,7 @@ export function Chart({
   return (
     <Section
       title={title}
+      level={level}
       actions={
         <div className="flex items-center gap-2">
           {controls}
@@ -156,7 +174,17 @@ export function Chart({
         {note && !(table && format) && <p className="text-muted-foreground tabular-nums">{note}</p>}
       </div>
       {table && (
-        <DataTable labels={labels} labelHeading={labelHeading} series={series} shown={shown} />
+        <DataTable
+          labels={labels}
+          labelHeading={labelHeading}
+          columns={[
+            ...series.map(({ name, values }) => ({
+              name,
+              cells: labels.map((_, index) => shown(values[index] ?? null)),
+            })),
+            ...more,
+          ]}
+        />
       )}
       <div ref={ref} className="relative" hidden={table}>
         <svg
@@ -180,7 +208,7 @@ export function Chart({
             <g key={mark}>
               <line x1={start} x2={width} y1={y(mark)} y2={y(mark)} stroke="var(--border)" />
               <text y={y(mark) + 4} fill="var(--muted-foreground)">
-                {formatNumber(mark)}
+                {axis(mark)}
               </text>
             </g>
           ))}
@@ -313,19 +341,16 @@ function Swatch({ kind, tone }: { kind: "line" | "bar"; tone: Series["tone"] }) 
 function DataTable({
   labels,
   labelHeading,
-  series,
-  shown,
-}: Pick<ChartProps, "labels" | "labelHeading" | "series"> & {
-  shown: (value: number | null) => string;
-}) {
+  columns,
+}: Pick<ChartProps, "labels" | "labelHeading"> & { columns: Column[] }) {
   return (
     <Table boxClassName="max-h-80">
       <TableHeader>
         <TableRow>
           <TableHead>{labelHeading}</TableHead>
-          {series.map((item) => (
-            <TableHead key={item.name} className="text-right">
-              {item.name}
+          {columns.map(({ name }) => (
+            <TableHead key={name} className="text-right">
+              {name}
             </TableHead>
           ))}
         </TableRow>
@@ -335,9 +360,9 @@ function DataTable({
           // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat
           <TableRow key={index}>
             <TableCell>{label}</TableCell>
-            {series.map((item) => (
-              <TableCell key={item.name} className="text-right tabular-nums">
-                {shown(item.values[index] ?? null)}
+            {columns.map(({ name, cells }) => (
+              <TableCell key={name} className="text-right tabular-nums">
+                {cells[index]}
               </TableCell>
             ))}
           </TableRow>

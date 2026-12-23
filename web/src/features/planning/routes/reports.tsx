@@ -2,6 +2,7 @@ import { ChartSpline } from "lucide-react";
 import { useState } from "react";
 import { useFlow } from "@/api/flow";
 import { useBurndown, useSprints, useVelocity } from "@/api/planning";
+import { useProjectUsage } from "@/api/usage";
 import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -19,10 +20,12 @@ import {
   SprintReportsSkeleton,
   sprintChoiceClass,
 } from "../skeletons";
+import { ProjectUsage } from "../usage-report";
 
 export default function ReportsRoute() {
   const project = useProject();
   const flow = useFlow(project.id);
+  const usage = useProjectUsage(project.id);
   const { data } = flow;
   // With sprints there is a second part, which says itself what it waits for.
   const empty =
@@ -34,7 +37,8 @@ export default function ReportsRoute() {
     <>
       <TopBar title={t("common.nav.reports")} />
       <ScrollArea>
-        {flow.isPending && <ReportsSkeleton />}
+        {/* What agents used stands between the others, so it comes with them. */}
+        {(flow.isPending || (usage.isPending && !empty)) && <ReportsSkeleton />}
         {flow.isError && !data && (
           <ErrorState error={flow.error} onRetry={() => void flow.refetch()} />
         )}
@@ -45,9 +49,10 @@ export default function ReportsRoute() {
             description={t("planning.flow.emptyDescription")}
           />
         )}
-        {data && !empty && (
+        {data && !empty && !usage.isPending && (
           <div className={reportsClass}>
             <FlowReport flow={data} project={project} />
+            <ProjectUsage project={project} />
             {project.sprints_enabled && <SprintReports projectId={project.id} />}
           </div>
         )}

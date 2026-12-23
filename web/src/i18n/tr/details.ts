@@ -68,6 +68,7 @@ export const details: Record<string, string> = {
   Plan: "Plan",
   "What to change": "Nelerin değişeceği",
   "What the agent does": "Agent'ın yaptığı iş",
+  "The name of the model": "Model adı",
   "Ready answer": "Hazır cevap",
   Description: "Açıklama",
   "Start date": "Başlangıç tarihi",
@@ -371,4 +372,10 @@ export const details: Record<string, string> = {
     "Şablonun alt issue'ları var, alt görevin ise olamaz. Başka bir tür seç",
   "Sub-issue {n} of the template ({x}): {y}": "Şablonun {n}. alt issue'su ({x}): {y}",
   "The project has no issue template {x}": "Projede {x} adlı bir issue şablonu yok",
+  "The session must be a SHA-256 in hex": "Oturum, hex olarak yazılmış bir SHA-256 olmalı",
+  "Report at most {x} runs at once": "Tek seferde en fazla {x} çalışma bildirilebilir",
+  "Report each run once": "Her çalışma bir kez bildirilir",
+  "A run can have at most {x} models": "Bir çalışmada en fazla {x} model olabilir",
+  "A number of tokens must be between 0 and 10,000,000,000":
+    "Token sayısı 0 ile 10.000.000.000 arasında olmalı",
 };

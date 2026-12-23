@@ -104,6 +104,8 @@ export const keys = {
   issueTemplates: (projectId: string) => ["project", projectId, "issue-templates"],
   /** With a root of its own: it reads much history, so not every change loads it again. */
   flow: (projectId: string) => ["flow", projectId],
+  /** The same for what agents used, of a project or a whole workspace. */
+  usage: (of: "projects" | "workspaces", id: string) => ["usage", of, id],
   projectStandards: (projectId: string) => ["project", projectId, "standards"],
   projectIncomplete: (projectId: string) => ["project", projectId, "standards", "incomplete"],
   similar: (projectId: string, title: string, except?: string) => [

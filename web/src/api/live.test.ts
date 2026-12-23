@@ -44,6 +44,12 @@ describe("staleKeys", () => {
     expect(stale).not.toContainEqual(["pages"]);
   });
 
+  it("loads only the runs of an issue after a program told what one used", () => {
+    expect(
+      staleKeys({ kind: "issue.usage", workspace_id: "w", project_id: "p", issue_id: "i" }),
+    ).toEqual([keys.issueRuns("i")]);
+  });
+
   it("covers the tree when a page changes", () => {
     const stale = staleKeys({ kind: "page.moved", workspace_id: "w", page_id: "x" });
     expect(stale).toContainEqual(["pages"]);

@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { formatElapsed } from "../duration";
 import type { Lookup } from "../lookup";
 import { agentStateText } from "../marks";
+import { RunUsage } from "./run-usage";
 
 /** The times that agents worked on the issue, newest first. */
 export function Runs({ issue, lookup }: { issue: IssueDetail; lookup: Lookup }) {
@@ -86,6 +87,9 @@ function RunRow({ run, issue, lookup }: { run: AgentRun; issue: IssueDetail; loo
         >
           {hostOf(run.url)}
         </a>
+      )}
+      {run.usage && (
+        <RunUsage usage={run.usage} className="col-span-full col-start-1 ml-7 @xl:row-start-2" />
       )}
     </li>
   );

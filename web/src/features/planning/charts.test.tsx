@@ -20,3 +20,18 @@ it("keeps its note as a table, but not the unit of an axis", async () => {
   view.rerender(<Chart {...chart} note="in days" format={(value) => `${value} days`} />);
   expect(screen.queryByText("in days")).toBeNull();
 });
+
+it("says in words where nothing is known, and has more columns as a table", async () => {
+  render(
+    <Chart
+      {...chart}
+      labels={["Mon", "Tue"]}
+      series={[{ name: "Tokens", tone: "solid", values: [30, null] }]}
+      missing="Not known"
+      more={[{ name: "Runs", cells: ["2 runs", "4 runs"] }]}
+    />,
+  );
+  await userEvent.setup().click(screen.getByRole("button", { name: "Show as table" }));
+  expect(screen.getByRole("row", { name: "Mon 30 2 runs" })).toBeVisible();
+  expect(screen.getByRole("row", { name: "Tue Not known 4 runs" })).toBeVisible();
+});

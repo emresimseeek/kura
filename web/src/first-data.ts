@@ -17,6 +17,7 @@ import { atHand } from "@/api/query-client";
 import { remindersQuery } from "@/api/reminders";
 import { checksIssues, projectStandardsQuery } from "@/api/standards";
 import type { Account, Issue, IssueQuery, Project, Workspace } from "@/api/types";
+import { projectUsageQuery } from "@/api/usage";
 import { pageQuery, pagesQuery, spacesQuery } from "@/api/wiki";
 import { workspacesQuery } from "@/api/workspaces";
 import {
@@ -215,7 +216,7 @@ const views = {
   reports: (place) => {
     const { id, sprints_enabled } = place.project;
     return Promise.all([
-      all(place, flowQuery(id)),
+      all(place, flowQuery(id), projectUsageQuery(id)),
       sprints_enabled && all(place, sprintsQuery(id), velocityQuery(id)),
     ]);
   },
