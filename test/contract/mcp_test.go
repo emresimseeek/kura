@@ -401,7 +401,9 @@ func TestToolsAccess(t *testing.T) {
 			key := w.admin.key(t, "shared key", obj{"user_id": agent})
 			first, second := key.toolsOf(t, way, "codex-mcp-client").use(t, "whoami", nil), key.toolsOf(t, way, "opencode").use(t, "whoami", nil)
 			same(t, "the first program", first["id"], agent)
-			same(t, "the second program", []any{second["name"], second["agent"], second["id"] != agent}, []any{"OpenCode", first["name"], true})
+			// In a workspace that already has an "OpenCode", the name says whose it is.
+			name, _, _ := strings.Cut(str(second, "name"), " · ")
+			same(t, "the second program", []any{name, second["agent"], second["id"] != agent}, []any{"OpenCode", first["name"], true})
 		})
 	}
 
