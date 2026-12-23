@@ -5,6 +5,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { t } from "@/i18n";
 import { initials } from "@/lib/text";
 import { cn } from "@/lib/utils";
+import { findAgentProgram, ProgramLogo } from "./agent-programs";
 
 const small = "-right-1 -bottom-1 size-2.5";
 
@@ -40,14 +41,17 @@ const sizes = {
 
 interface UserAvatarProps {
   /** Nothing shows the empty outline used for "unassigned". */
-  user: Pick<Person, "name" | "kind" | "avatar_file_id"> | null | undefined;
+  user:
+    | (Pick<Person, "name" | "kind" | "avatar_file_id"> & { program?: string | null })
+    | null
+    | undefined;
   size?: keyof typeof sizes;
   /** Set it when the name stands next to the picture, so it is not read twice. */
   decorative?: boolean;
   className?: string;
 }
 
-/** An agent is a rounded square with a small robot, a person is a circle. */
+/** An agent is a rounded square with its program logo or a small robot, a person is a circle. */
 export function UserAvatar({ user, size = "md", decorative = false, className }: UserAvatarProps) {
   const style = sizes[size];
   const box = cn(style.box, "shrink-0", className);
@@ -71,6 +75,20 @@ export function UserAvatar({ user, size = "md", decorative = false, className }:
   const agent = user.kind === "agent";
   const shape = agent ? "rounded-sm" : "rounded-full";
   const name = agent ? `${user.name} (${t("common.agent")})` : user.name;
+  const program = agent && !user.avatar_file_id ? findAgentProgram(user.program) : undefined;
+  if (program) {
+    return (
+      <span
+        data-slot="user-avatar"
+        {...(decorative
+          ? { "aria-hidden": true }
+          : { role: "img", "aria-label": name, title: name })}
+        className={cn("inline-flex items-center justify-center text-foreground", shape, box)}
+      >
+        <ProgramLogo program={program.id} className="size-[85%]" />
+      </span>
+    );
+  }
   return (
     <span
       data-slot="user-avatar"

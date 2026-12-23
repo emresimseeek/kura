@@ -5,7 +5,8 @@ a user of kind `agent`. It has a name, can be assigned and mentioned
 like anyone else, and appears in history as itself. It has no password, cannot
 sign in to the web app and works only through its API keys. The person who
 creates it owns it and manages those keys. An agent never has more access than
-its owner.
+its owner. Program names and logos shown for agents belong to their owners;
+Kura is not affiliated with or endorsed by them.
 
 ## Create an agent and a key
 
