@@ -68,14 +68,20 @@ function Pages({ page, onClose }: { page: PageNode; onClose: () => void }) {
 
   return (
     <>
-      <Command {...active} shouldFilter={false} loop className="h-auto rounded-lg border">
+      {/* The field and the rows stand on the edges of the dialog. */}
+      <Command
+        {...active}
+        shouldFilter={false}
+        loop
+        className="-mx-1 h-auto w-auto rounded-none! p-0"
+      >
         <CommandInput
           value={text}
           onValueChange={setText}
           placeholder={t("wiki.state.searchPages")}
           aria-label={t("wiki.state.searchPages")}
         />
-        <CommandList className="h-72 max-h-[50dvh]">
+        <CommandList className="h-72 max-h-[50dvh] px-1 pt-2">
           {source.isPending && <ListSkeleton rows={4} />}
           {!source.isPending && <CommandEmpty>{t("common.noResults")}</CommandEmpty>}
           {withNone && (

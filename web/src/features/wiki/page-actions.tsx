@@ -104,6 +104,14 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
                 <Copy aria-hidden="true" />
                 {t("wiki.page.duplicate")}
               </DropdownMenuItem>
+            </>
+          )}
+          <DropdownMenuItem onSelect={() => setDialog("remind")}>
+            <Clock aria-hidden="true" />
+            {t("planning.remind.open")}
+          </DropdownMenuItem>
+          {editable && (
+            <>
               <DropdownMenuSeparator />
               {current && (
                 <ConfirmItems
@@ -121,16 +129,6 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
                 <Replace aria-hidden="true" />
                 {t("wiki.state.replacedBy")}
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          )}
-          <DropdownMenuItem onSelect={() => setDialog("remind")}>
-            <Clock aria-hidden="true" />
-            {t("planning.remind.open")}
-          </DropdownMenuItem>
-          {editable && (
-            <>
-              <DropdownMenuSeparator />
               {page.state === "published" && (
                 <DropdownMenuItem onSelect={() => update.mutate({ state: "draft" })}>
                   <PencilLine aria-hidden="true" />
@@ -145,6 +143,7 @@ export function PageActions({ page, current, size = "icon-xs", className }: Page
                 {archived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
                 {t(archived ? "wiki.page.unarchive" : "wiki.page.archive")}
               </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => setDialog("trash")}>
                 <Trash2 aria-hidden="true" />
                 {t("wiki.page.trash")}
