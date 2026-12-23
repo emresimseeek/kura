@@ -175,7 +175,11 @@ describe("shell", () => {
     await user.type(screen.getByLabelText("Key"), "app");
     await user.click(screen.getByRole("button", { name: "Create project" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/w/acme/p/APP/board"));
-    expect(calls.find((call) => call.method === "POST")?.body).toEqual({ name: "App", key: "APP" });
+    // The first click also tells the server that the person is here, with a POST of its own.
+    const sent = calls.filter(
+      ({ method, path }) => method === "POST" && path === "/workspaces/workspace-1/projects",
+    );
+    expect(sent.map(({ body }) => body)).toEqual([{ name: "App", key: "APP" }]);
   });
 });
 
