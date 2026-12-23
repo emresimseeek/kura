@@ -419,3 +419,141 @@ func TestImportKeepsWhatHoldsBack(t *testing.T) {
 		e.refused(skip(e.CloseDuplicate(ctx, e.owner, in(third), "duplicates", in(first))), "duplicate_circle")
 	})
 }
+
+// TestImportIssueTemplates covers that a template of a file points only at things of the file.
+func TestImportIssueTemplates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		gus := e.join("Gus Gone", "member")
+		label := must(e.CreateLabel(ctx, e.owner, e.ws.ID, LabelInput{Name: ptr("ops")}))(t)
+		who := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Owner"), Type: ptr("user")}))(t)
+		top := e.issue("Ship it", IssueInput{Description: ptr("As in " + e.p.Key + "-1 by [@Olga](/u/" + e.owner.UserID + ")"), Priority: ptr("high"), Estimate: ptr(2.0),
+			AssigneeID: &e.owner.UserID, LabelIDs: &[]string{label.ID}, Fields: map[string]any{who.ID: e.owner.UserID}})
+		first := e.issue("Tag it", IssueInput{ParentID: &top.ID, AssigneeID: &gus.UserID})
+		e.issue("Look at it", IssueInput{ParentID: &first.ID, TypeID: ptr(e.p.kind("Subtask"))})
+		must(e.SaveIssueTemplate(ctx, e.owner, top.ID, "Release"))(t)
+		small := must(e.SaveIssueTemplate(ctx, e.owner, e.issue("Small", IssueInput{}).ID, "Small"))(t)
+		must(e.UpdateIssueTemplate(ctx, e.owner, small.ID, IssueTemplateInput{IsDefault: ptr(true)}))(t)
+		must(e.UpdateIssue(ctx, e.owner, top.ID, IssueInput{LabelIDs: &[]string{}}))(t)
+		e.ok(e.RemoveMember(ctx, e.owner, e.ws.ID, gus.UserID))
+		file := e.export(e.p.ID)
+		// Somewhere else no label is there yet.
+		e.ok(e.DeleteLabel(ctx, e.owner, label.ID))
+
+		res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(file), Key: "COPY"}))(t)
+		p := must(e.Project(ctx, e.owner, res.ProjectID))(t)
+		templates := must(e.IssueTemplates(ctx, e.owner, p.ID))(t)
+		if templateNames(templates) != "Release, Small" || templates[0].IsDefault || !templates[1].IsDefault {
+			t.Fatalf("the templates are %+v", templates)
+		}
+		labels := must(e.Labels(ctx, e.owner, e.ws.ID))(t)
+		i := slices.IndexFunc(labels, func(l Label) bool { return l.Name == "ops" })
+		x := templates[0]
+		if i < 0 || !slices.Equal(x.LabelIDs, []string{labels[i].ID}) || x.TypeID != p.kind("Task") || deref(x.AssigneeID) != e.owner.UserID || x.Priority != "high" || x.Estimate == nil || *x.Estimate != 2 ||
+			x.Description != "As in COPY-1 by [@Olga](/u/"+e.owner.UserID+")" || x.Fields[p.Fields[0].ID] != e.owner.UserID || !slices.Equal(x.SubIssues, []string{"Tag it", "Look at it"}) ||
+			toJSON(x.LeftOut) != `[{"field":"assignee","name":"Gus Gone"}]` {
+			t.Errorf("the template is %+v", x)
+		}
+		made := must(e.CreateIssueFrom(ctx, e.owner, p.ID, NewIssueInput{Template: "Release"}))(t)
+		if len(made.SubIssues) != 2 || deref(e.load(made.SubIssues[1].ID).ParentID) != made.SubIssues[0].ID {
+			t.Errorf("made %+v", made.SubIssues)
+		}
+
+		// A key chooses no default, and says so.
+		res = must(e.Import(ctx, e.key(e.owner, "", nil), e.ws.ID, ImportInput{Data: []byte(file), Key: "KEY"}))(t)
+		if e.count(`SELECT COUNT(*) FROM issue_templates WHERE project_id = ?`, res.ProjectID) != 2 || e.count(`SELECT COUNT(*) FROM issue_templates WHERE project_id = ? AND is_default`, res.ProjectID) != 0 ||
+			!slices.ContainsFunc(res.Failed, func(f ImportFailure) bool { return strings.Contains(f.Detail, "default issue template") }) {
+			t.Errorf("a key: %+v", res.Failed)
+		}
+
+		var d dump
+		e.ok(json.Unmarshal([]byte(file), &d))
+		changed := func(key string, change func(d *dump)) error {
+			var other dump
+			e.ok(json.Unmarshal([]byte(file), &other))
+			change(&other)
+			_, err := e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(toJSON(other)), Key: key})
+			return err
+		}
+		// IDs that are not in the file say nothing, also when they are those of something here.
+		e.ok(changed("FORGED", func(d *dump) {
+			d.People = nil
+			is := &d.IssueTemplates[0].Issue
+			is.Type.ID, is.Labels[0].ID, is.Description = e.p.kind("Epic")+"x", labels[i].ID, "![Shot](/api/v1/files/1)"
+		}))
+		forged := must(e.IssueTemplates(ctx, e.owner, must(e.Issue(ctx, e.owner, "FORGED-1"))(t).ProjectID))(t)[0]
+		if forged.AssigneeID != nil || len(forged.LabelIDs)+len(forged.Fields) != 0 || forged.Description != "Shot" ||
+			toJSON(forged.LeftOut) != `[{"field":"type","name":"Task"},{"field":"assignee","name":"Olga Owner"},{"field":"label","name":"ops"},{"field":"field","name":"Owner"},{"field":"assignee","name":"Gus Gone"}]` {
+			t.Errorf("a forged one is %+v", forged)
+		}
+		for name, change := range map[string]func(d *dump){
+			"a circle":              func(d *dump) { d.IssueTemplates[0].SubIssues[0].Above = 1 },
+			"a default with issues": func(d *dump) { d.IssueTemplates[0].IsDefault, d.IssueTemplates[1].IsDefault = true, false },
+			"two defaults":          func(d *dump) { d.IssueTemplates[0].IsDefault, d.IssueTemplates[0].SubIssues = true, nil },
+			"no level":              func(d *dump) { d.IssueTemplates[1].Issue.Type.Level = "" },
+			"twice the same name":   func(d *dump) { d.IssueTemplates[1].Name = "RELEASE" },
+			"too many":              func(d *dump) { d.IssueTemplates = make([]dumpIssueTmpl, maxTemplates+1) },
+		} {
+			if err := changed("BAD", change); err == nil {
+				t.Errorf("a file with %s is taken", name)
+			} else {
+				e.refused(err, "invalid")
+			}
+		}
+	})
+}
+
+// TestExportPageStates covers what a file says about pages that people confirmed or replaced.
+func TestExportPageStates(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		space := e.space(e.p.ID)
+		page := func(space, title, state string) string {
+			return must(e.CreatePage(ctx, e.owner, space, NewPageInput{Title: title, Body: &title, State: &state}))(t).ID
+		}
+		old, next, last := page(space, "Old", "published"), page(space, "Next", "published"), page(space, "Last", "published")
+		away := page(e.space(e.project("Other", "OTH").ID), "Away", "published")
+		must(e.ConfirmPage(ctx, e.owner, old, 1))(t)
+		must(e.UpdatePage(ctx, e.owner, old, PageInput{Body: ptr("Changed"), ReplacedBy: &next}))(t)
+		must(e.UpdatePage(ctx, e.owner, last, PageInput{ReplacedBy: &away}))(t)
+
+		read := func(file string) map[string]dumpPage {
+			var d dump
+			e.ok(json.Unmarshal([]byte(file), &d))
+			out := map[string]dumpPage{}
+			for _, p := range d.Pages {
+				out[p.Title] = p
+			}
+			return out
+		}
+		file := e.export(e.p.ID)
+		pages := read(file)
+		if c := pages["Old"].Confirmed; c == nil || deref(c.By) != e.owner.UserID || c.Revision != 1 || !c.Changed || deref(pages["Old"].ReplacedBy) != next {
+			t.Errorf("the replaced page is %+v, %+v", pages["Old"], c)
+		}
+		// The other wiki is not in the file.
+		if strings.Contains(file, away) || pages["Last"].ReplacedBy != nil || pages["Next"].Confirmed != nil {
+			t.Errorf("the others are %+v", pages)
+		}
+
+		res := must(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(file), Key: "COPY"}))(t)
+		for _, p := range must(e.Pages(ctx, e.owner, e.space(res.ProjectID), false))(t) {
+			if p.Confirmed != nil {
+				t.Errorf("%s is confirmed, but nobody did that here", p.Title)
+			}
+			if r := p.ReplacedBy; (r != nil) != (p.Title == "Old") || r != nil && (*r.Title != "Next" || *r.ID == next) {
+				t.Errorf("%s is replaced by %+v", p.Title, r)
+			}
+		}
+		circle := strings.Replace(file, `"replaced_by":null`, `"replaced_by":"`+old+`"`, -1)
+		e.refused(skip(e.Import(ctx, e.owner, e.ws.ID, ImportInput{Data: []byte(circle), Key: "BAD"})), "invalid")
+
+		// Who sees no drafts does not learn from the file that there is one.
+		must(e.UpdatePage(ctx, e.owner, next, PageInput{State: ptr("draft")}))(t)
+		var out strings.Builder
+		e.ok(must(e.ExportProject(ctx, e.join("Vic Viewer", "viewer"), e.p.ID, "json"))(t).Write(&out))
+		if strings.Contains(out.String(), next) {
+			t.Error("a viewer gets the ID of a draft")
+		}
+	})
+}

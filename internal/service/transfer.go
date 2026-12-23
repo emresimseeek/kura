@@ -56,6 +56,8 @@ type dump struct {
 	Questions   []Question    `json:"questions"`
 	Pages       []dumpPage    `json:"pages"`
 	Templates   []dumpTmpl    `json:"templates"`
+	// IssueTemplates and what they have are not in files from before there were any.
+	IssueTemplates []dumpIssueTmpl `json:"issue_templates"`
 	// Standards are the project's own ones.
 	Standards []dumpStandard `json:"standards"`
 }
@@ -222,6 +224,7 @@ type dumpPage struct {
 	Rank       string          `db:"rank" json:"rank"`
 	Revision   int64           `db:"revision" json:"revision"`
 	TemplateID *string         `db:"template_id" json:"template_id"`
+	ReplacedBy *string         `db:"replaced_by" json:"replaced_by"`
 	CreatedBy  *string         `db:"created_by" json:"created_by"`
 	UpdatedBy  *string         `db:"updated_by" json:"updated_by"`
 	ArchivedAt *int64          `db:"archived_at" json:"archived_at"`
@@ -230,6 +233,11 @@ type dumpPage struct {
 	LabelIDs   []string        `db:"-" json:"label_ids"`
 	Issues     []dumpPageIssue `db:"-" json:"issues"`
 	Revisions  []dumpRevision  `db:"-" json:"revisions"`
+	// Confirmed is only for whoever reads the file. Nobody confirmed the page of an import.
+	Confirmed         *Confirmation `db:"-" json:"confirmed"`
+	ConfirmedAt       *int64        `db:"confirmed_at" json:"-"`
+	ConfirmedBy       *string       `db:"confirmed_by" json:"-"`
+	ConfirmedRevision *int64        `db:"confirmed_revision" json:"-"`
 }
 
 type dumpPageIssue struct {
@@ -263,6 +271,28 @@ type dumpTmpl struct {
 
 	SectionsRaw string            `db:"required_sections" json:"-"`
 	Sections    []StandardSection `db:"-" json:"sections"`
+}
+
+// dumpIssueTmpl is an issue template. Its issues are as in the table, where each thing they
+// point at has its name beside it.
+type dumpIssueTmpl struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Issue     templateIssue   `json:"issue"`
+	SubIssues []templateIssue `json:"sub_issues"`
+	IsDefault bool            `json:"is_default"`
+	Rank      string          `json:"rank"`
+	CreatedAt int64           `json:"created_at"`
+	UpdatedAt int64           `json:"updated_at"`
+}
+
+// all are the topmost issue and those below it.
+func (t *dumpIssueTmpl) all() []*templateIssue {
+	out := []*templateIssue{&t.Issue}
+	for i := range t.SubIssues {
+		out = append(out, &t.SubIssues[i])
+	}
+	return out
 }
 
 // Export
@@ -333,7 +363,7 @@ func (s *Service) ExportSpace(ctx context.Context, a Actor, id string) (Download
 func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, drafts bool) (*dump, error) {
 	d := &dump{Format: "kura", Version: 1, Statuses: []Status{}, Types: []IssueType{}, Transitions: []Transition{}, Labels: []dumpLabel{},
 		Sprints: []dumpSprint{}, Releases: []dumpRelease{}, People: []dumpPerson{}, Issues: []dumpIssue{}, Links: []dumpLink{},
-		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Handovers: []Handover{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, Standards: []dumpStandard{}}
+		Comments: []dumpComment{}, TimeEntries: []dumpTime{}, Handovers: []Handover{}, Pages: []dumpPage{}, Templates: []dumpTmpl{}, IssueTemplates: []dumpIssueTmpl{}, Standards: []dumpStandard{}}
 	err := q.Get(ctx, &d.Project, `SELECT id, workspace_id, key, name, description, icon, visibility, sprints_enabled, agent_approval, release_auto,
 		agent_quiet_minutes, agent_take_back, parent_done, archive_after_days, sprints_auto, agent_text, standards, dates, dates_since, rank, next_issue_number, archived_at, created_at, updated_at FROM projects WHERE id = ?`, id)
 	if err != nil {
@@ -371,6 +401,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	}
 	var pageIssues []dumpPageIssue
 	var revisions []dumpRevision
+	var issueTemplates []templateRow
 	for _, l := range []struct {
 		dest  any
 		query string
@@ -403,7 +434,8 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		{&d.TimeEntries, `SELECT id, issue_id, user_id, imported_name, note, started_at, ended_at, seconds, created_at FROM time_entries
 			WHERE ended_at IS NOT NULL AND issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
 		{&d.Handovers, `SELECT ` + handoverColumns + ` FROM handovers WHERE issue_id IN (` + liveIssues + `) ORDER BY id`, []any{id}},
-		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, pg.created_by, pg.updated_by,
+		{&d.Pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.rank, pg.revision, pg.template_id, pg.replaced_by, pg.created_by, pg.updated_by,
+			pg.confirmed_at, pg.confirmed_by, pg.confirmed_revision,
 			pg.archived_at, pg.created_at, pg.updated_at FROM pages pg JOIN spaces sp ON sp.id = pg.space_id
 			WHERE sp.project_id = ? AND pg.deleted_at IS NULL` + shown + ` ORDER BY pg.rank, pg.id`, []any{id}},
 		{&pageLabels, `SELECT page_id, label_id AS id FROM page_labels WHERE page_id IN (` + livePages + `)`, []any{id}},
@@ -413,6 +445,7 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 			WHERE page_id IN (` + livePages + `) ORDER BY page_id, revision`, []any{id}},
 		{&d.Templates, `SELECT id, workspace_id, project_id, name, icon, body, required_sections, rank, created_at, updated_at FROM page_templates
 			WHERE project_id = ? ORDER BY rank, id`, []any{id}},
+		{&issueTemplates, `SELECT * FROM issue_templates WHERE project_id = ? ORDER BY rank, id`, []any{id}},
 	} {
 		if err := q.Select(ctx, l.dest, l.query, l.args...); err != nil {
 			return nil, err
@@ -453,6 +486,10 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	for i := range d.Templates {
 		t := &d.Templates[i]
 		t.Sections, templates[t.ID] = sectionsOf(t.Body, fromJSON[[]string](t.SectionsRaw)), true
+	}
+
+	if err := d.addIssueTemplates(ctx, q, issueTemplates); err != nil {
+		return nil, err
 	}
 
 	d.leaveStrays()
@@ -523,6 +560,14 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 		if t := d.Pages[i].TemplateID; t != nil && !templates[*t] {
 			d.Pages[i].TemplateID = nil
 		}
+		p := &d.Pages[i]
+		if p.ReplacedBy != nil && pages[*p.ReplacedBy] == nil {
+			// It is in another wiki or the trash, or a draft that the caller does not see.
+			p.ReplacedBy = nil
+		}
+		if p.ConfirmedAt != nil && p.ConfirmedRevision != nil {
+			p.Confirmed = &Confirmation{p.ConfirmedBy, *p.ConfirmedAt, *p.ConfirmedRevision, p.Revision > *p.ConfirmedRevision}
+		}
 	}
 	for _, l := range pageLabels {
 		if p := pages[l.PageID]; p != nil {
@@ -544,6 +589,33 @@ func (s *Service) dumpOf(ctx context.Context, q *store.Q, id string, emails, dra
 	}
 
 	return d, s.dumpPeople(ctx, q, d, emails)
+}
+
+// addIssueTemplates adds the templates, and the labels that only they have.
+func (d *dump) addIssueTemplates(ctx context.Context, q *store.Q, rows []templateRow) error {
+	known := map[string]bool{}
+	for _, l := range d.Labels {
+		known[l.ID] = true
+	}
+	var more []string
+	for _, r := range rows {
+		t := dumpIssueTmpl{r.ID, r.Name, r.top(), orEmpty(r.children()), r.IsDefault, r.Rank, r.CreatedAt, r.UpdatedAt}
+		for _, is := range t.all() {
+			for _, l := range is.Labels {
+				if !known[l.ID] {
+					known[l.ID], more = true, append(more, l.ID)
+				}
+			}
+		}
+		d.IssueTemplates = append(d.IssueTemplates, t)
+	}
+	if len(more) == 0 {
+		return nil
+	}
+	var labels []dumpLabel
+	err := q.SelectIn(ctx, &labels, `SELECT id, workspace_id, name, color FROM labels WHERE id IN (?) ORDER BY name, id`, more)
+	d.Labels = append(d.Labels, labels...)
+	return err
 }
 
 // leaveStrays drops what belongs to an issue or page that appeared after those
@@ -611,8 +683,21 @@ func (s *Service) dumpPeople(ctx context.Context, q *store.Q, d *dump, emails bo
 	for _, x := range d.Questions {
 		add(x.AskedBy, x.AnsweredBy)
 	}
+	for i := range d.IssueTemplates {
+		for _, is := range d.IssueTemplates[i].all() {
+			if is.Assignee != nil {
+				add(&is.Assignee.ID)
+			}
+			mentions(is.Description)
+			for _, f := range is.Fields {
+				if v, ok := f.Value.(string); ok && userFields[f.ID] {
+					add(&v)
+				}
+			}
+		}
+	}
 	for _, p := range d.Pages {
-		add(p.CreatedBy, p.UpdatedBy)
+		add(p.CreatedBy, p.UpdatedBy, p.ConfirmedBy)
 		mentions(p.Body)
 		for _, r := range p.Revisions {
 			add(r.AuthorID)
@@ -933,12 +1018,15 @@ func (d *dump) tooLarge() bool {
 		return true
 	}
 	records := len(d.Issues) + len(d.Pages) + len(d.Comments) + len(d.TimeEntries) + len(d.Links) + len(d.Labels) + len(d.Sprints) +
-		len(d.Releases) + len(d.People) + len(d.Transitions) + len(d.Templates) + len(d.Handovers) + len(d.Questions)
+		len(d.Releases) + len(d.People) + len(d.Transitions) + len(d.Templates) + len(d.IssueTemplates) + len(d.Handovers) + len(d.Questions)
 	// What only connects or fills records is small and quick to add.
 	entries := 0
 	for _, is := range d.Issues {
 		records += len(is.URLs)
 		entries += len(is.LabelIDs) + len(is.ReleaseIDs) + len(is.Fields)
+	}
+	for _, t := range d.IssueTemplates {
+		records += len(t.SubIssues)
 	}
 	for _, p := range d.Pages {
 		records += len(p.Revisions)
@@ -1076,7 +1164,7 @@ func (s *Service) importJSON(ctx context.Context, a Actor, workspaceID string, i
 			credited: map[string]string{}, names: map[string]string{}, managed: workspaceLevel(role) == canManage && a.Person() == nil}
 		for _, step := range []func(context.Context) error{
 			func(ctx context.Context) error { return m.project(ctx, workspaceID, in.Key) },
-			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.pages, m.discussion, m.agentWork, m.marks,
+			m.people, m.workflow, m.labels, m.planning, m.issues, m.standards, m.issueTemplates, m.pages, m.discussion, m.agentWork, m.marks,
 		} {
 			if err := step(ctx); err != nil {
 				return err
@@ -1412,6 +1500,90 @@ func (m *importer) standards(ctx context.Context) error {
 		m.templates[src.ID] = t.ID
 		if err := m.q.Insert(ctx, "page_templates", templateColumns+", rank, created_by, created_at, updated_at",
 			t.ID, t.WorkspaceID, t.ProjectID, t.Name, t.Icon, t.Body, t.SectionsRaw, src.Rank, m.a.UserID, src.CreatedAt, src.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// issueTemplates adds the templates for issues. What they point at and is not in the file, or
+// means nobody here, keeps only its name, as when it is deleted later.
+func (m *importer) issueTemplates(ctx context.Context) error {
+	if len(m.d.IssueTemplates) > maxTemplates {
+		return errBadExport
+	}
+	users := map[string]bool{}
+	for _, f := range m.d.Fields {
+		users[f.ID] = f.Type == "user"
+	}
+	for _, src := range m.d.IssueTemplates {
+		r := templateRow{ID: store.NewID(), ProjectID: m.p.ID, IsDefault: src.IsDefault, Rank: src.Rank, CreatedBy: optional(m.a.UserID), CreatedAt: src.CreatedAt, UpdatedAt: src.UpdatedAt}
+		if err := r.rename(src.Name); err != nil {
+			return err
+		}
+		if !validRank(src.Rank) || len(src.SubIssues) > maxPlanIssues || src.IsDefault && len(src.SubIssues) > 0 {
+			return errBadExport
+		}
+		if r.IsDefault && m.a.KeyID != "" {
+			r.IsDefault = false
+			m.res.Failed = append(m.res.Failed, ImportFailure{ID: src.ID, Detail: "An API key cannot choose the default issue template, so none is"})
+		}
+		for i, is := range src.all() {
+			if err := m.templateIssue(is, users); err != nil {
+				return err
+			}
+			// Each stands after the one above it.
+			if is.Above < 0 || is.Above > 0 && is.Above >= i {
+				return errBadExport
+			}
+		}
+		top := src.Issue
+		r.Title, r.Description = top.Title, top.Description
+		top.Title, top.Description = "", ""
+		r.FieldsRaw, r.ChildrenRaw = toJSON(top), toJSON(orEmpty(src.SubIssues))
+		if err := insertIssueTemplate(ctx, m.q, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// templateIssue turns an issue of a template in the file into one for here.
+func (m *importer) templateIssue(is *templateIssue, users map[string]bool) error {
+	title, err := m.text(strings.Join(strings.Fields(is.Title), " "))
+	if err != nil {
+		return err
+	}
+	if is.Title, err = line("Title", title, 1, 300); err != nil {
+		return err
+	}
+	if is.Description, err = m.text(withoutFiles(is.Description)); err != nil {
+		return err
+	}
+	if !oneOf(is.Priority, "none", "low", "medium", "high", "urgent") || !oneOf(is.Type.Level, "epic", "standard", "subtask") ||
+		(is.Estimate != nil && (*is.Estimate < 0 || *is.Estimate > 1e6)) {
+		return errBadExport
+	}
+	points := []*templateRef{&is.Type.templateRef}
+	if is.Assignee != nil {
+		points = append(points, is.Assignee)
+	}
+	for i := range is.Labels {
+		points = append(points, &is.Labels[i])
+	}
+	for i := range is.Fields {
+		f := &is.Fields[i]
+		if who, isText := f.Value.(string); isText && users[f.ID] {
+			f.Value = m.ids[who]
+		}
+		points = append(points, &f.templateRef)
+	}
+	for _, p := range points {
+		// An ID that is not in the file could be that of something else here.
+		if p.ID = m.ids[p.ID]; p.ID == "" {
+			p.ID = store.NewID()
+		}
+		if p.Name, err = line("Name", p.Name, 0, 80); err != nil {
 			return err
 		}
 	}
@@ -1849,7 +2021,7 @@ func (m *importer) pages(ctx context.Context) error {
 	for _, is := range m.d.Issues {
 		issueIDs[m.ids[is.ID]] = true
 	}
-	parents := map[string]string{}
+	parents, replaced := map[string]string{}, map[string]string{}
 	bodies := map[string]string{}
 	for _, p := range m.d.Pages {
 		id := m.ids[p.ID]
@@ -1886,6 +2058,12 @@ func (m *importer) pages(ctx context.Context) error {
 				return errBadExport
 			}
 			parents[id] = *parent
+		}
+		if by := m.ref(p.ReplacedBy); by != nil {
+			if !pageIDs[*by] {
+				return errBadExport
+			}
+			replaced[id] = *by
 		}
 		bodies[id] = content
 		revisions := p.Revisions
@@ -1938,11 +2116,16 @@ func (m *importer) pages(ctx context.Context) error {
 			return err
 		}
 	}
-	if !acyclic(parents) {
+	if !acyclic(parents) || !acyclic(replaced) {
 		return errBadExport
 	}
 	for child, parent := range parents {
 		if err := m.q.Exec(ctx, `UPDATE pages SET parent_id = ? WHERE id = ?`, parent, child); err != nil {
+			return err
+		}
+	}
+	for old, by := range replaced {
+		if err := m.q.Exec(ctx, `UPDATE pages SET replaced_by = ? WHERE id = ?`, by, old); err != nil {
 			return err
 		}
 	}

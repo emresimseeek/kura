@@ -637,7 +637,7 @@ Export needs read access to the project.
 | Format | Contents |
 |---|---|
 | CSV | The issues of a project |
-| JSON | A project: workflow, fields, labels, its own [standards](standards.md), sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates |
+| JSON | A project: workflow, fields, labels, its own [standards](standards.md), sprints, releases, people, issues, links, comments, time entries, pages with revisions, and templates for issues and pages |
 | Markdown (ZIP) | The pages of a wiki as folders of `.md` files, with their attached files |
 
 JSON leaves out attached files, issue history, archived members, trashed
