@@ -842,3 +842,20 @@
 .rich-text.ProseMirror pre:not(.raw-html) {
   white-space: pre;
 }
+
+/* A comment in HTML is for whoever writes. It shows while the cursor is beside it, and the space
+   around it is that of a text without it. */
+:is(
+  .rich-text.ProseMirror:not(.ProseMirror-focused) .html-comment,
+  .rich-text.ProseMirror .html-comment:not(.is-near)
+) {
+  display: none;
+
+  &:first-child + * {
+    margin-top: 0;
+  }
+
+  [data-level] + & + * {
+    margin-top: 0.5em;
+  }
+}

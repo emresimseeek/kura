@@ -17,6 +17,7 @@ import { t } from "@/i18n";
 import { isOwnPath, isSafeHref } from "../references";
 import { Callouts } from "./callout";
 import { CodeBlock } from "./code-block";
+import { Comments } from "./comments";
 import { folds } from "./fold";
 import { pictureView } from "./picture";
 
@@ -287,6 +288,7 @@ export function contentExtensions(placeholder: () => string): Extensions {
     Underline,
     RawHtml,
     RawBlock,
+    Comments,
     ...folds,
     Callouts,
     Mention,

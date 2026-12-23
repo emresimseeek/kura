@@ -62,6 +62,8 @@ All notable changes are listed here. The format follows
 - Ticking a checkbox changes nothing but this box, however the list is written.
 - An agent that hands in its work no longer shows as "Working" while the issue waits for a person. When you send the
   issue back, or the agent goes on with it, that shows again.
+- Hidden comments in HTML, such as the hints in a form for issues at GitHub, no longer stand in the text while you read it.
+  They stay in it, and show when the cursor comes to them.
 
 ## [1.6.0] - 2026-12-23
 
