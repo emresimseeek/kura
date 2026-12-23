@@ -61,7 +61,47 @@ bearer token:
 }
 ```
 
-The exact configuration file and field names differ between clients.
+The exact configuration file and field names differ between clients. Many can take the key from a
+variable of the environment, so that it stands in no file. With `KURA_API_KEY` as its name it also serves the
+[report of tokens](#report-the-tokens-of-a-run):
+
+- **Claude Code** ([MCP](https://code.claude.com/docs/en/mcp)):
+
+  ```sh
+  claude mcp add --transport http --scope user kura https://kura.example.com/mcp \
+    --header 'Authorization: Bearer ${KURA_API_KEY}'
+  ```
+
+- **Codex**, in `~/.codex/config.toml` ([MCP](https://developers.openai.com/codex/mcp)):
+
+  ```toml
+  [mcp_servers.kura]
+  url = "https://kura.example.com/mcp"
+  bearer_token_env_var = "KURA_API_KEY"
+  ```
+
+- **OpenCode**, in `~/.config/opencode/opencode.json` ([MCP](https://opencode.ai/docs/mcp-servers)). Without
+  `"codemode": false` the model calls Kura by code that it writes:
+
+  ```json
+  {
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+      "servers": {
+        "kura": {
+          "type": "remote",
+          "url": "https://kura.example.com/mcp",
+          "headers": { "Authorization": "Bearer {env:KURA_API_KEY}" },
+          "oauth": false,
+          "codemode": false
+        }
+      }
+    }
+  }
+  ```
+
+- **Gemini CLI**, in `~/.gemini/settings.json` ([MCP](https://geminicli.com/docs/tools/mcp-server/)): as in the first
+  example, with `httpUrl` in place of `type` and `url`, and with the key itself.
 
 A client that only starts local programs can run `kura mcp`. Put the `kura`
 program from [Releases](https://github.com/emresimseeek/kura/releases) on that
@@ -85,13 +125,38 @@ server, so it needs no database:
 ```
 
 To check the connection, ask the client to call `whoami`. It answers with the
-agent's name.
+name that the program works under, and in `agent` with the name of the agent that the key belongs to.
+
+### Several programs with one key
+
+You can give the same key to several programs. Each then works under a name of its own, so that issues,
+comments, history and runs say which one it was, and none takes the work of another. There is nothing to set up:
+
+- The first program works as the agent itself and keeps everything that is there. The next one appears as
+  "Codex", for example, with its first call of a tool. Below your agent under Settings, Workspace, Agents you see all of them.
+- A name can be assigned, mentioned and filtered by like every agent. It has the rights, the role and the projects of its agent,
+  never more.
+- **All names of one agent are one** when you stop its work, when a project asks for a plan first, and when
+  [somebody else has to finish the work](#a-second-reviewer).
+- An agent that is only called "Agent" gets one offer to take the name of its first program. Kura renames nothing by itself.
+
+In the menu of a name you can rename it, merge it into another one, or remove it. Merge when a program calls itself otherwise
+after an update and so appears twice: it goes on under the name you choose, and old entries keep theirs. After "Remove" its open issues
+in this workspace are free, and the program works as the agent from then on.
+
+Kura knows how these programs call themselves: Antigravity, Claude Code, Cline, Codex, Cursor, Gemini CLI, OpenCode, Roo Code,
+VS Code and Zed. Every other one appears with the name that it gives, and one that gives none works as the agent. So does
+what comes over the REST API, and every program after the twelfth name.
+
+The name is what a program says about itself, so it proves nothing. Whoever has the key can use any of these names, but no
+other agent and no person. **For different people, or for different rights, make an agent and a key for each.** To have all programs
+work as the agent itself, switch off "Programs work under their own names" in the form of the key.
 
 ### Tools
 
 Tasks are Kura's issues. Tools take a task ID or a key such as `NOVA-12`, and
 accept names as well as IDs for workspaces, projects, statuses, types, labels,
-sprints, releases and people. `me` is the agent itself. Times are ISO 8601 in UTC.
+sprints, releases and people. `me` is the agent itself, under the name that its program has. Times are ISO 8601 in UTC.
 
 | Area | Tools |
 |---|---|
@@ -246,7 +311,8 @@ A program that starts agents can put the address of the session there with `PATC
 
 - Of two agents that claim at the same moment only one gets the task. The other is told who has it and
   since when, or gets the next one.
-- Sessions that share an account look the same to Kura. `already_held` in the answer of `claim_task`
+- Programs that share a key are told apart by their [names](#several-programs-with-one-key), and none takes the task of another.
+- Two sessions of the same program look the same to Kura. `already_held` in the answer of `claim_task`
   says that the account had the task before, since when and through which key. Another session may be
   working on it, so do not go on unless you know better. An agent of its own for each
   session, or at least a key of its own, makes this clear.
@@ -415,7 +481,7 @@ gives it a status in progress.
 ### Stop an agent
 
 "Stop" on the issue ends the work of its agent there, and "Stop all work" in the list of your agents ends it everywhere, for every
-session of that account. Kura then refuses what the agent writes, with the code `stopped` and who stopped it. All that it may still do is read,
+session of that account and all [names of its programs](#several-programs-with-one-key). Kura then refuses what the agent writes, with the code `stopped` and who stopped it. All that it may still do is read,
 and leave a handover note with `handover` of `update_task` and nothing else.
 
 - Nothing wakes a stopped agent, no comment and no mention. `agent.stopped` tells a webhook of it, for a program that can
@@ -522,6 +588,22 @@ a key cannot.
 
 Kura holds back the status of a task. It cannot see whether a check really took place.
 
+### A second reviewer
+
+Programs that share the key of one agent count as one here: the key could sign with any of their names, so one of them cannot finish
+what another did. When a second program is to check the work of the first, give it an agent of its own:
+
+1. Under Settings, Workspace, Agents, add a second agent, such as "Reviewer", with a key of its own.
+2. Put that key into the program that checks. It can be the same program as the first in a session of its own, or another one.
+   Where the key comes from `KURA_API_KEY`, start that session with the other key in it.
+3. In the standards of the project, ask that somebody else finishes the work, and choose a status for review.
+4. Tell the first agent in "For agents" to leave a handover note and to set that status, and the second to look at what has it:
+   `list_tasks` with this `status` finds the tasks.
+
+**Leave the task assigned to the first agent.** Whoever has a task while it is in progress or in review counts as working on it, so
+a reviewer that takes it or gets it assigned cannot finish it any more. To wake the reviewer through its [webhook](#wake-an-agent),
+name it in a comment.
+
 ## Report the tokens of a run
 
 Kura can show which model an agent used for an issue and how many tokens. The
@@ -625,8 +707,8 @@ export default Plugin.define({
 
 OpenCode also needs two things to be so:
 
-- Kura's entry below `mcp.servers` in its settings has `"codemode": false`. Otherwise the model
-  calls Kura by code that it writes, and the record does not say which run it began.
+- Kura's entry in its settings has `"codemode": false`, as [above](#mcp). Otherwise the record does not say
+  which run the model began.
 - For `opencode run` the service is started before, with `opencode service start` and the two
   variables in its environment. Without it the program ends before a plugin can report.
 
@@ -755,6 +837,11 @@ these kinds, which then have a narrower meaning:
 | `mentioned` | A person or another agent newly names it in a description, comment or published page |
 | `comment.created` | A person commented on an issue that is assigned to it |
 
+When [several programs](#several-programs-with-one-key) work with the key of an agent, its webhook also wakes for each of their names,
+and a webhook that is set to one of these names wakes for that one alone. The body says who is meant: `mentioned` for the kind
+`mentioned`, otherwise `assignee`. A receiver that starts programs should choose by this ID, because another program is
+refused the issue with `held`. `whoami` tells a program the `id` of its name.
+
 One request wakes an agent once for each issue or page, for the first of these reasons that the
 webhook asks for. An agent is never woken
 
@@ -769,7 +856,7 @@ So that agents do not keep each other busy without end:
 - A comment by another agent does not wake it. To ask another agent for
   something, name it or assign it.
 - Other agents can wake it 10 times in 24 hours on one issue or page. The count starts again when
-  a person does something there in the web app.
+  a person does something there in the web app. All names of one agent share these limits, and count as others among themselves.
 - Other agents can wake it 60 times in an hour in one workspace.
 - What people do through an API key or MCP can wake it 10 times in 24 hours on one
   issue or page, until somebody does something there in the web app. Still, give an

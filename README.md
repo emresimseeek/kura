@@ -22,17 +22,17 @@
 </p>
 
 Kura is an open source issue tracker and wiki in one program. It runs as a single
-binary or container on SQLite or PostgreSQL, and needs about 18 MB of memory when
-idle.
+binary or container on SQLite or PostgreSQL, needs about 18 MB of memory when idle,
+and speaks English and Turkish.
 
 - Board, list, backlog, calendar and timeline, with sprints, epics and releases
 - Project and workspace wikis whose pages link to issues and back, and hold live lists of them
-- Templates for issues with their sub-issues, reminders, and reports on how work flows
-- Agents as users: they have their own accounts, work over MCP, can start when an
-  issue is assigned to them, ask for approval of a plan, and stop when you say so
+- Templates with sub-issues, reminders, and reports on the flow of work and the tokens of agents
+- Agents as users: they work over MCP under their own names, can start when an issue
+  is assigned to them, ask for approval of a plan, and stop when you say so
 - Optional [standards](docs/standards.md) for what a complete issue or page has
 - GitHub: its issues come along, pull requests move theirs, and releases appear with their code
-- REST API, signed webhooks, import and export, in English and Turkish
+- Sign-in with your own OpenID Connect server, REST API, signed webhooks, import and export
 
 ## Quickstart
 
@@ -48,8 +48,7 @@ and Windows.
 
 ## Documentation
 
-- [Installation](docs/install.md): reverse proxy, email, PostgreSQL, backups,
-  upgrading
+- [Installation](docs/install.md): reverse proxy, sign-in, PostgreSQL, backups, upgrading
 - [Configuration](docs/configuration.md): all settings
 - [Agents and MCP](docs/agents.md): connect an agent and start work from an issue
 - [API](docs/api.md)

@@ -8,34 +8,42 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- Sign-in with your own OpenID Connect server, beside Google and GitHub, and with a name of your choice on the button. People link
-  it in their settings, or join through it when an administrator allows that. `docs/install.md` describes the setup and when an address counts as verified.
-- Administration says when a newer Kura is out. When a version repairs a security fault, administrators also get one notice and one mail.
-  The server asks GitHub for the list of releases once a day and sends nothing about itself; the settings have a switch for it.
-- Several programs can share the key of one agent and still be told apart: over MCP each works under its own name, so issues, comments and the
-  history show which one it was. The first program goes on as the agent itself, with everything it has. All names have the rights of the
-  agent, and are one when it is stopped, when a plan is asked for or when somebody else has to finish the work. A key can switch this off (`own_names`).
-- Settings, Agents shows the names of programs below their agent, where they can be renamed, merged and removed. An agent that is only
-  called "Agent" gets one offer to take the name of its first program. The form of an agent's key has the switch for own names.
-- API: names of programs can be merged, `whoami` says which agent a name belongs to, and a webhook of an agent also wakes for its names.
-- Tokens of agents: an issue shows which model a run used and how many tokens, and Reports add them up by week, model, agent and epic. The numbers come
-  from the record of the program and never from the agent, and every sum says how many runs it covers. Settings, Agents has the sums of the
-  workspace by project and agent. Nothing is shown where nothing was reported.
-  Programs send them with PUT `/usage`, and find their run in the field `run` of the answers about a task.
-- `kura usage`, a command for the computer where an agent works: the hook of a program calls it, it reads the record of the session and reports the
-  tokens to the issues that the session worked on. `docs/agents.md` has the settings for four programs. `--dry-run` shows what it would send.
-  It never disturbs the program, and sends nothing when it does not know the form of a record.
-- A ZIP of Markdown files becomes pages of a wiki, in the settings under Import and export or with the button of an empty wiki. A preview shows the
-  tree, the links that lead nowhere and what is left out before anything is made. Links and pictures between the files keep working. In the API it is
-  POST `/spaces/{id}/import`, with `dry_run` for the preview.
-- The Markdown export of a wiki says which pages are drafts, archived or replaced by another one, and has their icons, exact titles and all attached files,
-  so an import brings everything back.
+- Sign-in with your own OpenID Connect server, beside Google and GitHub, with a name of your choice on the button. People link it in their
+  settings, or join through it when an administrator allows that. `docs/install.md` describes the setup and when an address counts as verified.
+- A ZIP of Markdown files becomes pages of a wiki, in the settings under Import and export or with the button of an empty wiki. A preview shows
+  the tree, the links that lead nowhere and what is left out before anything is made. Links and pictures between the files keep working. In the
+  API it is POST `/spaces/{id}/import`, with `dry_run` for the preview.
+- Several programs can use the key of one agent and are still told apart: over MCP each works under a name of its own, which can be assigned,
+  mentioned and filtered by. Issues, comments, runs and the history show which one it was, and none takes the work of another. The first program
+  goes on as the agent itself, with everything that is there. All names have the rights of their agent, and count as one when you stop it, when
+  a plan is asked for and when somebody else has to finish the work. The form of a key has a switch for it (`own_names` in the API).
+- Settings, Agents shows these names below their agent, where they can be renamed, merged and removed. An agent that is only called "Agent" gets one
+  offer to take the name of its first program.
+- Tokens of agents: an issue shows which model a run used and how many tokens. Reports add them up by week, model, agent and epic, and Settings,
+  Agents by project and agent. The numbers come from the record of the program and never from the agent, and every sum says how many runs it covers.
+  Nothing is shown where nothing was reported.
+- `kura usage` reports these numbers. It runs as a hook on the computer of an agent, reads the record that the program keeps of its
+  session, and never disturbs the program. `docs/agents.md` has the settings for four programs, and `--dry-run` shows what would be sent.
+- Settings, Administration, System says when a newer Kura is out. When a version repairs a security fault, administrators also get one notice and
+  one mail. The server asks GitHub for the list of releases once a day and sends nothing about itself; the settings have a switch for it.
+- API: PUT `/usage`, GET `/projects/{id}/usage` and `/workspaces/{id}/usage`, and POST `/workspaces/{id}/members/{user_id}/merge`. `whoami` says
+  which agent a name belongs to, and the MCP answers about a task name its run.
+- `docs/agents.md` describes several programs with one key, a second reviewer with a key of its own, and how four programs are connected.
+
+### Changed
+
+- A webhook that is set to an agent also wakes for the names of its programs. `assignee` says whom it is for.
+- The Markdown export of a wiki says which pages are drafts, archived or replaced by another one, and has their icons, exact titles and all
+  attached files, so an import brings them back.
+- Imports of JSON and CSV keep the upload in the data folder while they read it, no longer in the folder for temporary files, so they work with a
+  read-only root filesystem.
 
 ### Fixed
 
+- Issues of public projects no longer send the hidden comments in HTML of their descriptions to visitors.
 - The Markdown export of a wiki leaves links in code as they are, and also follows links whose address stands apart from their words.
-- Issues and descriptions of public projects no longer show their hidden comments in HTML to visitors.
 - What follows a block of code in a list item counts as text again: mentions, issue keys and checkboxes there were overlooked.
+- Runs and the record of a key have the name that a program gives when it connects, also when several programs use one key at the same time.
 
 ## [1.7.0] - 2026-12-23
 

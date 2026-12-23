@@ -3,8 +3,8 @@
 The server is set up with environment variables, and all have defaults. With
 Compose, put them in a file named `.env` next to `compose.yaml`; only the ones
 listed under `environment` there reach the container. Sign-up, sign-in methods
-and similar choices, such as the daily look for a [new version](install.md#news-of-versions), are under Settings,
-Administration.
+and similar choices, such as the daily look for a
+[new version](install.md#news-of-versions), are under Settings, Administration.
 
 | Setting | Default | Meaning |
 |---|---|---|

@@ -751,6 +751,7 @@ anything is made, Kura shows the tree of pages, the links that lead nowhere and 
 
 The ZIP may have up to 256 MB with 10,000 files, 5,000 pages and 64 MB of text, and 1 GB unpacked. A single file may be as large as an upload.
 While it is read it lies in the data folder, which needs that much room for it, and a proxy in front of Kura has to let a request of that size through.
+An import of several thousand pages can take up to a minute, above all with PostgreSQL, and with 50 MB of text it needs about 1 GB of memory.
 
 ## Calendar feed
 
