@@ -9,6 +9,7 @@ export const auth = {
   "signIn.code": "Two-factor code",
   "signIn.codeHint": "Enter the 6-digit code from your authenticator app, or a recovery code.",
   "signIn.continueWith": "Continue with {name}",
+  "signIn.continueWithUnnamed": "Continue with single sign-on",
   "signIn.oidc": "Single sign-on",
   "signIn.unreachable": "{name} cannot be reached right now. You can sign in with your password.",
   "signIn.or": "or",

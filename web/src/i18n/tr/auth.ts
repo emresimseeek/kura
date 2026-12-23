@@ -12,6 +12,7 @@ export const auth: Translation<typeof english> = {
   "signIn.code": "İki adımlı doğrulama kodu",
   "signIn.codeHint": "Authenticator uygulamasındaki 6 haneli kodu ya da bir kurtarma kodunu gir.",
   "signIn.continueWith": "{name} ile devam et",
+  "signIn.continueWithUnnamed": "Single sign-on ile devam et",
   "signIn.oidc": "Single sign-on",
   "signIn.unreachable": "{name} şu anda yanıt vermiyor. Parolanla giriş yapabilirsin.",
   "signIn.or": "veya",

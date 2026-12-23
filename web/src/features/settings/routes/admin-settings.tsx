@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useAdminSettings, useSaveAdminSettings } from "@/api/admin";
-import { useInstance, useProviderName } from "@/api/instance";
+import { useInstance, useProviderText } from "@/api/instance";
 import type { AdminSettings, WorkspaceCreation } from "@/api/types";
 import { TextField } from "@/components/text-field";
 import { FieldGroup } from "@/components/ui/field";
@@ -24,7 +24,7 @@ export default function AdminSettingsRoute() {
 function Fields({ settings }: { settings: AdminSettings }) {
   const save = useSaveAdminSettings();
   const email = useInstance().data?.email ?? false;
-  const name = useProviderName()("oidc");
+  const textOf = useProviderText();
   const [draft, setDraft] = useState(settings);
   const change = (next: Partial<AdminSettings>) => {
     save.reset();
@@ -65,14 +65,14 @@ function Fields({ settings }: { settings: AdminSettings }) {
           onChange={(github) => change({ github })}
         />
         <CheckRow
-          label={t("settings.instance.oidc", { name })}
+          label={textOf("settings.instance.oidc", "oidc")}
           description={t("settings.instance.oidcHint")}
           checked={draft.oidc}
           onChange={(oidc) => change({ oidc })}
         />
         {draft.oidc && (
           <CheckRow
-            label={t("settings.instance.oidcJoin", { name })}
+            label={textOf("settings.instance.oidcJoin", "oidc")}
             description={t("settings.instance.oidcJoinHint")}
             checked={draft.oidc_join}
             onChange={(oidc_join) => change({ oidc_join })}

@@ -8,7 +8,7 @@ import {
   useUnlinkProvider,
 } from "@/api/account";
 import { ApiError, apiUrl } from "@/api/client";
-import { useInstance, useProviderName } from "@/api/instance";
+import { useInstance, useProviderName, useProviderText } from "@/api/instance";
 import type { ErrorCode, Provider, Session } from "@/api/types";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FormError } from "@/components/error-state";
@@ -16,6 +16,7 @@ import { IconButton } from "@/components/icon-button";
 import { Section } from "@/components/layout";
 import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
+import { useKept } from "@/hooks/use-kept";
 import { t } from "@/i18n";
 import { deviceName } from "@/lib/device";
 import { formatDateTime, formatRelative } from "@/lib/format";
@@ -88,19 +89,23 @@ function Password() {
   );
 }
 
+const isClosed = (_: Provider | null, next: Provider | null) => next === null;
+
 function Providers() {
   const account = useAccount();
   const offered = useInstance().data?.providers ?? [];
   const unlink = useUnlinkProvider();
   const nameOf = useProviderName();
+  const textOf = useProviderText();
   const [removing, setRemoving] = useState<Provider | null>(null);
+  // While the dialog fades out it still says what it said.
+  const asked = useKept(removing, isClosed) ?? "oidc";
   // Set by the server when it sends the browser back from a provider.
   const [result] = useState(() => new URLSearchParams(window.location.search));
   const shown = [...new Set([...offered, ...account.providers])];
   if (shown.length === 0) return null;
   const linked = result.get("linked") as Provider | null;
   const failure = result.get("error");
-  const name = removing ? nameOf(removing) : "";
 
   return (
     <Section title={t("settings.security.providers")}>
@@ -116,15 +121,23 @@ function Providers() {
       <ul className={rowsClass}>
         {shown.map((provider) => (
           <Row key={provider}>
-            <RowText title={nameOf(provider)} />
+            <RowText title={<span title={nameOf(provider)}>{nameOf(provider)}</span>} />
             {account.providers.includes(provider) ? (
-              <Button variant="outline" size="sm" onClick={() => setRemoving(provider)}>
-                {t("settings.security.unlink", { name: nameOf(provider) })}
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={textOf("settings.security.unlink", provider)}
+                onClick={() => setRemoving(provider)}
+              >
+                {t("settings.security.unlinkShort")}
               </Button>
             ) : (
               <Button variant="outline" size="sm" asChild>
-                <a href={apiUrl(`/auth/oauth/${provider}`)}>
-                  {t("settings.security.link", { name: nameOf(provider) })}
+                <a
+                  href={apiUrl(`/auth/oauth/${provider}`)}
+                  aria-label={textOf("settings.security.link", provider)}
+                >
+                  {t("settings.security.linkShort")}
                 </a>
               </Button>
             )}
@@ -134,9 +147,9 @@ function Providers() {
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={() => setRemoving(null)}
-        title={t("settings.security.unlink", { name })}
-        description={t("settings.security.unlinkHint", { name })}
-        confirmLabel={t("settings.security.unlink", { name })}
+        title={textOf("settings.security.unlink", asked)}
+        description={textOf("settings.security.unlinkHint", asked)}
+        confirmLabel={t("settings.security.unlinkShort")}
         onConfirm={() => unlink.mutateAsync(removing ?? "")}
       />
     </Section>
