@@ -21,6 +21,29 @@
     margin-top: 0.75em;
   }
 
+  /*
+   * In a page that grows with its tables, see SplitPage, only they ask for room. All else takes what
+   * is there: a text as much as is good to read, and what has a frame or a line all of it, so that it
+   * ends where the tables do.
+   */
+  [data-grows]
+    :where(
+      .rich-text,
+      .rich-text :is(ul, ol, li, li > div, blockquote, .fold, [data-type="detailsContent"])
+    )
+    > :not(.table-box, :has(.table-box), label, button) {
+    contain: inline-size;
+
+    &:is(p, [data-level], ul, ol, li, li > div, blockquote, .fold) {
+      max-width: var(--readable);
+    }
+  }
+
+  /* Further in, beside a table. It ends where the text around it does. */
+  [data-grows] .rich-text :is(li, li > div, [data-type="detailsContent"]) > :is(p, ul, ol) {
+    max-width: calc(var(--readable) - 1.5rem);
+  }
+
   .rich-text {
     /* A wide table scrolls and makes nothing around it wider. */
     min-width: 0;
@@ -178,16 +201,14 @@
     }
 
     /*
-     * A table is as wide as what is in it and begins where the text does. Where a page has free room
-     * beside its text it says so with --beyond, and a table may reach that far over the text at the
-     * right, also out of a list or a quote. What does not fit scrolls in the box. table-box.ts says
-     * which it is: data-fits or data-scrolls, and data-more while there is something at the right.
+     * A table is as wide as what is in it, up to the room around it, and begins where the text does.
+     * What does not fit scrolls in the box. table-box.ts says which it is: data-fits or data-scrolls,
+     * and data-more while there is something at the right.
      */
     & .table-box {
       position: relative;
       width: fit-content;
-      max-width: calc(100% + var(--beyond, 0px));
-      margin-right: calc(var(--beyond, 0px) * -1);
+      max-width: 100%;
       /* What the page and the bar below cover, also for the cursor, see rich/table.ts. */
       scroll-margin-block: var(--table-top, 0px) calc(var(--table-bottom, 0px) + 0.75rem);
     }

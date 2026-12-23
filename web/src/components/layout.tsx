@@ -238,27 +238,35 @@ interface SplitPageProps extends ComponentProps<"div"> {
   side?: ReactNode;
   /** The side only helps beside the text, such as its outline, and is left out below that. */
   sideWhenWide?: boolean;
+  /**
+   * The text may be wider than it is good to read, for its tables. Whatever in it does not take the
+   * room says so with contain-inline-size.
+   */
+  grows?: boolean;
 }
 
 /**
  * Text with a column of facts beside it. Where there is no room for both, the facts stand between
  * the head and the text. It scrolls by itself, and the facts beside the text stay in place.
  *
- * --beside is the free room at either side of all this. A text that gives it to its tables as
- * --beyond lets them grow into it. As soon as one does (data-beyond), the column at the side moves by
- * that room to the edge of the area, so they never meet. Others ask group/split for it too: a length
- * that changes for the whole page would make the browser look at every cell again.
+ * --readable is the width of a text. A page that grows is as wide as what is in it, from there up to
+ * all the room there is, and always in the middle. The side gives up some of its width before a table
+ * has to scroll.
  */
-export function SplitPage({ head, side, sideWhenWide, children, ...props }: SplitPageProps) {
+export function SplitPage({ head, side, sideWhenWide, grows, children, ...props }: SplitPageProps) {
   return (
     <ScrollArea>
       <div
+        data-grows={grows || undefined}
         className={cn(
-          "group/split mx-auto grid w-full max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-x-8 gap-y-6 p-(--gutter) *:[--gutter:0px]",
-          "[--beside:max(0px,(100cqw-72ch)/2-var(--gutter))]",
-          side && "@4xl:[--beside:max(0px,(100cqw-72ch-20rem)/2-var(--gutter))]",
+          "mx-auto grid grid-cols-1 gap-x-8 gap-y-6 p-(--gutter) [--page:calc(var(--readable)+2*var(--gutter))] [--readable:72ch] *:[--gutter:0px]",
+          grows ? "w-fit min-w-[min(100%,var(--page))] max-w-full" : "w-full max-w-(--page)",
           side &&
-            "@4xl:max-w-[calc(72ch+20rem+2*var(--gutter))] @4xl:grid-cols-[minmax(0,1fr)_18rem] @4xl:grid-rows-[auto_1fr]",
+            "@4xl:grid-rows-[auto_1fr] @4xl:[--page:calc(var(--readable)+20rem+2*var(--gutter))]",
+          side &&
+            (grows
+              ? "@4xl:grid-cols-[1fr_minmax(11rem,18rem)]"
+              : "@4xl:grid-cols-[minmax(0,1fr)_18rem]"),
         )}
         {...props}
       >
@@ -272,16 +280,25 @@ export function SplitPage({ head, side, sideWhenWide, children, ...props }: Spli
             className={cn(
               // As high as the area less the gutter above and below. Facts that do not fit scroll,
               // with 12 px around them for what reaches over their edges and for the scroll bar.
-              "@4xl:sticky @4xl:top-5 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1 @4xl:-m-3 @4xl:group-has-data-beyond/split:translate-x-(--beside) @4xl:max-h-[calc(100cqh-2.5rem)] @4xl:self-start @4xl:overflow-y-auto @4xl:overflow-x-hidden @4xl:overscroll-contain @4xl:p-3",
+              "@4xl:sticky @4xl:top-5 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1 @4xl:-m-3 @4xl:max-h-[calc(100cqh-2.5rem)] @4xl:self-start @4xl:overflow-y-auto @4xl:overflow-x-hidden @4xl:overscroll-contain @4xl:p-3",
               sideWhenWide && "@max-4xl:hidden",
             )}
           >
-            <div data-edges="" className="@4xl:w-72">
+            <div data-edges="" className={cn(!grows && "@4xl:w-72")}>
               {side}
             </div>
           </div>
         )}
-        <div data-edges="" className="grid grid-cols-1 content-start gap-8 @4xl:col-start-1">
+        <div
+          data-edges=""
+          className={cn(
+            "@4xl:col-start-1",
+            // Never wider than the room beside the narrowest side: 2 gutters of 2rem, a gap and 11rem.
+            grows
+              ? side && "@4xl:max-w-[calc(100cqw-17rem)]"
+              : "grid grid-cols-1 content-start gap-8",
+          )}
+        >
           {children}
         </div>
       </div>

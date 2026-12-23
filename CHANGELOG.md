@@ -6,6 +6,12 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A wiki page with a wide table stands in the middle again. Its title, text, tables and comments share one left edge, the page is as wide as its
+  widest table needs, and the free room is the same on both sides. Until now only the table grew, to the right. The outline beside it gives up some of
+  its width before a table has to scroll, and the page keeps its left edge while you write.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added

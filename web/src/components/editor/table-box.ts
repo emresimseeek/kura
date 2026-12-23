@@ -39,8 +39,7 @@ const sizes = new ResizeObserver((entries) => {
   const measured = [...changed].flatMap((parts) => {
     // Without a size in a folded part. It is told again when that opens.
     if (!parts?.scroller.clientWidth) return [];
-    const { box, scroller, table } = parts;
-    const end = box.parentElement?.getBoundingClientRect().right ?? Number.POSITIVE_INFINITY;
+    const { scroller, table } = parts;
     const width = table.offsetWidth;
     return [
       {
@@ -48,17 +47,15 @@ const sizes = new ResizeObserver((entries) => {
         width,
         scrolls: width > scroller.clientWidth + 1,
         more: isMore(parts),
-        beyond: box.getBoundingClientRect().right > end + 1,
         first: table.rows[0]?.cells[0]?.offsetWidth ?? 0,
       },
     ];
   });
-  for (const { parts, width, scrolls, more, beyond, first } of measured) {
+  for (const { parts, width, scrolls, more, first } of measured) {
     const { box, scroller, bar, focusable } = parts;
     box.toggleAttribute("data-fits", !scrolls);
     box.toggleAttribute("data-scrolls", scrolls);
     box.toggleAttribute("data-more", more);
-    box.toggleAttribute("data-beyond", beyond);
     if (bar.firstElementChild instanceof HTMLElement) {
       bar.firstElementChild.style.width = `${width}px`;
     }
