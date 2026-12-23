@@ -209,7 +209,9 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
             <span
               className={cn(
                 aboutClass,
-                "min-w-0 truncate @4xl:hidden",
+                "min-w-0 @4xl:hidden",
+                // Why something is stuck stands at the end of the sentence, so nothing is cut off.
+                stuck ? "wrap-anywhere" : "truncate",
                 comment?.text && "shrink-0 max-w-1/2",
               )}
             >
@@ -225,7 +227,15 @@ function Row({ group, item }: { group: ReportGroup; item: ReportItem }) {
           )}
         </p>
       </div>
-      <span className={cn(aboutClass, "w-44 shrink-0 truncate @max-4xl:hidden")}>{about}</span>
+      <span
+        className={cn(
+          aboutClass,
+          "shrink-0 @max-4xl:hidden",
+          stuck ? "w-1/3 wrap-anywhere" : "w-44 truncate",
+        )}
+      >
+        {about}
+      </span>
       <RelativeTime
         value={item.at}
         className="w-20 shrink-0 text-right text-muted-foreground text-xs tabular-nums @max-xl:w-auto"
