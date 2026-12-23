@@ -142,7 +142,7 @@ func (s *Service) AdminUpdateUser(ctx context.Context, a Actor, id string, in Ad
 			return invalid("An agent has no email address and cannot be an administrator")
 		}
 		if in.Disabled != nil {
-			if err := notAName(ctx, q, id, ofAgent); err != nil {
+			if err := notAName(ctx, q, id, anything); err != nil {
 				return err
 			}
 		}
@@ -428,7 +428,7 @@ func (s *Service) AdminSetMember(ctx context.Context, a Actor, workspaceID, user
 		if u.Kind == "agent" && workspaceLevel(role) == canManage {
 			return invalid("An agent can be a member or a viewer")
 		}
-		if err := notAName(ctx, q, userID, sameRole); err != nil {
+		if err := notAName(ctx, q, userID, itsRole); err != nil {
 			return err
 		}
 		details := map[string]any{"workspace_id": workspaceID, "to": role}

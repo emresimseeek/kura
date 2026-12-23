@@ -162,7 +162,7 @@ func (s *Service) setPaused(ctx context.Context, a Actor, id string, paused bool
 		if id == "" || id == a.UserID {
 			return errNotFound
 		}
-		if err := notAName(ctx, q, id, ofAgent); err != nil {
+		if err := notAName(ctx, q, id, anything); err != nil {
 			return err
 		}
 		now := store.Now()

@@ -14,7 +14,7 @@ import (
 // Programs of an agent under their own names. The key decides what is allowed and the
 // program only signs: its account below the agent has no rights of its own, and wherever
 // work is stopped, checked or counted, all names of one agent are one.
-// docs/api.md, "Accounts", has the rules.
+// docs/api.md, "Programs of an agent", has the rules.
 
 // KnownPrograms are programs that call themselves otherwise than people do, by what they
 // send in lower case. One that is missing here appears under the name that it gives.
@@ -193,7 +193,7 @@ func mainAgent(ctx context.Context, q *store.Q, id string) (string, error) {
 }
 
 // notAName refuses what belongs to the agent for the account of one of its programs.
-func notAName(ctx context.Context, q *store.Q, id, message string) error {
+func notAName(ctx context.Context, q *store.Q, id string, about matter) error {
 	var agent string
 	err := q.Get(ctx, &agent, `SELECT m.name FROM users u JOIN users m ON m.id = u.program_of WHERE u.id = ?`, id)
 	if store.NotFound(err) {
@@ -202,12 +202,18 @@ func notAName(ctx context.Context, q *store.Q, id, message string) error {
 	if err != nil {
 		return err
 	}
-	return invalid(message + " " + agent)
+	if about == itsRole {
+		return invalid("It has the role of " + agent)
+	}
+	return invalid("This is the name of a program. Do that with its agent " + agent)
 }
 
+// matter is what somebody wants to change of an account.
+type matter int
+
 const (
-	sameRole = "It has the role of"
-	ofAgent  = "This is the name of a program. Do that with its agent"
+	anything matter = iota
+	itsRole
 )
 
 // Who signs

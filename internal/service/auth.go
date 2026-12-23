@@ -1196,7 +1196,7 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		if k.UserID, err = s.managedUser(ctx, q, a, in.UserID); err != nil {
 			return err
 		}
-		if err := notAName(ctx, q, k.UserID, ofAgent); err != nil {
+		if err := notAName(ctx, q, k.UserID, anything); err != nil {
 			return err
 		}
 		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, limited, own_names, expires_at, created_at",

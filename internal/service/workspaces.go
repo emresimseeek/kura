@@ -550,7 +550,7 @@ func (s *Service) UpdateMember(ctx context.Context, a Actor, workspaceID, userID
 		if err != nil {
 			return err
 		}
-		if err := notAName(ctx, q, userID, sameRole); err != nil {
+		if err := notAName(ctx, q, userID, itsRole); err != nil {
 			return err
 		}
 		mine := before.User.Kind == "agent" && deref(before.User.OwnerID) == a.UserID

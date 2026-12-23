@@ -1045,7 +1045,7 @@ func (s *Service) SetProjectMember(ctx context.Context, a Actor, id, userID, rol
 		if n == 0 {
 			return nil, errNotFound
 		}
-		if err := notAName(ctx, q, userID, sameRole); err != nil {
+		if err := notAName(ctx, q, userID, itsRole); err != nil {
 			return nil, err
 		}
 		events = changes{projectEvent(p, "project.updated").changed("members", nil, &userID)}
