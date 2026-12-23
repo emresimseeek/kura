@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { drawn, findOffEdges, findOffFrame } from "./edges";
 import { slug } from "./env";
 import { forms, look } from "./look";
-import { expect, loaded, test } from "./test";
+import { expect, loaded, signedOut, test } from "./test";
 
 // What does not depend on the database has the tag @layout and runs on SQLite only.
 
@@ -465,4 +465,166 @@ test("no time on a timer takes more room on a phone than 99:59:59", { tag: "@lay
     await expect(time).toHaveText(`${hours}:00:00`);
     expect(await width()).toBeLessThanOrEqual(widest);
   }
+});
+
+test("the text of a checkbox may end anywhere, one that is pushed to the right not", {
+  tag: "@layout",
+}, async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  /** What is said of a box of 16 px and a text behind it that ends 10 px before the edge. */
+  const problems = async (gap: number) => {
+    await page.setContent(`
+      <main id="content" class="content-area" style="position: fixed; inset: 0">
+        <div style="display: flex; gap: ${gap}px; margin: 0 26px 0 16px">
+          <i style="flex: none; box-sizing: border-box; width: 16px; height: 16px; border: 1px solid"></i>
+          <span style="flex: 1; overflow: hidden; white-space: nowrap">${"text ".repeat(40)}</span>
+        </div>
+      </main>`);
+    return page.evaluate(findOffEdges);
+  };
+  expect(await problems(8)).toEqual([]);
+  expect(await problems(9)).toEqual([expect.stringMatching(/^right -10\.0: text/)]);
+});
+
+/** As long as the server allows. */
+const longProvider = "Tarnwick Goods Company Account for Staff";
+
+/** A server with an own way to sign in, with this name. */
+const withProvider = (page: Page, oidc_name: string) =>
+  page.route("**/api/v1/instance", async (route) => {
+    const response = await route.fetch();
+    const json = { ...(await response.json()), providers: ["oidc"], oidc_name };
+    await route.fulfill({ response, json });
+  });
+
+test.describe("without a session", () => {
+  test.use({ storageState: signedOut });
+  test("a long name of a way to sign in keeps to the form", { tag: "@layout" }, async ({
+    page,
+  }) => {
+    await withProvider(page, longProvider);
+    const button = page.getByRole("link", { name: `Continue with ${longProvider}` });
+    const sides = (element: Element) => {
+      const { left, right } = element.getBoundingClientRect();
+      return { left, right };
+    };
+    for (const width of [375, 360]) {
+      await page.setViewportSize({ width, height: 812 });
+      await page.goto("/sign-in");
+      await expect(button).toBeVisible();
+      const field = await page.getByLabel("Email").evaluate(sides);
+      expect(await button.evaluate(sides), `at ${width}`).toEqual(field);
+      await expect.poll(() => page.evaluate(findOffFrame), `at ${width}`).toEqual([]);
+    }
+  });
+});
+
+test("a long name of a way to sign in leaves room for its button", { tag: "@layout" }, async ({
+  page,
+}) => {
+  await withProvider(page, longProvider);
+  await page.route("**/api/v1/me", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), providers: ["oidc"] } });
+  });
+  await page.setViewportSize({ width: 360, height: 812 });
+  await page.goto("/settings/security");
+  const unlink = page.getByRole("button", { name: `Unlink ${longProvider}` });
+  await expect(unlink).toBeVisible();
+  await loaded(page);
+  await expect.poll(() => page.evaluate(findOffEdges)).toEqual([]);
+  const width = (element: Element) => element.getBoundingClientRect().width;
+  const name = page.getByText(longProvider, { exact: true });
+  expect(await name.evaluate(width)).toBeGreaterThan(await unlink.evaluate(width));
+});
+
+test("the numbers of a chart keep their form wherever they stand", { tag: "@layout" }, async ({
+  page,
+  api,
+}) => {
+  const project = await api.createProject();
+  await api.createIssue(project, "Order cups");
+  const tokens = { input: 999_999, cache_write: 0, cache_read: 0, output: 0 };
+  const week = { start: "2026-12-14", runs: 1, reported: 1, ...tokens };
+  await page.route("**/api/v1/projects/*/usage", (route) =>
+    route.fulfill({
+      json: {
+        runs: 12,
+        reported: 12,
+        weeks: Array.from({ length: 12 }, () => week),
+        models: [],
+        agents: [],
+        epics: [],
+      },
+    }),
+  );
+  for (const width of [1440, 360]) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.goto(`/w/${slug}/p/${project.key}/reports`);
+    const chart = page.getByRole("application", { name: /By week/ });
+    await expect(chart).toBeVisible();
+    await loaded(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await chart.focus();
+    const widths = new Set<number>();
+    for (let index = 0; index < 12; index++) {
+      await page.keyboard.press("ArrowRight");
+      const label = index === 11 ? "This week" : "Dec 14";
+      const place = await chart.evaluate((chart, label) => {
+        const box = chart.nextElementSibling?.firstElementChild;
+        if (!box?.textContent?.startsWith(label)) throw new Error(`No numbers of ${label}`);
+        const { left, right, width, height } = box.getBoundingClientRect();
+        const edge = chart.getBoundingClientRect();
+        return { width, height, past: Math.max(edge.left - left, right - edge.right) };
+      }, label);
+      widths.add(Math.round(place.width));
+      // Two lines of text, one for the week and one for the tokens.
+      expect(place.height, `week ${index} at ${width}`).toBeLessThan(48);
+      expect(place.past, `past the chart, week ${index} at ${width}`).toBeLessThanOrEqual(1);
+    }
+    expect([...widths], `at ${width}`).toHaveLength(1);
+  }
+});
+
+test("a long title of a dialog ends before the button that closes it", { tag: "@layout" }, async ({
+  page,
+}) => {
+  const name = "Vatandaş İletişim Merkezi ve Çağrı Yönetim Sisteminin Yenilenmesi";
+  await page.route("**/api/v1/admin/users*", async (route) => {
+    const response = await route.fetch();
+    const [first] = await response.json();
+    await route.fulfill({ response, json: [{ ...first, name }] });
+  });
+  for (const width of [1440, 360]) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.goto("/settings/admin/users");
+    await page.getByRole("button", { name: `Manage ${name}` }).click();
+    const dialog = page.getByRole("dialog", { name });
+    const title = await dialog.getByRole("heading", { name }).evaluate((title) => {
+      return title.getBoundingClientRect().right - parseFloat(getComputedStyle(title).paddingRight);
+    });
+    const close = await dialog
+      .getByRole("button", { name: "Close" })
+      .evaluate((button) => button.getBoundingClientRect().left);
+    expect(title, `at ${width}`).toBeLessThanOrEqual(close);
+  }
+});
+
+test("the parts of a page of settings end with what is seen of them", { tag: "@layout" }, async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/settings/w/${slug}/transfer`);
+  await expect(page.getByRole("button", { name: "Import Markdown" })).toBeVisible();
+  await loaded(page);
+  const parts = await page.locator("#content section").evaluateAll((parts) =>
+    parts.map((part) => {
+      const last = [...part.querySelectorAll("button, a")].at(-1);
+      const below =
+        part.getBoundingClientRect().bottom - (last?.getBoundingClientRect().bottom ?? 0);
+      return { name: part.querySelector("h2")?.textContent, below: Math.round(below) };
+    }),
+  );
+  expect(parts.length).toBeGreaterThan(2);
+  expect(parts.filter(({ below }) => below !== 0)).toEqual([]);
 });
