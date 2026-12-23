@@ -108,10 +108,172 @@ func TestWorkedOn(t *testing.T) {
 		{"was made done", []workStep{{Field: "issue.created", Actor: "bot"}, status("ada", "done", "todo")}, "todo", "", []string{"bot"}},
 		{"was made open", []workStep{{Field: "issue.created", Actor: "bot"}, status("ada", "todo", "done")}, "done", "", nil},
 		{"began without having it", []workStep{status("bot", "todo", inProgress)}, inProgress, "", []string{"bot"}},
+		{"was made in progress", []workStep{{Field: "issue.created", Actor: "bot"}}, inProgress, "", []string{"bot"}},
+		{"was made in review", []workStep{{Field: "issue.created", Actor: "bot"}, assign("", "ada")}, inReview, "ada", []string{"bot"}},
+		{"was moved between columns in progress", []workStep{status("ada", inProgress, inProgress)}, inProgress, "bot", []string{"bot", "ada"}},
+		{"was moved between columns for review", []workStep{status("ada", inReview, inReview)}, inReview, "", nil},
+		{"got it in review and took it to work", []workStep{assign("", "ada"), status("ada", inReview, inProgress)}, inProgress, "ada", []string{"ada"}},
+		// From before such moves told of the status.
+		{"was moved out of review without a word", []workStep{status("bot", inProgress, inReview), {Field: "project_id", Actor: "ada"}, status("ada", inProgress, inReview)},
+			inReview, "", []string{"bot", "ada"}},
 	} {
-		if got := workedOn(x.steps, x.category, x.assignee); !slices.Equal(got, x.want) {
+		if got, _ := workedOn(x.steps, x.category, x.assignee); !slices.Equal(got, x.want) {
 			t.Errorf("%s: %v", x.name, got)
 		}
+	}
+}
+
+// at is an issue after a request: who sent it, the stage and who has it then.
+type at struct{ by, stage, who string }
+
+// historyOf is what the history has of an issue that by made and that went on like this. For
+// 1.7 the status always comes before the assignee.
+func historyOf(first at, then []at, old bool) []workStep {
+	steps := []workStep{{Field: "issue.created", Actor: first.by}}
+	if first.who != "" {
+		steps = append(steps, workStep{Field: "assignee_id", Actor: first.by, New: first.who})
+	}
+	was := first
+	for _, is := range then {
+		var now []workStep
+		if is.stage != was.stage {
+			now = append(now, workStep{Field: "status_id", Actor: is.by, Was: was.stage, Is: is.stage})
+		}
+		if is.who != was.who {
+			now = append(now, workStep{Field: "assignee_id", Actor: is.by, Old: was.who, New: is.who})
+		}
+		if len(now) == 2 && was.stage == inReview && !old {
+			slices.Reverse(now)
+		}
+		steps, was = append(steps, now...), is
+	}
+	return steps
+}
+
+// mayFinish asks the rule whether bot can finish that now and keep who has it.
+func mayFinish(bot string, first at, then []at, old bool) bool {
+	now := first
+	if len(then) > 0 {
+		now = then[len(then)-1]
+	}
+	who, reviewed := workedOn(historyOf(first, then, old), now.stage, now.who)
+	return !slices.Contains(who, bot) && (reviewed || now.who != bot)
+}
+
+// couldFinish is the same with the rule of 1.7.0, which knew no review.
+func couldFinish(bot string, first at, then []at) bool {
+	worked := map[string]bool{}
+	busy := func(stage string) bool { return stage == inProgress || stage == inReview }
+	stage, who := first.stage, ""
+	for _, st := range historyOf(first, then, true)[1:] {
+		if busy(stage) {
+			worked[who] = true
+		}
+		switch {
+		case st.Field == "status_id":
+			if stage = st.Is; busy(stage) {
+				worked[st.Actor] = true
+			}
+		default:
+			if st.Actor == st.Old {
+				worked[st.Old] = true
+			}
+			who = st.New
+		}
+		if busy(stage) {
+			worked[who] = true
+		}
+	}
+	return !worked[bot] && who != bot
+}
+
+func eachWay(by, holders []string, n int, fn func(then []at)) {
+	var moves []at
+	for _, b := range by {
+		for _, stage := range []string{"todo", inProgress, inReview} {
+			for _, who := range holders {
+				moves = append(moves, at{b, stage, who})
+			}
+		}
+	}
+	var next func(then []at)
+	next = func(then []at) {
+		fn(then)
+		if len(then) < n {
+			for _, m := range moves {
+				next(append(slices.Clone(then), m))
+			}
+		}
+	}
+	next(nil)
+}
+
+// An agent on its own finds no way that it did not have in 1.7.0, and fewer than there were.
+// The one that is left is an issue that nobody ever took.
+func TestNoNewWayAroundOther(t *testing.T) {
+	starts := []at{{"ada", "todo", ""}, {"ada", "todo", "bot"}}
+	for _, stage := range []string{"todo", inProgress, inReview} {
+		starts = append(starts, at{"bot", stage, ""}, at{"bot", stage, "bot"}, at{"bot", stage, "ada"})
+	}
+	before, now := 0, 0
+	for _, first := range starts {
+		eachWay([]string{"bot"}, []string{"", "bot", "ada"}, 3, func(then []at) {
+			could, may := couldFinish("bot", first, then), mayFinish("bot", first, then, false)
+			if could {
+				before++
+			}
+			if !may {
+				return
+			}
+			now++
+			if !could {
+				t.Errorf("new: %v %v", first, then)
+			}
+			for _, x := range append([]at{first}, then...) {
+				if x.stage != "todo" || x.who == "bot" {
+					t.Errorf("it had or moved %v %v", first, then)
+					break
+				}
+			}
+		})
+	}
+	if now >= before || now == 0 {
+		t.Errorf("%d ways instead of %d", now, before)
+	}
+}
+
+// With others at work too, whoever worked never finishes, and whoever only reviewed can. The
+// history of 1.7 is read more strictly, never less.
+func TestWhoReviewedCanFinish(t *testing.T) {
+	for _, first := range []at{{"ada", "todo", ""}, {"ada", inProgress, "bot"}, {"bot", inReview, ""}} {
+		eachWay([]string{"ada", "bot", "eve"}, []string{"", "bot", "eve"}, 3, func(then []at) {
+			// What bot did, request by request.
+			worked, sentBack := first.by == "bot" && first.stage != "todo" || first.who == "bot" && first.stage == inProgress, false
+			was := first
+			for _, is := range then {
+				moved, mine := is.stage != was.stage, is.by == "bot"
+				switch {
+				// The history has the status first, so whoever loses an issue as it begins had it.
+				case is.stage == inProgress && (is.who == "bot" || moved && was.stage != inReview && was.who == "bot"),
+					moved && is.stage == inReview && (mine || was.who == "bot"),
+					moved && is.stage == inProgress && mine && (was.stage != inReview || is.who == ""),
+					mine && was.who == "bot" && is.who != "bot" && was.stage != inReview:
+					worked = true
+				case moved && is.stage == inProgress && mine:
+					sentBack = true
+				}
+				sentBack = sentBack && is.stage != inReview
+				worked = worked || sentBack && is.who == ""
+				was = is
+			}
+			want := !worked && !sentBack && (was.stage == inReview || was.who != "bot")
+			if got := mayFinish("bot", first, then, false); got != want {
+				t.Fatalf("%v %v: %v, want %v", first, then, got, want)
+			}
+			if mayFinish("bot", first, then, true) && !want {
+				t.Fatalf("%v %v: the history of 1.7 lets it through", first, then)
+			}
+		})
 	}
 }
 
@@ -513,5 +675,84 @@ func TestMergeMeetsTheRules(t *testing.T) {
 		sees(ofAgent, "In Progress", "Merged, but the issue could not go to Done. Somebody other than the agent has to finish it")
 		merge(ofPerson, "")
 		sees(ofPerson, "Done", "")
+	})
+}
+
+// Whoever only reviewed an issue can finish it, however often it went back, and whoever worked
+// on it cannot. Kura knows a review by the mark of its status: without it nothing is one.
+// TestWhoReviewedCanFinish has all other ways; these need what the history really says.
+func TestReviewerFinishes(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		e.asks(e.p, DoneOther)
+		worker, reviewer := e.agent(e.owner, "Worker"), e.agent(e.owner, "Reviewer")
+		todo, progress, review, done := ptr(e.p.status("Todo")), ptr(e.p.status("In Progress")), ptr(e.p.status("In Review")), ptr(e.p.status("Done"))
+		other := e.project("Other", "OTH")
+		e.asks(other, DoneOther)
+		type change struct {
+			by     Actor
+			status *string
+			who    *string
+		}
+		nobody, w, r := ptr(""), &worker.UserID, &reviewer.UserID
+		took, shown := change{worker, progress, w}, change{worker, review, nil}
+		rounds := []struct {
+			name string
+			then []change
+			// marked and plain say whether the reviewer can finish it with and without the mark.
+			marked, plain bool
+		}{
+			{"never touched it", []change{took, shown}, true, true},
+			{"got it in review", []change{took, shown, {e.owner, nil, r}}, true, false},
+			{"sent it back once", []change{took, shown, {reviewer, progress, nil}, shown}, true, false},
+			{"had it and sent it back in one change", []change{took, shown, {e.owner, nil, r}, {reviewer, progress, w}, {worker, review, r}}, true, false},
+			{"had it and sent it back to be planned again", []change{took, shown, {e.owner, nil, r}, {reviewer, todo, w}, took, shown}, true, false},
+			{"repaired it", []change{took, shown, {reviewer, progress, r}, {reviewer, review, nil}}, false, false},
+		}
+		for _, marked := range []bool{false, true} {
+			must(e.UpdateStatus(ctx, e.owner, *review, StatusInput{WaitsForPerson: &marked}))(t)
+			for _, x := range rounds {
+				is := e.issue(x.name, IssueInput{})
+				for _, c := range x.then {
+					must(e.UpdateIssue(ctx, c.by, is.ID, IssueInput{StatusID: c.status, AssigneeID: c.who}))(t)
+				}
+				e.refused(skip(e.UpdateIssue(ctx, worker, is.ID, IssueInput{StatusID: done})), "done_unmet")
+				err := skip(e.UpdateIssue(ctx, reviewer, is.ID, IssueInput{StatusID: done}))
+				if may := marked && x.marked || !marked && x.plain; may != (err == nil) || err != nil && codeOf(err) != "done_unmet" {
+					t.Errorf("whoever %s, with the mark %v: %v", x.name, marked, err)
+				}
+			}
+		}
+
+		// Giving it back is no work either.
+		is := e.issue("Given back", IssueInput{})
+		for _, c := range []change{took, shown, {e.owner, nil, r}} {
+			must(e.UpdateIssue(ctx, c.by, is.ID, IssueInput{StatusID: c.status, AssigneeID: c.who}))(t)
+		}
+		must(e.ClaimIssue(ctx, reviewer, is.ID, ClaimInput{}))(t)
+		must(e.TakeBackAgent(ctx, reviewer, is.ID))(t)
+		must(e.ClaimIssue(ctx, worker, is.ID, ClaimInput{}))(t)
+		must(e.UpdateIssue(ctx, worker, is.ID, IssueInput{StatusID: review}))(t)
+		must(e.UpdateIssue(ctx, reviewer, is.ID, IssueInput{StatusID: done}))(t)
+
+		// Whoever makes an issue in progress or in review does not finish it, whoever has it.
+		for _, status := range []*string{progress, review} {
+			for _, who := range []*string{nobody, w} {
+				is := must(e.CreateIssue(ctx, reviewer, e.p.ID, IssueInput{Title: ptr("Made by hand"), StatusID: status, AssigneeID: who}))(t)
+				e.refused(skip(e.UpdateIssue(ctx, reviewer, is.ID, IssueInput{StatusID: done})), "done_unmet")
+			}
+		}
+
+		// Another project where it is in progress instead of in review is no way around, there
+		// and back.
+		is = e.issue("Moved", IssueInput{})
+		for _, c := range []change{took, shown, {e.owner, nil, r}} {
+			must(e.UpdateIssue(ctx, c.by, is.ID, IssueInput{StatusID: c.status, AssigneeID: c.who}))(t)
+		}
+		must(e.TransferIssue(ctx, reviewer, is.ID, TransferInput{ProjectID: other.ID, StatusID: ptr(other.status("In Progress"))}))(t)
+		e.refused(skip(e.UpdateIssue(ctx, reviewer, is.ID, IssueInput{StatusID: ptr(other.status("Done"))})), "done_unmet")
+		must(e.TransferIssue(ctx, reviewer, is.ID, TransferInput{ProjectID: e.p.ID, StatusID: review}))(t)
+		e.refused(skip(e.UpdateIssue(ctx, reviewer, is.ID, IssueInput{StatusID: done})), "done_unmet")
 	})
 }

@@ -356,7 +356,11 @@ func (s *Service) takeBack(ctx context.Context, q *store.Q, a Actor, p Project, 
 	if err := setAgentState(ctx, q, a, is, ""); err != nil {
 		return err
 	}
-	return s.record(ctx, q, a, append(why, issueChanges(p, before, *is)...)...)
+	events := issueChanges(p, before, *is)
+	if err := afterReview(ctx, q, before, events); err != nil {
+		return err
+	}
+	return s.record(ctx, q, a, append(why, events...)...)
 }
 
 // giveBack takes the issues that match where from agents that leave, whether they

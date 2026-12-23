@@ -282,12 +282,10 @@ func (g *StandardMissing) judge(merged []doneCode) {
 	}
 }
 
-// ownWork reports whether the one who finishes an issue is an agent that did the work. An
-// agent did it when the issue is or was assigned to it while it was in progress, when it
-// gave the issue away itself, or when it made the issue finished as it is. All names of an
-// agent are one here, because its key could sign with any of them. Kura finishes issues by
-// itself when code is merged or an issue is closed elsewhere. Nobody here looked at it then,
-// so work of an agent waits.
+// ownWork reports whether the one who finishes an issue is an agent that did the work,
+// see workedOn. All names of an agent are one here, because its key could sign with any of
+// them. Kura finishes issues by itself when code is merged or an issue is closed elsewhere.
+// Nobody here looked at it then, so work of an agent waits.
 func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, error) {
 	if a.Kind != "agent" && a.UserID != "" {
 		return false, nil
@@ -297,13 +295,14 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 	}
 	var steps []workStep
 	if err := q.Select(ctx, &steps, `SELECT CASE WHEN e.kind = 'issue.created' THEN e.kind ELSE e.field END AS field, COALESCE(ma.program_of, e.actor_id, '') AS actor_id,
-			COALESCE(mo.program_of, e.old_value, '') AS old_value, COALESCE(mn.program_of, e.new_value, '') AS new_value, COALESCE(o.category, '') AS old_category, COALESCE(n.category, '') AS new_category
+			COALESCE(mo.program_of, e.old_value, '') AS old_value, COALESCE(mn.program_of, e.new_value, '') AS new_value,
+			COALESCE(`+stageOf("o")+`, '') AS old_stage, COALESCE(`+stageOf("n")+`, '') AS new_stage
 		FROM events e LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
 		LEFT JOIN users ma ON ma.id = e.actor_id LEFT JOIN users mo ON mo.id = e.old_value LEFT JOIN users mn ON mn.id = e.new_value
-		WHERE e.issue_id = ? AND (e.field IN ('status_id', 'assignee_id') OR e.kind = 'issue.created') ORDER BY e.id`, is.ID); err != nil {
+		WHERE e.issue_id = ? AND (e.field IN ('status_id', 'assignee_id', 'project_id') OR e.kind = 'issue.created') ORDER BY e.id`, is.ID); err != nil {
 		return false, err
 	}
-	category, err := statusCategory(ctx, q, before.StatusID)
+	stage, err := stageOfStatus(ctx, q, before.StatusID)
 	if err != nil {
 		return false, err
 	}
@@ -313,7 +312,10 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 			return false, err
 		}
 	}
-	who := append(workedOn(steps, category, names[0]), names[0], names[1])
+	who, reviewed := workedOn(steps, stage, names[0])
+	if !reviewed {
+		who = append(who, names[0], names[1])
+	}
 	if a.UserID != "" {
 		return slices.Contains(who, names[2]), nil
 	}
@@ -325,28 +327,53 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 	return false, nil
 }
 
-// workStep is a change of the status or the assignee of an issue, or that it was made.
-// Agents stand for all of their names.
+// inReview is the stage of an issue in progress that waits for a person. Without that mark
+// a status called "In Review" is work like any other.
+const inReview = "review"
+
+// stageOf is the category of a status, or inReview.
+func stageOf(alias string) string {
+	return `CASE WHEN ` + alias + `.category = '` + inProgress + `' AND ` + alias + `.waits_for_person THEN '` + inReview + `' ELSE ` + alias + `.category END`
+}
+
+func stageOfStatus(ctx context.Context, q *store.Q, id string) (stage string, err error) {
+	return stage, q.Get(ctx, &stage, `SELECT `+stageOf("st")+` FROM statuses st WHERE st.id = ?`, id)
+}
+
+// workStep is a change of the status, the assignee or the project of an issue, or that it
+// was made. Agents stand for all of their names.
 type workStep struct {
 	// Field is issue.created for the latter.
 	Field string `db:"field"`
 	Actor string `db:"actor_id"`
 	Old   string `db:"old_value"`
 	New   string `db:"new_value"`
-	// The categories are empty for a change of the assignee and when the status is gone.
-	Was string `db:"old_category"`
-	Is  string `db:"new_category"`
+	// The stages are empty for other changes and when the status is gone.
+	Was string `db:"old_stage"`
+	Is  string `db:"new_stage"`
 }
 
-// workedOn returns who had an issue while it was in progress, who began it, who gave it
-// away before that, because nobody can tell what they had done by then, and who made it
-// when it was finished at once. category and assignee are the present ones.
-func workedOn(steps []workStep, category, assignee string) (who []string) {
-	// The first change of each says what it was at the beginning.
-	for _, st := range slices.Backward(steps) {
+// workedOn returns who worked on an issue, and whether it is in review or was finished from
+// there. stage and assignee are the present ones. Who counts:
+//   - whoever has it while it is in progress, and whoever began it;
+//   - whoever brings it into review, and whoever had it until then;
+//   - whoever made it in progress, in review or done;
+//   - whoever gave it away before it was in progress, because nobody can tell what they had
+//     done by then.
+//
+// To have it, take it or give it away in review is no work. Neither is sending it back to
+// somebody else who has it until it comes into review again: before that the work could be
+// anybody's.
+func workedOn(steps []workStep, stage, assignee string) (who []string, reviewed bool) {
+	// A move to another project did not always tell of the status there, so each knows what
+	// it led to.
+	led := make([]string, len(steps))
+	for i, st := range slices.Backward(steps) {
+		led[i] = stage
+		// The first change of each says what it was at the beginning.
 		switch st.Field {
 		case "status_id":
-			category = st.Was
+			stage = st.Was
 		case "assignee_id":
 			assignee = st.Old
 		}
@@ -356,29 +383,74 @@ func workedOn(steps []workStep, category, assignee string) (who []string) {
 			who = append(who, id)
 		}
 	}
+	sentBack := ""
+	enter := func(actor, next string) {
+		was := stage
+		stage = next
+		switch {
+		case next == "done":
+			reviewed = was == inReview || was == next && reviewed
+		case next == inReview && was != next:
+			add(actor)
+			add(assignee)
+			sentBack = ""
+		case next == inProgress && was == inReview && assignee != "" && assignee != actor:
+			sentBack = actor
+		case next == inProgress:
+			add(actor)
+		}
+	}
+	if stage == inReview {
+		add(assignee)
+	}
 	for i := -1; i < len(steps); i++ {
 		if i >= 0 {
 			switch st := steps[i]; st.Field {
 			case "status_id":
-				if category = st.Is; category == inProgress {
-					add(st.Actor)
+				enter(st.Actor, st.Is)
+			case "project_id":
+				if led[i] != stage && led[i] != "" {
+					enter(st.Actor, led[i])
 				}
 			case "assignee_id":
-				if st.Actor == st.Old {
+				if st.Actor == st.Old && stage != inReview {
 					add(st.Old)
 				}
-				assignee = st.New
+				if assignee = st.New; assignee == "" {
+					// Nobody else is there any more who could have done the work.
+					add(sentBack)
+				}
 			default:
-				if category == "done" {
+				if oneOf(stage, inProgress, inReview, "done") {
 					add(st.Actor)
 				}
 			}
 		}
-		if category == inProgress {
+		if stage == inProgress {
 			add(assignee)
 		}
 	}
-	return who
+	add(sentBack)
+	return who, stage == inReview || stage == "done" && reviewed
+}
+
+// afterReview puts the change of the assignee before that of the status when one request
+// takes an issue out of review. Otherwise it would look as if a reviewer who has the issue
+// and sends it back had it in progress for a moment, or had given it away after the review.
+func afterReview(ctx context.Context, q *store.Q, before Issue, events []Event) error {
+	status := slices.IndexFunc(events, func(e Event) bool { return e.Field == "status_id" })
+	given := slices.IndexFunc(events, func(e Event) bool { return e.Field == "assignee_id" })
+	if status < 0 || given < status {
+		return nil
+	}
+	stage, err := stageOfStatus(ctx, q, before.StatusID)
+	if err != nil || stage != inReview {
+		return err
+	}
+	e := events[given]
+	copy(events[status+1:given+1], events[status:given])
+	events[status] = e
+	return nil
 }
 
 // refileDone keeps issues from being finished by a change of their status itself, where

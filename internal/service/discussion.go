@@ -1578,7 +1578,7 @@ func (s *Service) relocate(ctx context.Context, q *store.Q, a Actor, t transfer,
 	}
 
 	// Status and type have new IDs. Only one that means something else is a change.
-	if oldStatus.Category == status.Category {
+	if oldStatus.Category == status.Category && oldStatus.WaitsForPerson == status.WaitsForPerson {
 		before.StatusID = is.StatusID
 	}
 	if strings.EqualFold(oldType.Name, kind.Name) {

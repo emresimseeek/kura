@@ -1861,6 +1861,9 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		is.Recurrence, is.RecurrenceDay = nil, nil
 	}
 	events := issueChanges(p, before, *is)
+	if err := afterReview(ctx, q, before, events); err != nil {
+		return err
+	}
 	repeats := resolved && in.TakesBack == nil && rule != nil
 	if repeats && before.Recurrence == nil {
 		// It came with the same change and is gone again.
