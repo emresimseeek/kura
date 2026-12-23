@@ -313,7 +313,9 @@ func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue
 // answered yet.
 func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Question, error) {
 	return s.endQuestion(ctx, a, id, func(q *store.Q, p Project, x *Question) error {
-		if deref(x.AskedBy) != a.UserID {
+		if own, err := a.owns(ctx, q, x.AskedBy); err != nil {
+			return err
+		} else if !own {
 			return fail(http.StatusForbidden, "forbidden", "Only the agent that asked can take the question back")
 		}
 		if err := x.stillOpen(); err != nil {
@@ -327,8 +329,11 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 		if err != nil {
 			return err
 		}
-		if err := agentAlive(ctx, q, a, &is); err != nil {
-			return err
+		// Another name of the agent can have taken it back.
+		if deref(is.AssigneeID) == a.UserID {
+			if err := agentAlive(ctx, q, a, &is); err != nil {
+				return err
+			}
 		}
 		var kind *string
 		if x.Kind == kindPlan {

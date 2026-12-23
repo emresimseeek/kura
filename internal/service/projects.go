@@ -406,7 +406,7 @@ var defaultTypes = []IssueType{
 // of its owner, so both lead it.
 func addLeads(ctx context.Context, q *store.Q, projectID string, a Actor) error {
 	return q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role)
-		SELECT CAST(? AS TEXT), o.id, 'lead' FROM users u JOIN users o ON o.id IN (u.id, u.owner_id) WHERE u.id = ?`, projectID, a.UserID)
+		SELECT CAST(? AS TEXT), o.id, 'lead' FROM users u JOIN users o ON o.id IN (COALESCE(u.program_of, u.id), u.owner_id) WHERE u.id = ?`, projectID, a.UserID)
 }
 
 func (s *Service) CreateProject(ctx context.Context, a Actor, workspaceID string, in ProjectInput) (ProjectDetail, error) {
@@ -1044,6 +1044,9 @@ func (s *Service) SetProjectMember(ctx context.Context, a Actor, id, userID, rol
 		}
 		if n == 0 {
 			return nil, errNotFound
+		}
+		if err := notAName(ctx, q, userID, sameRole); err != nil {
+			return nil, err
 		}
 		events = changes{projectEvent(p, "project.updated").changed("members", nil, &userID)}
 		return events, q.Exec(ctx, `INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)

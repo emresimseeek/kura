@@ -65,8 +65,17 @@ func registerWorkspaces(r *router) {
 	route(r, "POST", "/workspaces/{id}/agents", "Create an agent", func(ctx context.Context, a service.Actor, in *nameBody) (service.Member, error) {
 		return r.s.CreateAgent(ctx, a, in.ID, in.Body.Name)
 	})
-	route(r, "PATCH", "/agents/{id}", "Rename an agent", func(ctx context.Context, a service.Actor, in *nameBody) (service.User, error) {
-		return r.s.RenameAgent(ctx, a, in.ID, in.Body.Name)
+	route(r, "PATCH", "/agents/{id}", "Change the name of an agent", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.AgentInput
+	}) (service.User, error) {
+		return r.s.UpdateAgent(ctx, a, in.ID, in.Body)
+	})
+	route(r, "POST", "/workspaces/{id}/members/{user_id}/merge", "Let a program of an agent work under another name", func(ctx context.Context, a service.Actor, in *struct {
+		MemberPath
+		Body service.MergeInput
+	}) (service.Member, error) {
+		return r.s.MergeName(ctx, a, in.ID, in.UserID, in.Body)
 	})
 
 	route(r, "GET", "/workspaces/{id}/invitations", "List invitations", func(ctx context.Context, a service.Actor, in *IDPath) ([]service.Invitation, error) {

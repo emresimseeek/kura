@@ -284,7 +284,8 @@ func (g *StandardMissing) judge(merged []doneCode) {
 
 // ownWork reports whether the one who finishes an issue is an agent that did the work. An
 // agent did it when the issue is or was assigned to it while it was in progress, when it
-// gave the issue away itself, or when it made the issue finished as it is. Kura finishes issues by itself when code is merged or
+// gave the issue away itself, or when it made the issue finished as it is. All names of an
+// agent are one here, because its key could sign with any of them. Kura finishes issues by itself when code is merged or
 // an issue is closed elsewhere. Nobody here looked at it then, so work of an agent waits.
 func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, error) {
 	if a.Kind != "agent" && a.UserID != "" {
@@ -294,9 +295,10 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 		return a.Kind == "agent", nil
 	}
 	var steps []workStep
-	if err := q.Select(ctx, &steps, `SELECT CASE WHEN e.kind = 'issue.created' THEN e.kind ELSE e.field END AS field, COALESCE(e.actor_id, '') AS actor_id, COALESCE(e.old_value, '') AS old_value, COALESCE(e.new_value, '') AS new_value,
-			COALESCE(o.category, '') AS old_category, COALESCE(n.category, '') AS new_category
+	if err := q.Select(ctx, &steps, `SELECT CASE WHEN e.kind = 'issue.created' THEN e.kind ELSE e.field END AS field, COALESCE(ma.program_of, e.actor_id, '') AS actor_id,
+			COALESCE(mo.program_of, e.old_value, '') AS old_value, COALESCE(mn.program_of, e.new_value, '') AS new_value, COALESCE(o.category, '') AS old_category, COALESCE(n.category, '') AS new_category
 		FROM events e LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
+		LEFT JOIN users ma ON ma.id = e.actor_id LEFT JOIN users mo ON mo.id = e.old_value LEFT JOIN users mn ON mn.id = e.new_value
 		WHERE e.issue_id = ? AND (e.field IN ('status_id', 'assignee_id') OR e.kind = 'issue.created') ORDER BY e.id`, is.ID); err != nil {
 		return false, err
 	}
@@ -304,9 +306,15 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 	if err != nil {
 		return false, err
 	}
-	who := append(workedOn(steps, category, deref(before.AssigneeID)), deref(before.AssigneeID), deref(is.AssigneeID))
+	names := []string{deref(before.AssigneeID), deref(is.AssigneeID), a.UserID}
+	for i, id := range names {
+		if names[i], err = mainAgent(ctx, q, id); err != nil {
+			return false, err
+		}
+	}
+	who := append(workedOn(steps, category, names[0]), names[0], names[1])
 	if a.UserID != "" {
-		return slices.Contains(who, a.UserID), nil
+		return slices.Contains(who, names[2]), nil
 	}
 	for _, id := range who {
 		if agent, err := isAgent(ctx, q, optional(id)); err != nil || agent {
@@ -317,6 +325,7 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 }
 
 // workStep is a change of the status or the assignee of an issue, or that it was made.
+// Agents stand for all of their names.
 type workStep struct {
 	// Field is issue.created for the latter.
 	Field string `db:"field"`

@@ -1,10 +1,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"regexp"
-	"strings"
-	"sync"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -16,16 +17,29 @@ import (
 func (t *toolset) recorded(next sdk.MethodHandler) sdk.MethodHandler {
 	return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
 		ctx = service.WithCall(ctx)
-		res, err := next(ctx, method, req)
-		program := t.programs.of(t.actor, t.agent, req)
+		client, a := t.client(req), t.actor
+		if a.Program = client.String(); client.Name == "" {
+			a.Program = service.ProgramOf(t.agent)
+		}
 		call, ok := req.(*sdk.CallToolRequest)
 		if !ok || !sdk.HasParams(req) {
-			t.s.UseKey(t.actor, program)
+			res, err := next(ctx, method, req)
+			t.s.UseKey(a, a.Program)
 			return res, err
 		}
 		name := call.Params.Name
 		k, known := t.kinds[name]
-		c := service.Call{Action: name, Writes: k != reads, Client: program}
+		if known && t.offers(k) {
+			// A program that only looks at the list of tools leaves nothing behind.
+			signed, err := t.s.Sign(ctx, a, client)
+			if err != nil {
+				t.s.Log.ErrorContext(ctx, "a program got no name", "err", err)
+				return nil, errors.New("internal: Something went wrong on the server")
+			}
+			a = signed
+		}
+		res, err := next(context.WithValue(ctx, signedKey{}, a), method, req)
+		c := service.Call{Action: name, Writes: k != reads, Client: a.Program}
 		switch out, _ := res.(*sdk.CallToolResult); {
 		case !known:
 			// The name is whatever the program sent.
@@ -41,47 +55,56 @@ func (t *toolset) recorded(next sdk.MethodHandler) sdk.MethodHandler {
 			// Arguments that do not fit are refused before the tool runs.
 			c.Status = service.CallCode(ctx, "invalid")
 		}
-		t.s.RecordCall(ctx, t.actor, c)
+		t.s.RecordCall(ctx, a, c)
 		return res, err
 	}
 }
 
 var toolName = regexp.MustCompile(`^[a-z][a-z_]{0,63}$`)
 
-// programs remembers what programs are called. Older ones say it only when they
-// connect, and every request comes on its own.
-type programs struct {
-	mu    sync.Mutex
-	names map[string]string
+// Who calls
+
+// sessionHeader carries what an older program said when it connected. Newer ones say it
+// with every request, and Kura keeps no sessions.
+const sessionHeader = "Mcp-Session-Id"
+
+// hello returns the program that connects, from the first message of an older one.
+func hello(body []byte) (service.Client, bool) {
+	if !bytes.Contains(body, []byte(`"initialize"`)) {
+		return service.Client{}, false
+	}
+	var m struct {
+		Method string `json:"method"`
+		Params struct {
+			ClientInfo service.Client `json:"clientInfo"`
+		} `json:"params"`
+	}
+	// A list of messages cannot begin a session, and is no object either.
+	err := json.Unmarshal(body, &m)
+	return m.Params.ClientInfo, err == nil && m.Method == "initialize" && m.Params.ClientInfo.Name != ""
 }
 
-const (
-	maxPrograms = 1000
-	// maxProgram is the length in bytes that is remembered. A record keeps less.
-	maxProgram = 400
-)
-
-// of returns the name and version of the program that sent req, or what its user
-// agent says.
-func (p *programs) of(a service.Actor, agent string, req sdk.Request) string {
-	agent = agent[:min(len(agent), maxProgram)]
-	key := a.KeyID + " " + a.IP + " " + agent
-	p.mu.Lock()
-	defer p.mu.Unlock()
+// client is the program that sent req, as it says itself: in the request, when it
+// connected, or in its user agent. It is empty when nobody knows.
+func (t *toolset) client(req sdk.Request) service.Client {
 	if r, ok := req.(interface{ ClientInfo() *sdk.Implementation }); ok {
 		if info := r.ClientInfo(); info != nil && info.Name != "" {
-			name := strings.TrimSpace(info.Name + " " + info.Version)
-			name = name[:min(len(name), maxProgram)]
-			if p.names == nil || len(p.names) >= maxPrograms {
-				p.names = map[string]string{}
-			}
-			// The proxy names the program behind it in every call.
-			p.names[key] = name
-			return name
+			return service.Client{Name: info.Name, Title: info.Title, Version: info.Version}
 		}
 	}
-	if name := p.names[key]; name != "" {
-		return name
+	if c, ok := t.s.OpenClient(t.actor, t.session); ok {
+		return c
 	}
-	return service.ProgramOf(agent)
+	c, _ := service.ClientOf(t.agent)
+	return c
+}
+
+type signedKey struct{}
+
+// signed is the caller under the name of its program.
+func (t *toolset) signed(ctx context.Context) service.Actor {
+	if a, ok := ctx.Value(signedKey{}).(service.Actor); ok {
+		return a
+	}
+	return t.actor
 }

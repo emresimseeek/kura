@@ -13,6 +13,8 @@ CREATE TABLE agent_programs (
   agent_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   -- What it calls itself, cleaned and in lower case, without its version.
   program TEXT NOT NULL,
+  -- What people see for it.
+  label TEXT NOT NULL DEFAULT '',
   user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   -- Somebody was asked to name the agent after this program, and said no.
   name_declined BOOLEAN NOT NULL DEFAULT FALSE,

@@ -2642,6 +2642,10 @@ func (s *Service) askApproval(ctx context.Context, q *store.Q, a Actor, p Projec
 // for the agent to come and look. Approving and resending call it too.
 func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, again bool) error {
 	const kind = "agent.assigned"
+	agent, err := mainAgent(ctx, q, *is.AssigneeID)
+	if err != nil {
+		return err
+	}
 	hooks, err := webhooksOf(ctx, q, p.WorkspaceID, &p.ID)
 	if err != nil {
 		return err
@@ -2652,7 +2656,9 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 		return err
 	}
 	is.AgentState = nil
-	if slices.ContainsFunc(hooks, func(h hook) bool { return h.wants(kind) && (h.AgentID == nil || *h.AgentID == *is.AssigneeID) }) {
+	if slices.ContainsFunc(hooks, func(h hook) bool {
+		return h.wants(kind) && (h.AgentID == nil || *h.AgentID == *is.AssigneeID || *h.AgentID == agent)
+	}) {
 		answer, err := s.mayWake(ctx, q, a, *is.AssigneeID, issueEvent(p, is.ID, kind))
 		if err != nil {
 			return err

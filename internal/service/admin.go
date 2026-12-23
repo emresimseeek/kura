@@ -141,6 +141,11 @@ func (s *Service) AdminUpdateUser(ctx context.Context, a Actor, id string, in Ad
 		if u.Kind == "agent" && (in.Email != nil || in.IsAdmin != nil || in.EmailVerified != nil) {
 			return invalid("An agent has no email address and cannot be an administrator")
 		}
+		if in.Disabled != nil {
+			if err := notAName(ctx, q, id, ofAgent); err != nil {
+				return err
+			}
+		}
 		if in.Name != nil {
 			if u.Name, err = line("Name", *in.Name, 1, 80); err != nil {
 				return err
@@ -423,6 +428,9 @@ func (s *Service) AdminSetMember(ctx context.Context, a Actor, workspaceID, user
 		if u.Kind == "agent" && workspaceLevel(role) == canManage {
 			return invalid("An agent can be a member or a viewer")
 		}
+		if err := notAName(ctx, q, userID, sameRole); err != nil {
+			return err
+		}
 		details := map[string]any{"workspace_id": workspaceID, "to": role}
 		e := Event{WorkspaceID: workspaceID, Kind: "member.created", NewValue: &userID}
 		before, err := loadMember(ctx, q, workspaceID, userID)
@@ -442,10 +450,15 @@ func (s *Service) AdminSetMember(ctx context.Context, a Actor, workspaceID, user
 			if err := q.Exec(ctx, `UPDATE workspace_members SET role = ?, limited = ? WHERE workspace_id = ? AND user_id = ?`, role, limited, workspaceID, userID); err != nil {
 				return err
 			}
+			if err := namesFollow(ctx, q, workspaceID, userID); err != nil {
+				return err
+			}
 			details["from"] = before.Role
 			e = Event{WorkspaceID: workspaceID, Kind: "member.updated"}.changed("role", &before.Role, &role)
 			q.AfterCommit(func() { s.Live.Disconnect(userID) })
 		} else if err := q.Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", workspaceID, userID, role, store.Now()); err != nil {
+			return err
+		} else if err := namesJoin(ctx, q, workspaceID, userID); err != nil {
 			return err
 		}
 		if m, err = loadMember(ctx, q, workspaceID, userID); err != nil {
@@ -461,6 +474,9 @@ func (s *Service) AdminSetMember(ctx context.Context, a Actor, workspaceID, user
 
 func (s *Service) AdminRemoveMember(ctx context.Context, a Actor, workspaceID, userID string) error {
 	return s.adminTx(ctx, a, func(q *store.Q) error {
+		if err := lockName(ctx, q, userID); err != nil {
+			return err
+		}
 		if _, err := s.memberForChange(ctx, q, workspaceID, "owner", userID, ""); err != nil {
 			return err
 		}

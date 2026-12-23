@@ -68,7 +68,7 @@ func (s *Service) stopWork(ctx context.Context, q *store.Q, a Actor, p Project, 
 		return err
 	}
 	// Comments and mentions are reasons to start as well.
-	if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id = ?)
+	if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id IN `+oneAgent+`)
 		AND event_id IN (SELECT id FROM events WHERE issue_id = ?)`, is.AssigneeID, is.ID); err != nil {
 		return err
 	}
@@ -81,9 +81,14 @@ func (s *Service) stopWork(ctx context.Context, q *store.Q, a Actor, p Project, 
 	return s.record(ctx, q, a, e)
 }
 
-// isPaused reports whether all work of an agent is stopped. Until the transaction ends
-// that stays so, and PauseAgent, which waits, finds what was assigned in it.
-func isPaused(ctx context.Context, q *store.Q, agentID string) (paused bool, err error) {
+// isPaused reports whether all work of an agent is stopped, which holds for all of its
+// names. Until the transaction ends that stays so, and PauseAgent, which waits, finds what
+// was assigned in it.
+func isPaused(ctx context.Context, q *store.Q, userID string) (paused bool, err error) {
+	agentID, err := mainAgent(ctx, q, userID)
+	if err != nil {
+		return false, err
+	}
 	if err := q.Share(ctx, "users", agentID); err != nil {
 		return false, err
 	}
@@ -91,7 +96,8 @@ func isPaused(ctx context.Context, q *store.Q, agentID string) (paused bool, err
 	return paused, err
 }
 
-// PauseAgent stops all work of an agent, in every workspace. Only its owner may do that.
+// PauseAgent stops all work of an agent under all of its names, in every workspace. Only its
+// owner may do that.
 // Once more it stops what it had missed.
 func (s *Service) PauseAgent(ctx context.Context, a Actor, id string) (AgentPause, error) {
 	out, err := s.setPaused(ctx, a, id, true)
@@ -107,7 +113,7 @@ func (s *Service) PauseAgent(ctx context.Context, a Actor, id string) (AgentPaus
 // counts them.
 func (s *Service) stopAll(ctx context.Context, a Actor, id string) (n int, err error) {
 	working := filter{}
-	working.add("i.assignee_id = ? AND i.resolved_at IS NULL AND COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped')", id)
+	working.add("i.assignee_id IN "+oneAgent+" AND i.resolved_at IS NULL AND COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped')", id)
 	_, err = s.eachMatching(ctx, working, func(q *store.Q, p Project, is *Issue) error {
 		// Its owner can have let it work again meanwhile.
 		if paused, err := isPaused(ctx, q, id); err != nil || !paused {
@@ -128,15 +134,16 @@ func (s *Service) ResumeAgent(ctx context.Context, a Actor, id string, startIssu
 		return out, err
 	}
 	var ids []string
-	if err := s.DB.Q().Select(ctx, &ids, `SELECT id FROM issues WHERE assignee_id = ? AND agent_state = 'stopped' AND archived_at IS NULL AND deleted_at IS NULL ORDER BY id`, id); err != nil {
+	if err := s.DB.Q().Select(ctx, &ids, `SELECT id FROM issues WHERE assignee_id IN `+oneAgent+` AND agent_state = 'stopped' AND archived_at IS NULL AND deleted_at IS NULL ORDER BY id`, id); err != nil {
 		return out, err
 	}
 	for _, issueID := range ids {
-		_, err := s.startAgent(ctx, a, issueID, func(_ *store.Q, is Issue) error {
-			if deref(is.AssigneeID) != id || deref(is.AgentState) != agentStopped {
-				return errNotFound
+		_, err := s.startAgent(ctx, a, issueID, func(q *store.Q, is Issue) error {
+			mine, err := sameAgent(ctx, q, deref(is.AssigneeID), id)
+			if err == nil && (!mine || deref(is.AgentState) != agentStopped) {
+				err = errNotFound
 			}
-			return nil
+			return err
 		})
 		if status, _, _ := StatusOf(err); err != nil && status >= http.StatusInternalServerError {
 			return out, err
@@ -156,6 +163,9 @@ func (s *Service) setPaused(ctx context.Context, a Actor, id string, paused bool
 		if id == "" || id == a.UserID {
 			return errNotFound
 		}
+		if err := notAName(ctx, q, id, ofAgent); err != nil {
+			return err
+		}
 		now := store.Now()
 		set, args := `agent_paused_at = NULL`, []any{now, id}
 		if paused {
@@ -169,7 +179,7 @@ func (s *Service) setPaused(ctx context.Context, a Actor, id string, paused bool
 		}
 		if paused {
 			// Also what named it on a page or on an issue that somebody else has.
-			if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id = ?)
+			if err := q.Exec(ctx, `DELETE FROM webhook_deliveries WHERE state = 'pending' AND webhook_id IN (SELECT id FROM webhooks WHERE agent_id IN `+oneAgent+`)
 				AND event_id IN (SELECT id FROM events WHERE kind <> 'agent.stopped')`, id); err != nil {
 				return err
 			}
@@ -202,7 +212,7 @@ func stopOf(ctx context.Context, q *store.Q, is Issue) (*AgentStop, error) {
 		FROM events WHERE id = (SELECT MAX(id) FROM events WHERE issue_id = ? AND kind = 'agent.stopped')`, is.AssigneeID, is.ID); err != nil {
 		return nil, err
 	}
-	err := q.Get(ctx, &out.Handover, `SELECT EXISTS (SELECT 1 FROM handovers WHERE issue_id = ? AND author_id = ? AND created_at >= ?)`, is.ID, is.AssigneeID, out.At)
+	err := q.Get(ctx, &out.Handover, `SELECT EXISTS (SELECT 1 FROM handovers WHERE issue_id = ? AND author_id IN `+oneAgent+` AND created_at >= ?)`, is.ID, is.AssigneeID, out.At)
 	return &out, err
 }
 
@@ -215,12 +225,19 @@ var errStillPaused = fail(http.StatusConflict, "agent_paused", "The owner of thi
 var errPaused = fail(http.StatusConflict, codeStopped, "The owner of this agent has stopped all its work. Do not go on")
 
 // heldBack refuses the agent of a stopped issue. All that it may do is leave a handover
-// note, also while all its work is stopped.
+// note, also while all its work is stopped. A stop holds for all names of an agent, or
+// another program with the same key would go on.
 func (is Issue) heldBack(ctx context.Context, q *store.Q, a Actor) error {
 	if a.Kind != "agent" {
 		return nil
 	}
-	mine := deref(is.AgentState) == agentStopped && deref(is.AssigneeID) == a.UserID
+	mine := deref(is.AgentState) == agentStopped
+	if mine {
+		var err error
+		if mine, err = a.owns(ctx, q, is.AssigneeID); err != nil {
+			return err
+		}
+	}
 	switch {
 	case mine && !a.handsOver:
 		stop, err := stopOf(ctx, q, is)
@@ -245,7 +262,7 @@ func heldBackOn(ctx context.Context, q *store.Q, a Actor, ids []string) error {
 		return nil
 	}
 	var stopped []string
-	if err := q.Select(ctx, &stopped, `SELECT id FROM issues WHERE assignee_id = ? AND agent_state = 'stopped' ORDER BY id`, a.UserID); err != nil {
+	if err := q.Select(ctx, &stopped, `SELECT id FROM issues WHERE assignee_id IN `+oneAgent+` AND agent_state = 'stopped' ORDER BY id`, a.UserID); err != nil {
 		return err
 	}
 	for _, id := range stopped {

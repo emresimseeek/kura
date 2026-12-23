@@ -305,15 +305,15 @@ func needOtherAdmin(ctx context.Context, q *store.Q, id string) error {
 	return nil
 }
 
-// removeUser deletes an account and the agents it owns. What they wrote stays,
-// without a name.
+// removeUser deletes an account and the agents it owns, or an agent with the names below it.
+// What they wrote stays, without a name.
 func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string) error {
 	// All workspaces in which something changes come first, in the order of lockProject.
-	const leaving = `IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`
+	const leaving = `IN (SELECT id FROM users WHERE ? IN (id, owner_id, program_of))`
 	var workspaces []string
 	if err := q.Select(ctx, &workspaces, `SELECT workspace_id FROM workspace_members WHERE user_id `+leaving+`
 		UNION SELECT p.workspace_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.assignee_id `+leaving+` OR i.reporter_id `+leaving,
-		id, id, id, id, id, id); err != nil {
+		id, id, id); err != nil {
 		return err
 	}
 	slices.Sort(workspaces)
@@ -355,7 +355,7 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		UserID      string `db:"user_id"`
 	}
 	if err := q.Select(ctx, &gone, `SELECT workspace_id, user_id FROM workspace_members WHERE user_id `+leaving+`
-		ORDER BY workspace_id, user_id`, id, id); err != nil {
+		ORDER BY workspace_id, user_id`, id); err != nil {
 		return err
 	}
 	for _, m := range gone {
@@ -364,18 +364,24 @@ func (s *Service) removeUser(ctx context.Context, q *store.Q, a Actor, id string
 		}
 	}
 	now := store.Now()
-	if err := q.Exec(ctx, stopTimers+`user_id `+leaving, now, now, id, id); err != nil {
+	if err := q.Exec(ctx, stopTimers+`user_id `+leaving, now, now, id); err != nil {
 		return err
 	}
-	if err := s.giveBack(ctx, q, a, "i.assignee_id "+leaving, id, id); err != nil {
+	if err := s.giveBack(ctx, q, a, "i.assignee_id "+leaving, id); err != nil {
 		return err
 	}
 	var assigned []string
-	if err := q.Select(ctx, &assigned, `SELECT id FROM issues WHERE assignee_id `+leaving, id, id); err != nil {
+	if err := q.Select(ctx, &assigned, `SELECT id FROM issues WHERE assignee_id `+leaving, id); err != nil {
 		return err
 	}
 	q.AfterCommit(func() { s.Live.Disconnect(id) })
-	if err := q.Exec(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {
+	if u.ProgramOf != nil {
+		// The program works as the agent itself from now on, and gets no new name.
+		if err := q.Exec(ctx, `UPDATE agent_programs SET user_id = ? WHERE user_id = ?`, u.ProgramOf, id); err != nil {
+			return err
+		}
+	}
+	if err := q.Exec(ctx, `DELETE FROM users WHERE ? IN (id, program_of)`, id); err != nil {
 		return err
 	}
 	return markIssueIDs(ctx, q, assigned)

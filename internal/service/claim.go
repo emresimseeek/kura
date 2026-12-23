@@ -167,6 +167,9 @@ func (s *Service) claim(ctx context.Context, a Actor, ref string, with ClaimInpu
 			return err
 		}
 		id = is.ID
+		if a, err = a.signsStill(ctx, q); err != nil {
+			return err
+		}
 		if next {
 			visible, err := s.visibleProjects(ctx, q, a, acc.Project.WorkspaceID)
 			if err != nil {

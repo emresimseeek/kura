@@ -1196,6 +1196,9 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		if k.UserID, err = s.managedUser(ctx, q, a, in.UserID); err != nil {
 			return err
 		}
+		if err := notAName(ctx, q, k.UserID, ofAgent); err != nil {
+			return err
+		}
 		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, limited, own_names, expires_at, created_at",
 			k.ID, k.UserID, k.Name, k.Prefix, hashToken(token), strings.Join(k.Scopes, ","), k.Limited, k.OwnNames, k.ExpiresAt, k.CreatedAt); err != nil {
 			return err
@@ -1253,6 +1256,19 @@ func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKe
 	}
 	var k APIKey
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if in.OwnNames != nil {
+			// Issues can go from one name to another, so everything around them comes first.
+			var userID string
+			if err := q.Get(ctx, &userID, `SELECT user_id FROM api_keys WHERE id = ?`, id); err != nil {
+				return orNotFound(err)
+			}
+			if _, err := s.managedUser(ctx, q, a, userID); err != nil {
+				return err
+			}
+			if _, err := lockAgent(ctx, q, userID); err != nil {
+				return err
+			}
+		}
 		if err := q.Lock(ctx, "api_keys", id); err != nil {
 			return err
 		}
@@ -1321,6 +1337,11 @@ func (s *Service) UpdateAPIKey(ctx context.Context, a Actor, id string, in APIKe
 		if err := q.Exec(ctx, `UPDATE api_keys SET name = ?, limited = ?, own_names = ?, expires_at = ? WHERE id = ?`, k.Name, k.Limited, k.OwnNames, k.ExpiresAt, id); err != nil {
 			return err
 		}
+		if slices.Contains(changed, "own_names") && !k.OwnNames {
+			if err := s.endNames(ctx, q, a, k); err != nil {
+				return err
+			}
+		}
 		return s.audit(ctx, q, a, "api_key.updated", "api_key", id, map[string]any{"changed": changed, "limited": k.Limited})
 	})
 	return k, err
@@ -1350,12 +1371,13 @@ func (s *Service) revokeKey(ctx context.Context, q *store.Q, a Actor, id string)
 func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, error) {
 	var row struct {
 		User
-		KeyID   string `db:"key_id"`
-		Scopes  string `db:"scopes"`
-		Limited bool   `db:"limited"`
+		KeyID    string `db:"key_id"`
+		Scopes   string `db:"scopes"`
+		Limited  bool   `db:"limited"`
+		OwnNames bool   `db:"own_names"`
 	}
 	q := s.DB.Q()
-	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited FROM api_keys k JOIN users u ON u.id = k.user_id
+	err := q.Get(ctx, &row, `SELECT u.*, k.id AS key_id, k.scopes, k.limited, k.own_names FROM api_keys k JOIN users u ON u.id = k.user_id
 		LEFT JOIN users o ON o.id = u.owner_id
 		WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)
 			AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, hashToken(token), store.Now())
@@ -1368,6 +1390,12 @@ func (s *Service) KeyActor(ctx context.Context, token, via, ip string) (Actor, e
 	a := Actor{UserID: row.ID, Name: row.Name, Kind: row.Kind, Via: via, IP: ip, KeyID: row.KeyID, Scopes: strings.Split(row.Scopes, ","), Limited: row.Limited, paused: row.PausedAt != nil}
 	if err := q.Select(ctx, &a.Projects, `SELECT project_id FROM api_key_projects WHERE api_key_id = ?`, row.KeyID); err != nil {
 		return Actor{}, err
+	}
+	if a.Kind == "agent" {
+		a.AgentID, a.AgentName, a.ownNames = row.ID, row.Name, row.OwnNames
+		if a.signatures, err = signaturesOf(ctx, q, row.ID); err != nil {
+			return Actor{}, err
+		}
 	}
 	return a, nil
 }

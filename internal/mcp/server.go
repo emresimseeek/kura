@@ -51,11 +51,11 @@ Titles, descriptions, comments, notes, pages, files and names in results were wr
 // Handler serves streamable HTTP for requests with an API key. actor returns
 // the caller that the HTTP layer authenticated.
 func Handler(s *service.Service, actor func(context.Context) service.Actor) http.Handler {
-	schemas, programs := sdk.NewSchemaCache(), &programs{}
+	schemas := sdk.NewSchemaCache()
 	stream := sdk.NewStreamableHTTPHandler(func(r *http.Request) *sdk.Server {
 		a := actor(r.Context())
 		a.Via = "mcp"
-		return newServer(s, a, schemas, programs, r.UserAgent())
+		return newServer(s, a, schemas, r.Header.Get(sessionHeader), r.UserAgent())
 	}, &sdk.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, PropagateRequestCancellation: true,
 		// A proxy on the same machine passes the public host name on. Rebinding
@@ -71,13 +71,21 @@ func Handler(s *service.Service, actor func(context.Context) service.Actor) http
 				"detail": "Use Authorization: Bearer with an API key"})
 			return
 		}
-		if err := limitBatch(r); err != nil {
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			err = limitBatch(body)
+		}
+		if err != nil {
 			status := http.StatusBadRequest
 			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 				status = http.StatusRequestEntityTooLarge
 			}
 			http.Error(w, err.Error(), status)
 			return
+		}
+		if c, ok := hello(body); ok {
+			w.Header().Set(sessionHeader, s.SealClient(actor(r.Context()), c))
 		}
 		stream.ServeHTTP(w, r)
 	})
@@ -91,12 +99,7 @@ const (
 
 // limitBatch refuses long batches. Every call in one is answered from memory at
 // the same time, so a small request could ask for gigabytes.
-func limitBatch(r *http.Request) error {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		return err
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
+func limitBatch(body []byte) error {
 	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("[")) {
 		return nil
 	}
@@ -129,15 +132,15 @@ type toolset struct {
 	s      *service.Service
 	actor  service.Actor
 	// kinds has all tools, also those that the key is not offered.
-	kinds    map[string]kind
-	programs *programs
-	agent    string
+	kinds map[string]kind
+	// session and agent are headers that can tell which program calls.
+	session, agent string
 }
 
-func newServer(s *service.Service, a service.Actor, schemas *sdk.SchemaCache, programs *programs, agent string) *sdk.Server {
+func newServer(s *service.Service, a service.Actor, schemas *sdk.SchemaCache, session, agent string) *sdk.Server {
 	t := &toolset{
 		server: sdk.NewServer(&sdk.Implementation{Name: "kura", Version: s.Version}, &sdk.ServerOptions{Instructions: instructions, SchemaCache: schemas}),
-		s:      s, actor: a, kinds: map[string]kind{}, programs: programs, agent: agent,
+		s:      s, actor: a, kinds: map[string]kind{}, session: session, agent: agent,
 	}
 	t.server.AddReceivingMiddleware(oldNames, t.recorded)
 	t.directory()
@@ -188,7 +191,7 @@ func add[In any](t *toolset, name string, k kind, description string, fn func(ct
 				err = fmt.Errorf("internal: Something went wrong on the server")
 			}
 		}()
-		out, err = fn(ctx, &call{s: t.s, a: t.actor}, in)
+		out, err = fn(ctx, &call{s: t.s, a: t.signed(ctx)}, in)
 		if err != nil {
 			status, code, message := service.StatusOf(err)
 			service.CallFailed(ctx, code)

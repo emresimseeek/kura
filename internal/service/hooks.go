@@ -297,7 +297,7 @@ func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*noti
 				continue
 			}
 			if n.kind == "agent.assigned" {
-				if ok, err := s.wakes(ctx, q, deref(n.NewValue), n, p); err != nil {
+				if ok, err := s.wakes(ctx, q, n.target(p), n, p); err != nil {
 					return err
 				} else if !ok {
 					continue
@@ -308,7 +308,22 @@ func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*noti
 			}
 		}
 	}
-	// The hooks of agents come afterwards. A stop is no reason to start.
+	// The hooks of agents come afterwards. The one of an agent hears for all of its names,
+	// and the one of a name for that alone.
+	agents := map[string]string{}
+	hears := func(h hook, target string) (bool, error) {
+		if h.AgentID == nil || target == "" || *h.AgentID == target {
+			return h.AgentID != nil && target != "", nil
+		}
+		if agents[target] == "" {
+			var err error
+			if agents[target], err = mainAgent(ctx, q, target); err != nil {
+				return false, err
+			}
+		}
+		return *h.AgentID == agents[target], nil
+	}
+	// A stop is no reason to start.
 	for _, n := range notices {
 		p, ok := places[n]
 		if !ok || n.kind != "agent.stopped" {
@@ -319,7 +334,9 @@ func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*noti
 			return err
 		}
 		for _, h := range hooks {
-			if h.AgentID == nil || *h.AgentID != deref(n.NewValue) || !h.wants(n.kind) {
+			if ok, err := hears(h, deref(n.NewValue)); err != nil {
+				return err
+			} else if !ok || !h.wants(n.kind) {
 				continue
 			}
 			if err := send(h, n); err != nil {
@@ -328,7 +345,7 @@ func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*noti
 		}
 	}
 	// Of the reasons to start each hears only once about a thing, for the strongest.
-	woken := map[[2]string]bool{}
+	woken := map[[3]string]bool{}
 	for _, kind := range wakeKinds {
 		for _, n := range notices {
 			p, ok := places[n]
@@ -339,12 +356,15 @@ func (s *Service) queueWebhooks(ctx context.Context, q *store.Q, notices []*noti
 			if err != nil {
 				return err
 			}
+			target := n.target(p)
 			for _, h := range hooks {
-				once := [2]string{h.ID, n.subject()}
-				if h.AgentID == nil || !h.wants(kind) || woken[once] {
+				once := [3]string{h.ID, n.subject(), target}
+				if ok, err := hears(h, target); err != nil {
+					return err
+				} else if !ok || !h.wants(kind) || woken[once] {
 					continue
 				}
-				if ok, err := s.wakes(ctx, q, *h.AgentID, n, p); err != nil {
+				if ok, err := s.wakes(ctx, q, target, n, p); err != nil {
 					return err
 				} else if !ok {
 					continue
@@ -365,24 +385,28 @@ func deliver(ctx context.Context, q *store.Q, webhookID string, n *notice, p pla
 		store.NewID(), webhookID, n.ID, n.payload(p), now, now)
 }
 
-// wakes reports whether a notice is a reason for an agent to start.
-func (s *Service) wakes(ctx context.Context, q *store.Q, agentID string, n *notice, p place) (bool, error) {
-	mine := deref(p.AssigneeID) == agentID
+// target is the account that a notice can wake, or empty.
+func (n *notice) target(p place) string {
 	switch n.kind {
 	case "agent.assigned", "mentioned":
-		if deref(n.NewValue) != agentID {
-			return false, nil
-		}
+		return deref(n.NewValue)
 	case "comment.created":
-		// Two agents would answer each other without end.
-		if !mine || n.by.Kind != "human" {
-			return false, nil
-		}
-	default:
+		return deref(p.AssigneeID)
+	}
+	return ""
+}
+
+// wakes reports whether a notice is a reason for an agent, its target, to start.
+func (s *Service) wakes(ctx context.Context, q *store.Q, agentID string, n *notice, p place) (bool, error) {
+	// Two agents would answer each other without end.
+	if agentID == "" || n.kind == "comment.created" && n.by.Kind != "human" {
 		return false, nil
 	}
-	if mine && oneOf(deref(p.AgentState), agentNeedsApproval, agentStopped) {
-		return false, nil
+	if oneOf(deref(p.AgentState), agentNeedsApproval, agentStopped) {
+		// Nor is it woken there under another name.
+		if mine, err := sameAgent(ctx, q, deref(p.AssigneeID), agentID); err != nil || mine {
+			return false, err
+		}
 	}
 	answer, err := s.mayWake(ctx, q, n.by, agentID, n.Event)
 	return answer == wake, err
@@ -404,8 +428,8 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 		return noWake, nil
 	}
 	var owner string
-	err := q.Get(ctx, &owner, `SELECT o.id FROM users u JOIN users o ON o.id = u.owner_id
-		WHERE u.id = ? AND u.kind = 'agent' AND u.agent_paused_at IS NULL AND u.disabled_at IS NULL AND o.disabled_at IS NULL`, agentID)
+	err := q.Get(ctx, &owner, `SELECT o.id FROM users u JOIN users m ON m.id = COALESCE(u.program_of, u.id) JOIN users o ON o.id = u.owner_id
+		WHERE u.id = ? AND u.kind = 'agent' AND m.agent_paused_at IS NULL AND m.disabled_at IS NULL AND o.disabled_at IS NULL`, agentID)
 	if store.NotFound(err) {
 		return noWake, nil
 	}
@@ -443,9 +467,9 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	}
 	if a.Kind != "agent" {
 		// A comment that names the agent is two events, and must not count twice.
-		reason := `e.kind = 'mentioned' AND e.new_value = ?`
+		reason := `e.kind = 'mentioned' AND e.new_value IN ` + oneAgent
 		if e.Kind != "mentioned" {
-			reason = `(e.kind = 'comment.created' OR (e.kind = 'agent.assigned' AND e.new_value = ?))`
+			reason = `(e.kind = 'comment.created' OR (e.kind = 'agent.assigned' AND e.new_value IN ` + oneAgent + `))`
 		}
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM events e JOIN users u ON u.id = e.actor_id
@@ -458,6 +482,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 		}
 		return wake, nil
 	}
+	// All names of an agent count together, or two of them would wake each other without end.
 	for _, limit := range []struct {
 		column, value, since string
 		most                 int
@@ -467,7 +492,7 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 	} {
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(*) FROM events e JOIN users u ON u.id = e.actor_id
-			WHERE e.`+limit.column+` = ? AND e.id > ? AND e.id < ? AND e.kind IN ('agent.assigned', 'mentioned') AND e.new_value = ?
+			WHERE e.`+limit.column+` = ? AND e.id > ? AND e.id < ? AND e.kind IN ('agent.assigned', 'mentioned') AND e.new_value IN `+oneAgent+`
 				AND u.kind = 'agent' AND u.id <> e.new_value`, limit.value, limit.since, before, agentID); err != nil {
 			return noWake, err
 		}
@@ -480,15 +505,16 @@ func (s *Service) mayWake(ctx context.Context, q *store.Q, a Actor, agentID stri
 
 // approved reports whether comments and mentions may wake an agent: always,
 // unless the project asks for approval. Then its owner must have let it start
-// on the issue since it was assigned there.
+// on the issue since it was assigned there, under whatever name.
 func approved(ctx context.Context, q *store.Q, agentID, owner string, e Event) (ok bool, err error) {
 	if e.ProjectID == nil {
 		return true, nil
 	}
 	err = q.Get(ctx, &ok, `SELECT NOT p.agent_approval OR EXISTS (SELECT 1 FROM events e
-			WHERE e.issue_id = ? AND e.kind = 'agent.assigned' AND e.new_value = ? AND e.actor_id = ?
-				AND e.id > COALESCE((SELECT MAX(c.id) FROM events c WHERE c.issue_id = e.issue_id AND c.field = 'assignee_id'), ''))
-		FROM projects p WHERE p.id = ?`, e.IssueID, agentID, owner, *e.ProjectID)
+			WHERE e.issue_id = ? AND e.kind = 'agent.assigned' AND e.new_value IN `+oneAgent+` AND e.actor_id = ?
+				AND e.id > COALESCE((SELECT MAX(c.id) FROM events c WHERE c.issue_id = e.issue_id AND c.field = 'assignee_id'
+					AND NOT (COALESCE(c.old_value, '') IN `+oneAgent+` AND COALESCE(c.new_value, '') IN `+oneAgent+`)), ''))
+		FROM projects p WHERE p.id = ?`, e.IssueID, agentID, owner, agentID, agentID, *e.ProjectID)
 	return ok, err
 }
 

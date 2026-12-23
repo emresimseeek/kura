@@ -42,6 +42,14 @@ type Actor struct {
 	Quiet bool
 	// paused says that the owner of the agent has stopped all its work.
 	paused bool
+	// AgentID and AgentName are the agent that a key belongs to. UserID is that agent too,
+	// or the name below it that the program works under, see Sign. What an agent may do
+	// goes by the key and AgentID.
+	AgentID, AgentName string
+	// ownNames says that the key lets programs work under their own names, and signatures
+	// are those that have worked with this agent.
+	ownNames   bool
+	signatures []signature
 	// handsOver is set for a call that leaves nothing but a handover note, which a
 	// stopped agent may still do.
 	handsOver bool
@@ -169,19 +177,21 @@ type membership struct {
 }
 
 // membership is the caller's place in a workspace. For an agent it is the lower
-// one of its own and its owner's. A limited key makes it limited as well.
+// one of its own and its owner's, and a name below an agent has that of the agent. A
+// limited key makes it limited as well.
 func (s *Service) membership(ctx context.Context, q *store.Q, a Actor, workspaceID string) (membership, error) {
 	if a.UserID == "" {
 		return membership{}, errSignIn
 	}
 	var rows []struct {
 		membership
-		OwnerID     *string `db:"owner_id"`
-		OwnerMember bool    `db:"owner_member"`
+		HasOwner    bool `db:"has_owner"`
+		OwnerMember bool `db:"owner_member"`
 	}
-	if err := q.Select(ctx, &rows, `SELECT wm.role, wm.limited, CASE WHEN u.id = wm.user_id THEN u.owner_id END AS owner_id, u.id <> wm.user_id AS owner_member
-		FROM users u JOIN workspace_members wm ON wm.user_id = u.id OR wm.user_id = u.owner_id
-		WHERE u.id = ? AND wm.workspace_id = ?`, a.UserID, workspaceID); err != nil {
+	if err := q.Select(ctx, &rows, `SELECT wm.role, wm.limited, u.owner_id IS NOT NULL AS has_owner, wm.user_id <> COALESCE(u.program_of, u.id) AS owner_member
+		FROM users u JOIN workspace_members me ON me.user_id = u.id
+		JOIN workspace_members wm ON wm.workspace_id = me.workspace_id AND (wm.user_id = COALESCE(u.program_of, u.id) OR wm.user_id = u.owner_id)
+		WHERE u.id = ? AND me.workspace_id = ?`, a.UserID, workspaceID); err != nil {
 		return membership{}, err
 	}
 	var own, owner *membership
@@ -190,7 +200,7 @@ func (s *Service) membership(ctx context.Context, q *store.Q, a Actor, workspace
 		if r.OwnerMember {
 			owner = &rows[i].membership
 		} else {
-			own, agent = &rows[i].membership, r.OwnerID != nil
+			own, agent = &rows[i].membership, r.HasOwner
 		}
 	}
 	if own == nil || (agent && owner == nil) {
@@ -276,7 +286,8 @@ type projectAccess struct {
 }
 
 // levelSQL is the level of member wm in project p, from 0 to 3. For an agent it
-// is the lower one of its own and its owner's. Where p is null, as for pages of
+// is the lower one of its own and its owner's, and a name below an agent has nothing of its
+// own but that it is there. Where p is null, as for pages of
 // the shared wiki, it is the level there, which is 0 for limited members.
 const levelSQL = `(SELECT MIN(CASE
 	WHEN lm.user_id IS NULL THEN 0
@@ -285,7 +296,7 @@ const levelSQL = `(SELECT MIN(CASE
 	WHEN lm.role = 'viewer' OR lp.role = 'viewer' THEN 1
 	WHEN lp.role = 'lead' THEN 3
 	ELSE 2 END)
-	FROM users la JOIN users lu ON lu.id IN (la.id, la.owner_id)
+	FROM users la JOIN users lu ON lu.id IN (COALESCE(la.program_of, la.id), la.owner_id)
 	LEFT JOIN workspace_members lm ON lm.workspace_id = wm.workspace_id AND lm.user_id = lu.id
 	LEFT JOIN project_members lp ON lp.project_id = p.id AND lp.user_id = lu.id
 	WHERE la.id = wm.user_id)`

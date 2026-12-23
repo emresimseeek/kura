@@ -221,6 +221,9 @@ func (t *toolset) directory() {
 			}
 			out := map[string]any{"id": me.ID, "name": me.Name, "kind": me.Kind, "email": me.Email, "scopes": c.a.Scopes, "workspaces": spaces,
 				"today": today}
+			if c.a.AgentName != "" {
+				out["agent"] = c.a.AgentName
+			}
 			if c.a.Limited {
 				out["limited_to_project_ids"] = c.a.Projects
 			}

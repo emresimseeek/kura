@@ -177,6 +177,12 @@ func (s *Service) UpdateRun(ctx context.Context, a Actor, ref string, in RunInpu
 		if err != nil {
 			return err
 		}
+		// A hook of a program calls here, which knows the key and not the name.
+		if own, err := a.owns(ctx, q, is.AssigneeID); err != nil {
+			return err
+		} else if own && a.Via == "api" {
+			a.UserID = *is.AssigneeID
+		}
 		switch {
 		case a.Kind != "agent":
 			return fail(http.StatusForbidden, "forbidden", "Only the agent that has the issue can say what it does")

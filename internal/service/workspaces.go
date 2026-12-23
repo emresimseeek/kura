@@ -45,6 +45,8 @@ type MemberUser struct {
 	UpdatedAt  int64  `db:"updated_at" json:"updated_at"`
 	// Programs are what the programs call themselves that work with this account.
 	Programs []string `db:"-" json:"programs"`
+	// SuggestedName is offered once, and only while the agent has a name like "Agent".
+	SuggestedName *string `db:"-" json:"suggested_name" doc:"The name of the first program of an agent, when nobody has given the agent a name of its own yet"`
 }
 
 type Member struct {
@@ -216,9 +218,10 @@ func (s *Service) CreateWorkspace(ctx context.Context, a Actor, in WorkspaceInpu
 // workspaceSQL lists the workspaces of a user. An agent has at most the role of
 // its owner, and no access without them.
 const workspaceSQL = `SELECT w.*, CASE WHEN om.role = 'viewer' THEN om.role ELSE wm.role END AS role
-	FROM workspaces w JOIN workspace_members wm ON wm.workspace_id = w.id JOIN users wu ON wu.id = wm.user_id
+	FROM workspaces w JOIN workspace_members me ON me.workspace_id = w.id JOIN users wu ON wu.id = me.user_id
+	JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = COALESCE(wu.program_of, wu.id)
 	LEFT JOIN workspace_members om ON om.workspace_id = w.id AND om.user_id = wu.owner_id
-	WHERE wm.user_id = ? AND (wu.owner_id IS NULL OR om.user_id IS NOT NULL)`
+	WHERE me.user_id = ? AND (wu.owner_id IS NULL OR om.user_id IS NOT NULL)`
 
 func (s *Service) Workspaces(ctx context.Context, a Actor) ([]Workspace, error) {
 	if a.UserID == "" {
@@ -326,10 +329,11 @@ func (s *Service) eraseWorkspace(ctx context.Context, q *store.Q, a Actor, id st
 
 // Members and agents
 
+// memberSQL shows a name below an agent as stopped or disabled when the agent is.
 const memberSQL = `SELECT u.id AS "user.id", u.kind AS "user.kind", u.owner_id AS "user.owner_id", u.program_of AS "user.program_of", u.email AS "user.email", u.name AS "user.name",
-	u.avatar_file_id AS "user.avatar_file_id", u.disabled_at AS "user.disabled_at", u.agent_paused_at AS "user.paused_at",
+	u.avatar_file_id AS "user.avatar_file_id", m.disabled_at AS "user.disabled_at", m.agent_paused_at AS "user.paused_at",
 	u.created_at AS "user.created_at", u.updated_at AS "user.updated_at", wm.role, wm.limited, wm.joined_at
-	FROM workspace_members wm JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ?`
+	FROM workspace_members wm JOIN users u ON u.id = wm.user_id JOIN users m ON m.id = COALESCE(u.program_of, u.id) WHERE wm.workspace_id = ?`
 
 // loadMembers lists the members of a workspace, or one of them, with the
 // projects that limited ones are limited to. It does not check access.
@@ -356,10 +360,10 @@ func loadMembers(ctx context.Context, q *store.Q, workspaceID, userID string) ([
 		projects[r.UserID] = append(projects[r.UserID], r.ProjectID)
 	}
 	for i := range out {
-		out[i].ProjectIDs = orEmpty(projects[out[i].User.ID])
-		out[i].User.Programs = []string{}
+		u := out[i].User
+		out[i].ProjectIDs = orEmpty(projects[firstNonEmpty(deref(u.ProgramOf), u.ID)])
 	}
-	return out, nil
+	return out, loadPrograms(ctx, q, workspaceID, out)
 }
 
 func loadMember(ctx context.Context, q *store.Q, workspaceID, userID string) (Member, error) {
@@ -546,6 +550,9 @@ func (s *Service) UpdateMember(ctx context.Context, a Actor, workspaceID, userID
 		if err != nil {
 			return err
 		}
+		if err := notAName(ctx, q, userID, sameRole); err != nil {
+			return err
+		}
 		mine := before.User.Kind == "agent" && deref(before.User.OwnerID) == a.UserID
 		if workspaceLevel(caller) < canManage && (!mine || in.Limited != nil || in.ProjectIDs != nil) {
 			return errForbidden
@@ -571,6 +578,9 @@ func (s *Service) UpdateMember(ctx context.Context, a Actor, workspaceID, userID
 			return invalid("Projects can be chosen only for limited members")
 		}
 		if err := q.Exec(ctx, `UPDATE workspace_members SET role = ?, limited = ? WHERE workspace_id = ? AND user_id = ?`, role, limited, workspaceID, userID); err != nil {
+			return err
+		}
+		if err := namesFollow(ctx, q, workspaceID, userID); err != nil {
 			return err
 		}
 		if limited && in.ProjectIDs != nil {
@@ -640,8 +650,8 @@ func checkProjects(ctx context.Context, q *store.Q, workspaceID string, projectI
 	return nil
 }
 
-// RemoveMember removes someone and the agents they own. Anyone may leave, and
-// an agent may be removed by its owner.
+// RemoveMember removes someone and the agents they own, and an agent with its names. Anyone
+// may leave, and an agent may be removed by its owner.
 func (s *Service) RemoveMember(ctx context.Context, a Actor, workspaceID, userID string) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		if err := a.Person(); err != nil {
@@ -649,6 +659,9 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, workspaceID, userID
 		}
 		caller, err := s.workspaceRole(ctx, q, a, workspaceID, canRead)
 		if err != nil {
+			return err
+		}
+		if err := lockName(ctx, q, userID); err != nil {
 			return err
 		}
 		if m, err := s.memberForChange(ctx, q, workspaceID, caller, userID, ""); err != nil {
@@ -664,28 +677,14 @@ func (s *Service) RemoveMember(ctx context.Context, a Actor, workspaceID, userID
 // already. What the agents had not finished is free again.
 func (s *Service) dropMember(ctx context.Context, q *store.Q, a Actor, workspaceID, userID string) error {
 	var gone []string
-	if err := q.Select(ctx, &gone, `SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id IN (SELECT id FROM users WHERE id = ? OR owner_id = ?)`,
-		workspaceID, userID, userID); err != nil {
+	if err := q.Select(ctx, &gone, `SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id IN (SELECT id FROM users WHERE ? IN (id, owner_id, program_of))`,
+		workspaceID, userID); err != nil {
 		return err
 	}
-	now := store.Now()
 	for _, id := range gone {
-		// Nobody could stop these any more.
-		if err := q.Exec(ctx, stopTimers+`user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
-			now, now, id, workspaceID); err != nil {
+		if err := s.leave(ctx, q, workspaceID, id); err != nil {
 			return err
 		}
-		for _, query := range []string{
-			`DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`,
-			`DELETE FROM watchers WHERE user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
-			`DELETE FROM watchers WHERE user_id = ? AND page_id IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.workspace_id = ?)`,
-			`DELETE FROM workspace_members WHERE user_id = ? AND workspace_id = ?`,
-		} {
-			if err := q.Exec(ctx, query, id, workspaceID); err != nil {
-				return err
-			}
-		}
-		q.AfterCommit(func() { s.Live.Disconnect(id) })
 	}
 	// After all of them left, so that none of them is told.
 	for _, id := range gone {
@@ -696,7 +695,37 @@ func (s *Service) dropMember(ctx context.Context, q *store.Q, a Actor, workspace
 	if err := s.audit(ctx, q, a, "member.removed", "user", userID, map[string]any{"workspace_id": workspaceID}); err != nil {
 		return err
 	}
-	return s.record(ctx, q, a, Event{WorkspaceID: workspaceID, Kind: "member.deleted", OldValue: &userID})
+	if err := s.record(ctx, q, a, Event{WorkspaceID: workspaceID, Kind: "member.deleted", OldValue: &userID}); err != nil {
+		return err
+	}
+	agent, err := mainAgent(ctx, q, userID)
+	if err != nil || agent == userID {
+		return err
+	}
+	// The program works as the agent itself from now on, everywhere.
+	return s.retireName(ctx, q, a, userID, agent)
+}
+
+// leave takes one account out of a workspace that is locked already.
+func (s *Service) leave(ctx context.Context, q *store.Q, workspaceID, id string) error {
+	now := store.Now()
+	// Nobody could stop these any more.
+	if err := q.Exec(ctx, stopTimers+`user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
+		now, now, id, workspaceID); err != nil {
+		return err
+	}
+	for _, query := range []string{
+		`DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`,
+		`DELETE FROM watchers WHERE user_id = ? AND issue_id IN (SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.workspace_id = ?)`,
+		`DELETE FROM watchers WHERE user_id = ? AND page_id IN (SELECT pg.id FROM pages pg JOIN spaces sp ON sp.id = pg.space_id WHERE sp.workspace_id = ?)`,
+		`DELETE FROM workspace_members WHERE user_id = ? AND workspace_id = ?`,
+	} {
+		if err := q.Exec(ctx, query, id, workspaceID); err != nil {
+			return err
+		}
+	}
+	q.AfterCommit(func() { s.Live.Disconnect(id) })
+	return nil
 }
 
 // CreateAgent adds an agent that belongs to the caller.
@@ -731,8 +760,19 @@ func (s *Service) CreateAgent(ctx context.Context, a Actor, workspaceID, name st
 	return m, err
 }
 
-func (s *Service) RenameAgent(ctx context.Context, a Actor, id, name string) (User, error) {
+// AgentInput changes an agent. One of the two is needed.
+type AgentInput struct {
+	Name     *string `json:"name,omitempty"`
+	KeepName bool    `json:"keep_name,omitempty" doc:"Declines suggested_name, which is not offered again"`
+}
+
+// UpdateAgent renames an agent or the name below it of a program, or keeps the name that it
+// has. Either way nobody is asked about the name again.
+func (s *Service) UpdateAgent(ctx context.Context, a Actor, id string, in AgentInput) (User, error) {
 	var u User
+	if in.Name == nil && !in.KeepName {
+		return u, invalid("Name is required")
+	}
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		if _, err := s.managedUser(ctx, q, a, id); err != nil {
 			return err
@@ -740,13 +780,19 @@ func (s *Service) RenameAgent(ctx context.Context, a Actor, id, name string) (Us
 		if id == "" || id == a.UserID {
 			return errNotFound
 		}
-		name, err := line("Name", name, 1, 80)
-		if err != nil {
-			return err
-		}
 		var before string
 		if err := q.Get(ctx, &before, `SELECT name FROM users WHERE id = ?`, id); err != nil {
 			return err
+		}
+		if err := q.Exec(ctx, `UPDATE agent_programs SET name_declined = TRUE WHERE agent_id = ? AND user_id = ?`, id, id); err != nil {
+			return err
+		}
+		name := before
+		if in.Name != nil {
+			var err error
+			if name, err = line("Name", *in.Name, 1, 80); err != nil {
+				return err
+			}
 		}
 		if err := q.Exec(ctx, `UPDATE users SET name = ?, updated_at = ? WHERE id = ?`, name, store.Now(), id); err != nil {
 			return err

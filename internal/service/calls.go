@@ -59,6 +59,11 @@ func WithCall(ctx context.Context) context.Context {
 	return context.WithValue(ctx, subjectKey{}, &subject{})
 }
 
+// withoutSubject is for what follows from a call and is not what it is about.
+func withoutSubject(ctx context.Context) context.Context {
+	return context.WithValue(ctx, subjectKey{}, (*subject)(nil))
+}
+
 func subjectOf(ctx context.Context) *subject {
 	s, _ := ctx.Value(subjectKey{}).(*subject)
 	return s

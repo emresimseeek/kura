@@ -31,12 +31,13 @@ func (c container) updated() Event {
 }
 
 // moderate checks that the caller may change what authorID added to c: people
-// change their own things, and those who manage the place change everything.
+// change their own things, agents those of all their names, and those who manage the place
+// change everything.
 func (s *Service) moderate(ctx context.Context, q *store.Q, a Actor, c container, authorID *string) error {
-	if deref(authorID) == a.UserID {
-		return nil
+	own, err := a.owns(ctx, q, authorID)
+	if err != nil || own {
+		return err
 	}
-	var err error
 	if c.ProjectID != "" {
 		_, err = s.project(ctx, q, a, c.ProjectID, canManage)
 	} else {
@@ -197,7 +198,9 @@ func (s *Service) UpdateComment(ctx context.Context, a Actor, id string, in Comm
 		var events []Event
 		before, now := cm.Body, store.Now()
 		if in.Body != nil {
-			if deref(cm.AuthorID) != a.UserID {
+			if own, err := a.owns(ctx, q, cm.AuthorID); err != nil {
+				return err
+			} else if !own {
 				return errForbidden
 			}
 			if cm.Body, err = commentBody(*in.Body); err != nil {
@@ -432,7 +435,7 @@ func (s *Service) claimFor(ctx context.Context, q *store.Q, a Actor, workspaceID
 		return nil
 	}
 	var f filter
-	f.add("workspace_id = ? AND uploaded_by = ? AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL", workspaceID, a.UserID)
+	f.add("workspace_id = ? AND uploaded_by IN "+oneAgent+" AND issue_id IS NULL AND page_id IS NULL AND template_id IS NULL AND standard_id IS NULL", workspaceID, a.UserID)
 	f.in("id", ids)
 	return q.Exec(ctx, `UPDATE files SET `+column+` = ? WHERE `+f.String(), append([]any{id}, f.args...)...)
 }
@@ -455,8 +458,12 @@ func (s *Service) file(ctx context.Context, q *store.Q, a Actor, id string, need
 		return f, c, s.fileAccess(ctx, q, a, f, need)
 	}
 	avatar := f.WorkspaceID == nil && need == canRead
-	if !avatar && deref(f.UploadedBy) != a.UserID {
-		return f, c, errNotFound
+	if !avatar {
+		if own, err := a.owns(ctx, q, f.UploadedBy); err != nil {
+			return f, c, err
+		} else if !own {
+			return f, c, errNotFound
+		}
 	}
 	if !a.allows(scopeFor(need)) {
 		return f, c, errForbidden

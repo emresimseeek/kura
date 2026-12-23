@@ -70,7 +70,7 @@ func (s *Service) Filters(ctx context.Context, a Actor, workspaceID string) ([]S
 		return nil, err
 	}
 	var all []SavedFilter
-	if err := q.Select(ctx, &all, `SELECT * FROM saved_filters WHERE workspace_id = ? AND (owner_id = ? OR is_shared) ORDER BY LOWER(name), id`,
+	if err := q.Select(ctx, &all, `SELECT * FROM saved_filters WHERE workspace_id = ? AND (owner_id IN `+oneAgent+` OR is_shared) ORDER BY LOWER(name), id`,
 		workspaceID, a.UserID); err != nil {
 		return nil, err
 	}
@@ -155,7 +155,9 @@ func (s *Service) filterByID(ctx context.Context, q *store.Q, a Actor, id string
 	if err := q.Get(ctx, &f, `SELECT * FROM saved_filters WHERE id = ?`, id); err != nil {
 		return f, none, orNotFound(err)
 	}
-	if f.OwnerID != a.UserID && !f.IsShared {
+	if own, err := a.owns(ctx, q, &f.OwnerID); err != nil {
+		return f, none, err
+	} else if !own && !f.IsShared {
 		return f, none, errNotFound
 	}
 	f.Query = fromJSON[map[string]string](f.QueryRaw)
@@ -170,7 +172,9 @@ func (s *Service) UpdateFilter(ctx context.Context, a Actor, id string, in Filte
 		if f, _, err = s.filterByID(ctx, q, a, id); err != nil {
 			return err
 		}
-		if f.OwnerID != a.UserID {
+		if own, err := a.owns(ctx, q, &f.OwnerID); err != nil {
+			return err
+		} else if !own {
 			return errForbidden
 		}
 		before, wasShared := f, f.IsShared
@@ -205,7 +209,9 @@ func (s *Service) DeleteFilter(ctx context.Context, a Actor, id string) error {
 		if err := a.mayDelete(); err != nil {
 			return err
 		}
-		if f.OwnerID != a.UserID {
+		if own, err := a.owns(ctx, q, &f.OwnerID); err != nil {
+			return err
+		} else if !own {
 			if err := a.permits(got, canManage); err != nil {
 				return err
 			}
