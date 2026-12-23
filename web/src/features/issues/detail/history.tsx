@@ -281,6 +281,7 @@ function whatChanged(field: string, project: ProjectDetail): string | null {
     case "start_date":
     case "due_date":
     case "recurrence":
+    case "recurrence_day":
       return t(`issues.history.what.${field}`);
     default:
       return null;

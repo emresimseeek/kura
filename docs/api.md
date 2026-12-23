@@ -784,7 +784,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   status with the same title, description, type, priority, assignee, reporter, parent,
   estimate, labels and custom fields. Its due date is the next one in the future, and the
   start date keeps its distance, unless it was only set because the work began. A monthly issue for the 31st is due on the last day of a shorter
-  month and on the 31st again after it. The rule moves to the new issue, so reopening the old one
+  month and on the 31st again after it, as long as nobody moves it to another date there. The rule moves to the new issue, so reopening the old one
   creates nothing. Without a date the next one counts from today in the caller's time zone, and for an
   agent in that of its owner. No agent is started for the copy.
 - Assigning an issue to an agent, in any way, sets `queued` and writes `agent.assigned`. If the
@@ -869,7 +869,9 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   the issues, and the owner of an agent that needs approval first, is told once (`issue.planned`),
   agents are asked to start as always, and mentions in the texts tell nobody.
 - `/undo` takes back what the caller changed within the last hour, by up to 20 values of the header `Kura-Change`: status, priority, assignee, sprint, dates,
-  labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. An issue that was closed as a duplicate is open again and repeats again, and keeps the link. A field is skipped with a `reason`: `changed`
+  labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. An issue that was closed as a duplicate is open again and repeats again, and keeps the link. An issue that
+  is finished again has the `resolved_at` that it had, and is in the planned release that it had left. An agent that was stopped, or waited for approval, is
+  so again: not asked to start, and the stop is by the caller, from now on. A field is skipped with a `reason`: `changed`
   again since (`by` says by whom), what it was is `gone`, an agent has `begun`, the next issue of a series is there (`repeated`), or
   `no_access`, which also counts for an archived project. `id` and `key` are empty for an issue that the caller can no longer see. The fields have the
   names of the history, such as `archived_at`. Labels go back one by one, so a skipped field can be in `changed` too. An unknown value is ignored. Transitions, standards and the rules before done are not asked again. An
@@ -934,8 +936,10 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   requests moved at once, `release.taken_over`, how many releases of GitHub from before the connection were taken
   over, and `issue.taken_over`, the same for its issues. They are in `/live`, and neither in the activity nor for webhooks. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
-  or text as stored. Changed descriptions and bodies are named without values. In
-  `comment.created`, `new_value` is the comment ID.
+  or text as stored. Changed descriptions and bodies are named without values. `recurrence_day` is only there: the 31 of a monthly
+  issue in a shorter month, which a move to another date takes away. In
+  `comment.created`, `new_value` is the comment ID, and in `issue.reopened`, `old_value` is the `resolved_at` that the issue had,
+  when one issue was changed.
 
 ## Planning
 

@@ -150,6 +150,9 @@ func (e Event) hookKind() (kind string, fields []string) {
 				return "issue.status", nil
 			case "assignee_id":
 				return "issue.assigned", nil
+			case recurrenceDay:
+				// It goes with another field, and nobody else can read it.
+				return "", nil
 			}
 			return e.Kind, []string{e.Field}
 		}
