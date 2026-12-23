@@ -391,7 +391,10 @@ function StatusLine({ page, draft, editable }: StatusLineProps) {
           <>
             <PageByline page={page} />
             {page.state === "draft" && (
-              <span className="flex h-5 shrink-0 items-center rounded-md border px-1.5 text-foreground">
+              <span
+                data-slot="badge"
+                className="flex h-5 shrink-0 items-center rounded-md border px-1.5 text-foreground"
+              >
                 {t("wiki.state.draft")}
               </span>
             )}
