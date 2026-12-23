@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Bell, BellOff, History } from "lucide-react";
+import { Bell, BellOff, BookUp, History } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Page, PageNode } from "@/api/types";
 import { usePages, useWatchPage } from "@/api/wiki";
@@ -54,7 +54,9 @@ export function PageBar({ page, treeButton, onHistory, onPublish, publishing }: 
           </IconButton>
           {page.deleted_at === null && <PageActions page={page} current size="icon-sm" />}
           {onPublish && (
-            <Button className="ml-2" pending={publishing} onClick={onPublish}>
+            // Narrow, the title needs that room more.
+            <Button className="@xl:ml-2" pending={publishing} onClick={onPublish}>
+              <BookUp aria-hidden="true" className="bar-icon" />
               {t("wiki.page.publish")}
             </Button>
           )}

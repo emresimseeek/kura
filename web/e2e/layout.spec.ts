@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { drawn, findOffEdges } from "./edges";
+import { drawn, findOffEdges, findOffFrame } from "./edges";
 import { slug } from "./env";
 import { forms, look } from "./look";
 import { expect, loaded, test } from "./test";
@@ -230,6 +230,28 @@ function roomBehindTitle(title: HTMLElement): number {
   return place.getBoundingClientRect().width - text.getBoundingClientRect().width;
 }
 
+/** The buttons and links of the top bar that show neither an icon nor text, by their names. */
+function findBlank(bar: HTMLElement): string[] {
+  const visible = (element: Element) =>
+    element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const hasSize = ({ width, height }: DOMRect) => width >= 4 && height >= 4;
+  function shows(node: Node): boolean {
+    if (node instanceof Text) {
+      const text = document.createRange();
+      text.selectNodeContents(node);
+      return hasSize(text.getBoundingClientRect());
+    }
+    // What only screen readers get is in a box of 1 px.
+    if (!(node instanceof Element) || !visible(node) || !hasSize(node.getBoundingClientRect())) {
+      return false;
+    }
+    return node.matches("svg, img") || [...node.childNodes].some(shows);
+  }
+  return [...bar.querySelectorAll("button, a")]
+    .filter((element) => visible(element) && !shows(element))
+    .map((element) => element.getAttribute("aria-label") ?? element.textContent ?? "");
+}
+
 /** How wide the time of a timer would be with each digit alone, such as 77:77:77. */
 function widthsOfDigits(time: HTMLElement): number[] {
   return Array.from("0123456789", (digit) => {
@@ -270,7 +292,35 @@ async function besideTimer(page: Page, issue: { id: string; key: string }, local
   });
 }
 
-/** Every screen with a button beside its title: what it is called in English and in Turkish. */
+/** A workspace with an account of GitHub, so that its projects can connect a repository. */
+const withAccount = (page: Page) =>
+  page.route("**/api/v1/workspaces/*/git-accounts", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: "account",
+          workspace_id: "workspace",
+          kind: "token",
+          name: "tarnwick-goods",
+          state: "ok",
+          state_at: now,
+          expires_at: null,
+          messages: false,
+          last_message_at: null,
+          repo_count: 0,
+          url: null,
+          install_url: null,
+          created_by: null,
+          created_at: now,
+        },
+      ],
+    }),
+  );
+
+/**
+ * The screens with a button in the top bar whose title there is their h1, and what the button is called
+ * in English and in Turkish. A page of the wiki is below. An issue and an API key have only icon buttons.
+ */
 const withButton = {
   "administration and account": [
     ["/settings/api-keys", "Create API key", "API key oluştur"],
@@ -289,6 +339,7 @@ const withButton = {
   "projects and inbox": [
     [`/settings/w/${slug}/p/KEY/fields`, "Add field", "Alan ekle"],
     [`/settings/w/${slug}/p/KEY/releases`, "Open releases", "Release'leri aç"],
+    [`/settings/w/${slug}/p/KEY/code`, "Connect repository", "Repository bağla"],
     [`/w/${slug}/inbox`, "Actions for the inbox", "Gelen kutusu işlemleri"],
     [`/w/${slug}/projects`, "New project", "Yeni proje"],
     [`/w/${slug}/p/KEY/sprints`, "Create sprint", "Sprint oluştur"],
@@ -304,6 +355,7 @@ for (const [area, screens] of Object.entries(withButton)) {
       await api.post(`/projects/${project.id}/sprints`, { name: "Sprint one" });
       await api.post(`/projects/${project.id}/releases`, { name: "v1.0.0" });
       await besideTimer(page, await api.createIssue(project, "Order cups"), locale);
+      await withAccount(page);
       const bar = page.getByRole("banner");
       const heading = bar.getByRole("heading", { level: 1 });
       for (const [address, en, tr] of screens) {
@@ -323,11 +375,73 @@ for (const [area, screens] of Object.entries(withButton)) {
           await expect
             .poll(() => heading.evaluate(roomBehindTitle), `${address} at ${width}`)
             .toBeGreaterThanOrEqual(8);
+          expect(await bar.evaluate(findBlank), `${address} at ${width}`).toEqual([]);
           await expect.poll(() => page.evaluate(findOffEdges), address).toEqual([]);
         }
       }
     });
   }
+}
+
+for (const [locale, name] of [
+  ["en", "Publish"],
+  ["tr", "Yayımla"],
+] as const) {
+  test(`a draft page beside a running timer on a phone, ${locale}`, { tag: "@layout" }, async ({
+    page,
+    api,
+  }) => {
+    const project = await api.createProject();
+    const draft = await api.post<{ id: string }>(`/spaces/${project.space_id}/pages`, {
+      title: "How cups are ordered",
+      state: "draft",
+    });
+    await besideTimer(page, await api.createIssue(project, "Order cups"), locale);
+    // The server answers the button when the test says so.
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await page.route(`**/api/v1/pages/${draft.id}`, async (route) => {
+      if (route.request().method() === "PATCH") await answered;
+      await route.continue();
+    });
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(`/w/${slug}/p/${project.key}/wiki/${draft.id}`);
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    const bar = page.getByRole("banner");
+    await expect(bar.getByRole("timer")).toHaveText("99:59:59");
+    const publish = bar.getByRole("button", { name, exact: true });
+    await expect(publish).toBeVisible();
+    await loaded(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const title = bar.getByRole("listitem").filter({ hasText: "How cups are ordered" });
+    // The title may be cut, because it stands right below as the heading, but its start shows.
+    const check = async (width: number) => {
+      const size = { width, height: 812 };
+      await page.setViewportSize(size);
+      await page.evaluate(drawn, size);
+      expect(await bar.evaluate(findBlank), `at ${width}`).toEqual([]);
+      const start = await title.evaluate((title) => title.clientWidth);
+      expect(start, `the title at ${width}`).toBeGreaterThanOrEqual(16);
+      const past = await bar.evaluate((bar) => bar.scrollWidth - bar.clientWidth);
+      expect(past, `past the edge at ${width}`).toBeLessThanOrEqual(0);
+      const off = async () => [
+        ...(await page.evaluate(findOffFrame)),
+        ...(await page.evaluate(findOffEdges)),
+      ];
+      await expect.poll(off, `at ${width}`).toEqual([]);
+    };
+    for (const width of [375, 360]) await check(width);
+
+    const place = await publish.boundingBox();
+    await publish.click();
+    await expect(publish).toBeDisabled();
+    await check(360);
+    expect(await publish.boundingBox(), "it stays in place while it waits").toEqual(place);
+    answer();
+    await expect(publish).toHaveCount(0);
+  });
 }
 
 test("no time on a timer takes more room on a phone than 99:59:59", { tag: "@layout" }, async ({
