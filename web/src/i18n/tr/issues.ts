@@ -182,6 +182,8 @@ export const issues: Translation<typeof english> = {
   "agent.stop": "Durdur",
   "agent.stoppedBy": "{name} durdurdu, {time}. Agent bunu Kura'yı bir sonraki çağırışında öğrenir.",
   "agent.stoppedLeft": "{name} durdurdu, {time}. Devir notu bıraktı.",
+  "agent.pausedByYou": "Tüm işleri durduruldu. Çalışması için yeniden izin vermen gerekiyor.",
+  "agent.pausedBy": "Tüm işleri durduruldu. Çalışması için {owner} yeniden izin vermeli.",
   "needs.group.question": "Sorular",
   "needs.group.approval": "Onaylar",
   "needs.group.idle": "Boşta kalan agent'lar",

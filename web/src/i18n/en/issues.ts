@@ -182,6 +182,8 @@ export const issues = {
   "agent.stop": "Stop",
   "agent.stoppedBy": "Stopped by {name}, {time}. The agent hears of it at its next call to Kura.",
   "agent.stoppedLeft": "Stopped by {name}, {time}. It left a handover.",
+  "agent.pausedByYou": "All its work is stopped until you let it work again.",
+  "agent.pausedBy": "All its work is stopped until {owner} lets it work again.",
   "needs.group.question": "Questions",
   "needs.group.approval": "Approvals",
   "needs.group.idle": "Idle agents",

@@ -379,8 +379,8 @@ and leave a handover note with `handover` of `update_task` and nothing else.
 - Nothing wakes a stopped agent, no comment and no mention. `agent.stopped` tells a webhook of it, for a program that can
   end the session.
 - The issue stays with the agent. "Start again" asks it to go on, and "Take back" makes the issue free. Only people can do that, and
-  only the owner of an agent can stop all its work and let it work again. Another agent that wants to take or finish the issue is refused with
-  `held`: its own work goes on.
+  only the owner of an agent can stop all its work and let it work again. Until then its issues say so and offer only "Take back".
+  Another agent that wants to take or finish the issue is refused with `held`: its own work goes on.
 - An agent that works with the key of a person is not stopped by this, because Kura sees that person.
 
 Kura only sees calls. It cannot look into a program on your computer, wake it without a webhook, or

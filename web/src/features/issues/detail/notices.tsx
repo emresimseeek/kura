@@ -1,12 +1,15 @@
+import { Link } from "@tanstack/react-router";
 import { Archive, Bot, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useAccount } from "@/api/account";
 import { useRestoreIssue, useUpdateIssue } from "@/api/issues";
 import { useMembers } from "@/api/members";
 import { canWriteProject } from "@/api/projects";
-import type { IssueDetail, ProjectDetail } from "@/api/types";
+import type { AgentState, IssueDetail, ProjectDetail } from "@/api/types";
 import { useMinute } from "@/components/relative-time";
+import { Blank, Line, Loading } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
+import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatClockTime, formatRelative } from "@/lib/format";
 import { formatElapsed } from "../duration";
@@ -14,6 +17,12 @@ import type { Lookup } from "../lookup";
 import { AgentActions } from "./agent-actions";
 import { OpenPlan } from "./plan";
 import { OpenQuestion, OpenQuestionSkeleton } from "./question";
+
+const noticeClass = "flex flex-wrap items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2";
+/** The icon stands on the first line of the text. */
+const noticeTextClass =
+  "flex min-w-0 flex-1 basis-50 items-start gap-2 [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0";
+const noticeButtonsClass = "ms-auto flex gap-2 empty:hidden";
 
 interface NoticeProps {
   icon: ReactNode;
@@ -24,16 +33,12 @@ interface NoticeProps {
 
 function Notice({ icon, text, children }: NoticeProps) {
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/50 px-3 py-2"
-    >
-      {/* The icon stands on the first line of the text. */}
-      <div className="flex min-w-0 flex-1 basis-50 items-start gap-2 [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0">
+    <div role="status" className={noticeClass}>
+      <div className={noticeTextClass}>
         {icon}
         <div className="min-w-0 flex-1">{text}</div>
       </div>
-      {children && <div className="ms-auto flex gap-2 empty:hidden">{children}</div>}
+      {children && <div className={noticeButtonsClass}>{children}</div>}
     </div>
   );
 }
@@ -92,10 +97,46 @@ export function Notices({ issue, project, lookup, complete }: NoticesProps) {
         )
       ) : issue.agent_state === "waiting" && !complete ? (
         <OpenQuestionSkeleton />
+      ) : !complete && saysMore(issue.agent_state) ? (
+        <AgentNoticeSkeleton state={issue.agent_state} writable={writable} />
       ) : (
         issue.agent_state && <AgentNotice issue={issue} lookup={lookup} writable={writable} />
       )}
     </>
+  );
+}
+
+/** Since when an agent works, what it says and who stopped it is not in a list. */
+const saysMore = (state: AgentState | null) =>
+  state === "working" || state === "quiet" || state === "stopped";
+
+/** As high as the usual notice, with a second line for the words of the agent or of the stop. */
+function AgentNoticeSkeleton({ state, writable }: { state: AgentState | null; writable: boolean }) {
+  const labels =
+    state === "working"
+      ? [t("issues.agent.stop")]
+      : [t("issues.agent.again"), t("issues.agent.takeBack")];
+  return (
+    <Loading className={noticeClass}>
+      <div className={noticeTextClass}>
+        <Bot aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <Line width="70%" />
+          <Line width="45%" />
+        </div>
+      </div>
+      {writable && (
+        <div className={noticeButtonsClass}>
+          {labels.map((label) => (
+            <Blank key={label}>
+              <Button variant="outline" size="sm">
+                {label}
+              </Button>
+            </Blank>
+          ))}
+        </div>
+      )}
+    </Loading>
   );
 }
 
@@ -104,6 +145,7 @@ function AgentNotice({
   lookup,
   writable,
 }: Omit<NoticesProps, "project" | "complete"> & { writable: boolean }) {
+  const { slug } = useWorkspace();
   const account = useAccount();
   const members = useMembers(lookup.workspaceId).data;
   const agent = members?.find((member) => member.user.id === issue.assignee_id)?.user;
@@ -111,6 +153,7 @@ function AgentNotice({
   const name = agent?.name ?? t("common.agent");
   const isOwner = agent?.owner_id === account.id;
   const owner = lookup.user(agent?.owner_id ?? null)?.name ?? t("common.unknownUser");
+  const paused = state === "stopped" && Boolean(agent?.paused_at);
   useMinute();
   if (!state) return null;
 
@@ -153,11 +196,21 @@ function AgentNotice({
               </time>
             </p>
           )}
+          {paused && (
+            <p>{isOwner ? t("issues.agent.pausedByYou") : t("issues.agent.pausedBy", { owner })}</p>
+          )}
         </>
       }
     >
+      {paused && isOwner && (
+        <Button asChild variant="outline" size="sm">
+          <Link to="/settings/w/$slug/agents" params={{ slug }}>
+            {t("settings.agents.open")}
+          </Link>
+        </Button>
+      )}
       {(state === "needs_approval" ? isOwner : writable) && (
-        <AgentActions issueId={issue.id} state={state} />
+        <AgentActions issueId={issue.id} state={state} paused={paused} />
       )}
     </Notice>
   );
