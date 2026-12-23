@@ -148,6 +148,10 @@ func (a Actor) permits(got, need level) error {
 	return nil
 }
 
+// mayKeep checks that the caller may write things of its own, such as what it watches,
+// where reading is enough otherwise.
+func (a Actor) mayKeep() error { return a.permits(canWrite, canWrite) }
+
 // usable is the level that the caller can use with the key at hand.
 func (a Actor) usable(got level) level {
 	if a.KeyID == "" {

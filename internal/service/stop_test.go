@@ -283,6 +283,7 @@ func TestPausedAgent(t *testing.T) {
 		is, stopped := e.issue("One", IssueInput{}), e.issue("Two", IssueInput{})
 		must(e.ClaimIssue(ctx, bot, stopped.ID, ClaimInput{}))(t)
 		e.stop(stopped.Issue, e.owner)
+		working := bot
 		bot.paused = true // As its key says from now on.
 
 		note := IssueInput{Handover: &HandoverInput{Done: "Half"}}
@@ -292,6 +293,23 @@ func TestPausedAgent(t *testing.T) {
 		e.refused(skip(e.UpdateIssue(ctx, bot, is.ID, note)), "stopped")
 		must(e.UpdateIssue(ctx, bot, stopped.ID, note))(t)
 		must(e.Issue(ctx, bot, is.ID))(t)
+		// What only it sees counts as well.
+		own := must(e.CreateFilter(ctx, working, e.ws.ID, FilterInput{Name: ptr("Mine"), Query: &map[string]string{}}))(t)
+		page := must(e.CreatePage(ctx, e.owner, e.space(e.p.ID), NewPageInput{Title: "Page"}))(t)
+		for what, err := range map[string]error{
+			"watching an issue": e.SetWatching(ctx, bot, is.ID, "", true),
+			"watching a page":   e.SetWatching(ctx, bot, "", page.ID, true),
+			"a new filter":      skip(e.CreateFilter(ctx, bot, e.ws.ID, FilterInput{Name: ptr("More"), Query: &map[string]string{}})),
+			"a filter":          skip(e.UpdateFilter(ctx, bot, own.ID, FilterInput{Name: ptr("Other")})),
+			"a pin":             e.PinFilter(ctx, bot, own.ID, PinInput{}),
+		} {
+			if codeOf(err) != "stopped" {
+				t.Errorf("%s is answered with %v", what, err)
+			}
+		}
+		if got := must(e.Filters(ctx, bot, e.ws.ID))(t); len(got) != 1 {
+			t.Errorf("it sees %d filters", len(got))
+		}
 	})
 }
 

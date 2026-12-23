@@ -567,8 +567,8 @@ func (s *Service) SetWatching(ctx context.Context, a Actor, issueID, pageID stri
 		if err != nil {
 			return err
 		}
-		if !a.allows(ScopeWrite) {
-			return errForbidden
+		if err := a.mayKeep(); err != nil {
+			return err
 		}
 		if on {
 			return s.watch(ctx, q, a.UserID, c.IssueID, c.PageID)
