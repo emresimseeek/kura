@@ -174,7 +174,9 @@ A file without any of these four is an avatar when `workspace_id` is null too.
 Otherwise it waits for the text it was uploaded for, and is removed after 24 hours.
 
 `events` is append-only and ordered. It feeds the activity list, notifications,
-burndown and velocity, so reports need no separate counters.
+burndown and velocity, so reports need no separate counters. A partial
+index holds the changes of `waits_for_person` by project, because the look for silent
+agents asks for the last ones again for every issue.
 
 ## Repositories
 

@@ -6,6 +6,11 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Looking for silent agents no longer keeps others from saving. On SQLite, in a workspace with some 100,000 entries in its history and many silent
+  agents, changes could fail with an error for minutes.
+
 ## [1.8.0] - 2026-12-23
 
 ### Added

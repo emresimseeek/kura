@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -229,6 +230,84 @@ func TestQuietAgent(t *testing.T) {
 		e.ok(e.MarkQuietAgents(ctx, time.Now()))
 		if got := e.state(is.ID); got != agentWorking {
 			t.Errorf("without a limit the agent is %s", got)
+		}
+	})
+}
+
+// Every look for silent agents asks this for each of their issues, in a transaction in which
+// nobody else can save on SQLite. So it must not read the history of the whole workspace.
+func TestSilentHasAnIndex(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		explain := "EXPLAIN QUERY PLAN "
+		if e.DB.Dialect == store.Postgres {
+			explain = "EXPLAIN "
+			// It chooses by what is in the table: here much that belongs to no issue.
+			e.sql(`INSERT INTO events (id, workspace_id, project_id, via, kind, created_at)
+				SELECT 'e' || n, ?, ?, 'web', 'page.updated', n FROM generate_series(1, 5000) n`, e.ws.ID, e.p.ID)
+			e.sql(`ANALYZE events`)
+		}
+		f := silent(agentWorking, 1, store.Now())
+		f.add("i.id = ?", "x")
+		query := explain + `SELECT 1 FROM issues i JOIN projects p ON p.id = i.project_id WHERE ` + f.String()
+		var plan string
+		if e.DB.Dialect == store.Postgres {
+			var lines []string
+			e.ok(e.DB.Q().Select(t.Context(), &lines, query, f.args...))
+			plan = strings.Join(lines, "\n")
+		} else {
+			var steps []struct {
+				ID      int    `db:"id"`
+				Parent  int    `db:"parent"`
+				NotUsed int    `db:"notused"`
+				Detail  string `db:"detail"`
+			}
+			e.ok(e.DB.Q().Select(t.Context(), &steps, query, f.args...))
+			plan = fmt.Sprint(steps)
+		}
+		if !strings.Contains(plan, "events_waiting") || strings.Contains(plan, "events_workspace") {
+			t.Errorf("the plan: %s", plan)
+		}
+	})
+}
+
+// Taking the mark from a status gives time to the agents of its project only, whichever
+// of their names has the issue.
+func TestSilentInAnotherProject(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		token, _ := e.newKey(e.agent(e.owner, "Bot").UserID)
+		first, second := e.as(token, "alpha"), e.as(token, "beta")
+		if first.UserID == second.UserID {
+			t.Fatal("both programs have one name")
+		}
+		atlas := e.project("Atlas", "ATL")
+		work := map[string][]string{}
+		for _, p := range []string{e.p.ID, atlas.ID} {
+			for _, a := range []Actor{first, second} {
+				is := must(e.CreateIssue(ctx, e.owner, p, IssueInput{Title: ptr("Work")}))(t)
+				must(e.ClaimIssue(ctx, a, is.ID, ClaimInput{}))(t)
+				work[p] = append(work[p], is.ID)
+			}
+		}
+		e.sql(`UPDATE issues SET agent_seen_at = 1`)
+		for _, waits := range []bool{true, false} {
+			must(e.UpdateStatus(ctx, e.owner, atlas.status("In Review"), StatusInput{WaitsForPerson: &waits}))(t)
+		}
+		states := func() string {
+			var out []string
+			for _, id := range slices.Concat(work[e.p.ID], work[atlas.ID]) {
+				out = append(out, e.state(id))
+			}
+			return strings.Join(out, " ")
+		}
+		now := time.Now()
+		e.ok(e.MarkQuietAgents(ctx, now.Add(30*time.Minute)))
+		if got := states(); got != "quiet quiet working working" {
+			t.Errorf("half an hour later the agents are %s", got)
+		}
+		e.ok(e.MarkQuietAgents(ctx, now.Add(2*time.Hour)))
+		if got := states(); got != "quiet quiet quiet quiet" {
+			t.Errorf("two hours later the agents are %s", got)
 		}
 	})
 }
