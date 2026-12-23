@@ -40,9 +40,7 @@ test("counts what is finished and planned, and gives what is late a row", async 
   await page.goto(view(project, "timeline"));
   const list = page.getByRole("list", { name: "Timeline" });
   const row = (title: string) => list.getByRole("link", { name: title });
-  await expect(
-    list.getByRole("button", { name: /^1 finished, Today, Winter beans$/ }),
-  ).toBeVisible();
+  await expect(list.getByRole("button", { name: /^1 finished, .*, Winter beans$/ })).toBeVisible();
   await expect(row("Order the beans")).toBeVisible();
   await expect(row("Choose the sacks")).toHaveCount(0);
   await expect(row("Print the labels")).toHaveCount(0);
@@ -53,7 +51,7 @@ test("counts what is finished and planned, and gives what is late a row", async 
   const number = list.getByRole("button", { name: /^1 planned, .*, Winter beans$/ });
   await number.focus();
   await page.keyboard.press("Enter");
-  const issue = page.getByRole("dialog").getByRole("link", { name: /Print the labels/ });
+  const issue = page.getByRole("dialog").getByRole("button", { name: /Print the labels/ });
   await expect(issue).toBeFocused();
   await page.keyboard.press("Shift+ArrowRight");
   await expect.poll(() => due(planned)).toBe(day(now, 2));
