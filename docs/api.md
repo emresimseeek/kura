@@ -83,6 +83,7 @@ session is over.
 | Reminders to come | 200 for each person |
 | Handover note | 2,000 characters for each of its parts |
 | Text for agents | 4,000 characters |
+| Tokens of runs | 64 KiB and 50 runs in a request; 20 models and 200 sessions for a run |
 | MCP batch | 50 messages |
 | Password | 10 to 512 bytes |
 | Project key | `[A-Z][A-Z0-9]{1,9}`; upper-cased by the server, made from the name when empty |
@@ -765,7 +766,7 @@ Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: stri
 AgentRun = {id, issue_id, agent_id, program: string, started_at, last_seen_at: time|null, ended_at,
   result: null|"done"|"review"|"given_back"|"taken_back"|"stopped"|"replaced", line: string, line_at: time|null, url: string, usage: RunUsage|null}
 RunUsage = {tokens: number, input: number, cache_write: number, cache_read: number, output: number, shared: number,
-  lines: {model: string, helper: boolean, input: number, cache_write: number, cache_read: number, output: number}[]}
+  lines: UsageLine[]}
 IssueTemplate = {id, project_id, name, title, description, type_id, priority: "none"|"low"|"medium"|"high"|"urgent", assignee_id, estimate,
   label_ids: string[], fields: {[field_id]: value}, sub_issues: string[], left_out: LeftOut[], is_default: boolean, created_by, created_at, updated_at}
 LeftOut = {field: "type"|"assignee"|"label"|"field", name}
@@ -960,6 +961,49 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   in any way and with the subtasks that go along, or its project is archived, running timers on
   it are stopped at that moment, whoever started them, and their time is kept. Restoring does not
   start them again.
+
+### Tokens of runs
+
+What an agent used for an issue, as its program counted it. **The numbers come from the record of the program and never from
+the agent**, so no tool of `/mcp` takes them. A run without numbers has `usage: null`: nothing is known of it, and that is not the
+same as nothing used.
+
+| Method and path | Body | Answer |
+|---|---|---|
+| PUT `/usage` | `{session, runs: {id, lines: UsageLine[]}[]}` | `{saved: number, refused: string[]}` |
+| GET `/projects/{id}/usage` | | UsageReport |
+| GET `/workspaces/{id}/usage` | | UsageReport |
+
+```ts
+UsageLine = {model: string, helper: boolean, input: number, cache_write: number, cache_read: number, output: number}
+UsageReport = {runs: number, reported: number, weeks: {start: date, runs: number, reported: number, input: number, cache_write: number, cache_read: number, output: number}[],
+  models: UsageShare[], agents: UsageShare[], epics?: UsageShare[], projects?: UsageShare[]}
+UsageShare = {id: string|null, name, runs: number, reported: number, input: number, cache_write: number, cache_read: number, output: number}
+```
+
+- The four numbers are tokens and exclude each other: new `input`, what was written to the cache (`cache_write`), what was read
+  from it (`cache_read`), and `output` with what the model thought. `helper` marks what helpers of the agent used. `tokens` of a run is
+  the sum without `cache_read`, which is often ten times as much as the rest.
+- **A program finds its run in the answers of the tools.** Where a task is that of the caller, its answer has the field `run: {id, ended: boolean}`
+  first: `get_task`, `claim_task`, `update_task` and every other tool that answers with one changed task. `update_tasks` has `tasks: {run, key}[]` with those
+  tasks among the changed ones that have a run. It is the newest run of the task, and only there when it is of this key and this name.
+  `ended` is true once the work is over, also in the answer to the change that ended it. The same words deeper in an answer, or in a text, mean nothing.
+- PUT `/usage` takes the sums so far of one session: `session` is a SHA-256 in hex of the program and its session, and each run is in it
+  once. For every number Kura keeps the larger one of the old and the new, so a report that comes twice, or after a later one, changes
+  nothing. Several sessions of one run are added up. Send no text, no path and no name of a folder.
+- It needs the key of an agent with the scope `write`, else 403 `forbidden`, and works also while the agent is stopped. **A key reports only runs that began with it**,
+  in projects that it reaches, until 30 days after they ended. All others are in `refused`, and nothing says why: somebody else's, unknown ones, those too old
+  and those with more than 20 models or 200 sessions. The rest is saved.
+- At most 64 KiB, 50 runs, 20 models for a run, 80 characters for a model and 10,000,000,000 for a number, otherwise 413 or 422 `invalid`, and
+  nothing is saved. It is no event, tells nobody and wakes nobody; the live message `issue.usage` lets an open issue show it.
+- Whoever has a key can send wrong numbers for its own runs. They inform and decide nothing: no limit, no stop and no rule reads them.
+- `shared` in `usage` is the number of issues that the sessions of the run worked on. With more than one, the tokens are split by the issue that
+  the session was on at the time. That is right in the sum and near in the parts.
+- The reports cover the last 12 weeks, as Flow does, by the week in which a run began, and leave out issues in the trash. `reported` is how
+  many of the `runs` have numbers, and the tokens are the sum of those only. So `reported: 0` says that nothing is known, whatever the numbers beside it.
+  `models`, `agents` and `epics` or `projects` each split the same sum, the most tokens first and those without numbers last. In `models` a run
+  counts once for each of its models, and one without numbers is missing. The epic is the one that an issue has now, an `id` of `null` stands for issues without one and for agents
+  that were deleted. For a workspace only projects count that the caller can read. Whoever can read an issue can read what it used; public pages never show it.
 
 ## Comments, files, history
 
@@ -1512,7 +1556,7 @@ holds. For other kinds, or many issues at once, it refetches what it shows. It r
 growing delay and refetches everything after reconnecting.
 
 `kind` is an event kind, or one that is not in the history: `issue.moved` (new place),
-`label.updated`, `filter.updated`, `template.updated`, `issue_template.updated`, `git.updated` (a GitHub account, or with `project_id` a
+`issue.usage` (an agent's program told what a run used), `label.updated`, `filter.updated`, `template.updated`, `issue_template.updated`, `git.updated` (a GitHub account, or with `project_id` a
 connected repository) and `notification`, which only its
 receiver gets. IDs that do not apply are left out, and clients accept kinds they do not know.
 Access is checked for each message. The connection closes when the session ends or access is
@@ -1869,8 +1913,8 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
   `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
 - `link_page_to_task` takes the link away with `unlink`.
-- `claim_task` answers `{task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
-  `include`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
+- `claim_task` answers `{run?, task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
+  `include` but `run`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - Pages in answers, also those of `search`, have `confirmed: {by?, at, changed}` when a person confirmed them, and `replaced_by: {id, title}` when
   another page took their place, or `{}` when the caller cannot read that one. The `pages` of a task have only `replaced_by`. `get_page` then begins with a `note`
@@ -1892,7 +1936,7 @@ follow the rules of this document and call the same services. `task_id` takes an
   `labels`, or the name of a custom field, which is set through `custom_fields`. `missing` is
   `[{kind: "section"|"field"|"custom_field"|"done", name, count?, change?}]`. The kind `done` comes only with `done_unmet`, for
   a rule before done.
-- `update_tasks` answers `{changed, failed?: [{task, code, detail, missing?, next?}], taken_from?}`. `next` comes with `done_unmet`
+- `update_tasks` answers `{tasks?: {run, key}[], changed, failed?: [{task, code, detail, missing?, next?}], taken_from?}`. `next` comes with `done_unmet`
   and says what to do.
 - A refusal is a tool error that tells how to repair it, with the guidance of each section:
 
@@ -1931,6 +1975,7 @@ What has no tool, and why:
 | Saving, renaming and deleting issue templates | People decide what others start from. `create_task` uses them, and a key can use the API |
 | Undo | It is for the last change in the browser. A tool can set the value itself |
 | Runs, the address of a session | People look at them. A program that starts agents can use the API |
+| What runs used | Programs count tokens, and a model that is asked for them makes a number up. A program sends them with PUT `/usage` |
 | What a project does by itself: finishing a parent, archiving, starting the next sprint | Settings of the project, so they need manage |
 | Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in `get_release` and `get_task` |
 | `/projects/{id}/code`, what was merged since the last release | `get_release` has it as soon as the next release is planned. Before that a key can use the API |

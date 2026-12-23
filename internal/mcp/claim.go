@@ -9,10 +9,12 @@ import (
 
 // claimed is a task that the caller took.
 type claimed struct {
-	Rules       *rules `json:"for_agents,omitempty"`
-	Held        *held  `json:"already_held,omitempty"`
-	LinkingCode string `json:"linking_code,omitempty"`
-	Task        any    `json:"task"`
+	// Run comes first here, and not in Task, see ownRun.
+	Run         *service.OwnRun `json:"run,omitempty"`
+	Rules       *rules          `json:"for_agents,omitempty"`
+	Held        *held           `json:"already_held,omitempty"`
+	LinkingCode string          `json:"linking_code,omitempty"`
+	Task        any             `json:"task"`
 }
 
 type held struct {
@@ -77,6 +79,8 @@ func (t *toolset) claiming() {
 				return nil, err
 			}
 			task, err := c.detail(ctx, got.Issue, included)
-			return claimed{rulesOf(p.AgentText), heldView(got.AlreadyHeld), linking, task}, err
+			run := task.Run
+			task.Run = nil
+			return claimed{run, rulesOf(p.AgentText), heldView(got.AlreadyHeld), linking, task}, err
 		})
 }

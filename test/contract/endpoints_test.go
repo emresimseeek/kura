@@ -226,6 +226,12 @@ var endpoints = []endpoint{
 	{method: "PATCH", path: "/time/{id}", area: project, level: write, answer: "TimeEntry"},
 	{method: "DELETE", path: "/time/{id}", area: project, level: write},
 
+	// Tokens of runs. An agent that has no run gets it back in refused.
+	{method: "PUT", path: "/usage", area: account, answer: "{saved: int, refused: id[]}", keys: true,
+		except: except(forbidden, outsider, viewer, member, lead, wsAdmin, owner, admin, limitedHere, limitedThere, readKey, noDeleteKey, hereKey, otherKey, adminKey)},
+	{method: "GET", path: "/projects/{id}/usage", area: project, answer: "UsageReport"},
+	{method: "GET", path: "/workspaces/{id}/usage", area: workspace, answer: "UsageReport"},
+
 	// Comments, files, history
 	{method: "GET", path: "/issues/{issue}/comments", area: project, answer: "Comment[]"},
 	{method: "GET", path: "/pages/{id}/comments", area: project, answer: "Comment[]"},

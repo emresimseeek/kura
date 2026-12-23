@@ -49,6 +49,8 @@ type taskRef struct {
 }
 
 type taskDetail struct {
+	// Run comes first, see ownRun.
+	Run *service.OwnRun `json:"run,omitempty"`
 	task
 	Description  string         `json:"description"`
 	Reporter     string         `json:"reporter,omitempty"`
@@ -219,6 +221,8 @@ func (c *call) one(ctx context.Context, is service.Issue) (task, error) {
 
 // saved is the answer to a write. Next tells what to do about what is missing.
 type saved struct {
+	// Run comes first, see ownRun.
+	Run *service.OwnRun `json:"run,omitempty"`
 	task
 	// TakenFrom is who had the task until this change.
 	TakenFrom string `json:"taken_from,omitempty"`
@@ -258,6 +262,18 @@ func (c *call) similar(ctx context.Context, p service.Project, made service.NewI
 	return out
 }
 
+// ownRun is the run of the caller on a task. Programs keep a record of what their tools
+// answered, and the reader of that record finds in it to which run the tokens belong. It
+// looks for the field run of the answer itself and nowhere deeper, so its place and form
+// must stay. docs/api.md, "Tokens of runs", describes them.
+func (c *call) ownRun(ctx context.Context, issueID string) (*service.OwnRun, error) {
+	all, err := c.s.OwnRuns(ctx, c.a, []string{issueID})
+	if run, ok := all[issueID]; ok && err == nil {
+		return &run, nil
+	}
+	return nil, err
+}
+
 func (c *call) saved(ctx context.Context, is service.Issue, releaseIDs []string) (saved, error) {
 	v, err := c.one(ctx, is)
 	if err != nil {
@@ -266,7 +282,8 @@ func (c *call) saved(ctx context.Context, is service.Issue, releaseIDs []string)
 	if v.Releases, err = c.releaseNames(ctx, is.ProjectID, releaseIDs); err != nil {
 		return saved{}, err
 	}
-	return saved{task: v, Next: nextStep(v)}, nil
+	run, err := c.ownRun(ctx, is.ID)
+	return saved{Run: run, task: v, Next: nextStep(v)}, err
 }
 
 func (c *call) releaseNames(ctx context.Context, projectID string, ids []string) ([]string, error) {
@@ -298,24 +315,27 @@ func (c *call) relations(ctx context.Context, links []service.IssueLink) ([]rela
 	return out, nil
 }
 
-func (c *call) detail(ctx context.Context, d service.IssueDetail, include []string) (any, error) {
+func (c *call) detail(ctx context.Context, d service.IssueDetail, include []string) (out taskDetail, err error) {
 	v, err := c.one(ctx, d.Issue)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	p, err := c.projectByID(ctx, d.ProjectID)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	people, err := c.people(ctx, p.WorkspaceID)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	if v.Releases, err = c.releaseNames(ctx, d.ProjectID, d.ReleaseIDs); err != nil {
-		return nil, err
+		return out, err
 	}
-	out := taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
+	out = taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
 		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil, d.Outside)}
+	if out.Run, err = c.ownRun(ctx, d.ID); err != nil {
+		return out, err
+	}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}
@@ -323,14 +343,14 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	if asked != nil && asked.Kind == kindPlan {
 		// What was answered before the plan is still of use.
 		if asked, err = c.s.LastQuestion(ctx, d.Issue); err != nil {
-			return nil, err
+			return out, err
 		}
 	}
 	if asked != nil {
 		out.Question = questionView(people, *asked)
 	}
 	if out.Plan, err = c.planOf(ctx, people, d); err != nil {
-		return nil, err
+		return out, err
 	}
 	if d.Stop != nil {
 		out.Stopped = &stopped{people[deref(d.Stop.By)], at(d.Stop.At), "The work on this task was stopped. Do not go on. Leave a handover with update_task and nothing else, then end."}
@@ -339,10 +359,10 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		out.Parent = &taskRef{d.Parent.ID, d.Parent.Key, d.Parent.Title}
 	}
 	if out.Children, err = c.view(ctx, d.Children); err != nil {
-		return nil, err
+		return out, err
 	}
 	if out.Relations, err = c.relations(ctx, d.Links); err != nil {
-		return nil, err
+		return out, err
 	}
 	for _, pg := range d.Pages {
 		out.Pages = append(out.Pages, pageRef{ID: pg.ID, Title: pg.Title, ReplacedBy: replacementView(pg.ReplacedBy)})
@@ -356,7 +376,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 	if len(d.Fields) > 0 {
 		full, err := c.fullProject(ctx, d.ProjectID)
 		if err != nil {
-			return nil, err
+			return out, err
 		}
 		out.Fields = map[string]any{}
 		for _, f := range full.Fields {
@@ -552,7 +572,11 @@ func (c *call) doing(ctx context.Context, ref TaskRef, line string) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"key": d.Key, "doing": run.Line}, nil
+	return struct {
+		Run   service.OwnRun `json:"run"`
+		Key   string         `json:"key"`
+		Doing string         `json:"doing"`
+	}{service.OwnRun{ID: run.ID}, d.Key, run.Line}, nil
 }
 
 func (c *call) set(ctx context.Context, ref TaskRef, f taskFields) (any, error) {
@@ -796,7 +820,13 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 		// Next says what to do about a task that cannot be finished yet.
 		Next string `json:"next,omitempty"`
 	}
+	// ran is a task that the caller works on, see ownRun.
+	type ran struct {
+		Run service.OwnRun `json:"run"`
+		Key string         `json:"key"`
+	}
 	out := struct {
+		Tasks   []ran     `json:"tasks,omitempty"`
 		Changed int       `json:"changed"`
 		Failed  []failure `json:"failed,omitempty"`
 		// TakenFrom has who had a task until this change, by its key.
@@ -804,6 +834,8 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 	}{}
 	var projects []service.Project
 	ids, names := map[string][]string{}, map[string]string{}
+	// changed are the IDs in the order of refs.
+	var changed []string
 	for _, ref := range refs {
 		d, p, err := c.task(ctx, TaskRef{ref, workspace})
 		if err != nil {
@@ -818,6 +850,9 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 			projects = append(projects, p)
 		}
 		ids[p.ID] = append(ids[p.ID], d.ID)
+		if names[d.ID] == "" {
+			changed = append(changed, d.ID)
+		}
 		names[d.ID] = d.Key
 	}
 	// Names that are wrong in one project are found before anything changes.
@@ -852,6 +887,16 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 				one.Next = nextBeforeDone("update_tasks", f.Missing)
 			}
 			out.Failed = append(out.Failed, one)
+			changed = slices.DeleteFunc(changed, func(id string) bool { return id == f.ID })
+		}
+	}
+	runs, err := c.s.OwnRuns(ctx, c.a, changed)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range changed {
+		if run, ok := runs[id]; ok {
+			out.Tasks = append(out.Tasks, ran{run, names[id]})
 		}
 	}
 	return out, nil

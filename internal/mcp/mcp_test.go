@@ -376,6 +376,46 @@ func TestUpdateTasks(t *testing.T) {
 
 // A new task without the dates its project requires gets a request for them,
 // and the project says so before.
+// Whoever reads the record of a program finds the run in the field run, first in each answer.
+func TestRunInAnswers(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		m := must(w.CreateAgent(t.Context(), w.owner, w.ws, "Bot"))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: m.User.ID})
+		person := connect(t, w.Service, w.owner, service.APIKeyInput{})
+		var run string
+		for _, tt := range []struct {
+			what, tool string
+			args       map[string]any
+			want       string // RUN stands for the ID
+		}{
+			{"before", "get_task", map[string]any{"task_id": "NOVA-2"}, `{"id":`},
+			{"claimed", "claim_task", map[string]any{"task_id": "NOVA-2"}, `{"run":{"id":"RUN","ended":false},`},
+			{"read", "get_task", map[string]any{"task_id": "NOVA-2"}, `{"run":{"id":"RUN","ended":false},"id":`},
+			{"read with more", "get_task", map[string]any{"task_id": "NOVA-2", "include": []string{"comments"}}, `{"run":{"id":"RUN","ended":false},"id":`},
+			{"told", "update_task", map[string]any{"task_id": "NOVA-2", "doing": "Reading"}, `{"run":{"id":"RUN","ended":false},"key":"NOVA-2","doing":"Reading"}`},
+			{"changed", "update_task", map[string]any{"task_id": "NOVA-2", "title": "Two"}, `{"run":{"id":"RUN","ended":false},"id":`},
+			{"several", "update_tasks", map[string]any{"task_ids": []string{"NOVA-1", "NOVA-2", "NOVA-9"}, "priority": "low"},
+				`{"tasks":[{"run":{"id":"RUN","ended":false},"key":"NOVA-2"}],"changed":2,"failed":`},
+			{"finished", "update_task_status", map[string]any{"task_id": "NOVA-2", "status": "Done"}, `{"run":{"id":"RUN","ended":true},"id":`},
+		} {
+			res := must(c.CallTool(t.Context(), &sdk.CallToolParams{Name: tt.tool, Arguments: tt.args}))(t)
+			text := res.Content[0].(*sdk.TextContent).Text
+			if run == "" && tt.tool == "claim_task" {
+				run = must(w.Runs(t.Context(), w.owner, "NOVA-2"))(t)[0].ID
+			}
+			if want := strings.ReplaceAll(tt.want, "RUN", run); !strings.HasPrefix(text, want) {
+				t.Errorf("%s: %.200s, want %s", tt.what, text, want)
+			}
+			if n := strings.Count(text, `"run":`); n > 1 {
+				t.Errorf("%s: the run is named %d times", tt.what, n)
+			}
+		}
+		if text, ok := person.call("get_task", map[string]any{"task_id": "NOVA-2"}); !ok || strings.Contains(text, `\"run\":`) {
+			t.Errorf("a person is answered %s", text)
+		}
+	})
+}
+
 func TestRequiredDates(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
 		ctx, on := t.Context(), true

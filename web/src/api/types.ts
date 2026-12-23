@@ -911,6 +911,8 @@ export interface UsageWeek extends Tokens {
   /** Its first day. */
   start: string;
   runs: number;
+  /** How many of them the tokens are from. With none nothing is known. */
+  reported: number;
 }
 
 export interface UsageShare extends Tokens {
@@ -918,6 +920,8 @@ export interface UsageShare extends Tokens {
   id: string | null;
   name: string;
   runs: number;
+  /** How many of them the tokens are from. With none nothing is known. */
+  reported: number;
 }
 
 export interface AgentStop {

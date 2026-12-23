@@ -165,7 +165,11 @@ func (s *Service) Runs(ctx context.Context, a Actor, ref string) ([]AgentRun, er
 	if err != nil {
 		return nil, err
 	}
-	return selectRuns(ctx, q, `WHERE issue_id = ? ORDER BY id DESC LIMIT 50`, is.ID)
+	runs, err := selectRuns(ctx, q, `WHERE issue_id = ? ORDER BY id DESC LIMIT 50`, is.ID)
+	if err != nil {
+		return nil, err
+	}
+	return runs, withUsage(ctx, q, runs)
 }
 
 // UpdateRun lets the agent that has an issue say what it does now, and its program where

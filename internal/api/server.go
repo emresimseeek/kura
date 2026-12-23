@@ -69,6 +69,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	registerIssueTemplates(r)
 	registerReminders(r)
 	registerFlow(r)
+	registerUsage(r)
 	registerWiki(r)
 	registerPageState(r)
 	registerPlanning(r)

@@ -103,10 +103,7 @@ func (s *Service) Flow(ctx context.Context, a Actor, projectID string) (Flow, er
 	if err != nil {
 		return Flow{}, err
 	}
-	r := flowReport{project: projectID, zone: zone}
-	for n, week := flowWeeks-1, weekOf(s.clock().In(zone), first); n >= 0; n-- {
-		r.weeks = append(r.weeks, week.AddDate(0, 0, -7*n).Format(time.DateOnly))
-	}
+	r := flowReport{project: projectID, zone: zone, weeks: lastWeeks(s.clock().In(zone), first)}
 	since, err := startOf(r.weeks[0], zone)
 	if err != nil {
 		return Flow{}, err

@@ -428,6 +428,16 @@ var cases = map[string]func(x *env) request{
 		path, _ := x.question(x.t)
 		return request{path: path + "/run", body: obj{"line": "Writing the tests"}, watch: path + "/runs"}
 	},
+	"PUT /usage": func(x *env) request {
+		path, run := x.run(x.t)
+		return request{path: "/usage", body: usageOf(run, 1200), watch: path + "/runs"}
+	},
+	"GET /projects/{id}/usage": func(x *env) request {
+		_, run := x.run(x.t)
+		x.callers[agentKey].must(x.t, "PUT", "/usage", usageOf(run, 1200))
+		return get(x.projectPath() + "/usage")
+	},
+	"GET /workspaces/{id}/usage": func(x *env) request { return get(x.wsPath() + "/usage") },
 	"POST /projects/{id}/issues/plan": func(x *env) request {
 		return request{path: x.projectPath() + "/issues/plan", body: obj{"issue": obj{"title": "Import " + letters(6)},
 			"plan": []obj{{"ref": "api", "title": "The API"}, {"title": "The page", "blocked_by": []string{"api"}}}}}
@@ -799,6 +809,19 @@ func (w *world) question(t *testing.T) (issuePath, id string) {
 	agent := w.callers[agentKey]
 	agent.must(t, "POST", issuePath+"/claim", nil)
 	return issuePath, str(agent.object(t, "POST", issuePath+"/questions", whichOne, "Question"), "id")
+}
+
+// run is one of the agent, on an issue that it has just taken.
+func (w *world) run(t *testing.T) (issuePath, id string) {
+	t.Helper()
+	issuePath, _ = w.question(t)
+	return issuePath, str(w.admin.list(t, issuePath+"/runs", "AgentRun[]")[0], "id")
+}
+
+// usageOf is what a program says about a run.
+func usageOf(run string, output int) obj {
+	return obj{"session": strings.Repeat("0a", 32), "runs": []obj{{"id": run, "lines": []obj{
+		{"model": "model-1", "helper": false, "input": 300, "cache_write": 40, "cache_read": 9000, "output": output}}}}}
 }
 
 // plan is one of the agent that waits for a person.

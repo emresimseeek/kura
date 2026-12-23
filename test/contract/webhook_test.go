@@ -302,3 +302,26 @@ func TestAgentRun(t *testing.T) {
 	person.send(t, "PATCH", path+"/run", obj{"line": "Mine"}).refused(t, 403, "forbidden")
 	same(t, "the run of the issue", person.getIssue(t, path[len("/issues/"):])["run"].(obj)["id"], run["id"])
 }
+
+// TestTokensOfRun covers what the program of an agent reports and what people see of it.
+func TestTokensOfRun(t *testing.T) {
+	t.Parallel()
+	w := getWorld(t)
+	agent, person := w.callers[agentKey], w.callers[member]
+	path, run := w.run(t)
+	runs := func() obj { return person.list(t, path+"/runs", "AgentRun[]")[0] }
+	same(t, "before a report", runs()["usage"], nil)
+	const answer = "{saved: int, refused: id[]}"
+	for _, output := range []int{1200, 1200, 700} {
+		same(t, "saved", num(agent.object(t, "PUT", "/usage", usageOf(run, output), answer), "saved"), 1)
+	}
+	usage := runs()["usage"].(obj)
+	same(t, "the tokens", []int64{num(usage, "tokens"), num(usage, "cache_read"), num(usage, "output"), num(usage, "shared")}, []int64{1540, 9000, 1200, 1})
+	weak := w.callers[weakAgent].object(t, "PUT", "/usage", usageOf(run, 9999), answer)
+	same(t, "refused for another agent", weak["refused"], []any{run})
+	wrong := usageOf(run, 1)
+	wrong["session"] = "what I typed"
+	agent.send(t, "PUT", "/usage", wrong).refused(t, 422, "invalid")
+	wrong["session"] = strings.Repeat("a", 70_000)
+	agent.send(t, "PUT", "/usage", wrong).refused(t, 413, "too_large")
+}
