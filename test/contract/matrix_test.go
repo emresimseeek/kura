@@ -1,7 +1,9 @@
 package contract
 
 import (
+	"archive/zip"
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -666,6 +668,20 @@ var cases = map[string]func(x *env) request{
 	"POST /workspaces/{id}/import": func(x *env) request {
 		return request{path: x.wsPath() + "/import", body: upload{name: "issues.csv", mimeType: "text/csv",
 			content: []byte("title\nImported issue\n"), fields: map[string]string{"project_id": str(x.proj, "id")}}, watch: x.projectPath()}
+	},
+	"POST /spaces/{id}/import": func(x *env) request {
+		space := "/spaces/" + str(x.proj, "space_id")
+		var out bytes.Buffer
+		z := zip.NewWriter(&out)
+		page, err := z.Create("Imported.md")
+		if err == nil {
+			_, err = page.Write([]byte("[Gone](gone.md)"))
+		}
+		if err := errors.Join(err, z.Close()); err != nil {
+			x.t.Fatal(err)
+		}
+		return request{path: space + "/import", body: upload{name: "docs.zip", mimeType: "application/zip", content: out.Bytes(), fields: map[string]string{"new_page": "Docs"}},
+			watch: space + "/pages"}
 	},
 
 	"GET /admin/overview": func(x *env) request { return get("/admin/overview") },

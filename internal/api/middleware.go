@@ -208,6 +208,8 @@ func (srv *Server) authenticated(next http.Handler) http.Handler {
 			limit = srv.s.Cfg.MaxUploadBytes + 1<<20
 			if strings.HasPrefix(r.URL.Path, prefix+"/workspaces/") && strings.HasSuffix(r.URL.Path, "/import") {
 				limit = maxImportRequest
+			} else if strings.HasPrefix(r.URL.Path, prefix+"/spaces/") && strings.HasSuffix(r.URL.Path, "/import") {
+				limit = maxWikiZipRequest
 			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)

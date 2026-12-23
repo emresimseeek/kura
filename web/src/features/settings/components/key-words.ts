@@ -217,6 +217,7 @@ const paths: Record<string, Words> = {
   "GET /spaces/{id}/pages": ["read", "wiki"],
   "POST /spaces/{id}/pages": ["create", "item", "page"],
   "GET /spaces/{id}/export": ["export", "wiki"],
+  "POST /spaces/{id}/import": ["import", "data"],
   "GET /pages/{id}": ["read", "item", "page"],
   "PATCH /pages/{id}": ["change", "item", "page"],
   "DELETE /pages/{id}": ["delete", "item", "page"],

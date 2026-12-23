@@ -3,12 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"strings"
 
+	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/service"
 )
 
@@ -23,42 +23,79 @@ func (r *router) send(w http.ResponseWriter, d service.Download, disposition str
 
 var errImportTooLarge = &service.Error{Status: http.StatusRequestEntityTooLarge, Code: "too_large", Message: "The file is too large"}
 
-// maxImportRequest leaves room for the other fields and the form itself.
-const maxImportRequest = service.MaxImportBytes + 1<<20
+// The limits of the requests leave room for the other fields and the form itself.
+const (
+	maxImportRequest  = service.MaxImportBytes + 1<<20
+	maxWikiZipRequest = service.MaxWikiZip + 1<<20
+)
 
-// importInput reads the multipart form of an import. It calls turn before the
-// file goes into memory.
-func importInput(req *http.Request, turn func() error) (service.ImportInput, error) {
-	in := service.ImportInput{}
-	fail := func(err error) (service.ImportInput, error) {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			return in, errImportTooLarge
-		}
-		return in, &service.Error{Status: http.StatusUnprocessableEntity, Code: "invalid", Message: "Send a multipart form with a file field"}
+// importForm is the multipart form of an import. Its file is on the disk of the server until
+// the form is closed.
+type importForm struct {
+	file   *files.Held
+	fields map[string]string
+}
+
+func (f importForm) close() {
+	if f.file != nil {
+		_ = f.file.Close()
 	}
-	if req.ContentLength > maxImportRequest {
-		return in, errImportTooLarge
+}
+
+// readImport reads the form of an import, whose file can have so many bytes. Close it, also
+// after an error.
+func readImport(req *http.Request, store *files.Store, limit int64) (importForm, error) {
+	const maxFields, maxField = 10, 10_000
+	out := importForm{fields: map[string]string{}}
+	if req.ContentLength > limit+1<<20 {
+		return out, errImportTooLarge
 	}
-	if err := req.ParseMultipartForm(1 << 20); err != nil {
-		return fail(err)
-	}
-	defer func() { _ = req.MultipartForm.RemoveAll() }()
-	file, header, err := req.FormFile("file")
+	form, err := req.MultipartReader()
 	if err != nil {
-		return fail(err)
+		return out, badUpload(err)
 	}
-	defer file.Close()
-	if header.Size > service.MaxImportBytes {
-		return in, errImportTooLarge
+	for {
+		part, err := form.NextPart()
+		if err == io.EOF && out.file != nil {
+			return out, nil
+		}
+		if err != nil {
+			return out, badUpload(err)
+		}
+		from := &sender{Reader: part}
+		if part.FormName() == "file" && out.file == nil {
+			if out.file, err = store.Hold(from); err != nil && from.err == nil {
+				return out, err
+			}
+		} else if len(out.fields) < maxFields {
+			var value []byte
+			value, _ = io.ReadAll(io.LimitReader(from, maxField))
+			out.fields[part.FormName()] = string(value)
+		}
+		if from.err != nil {
+			return out, badUpload(from.err)
+		}
+		if out.file != nil && out.file.Size > limit {
+			return out, errImportTooLarge
+		}
+	}
+}
+
+// importInput reads an import into memory. It calls turn before the file goes there.
+func importInput(req *http.Request, store *files.Store, turn func() error) (service.ImportInput, error) {
+	in := service.ImportInput{}
+	form, err := readImport(req, store, service.MaxImportBytes)
+	defer func() { form.close() }()
+	if err != nil {
+		return in, err
 	}
 	if err := turn(); err != nil {
 		return in, err
 	}
-	if in.Data, err = io.ReadAll(file); err != nil {
-		return fail(err)
+	if in.Data, err = io.ReadAll(io.NewSectionReader(form.file, 0, form.file.Size)); err != nil {
+		return in, err
 	}
-	in.ProjectID, in.Key = req.FormValue("project_id"), strings.TrimSpace(req.FormValue("key"))
+	in.ProjectID, in.Key = form.fields["project_id"], strings.TrimSpace(form.fields["key"])
 	return in, nil
 }
 
@@ -85,6 +122,29 @@ func registerTransfer(r *router) {
 		r.send(w, d, "attachment")
 		return nil
 	})
+	raw(r, "POST", "/spaces/{id}/import", "Import Markdown files into a wiki", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
+		// Refused before the body is read.
+		if err := r.s.MayImportPages(req.Context(), a, req.PathValue("id")); err != nil {
+			return err
+		}
+		form, err := readImport(req, r.s.Files, service.MaxWikiZip)
+		defer func() { form.close() }()
+		if err != nil {
+			return err
+		}
+		over, err := r.s.ImportTurn(req.Context())
+		defer func() { over() }()
+		if err != nil {
+			return err
+		}
+		res, err := r.s.ImportPages(req.Context(), a, req.PathValue("id"), service.WikiImportInput{
+			ParentID: form.fields["parent_id"], NewPage: form.fields["new_page"], DryRun: form.fields["dry_run"] == "true", File: form.file, Size: form.file.Size})
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(res)
+	})
 	raw(r, "POST", "/workspaces/{id}/import", "Import a project or issues", func(w http.ResponseWriter, req *http.Request, a service.Actor) error {
 		// Refused before the body is read.
 		if err := r.s.MayImport(req.Context(), a, req.PathValue("id")); err != nil {
@@ -92,7 +152,7 @@ func registerTransfer(r *router) {
 		}
 		done := func() {}
 		defer func() { done() }()
-		in, err := importInput(req, func() (err error) {
+		in, err := importInput(req, r.s.Files, func() (err error) {
 			done, err = r.s.ImportTurn(req.Context())
 			return err
 		})

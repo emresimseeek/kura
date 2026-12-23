@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/emresimseeek/kura/internal/files"
 	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/service"
 )
@@ -93,7 +94,7 @@ func TestImportTurn(t *testing.T) {
 	r := httptest.NewRequestWithContext(t.Context(), "POST", "/import", &body)
 	r.Header.Set("Content-Type", form.FormDataContentType())
 	refused := errors.New("no turn")
-	if in, err := importInput(r, func() error { return refused }); !errors.Is(err, refused) || in.Data != nil {
+	if in, err := importInput(r, files.New(t.TempDir()), func() error { return refused }); !errors.Is(err, refused) || in.Data != nil {
 		t.Errorf("without a turn %d bytes were read: %v", len(in.Data), err)
 	}
 

@@ -141,6 +141,33 @@ func (s *Store) save(ctx context.Context, r io.Reader, limit int64, want string)
 	return blob, nil
 }
 
+// Held is a file that is only needed for a while. Closing removes it.
+type Held struct {
+	*os.File
+	Size int64
+}
+
+func (h *Held) Close() error {
+	return errors.Join(h.File.Close(), os.Remove(h.Name()))
+}
+
+// Hold keeps what is received beside the blobs, for what has to be read in any order.
+func (s *Store) Hold(r io.Reader) (*Held, error) {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create store: %w", err)
+	}
+	f, err := os.CreateTemp(s.dir, tempPrefix+"*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp file: %w", err)
+	}
+	h := &Held{File: f}
+	if h.Size, err = io.Copy(f, r); err != nil {
+		_ = h.Close()
+		return nil, fmt.Errorf("write file: %w", err)
+	}
+	return h, nil
+}
+
 // Open opens the blob with the given hash for reading. ctx must stay alive
 // until it is closed.
 func (s *Store) Open(ctx context.Context, sha string) (Content, error) {

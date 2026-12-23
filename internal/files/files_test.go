@@ -97,6 +97,29 @@ func TestSave(t *testing.T) {
 	}
 }
 
+func TestHold(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "store")
+	s := New(dir)
+	h, err := s.Hold(strings.NewReader("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := make([]byte, 2)
+	if _, err := h.ReadAt(part, 3); err != nil || string(part) != "lo" || h.Size != 5 {
+		t.Errorf("%q of %d bytes, %v", part, h.Size, err)
+	}
+	if err := h.Close(); err != nil {
+		t.Error(err)
+	}
+	broken := errors.New("broken")
+	if _, err := s.Hold(io.MultiReader(strings.NewReader("ab"), iotest.ErrReader(broken))); !errors.Is(err, broken) {
+		t.Errorf("err = %v", err)
+	}
+	if n := countFiles(t, dir); n != 0 {
+		t.Errorf("%d files are left", n)
+	}
+}
+
 func TestInvalidHash(t *testing.T) {
 	s := New(t.TempDir())
 	for _, sha := range []string{"", "abc", strings.Repeat("A", 64), strings.Repeat("g", 64), "../" + strings.Repeat("a", 61), strings.Repeat("a", 65)} {

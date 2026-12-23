@@ -78,6 +78,7 @@ session is over.
 | JSON request | 2 MiB as sent, otherwise 413 |
 | Options of a select field | 500 |
 | Import | A file of 64 MiB, 100,000 records, and 1,000 each of statuses, types, fields and standards; CSV 5,000 rows of 1,000 columns |
+| Import of Markdown | A ZIP of 256 MiB with 10,000 entries, 5,000 pages and 64 MiB of text; 1 GiB unpacked, each file up to `max_upload_bytes` |
 | Issue templates | 50 in a project, with 50 issues below each; titles, descriptions and field values of all together 1,000,000 bytes |
 | Reminders to come | 200 for each person |
 | Handover note | 2,000 characters for each of its parts |
@@ -1526,6 +1527,7 @@ the client tries again after its longest delay.
 |---|---|
 | GET `/projects/{id}/export?format=csv\|json\|markdown` | file; `markdown` is a ZIP of the wiki |
 | POST `/workspaces/{id}/import` | multipart `file` (Kura JSON, or CSV with `project_id`); `{project_id, created: number, incomplete: number, failed: [{row?, id?, detail}]}` |
+| POST `/spaces/{id}/import` | multipart `file` (ZIP of Markdown files), `parent_id`, `new_page`, `dry_run`; WikiImport |
 | GET `/calendar/{token}.ics` | calendar feed, no session |
 | GET `/public/projects/{id}` | PublicProject, no session |
 | GET `/public/projects/{id}/issues?limit=&offset=` | `{items: PublicIssue[], total}`, no session |
@@ -1535,6 +1537,8 @@ the client tries again after its longest delay.
 PublicProject = {id, key, name, description, icon, statuses: Status[], types: IssueType[], labels: Label[]}
 PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: "none"|"low"|"medium"|"high"|"urgent", start_date, due_date,
   label_ids: string[], child_count, child_done_count, created_at, updated_at, resolved_at}
+WikiImport = {pages: {path, parent: string|null, title, icon, state: "draft"|"published", archived: boolean, page_id: id|null}[], files: int, page_id: id|null,
+  missing: {path, target}[], missing_count: int, left_out: {path, reason: "unused"|"hidden"|"too_large"|"not_text"|"name"|"encoding"|"deep"|"twice"|"link"|"encrypted"|"broken"}[], left_out_count: int, wiki_links: int, settings: int, confirmed: int}
 ```
 
 - Public answers never contain people, comments, history, time, custom fields, links, files,
@@ -1579,8 +1583,27 @@ PublicIssue = {id, key, number, type_id, parent_id, status_id, title, priority: 
 - The Markdown ZIP has `Title.md` for each page, the pages below it in a folder `Title/`, the
   files of the pages under `_files/`, and relative links between them. Archived pages are in the
   folder `_archived/`, in a tree of their own: one whose parent is not archived is at its top.
-- An import is one multipart request with a file of at most 64 MiB, whatever `max_upload_bytes` is.
-  Who can write nowhere in the workspace is refused before the file is read. Imports run one after
+  The comment of the ZIP is `kura-wiki 1`, and the entries stand in the order of the pages. What the name and the place of a file cannot say is in a
+  block on top of its text, between two lines `---`, with only those of these that are needed: `title`, `icon`, `state: "draft"`, `parent` (the path of a page
+  in the other tree), `replaced_by` (a path too), `files` (the paths of those that the text does not use), and `confirmed` with `confirmed_by`, the day and the person, when
+  the page is unchanged since. Every value is JSON, except the bare day. Links to what is not in the ZIP have their full address.
+- An import of Markdown makes a page of each `.md` and `.markdown` in a ZIP, all or none, and needs write access to the wiki. `parent_id` is the page
+  below which they come, `new_page` the title of a page that is made to hold them. With `dry_run=true` the answer is the same, but nothing is
+  stored and every `page_id` is null. Send the file again to import it.
+  - The pages in a folder are below the page with the name of the folder beside it (`Guides.md` and `Guides/`), otherwise below the `README.md` or `index.md` in it,
+    otherwise below an empty page made for it. One folder around everything is taken off. The order is by name, `2` before `10`.
+  - The title is `title` in the block on top, otherwise a heading of level 1 with which the text begins, which is then taken out of it, otherwise the name of the file. Of the
+    block `title`, `icon` and `state` are read; `settings` counts the pages that lose something else in it.
+  - Relative links and pictures lead to the new pages and files, with what is behind `#`. They are found without regard to case when there is no exact name, and a link without
+    `.md` finds the page too. Code stays as it is. A link that leads nowhere stays too and is in `missing`. `[[Page]]` stays text and is counted in `wiki_links`.
+  - Files are taken when a page uses them, and each page gets its own. SVG pictures are attached, but not shown. The rest is in `left_out` with the reason: `unused`; `hidden`, once for a
+    folder with a dot in front; `too_large`, also a text above 500,000 bytes; `not_text`, not UTF-8; `name`, a path that leads out of the ZIP; `encoding`, a name that is not
+    UTF-8; `deep`, more than 20 levels or 2,500 bytes; `twice`; `link`; `encrypted`; `broken`.
+  - In a ZIP with the comment of an export the order of the entries counts, headings stay where they are, and everything in the block counts. Only `confirmed` does not, because nobody
+    confirmed the page here: it counts the pages that say so. Packed again without the comment it is a ZIP like any other.
+  - `missing` and `left_out` name at most 1,000 each, and the counts are of all.
+- An import into a workspace is one multipart request with a file of at most 64 MiB, whatever `max_upload_bytes` is.
+  Who can write nowhere in the workspace, or not in the wiki, is refused before the file is read. Imports and dry runs go one after
   another.
 - CSV header: `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
   labels separated by commas. Only `title` is required, `key` is ignored except to match

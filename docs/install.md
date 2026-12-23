@@ -110,7 +110,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/kura.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/kura.example.com/privkey.pem;
 
-    client_max_body_size 70m;   # above KURA_MAX_UPLOAD_MB and the 64 MB of an import
+    client_max_body_size 260m;   # above KURA_MAX_UPLOAD_MB and the 256 MB of an import
 
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -720,6 +720,7 @@ Import under Settings, Workspace, Import and export:
 
 - **Kura JSON** always makes a new project. Issue numbers, dates and visibility
   are kept, so a public project stays public. If the key is taken, choose another.
+- **Markdown** adds pages to a wiki, see below.
 - **CSV** adds issues to an existing project. The columns are
   `key,title,description,type,status,priority,assignee_email,parent_key,sprint,estimate,start_date,due_date,labels`,
   with labels separated by commas. Only `title` is required; `key` serves to
@@ -731,8 +732,25 @@ them, import as an owner or administrator of the workspace: anybody can write
 such a file, so for everyone else the names stay as text, marked as imported.
 Add the people to the workspace first. An import notifies nobody and starts no
 agent. The file may have up to 64 MB, whatever the upload limit is. Where [standards](standards.md) are on, incomplete
-issues and pages keep their status and are marked and counted. Markdown cannot be imported. Cells that a spreadsheet
+issues and pages keep their status and are marked and counted. Cells that a spreadsheet
 would run as a formula get a leading apostrophe, which importing removes.
+
+### Markdown
+
+A ZIP of Markdown files becomes pages of a wiki, under the same settings or with the button of an empty wiki. Before
+anything is made, Kura shows the tree of pages, the links that lead nowhere and the files that are left out.
+
+- Folders become pages with the pages in them below. The text of a folder is that of `Guides.md` beside `Guides/`, or of the
+  `README.md` or `index.md` in it.
+- The title is `title` in the block of settings on top (front matter), the first heading of level 1, or the name of the file.
+- Links between the files and pictures work afterwards. SVG pictures are attached, but not shown.
+- The Markdown export of a wiki comes back with its tree, order, icons, drafts, archived pages, attached files and "Replaced by". Upload the ZIP
+  as it is: packed again it is a ZIP like any other. Labels, comments, versions and confirmations are not in it or do not count here; the JSON
+  export of a project keeps the first three.
+- All pages belong to whoever imports. Nobody is notified, and no agent or webhook starts.
+
+The ZIP may have up to 256 MB with 10,000 files, 5,000 pages and 64 MB of text, and 1 GB unpacked. A single file may be as large as an upload.
+While it is read it lies in the data folder, which needs that much room for it, and a proxy in front of Kura has to let a request of that size through.
 
 ## Calendar feed
 

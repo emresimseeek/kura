@@ -73,7 +73,8 @@ func Links(md string) []Link {
 
 // Retarget changes the targets of links. change gets each with its address and returns
 // the new target, or false for one that stays. A new target is taken as it is, so its
-// spaces and brackets have to be percent-encoded.
+// spaces and brackets have to be percent-encoded. It then needs no < and > around it, and
+// they are dropped, because Parse does not know links with them.
 func Retarget(md string, change func(l Link, address string) (string, bool)) string {
 	var out strings.Builder
 	at := 0
@@ -81,8 +82,12 @@ func Retarget(md string, change func(l Link, address string) (string, bool)) str
 	slices.SortFunc(links, func(a, b Link) int { return a.Target.From - b.Target.From })
 	for _, l := range links {
 		if target, ok := change(l, l.Address(md)); ok {
-			out.WriteString(md[at:l.Target.From] + target)
-			at = l.Target.To
+			from, to := l.Target.From, l.Target.To
+			if l.Kind != BracketsLink && to < len(md) && md[to] == '>' && md[from-1] == '<' && target != "" && !strings.ContainsAny(target, " \t\n()<>\\") {
+				from, to = from-1, to+1
+			}
+			out.WriteString(md[at:from] + target)
+			at = to
 		}
 	}
 	return out.String() + md[at:]

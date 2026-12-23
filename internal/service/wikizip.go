@@ -3,6 +3,7 @@ package service
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/emresimseeek/kura/internal/refs"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -46,13 +48,28 @@ func (s *Service) ExportSpace(ctx context.Context, a Actor, id string) (Download
 }
 
 type zipPage struct {
-	ID        string  `db:"id"`
-	ParentID  *string `db:"parent_id"`
-	Title     string  `db:"title"`
-	Body      string  `db:"body"`
-	Archived  bool    `db:"archived"`
-	UpdatedAt int64   `db:"updated_at"`
+	ID         string  `db:"id"`
+	ParentID   *string `db:"parent_id"`
+	Title      string  `db:"title"`
+	Icon       string  `db:"icon"`
+	Body       string  `db:"body"`
+	State      string  `db:"state"`
+	Archived   bool    `db:"archived"`
+	ReplacedBy *string `db:"replaced_by"`
+	UpdatedAt  int64   `db:"updated_at"`
+	// The confirmation, unless the page changed since.
+	ConfirmedAt *int64  `db:"confirmed_at"`
+	ConfirmedBy *string `db:"confirmed_by"`
 }
+
+// zipMark is the comment of the ZIP. An import knows by it that the files follow the rules
+// of wikiZip.
+const zipMark = "kura-wiki 1"
+
+const (
+	zipFiles    = "_files"
+	zipArchived = "_archived"
+)
 
 var reservedNames = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
 
@@ -86,7 +103,8 @@ func freeName(taken map[string]bool, base string) string {
 	return name
 }
 
-var localLink = regexp.MustCompile(`\]\((/(p|i|u|api/v1/files)/([A-Za-z0-9_-]+)[^)\s]*)`)
+// localLink is the target of a link to something in Kura.
+var localLink = regexp.MustCompile(`^/(p|i|u|api/v1/files)/([A-Za-z0-9_-]+)`)
 
 func relativeLink(from, to string) string {
 	a, b := strings.Split(path.Dir(from), "/"), strings.Split(to, "/")
@@ -102,9 +120,33 @@ func relativeLink(from, to string) string {
 		parts = append(parts, "..")
 	}
 	for _, p := range b[n:] {
-		parts = append(parts, url.PathEscape(p))
+		// The sign & could begin a character reference.
+		parts = append(parts, strings.ReplaceAll(url.PathEscape(p), "&", "%26"))
 	}
 	return strings.Join(parts, "/")
+}
+
+// settingsBlock is the block on top of an exported page. It says what the name and the
+// place of the file cannot. Values are written as JSON, which is YAML too.
+type settingsBlock struct{ strings.Builder }
+
+func (b *settingsBlock) add(name string, value any) {
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		panic(err)
+	}
+	b.WriteString(name + ": " + out.String())
+}
+
+// before puts the block on top of a text. A text that begins like a block gets one too, so
+// that nobody takes its beginning for one.
+func (b *settingsBlock) before(text string) string {
+	if b.Len() == 0 && !strings.HasPrefix(text, "---") && !strings.HasPrefix(text, "\ufeff") {
+		return text
+	}
+	return "---\n" + b.String() + "---\n\n" + text
 }
 
 // wikiZip writes each page as Title.md, with the pages below it in a folder
@@ -112,7 +154,9 @@ func relativeLink(from, to string) string {
 // form a tree of their own under _archived.
 func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string, drafts bool) (Download, error) {
 	var pages []zipPage
-	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.body, pg.archived_at IS NOT NULL AS archived, pg.updated_at FROM pages pg
+	if err := q.Select(ctx, &pages, `SELECT pg.id, pg.parent_id, pg.title, pg.icon, pg.body, pg.state, pg.archived_at IS NOT NULL AS archived, pg.replaced_by, pg.updated_at,
+			CASE WHEN pg.confirmed_revision = pg.revision THEN pg.confirmed_at END AS confirmed_at, u.name AS confirmed_by
+		FROM pages pg LEFT JOIN users u ON u.id = pg.confirmed_by
 		WHERE pg.space_id = ? AND pg.deleted_at IS NULL`+publishedOnly(drafts)+` ORDER BY pg.rank, pg.id`, spaceID); err != nil {
 		return Download{}, err
 	}
@@ -129,9 +173,14 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 	}
 	children := map[string][]zipPage{}
 	var archivedTops []zipPage
+	// apart are the pages whose parent is in the other tree.
+	apart := map[string]string{}
 	for _, p := range pages {
 		parent := deref(p.ParentID)
 		if in, known := archived[parent]; !known || in != p.Archived {
+			if known {
+				apart[p.ID] = parent
+			}
 			parent = ""
 		}
 		if parent == "" && p.Archived {
@@ -140,52 +189,99 @@ func (s *Service) wikiZip(ctx context.Context, q *store.Q, spaceID, name string,
 		}
 		children[parent] = append(children[parent], p)
 	}
-	paths := map[string]string{}
+	paths, bases := map[string]string{}, map[string]string{}
 	var order []zipPage
 	var place func(list []zipPage, dir string, taken map[string]bool)
 	place = func(list []zipPage, dir string, taken map[string]bool) {
 		for _, p := range list {
 			base := freeName(taken, safeName(p.Title))
-			paths[p.ID] = path.Join(dir, base+".md")
+			paths[p.ID], bases[p.ID] = path.Join(dir, base+".md"), base
 			order = append(order, p)
 			place(children[p.ID], path.Join(dir, base), map[string]bool{})
 		}
 	}
-	place(children[""], "", map[string]bool{"_files": true, "_archived": true})
-	place(archivedTops, "_archived", map[string]bool{})
-	filePaths := map[string]string{}
+	place(children[""], "", map[string]bool{zipFiles: true, zipArchived: true})
+	place(archivedTops, zipArchived, map[string]bool{})
+	filePaths, filesOf := map[string]string{}, map[string][]File{}
 	for i, f := range attached {
-		filePaths[f.ID] = path.Join("_files", strconv.Itoa(i+1), safeName(f.Name))
+		filesOf[*f.PageID] = append(filesOf[*f.PageID], f)
+		filePaths[f.ID] = path.Join(zipFiles, strconv.Itoa(i+1), safeName(f.Name))
+	}
+
+	// textOf is the content of the file of a page.
+	textOf := func(p zipPage) string {
+		from := paths[p.ID]
+		used := map[string]bool{}
+		text := refs.Retarget(p.Body, func(l refs.Link, _ string) (string, bool) {
+			target := l.Target.Of(p.Body)
+			m := localLink.FindStringSubmatch(target)
+			if m == nil {
+				return "", false
+			}
+			to := ""
+			switch m[1] {
+			case "p":
+				to = paths[m[2]]
+			case "api/v1/files":
+				to = filePaths[m[2]]
+				used[m[2]] = true
+			}
+			if to == "" {
+				return s.Cfg.BaseURL + target, true
+			}
+			// The part behind # holds the width of an image or a place in a page.
+			_, fragment, found := strings.Cut(target, "#")
+			if found {
+				fragment = "#" + fragment
+			}
+			return relativeLink(from, to) + fragment, true
+		})
+		var top settingsBlock
+		if titleOf(bases[p.ID]) != p.Title {
+			top.add("title", p.Title)
+		}
+		if p.Icon != "" {
+			top.add("icon", p.Icon)
+		}
+		if p.State != "published" {
+			top.add("state", p.State)
+		}
+		if parent := apart[p.ID]; parent != "" {
+			top.add("parent", paths[parent])
+		}
+		if by := paths[deref(p.ReplacedBy)]; by != "" {
+			top.add("replaced_by", by)
+		}
+		var unused []string
+		for _, f := range filesOf[p.ID] {
+			if !used[f.ID] {
+				unused = append(unused, filePaths[f.ID])
+			}
+		}
+		if len(unused) > 0 {
+			top.add("files", unused)
+		}
+		// Only for whoever reads the file. Nobody confirmed the page of an import.
+		if p.ConfirmedAt != nil {
+			top.add("confirmed", time.UnixMilli(*p.ConfirmedAt).UTC().Format(time.DateOnly))
+			if by := deref(p.ConfirmedBy); by != "" {
+				top.add("confirmed_by", by)
+			}
+		}
+		return top.before(text)
 	}
 
 	write := func(w io.Writer) error {
 		z := zip.NewWriter(w)
+		if err := z.SetComment(zipMark); err != nil {
+			return err
+		}
 		for _, p := range order {
-			from := paths[p.ID]
-			text := localLink.ReplaceAllStringFunc(p.Body, func(link string) string {
-				m := localLink.FindStringSubmatch(link)
-				to := ""
-				switch m[2] {
-				case "p":
-					to = paths[m[3]]
-				case "api/v1/files":
-					to = filePaths[m[3]]
-				}
-				if to == "" {
-					return "](" + s.Cfg.BaseURL + m[1]
-				}
-				// The part behind # holds the width of an image or a place in a page.
-				_, fragment, found := strings.Cut(m[1], "#")
-				if found {
-					fragment = "#" + fragment
-				}
-				return "](" + relativeLink(from, to) + fragment
-			})
-			out, err := z.CreateHeader(zipHeader(from, p.UpdatedAt))
+			out, err := z.CreateHeader(zipHeader(paths[p.ID], p.UpdatedAt))
 			if err != nil {
 				return err
 			}
-			if _, err := io.WriteString(out, text); err != nil {
+			if _, err := io.WriteString(out, textOf(p)); err != nil {
 				return err
 			}
 		}

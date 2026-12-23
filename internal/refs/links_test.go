@@ -48,7 +48,7 @@ func TestRetarget(t *testing.T) {
 		seen = append(seen, address)
 		return "/" + url.PathEscape(address), address != "x&y_.md"
 	})
-	if want := "[![a](/x.md 't')](</x%20y.md%23z>) `[b](x.md)` [c](x&amp;y\\_.md)\n\n[d]: /x.md\n"; got != want {
+	if want := "[![a](/x.md 't')](/x%20y.md%23z) `[b](x.md)` [c](x&amp;y\\_.md)\n\n[d]: /x.md\n"; got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 	if want := []string{"x.md", "x y.md#z", "x&y_.md", "x.md"}; !slices.Equal(seen, want) {

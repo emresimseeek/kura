@@ -17,8 +17,15 @@ All notable changes are listed here. The format follows
   agent, and are one when it is stopped, when a plan is asked for or when somebody else has to finish the work. A key can switch this off (`own_names`).
 - API: names of programs can be merged, `whoami` says which agent a name belongs to, and a webhook of an agent also wakes for its names.
 
+- A ZIP of Markdown files becomes pages of a wiki, in the settings under Import and export or with the button of an empty wiki. A preview shows the
+  tree, the links that lead nowhere and what is left out before anything is made. Links and pictures between the files keep working. In the API it is
+  POST `/spaces/{id}/import`, with `dry_run` for the preview.
+- The Markdown export of a wiki says which pages are drafts, archived or replaced by another one, and has their icons, exact titles and all attached files,
+  so an import brings everything back.
+
 ### Fixed
 
+- The Markdown export of a wiki leaves links in code as they are, and also follows links whose address stands apart from their words.
 - Issues and descriptions of public projects no longer show their hidden comments in HTML to visitors.
 - What follows a block of code in a list item counts as text again: mentions, issue keys and checkboxes there were overlooked.
 

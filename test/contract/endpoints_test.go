@@ -350,6 +350,7 @@ var endpoints = []endpoint{
 	// The case imports into the project; making a new one is in TestExportAndImport.
 	{method: "POST", path: "/workspaces/{id}/import", area: project, level: write,
 		answer: "{project_id: id, created: int, incomplete: int, failed: {row?: int, id?, detail: id}[]}"},
+	{method: "POST", path: "/spaces/{id}/import", area: project, level: write, answer: "WikiImport"},
 	{method: "GET", path: "/calendar/{token}.ics", area: open, answer: file, flow: "TestCalendarFeed"},
 	{method: "GET", path: "/public/projects/{id}", area: open, answer: "PublicProject", flow: "TestPublicProject"},
 	{method: "GET", path: "/public/projects/{id}/issues", area: open, answer: "{items: PublicIssue[], total: int}", flow: "TestPublicProject"},
