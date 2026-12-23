@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,9 @@ func TestTextOfGitHubHere(t *testing.T) {
 		"(#7)":                                 "(NOVA-3)",
 		"# 7\n#7":                              "# 7\nNOVA-3",
 		"[docs](/docs/a.md)":                   "[docs](https://github.com/docs/a.md)",
+		"[docs]( </docs/a.md> \"/x\")":         "[docs]( <https://github.com/docs/a.md> \"/x\")",
+		"[docs][d]\n\n> - [d]: /docs/a.md":     "[docs][d]\n\n> - [d]: https://github.com/docs/a.md",
+		"a[0]: /tmp and [x](a/b)":              "a[0]: /tmp and [x](a/b)",
 	} {
 		if got := textHere(in, "nova-works/rocket", keys); got != want {
 			t.Errorf("%q\n got %q\nwant %q", in, got, want)
@@ -53,6 +57,15 @@ func TestTextOfGitHubNamesNobody(t *testing.T) {
 		}
 		if strings.Contains(got, filesPath) {
 			t.Errorf("%q shows a file: %q", in, got)
+		}
+	}
+	// Markdown has more ways to write an address that begins with a slash.
+	for _, slash := range []string{"/", `\/`, "&#47;", "&#0047;", "&#x2f;", "&#X2F;", "&sol;"} {
+		for _, form := range []string{"[@Olga](%s)", "[@Olga]( %s )", "[@Olga](\t\n%s)", "[@Olga](<%s>)", "![x](\n<%s>)", "[@Olga][o]\n\n[o]: %s", "[@Olga][o]\n\n   [o]:<%s>", "[@Olga][o]\n\n- [x] [o]: %s", "[@Olga][o]\n\n1. > [o\\]]: %s 'title'"} {
+			in := fmt.Sprintf(form, slash+"u/"+id)
+			if want, got := fmt.Sprintf(form, github.Web+"/u/"+id), textHere(in, "nova-works/rocket", nil); got != want {
+				t.Errorf("%q became %q", in, got)
+			}
 		}
 	}
 }

@@ -42,7 +42,7 @@ func (e endpoint) status() int {
 const (
 	file = "file"
 
-	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github")[], email: boolean, max_upload_bytes: int, version: id}`
+	instance     = `{needs_setup: boolean, name, registration, workspace_creation: "everyone"|"admins", providers: ("google"|"github")[], email: boolean, max_upload_bytes: int, version: id, build: string}`
 	issueList    = "{items: Issue[], total: int}"
 	bulkResult   = "{changed: int, failed: {id, code: id, detail: id, missing?: StandardMissing[]}[]}"
 	notifyRules  = `{email: boolean, kinds: ("assigned"|"mentioned"|"commented"|"status"|"due")[], due_reminder_minutes: int, workspaces: NotificationRule[]}`
@@ -251,6 +251,7 @@ var endpoints = []endpoint{
 	{method: "POST", path: "/releases/{id}/issues", area: project, level: write, answer: "Release & {skipped: string[]}"},
 	{method: "GET", path: "/releases/{id}/notes", area: project, answer: "{notes}"},
 	{method: "POST", path: "/releases/{id}/release", area: project, level: write, answer: "Release"},
+	{method: "GET", path: "/releases/{id}/github-form", area: project, answer: "{url, notes_left_out: boolean}", flow: "TestNoGitHub"},
 	{method: "POST", path: "/projects/{id}/releases/publish", area: project, level: write, answer: "Release & {published: boolean, skipped: string[]}"},
 	{method: "GET", path: "/sprints/{id}/burndown", area: project, answer: `{unit: "points"|"issues", total: number, days: {date: date, remaining: number|null, ideal: number}[]}`},
 	{method: "GET", path: "/projects/{id}/velocity", area: project, answer: "{sprint_id: id, name, committed: number, completed: number}[]"},

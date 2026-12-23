@@ -74,11 +74,13 @@ export function useRemoveGitAccount(workspaceId: string) {
 const busyEvery = 3_000;
 const quietEvery = 60_000;
 
+const isUnderWay = (past: ProjectRepo["past"]) => past === "waiting" || past === "running";
+
 const isWorking = (repo: ProjectRepo) =>
   repo.state === "ok" &&
   repo.account_state === "ok" &&
   repo.failing_since === null &&
-  (repo.read_at === null || repo.past === "waiting" || repo.past === "running");
+  (repo.read_at === null || isUnderWay(repo.past) || isUnderWay(repo.issues_past));
 
 export function projectReposQuery(projectId: string) {
   return queryOptions({
@@ -102,8 +104,9 @@ export function useProjectRepos(projectId: string) {
 export function useReleaseRepo(projectId: string): ProjectRepo | null | undefined {
   const repos = useQuery(projectReposQuery(projectId));
   if (repos.data) return repos.data.find((repo) => repo.follows_releases) ?? null;
-  // Without an answer the screens are as they are without a repository.
-  return repos.isError ? null : undefined;
+  // Without an answer the screens are as they are without a repository, also while it is asked for
+  // again. That makes it pending once more, and whoever waited for it would begin from the start.
+  return repos.isFetched ? null : undefined;
 }
 
 export function useRepoPreview(projectId: string, repo: ConnectRepo | null) {
@@ -179,7 +182,13 @@ export function releaseCodeQuery(projectId: string, releaseId?: string) {
 }
 
 export function useReleaseCode(projectId: string, releaseId: string | undefined, enabled = true) {
-  return useQuery({ ...releaseCodeQuery(projectId, releaseId), enabled });
+  return useQuery({
+    ...releaseCodeQuery(projectId, releaseId),
+    enabled,
+    // The list of versions waits for it, and then its parts ask too. They show the failure of the
+    // first time, and only the person asks again.
+    retryOnMount: false,
+  });
 }
 
 /** Says by hand which issue a pull request or commit belongs to. issue is an ID or a key. */

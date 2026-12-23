@@ -137,7 +137,11 @@ func (t *taskDetail) fit(limit int, wanted []string) {
 		}},
 		"code": {listSize(all.Code), func(room int) string {
 			t.Code = keep(t.Code, room, nil)
-			return fmt.Sprintf("code: %d of %d. include code alone has more", len(t.Code), len(all.Code))
+			rest := "include code alone has more"
+			if len(wanted) == 1 && wanted[0] == "code" {
+				rest = "get_task without include has every pull request in urls"
+			}
+			return fmt.Sprintf("code: the newest %d of %d. %s", len(t.Code), len(all.Code), rest)
 		}},
 		"children": {listSize(all.Children), func(room int) string {
 			t.Children = keep(t.Children, room, nil)

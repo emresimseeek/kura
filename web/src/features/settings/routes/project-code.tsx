@@ -1,5 +1,14 @@
 import { Link } from "@tanstack/react-router";
-import { CircleAlert, ExternalLink, GitBranch, History, RefreshCw, Trash2 } from "lucide-react";
+import {
+  CircleAlert,
+  CircleDot,
+  ExternalLink,
+  GitBranch,
+  History,
+  Inbox,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import {
   useDisconnectRepo,
@@ -22,9 +31,12 @@ import { FieldGroup } from "@/components/ui/field";
 import { useProject, useWorkspace } from "@/features/shell";
 import { t, translateDetail } from "@/i18n";
 import { formatRelative } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { Form, Modal, SelectField, SwitchRow } from "../components/form";
 import { Facts, Loaded } from "../components/layout";
+import { switchRowClass } from "../components/measures";
 import { ConnectRepoForm, useStatusOptions } from "../git/connect-repo";
+import { TakeIssuesForm } from "../git/take-issues";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
 import { RepoSkeleton } from "../skeletons";
@@ -161,7 +173,7 @@ function Repo({
   const read = useReadRepo(project.id);
   const disconnect = useDisconnectRepo(workspace.id, project.id);
   const statuses = useStatusOptions();
-  const [open, setOpen] = useState<"branch" | "past" | "disconnect" | null>(null);
+  const [open, setOpen] = useState<"branch" | "past" | "issues" | "disconnect" | null>(null);
   const close = () => setOpen(null);
   const { name, default_branch: main } = repo;
   const gone = repo.account_state === null;
@@ -216,6 +228,23 @@ function Repo({
                 <DropdownMenuItem onSelect={() => setOpen("past")}>
                   <History aria-hidden="true" />
                   {t("git.repo.pastAgain")}
+                </DropdownMenuItem>
+              )}
+              {!gone && followedIssues(repo) && !isTaking(repo) && (
+                <DropdownMenuItem onSelect={() => setOpen("issues")}>
+                  <CircleDot aria-hidden="true" />
+                  {t("git.issues.takeMore")}
+                </DropdownMenuItem>
+              )}
+              {followedIssues(repo) && !repo.private && (
+                <DropdownMenuItem asChild>
+                  <Link
+                    to="/w/$slug/p/$projectKey/from-github"
+                    params={{ slug: workspace.slug, projectKey: project.key }}
+                  >
+                    <Inbox aria-hidden="true" />
+                    {t("git.issues.box")}
+                  </Link>
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
@@ -303,7 +332,23 @@ function Repo({
             onChange={(merged_status_id) => change({ merged_status_id })}
           />
         </FieldGroup>
+        <IssuesRow
+          repo={repo}
+          disabled={fixed || gone}
+          onTake={() => setOpen("issues")}
+          onChange={(follows_issues) => change({ follows_issues })}
+        />
       </div>
+      <Modal
+        open={open === "issues"}
+        onOpenChange={close}
+        title={t(followedIssues(repo) ? "git.issues.takeMore" : "git.issues.take")}
+        description={t("git.take.hint")}
+        // Held at the top, so what one chooses from stays in place when the numbers arrive.
+        className="top-4 translate-y-0 sm:top-[8dvh] sm:max-h-[84dvh]"
+      >
+        <TakeIssuesForm repo={repo} onDone={close} />
+      </Modal>
       <Modal open={open === "branch"} onOpenChange={close} title={t("git.repo.changeBranch")}>
         <BranchForm repo={repo} onDone={close} />
       </Modal>
@@ -326,6 +371,56 @@ function Repo({
       />
     </Section>
   );
+}
+
+/** Whether the project follows the issues of the repository, or did so before. */
+const followedIssues = (repo: ProjectRepo) => repo.follows_issues || repo.issues_past !== "off";
+
+const isTaking = ({ issues_past: past }: ProjectRepo) => past === "waiting" || past === "running";
+
+/** The first time a dialog asks which issues come. After that a switch is enough. */
+function IssuesRow({
+  repo,
+  disabled,
+  onTake,
+  onChange,
+}: {
+  repo: ProjectRepo;
+  disabled: boolean;
+  onTake: () => void;
+  onChange: (follows: boolean) => void;
+}) {
+  if (followedIssues(repo)) {
+    return (
+      <SwitchRow
+        label={t("git.issues.follow")}
+        description={<span role="status">{issuesState(repo)}</span>}
+        checked={repo.follows_issues}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    );
+  }
+  return (
+    // Where there is no room beside the text, the button stands below it.
+    <div className={cn(switchRowClass, "@max-xl:flex-col @max-xl:gap-2")}>
+      <div className="min-w-0">
+        <p className="font-medium">{t("git.issues.follow")}</p>
+        <p className="text-muted-foreground">{t("git.issues.followHint")}</p>
+      </div>
+      <Button variant="outline" disabled={disabled} onClick={onTake}>
+        {t("git.issues.take")}
+      </Button>
+    </div>
+  );
+}
+
+function issuesState(repo: ProjectRepo): string {
+  const { issues_past: past, issues_done: done, issues_total: total } = repo;
+  if (past === "waiting" || (past === "running" && total === 0)) return t("git.issues.starting");
+  if (past === "running") return t("git.issues.running", { done, total });
+  if (!repo.follows_issues) return t("git.issues.stopped");
+  return done > 0 ? t("git.issues.done", { count: done }) : t("git.issues.following");
 }
 
 function BranchForm({ repo, onDone }: { repo: ProjectRepo; onDone: () => void }) {

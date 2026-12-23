@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -38,6 +39,14 @@ func TestReleaseCodeView(t *testing.T) {
 	if got := releaseCodeView(many); len(got.Changes) != maxReleaseCode || got.Total != maxReleaseCode+1 || got.WithoutTask != maxReleaseCode+1 || got.Note == "" {
 		t.Errorf("%d of %d, %d without a task, %q", len(got.Changes), got.Total, got.WithoutTask, got.Note)
 	}
+	few := service.Code{State: "listed", Changes: many.Changes[:1], Related: many.Changes}
+	if got := releaseCodeView(few); len(got.Related) != maxReleaseCode || !strings.HasPrefix(got.Note, "related has 100 of 101.") {
+		t.Errorf("%d related, %q", len(got.Related), got.Note)
+	}
+	many.Related = many.Changes
+	if got := releaseCodeView(many); !strings.HasPrefix(got.Note, "Only the newest") || !strings.Contains(got.Note, "related has") {
+		t.Errorf("both are cut: %q", got.Note)
+	}
 	for _, state := range []string{"waiting", "cut", "unrelated", "later"} {
 		if got := releaseCodeView(service.Code{State: state}); got.Note == "" || got.Changes == nil {
 			t.Errorf("%s: %+v", state, got)
@@ -53,5 +62,55 @@ func TestLinkFromGitHub(t *testing.T) {
 	u.ChangeID = ptr("change")
 	if v := linkView(u); v.From != fromGitHub {
 		t.Errorf("one that GitHub keeps: %+v", v)
+	}
+}
+
+// Nobody waits for a look that does not come.
+func TestSaysWhetherGitHubIsRead(t *testing.T) {
+	repo := func(state string, account *string) []service.ProjectRepo {
+		return []service.ProjectRepo{{Name: "nova-works/rocket", State: state, AccountState: account, FollowsReleases: true}}
+	}
+	for _, x := range []struct {
+		name  string
+		repos []service.ProjectRepo
+		read  bool
+	}{
+		{"works", repo("ok", ptr("ok")), true},
+		{"account disconnected", repo("ok", nil), false},
+		{"token expired", repo("ok", ptr("expired")), false},
+		{"no access to this one", repo("no_access", ptr("ok")), false},
+	} {
+		c := &call{repoList: map[string][]service.ProjectRepo{"p": x.repos}}
+		linking := must(c.linkingCode(t.Context(), "p"))(t)
+		link := unseen(x.repos, "Nova-Works/rocket")
+		answer := must(c.published(t.Context(), service.PublishedRelease{Release: service.Release{ProjectID: "p"}}, ""))(t).(changedRelease)
+		for what, text := range map[string]string{"linking_code": linking, "add_task_link": link, "publish_release": answer.Note} {
+			if text == "" || strings.Contains(text, "cannot") == x.read {
+				t.Errorf("%s: %s says %q", x.name, what, text)
+			}
+		}
+	}
+	if got := unseen(repo("ok", ptr("ok")), "nova-works/other"); got != "" {
+		t.Errorf("another repository: %q", got)
+	}
+	if got := must((&call{repoList: map[string][]service.ProjectRepo{"p": {}}}).linkingCode(t.Context(), "p"))(t); got != "" {
+		t.Errorf("no repository: %q", got)
+	}
+}
+
+func TestPublishedKeepsDateOfGitHub(t *testing.T) {
+	c := &call{}
+	r := service.PublishedRelease{Release: service.Release{ReleaseDate: ptr("2026-04-02"), Git: &service.ReleaseGit{Tag: "v1.2.0"}}}
+	for date, noted := range map[string]bool{"": false, "2026-04-02": false, "2026-01-01": true} {
+		out := must(c.published(t.Context(), r, date))(t).(changedRelease)
+		if strings.Contains(out.Note, "release_date") != noted || out.OnGitHub != nil {
+			t.Errorf("asked for %q: %s", date, must(json.Marshal(out))(t))
+		}
+	}
+}
+
+func TestMarked(t *testing.T) {
+	if got := marked([]service.TextPart{{Text: "**Big** [this](https://x.y/"}, {Text: "lamp", Match: true}, {Text: ")"}}); got != `\*\*Big\*\* [this](https://x.y/**lamp**)` {
+		t.Error(got)
 	}
 }

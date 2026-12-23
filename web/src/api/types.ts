@@ -792,6 +792,8 @@ export interface IssueDetail extends Issue {
   stop: AgentStop | null;
   /** The issue at GitHub that this one came from. null for one that was made here. */
   github: IssueGitHub | null;
+  /** By somebody without write rights at GitHub, or a copy of such an issue. */
+  outside: boolean;
 }
 
 /**
@@ -1668,7 +1670,7 @@ export interface IssueGitHub {
   text_from: "github" | "own";
   /** GitHub has a later title or text, which was not taken because of a change here. */
   differs: boolean;
-  /** Why the issue was not finished here when it was closed at GitHub. */
+  /** Why the issue was not finished here when it was closed at GitHub. It can be settled since. */
   refused: string | null;
   /** hidden is deleted, moved or no longer shown to Kura. */
   gone: "deleted" | "moved" | "hidden" | null;
@@ -1709,6 +1711,8 @@ export interface GitBoxIssue {
   state: "open" | "closed";
   place: "waiting" | "declined";
   comments: GitComment[];
+  /** There are more at GitHub than wait here. */
+  more_comments: boolean;
   decided_by: string | null;
   decided_at: number | null;
   created_at: number;
@@ -1719,6 +1723,8 @@ export interface GitBoxIssue {
 export interface GitBox {
   issues: GitBoxIssue[];
   total: number;
+  /** Further ones that are only at GitHub, because 200 wait already. They come when there is room. */
+  more: number;
   /** Issues of the project where a comment or a later text waits. */
   later: { issue_id: string; key: string; title: string; text: boolean; comments: number }[];
 }
@@ -1738,6 +1744,8 @@ export interface GitHubText {
   /** The author has no write rights, and nobody let this text in yet. */
   waits: boolean;
   comments: GitComment[];
+  /** There are more at GitHub than wait here. */
+  more_comments: boolean;
 }
 
 /** What of it the issue takes. With neither it keeps what it has. */
@@ -1776,6 +1784,15 @@ export interface NeedsYou {
   /** Of all of them. The answer holds the first ones. */
   total: number;
   items: Need[];
+  /** Projects with a box in which something waits. Not in the total. A stored answer may lack it. */
+  github?: GitNeed[];
+}
+
+export interface GitNeed {
+  project_id: string;
+  issues: number;
+  /** Issues that are here, with a comment or a later text that waits. */
+  later: number;
 }
 
 /** What went to the trash together is one entry. */

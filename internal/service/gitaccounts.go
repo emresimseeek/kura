@@ -487,8 +487,15 @@ func (s *Service) adoptRepos(ctx context.Context, q *store.Q, account GitAccount
 
 // giveRepo has an account read a repository from now on.
 func (s *Service) giveRepo(ctx context.Context, q *store.Q, id, accountID string, r github.Repo, now int64) error {
-	return q.Exec(ctx, `UPDATE git_repos SET account_id = ?, name = ?, private = ?, default_branch = ?, state = 'ok',
-		failures = 0, failing_since = NULL, last_error = '', next_read_at = ? WHERE id = ?`, accountID, r.Name, r.Private, r.DefaultBranch, now, id)
+	var was gitRepo
+	if err := q.Get(ctx, &was, `SELECT * FROM git_repos WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if err := renameGitRepo(ctx, q, was, r.Name); err != nil {
+		return err
+	}
+	return q.Exec(ctx, `UPDATE git_repos SET account_id = ?, private = ?, default_branch = ?, state = 'ok',
+		failures = 0, failing_since = NULL, last_error = '', next_read_at = ? WHERE id = ?`, accountID, r.Private, r.DefaultBranch, now, id)
 }
 
 // appReads tells whether an app reads a repository well that somebody chooses with a
@@ -1041,6 +1048,9 @@ func (s *Service) ConnectProjectRepo(ctx context.Context, a Actor, projectID str
 			store.NewID(), workspaceID, in.AccountID, repo.ID, repo.Name, repo.Private, repo.DefaultBranch, now, now); err != nil {
 			return err
 		}
+		if err := takeRepoName(ctx, q, workspaceID, repo.Name); err != nil {
+			return err
+		}
 		var at gitRepo
 		if err := q.Get(ctx, &at, `SELECT * FROM git_repos WHERE workspace_id = ? AND external_id = ?`, workspaceID, repo.ID); err != nil {
 			return err
@@ -1344,14 +1354,15 @@ func (s *Service) ReceiveGitMessage(ctx context.Context, ip, accountID, event, s
 		if err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE git_repos SET last_message_at = ? WHERE id = ?`, now, repoID); err != nil {
-			return err
-		}
 		if m.Issue != 0 && oneOf(m.Action, "deleted", "transferred") {
-			// No list names what is gone, so it is asked for alone.
+			// No list names what is gone, so it is asked for alone. This comes first, because
+			// those who have an issue ask for a look at the repository.
 			if err := q.Exec(ctx, `UPDATE git_issues SET look = TRUE WHERE number = ? AND project_repo_id IN (SELECT id FROM project_repos WHERE repo_id = ?)`, m.Issue, repoID); err != nil {
 				return err
 			}
+		}
+		if err := q.Exec(ctx, `UPDATE git_repos SET last_message_at = ? WHERE id = ?`, now, repoID); err != nil {
+			return err
 		}
 		return s.askGitRepo(ctx, q, repoID, false)
 	})

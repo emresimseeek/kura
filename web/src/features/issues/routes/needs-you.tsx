@@ -1,17 +1,19 @@
-import { useSearch } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { Hand } from "lucide-react";
 import { Fragment, useMemo } from "react";
 import { useFindUser } from "@/api/members";
 import { useNeedsYou } from "@/api/needs-you";
 import { useProjects } from "@/api/projects";
-import type { Need, NeedReason } from "@/api/types";
+import type { GitNeed, Need, NeedReason } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { PriorityIcon } from "@/components/issue-icons";
 import { GroupHeader, ScrollArea } from "@/components/layout";
+import { ProjectIcon } from "@/components/project-icon";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
+import { waitingText } from "@/features/github-issues/box-line";
 import { TopBar, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { creditName } from "@/lib/credit";
@@ -40,6 +42,7 @@ export default function NeedsYouRoute() {
   const needs = useNeedsYou(workspace.id);
   const { data } = needs;
   const items = data?.items ?? noNeeds;
+  const boxes = data?.github ?? [];
   const follow = useIssueKeys(useMemo(() => items.map(({ issue }) => issue), [items]));
 
   return (
@@ -50,7 +53,7 @@ export default function NeedsYouRoute() {
         {needs.isError && !data && (
           <ErrorState error={needs.error} onRetry={() => void needs.refetch()} />
         )}
-        {data && items.length === 0 && (
+        {data && items.length + boxes.length === 0 && (
           <EmptyState
             icon={Hand}
             title={t("issues.needs.empty")}
@@ -80,6 +83,16 @@ export default function NeedsYouRoute() {
           <p className="px-(--gutter) py-2 text-muted-foreground text-xs">
             {t("issues.needs.cutOff", { shown: items.length, total: data.total })}
           </p>
+        )}
+        {boxes.length > 0 && (
+          <section>
+            <GroupHeader title={t("git.box.title")} />
+            <ul className="divide-y border-b">
+              {boxes.map((box) => (
+                <BoxRow key={box.project_id} box={box} />
+              ))}
+            </ul>
+          </section>
         )}
       </ScrollArea>
     </>
@@ -166,6 +179,34 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
           )}
         </div>
       )}
+    </li>
+  );
+}
+
+/** What strangers wrote at GitHub. It is decided in the box of the project. */
+function BoxRow({ box: { project_id, issues, later } }: { box: GitNeed }) {
+  const workspace = useWorkspace();
+  const project = useProjects(workspace.id).data?.find(({ id }) => id === project_id);
+  if (!project) return null;
+  return (
+    <li>
+      <Link
+        to="/w/$slug/p/$projectKey/from-github"
+        params={{ slug: workspace.slug, projectKey: project.key }}
+        search={{ show: issues === 0 ? "later" : undefined }}
+        className={cn(
+          needRowClass,
+          "outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:bg-muted",
+        )}
+      >
+        <ProjectIcon project={project} className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{project.name}</span>
+          <span className="block truncate text-muted-foreground text-xs tabular-nums">
+            {waitingText(issues, later)}
+          </span>
+        </span>
+      </Link>
     </li>
   );
 }

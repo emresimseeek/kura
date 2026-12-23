@@ -15,6 +15,9 @@ import (
 type gap struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
+	// Count is how many boxes are open, and Change the code whose build failed.
+	Count  int    `json:"count,omitempty"`
+	Change string `json:"change,omitempty"`
 }
 
 // inputs maps the fields of a standard to the inputs of the tools.
@@ -31,15 +34,15 @@ func (c *call) gaps(ctx context.Context, projectID string, missing []service.Sta
 		id, custom := strings.CutPrefix(m.Name, customField)
 		switch {
 		case m.Kind == "section":
-			out = append(out, gap{m.Kind, m.Name})
+			out = append(out, gap{Kind: m.Kind, Name: m.Name})
 		case custom:
 			name, err := c.fieldName(ctx, projectID, id)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, gap{"custom_field", name})
+			out = append(out, gap{Kind: "custom_field", Name: name})
 		default:
-			out = append(out, gap{m.Kind, firstOf(inputs[m.Name], m.Name)})
+			out = append(out, gap{m.Kind, firstOf(inputs[m.Name], m.Name), m.Count, m.Change})
 		}
 	}
 	return out, nil
@@ -157,7 +160,7 @@ func datesFrom(st service.ProjectStandard) string {
 func sectionGaps(missing []service.StandardMissing) []gap {
 	var out []gap
 	for _, m := range missing {
-		out = append(out, gap{m.Kind, m.Name})
+		out = append(out, gap{Kind: m.Kind, Name: m.Name})
 	}
 	return out
 }
@@ -287,8 +290,8 @@ var beforeDone = map[string]struct{ asks, next string }{
 		`write a section "How it was checked" in description with what you really ran and saw, which can go in the same call as the status`},
 	service.DoneBoxes: {"every box in description is ticked",
 		"finish what the open boxes say and tick them with update_task. Tick nothing that is not true"},
-	service.DoneCode: {"its code is merged and the build of that did not fail, where the project has a repository",
-		"have the code of this task merged. Kura sees that within 5 minutes. When its build failed, repair it first"},
+	service.DoneCode: {"its code is merged and the build of that did not fail, where the project has a repository. The pull request names the key in its title or branch: a link that you add is no proof",
+		"have the code of this task merged, with its key in the title or branch of the pull request. Kura sees that within 5 minutes. When its build failed, repair it first"},
 	service.DoneOther: {"a person or another agent finishes it than the one that worked on it",
 		"leave a handover note that says what to look at, and let a person or another agent finish it"},
 }
@@ -301,19 +304,26 @@ func doneRules(names []string) (out []string) {
 	return out
 }
 
-// notDone tells what to do about a task that cannot be finished yet. message is that of the
-// service, which has the facts.
-func notDone(message string, missing []service.StandardMissing) error {
-	var b strings.Builder
-	b.WriteString("done_unmet: " + strings.TrimRight(message, ".") + ". Next: ")
-	for i, m := range missing {
-		if i > 0 {
-			b.WriteString("; ")
-		}
-		b.WriteString(beforeDone[m.Name].next)
+// notDone tells what to do about a task that cannot be finished yet, for the tool that was
+// called. message is that of the service, which has the facts.
+func notDone(tool, message string, missing []service.StandardMissing) error {
+	return errors.New("done_unmet: " + strings.TrimRight(message, ".") + ". " + nextBeforeDone(tool, missing))
+}
+
+func nextBeforeDone(tool string, missing []service.StandardMissing) string {
+	const person = " Only a person can finish it without this, in the web app and with a reason."
+	var steps []string
+	for _, m := range missing {
+		steps = append(steps, beforeDone[m.Name].next)
 	}
-	b.WriteString(". Until then the task keeps its status. Only a person can finish it without this, in the web app and with a reason.")
-	return errors.New(b.String())
+	todo := strings.Join(steps, "; ")
+	switch tool {
+	case "create_task":
+		return "No task was made. Next: create it with a status that is not done, and finish it with update_task when nothing of this is missing." + person
+	case "move_task":
+		return "The task was not moved. Next: move it with a status that is not done. Before it can be done there: " + todo + "." + person
+	}
+	return "Next: " + todo + ". Until then the task keeps its status." + person
 }
 
 // template finds a page template that can be used in a wiki.

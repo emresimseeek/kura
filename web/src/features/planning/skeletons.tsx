@@ -517,7 +517,7 @@ function ReleaseHeadSkeleton({
       name={
         release ? (
           <span className="min-w-0">
-            <span className="block break-words font-semibold text-lg">{release.name}</span>
+            <span className="block break-words py-1 font-semibold text-lg">{release.name}</span>
             {title && <span className="block break-words text-muted-foreground">{title}</span>}
           </span>
         ) : (

@@ -37,9 +37,10 @@ test-go:
 test-web: web/node_modules
 	pnpm -C web test
 
-# Every endpoint and MCP tool against the documents, on a server of its own.
+# Every endpoint and MCP tool against the documents, on servers of its own. Ten
+# at a time leave room among the 100 connections that PostgreSQL allows.
 contract:
-	KURA_CONTRACT=$${KURA_CONTRACT:-sqlite} go test -count=1 -timeout 25m ./test/contract
+	KURA_CONTRACT=$${KURA_CONTRACT:-sqlite} go test -count=1 -parallel 10 -timeout 5m ./test/contract
 
 # Browser tests against the built program. Needs a browser once:
 # pnpm -C web exec playwright install chromium

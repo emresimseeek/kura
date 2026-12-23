@@ -36,6 +36,7 @@ type Fake struct {
 
 	readersSeeDrafts bool
 	hidesRights      bool
+	pullsLate        bool
 	pageSize         int
 	faults           []int
 	limitedUntil     time.Time
@@ -89,6 +90,14 @@ func (f *Fake) ShowDrafts(show bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.readersSeeDrafts = show
+}
+
+// LatePulls decides whether commits name their pull requests yet. GitHub can learn that a
+// moment after a merge.
+func (f *Fake) LatePulls(late bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pullsLate = late
 }
 
 // PageSize makes the pages of lists smaller than what is asked for.
@@ -387,6 +396,7 @@ func (r *Repo) Commit(branch, author, message string) string {
 	defer r.f.mu.Unlock()
 	c := r.commit(message, author, []string{r.branches[branch]})
 	r.branches[branch] = c.sha
+	r.f.tick()
 	r.tell("push", map[string]any{"ref": "refs/heads/" + branch, "after": c.sha})
 	return c.sha
 }
@@ -424,11 +434,18 @@ func (r *Repo) tag(name, at string) string {
 	return r.tags[name]
 }
 
-// Untag removes a tag.
+// Untag removes a tag. A release that it had becomes a draft.
 func (r *Repo) Untag(name string) {
 	r.f.mu.Lock()
 	defer r.f.mu.Unlock()
 	delete(r.tags, name)
+	r.tell("push", map[string]any{"ref": "refs/tags/" + name, "after": strings.Repeat("0", 40), "deleted": true})
+	for _, rel := range r.releases {
+		if rel.tag == name && !rel.draft {
+			rel.draft, rel.updated = true, r.f.tick()
+			r.tellRelease("unpublished", rel)
+		}
+	}
 }
 
 // Build sets the combined result of the checks: SUCCESS, FAILURE, ERROR, PENDING
@@ -560,6 +577,16 @@ func (r *Repo) Edit(id int64, title, notes string, prerelease bool) {
 	defer r.f.mu.Unlock()
 	rel := r.release(id)
 	rel.title, rel.notes, rel.prerelease, rel.updated = title, notes, prerelease, r.f.tick()
+	r.tellRelease("edited", rel)
+}
+
+// Retag gives a draft another tag. One such as untagged-0ae4d098638d2ecff81c is what GitHub
+// makes up when a program changes a draft without naming the tag.
+func (r *Repo) Retag(id int64, tag string) {
+	r.f.mu.Lock()
+	defer r.f.mu.Unlock()
+	rel := r.release(id)
+	rel.tag, rel.updated = tag, r.f.tick()
 	r.tellRelease("edited", rel)
 }
 

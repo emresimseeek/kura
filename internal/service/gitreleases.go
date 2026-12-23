@@ -199,8 +199,9 @@ func (s *Service) gitReleases(ctx context.Context, projectRepoID string) (out []
 
 // inProject runs fn for a connection that still follows the releases, with its
 // project locked. What fn returns goes to the history, unless quiet says that it is
-// about the past.
-func (s *Service) inProject(ctx context.Context, pr ProjectRepo, fn func(q *store.Q, p Project) (events []Event, quiet bool, err error)) error {
+// about the past. When the project was archived meanwhile, the round misses something,
+// so the complete list is read again when it is back. v is nil outside of a round.
+func (s *Service) inProject(ctx context.Context, v *gitVisit, pr ProjectRepo, fn func(q *store.Q, p Project) (events []Event, quiet bool, err error)) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
 		var workspaceID string
 		if err := q.Get(ctx, &workspaceID, `SELECT workspace_id FROM projects WHERE id = ?`, pr.ProjectID); err != nil {
@@ -212,6 +213,9 @@ func (s *Service) inProject(ctx context.Context, pr ProjectRepo, fn func(q *stor
 		var p Project
 		err := q.Get(ctx, &p, `SELECT p.* FROM projects p JOIN project_repos pr ON pr.project_id = p.id WHERE pr.id = ? AND pr.enabled AND pr.follows_releases AND p.archived_at IS NULL`, pr.ID)
 		if store.NotFound(err) {
+			if v != nil {
+				v.relist = true
+			}
 			return nil
 		}
 		if err != nil {
@@ -244,10 +248,15 @@ func findGitRelease(ctx context.Context, q *store.Q, projectRepoID string, r git
 // takeRelease brings one release over. listed says that it comes from a list and not
 // from a message.
 func (s *Service) takeRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, r github.Release, sha string, listed bool) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		known, err := findGitRelease(ctx, q, pr.ID, r)
 		if err != nil {
 			return nil, false, err
+		}
+		if r.TagLost() {
+			if r.Tag = ""; known != nil && known.Draft {
+				r.Tag = known.Tag
+			}
 		}
 		row := rowOf(r, sha)
 		// What came out before the connection is told to nobody, until it is known here. A
@@ -288,6 +297,10 @@ func (s *Service) takeRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, 
 		} else if now := deref(row.SHA); now != deref(known.SHA) {
 			moved = tagMoved(p, &row, deref(known.SHA))
 		}
+		if row.Prerelease != known.Prerelease {
+			// It counts from another version now, and a final one takes its issues.
+			row.Code = "waiting"
+		}
 		// One that was deleted here comes back only with the past.
 		back := pr.takesPast() && known.ReleaseID == nil
 		events, err := s.placeRelease(ctx, q, p, known, row, back, quiet || back)
@@ -313,6 +326,17 @@ func (g gitRelease) made(r Release) bool { return g.CreatedAt == r.CreatedAt }
 // wanted, and settles that. known is what row was before, or nil.
 func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known *gitRelease, row gitRelease, wanted, quiet bool) (events []Event, err error) {
 	var created *Event
+	// left is the release that a draft was linked to until now, and parted what happened to it.
+	var left *Release
+	var parted []Event
+	if known != nil && known.Draft && known.ReleaseID != nil && (known.Tag != row.Tag || known.Title != row.Title) {
+		if left, err = leavesRelease(ctx, q, p, *known, row); err != nil {
+			return nil, err
+		}
+		if left != nil {
+			row.ReleaseID, wanted = nil, true
+		}
+	}
 	if row.ReleaseID == nil {
 		free, err := freeReleases(ctx, q, p.ID, row.Tag)
 		if err != nil {
@@ -342,17 +366,26 @@ func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known
 			row.Code = "waiting"
 		}
 	}
+	zone, err := connectorZone(ctx, q, row.ProjectRepoID)
+	if err != nil {
+		return nil, err
+	}
+	row.PublishedDay = publishedDay(known, row, zone)
 	if known == nil {
-		err = q.Insert(ctx, "git_releases", "id, project_repo_id, release_id, external_id, tag, sha, title, notes, url, draft, prerelease, published_at, changed_at, gone_at, code, created_at",
-			row.ID, row.ProjectRepoID, row.ReleaseID, row.ExternalID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt)
+		err = q.Insert(ctx, "git_releases", "id, project_repo_id, release_id, external_id, tag, sha, title, notes, url, draft, prerelease, published_at, published_day, changed_at, gone_at, code, created_at",
+			row.ID, row.ProjectRepoID, row.ReleaseID, row.ExternalID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.PublishedDay, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt)
 	} else {
-		err = q.Exec(ctx, `UPDATE git_releases SET release_id = ?, tag = ?, sha = ?, title = ?, notes = ?, url = ?, draft = ?, prerelease = ?, published_at = ?, changed_at = ?, gone_at = ?, code = ?, created_at = ? WHERE id = ?`,
-			row.ReleaseID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt, row.ID)
+		err = q.Exec(ctx, `UPDATE git_releases SET release_id = ?, tag = ?, sha = ?, title = ?, notes = ?, url = ?, draft = ?, prerelease = ?, published_at = ?, published_day = ?, changed_at = ?, gone_at = ?, code = ?, created_at = ? WHERE id = ?`,
+			row.ReleaseID, row.Tag, row.SHA, row.Title, row.Notes, row.URL, row.Draft, row.Prerelease, row.PublishedAt, row.PublishedDay, row.ChangedAt, row.GoneAt, row.Code, row.CreatedAt, row.ID)
 	}
 	if err != nil || row.ReleaseID == nil {
 		return nil, err
 	}
-	if known != nil && known.ReleaseID != nil && known.Tag != row.Tag {
+	if left != nil {
+		if parted, err = s.leaveDraft(ctx, q, p, *known, *left, *row.ReleaseID); err != nil {
+			return nil, err
+		}
+	} else if known != nil && known.ReleaseID != nil && known.Tag != row.Tag {
 		if events, err = s.renameDraft(ctx, q, p, *known, row); err != nil {
 			return nil, err
 		}
@@ -369,12 +402,29 @@ func (s *Service) placeRelease(ctx context.Context, q *store.Q, p Project, known
 	if err != nil {
 		return nil, err
 	}
+	if known != nil && known.out() && known.ReleaseID != nil && known.Prerelease && !row.Prerelease && row.out() && p.ReleaseAuto {
+		// It came out as a pre-release, which takes none.
+		own, err := loadRelease(ctx, q, *row.ReleaseID)
+		if err != nil {
+			return nil, err
+		}
+		joined, err := joinSinceLast(ctx, q, p, own, *row.PublishedAt)
+		if err != nil {
+			return nil, err
+		}
+		if len(joined) > 0 {
+			if joined, err = redraftNotes(ctx, q, p, own.ID, joined); err != nil {
+				return nil, err
+			}
+		}
+		settled = append(settled, joined...)
+	}
 	if created != nil {
 		// What it began with is no change.
 		settled = slices.DeleteFunc(settled, func(e Event) bool { return e.Kind == "release.updated" })
-		return append([]Event{*created}, settled...), nil
+		return slices.Concat(parted, []Event{*created}, settled), nil
 	}
-	return append(events, settled...), nil
+	return slices.Concat(parted, events, settled), nil
 }
 
 // freeReleases are the releases that one with this tag can mean: all to which no
@@ -399,6 +449,60 @@ func unusedName(ctx context.Context, q *store.Q, projectID string, g gitRelease,
 		}
 		name = fmt.Sprintf("%s (%d)", gitLine(g.entryName(), 70), i)
 	}
+}
+
+// leavesRelease returns the release that a draft was linked to, when its new tag and title
+// mean another one, or that one no longer. Then it is placed as if it had been read only
+// now. One that somebody gave another name, or filled after it was made for the draft,
+// keeps it.
+func leavesRelease(ctx context.Context, q *store.Q, p Project, known, row gitRelease) (*Release, error) {
+	own, err := loadRelease(ctx, q, *known.ReleaseID)
+	if err != nil {
+		return nil, err
+	}
+	free, err := freeReleases(ctx, q, p.ID, row.Tag)
+	if err != nil {
+		return nil, err
+	}
+	id := matchRelease(row.Tag, row.Title, row.Prerelease, free)
+	switch {
+	case id == own.ID:
+		return nil, nil
+	case known.made(own):
+		untouched := own.State == "planned" && own.Name == known.entryName() && own.ReleaseDate == nil && (own.NotesFrom != "own" || strings.TrimSpace(own.Notes) == "")
+		if id == "" || !untouched {
+			return nil, nil
+		}
+	case id == "" && matchRelease(known.Tag, known.Title, known.Prerelease, []releaseName{{own.ID, own.Name}}) == "":
+		return nil, nil
+	}
+	return &own, nil
+}
+
+// leaveDraft puts a release back to what it was without the draft that now belongs to
+// another one. One that was only made for the draft goes, and its issues move along.
+func (s *Service) leaveDraft(ctx context.Context, q *store.Q, p Project, known gitRelease, own Release, to string) ([]Event, error) {
+	if !known.made(own) {
+		if own.State != "planned" || own.NotesFrom != "github" {
+			return nil, nil
+		}
+		return []Event{releaseEvent(p, own.ID, "release.updated").changed("notes", nil, nil)},
+			q.Exec(ctx, `UPDATE releases SET notes = '', notes_from = 'own' WHERE id = ?`, own.ID)
+	}
+	var f filter
+	f.add("i.id IN (SELECT issue_id FROM issue_releases WHERE release_id = ?)", own.ID)
+	ids, err := lockIssues(ctx, q, p, f)
+	if err != nil {
+		return nil, err
+	}
+	events, err := changeReleases(ctx, q, p, ids, func() error {
+		if err := q.Exec(ctx, `UPDATE issue_releases SET release_id = ? WHERE release_id = ? AND NOT EXISTS
+			(SELECT 1 FROM issue_releases o WHERE o.issue_id = issue_releases.issue_id AND o.kind = issue_releases.kind AND o.release_id = ?)`, to, own.ID, to); err != nil {
+			return err
+		}
+		return q.Exec(ctx, `DELETE FROM releases WHERE id = ?`, own.ID)
+	})
+	return append(events, projectEvent(p, "release.deleted").changed("", &own.Name, nil)), err
 }
 
 // renameDraft gives a release that was made for a draft the new tag as its name, as
@@ -469,7 +573,8 @@ func (s *Service) settleEntry(ctx context.Context, q *store.Q, p Project, id, sh
 
 // joinSinceLast puts the issues into a release that nobody planned which were
 // finished since the one before and are in none. Without one before there is no
-// telling, so then it takes nothing.
+// telling, so then it takes nothing. Those with code that waits on the branch are left to
+// codeListed: a repair of an older version comes out without it.
 func joinSinceLast(ctx context.Context, q *store.Q, p Project, r Release, until int64) ([]Event, error) {
 	id := r.ID
 	var made int
@@ -481,14 +586,19 @@ func joinSinceLast(ctx context.Context, q *store.Q, p Project, r Release, until 
 		AND NOT EXISTS (SELECT 1 FROM git_releases g WHERE g.release_id = r.id AND g.prerelease)`, p.ID, id, until); err != nil || last == nil {
 		return nil, err
 	}
-	return joinFinished(ctx, q, p, id, *last, until)
+	return joinFinished(ctx, q, p, id, *last, until, `NOT EXISTS (SELECT 1 FROM git_change_issues ci
+		JOIN unreleased_changes uc ON uc.change_id = ci.change_id JOIN project_repos pr ON pr.id = uc.project_repo_id
+		WHERE ci.issue_id = i.id AND ci.moves AND NOT ci.removed AND pr.project_id = i.project_id AND pr.enabled AND pr.follows_releases)`)
 }
 
 // joinFinished puts the issues into a release that were finished after one time and
-// up to another and are in no release.
-func joinFinished(ctx context.Context, q *store.Q, p Project, id string, after, until int64) ([]Event, error) {
+// up to another and are in no release. more are further conditions.
+func joinFinished(ctx context.Context, q *store.Q, p Project, id string, after, until int64, more ...string) ([]Event, error) {
 	var f filter
 	f.add("i.resolved_at > ? AND i.resolved_at <= ? AND i.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM issue_releases WHERE issue_id = i.id)", after, until)
+	for _, condition := range more {
+		f.add(condition)
+	}
 	ids, err := lockIssues(ctx, q, p, f)
 	if err != nil || len(ids) == 0 {
 		return nil, err
@@ -500,7 +610,7 @@ func joinFinished(ctx context.Context, q *store.Q, p Project, id string, after, 
 
 // loseRelease marks a release as no longer at GitHub. Here it stays as it is.
 func (s *Service) loseRelease(ctx context.Context, v *gitVisit, pr ProjectRepo, id string) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		var g gitRelease
 		if err := q.Get(ctx, &g, `SELECT * FROM git_releases WHERE id = ?`, id); err != nil {
 			return nil, false, orMissing(err)
@@ -637,7 +747,7 @@ func (s *Service) takeTags(ctx context.Context, v *gitVisit, pr ProjectRepo, kno
 // setTag notes the commit of a tag. One that was moved has other code now. An empty
 // sha is for a tag that is no longer there.
 func (s *Service) setTag(ctx context.Context, v *gitVisit, pr ProjectRepo, id, sha string) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		var g gitRelease
 		if err := q.Get(ctx, &g, `SELECT * FROM git_releases WHERE id = ?`, id); err != nil {
 			return nil, false, orMissing(err)
@@ -681,7 +791,7 @@ func (s *Service) meetReleases(ctx context.Context, v *gitVisit, pr ProjectRepo)
 		if matchRelease(g.Tag, g.Title, g.Prerelease, free) == "" {
 			continue
 		}
-		if err := s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+		if err := s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 			var is gitRelease
 			if err := q.Get(ctx, &is, `SELECT * FROM git_releases WHERE id = ? AND release_id IS NULL AND gone_at IS NULL`, g.ID); err != nil {
 				return nil, false, orMissing(err)
@@ -698,7 +808,7 @@ func (s *Service) meetReleases(ctx context.Context, v *gitVisit, pr ProjectRepo)
 
 // finishPast ends taking over the past. The history has one line for all of it.
 func (s *Service) finishPast(ctx context.Context, v *gitVisit, pr ProjectRepo) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, v, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		var n int
 		if err := q.Get(ctx, &n, `SELECT COUNT(DISTINCT release_id) FROM git_releases WHERE project_repo_id = ? AND published_at < ?`, pr.ID, pr.EnabledAt); err != nil {
 			return nil, false, err
@@ -711,6 +821,63 @@ func (s *Service) finishPast(ctx context.Context, v *gitVisit, pr ProjectRepo) e
 		v.touch(p.ID)
 		return []Event{projectEvent(p, "release.taken_over").changed("", nil, new(fmt.Sprint(n)))}, false, nil
 	})
+}
+
+// DateReleases gives a day to what was published before days were kept, and corrects the
+// dates that came from it. It needs nothing from GitHub, so it also reaches repositories
+// that say nothing new or are disconnected. Every row is done once, and nobody is told:
+// open browsers only load the project again.
+func (s *Service) DateReleases(ctx context.Context) error {
+	const undated = ` FROM git_releases g JOIN project_repos pr ON pr.id = g.project_repo_id WHERE g.published_at IS NOT NULL AND g.published_day IS NULL`
+	var projects []Project
+	if err := s.DB.Q().Select(ctx, &projects, `SELECT * FROM projects WHERE id IN (SELECT pr.project_id`+undated+`) ORDER BY id`); err != nil {
+		return err
+	}
+	for _, p := range projects {
+		if err := s.DB.Tx(ctx, func(q *store.Q) error {
+			if err := lockWork(ctx, q, p.WorkspaceID, p.ID); err != nil {
+				return orMissing(err)
+			}
+			var rows []gitRelease
+			if err := q.Select(ctx, &rows, `SELECT g.*`+undated+` AND pr.project_id = ? ORDER BY g.id`, p.ID); err != nil {
+				return err
+			}
+			corrected := false
+			for _, g := range rows {
+				zone, err := connectorZone(ctx, q, g.ProjectRepoID)
+				if err != nil {
+					return err
+				}
+				g.PublishedDay = publishedDay(nil, g, zone)
+				if err := q.Exec(ctx, `UPDATE git_releases SET published_day = ? WHERE id = ?`, g.PublishedDay, g.ID); err != nil {
+					return err
+				}
+				if g.ReleaseID == nil {
+					continue
+				}
+				own, err := loadRelease(ctx, q, *g.ReleaseID)
+				if err != nil {
+					return err
+				}
+				if own.link == nil || own.link.ID != g.ID {
+					continue
+				}
+				if day := correctedDate(own, g); deref(day) != deref(own.ReleaseDate) {
+					if err := q.Exec(ctx, `UPDATE releases SET release_date = ? WHERE id = ?`, day, own.ID); err != nil {
+						return err
+					}
+					corrected = true
+				}
+			}
+			if !corrected {
+				return nil
+			}
+			return s.announce(ctx, q, systemActor, projectEvent(p, "repository.read"))
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Messages
@@ -745,7 +912,7 @@ func (s *Service) takeDraftMessage(ctx context.Context, repoID string, r github.
 // twice. It is also noted for one that was never heard of, because older messages
 // about it can still come. One that is known as published is left to the lists.
 func (s *Service) takeDeletion(ctx context.Context, pr ProjectRepo, r github.Release) error {
-	return s.inProject(ctx, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
+	return s.inProject(ctx, nil, pr, func(q *store.Q, p Project) ([]Event, bool, error) {
 		known, err := findGitRelease(ctx, q, pr.ID, r)
 		if err != nil || known != nil && !known.Draft {
 			return nil, false, err

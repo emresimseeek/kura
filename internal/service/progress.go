@@ -42,6 +42,14 @@ func zoneOf(ctx context.Context, q *store.Q, a Actor) (string, error) {
 	return zone, orNotFound(err)
 }
 
+// connectorZone is the time zone for the dates that come from a repository: that of the
+// person who connected it to the project, for an agent that of its owner, and UTC when
+// there is nobody any more.
+func connectorZone(ctx context.Context, q *store.Q, projectRepoID string) (zone string, err error) {
+	return zone, orNotFound(q.Get(ctx, &zone, `SELECT COALESCE(o.time_zone, u.time_zone, 'UTC') FROM project_repos pr
+		LEFT JOIN users u ON u.id = pr.created_by LEFT JOIN users o ON o.id = u.owner_id WHERE pr.id = ?`, projectRepoID))
+}
+
 // enter brings the dates of an issue in line with the category of its status.
 // was is the category it comes from, or empty for a new issue. Every change of
 // status goes through here, except refileIssues, which does the same for all

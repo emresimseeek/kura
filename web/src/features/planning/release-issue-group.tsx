@@ -7,12 +7,12 @@ import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
 import { BlockedMark, DueMark, PanelLink, useLookup } from "@/features/issues";
 import { useProject } from "@/features/shell";
+import { issueLink, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useKeptState } from "./kept";
 import { BlockHead, issueRowClass, touchable } from "./release-parts";
-import { issueLink, useFocusNext } from "./use-focus-next";
 
 /**
  * When the button at the end of a row shows: with the pointer on the row, there and always on touch,

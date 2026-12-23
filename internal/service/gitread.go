@@ -43,6 +43,8 @@ type gitVisit struct {
 	// known are the connections that the last round that worked read too. What is new in
 	// them came since, whatever date it has.
 	known []string
+	// unsettled says that GitHub may not know yet which pull request brought a commit.
+	unsettled bool
 	// relist says that the complete list has to be read again soon.
 	relist bool
 	// again says that there is more to do, so the next round follows directly.
@@ -52,8 +54,6 @@ type gitVisit struct {
 
 	head       string
 	pullsUntil int64
-	// recount says that something was merged, whatever the etag of the branch says.
-	recount bool
 	// linked are the pull requests that this round looked at.
 	linked map[int64]bool
 	// remark is shown to people although the round worked.
@@ -180,6 +180,9 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 	if err := s.findGitRepo(ctx, v); err != nil {
 		return err
 	}
+	if v.repo.former, err = formerNames(ctx, s.DB.Q(), v.repo.ID); err != nil {
+		return err
+	}
 	v.found = true
 	v.known = strings.Fields(v.etags.Asked)
 	if asked := connectionsKey(v.projects); asked != v.etags.Asked {
@@ -187,7 +190,7 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 		v.etags = gitEtags{Repo: v.etags.Repo, Asked: asked}
 	}
 	if branch := v.repo.branch(); branch != v.etags.Branch {
-		v.etags.Branch, v.etags.Head, v.etags.Since = branch, "", ""
+		v.etags.Branch, v.etags.Head, v.etags.Since = branch, "", nil
 	}
 	v.full = v.renewed || v.repo.ListedAt == nil || v.start.Sub(time.UnixMilli(*v.repo.ListedAt)) >= gitListTime || slices.ContainsFunc(v.projects, ProjectRepo.takesPast)
 	if err := s.readReleases(ctx, v); err != nil {
@@ -203,6 +206,7 @@ func (s *Service) visitGitRepo(ctx context.Context, v *gitVisit) (err error) {
 // the new one after it was renamed or moved to another owner.
 func (s *Service) findGitRepo(ctx context.Context, v *gitVisit) error {
 	found, etag, err := v.client.Repo(ctx, v.repo.Name, v.etags.Repo)
+	taken := false
 	switch kind := github.KindOf(err); {
 	case kind == github.NotChanged:
 		return nil
@@ -210,6 +214,7 @@ func (s *Service) findGitRepo(ctx context.Context, v *gitVisit) error {
 		return err
 	case err != nil || found.ID != v.repo.ExternalID:
 		// Somebody else has the name by now, or nobody.
+		taken = err == nil
 		all, err := v.client.Repos(ctx)
 		if err != nil {
 			return err
@@ -224,8 +229,19 @@ func (s *Service) findGitRepo(ctx context.Context, v *gitVisit) error {
 	if found.Name == v.repo.Name && found.Private == v.repo.Private && found.DefaultBranch == v.repo.DefaultBranch {
 		return nil
 	}
+	was := v.repo
 	v.repo.Name, v.repo.Private, v.repo.DefaultBranch = found.Name, found.Private, found.DefaultBranch
-	return s.DB.Q().Exec(ctx, `UPDATE git_repos SET name = ?, private = ?, default_branch = ? WHERE id = ?`, found.Name, found.Private, found.DefaultBranch, v.repo.ID)
+	return s.changeCode(ctx, v, func(q *store.Q) error {
+		if err := renameGitRepo(ctx, q, was, found.Name); err != nil {
+			return err
+		}
+		if taken {
+			if err := takeRepoName(ctx, q, was.WorkspaceID, was.Name); err != nil {
+				return err
+			}
+		}
+		return q.Exec(ctx, `UPDATE git_repos SET private = ?, default_branch = ? WHERE id = ?`, found.Private, found.DefaultBranch, v.repo.ID)
+	})
 }
 
 // finishGitRound saves how far a round came and when the next one is. After a failure
@@ -280,8 +296,12 @@ func (s *Service) finishGitRound(ctx context.Context, v *gitVisit, failure error
 				is.PullsUntil = &v.pullsUntil
 			}
 			next := nextRound(nil, 0, now)
-			if is.AskedAt != nil && *is.AskedAt >= v.start.UnixMilli() {
-				// It may be about something that was read already.
+			if v.unsettled {
+				next = now.Add(gitSettles)
+			}
+			if is.AskedAt != nil && *is.AskedAt > v.start.Add(-gitLag).UnixMilli() {
+				// It may be about something that was read already, or that the lists did not
+				// have yet.
 				next = now.Add(gitPause)
 			}
 			if v.again {

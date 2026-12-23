@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -23,23 +24,25 @@ type GitBox struct {
 }
 
 type GitBoxIssue struct {
-	ID        string       `json:"id"`
-	Repo      string       `json:"repo"`
-	Number    int64        `json:"number"`
-	URL       string       `json:"url"`
-	Title     string       `json:"title"`
-	Body      string       `json:"body" doc:"Markdown by a stranger"`
-	Revision  int64        `json:"revision" doc:"Goes back with accept, so that nobody lets in a text that they did not see"`
-	Author    string       `json:"author"`
-	Bot       bool         `json:"bot"`
-	Labels    []string     `json:"labels" doc:"The names at GitHub"`
-	State     string       `json:"state" enum:"open,closed"`
-	Place     string       `json:"place" enum:"waiting,declined"`
-	Comments  []GitComment `json:"comments" doc:"The oldest first"`
-	DecidedBy *string      `json:"decided_by"`
-	DecidedAt *int64       `json:"decided_at"`
-	CreatedAt int64        `json:"created_at" doc:"When it was opened at GitHub"`
-	ChangedAt int64        `json:"changed_at"`
+	ID       string       `json:"id"`
+	Repo     string       `json:"repo"`
+	Number   int64        `json:"number"`
+	URL      string       `json:"url"`
+	Title    string       `json:"title"`
+	Body     string       `json:"body" doc:"Markdown by a stranger"`
+	Revision int64        `json:"revision" doc:"Goes back with accept, so that nobody lets in a text that they did not see"`
+	Author   string       `json:"author"`
+	Bot      bool         `json:"bot"`
+	Labels   []string     `json:"labels" doc:"The names at GitHub"`
+	State    string       `json:"state" enum:"open,closed"`
+	Place    string       `json:"place" enum:"waiting,declined"`
+	Comments []GitComment `json:"comments" doc:"The oldest first. At most 50, with 200,000 characters in all"`
+	// More is only said, because nobody counts what is at GitHub.
+	More      bool    `json:"more_comments" doc:"There are more comments at GitHub. They come after the issue was accepted, or when some of these are decided"`
+	DecidedBy *string `json:"decided_by"`
+	DecidedAt *int64  `json:"decided_at"`
+	CreatedAt int64   `json:"created_at" doc:"When it was opened at GitHub"`
+	ChangedAt int64   `json:"changed_at"`
 }
 
 // GitComment is a comment of GitHub that is not here, or has another text here.
@@ -96,9 +99,9 @@ func (s *Service) boxed(ctx context.Context, q *store.Q, a Actor, id string) (gi
 	if err := q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE id = ?`, id); err != nil {
 		return gi, acc, orNotFound(err)
 	}
-	// An issue that is here can have gone on to another project.
+	// An issue that is here can have gone on to another project. Nobody decides there.
 	var projectID string
-	if err := q.Get(ctx, &projectID, `SELECT COALESCE((SELECT project_id FROM issues WHERE id = ?), (SELECT project_id FROM project_repos WHERE id = ?))`, gi.IssueID, gi.ProjectRepoID); err != nil {
+	if err := q.Get(ctx, &projectID, `SELECT pr.project_id FROM project_repos pr LEFT JOIN issues i ON i.id = ? WHERE pr.id = ? AND pr.enabled AND (i.id IS NULL OR i.project_id = pr.project_id)`, gi.IssueID, gi.ProjectRepoID); err != nil {
 		return gi, acc, orNotFound(err)
 	}
 	if acc, err = s.decidesGit(ctx, q, a, projectID); err == nil && gi.Place == "coming" {
@@ -107,7 +110,7 @@ func (s *Service) boxed(ctx context.Context, q *store.Q, a Actor, id string) (gi
 	return gi, acc, err
 }
 
-// boxedComment does the same for a comment. It belongs to the project where the issue is now.
+// boxedComment does the same for a comment.
 func (s *Service) boxedComment(ctx context.Context, q *store.Q, a Actor, id string) (gc gitComment, gi gitIssue, acc projectAccess, err error) {
 	if err := a.Person(); err != nil {
 		return gc, gi, acc, err
@@ -118,6 +121,9 @@ func (s *Service) boxedComment(ctx context.Context, q *store.Q, a Actor, id stri
 	gi, acc, err = s.boxed(ctx, q, a, gc.GitIssueID)
 	return gc, gi, acc, err
 }
+
+// maxBoxText ends a page of the box early when strangers wrote very much.
+const maxBoxText = 2_000_000
 
 // GitHubBox lists what waits in a project. state is waiting or declined.
 func (s *Service) GitHubBox(ctx context.Context, a Actor, projectID, state string, limit, offset int) (GitBox, error) {
@@ -154,10 +160,19 @@ func (s *Service) GitHubBox(ctx context.Context, a Actor, projectID, state strin
 	if err != nil {
 		return out, err
 	}
+	size := 0
 	for _, gi := range rows {
-		out.Issues = append(out.Issues, GitBoxIssue{ID: gi.ID, Repo: gi.Repo, Number: gi.Number, URL: gi.URL, Title: gi.Title, Body: textHere(gi.Body, gi.Repo, nil), Revision: gi.Revision,
-			Author: gi.Author, Bot: gi.Bot, Labels: orEmpty(fromJSON[[]string](gi.LabelsRaw)), State: gi.State, Place: gi.Place, Comments: comments(gi.ID, gi.Repo),
-			DecidedBy: gi.DecidedBy, DecidedAt: gi.DecidedAt, CreatedAt: gi.CreatedAt, ChangedAt: gi.ChangedAt})
+		one := GitBoxIssue{ID: gi.ID, Repo: gi.Repo, Number: gi.Number, URL: gi.URL, Title: gi.Title, Body: textHere(gi.Body, gi.Repo, nil), Revision: gi.Revision,
+			Author: gi.Author, Bot: gi.Bot, Labels: orEmpty(fromJSON[[]string](gi.LabelsRaw)), State: gi.State, Place: gi.Place, Comments: comments(gi.ID, gi.Repo), More: gi.CommentsMore,
+			DecidedBy: gi.DecidedBy, DecidedAt: gi.DecidedAt, CreatedAt: gi.CreatedAt, ChangedAt: gi.ChangedAt}
+		size += len(one.Body)
+		for _, c := range one.Comments {
+			size += len(c.Body)
+		}
+		if size > maxBoxText && len(out.Issues) > 0 {
+			break
+		}
+		out.Issues = append(out.Issues, one)
 	}
 	out.Later, err = laterTexts(ctx, q, `i.project_id = ?`, projectID)
 	return out, err
@@ -168,7 +183,7 @@ func laterTexts(ctx context.Context, q *store.Q, where string, args ...any) ([]G
 	out := []GitBoxLater{}
 	return out, q.Select(ctx, &out, `SELECT issue_id, key, title, text_waits, comments FROM (SELECT i.id AS issue_id, p.key || '-' || i.number AS key, i.title, (gi.outside AND gi.revision > COALESCE(gi.accepted_revision, gi.revision)) AS text_waits, gi.changed_at,
 			(SELECT COUNT(*) FROM git_comments gc WHERE gc.git_issue_id = gi.id AND gc.waiting_body IS NOT NULL AND gc.place <> 'declined') AS comments
-		FROM git_issues gi JOIN issues i ON i.id = gi.issue_id JOIN projects p ON p.id = i.project_id WHERE i.deleted_at IS NULL AND `+where+`) later
+		FROM git_issues gi JOIN issues i ON i.id = gi.issue_id JOIN projects p ON p.id = i.project_id JOIN project_repos pr ON pr.id = gi.project_repo_id WHERE i.deleted_at IS NULL AND `+atHome+` AND `+where+`) later
 		WHERE text_waits OR comments > 0 ORDER BY changed_at DESC, issue_id LIMIT 100`, args...)
 }
 
@@ -222,13 +237,16 @@ func (s *Service) decide(ctx context.Context, a Actor, id string, fn func(q *sto
 }
 
 // decided tells open windows of the project, and has the reader look when there is room
-// for one more.
-func (s *Service) decided(ctx context.Context, q *store.Q, h gitHome) error {
+// for one more issue, or for more comments of this one.
+func (s *Service) decided(ctx context.Context, q *store.Q, h gitHome, id string) error {
 	if err := s.announce(ctx, q, systemActor, projectEvent(h.Project, "repository.read")); err != nil {
 		return err
 	}
+	if err := q.Exec(ctx, `UPDATE git_issues SET comments_read_at = NULL WHERE id = ? AND comments_more`, id); err != nil {
+		return err
+	}
 	var more int
-	if err := q.Get(ctx, &more, `SELECT COUNT(*) FROM git_issues WHERE project_repo_id = ? AND place = 'coming' AND outside`, h.Link); err != nil || more == 0 {
+	if err := q.Get(ctx, &more, `SELECT COUNT(*) FROM git_issues gi WHERE gi.project_repo_id = ? AND (gi.place = 'coming' AND gi.outside OR gi.id = ? AND gi.comments_read_at IS NULL AND `+readsComments+`)`, h.Link, id); err != nil || more == 0 {
 		return err
 	}
 	return s.askGitRepo(ctx, q, h.RepoID, false)
@@ -260,6 +278,10 @@ func (s *Service) AcceptGitIssue(ctx context.Context, a Actor, id string, in Git
 		if len(all) != len(wanted) || slices.ContainsFunc(all, func(gc gitComment) bool { return gc.Revision != wanted[gc.ID] }) {
 			return errStale
 		}
+		if gi.Place == "declined" {
+			// Nobody read them since.
+			gi.CommentsReadAt = nil
+		}
 		is, err := s.takeIssue(ctx, q, a, h, &gi, taking{TypeID: deref(in.TypeID)})
 		if err != nil {
 			return err
@@ -279,14 +301,14 @@ func (s *Service) AcceptGitIssue(ctx context.Context, a Actor, id string, in Git
 				return err
 			}
 		}
-		return s.decided(ctx, q, h)
+		return s.decided(ctx, q, h, gi.ID)
 	})
 	if err != nil {
 		return IssueDetail{}, err
 	}
 	if link != "" {
 		// One that was closed meanwhile is finished by the rules, like any other.
-		if err := s.carryIssue(ctx, link, number, nil, true, false, func(string) {}); err != nil {
+		if err := s.carryIssue(ctx, link, number, nil, true, false, s.clock(), func(string) {}); err != nil && !errors.Is(err, errNoIssuesNow) {
 			// The reader does it in the next round.
 			s.Log.Warn("finishing an issue that was closed at GitHub failed", "issue", issueID, "err", err)
 			if err := s.DB.Q().Exec(context.WithoutCancel(ctx), `UPDATE git_issues SET look = TRUE WHERE id = ?`, id); err != nil {
@@ -308,7 +330,7 @@ func (s *Service) DeclineGitIssue(ctx context.Context, a Actor, id string) error
 			if err := gi.save(ctx, q); err != nil {
 				return err
 			}
-			return s.decided(ctx, q, h)
+			return s.decided(ctx, q, h, gi.ID)
 		}
 		return errStale
 	})
@@ -344,7 +366,7 @@ func (s *Service) DuplicateGitIssue(ctx context.Context, a Actor, id string, in 
 		if err := q.Exec(ctx, `DELETE FROM git_comments WHERE git_issue_id = ?`, gi.ID); err != nil {
 			return err
 		}
-		if err := s.decided(ctx, q, h); err != nil {
+		if err := s.decided(ctx, q, h, gi.ID); err != nil {
 			return err
 		}
 		urls, err := issueURLs(ctx, q, is.ID)
@@ -366,7 +388,7 @@ func (s *Service) DuplicateGitIssue(ctx context.Context, a Actor, id string, in 
 // decideComment is decide for a comment. Its issue is here, or still in the box.
 func (s *Service) decideComment(ctx context.Context, a Actor, id string, fn func(q *store.Q, h gitHome, gi gitIssue, gc *gitComment) error) error {
 	return s.DB.Tx(ctx, func(q *store.Q) error {
-		_, gi, acc, err := s.boxedComment(ctx, q, a, id)
+		_, gi, _, err := s.boxedComment(ctx, q, a, id)
 		if err != nil {
 			return err
 		}
@@ -379,22 +401,17 @@ func (s *Service) decideComment(ctx context.Context, a Actor, id string, fn func
 				return err
 			}
 		}
-		gc, gi, now, err := s.boxedComment(ctx, q, a, id)
+		gc, gi, _, err := s.boxedComment(ctx, q, a, id)
 		if err != nil {
 			return err
 		}
-		if now.Project.ID != acc.Project.ID {
-			return errStale
-		}
-		// The comment belongs to the project where the issue is.
-		h.Project = now.Project
 		if err := fn(q, h, gi, &gc); err != nil {
 			return err
 		}
 		if err := gc.save(ctx, q); err != nil {
 			return err
 		}
-		return s.decided(ctx, q, h)
+		return s.decided(ctx, q, h, gi.ID)
 	})
 }
 
@@ -438,6 +455,7 @@ type GitHubText struct {
 	Revision int64        `json:"revision"`
 	Waits    bool         `json:"waits" doc:"The author has no write rights, and nobody let this text in yet"`
 	Comments []GitComment `json:"comments" doc:"Comments that wait or were declined, the oldest first"`
+	More     bool         `json:"more_comments" doc:"There are more comments at GitHub. They come when some of these are decided"`
 }
 
 // GitHubTextInput says what of it the issue takes. That part follows GitHub again from
@@ -460,11 +478,12 @@ func (s *Service) issueOfGitHub(ctx context.Context, q *store.Q, a Actor, ref st
 	return is, gi, acc, orNotFound(q.Get(ctx, &gi, `SELECT * FROM git_issues WHERE issue_id = ?`, is.ID))
 }
 
-// issueHome is the repository of an issue that is here, with the project that has it now.
+// issueHome is the repository of an issue that is here, with its project. There is none for
+// an issue that is in another project than the repository.
 func issueHome(ctx context.Context, q *store.Q, p Project, gi gitIssue) (h gitHome, err error) {
-	err = q.Get(ctx, &h, `SELECT pr.id AS link, gr.name AS repo, gr.id AS repo_id FROM project_repos pr JOIN git_repos gr ON gr.id = pr.repo_id WHERE pr.id = ?`, gi.ProjectRepoID)
+	err = q.Get(ctx, &h, `SELECT pr.id AS link, gr.name AS repo, gr.id AS repo_id FROM project_repos pr JOIN git_repos gr ON gr.id = pr.repo_id WHERE pr.id = ? AND pr.enabled AND pr.project_id = ?`, gi.ProjectRepoID, p.ID)
 	h.Project = p
-	return h, err
+	return h, orNotFound(err)
 }
 
 // IssueGitHubText returns what GitHub has for an issue, so that people can compare.
@@ -482,7 +501,7 @@ func (s *Service) IssueGitHubText(ctx context.Context, a Actor, ref string) (out
 		if err != nil {
 			return err
 		}
-		out = GitHubText{Title: gi.Title, Revision: gi.Revision, Waits: gi.Outside && gi.differs(), Comments: comments(gi.ID, h.Repo)}
+		out = GitHubText{Title: gi.Title, Revision: gi.Revision, Waits: gi.Outside && gi.differs(), Comments: comments(gi.ID, h.Repo), More: gi.CommentsMore}
 		out.Body, err = s.textHere(ctx, q, h, gi.Body)
 		return err
 	})
@@ -498,6 +517,10 @@ func (s *Service) UseGitHubText(ctx context.Context, a Actor, ref string, in Git
 			return err
 		}
 		id = is.ID
+		h, err := issueHome(ctx, q, acc.Project, gi)
+		if err != nil {
+			return err
+		}
 		if gi.Revision != in.Revision {
 			return errStale
 		}
@@ -506,10 +529,6 @@ func (s *Service) UseGitHubText(ctx context.Context, a Actor, ref string, in Git
 			change.Title, gi.TitleFrom = &gi.Title, "github"
 		}
 		if in.Body {
-			h, err := issueHome(ctx, q, acc.Project, gi)
-			if err != nil {
-				return err
-			}
 			text, err := s.textHere(ctx, q, h, gi.Body)
 			if err != nil {
 				return err

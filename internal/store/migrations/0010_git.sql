@@ -76,6 +76,16 @@ CREATE TABLE git_repos (
 CREATE INDEX git_repos_account ON git_repos (account_id);
 CREATE INDEX git_repos_due ON git_repos (next_read_at);
 
+-- Former names, in lower case. GitHub leads on from them until another repository gets
+-- such a name.
+CREATE TABLE git_repo_names (
+  workspace_id TEXT NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  repo_id TEXT NOT NULL REFERENCES git_repos (id) ON DELETE CASCADE,
+  PRIMARY KEY (workspace_id, name)
+);
+CREATE INDEX git_repo_names_repo ON git_repo_names (repo_id);
+
 CREATE TABLE project_repos (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
@@ -160,8 +170,6 @@ CREATE TABLE git_changes (
   -- For a commit when it was made.
   merged_at BIGINT,
   changed_at BIGINT NOT NULL,
-  -- On the branch, but in no final release yet.
-  unreleased BOOLEAN NOT NULL DEFAULT FALSE,
   -- When it was opened, or for a commit when it was made.
   created_at BIGINT NOT NULL,
   UNIQUE (repo_id, number),
@@ -169,7 +177,6 @@ CREATE TABLE git_changes (
   CHECK ((number IS NULL) <> (sha IS NULL)),
   CHECK (number IS NOT NULL OR state = 'merged')
 );
-CREATE INDEX git_changes_unreleased ON git_changes (repo_id, merged_at) WHERE unreleased;
 CREATE INDEX git_changes_open ON git_changes (repo_id) WHERE state IN ('open', 'draft');
 
 CREATE TABLE git_change_issues (
@@ -200,6 +207,19 @@ CREATE TABLE release_changes (
   PRIMARY KEY (release_id, change_id)
 );
 CREATE INDEX release_changes_change ON release_changes (change_id);
+
+-- What is on the branch and in no final release yet. Each connection has its own, because
+-- one can follow releases and another one tags.
+CREATE TABLE unreleased_changes (
+  project_repo_id TEXT NOT NULL REFERENCES project_repos (id) ON DELETE CASCADE,
+  change_id TEXT NOT NULL REFERENCES git_changes (id) ON DELETE CASCADE,
+  PRIMARY KEY (project_repo_id, change_id)
+);
+CREATE INDEX unreleased_changes_change ON unreleased_changes (change_id);
+
+-- When a project came back from the archive, because pull requests from before that move
+-- no issues.
+CREATE INDEX events_restored ON events (project_id, created_at) WHERE kind = 'project.updated' AND field = 'archived_at' AND new_value IS NULL;
 
 -- Who wrote the notes: somebody here, Kura from the finished issues, or GitHub.
 -- What is there already counts as written by somebody, so nothing replaces it.

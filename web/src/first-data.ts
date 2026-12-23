@@ -2,6 +2,7 @@ import type { FetchQueryOptions, QueryClient, QueryKey } from "@tanstack/react-q
 import { activityQuery, reportQuery } from "@/api/activity";
 import { commentsQuery } from "@/api/discussion";
 import { projectReposQuery, releaseCodeQuery } from "@/api/git";
+import { githubBoxQuery, loadWaiting } from "@/api/github-issues";
 import { homeQuery, unreadHereQuery } from "@/api/home";
 import { timerQuery } from "@/api/issue-extras";
 import { filtersQuery, issueListQuery, pinnedFiltersQuery } from "@/api/issues";
@@ -10,7 +11,7 @@ import { membersQuery, peopleQuery } from "@/api/members";
 import { needsYouQuery } from "@/api/needs-you";
 import { unreadQuery } from "@/api/notifications";
 import { inboxQuery, releasesQuery, sprintsQuery, trashQuery, velocityQuery } from "@/api/planning";
-import { projectQuery, projectsQuery } from "@/api/projects";
+import { canWriteProject, projectQuery, projectsQuery } from "@/api/projects";
 import { atHand } from "@/api/query-client";
 import { checksIssues, projectStandardsQuery } from "@/api/standards";
 import type { Account, Issue, IssueQuery, Project, Workspace } from "@/api/types";
@@ -173,7 +174,10 @@ const views = {
     const { project } = place;
     const sort = known(listSort.get(), projectSorts);
     const filters = filtersFor(place, project, []);
-    return lists(place, listQuery(project, filters, { sort, done: listDone.get() }));
+    return Promise.all([
+      lists(place, listQuery(project, filters, { sort, done: listDone.get() })),
+      waitingAbove(place),
+    ]);
   },
   backlog: async (place) => {
     const { client, project } = place;
@@ -183,8 +187,10 @@ const views = {
       const open = openSprints(await atHand(client, sprintsQuery(project.id)));
       if (open.length > 0) await lists(place, plannedQuery(project, filters, open));
     }
-    return waiting;
+    return Promise.all([waiting, waitingAbove(place)]);
   },
+  fromGitHub: ({ client, project }) =>
+    client.prefetchInfiniteQuery(githubBoxQuery(project.id, "waiting")),
   calendar: (place) => {
     const { project } = place;
     return lists(place, calendarQuery(project, filtersFor(place, project, [])));
@@ -209,6 +215,10 @@ const views = {
     return all(place, spacesQuery(place.workspace.id), pagesQuery(space_id, true));
   },
 } satisfies Record<string, (place: InProject) => Load>;
+
+/** The line that something from GitHub waits comes with the list below it, not after it. */
+const waitingAbove = ({ client, project }: InProject): Load =>
+  canWriteProject(project) ? loadWaiting(client, project.id).catch(() => {}) : Promise.resolve();
 
 /** Asks for the code of a release, or for what came since the last, where there is a repository. */
 function releaseCode(place: InProject): (id: string | undefined) => Load {

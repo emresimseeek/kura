@@ -38,13 +38,24 @@ type codeLink struct {
 	Removed   bool    `db:"removed"`
 	CreatedBy *string `db:"created_by"`
 	CreatedAt int64   `db:"created_at"`
+	// ByKey says that only an API key brought the two together.
+	ByKey bool `db:"by_key"`
 }
 
 func (l codeLink) save(ctx context.Context, q *store.Q) error {
-	return q.Exec(ctx, `INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, moved, due, refused, removed, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return q.Exec(ctx, `INSERT INTO git_change_issues (change_id, issue_id, found_in, moves, moved, due, refused, removed, created_by, created_at, by_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (change_id, issue_id) DO UPDATE SET found_in = excluded.found_in, moves = excluded.moves, moved = excluded.moved, due = excluded.due,
-			refused = excluded.refused, removed = excluded.removed, created_by = excluded.created_by`,
-		l.ChangeID, l.IssueID, l.FoundIn, l.Moves, l.Moved, l.Due, l.Refused, l.Removed, l.CreatedBy, l.CreatedAt)
+			refused = excluded.refused, removed = excluded.removed, created_by = excluded.created_by, by_key = excluded.by_key`,
+		l.ChangeID, l.IssueID, l.FoundIn, l.Moves, l.Moved, l.Due, l.Refused, l.Removed, l.CreatedBy, l.CreatedAt, l.ByKey)
+}
+
+// vouch makes a link that came from an API key one that a person made by hand.
+func (l codeLink) vouch(ctx context.Context, q *store.Q, a Actor) error {
+	if !l.ByKey || a.KeyID != "" {
+		return nil
+	}
+	l.FoundIn, l.ByKey, l.CreatedBy = "hand", false, &a.UserID
+	return l.save(ctx, q)
 }
 
 // loadLink returns the link of a change to an issue, or nil. It can be a removed one.
@@ -171,7 +182,7 @@ type codeAddress struct {
 
 // is tells whether an address leads to a change of this repository.
 func (r gitRepo) is(at github.Address, c Change) bool {
-	return strings.EqualFold(at.Repo, r.Name) &&
+	return r.named(at.Repo) &&
 		(c.Number != nil && at.Pull == *c.Number || c.SHA != nil && at.SHA != "" && strings.HasPrefix(*c.SHA, at.SHA))
 }
 
@@ -184,7 +195,7 @@ func openAddresses(ctx context.Context, q *store.Q, repo gitRepo, where string, 
 		WHERE u.change_id IS NULL AND lower(u.url) LIKE '%github.com/%' AND `+f.String()+` ORDER BY u.id`, f.args...)
 	out := rows[:0]
 	for _, u := range rows {
-		if at, ok := github.ParseAddress(u.URL); ok && strings.EqualFold(at.Repo, repo.Name) {
+		if at, ok := github.ParseAddress(u.URL); ok && repo.named(at.Repo) {
 			u.at = at
 			out = append(out, u)
 		}
@@ -278,6 +289,7 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			return err
 		}
 		w, found := wanted[id]
+		named := found && w.moves
 		switch {
 		case !late:
 		case old != nil:
@@ -306,6 +318,14 @@ func (s *Service) linkChange(ctx context.Context, q *store.Q, v *gitVisit, c see
 			continue
 		}
 		l := linkOf(old, id, c.Change, w.foundIn, w.moves, c.Was, v.repo.branch(), since)
+		switch {
+		case named:
+			// The code says it itself.
+			l.ByKey = false
+		case l.FoundIn == "address" && (!late || old == nil):
+			// The account of who added it can be gone.
+			l.ByKey = !slices.ContainsFunc(urls, func(u IssueURL) bool { return !u.ByKey && (u.CreatedBy != nil || old != nil && !old.ByKey) })
+		}
 		if !sameLink(old, l) {
 			if err := l.save(ctx, q); err != nil {
 				return err
@@ -564,7 +584,9 @@ func (s *Service) linkAddress(ctx context.Context, v *gitVisit, u codeAddress, c
 		}
 		v.touch(u.ProjectID)
 		if old == nil {
-			if err := linkOf(nil, u.IssueID, c, "address", true, "", v.repo.branch(), since).save(ctx, q); err != nil {
+			l := linkOf(nil, u.IssueID, c, "address", true, "", v.repo.branch(), since)
+			l.ByKey = is.ByKey
+			if err := l.save(ctx, q); err != nil {
 				return err
 			}
 		}
@@ -585,7 +607,9 @@ func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, 
 	if !ok {
 		return false, nil
 	}
-	connected, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.enabled AND lower(gr.name) = lower(?)`, is.ProjectID, at.Repo)
+	name := strings.ToLower(at.Repo)
+	connected, err := selectProjectRepos(ctx, q, `WHERE pr.project_id = ? AND pr.enabled AND (lower(gr.name) = ?
+		OR EXISTS (SELECT 1 FROM git_repo_names n WHERE n.repo_id = gr.id AND n.name = ?)) ORDER BY CASE WHEN lower(gr.name) = ? THEN 0 ELSE 1 END`, is.ProjectID, name, name, name)
 	if err != nil || len(connected) == 0 {
 		return false, err
 	}
@@ -614,6 +638,8 @@ func (s *Service) recognize(ctx context.Context, q *store.Q, a Actor, is Issue, 
 		if err := l.save(ctx, q); err != nil {
 			return false, err
 		}
+	} else if err := old.vouch(ctx, q, a); err != nil {
+		return false, err
 	}
 	var shown []IssueURL
 	if err := q.Select(ctx, &shown, `SELECT * FROM issue_urls WHERE issue_id = ? AND change_id = ?`, is.ID, c.ID); err != nil {
@@ -636,7 +662,7 @@ func linkNow(ctx context.Context, q *store.Q, pr ProjectRepo, c Change, issueID,
 		return codeLink{}, err
 	}
 	l := linkOf(nil, issueID, c, foundIn, true, "", firstNonEmpty(deref(pr.Branch), pr.DefaultBranch), since)
-	l.CreatedBy = &a.UserID
+	l.CreatedBy, l.ByKey = &a.UserID, a.KeyID != ""
 	if foundIn == "hand" {
 		l.Due, l.Moved = nil, c.reached()
 	}
@@ -681,6 +707,9 @@ func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (ou
 			if err := q.Get(ctx, &repo, `SELECT * FROM git_repos WHERE id = ?`, c.RepoID); err != nil {
 				return err
 			}
+			if repo.former, err = formerNames(ctx, q, repo.ID); err != nil {
+				return err
+			}
 			urls, err := urlsOf(ctx, q, repo, is.ID, c.Change)
 			if err != nil {
 				return err
@@ -691,6 +720,8 @@ func (s *Service) LinkChange(ctx context.Context, a Actor, id, issue string) (ou
 			if err := s.urlsChanged(ctx, q, a, acc.Project, &is, nil, &c.URL); err != nil {
 				return err
 			}
+		} else if err := old.vouch(ctx, q, a); err != nil {
+			return err
 		}
 		rows := []CodeChange{c}
 		err = s.fillChanges(ctx, q, a, rows, nil)
@@ -770,27 +801,25 @@ func (s *Service) codeListed(ctx context.Context, q *store.Q, p Project, r gitRe
 	if err != nil || len(events) == 0 {
 		return err
 	}
-	own, err := loadRelease(ctx, q, id)
-	if err != nil {
+	if events, err = redraftNotes(ctx, q, p, id, events); err != nil || quiet {
 		return err
 	}
-	if own.NotesFrom == "draft" || own.NotesFrom == "own" && strings.TrimSpace(own.Notes) == "" {
-		// They were made before the issues were known.
-		notes, err := draftNotes(ctx, q, id)
-		if err != nil {
-			return err
-		}
-		if notes != "" && notes != own.Notes {
-			if err := q.Exec(ctx, `UPDATE releases SET notes = ?, notes_from = 'draft' WHERE id = ?`, notes, id); err != nil {
-				return err
-			}
-			events = append(events, releaseEvent(p, id, "release.updated").changed("notes", nil, nil))
-		}
-	}
-	if quiet {
-		return nil
-	}
 	return s.record(ctx, q, systemActor, events...)
+}
+
+// redraftNotes makes the notes of a release anew that Kura made before its issues were
+// known, and adds that to events.
+func redraftNotes(ctx context.Context, q *store.Q, p Project, id string, events []Event) ([]Event, error) {
+	own, err := loadRelease(ctx, q, id)
+	if err != nil || own.NotesFrom != "draft" && (own.NotesFrom != "own" || strings.TrimSpace(own.Notes) != "") {
+		return events, err
+	}
+	notes, err := draftNotes(ctx, q, id)
+	if err != nil || notes == "" || notes == own.Notes {
+		return events, err
+	}
+	return append(events, releaseEvent(p, id, "release.updated").changed("notes", nil, nil)),
+		q.Exec(ctx, `UPDATE releases SET notes = ?, notes_from = 'draft' WHERE id = ?`, notes, id)
 }
 
 // askAboutChange has the repository of a change read soon.

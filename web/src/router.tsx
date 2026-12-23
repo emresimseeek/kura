@@ -31,6 +31,7 @@ import {
   SignInScreenSkeleton,
   VerifyEmailScreenSkeleton,
 } from "@/features/auth/skeletons";
+import { FromGitHubScreenSkeleton } from "@/features/github-issues/skeletons";
 import { loadIssuePanel } from "@/features/issues/lazy";
 import { type IssueSearch, parseIssueSearch } from "@/features/issues/search";
 import {
@@ -470,6 +471,17 @@ const backlogRoute = createRoute({
   ...screen(BacklogScreenSkeleton, () => import("@/features/issues/routes/backlog")),
 });
 
+/** What strangers wrote on a public repository. Lines on the lists lead here while something waits. */
+const fromGitHubRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: "/from-github",
+  validateSearch: (search): { show?: "later" | "declined" } => ({
+    show: search.show === "later" || search.show === "declined" ? search.show : undefined,
+  }),
+  loader: (from) => view(from, "fromGitHub"),
+  ...screen(FromGitHubScreenSkeleton, () => import("@/features/github-issues/routes/from-github")),
+});
+
 const calendarRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: "/calendar",
@@ -837,6 +849,7 @@ const routeTree = rootRoute.addChildren([
         boardRoute,
         listRoute,
         backlogRoute,
+        fromGitHubRoute,
         calendarRoute,
         timelineRoute,
         sprintsRoute,

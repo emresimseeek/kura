@@ -8,39 +8,27 @@ All notable changes are listed here. The format follows
 
 ### Added
 
-- A workspace can connect GitHub, by an app of its own that can only read or by a token. Its projects then choose
-  a repository under Settings, Code, and see before what will happen. Kura says when access ends or is taken away.
-- A project can follow the releases of a GitHub repository. What is published there appears by itself, with notes,
-  date and link, and releases the version that was planned here. Your own notes stay, and nothing is ever deleted
-  or taken back because of GitHub.
-- Pull requests and commits find their issues by the key in the title, the branch or behind words such as `fixes`, and
-  can be linked and removed by hand. An issue shows its pull requests with their state and build. An opened or merged
-  pull request can move its issues on, never back, and always within the rules of the project. When those keep it
-  where it is, the issue says so. A card on the board shows a build that failed.
-- A release lists the code that is in it, and the next one what was merged since. Finished issues of that code join the
-  release that comes out. Kura also says which finished issue has no code there and which one goes out sooner than planned.
-  A change without an issue is linked to one right there. While no version is planned, the list stands on the releases
-  screen.
-- A release says whether GitHub has it, as a draft or a pre-release, or no longer. When GitHub has other notes, both
-  can be compared and taken over, and the menu opens the release form at GitHub, filled in.
-- Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
-  build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
-- A JSON export says under which tag and address a release is public at GitHub.
-- A project can follow the issues of a GitHub repository, and take over those from before after a look at what will come. Labels,
-  milestones, people and comments come along, nobody is notified, and Kura writes nothing back. A title or text that you change
-  here stays, and an issue that is closed there is finished here by the rules of the project.
-- What people without write rights write on a public repository waits until somebody lets it in, declines it or names the issue
-  that says the same. No list, search, export, key or agent sees it before. Later changes to it wait again.
+- A project can take over the issues of a GitHub repository and follow new ones: all, the open ones or none, by label
+  and date, with the numbers shown before, and a warning when more people can read the project than the repository.
+  Labels, milestones, people and comments come along, nobody is notified, and Kura writes nothing back. An issue says
+  where it is from and when GitHub still has it open. In another project it gets nothing more from there.
+- Titles and texts of such issues can be changed here; a later one from GitHub is then only offered, side by side. An
+  issue that is closed there is finished here by the rules of the project. "Take over completely" ends the connection
+  for one issue.
+- Issues and comments by people who may not write to the repository wait on a page of their own, "From GitHub", until
+  somebody accepts them, declines them or marks them as a duplicate. The backlog, the list and "Needs you" lead there.
+  No list, search, export, key or agent sees them before, and later changes to them wait again. At most 50 comments
+  wait for each issue; the next ones come when these are decided.
+- An agent does not choose an accepted issue of a stranger as its next task by itself. `claim_task` with its key answers
+  `approval_needed` until a person assigns it to the agent or approves.
 - A new issue shows up to three open ones with a similar title while the title is typed, and `create_task` names them to
   agents. Nothing is held back because of it.
 - "Duplicate of" in the menu of an issue links it to the one that goes on and finishes it in the same step, with the similar
   ones on top of the list. Agents do the same with the relation `duplicates`.
-- Search shows the sentence that was found, with the words marked, on its page and in the command menu.
-  Agents get it too, so they can tell which result to open.
 - The standard of an issue type can ask for proof before an issue is done, with four switches that are off at first: how it
   was checked, all boxes ticked, merged code whose build did not fail, and somebody other than the agent that did the
-  work. They hold for every way to done, also for agents, in bulk and when a pull request is merged. People can go
-  on with a reason, which stands in the history.
+  work. They hold for every way to done, also for agents, in bulk and when a pull request is merged, and an agent does
+  not get around them with another type or project. People can go on with a reason, which stands in the history.
 - After an update of the server an open tab says "A new version is ready" in one line at the end of the window, with a
   button that reloads. It stands there too where a screen of the old version can no longer be loaded. Unsaved text stays.
 - Activity has a summary: what waits for review, what is stuck and why, what was finished and what is new, for each project, since your
@@ -58,12 +46,55 @@ All notable changes are listed here. The format follows
 - A project can finish the parent together with its last child, or tell the person responsible for it, archive finished issues
   after some days, and start the next sprint on its first day. All three are off until someone turns them on.
 
+### Changed
+
+- The history of an issue that moves to another project names its new status when that is of another category, and its
+  new type when that has another name.
+
 ### Fixed
 
-- When an agent is removed from the workspace, or its account is deleted, its open questions are closed and the
-  issues it had not finished are free again. The history of each issue says why.
+- A release from GitHub has the day on which it came out where the person lives who connected the repository, and no
+  longer the day in UTC, which around midnight was the one before or after. Dates that stand wrong are corrected after the update.
+
+## [1.4.0] - 2026-12-23
+
+### Added
+
+- A workspace can connect GitHub, by an app of its own that can only read or by a token. Its projects then choose
+  a repository under Settings, Code, and see before what will happen. Kura says when access ends or is taken away.
+- A project can follow the releases of a GitHub repository. What is published there appears by itself, with notes,
+  date and link, and releases the version that was planned here. Your own notes stay, and nothing is ever deleted
+  or taken back because of GitHub.
+- Pull requests and commits find their issues by the key in the title, the branch or behind words such as `fixes`, and
+  can be linked and removed by hand. An issue shows its pull requests with their state and build. An opened or merged
+  pull request can move its issues on, never back, and always within the rules of the project. When those keep it
+  where it is, the issue says so. When very many move at once, there is one message about the project
+  in place of one for each. A card on the board shows a build that failed.
+- A release lists the code that is in it, and the next one what was merged since. Finished issues of that code join the
+  release that comes out. Kura also says which finished issue has no code there and which one goes out sooner than planned.
+  A change without an issue is linked to one right there. While no version is planned, the list stands on the releases
+  screen.
+- A release says whether GitHub has it, as a draft or a pre-release, or no longer. When GitHub has other notes, both
+  can be compared and taken over, and the menu opens the release form at GitHub, filled in.
+- Agents see the code of a task and of a release: pull requests and commits, whether they are merged and whether the
+  build passed. `get_project` and `claim_task` say how code finds its task, and everything from GitHub is marked.
+- A JSON export says under which tag and address a release is public at GitHub.
+- Search shows the sentence that was found, with the words marked, on its page and in the command menu.
+  Agents get it too, so they can tell which result to open.
+
+### Changed
+
+- A build or agent that publishes a version finds the release also when that is written another way: `1.4`, `v1.4` and
+  `1.4.0` are one version, as they are for releases from GitHub.
+
+### Fixed
+
+- When an agent is removed from the workspace, its account is deleted, or a project moves to a workspace without it,
+  its open questions are closed and the issues it had not finished are free again. The history of each issue says why.
 - A recurring issue without dates counts from today where the person who finished it lives, not where the server is.
 - Finishing a recurring issue at the moment in which its release is published or its sprint is closed no longer fails.
+- With Google and GitHub, nothing is linked to an account once the session that asked for it has ended, and a link that
+  was just removed no longer signs in. Email addresses with letters that only look alike count as different everywhere.
 
 ## [1.3.0] - 2026-12-23
 
@@ -345,6 +376,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0
 [1.3.0]: https://github.com/emresimseeek/kura/releases/tag/v1.3.0
 [1.2.0]: https://github.com/emresimseeek/kura/releases/tag/v1.2.0
 [1.1.0]: https://github.com/emresimseeek/kura/releases/tag/v1.1.0

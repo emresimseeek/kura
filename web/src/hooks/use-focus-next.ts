@@ -6,6 +6,11 @@ export const releaseHead = "[data-release-head]";
 export const issueGroup = "[data-issue-group]";
 export const issueLink = (id: string) => `[data-issue="${CSS.escape(id)}"]`;
 export const changeLink = (id: string) => `[data-change="${CSS.escape(id)}"]`;
+/** A pull request or commit at its issue, which can stand beside the list of them. */
+export const issueChange = (id: string) => `[data-issue-change="${CSS.escape(id)}"]`;
+/** Adds a link to an issue: in the section of its links, and where there is none yet. */
+export const addUrl = "[data-add-url]";
+export const addFirstUrl = "[data-add-first-url]";
 export const versionLink = (id: string) => `[data-version="${CSS.escape(id)}"]`;
 
 /**

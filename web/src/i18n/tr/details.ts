@@ -133,6 +133,8 @@ export const details: Record<string, string> = {
     "Alt issue'ları olan bir issue alt görev olamaz",
   "A subtask cannot be a parent": "Alt görev, üst issue olamaz",
   "An issue cannot be below itself": "Bir issue kendi altında olamaz",
+  "Send either notes or notes_from with the value github":
+    "Ya notes gönder ya da github değeriyle notes_from",
   "Send either label_ids or the labels to add and remove":
     "Ya label_ids ya da eklenecek ve çıkarılacak label'lar gönderilmeli",
   "A label is not in this workspace": "Bir label bu workspace'te yok",
@@ -258,8 +260,27 @@ export const details: Record<string, string> = {
   "Merged, but the rules of the project do not allow {x} from {y}":
     "Merge edildi, ama projenin kuralları {y} durumundan {x} durumuna geçişe izin vermiyor",
   "Opened, but the issue could not go to {x}. {y}": "Açıldı, ama issue {x} durumuna geçemedi. {y}",
+  "Say how it was checked": "Nasıl kontrol edildiği yazmıyor",
+  "1 box is still open": "1 kutu hâlâ açık",
+  "{x} boxes are still open": "{x} kutu hâlâ açık",
+  "No merged code yet": "Henüz merge edilmiş kodu yok",
+  "The build of {x} failed": "{x} için build başarısız oldu",
+  "Somebody other than the agent has to finish it": "Agent'tan başka birinin bitirmesi gerekiyor",
   "Merged, but the issue could not go to {x}. {y}":
     "Merge edildi, ama issue {x} durumuna geçemedi. {y}",
+  "The rules of the project do not allow {x} from {y}":
+    "Projenin kuralları {y} durumundan {x} durumuna geçişe izin vermiyor",
+  "The project has no status for finished work": "Projede bitmiş işler için bir durum yok",
+  "The other issue is in the trash": "Diğer issue çöp kutusunda",
+  "Name at most 100 labels": "En fazla 100 label seç",
+  "state is none, open or all": "state yalnızca none, open ya da all olabilir",
+  "state is waiting or declined": "state yalnızca waiting ya da declined olabilir",
+  "The issue type is not in this project, or needs a parent":
+    "Issue türü bu projede yok ya da bir üst issue gerektiriyor",
+  "Only a duplicate can be closed with its link":
+    "Yalnızca bir kopya, bağlantısıyla birlikte kapatılabilir",
+  "GitHub does not show the issues of this repository. They may be switched off there":
+    "GitHub bu repository'nin issue'larını göstermiyor. Orada kapatılmış olabilirler",
   "GitHub does not show the branch {x}": "GitHub {x} branch'ini göstermiyor",
   "The name of the branch is too long": "Branch adı çok uzun",
   "Only a repository that gives the releases can take over the past":

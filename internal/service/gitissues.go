@@ -64,6 +64,7 @@ type gitIssue struct {
 	GoneAt           *int64  `db:"gone_at"`
 	Look             bool    `db:"look"`
 	CommentsReadAt   *int64  `db:"comments_read_at"`
+	CommentsMore     bool    `db:"comments_more"`
 	DecidedBy        *string `db:"decided_by"`
 	DecidedAt        *int64  `db:"decided_at"`
 	ChangedAt        int64   `db:"changed_at"`
@@ -115,7 +116,7 @@ type GitIssuePreview struct {
 	People     []GitPersonPreview  `json:"people" doc:"Who is assigned to the chosen issues at GitHub"`
 	Milestones []GitMilestoneMatch `json:"milestones"`
 	// WiderReaders warns before issues of a private repository are shown to more people.
-	WiderReaders bool `json:"wider_readers" doc:"The repository is private, and everybody who can read the project will see its issues"`
+	WiderReaders bool `json:"wider_readers" doc:"The repository is private, and everybody who can read the project will see its issues, in a public one without a sign-in"`
 }
 
 type GitLabelPreview struct {
@@ -218,7 +219,12 @@ func (s *Service) PreviewGitIssues(ctx context.Context, a Actor, id string, in G
 		if err != nil {
 			return out, err
 		}
-		out.WiderReaders = len(readers) > 1
+		var public bool
+		if err := q.Get(ctx, &public, `SELECT visibility = 'public' FROM projects WHERE id = ?`, pr.ProjectID); err != nil {
+			return out, err
+		}
+		// A public project shows its issues without a sign-in.
+		out.WiderReaders = len(readers) > 1 || public
 	} else if out.Outside, err = s.countOutside(ctx, client, pr, authors); err != nil {
 		return out, s.asked(ctx, account, err)
 	}
@@ -441,7 +447,7 @@ type IssueGitHub struct {
 	TitleFrom   string  `db:"title_from" json:"title_from" enum:"github,own" doc:"own once somebody changed the title here. It stays then"`
 	TextFrom    string  `db:"text_from" json:"text_from" enum:"github,own"`
 	Differs     bool    `db:"differs" json:"differs" doc:"GitHub has a later title or text, which was not taken because of a change here. false for who may not change the issue and for API keys"`
-	Refused     *string `db:"refused" json:"refused" doc:"Why the issue was not finished here when it was closed at GitHub"`
+	Refused     *string `db:"refused" json:"refused" doc:"Why the issue was not finished here when it was closed at GitHub. It can be settled since"`
 	Gone        *string `db:"gone" json:"gone" enum:"deleted,moved,hidden" doc:"What became of the issue at GitHub. hidden is deleted, moved or no longer shown to Kura"`
 	GoneAt      *int64  `db:"gone_at" json:"gone_at"`
 	Waiting     int     `db:"waiting" json:"waiting" doc:"Comments and a later text by people without write rights that wait for a look. 0 for who may not decide about them"`
@@ -453,9 +459,9 @@ func issueGitHub(ctx context.Context, q *store.Q, issueID string, decides bool) 
 	var out []IssueGitHub
 	if err := q.Select(ctx, &out, `SELECT gr.name AS repo, gi.number, gi.url, gi.author, gi.state, gi.state_reason, gi.closed_at, gi.title_from, gi.text_from, gi.refused, gi.gone, gi.gone_at,
 		gi.follows AND pr.enabled AND pr.follows_issues AND pr.project_id = i.project_id AS follows,
-		gi.revision > COALESCE(gi.accepted_revision, gi.revision) AND NOT gi.outside AS differs,
-		(SELECT COUNT(*) FROM git_comments gc WHERE gc.git_issue_id = gi.id AND gc.waiting_body IS NOT NULL AND gc.place <> 'declined')
-			+ CASE WHEN gi.revision > COALESCE(gi.accepted_revision, gi.revision) AND gi.outside THEN 1 ELSE 0 END AS waiting
+		`+atHome+` AND gi.revision > COALESCE(gi.accepted_revision, gi.revision) AND NOT gi.outside AS differs,
+		CASE WHEN `+atHome+` THEN (SELECT COUNT(*) FROM git_comments gc WHERE gc.git_issue_id = gi.id AND gc.waiting_body IS NOT NULL AND gc.place <> 'declined')
+			+ CASE WHEN gi.revision > COALESCE(gi.accepted_revision, gi.revision) AND gi.outside THEN 1 ELSE 0 END ELSE 0 END AS waiting
 		FROM git_issues gi JOIN issues i ON i.id = gi.issue_id JOIN project_repos pr ON pr.id = gi.project_repo_id JOIN git_repos gr ON gr.id = pr.repo_id WHERE gi.issue_id = ?`, issueID); err != nil || len(out) == 0 {
 		return nil, err
 	}
@@ -465,14 +471,53 @@ func issueGitHub(ctx context.Context, q *store.Q, issueID string, decides bool) 
 	return &out[0], nil
 }
 
-// fromOutside tells whether an issue has a text by somebody who may not write to its
-// repository. People let it in, but an agent does not choose it as work by itself.
+// atHome is a condition on an issue i that came by a connection pr: it is in the project
+// that has the repository. In another one, or once the connection ended, nothing that is
+// only at GitHub is shown or decided about. Others read there, and may not know the
+// repository.
+const atHome = `(pr.enabled AND pr.project_id = i.project_id)`
+
+// away tells whether an issue does not follow now, because somebody cut it off or it is
+// in another project. Then nothing of what is new at GitHub is even stored. The project
+// of the connection is locked, so the issue cannot come or go meanwhile.
+func (gi *gitIssue) away(ctx context.Context, q *store.Q, h gitHome) (away bool, err error) {
+	if gi.Place != "taken" || gi.IssueID == nil {
+		return false, nil
+	}
+	if !gi.Follows {
+		return true, nil
+	}
+	return away, q.Get(ctx, &away, `SELECT NOT EXISTS (SELECT 1 FROM issues WHERE id = ? AND project_id = ?)`, *gi.IssueID, h.ID)
+}
+
+// fromOutside tells whether an issue, or the one that it was copied from, has a text by
+// somebody who may not write to its repository. People let it in, but an agent does not
+// choose it as work by itself.
 func fromOutside(ctx context.Context, q *store.Q, issueID string) (outside bool, err error) {
-	return outside, q.Get(ctx, &outside, `SELECT EXISTS (SELECT 1 FROM git_issues WHERE issue_id = ? AND outside)`, issueID)
+	return outside, q.Get(ctx, &outside, `SELECT EXISTS (SELECT 1 FROM issues i WHERE i.id = ? AND NOT (`+notOutside+`))`, issueID)
+}
+
+// mayBegin keeps an agent from starting work on an issue with words of a stranger, unless a
+// person gave it to an agent. before is the issue as it was, and category the one it enters.
+func mayBegin(ctx context.Context, q *store.Q, a Actor, before Issue, category string) error {
+	if a.Kind != "agent" || category != inProgress {
+		return nil
+	}
+	if outside, err := fromOutside(ctx, q, before.ID); err != nil || !outside {
+		return err
+	}
+	if was, err := statusCategory(ctx, q, before.StatusID); err != nil || was == inProgress {
+		return err
+	}
+	given, err := isAgent(ctx, q, before.AssigneeID)
+	if err == nil && (!given || deref(before.AgentState) == agentNeedsApproval) {
+		err = errOutside
+	}
+	return err
 }
 
 // notOutside is the same as a condition on the issue i.
-const notOutside = `NOT EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.outside)`
+const notOutside = `NOT i.outside AND NOT EXISTS (SELECT 1 FROM git_issues gi WHERE gi.issue_id = i.id AND gi.outside)`
 
 // lookAtGitHub has the next round bring an issue in line again that did not follow for a
 // while, because it was in the trash or in another project.
@@ -514,8 +559,9 @@ func (s *Service) gitHome(ctx context.Context, q *store.Q, link string) (h gitHo
 		return h, err
 	}
 	err = q.Get(ctx, &h, `SELECT p.*, pr.id AS link, gr.name AS repo, gr.id AS repo_id, pr.enabled, pr.enabled AND pr.follows_issues AND p.archived_at IS NULL AS follows,
-		COALESCE(pr.issues_from, 0) AS issues_from, COALESCE((SELECT u.time_zone FROM users u WHERE u.id = pr.created_by), 'UTC') AS zone
-		FROM project_repos pr JOIN projects p ON p.id = pr.project_id JOIN git_repos gr ON gr.id = pr.repo_id WHERE pr.id = ?`, link)
+		COALESCE(pr.issues_from, 0) AS issues_from, COALESCE(o.time_zone, u.time_zone, 'UTC') AS zone
+		FROM project_repos pr JOIN projects p ON p.id = pr.project_id JOIN git_repos gr ON gr.id = pr.repo_id
+		LEFT JOIN users u ON u.id = pr.created_by LEFT JOIN users o ON o.id = u.owner_id WHERE pr.id = ?`, link)
 	return h, orMissing(err)
 }
 
@@ -883,19 +929,19 @@ func (s *Service) takeComment(ctx context.Context, q *store.Q, a Actor, h gitHom
 func (gi *gitIssue) insert(ctx context.Context, q *store.Q) error {
 	return q.Insert(ctx, "git_issues", `id, project_repo_id, external_id, number, url, place, issue_id, duplicate_of, follows, title, body, revision, accepted_revision, title_from, text_from,
 		author, author_external_id, bot, outside, labels, milestone, type_name, assignees, parent_number, parent_used, state, state_reason, closed_at, state_used, refused, gone, gone_at, look,
-		comments_read_at, decided_by, decided_at, changed_at, created_at`,
+		comments_read_at, comments_more, decided_by, decided_at, changed_at, created_at`,
 		gi.ID, gi.ProjectRepoID, gi.ExternalID, gi.Number, gi.URL, gi.Place, gi.IssueID, gi.DuplicateOf, gi.Follows, gi.Title, gi.Body, gi.Revision, gi.AcceptedRevision, gi.TitleFrom, gi.TextFrom,
 		gi.Author, gi.AuthorExternalID, gi.Bot, gi.Outside, gi.LabelsRaw, gi.Milestone, gi.TypeName, gi.AssigneesRaw, gi.ParentNumber, gi.ParentUsed, gi.State, gi.StateReason, gi.ClosedAt, gi.StateUsed,
-		gi.Refused, gi.Gone, gi.GoneAt, gi.Look, gi.CommentsReadAt, gi.DecidedBy, gi.DecidedAt, gi.ChangedAt, gi.CreatedAt)
+		gi.Refused, gi.Gone, gi.GoneAt, gi.Look, gi.CommentsReadAt, gi.CommentsMore, gi.DecidedBy, gi.DecidedAt, gi.ChangedAt, gi.CreatedAt)
 }
 
 func (gi *gitIssue) save(ctx context.Context, q *store.Q) error {
 	return q.Exec(ctx, `UPDATE git_issues SET url = ?, place = ?, issue_id = ?, duplicate_of = ?, follows = ?, title = ?, body = ?, revision = ?, accepted_revision = ?, title_from = ?, text_from = ?,
 		author = ?, bot = ?, outside = ?, labels = ?, milestone = ?, type_name = ?, assignees = ?, parent_number = ?, parent_used = ?, state = ?, state_reason = ?, closed_at = ?, state_used = ?, refused = ?,
-		gone = ?, gone_at = ?, look = ?, comments_read_at = ?, decided_by = ?, decided_at = ?, changed_at = ? WHERE id = ?`,
+		gone = ?, gone_at = ?, look = ?, comments_read_at = ?, comments_more = ?, decided_by = ?, decided_at = ?, changed_at = ? WHERE id = ?`,
 		gi.URL, gi.Place, gi.IssueID, gi.DuplicateOf, gi.Follows, gi.Title, gi.Body, gi.Revision, gi.AcceptedRevision, gi.TitleFrom, gi.TextFrom,
 		gi.Author, gi.Bot, gi.Outside, gi.LabelsRaw, gi.Milestone, gi.TypeName, gi.AssigneesRaw, gi.ParentNumber, gi.ParentUsed, gi.State, gi.StateReason, gi.ClosedAt, gi.StateUsed, gi.Refused,
-		gi.Gone, gi.GoneAt, gi.Look, gi.CommentsReadAt, gi.DecidedBy, gi.DecidedAt, gi.ChangedAt, gi.ID)
+		gi.Gone, gi.GoneAt, gi.Look, gi.CommentsReadAt, gi.CommentsMore, gi.DecidedBy, gi.DecidedAt, gi.ChangedAt, gi.ID)
 }
 
 func (gc *gitComment) insert(ctx context.Context, q *store.Q) error {

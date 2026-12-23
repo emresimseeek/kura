@@ -86,14 +86,17 @@ type stopped struct {
 // taskAtGitHub says where a task is from, and that its words can be those of strangers.
 type taskAtGitHub struct {
 	From   string `json:"from"`
-	Repo   string `json:"repo"`
-	Number int64  `json:"number"`
-	URL    string `json:"url"`
-	State  string `json:"state"`
+	Repo   string `json:"repo,omitempty"`
+	Number int64  `json:"number,omitempty"`
+	URL    string `json:"url,omitempty"`
+	State  string `json:"state,omitempty"`
 	Note   string `json:"note,omitempty"`
 }
 
-func originView(g *service.IssueGitHub, done bool) *taskAtGitHub {
+func originView(g *service.IssueGitHub, done, outside bool) *taskAtGitHub {
+	if g == nil && outside {
+		return &taskAtGitHub{From: fromGitHub, Note: "It is a copy of a task that somebody without write rights at GitHub wrote"}
+	}
 	if g == nil {
 		return nil
 	}
@@ -104,7 +107,9 @@ func originView(g *service.IssueGitHub, done bool) *taskAtGitHub {
 	case g.Gone != nil:
 		out.Note = "It was " + *g.Gone + " at GitHub"
 	case g.State == "closed" && !done && g.Refused != nil:
-		out.Note = "It was closed at GitHub, but could not be finished here: " + *g.Refused
+		// The reason is that of the moment in which it was closed.
+		out.Note = "It was closed at GitHub, but could not be finished here at that time: " + strings.TrimRight(*g.Refused, ".") +
+			". What is still missing is said when you finish it"
 	case g.State == "closed" && !done:
 		out.Note = "It was closed at GitHub, so ask whether there is still something to do"
 	}
@@ -300,7 +305,7 @@ func (c *call) detail(ctx context.Context, d service.IssueDetail, include []stri
 		return nil, err
 	}
 	out := taskDetail{task: v, Description: d.Description, Reporter: credited(people, d.ReporterID, d.ImportedName), CreatedAt: at(d.CreatedAt),
-		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil)}
+		CommentCount: d.CommentCount, SecondsSpent: d.SecondsSpent, SecondsTaken: d.SecondsTaken, GitHub: originView(d.GitHub, d.ResolvedAt != nil, d.Outside)}
 	if d.Handover != nil {
 		out.HandoverAt = at(d.Handover.CreatedAt)
 	}
@@ -750,6 +755,8 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 		Code    string `json:"code"`
 		Detail  string `json:"detail"`
 		Missing []gap  `json:"missing,omitempty"`
+		// Next says what to do about a task that cannot be finished yet.
+		Next string `json:"next,omitempty"`
 	}
 	out := struct {
 		Changed int       `json:"changed"`
@@ -802,7 +809,11 @@ func (c *call) updateMany(ctx context.Context, workspace string, refs []string, 
 			if err != nil {
 				return nil, err
 			}
-			out.Failed = append(out.Failed, failure{names[f.ID], f.Code, f.Detail, missing})
+			one := failure{Task: names[f.ID], Code: f.Code, Detail: f.Detail, Missing: missing}
+			if f.Code == "done_unmet" {
+				one.Next = nextBeforeDone("update_tasks", f.Missing)
+			}
+			out.Failed = append(out.Failed, one)
 		}
 	}
 	return out, nil

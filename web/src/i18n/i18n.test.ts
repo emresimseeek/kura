@@ -64,6 +64,18 @@ describe("details of the server", () => {
     );
   });
 
+  it("are translated when they give several reasons", () => {
+    setLocale("tr");
+    expect(
+      translateDetail(
+        "Merged, but the issue could not go to Done. Say how it was checked. 2 boxes are still open. The build of #12 failed",
+      ),
+    ).toBe(
+      "Merge edildi, ama issue Done durumuna geçemedi. Nasıl kontrol edildiği yazmıyor. 2 kutu hâlâ açık. #12 için build başarısız oldu",
+    );
+    expect(translateDetail("1 box is still open. Something new")).toBeUndefined();
+  });
+
   it("name the field with a value of the wrong kind", () => {
     setLocale("tr");
     for (const [detail, text] of [

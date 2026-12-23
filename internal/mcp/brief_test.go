@@ -39,6 +39,10 @@ func TestBriefFits(t *testing.T) {
 		if len(out.Cut) != 13 || !strings.Contains(strings.Join(out.Cut, "\n"), "list_task_comments has all") {
 			t.Errorf("%v: %d notes on what was cut: %q", wanted, len(out.Cut), out.Cut)
 		}
+		// Nobody is sent back to the call that was just made.
+		if alone := len(wanted) == 1 && wanted[0] == "code"; strings.Contains(strings.Join(out.Cut, "\n"), "include code alone") == alone {
+			t.Errorf("%v: %q", wanted, out.Cut)
+		}
 		if !utf8.ValidString(out.Description) || !strings.HasSuffix(out.Description, "…") {
 			t.Errorf("%v: the description ends with %q", wanted, out.Description[max(0, len(out.Description)-10):])
 		}

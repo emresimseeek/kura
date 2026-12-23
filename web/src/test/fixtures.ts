@@ -221,6 +221,7 @@ export function makeDetail(values: Partial<IssueDetail> = {}): IssueDetail {
     run_count: 0,
     stop: null,
     github: null,
+    outside: false,
     ...values,
   };
 }

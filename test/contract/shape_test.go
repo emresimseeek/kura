@@ -538,6 +538,7 @@ var fieldTypes = map[string]string{
 	"icon": "string", "rank": "id", "title": "string", "body": "string", "note": "string", "notes": "string",
 	"goal": "string", "prefix": "id", "ip": "string", "user_agent": "string", "mime_type": "id", "url": "id",
 	"recurrence": "string|null", "action": "id", "target_type": "string", "actor_name": "string", "details": "value",
+	"tag": "string", "published_at": "time|null", "other_notes": "string|null", "build_url": "string|null", "compare_url": "string|null", "text": "string",
 	"last_error": "string|null", "version": "string", "go_version": "string", "engine": "string",
 	"kind": "id", "field": "string|null", "old_value": "value", "new_value": "value", "token": "id", "secret": "id",
 

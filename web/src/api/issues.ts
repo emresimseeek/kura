@@ -348,6 +348,7 @@ function fromLists(
     run_count: 0,
     stop: null,
     github: null,
+    outside: false,
     ...found,
     parent: parent || null,
   };

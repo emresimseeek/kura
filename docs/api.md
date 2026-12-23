@@ -398,7 +398,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - `plan_first` of a type makes agents hand in a plan first, see Issues. `plan_first_at` says since when. Subtasks have no such switch.
 - `parent_done` is what happens when the last open child of an issue is finished. `tell` lets the assignee of the parent know, or
   the reporter when an agent or nobody has it, and who manages the project when that is no person either. `finish` gives the parent the first `done` status, and tells instead, with the reason, when transitions,
-  standards or the rules before done refuse that or an agent works on it. An archived parent is left alone. Reopening a child changes nothing above it.
+  standards or the rules before done refuse that or an agent works on it, and without one when a child is a duplicate of the parent, where the work goes on. An archived parent is left alone. Reopening a child changes nothing above it.
 - `archive_after_days` is 0 for never, or 7, 14, 30 or 90. Finished issues are archived that long after `resolved_at`, except those in the active sprint or
   a planned release, and those with an open child.
 - `sprints_auto` begins the next planned sprint on its first day, in the time zone of who turned it on (`sprints_auto_by`). A sprint whose
@@ -413,7 +413,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
   history, filters, templates and own standards move along. Labels are matched by name or created,
   and workspace templates of its pages by name or cleared.
   Assignees, project members and webhooks that do not fit there are removed; `unassigned`
-  counts the issues that lost their assignee. 409 `exists` when the key is taken.
+  counts the issues that lost their assignee. What an agent had not finished is taken back. 409 `exists` when the key is taken.
 - Deleting a status or type that issues use needs `move_to` (409 `in_use`). A project keeps
   at least one open status, one `done` status and one `standard` type (409 `needed`).
 - Transitions: `from_status_id: null` means any status, and `admin` means people who manage
@@ -562,13 +562,15 @@ while standards are on, and leaves out the same older issues as the rest (`asks_
 |---|---|
 | `checked` | A section `How it was checked`, or `Nasıl kontrol edildi`, in its description that is complete as above |
 | `boxes` | No unticked box in its description |
-| `code` | A merged pull request or a commit in `code` with `moves`, whose build did not fail. In each repository the newest one counts, so a second pull request can repair the build of the first. A build that runs or is unknown is no hindrance. The state in `urls` proves nothing, because anybody can write it. Asked for only while a repository is connected to the project |
-| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, had it in progress or began it cannot do that itself, nor make an issue that is done at once. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
+| `code` | A merged pull request or a commit in `code` with `moves`, whose build did not fail. In each repository the newest one counts, so a second pull request can repair the build of the first. A build that runs or is unknown is no hindrance. The state in `urls` proves nothing, because anybody can write it, and neither does code that only an API key linked, by its address or by hand: the pull request or commit names the issue itself, or a person links it. Asked for only while a repository is connected to the project |
+| `other` | Somebody else who finishes it than the agent that worked on it: an agent that is assigned, had it in progress, began it or gave it away itself cannot do that itself, nor make an issue that is done at once. A person always can. A merged pull request, or closing the issue at GitHub, does not finish the work of an agent either, because nobody here has looked at it then |
 
 - They hold for every way to a status of the category `done` from another one: a change, a move, in bulk, `move-all`, for a new
   issue, in another project, by a merged pull request, and when the issue is closed at GitHub. Imports, copies, an issue
-  that is closed as a duplicate and one that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, those of
-  the former one hold for keys as well.
+  that is closed as a duplicate, one that is finished again with `/undo` and one that is already done are free. The rules are those of the type the issue gets. When a key gave it another type, or
+  moved it to another project, those of the former type and project go on for keys, and for what a merge, GitHub or `parent_done` finishes.
+- When a key takes an issue that is done already to another project, or gives it another type, the rules there hold as they
+  would have for whoever finished it. What a person finished, and a duplicate, stay free.
 - The answer is 422 `done_unmet` with all that is missing, after everything that `standard_unmet` has to say:
   `{"kind": "done", "name": "boxes", "count": 2}`. `count` is the number of open boxes, and `change` names the pull request
   or commit whose build failed, such as `#12`. `detail` says the same in words.
@@ -699,7 +701,7 @@ IssueDetail = Issue & {description, imported_name: string|null, urls: IssueUrl[]
   pages: {id, title, space_id, origin}[], files: File[], watching: boolean, seconds_spent,
   seconds_taken: number|null, handover: Handover|null, handover_count: number,
   question: Question|null, plan: Question|null, run: AgentRun|null, run_count: number, stop: {by: id|null, at: time, handover: boolean}|null,
-  github: IssueGitHub|null}
+  github: IssueGitHub|null, outside: boolean}
 Handover = {id, issue_id, author_id, imported_name: string|null, done: string, not_done: string, location: string, watch_out: string, created_at}
 Question = {id, issue_id, kind: "question"|"plan", asked_by, imported_name: string|null, body: string, explanation: string, options: string[],
   state: "open"|"answered"|"withdrawn"|"closed", answer: string|null, approved: boolean|null, answered_by, answered_name: string|null, comment_id, created_at, closed_at}
@@ -730,13 +732,16 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   need write, and otherwise work like bulk: each issue on its own, with transitions, standards and history.
 - `similar` has up to three open issues of the project whose title is close to a new one, the closest first. It is a hint
   while somebody writes, and nothing is refused because of it. Two words in common make a good part of one of the titles, or one
-  that hardly any other issue has. Words count as the same when they begin alike, so `page` finds `pages` and `sayfa` finds
+  that hardly any other issue has. A word counts less the more open issues have it, and words such as `add` or `fix` next to nothing, so
+  `Fix the login page` and `Fix the settings page` are not similar. Words count as the same when they begin alike, so `page` finds `pages` and `sayfa` finds
   `sayfası`; accents, dotted and dotless i and words such as `the` do not matter. Titles with different numbers are not similar.
   `except` is the ID of an issue to leave out.
 - `close: true` with the kind `duplicates` or `duplicated_by` also finishes the duplicate, in the same step: with the first `done`
   status that the caller may give it. It needs write for that issue and read for the other one. Missing dates and the rules before done do not stand in the
   way, because the work goes on in the other issue, and one that repeats does not repeat again. When it is done already, only the
   link is made; when it was linked already, it is only finished. Where no `done` status is allowed, nothing changes (409 `transition`).
+  A key cannot remove such a link while the duplicate is finished by it (409 `wrong_state`). It opens the issue again first.
+  The same holds for deleting the other issue.
 - `rank` is one order for the whole project; columns and lanes show slices of it. Without
   `after_id` the place stays, `""` is the front of the project, and an ID means directly
   after that issue, whatever its status. If that issue is gone, the rest of the move is
@@ -757,7 +762,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   and `type_id` the ones with the same name are used, then the first of the same category
   or level. Subtasks move along; an epic that has children is refused (409 `in_use`).
   Sprint, releases, a parent that stays behind and custom fields without one of the same
-  name and type are cleared, and so is an assignee without access. The old key keeps working.
+  name and type are cleared, and so is an assignee without access. The old key keeps working. The history has the new
+  status when it is of another category, and the new type when it has another name.
 - Duplicate copies title, description, type, status, priority, assignee, parent, dates,
   estimate, labels and custom fields. Files used in the description are copied and their
   addresses changed. Comments, history, time, links, subtasks and `recurrence` are not
@@ -796,7 +802,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     progress yet, it is now.
   - In a project with `agent_approval` an agent can claim only what was approved for it, otherwise
     409 `approval_needed`. The same holds everywhere for an issue that somebody without write rights wrote at GitHub: a
-    person assigns it, or approves that the agent takes it. A claim of a finished or archived issue is 409 `wrong_state`.
+    person assigns it, or approves that the agent takes it. That also goes for a copy of such an issue (`outside`), and for an
+    agent that gives it a status of the category `in_progress` in another way. A claim of a finished or archived issue is 409 `wrong_state`.
 - `agent_seen_at` is the agent's last sign of life: any call through one of its keys that reads or
   changes the issue, written at most once a minute. After `agent_quiet_minutes` without one, `working`
   becomes `quiet`, `agent.quiet` is written, and the reporter is told, or the people who manage the
@@ -844,7 +851,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   progress, whatever the transitions and standards say. Both need write. With `agent_take_back` the
   system does it when an agent has been silent for twice the time, and `quiet` for at least once the time. Any other approve, resend or
   take-back answers 409 `wrong_state`.
-- When an agent leaves the workspace, also with its owner or a deleted account, every issue it had not finished is taken
+- When an agent leaves the workspace, also with its owner or a deleted account, or a project moves to a workspace without it, every issue it had not finished is taken
   back in the same way, and `agent.removed` is written before that with the agent as `old_value`.
 - `/projects/{id}/issues/plan` makes an `issue` and up to 50 more of its `plan`, all of them or none, under the same rules as one alone. `parent` is
   the `ref` of an entry above, an ID or a key; without it the main issue, and `none` for no parent. `blocked_by` takes refs in any order, IDs and
@@ -854,7 +861,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   the issues, and the owner of an agent that needs approval first, is told once (`issue.planned`),
   agents are asked to start as always, and mentions in the texts tell nobody.
 - `/undo` takes back what the caller changed within the last hour, by up to 20 values of the header `Kura-Change`: status, priority, assignee, sprint, dates,
-  labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. A field is skipped with a `reason`: `changed`
+  labels and `archived`. It works by issue and field, and also takes back what Kura did because of the change. An issue that was closed as a duplicate is open again and repeats again, and keeps the link. A field is skipped with a `reason`: `changed`
   again since (`by` says by whom), what it was is `gone`, an agent has `begun`, the next issue of a series is there (`repeated`), or
   `no_access`, which also counts for an archived project. `id` and `key` are empty for an issue that the caller can no longer see. The fields have the
   names of the history, such as `archived_at`. Labels go back one by one, so a skipped field can be in `changed` too. An unknown value is ignored. Transitions, standards and the rules before done are not asked again. An
@@ -914,8 +921,10 @@ Text is Markdown. People are mentioned as `[@Name](/u/USER_ID)`, pages as
   `issue`, `page` or `comment` with `.created`, `.updated` or `.deleted`; also `issue.restored`,
   `page.restored`, `issue.resolved`, `issue.reopened`, `issue.due`, `issue.overdue`, `mentioned`,
   `agent.assigned`, `agent.approval_needed`, `agent.quiet`, `agent.asked`, `agent.answered`, `agent.withdrew`, `agent.stopped` and
-  `agent.removed`; `issue.children_done`, when the last open child is finished, with an error code in `new_value` when the issue itself could
-  not be; and with a number in `new_value` `issue.planned`, `release.taken_over`, `issue.taken_over` and `repository.moved`, see GitHub. In `.updated`, `field` is the name used in the
+  `agent.removed`; `issue.children_done`, when the last open child is finished, with an error code in `new_value` when the
+  issue itself could not be; and `issue.planned`, with how many issues were made in one call in `new_value`. Three belong to a project and have a number in `new_value`: `repository.moved`, how many issues pull
+  requests moved at once, `release.taken_over`, how many releases of GitHub from before the connection were taken
+  over, and `issue.taken_over`, the same for its issues. They are in `/live`, and neither in the activity nor for webhooks. In `.updated`, `field` is the name used in the
   request (`archived_at` for archiving, `field:ID` for a custom field) and the values are IDs
   or text as stored. Changed descriptions and bodies are named without values. In
   `comment.created`, `new_value` is the comment ID.
@@ -996,10 +1005,10 @@ A release is a version that you ship, and issues belong to it. An issue can be i
   `release_date` too if it has none: the present day in the caller's time zone. If `notes` are
   neither sent nor there, they become the draft that `/releases/{id}/notes` gives: its finished
   issues, one line each with key and title, below the names of their types.
-- `publish` is for builds and agents, and an API key with the scope `write` may use it. It takes the planned
-  release with exactly this name or creates it, adds the issues, with `include_done` like `add_done`, and
-  releases it. When a release with this name was released before, nothing changes and
-  `published` is `false`, so it can be repeated. One that was archived without being released
+- `publish` is for builds and agents, and an API key with the scope `write` may use it. It takes the
+  release with this name, or else the only one of the same version (`1.4`, `v1.4` and `1.4.0` are one), or
+  creates it, adds the issues, with `include_done` like `add_done`, and releases it. When it was released before,
+  nothing changes and `published` is `false`, so it can be repeated. One that was archived without being released
   answers 409 `wrong_state`.
 - Issues can still be added and removed by hand after the release, to correct it.
 
@@ -1008,17 +1017,20 @@ Where a project follows the releases of a GitHub repository, they come by themse
 - One that is published at GitHub releases the planned release that it means: the one named like its tag, then the
   only one of the same version (`1.4`, `v1.4` and `1.4.0` are one), then the one named like its title. Otherwise
   it becomes a release of its own, named by its tag. With `release_auto` such a one gets the issues that were
-  finished since the release before and are in none. A draft is a `planned` release.
+  finished since the release before and are in none. A draft is a `planned` release. When it gets another
+  tag or title, it is matched anew, and the one that it no longer means stays planned.
 - `git` is what GitHub says, or `null`. `gone` means that it is no longer there, and nothing else changes here
   then. A pre-release never collects finished issues. `compare_url` is `null` until the code was read.
-- The date is that of GitHub, in UTC. Another `release_date` is refused with 409 `from_github`.
+- The date is the day on which it was published, in the time zone of the person who connected the repository (for an
+  agent that of its owner, `UTC` when that person is gone). It is decided once: when the person changes the time zone
+  later, only releases that come after that go by the new one. Another `release_date` is refused with 409 `from_github`.
 - `notes_from` says who wrote the notes: somebody here (`own`), Kura from the finished issues (`draft`), or
   `github`. Only the last two follow GitHub. When somebody wrote others here, `other_notes` has those of GitHub,
   and a PATCH with `notes_from: "github"` takes them. Emptying the notes does the same. 409 `not_on_github` when
   there are none.
 - One that was deleted here does not come back by itself.
-- `publish` also finds the release that GitHub has under a tag of the same version. When GitHub was first,
-  `published` is `false`, and the given issues and notes are still added.
+- `publish` also finds the release that GitHub has under this tag or one of the same version. When GitHub was first,
+  `published` is `false`, and the given issues and notes are still added. The date stays that of GitHub.
 - `change_count` is the number of merged pull requests and commits in a release that came out.
 - `github-form` is the address of GitHub's own form with tag, title, branch and notes filled in, for a planned
   release (409 `wrong_state`, or `not_connected`). Notes that are too long for an address are left out.
@@ -1084,9 +1096,9 @@ IssueGitHub = {repo: string, number: number, url: string, author: string, follow
   gone: "deleted"|"moved"|"hidden"|null, gone_at: number|null, waiting: number}
 GitBox = {issues: GitBoxIssue[], total: number, more: number, later: {issue_id, key, title, text: boolean, comments: number}[]}
 GitBoxIssue = {id, repo: string, number: number, url: string, title, body, revision, author: string, bot: boolean, labels: string[],
-  state: "open"|"closed", place: "waiting"|"declined", comments: GitComment[], decided_by: string|null, decided_at: number|null, created_at, changed_at: number}
+  state: "open"|"closed", place: "waiting"|"declined", comments: GitComment[], more_comments: boolean, decided_by: string|null, decided_at: number|null, created_at, changed_at: number}
 GitComment = {id, url: string, body, revision, author: string, bot: boolean, place: "waiting"|"declined", comment_id: string|null, created_at, changed_at: number}
-GitHubText = {title, body, revision, waits: boolean, comments: GitComment[]}
+GitHubText = {title, body, revision, waits: boolean, comments: GitComment[], more_comments: boolean}
 Code = {release_id: string|null, state: "none"|"waiting"|"listed"|"cut"|"unrelated"|"later", since: string|null, until: string|null, compare_url: string|null,
   build_state: "running"|"passed"|"failed"|null, build_url: string|null, changes: CodeChange[], related: CodeChange[],
   no_code: string[], comes_with: ComesWith[]}
@@ -1141,7 +1153,7 @@ Pull requests and commits are linked to the issues that they are about.
 - One entry of `Code` is a merged pull request, or a commit on the branch that came without one. Everything after
   the last final release belongs to the next planned release, or stands alone in `/projects/{id}/code`. When a
   release comes out, its list is written once: from the version before it, by number and not by date, to its
-  tag. A pre-release counts from the version before it.
+  tag. A pre-release counts from the version before it, and is listed anew when it becomes final.
 - `state` says why there is no list: `none` when the project follows no releases, or the release is not at GitHub
   or from long before the connection; `waiting` while it was not read; `unrelated` when there is no common
   history; `later` when the code goes to a planned release before this one. With `cut` there are more than 2,000,
@@ -1153,7 +1165,8 @@ Pull requests and commits are linked to the issues that they are about.
   another project answers 409 `not_connected`.
 - Kura keeps the entry of a pull request in `urls` with its title and state, and one with the same address that
   was there becomes that entry. Another state can be sent, but the next look corrects it. An address of
-  something that Kura has not read yet becomes such an entry with the next look; that of a commit does so once it is on the branch. Removing the entry
+  something that Kura has not read yet becomes such an entry with the next look; that of a commit does so once it is on the branch.
+  An address with a former name of a repository works too. Removing the entry
   removes the link. A link that was removed by hand comes back only by hand.
 - A pull request from a fork of somebody who may not write to the repository appears once it is merged. The merge
   accepts the keys that it names then. Its author can still edit it, but keys that are added or taken out later count for
@@ -1164,8 +1177,8 @@ Pull requests and commits are linked to the issues that they are about.
   and a link by hand moves nothing that has happened already.
 - The rules for statuses and the standards hold as for a member. When they refuse, `refused` says why, and there is no
   second try. The history names Kura and the pull request: `issue.updated` with the field `pull_opened` or `pull_merged` and
-  the address. When more than 20 issues of a project move at once, nobody gets a message for each; there is one event
-  `repository.moved` with their number.
+  the address. When more than 20 issues of a project move at once, nobody gets a message for each. Whoever would have gets one
+  notification, an event `repository.moved` with their number.
 - When a release comes out that is no pre-release, the finished issues in its code join it if they are in no release, or
   joined a planned one by themselves.
 - `later` and `comes_with` are the same fact from two sides: an issue is planned for one release and its code
@@ -1180,11 +1193,11 @@ written back to GitHub.
 - `follows_issues` takes the issues that are opened from then on. POST `/project-repos/{id}/issues` switches it on and also takes over
   those from before that fit: `state`, any of `labels`, opened at or after `since`. The preview counts the same choice and
   changes nothing. 409 `git_issues_off` when the repository has no issues, `git_issues_running` while the last choice is still on
-  its way. Another choice later only adds. Pull requests are never issues. A repository is read up to its first 10,000
+  its way. `wider_readers` warns that others will read the issues of a private repository, in a public project everybody. Another choice later only adds. Pull requests are never issues. A repository is read up to its first 10,000
   issues and pull requests; what changes or is opened from then on is always seen.
 - Taking over is quiet: no notification, no webhook, no agent is woken. Times stay those of GitHub, and an author is
   `imported_name` unless a member signs in with the account. `issues_done` of `issues_total` says how far it is. What was declined
-  or deleted here does not come back. The history of the project has one event `issue.taken_over` with their number. A server that
+  or deleted here does not come back. Its end is one event `issue.taken_over` with their number in `/live`, not in the activity. A server that
   stops in between goes on where it was, and switching `follows_issues` off ends it.
 - Labels go by name. Those of `make_labels` are created, and others that the workspace lacks are left out. A milestone becomes the
   release with that name or version, and the first assignee who is a member the assignee, never an agent. An issue below another one
@@ -1196,11 +1209,13 @@ written back to GitHub.
   part that was taken follows again. Labels that are added or taken away there change here too. Status, priority, dates,
   sprint and release belong to Kura.
 - An issue that is closed at GitHub is finished here, in the first `done` status that the rules for a member allow. `refused` says
-  why not, and there is no second try. The history names it: `issue.updated` with the field `github_closed` and the address. One that
+  why not, and there is no second try. That is only said half a minute after the closing, because GitHub can name the code behind
+  it a moment late. The history names it: `issue.updated` with the field `github_closed` and the address. One that
   was closed as not planned gets the label "Not planned". One that is opened again there stays as it is here; `state` is `open` then and
   `state_reason` `reopened`. One that was closed and opened again between two looks was never closed for Kura.
 - An issue that is deleted, moved or hidden at GitHub stays here (`gone`). DELETE `/issues/{issue}/github` ends following for one
-  issue, with the field `github_follows` in the history, and so does moving it to another project while it is there. One that comes back
+  issue, with the field `github_follows` in the history, and so does moving it to another project while it is there: nothing new is read, and what waits for it is neither
+  shown nor decided there (404). The same holds for what waited in a project that moved to another workspace. One that comes back
   from the trash or from another project catches up. Its address is a link of the issue in an export.
 - On a public repository, issues, comments and later texts of people without write rights wait for a look, those of bots
   too, and those of everybody while GitHub does not say who may write. They are in no list, search, export, history, webhook or tool. GitBox has them, for signed-in people who can write to the
@@ -1209,6 +1224,9 @@ written back to GitHub.
   names the ones that come along. A declined one can still be accepted. `duplicate` keeps the issue out and adds its
   address to the one named. GitHub learns of none of this. 200 issues can wait at once. Of others only the number is kept, `more`
   counts them, and they come when there is room.
+- At most 50 comments wait at one issue, with 200,000 characters in all. `more_comments` says that there are more at GitHub, which come
+  when some were decided or the issue was accepted. Comments of a declined issue are not read until it is accepted. A page of the box can end before
+  `limit` when the texts are long, so go on until `total`.
 - `later` lists the issues of the project where a comment or a later text waits. They are decided about at the issue.
 
 ## Wiki
@@ -1280,7 +1298,8 @@ TextPart = {text, match?: boolean}   // match: a word that was found
 
 A search hit says where its words stand. `title_parts` is the title in parts, when it has one of them.
 `passage` is the sentence of the description, page or comment with the most of them, at most about
-160 characters, without the signs of Markdown and with `…` where it was cut. Put the `text` of all
+160 characters, without the signs of Markdown and with `…` where it was cut. A word that is only in what is not
+shown, such as the address of a link, gives the sentence as it was written, signs included. Put the `text` of all
 parts together to get the whole. It is what people wrote, so show it as text and never as HTML.
 There is no `passage` when the title says it all, or when the issue was found by its key. The title
 of a comment is that of its issue or page and has no parts.
@@ -1310,6 +1329,8 @@ its GitHub accounts, in a browser session and without `workspace_id` or `kind`. 
 `backup.good`, or `git.expires`, `git.expired`, `git.no_access` or `git.paused`, and whose `workspace_id` is empty. `details` is `{place, name, problem?, error?}` as in
 `System`, or `{name, workspace_id, workspace, expires_at}` of the account. They are marked and deleted like
 notifications.
+
+A notification with the event `repository.moved` is about a project: `title` is its name and `key` its key. It counts as `status`.
 
 `kind` of `/me/notifications` is one or more of `assigned`, `mentioned`, `commented`, `status` and `due`, comma
 separated, with the meaning they have in the notification settings. `unread` always counts all
@@ -1571,7 +1592,7 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `create_task` and `update_task` take `recurrence` (`1d`, `2w`, `1m`, `1y`, `1w:mon,thu`; empty clears) and
   `releases` (names or IDs, the whole set). Tasks in answers have `recurrence` and, when something is
   missing, `missing`. `urls` of `get_task` have `id` and `kind`, `files` have `url`, `type` and `size`.
-- `get_task` takes `include`, a list of `handover`, `comments`, `blockers` and `pages`. It adds the newest
+- `get_task` takes `include`, a list of `handover`, `comments`, `blockers`, `pages` and `code`. It adds the newest
   handover note `{by, at, done, not_done, where, watch_out}`, the comments, the open tasks that block it with their
   descriptions, which are then not in `relations`, and the `body` of the linked pages. The answer then has about
   12 KB at most, its description included. `cut` says for each part that did not fit how much is there
@@ -1591,14 +1612,16 @@ follow the rules of this document and call the same services. `task_id` takes an
 - `get_task_by_ticket_id` (`ticket_id, workspace?`) and `update_task_due_date` (`task_id, workspace?, due_date`) are old names of `get_task` and `update_task`.
   They are not listed and work all the same.
 - `get_project` and `claim_task` have `for_agents: {note, text}` when people wrote a text for agents, and
-  `linking_code`, one sentence on how code finds its task, when the project has a connected repository.
+  `linking_code`, how code finds its task, when the project has a connected repository. It also says when Kura
+  cannot read GitHub, because the account was disconnected or lost its rights.
 - `create_task` answers `similar: [{id, key, title, status}]`, up to three open tasks of the project that may say the same. The new
   one is there all the same. `create_task_relation` with `duplicates` finishes `task_id`, and with `duplicated_by` the target.
 - An answer to a write of one task has `next` when something is missing: a sentence that says which
   inputs of `update_task` to fill, and for dates how to choose them.
 - `list_tasks` takes `incomplete`, `no_due_date`, `no_start_date` (booleans), `start_from`, `start_to`,
   `release`, `updated_since` and `filter`, a saved filter whose values hold where the call has none.
-  `list_notifications` takes `kind`: assigned, mentioned, commented, status or due.
+  `list_notifications` takes `kind`: assigned, mentioned, commented, status or due. An item of the kind `repository.moved`
+  has the name and key of a project, and in `tasks` how many of its tasks pull requests moved at once.
 - `get_project` has `transitions` when the project does not allow every change of status, each
   `{from?, to, only?}` by name, `planned_releases`, `release_auto`, and while something is asked for
   `required_sections`, `required_fields` and `before_done` for each type.
@@ -1612,24 +1635,28 @@ follow the rules of this document and call the same services. `task_id` takes an
 - Releases in answers have `github: {from: "github", tag?, title?, url, draft?, prerelease?, gone?, build?}` when they are
   there. `get_release` has `notes_from: "github"` when the notes are from there.
 - An address in `urls` of a pull request or commit that Kura has read has `from: "github"`.
+- `get_task` and `claim_task` have `github: {from: "github", repo, number, url, state: "open"|"closed", note?}` for a task that is from an
+  issue there. `note` says what is special: it was closed there but is open here, it could not be finished here at that time and why, or it
+  was deleted, moved or can no longer be seen.
 - `get_task` with `include` `code`, and `claim_task`, have `code: ToolChange[]`, the newest first. `get_release` has `code: {since?,
   compare_url?, build?, build_url?, changes: ToolChange[], total, without_task, related?, note?}` when anything is known about it, with at
-  most 100 changes. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
+  most 100 `changes` and 100 `related`. `related` is other code of its tasks, and `note` says why something is missing. Its tasks have
   `no_code` and `comes_with` (a release) where that is so.
   `ToolChange = {from: "github", number? | commit?, title, url, state, build?, build_url?, refused?, release?, tasks?: string[], hidden_tasks?,
   planned_for?: {[key]: release}}`. Titles are cut at 200 characters, and `build_url` is there when the build failed.
 - `add_task_link` answers `code: ToolChange` for a pull request or commit of a connected repository that Kura
-  knows, and otherwise a `note` that it looks for it now.
+  knows, and otherwise a `note` that it looks for it now, or that it cannot read the repository.
 - `publish_release` answers `on_github: false` and a `note` when the project follows releases of GitHub and
   this one was not seen there.
-- `publish_release` answers `published: false` when the version was released before; then nothing
-  changed. `move_open_to` is a planned release or `none`. With it the release is
-  published in several steps, the last of which releases it, so a call that failed can be repeated.
+- `publish_release` answers `published: false` when the version was released before. Then nothing changed, unless
+  GitHub shipped it: such a one still gets the given tasks and notes, and `move_open_to` holds too. Its date
+  stays that of GitHub, and `note` says so when another was given. Notes that are given take the place of
+  those of GitHub and no longer follow them. `move_open_to` is a planned release or `none`.
   `skipped` lists tasks that are not in the project.
 - `get_file` answers PNG, JPEG, GIF and WebP up to 2 MiB as a picture, text in parts of 100,000 bytes with
   `next_offset`, and of everything else only name, type, size and address. A batch can read 5 files.
 - `link_page_to_task` takes the link away with `unlink`.
-- `claim_task` answers `{task, already_held?, for_agents?}`, the task as `get_task` has it with every
+- `claim_task` answers `{task, already_held?, for_agents?, linking_code?}`, the task as `get_task` has it with every
   `include`. A write that takes a task away from somebody names them in `taken_from`, `update_tasks` by key.
 - `create_page` takes `template` (name or ID). Pages in answers have `state` and `missing`.
 - `get_page` takes `outline` and `section` (a heading). It then answers the page without its text, but with
@@ -1646,14 +1673,18 @@ follow the rules of this document and call the same services. `task_id` takes an
   each rule before done, while standards are on. `required_fields` and
   `missing` use the input names of the tools: `assignee`, `priority`, `due_date`, `start_date`, `estimate`,
   `labels`, or the name of a custom field, which is set through `custom_fields`. `missing` is
-  `[{kind: "section"|"field"|"custom_field", name}]`.
+  `[{kind: "section"|"field"|"custom_field"|"done", name, count?, change?}]`. The kind `done` comes only with `done_unmet`, for
+  a rule before done.
+- `update_tasks` answers `{changed, failed?: [{task, code, detail, missing?, next?}], taken_from?}`. `next` comes with `done_unmet`
+  and says what to do.
 - A refusal is a tool error that tells how to repair it, with the guidance of each section:
 
 ```text
 standard_unmet: The task is not complete. Missing sections: "Steps to reproduce" (Start where anyone can start. Name every click and input). Missing fields: priority. Write each section in description as a Markdown heading with your own text below it, set the fields, and send them together with this change. get_project_standards has the full standard.
 ```
 
-- `done_unmet` says what is missing and what to do about it. No tool takes `done_reason`:
+- `done_unmet` says what is missing and what to do about it with the tool that was called: `create_task` makes no task, and
+  `move_task` moves none. No tool takes `done_reason`:
 
 ```text
 done_unmet: 2 boxes are still open. Next: finish what the open boxes say and tick them with update_task. Tick nothing that is not true. Until then the task keeps its status. Only a person can finish it without this, in the web app and with a reason.
@@ -1681,6 +1712,11 @@ What has no tool, and why:
 | Runs, the address of a session | People look at them. A program that starts agents can use the API |
 | What a project does by itself: finishing a parent, archiving, starting the next sprint | Settings of the project, so they need manage |
 | Connecting GitHub and choosing repositories | Need a browser session and manage. What was read is in `get_release` and `get_task` |
+| `/projects/{id}/code`, what was merged since the last release | `get_release` has it as soon as the next release is planned. Before that a key can use the API |
+| `/projects/{id}/github-issues`, `/github-issues/*`, `/github-comments/*`, `/issues/{issue}/github`, what waits from GitHub | What strangers wrote waits for the look of a person, and so does the choice between two texts. Keys get 403 `session_required` |
+| `/project-repos/{id}/issues`, taking over the issues of a repository | Needs manage, which keys never have. What came is in `list_tasks`, and `get_task` has `github` |
+| `/changes/{id}/issues/{issue}`, linking a change by hand | `add_task_link` with the address does it. To take a link away, a key can use the API |
+| `/releases/{id}/github-form` | Opens a form for a person. A key can use the API |
 | Bulk deletion | One by one with `delete_task`, so that a mistake stays small |
 | Archiving finished issues, moving all of a status | `list_tasks` and `update_tasks` do it and show what is meant |
 | Timers | An agent logs time when it is done; a forgotten timer would go on. `create_time_entry` |

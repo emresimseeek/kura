@@ -29,7 +29,7 @@ export function gitNotice({ details }: Notification): GitNotice | undefined {
   return details && "workspace_id" in details ? details : undefined;
 }
 
-/** The title of the issue or page, or of a notice about the installation. */
+/** The title of the issue, page or project, or of a notice about the installation. */
 export function notificationTitle(item: Notification): string {
   if (item.event.kind === "backup.failed") return t("planning.inbox.backupFailed");
   if (item.event.kind === "backup.good") return t("planning.inbox.backupGood");
@@ -62,6 +62,9 @@ function backupText({ place, name, problem, error }: BackupNotice): string {
 export function notificationText(event: HistoryEvent): string {
   if (event.kind === "agent.asked" && event.old_value === "plan")
     return t("planning.inbox.planned");
+  if (event.kind === "repository.moved") {
+    return t("planning.inbox.moved", { count: Number(event.new_value) });
+  }
   const key =
     byKind[event.kind] ??
     (event.field === "assignee_id"

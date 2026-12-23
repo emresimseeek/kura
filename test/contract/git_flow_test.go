@@ -8,6 +8,7 @@ import (
 // TestNoGitHub: the server of this suite reaches no GitHub, so nothing is connected.
 // What needs an account is refused, and the ways back from GitHub lead somewhere.
 func TestNoGitHub(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	c, nobody := w.callers[owner], w.callers[signedOut]
 	choice := obj{"account_id": unknownID, "external_id": 1}
@@ -45,6 +46,10 @@ func TestNoGitHub(t *testing.T) {
 			nobody.send(t, r.method, r.path, r.body).refused(t, 401, "unauthenticated")
 		}
 	}
+
+	// Whoever reads the release hears why there is no form.
+	release := str(c.object(t, "POST", project+"/releases", obj{"name": "Form " + letters(6)}, "Release & {skipped: string[]}"), "id")
+	w.callers[viewer].send(t, "GET", "/releases/"+release+"/github-form", nil).refused(t, 409, "not_connected")
 
 	tokens := "/workspaces/" + w.ws + "/git-accounts/token"
 	c.send(t, "POST", tokens, obj{"token": "made-up"}).refused(t, 422, "git_token")

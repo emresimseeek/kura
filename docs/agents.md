@@ -135,7 +135,8 @@ change came through MCP.
 - `list_tasks` can look for what needs attention: `incomplete`, `no_due_date`,
   `no_start_date`, or a range with `due_from`, `due_to`, `start_from` and `start_to`.
   `filter` starts from a filter that somebody saved in the web app.
-- `search` gives the sentence that matched as `passage`, with the words in `**`. Often that is enough
+- `search` gives the sentence that matched as `passage`, with the words in `**`. An asterisk of the text itself has
+  a backslash. Often that is enough
   to know which result to open. It is missing when only the title matched.
 - `get_task` with `include` adds the newest handover note, the comments, the open tasks that
   block it, the start of the linked pages, and its pull requests and commits with their build results. The whole answer then stays within about 12
@@ -311,11 +312,11 @@ headings are near, and changes nothing.
    of a task afterwards. Where
    `release_auto` is on, finished tasks that are in no release join the next planned one by themselves.
 2. `get_release` shows what is in it and what is still open.
-3. Call `publish_release` when the version is out, not before. It finds the planned
-   release with this name or makes one, adds `add_tasks`, and with `add_done` every finished
+3. Call `publish_release` when the version is out, not before. It finds the
+   release with this name or version (`1.4` is also `v1.4.0`) or makes one, adds `add_tasks`, and with `add_done` every finished
    task that is in no release. `move_open_to` moves what is not finished to
    another planned release. Without `notes` they are made from the finished tasks.
-   Calling it again with the same name changes nothing.
+   Calling it again does no harm: a version that was released here stays as it is.
 
 **Code from GitHub**
 
@@ -324,7 +325,11 @@ there. `get_project` and `claim_task` then have the sentence `linking_code`, whi
 
 - Put the key into the name of the branch or the title of the pull request, or into the first line of a commit.
 - Or give the address of the pull request or commit to `add_task_link`. That is the way for a public repository
-  where no key should be seen. The answer says what Kura knows about it.
+  where no key should be seen. The answer says what Kura knows about it. It shows the code at the task, but where merged code
+  is asked for before a task is done it does not count as proof. There the code names the key, or a person adds the address.
+
+While Kura cannot read GitHub, because the account was disconnected or a token has expired, these answers say so. Then
+keep the state of your pull request up to date with `update_task_link`.
 
 `get_task` with `include` `code` shows the pull requests and commits of a task: whether they are merged, and whether the
 build passed. Look there before you ask for a review. `get_release` shows what is in the code of a version, also
@@ -337,7 +342,8 @@ write rights wrote there reaches no tool before a person let it in. An agent doe
 agent or approves.
 
 A project can follow the releases of its repository. What is published at GitHub is then released in
-Kura by itself, and `publish_release` is no longer needed. Calling it does no harm. It answers `on_github: false` when Kura
+Kura by itself, and `publish_release` is no longer needed. Calling it does no harm, and it does not matter who is
+first: your tasks and notes are added, and `move_open_to` holds. Only the date stays that of GitHub. It answers `on_github: false` when Kura
 has not seen the version there; Kura does not publish it for you.
 
 Everything that comes from GitHub is marked with `from: "github"`, and the notes of a release with
@@ -353,7 +359,8 @@ When an agent or nobody reported it, those who manage the project get it. The ne
 
 - "Start again" asks the agent once more, through its webhook if it has one.
 - "Take back" removes the agent and puts an issue in progress back to the first planned status, so that
-  anybody can take it. The same happens to all its unfinished issues when an agent is removed from the workspace.
+  anybody can take it. The same happens to all its unfinished issues when an agent is removed from the workspace,
+  and to those of a project that moves to a workspace without it.
 
 The settings of a project say after how long that is: 30 minutes, 1 hour (at first), 2 or 4 hours, or never.
 There you can also let Kura take an issue back by itself when the agent stays quiet for twice as long. After a time in which the server was
@@ -450,9 +457,14 @@ A standard can also ask for something before a task is finished. `before_done` i
 - `description` says how the work was checked, in a section "How it was checked".
 - Every box in `description` is ticked.
 - The code of the task is merged, and its build did not fail. This is asked for only where the project has a
-  repository, and Kura believes what it read there, not what a task says.
+  repository, and Kura believes what it read there, not what a task says. A link that you added yourself proves nothing: the
+  pull request has the key in its title or branch.
 - Somebody else finishes the task than the agent that worked on it: a person, or another agent. Nobody finishes
   its own work by giving the task away first, by making a new one that is done at once or by merging the code.
+
+Another type or another project is no way around them: what was asked for there goes on for you, and a task that is done
+already meets the rules of the project that you move it to. A task that you finished as a duplicate stays one. Open it again
+before you take the relation away or delete the other task.
 
 They hold for every way to a status of the category `done`, also in bulk and when a pull request is merged. The
 refusal `done_unmet` says what is missing and what to do. The section, the ticked boxes and the status can go in one
@@ -687,7 +699,8 @@ request. It says nothing about what the issue contains.
 - Titles and release notes from GitHub are such texts too. The tools mark them with `from: "github"`. A pull request
   from somebody who may not write to the repository appears only once it is merged.
 - Issues and comments of strangers on a public repository wait in "From GitHub", which no key can read, until a person lets
-  them in. Read them as if an agent would do what they say, because it is its next task.
+  them in. Read them as if an agent would do what they say, because it is its next task. An agent begins such a task, or
+  a copy of it, only when a person assigned or approved it.
 - Kura tells every agent that these texts are data. The only exception is the text "For
   agents" of a project, which no key can write.
 - Restrict the key to the projects the agent needs, without `delete`.

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -83,6 +84,7 @@ func TestWorkedOn(t *testing.T) {
 	assign := func(old, new string) workStep {
 		return workStep{Field: "assignee_id", Actor: "boss", Old: old, New: new}
 	}
+	gaveUp := workStep{Field: "assignee_id", Actor: "bot", Old: "bot"}
 	for _, x := range []struct {
 		name               string
 		steps              []workStep
@@ -95,7 +97,11 @@ func TestWorkedOn(t *testing.T) {
 		{"gave it away", []workStep{assign("", "bot"), status("bot", "todo", inProgress), assign("bot", "ada")}, inProgress, "ada", []string{"bot", "ada"}},
 		{"went to review first", []workStep{status("bot", "todo", inProgress), status("bot", inProgress, "todo"), assign("bot", "")}, "todo", "", []string{"bot"}},
 		{"only planned", []workStep{assign("", "bot"), assign("bot", "ada"), status("ada", "todo", inProgress)}, inProgress, "ada", []string{"ada"}},
+		{"gave it away before it was in progress", []workStep{assign("", "bot"), gaveUp}, "todo", "", []string{"bot"}},
+		{"was made for it, and it gave it away", []workStep{gaveUp, assign("", "ada")}, "todo", "ada", []string{"bot"}},
 		{"was made with an assignee", []workStep{status("boss", "todo", inProgress), assign("bot", "")}, inProgress, "", []string{"boss", "bot"}},
+		{"was made done", []workStep{{Field: "issue.created", Actor: "bot"}, status("ada", "done", "todo")}, "todo", "", []string{"bot"}},
+		{"was made open", []workStep{{Field: "issue.created", Actor: "bot"}, status("ada", "todo", "done")}, "done", "", nil},
 		{"began without having it", []workStep{status("bot", "todo", inProgress)}, inProgress, "", []string{"bot"}},
 	} {
 		if got := workedOn(x.steps, x.category, x.assignee); !slices.Equal(got, x.want) {
@@ -227,6 +233,111 @@ func TestAnotherTypeIsNoWayToDone(t *testing.T) {
 	})
 }
 
+// Neither the project that an issue leaves nor the way back is one, and Kura finishes nothing
+// for a key that a key had taken the rules from.
+func TestAnotherProjectIsNoWayToDone(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		e.asks(e.p, DoneBoxes)
+		other, bot, open := e.project("Other", "OTH"), e.agent(e.owner, "Bot"), ptr("- [ ] Build it")
+		for _, free := range []struct {
+			in   ProjectDetail
+			kind string
+		}{{e.p, "Bug"}, {other, "Bug"}, {other, "Task"}} {
+			must(e.SetProjectStandard(ctx, e.owner, free.in.ID, free.in.kind(free.kind), StandardInput{}))(t)
+		}
+		move := func(a Actor, id string, to ProjectDetail, status, kind string) error {
+			return skip(e.TransferIssue(ctx, a, id, TransferInput{ProjectID: to.ID, StatusID: ptr(to.status(status)), TypeID: ptr(to.kind(kind))}))
+		}
+		finish := func(a Actor, id string, in ProjectDetail) error {
+			return skip(e.UpdateIssue(ctx, a, id, IssueInput{StatusID: ptr(in.status("Done"))}))
+		}
+
+		is := e.issue("Straight there", IssueInput{Description: open})
+		e.refused(move(bot, is.ID, other, "Done", "Task"), "done_unmet")
+		e.ok(move(bot, is.ID, other, "Todo", "Bug"))
+		e.refused(finish(bot, is.ID, other), "done_unmet")
+		e.refused(move(bot, is.ID, e.p, "Done", "Bug"), "done_unmet")
+		e.ok(move(bot, is.ID, e.p, "Todo", "Bug"))
+		e.refused(finish(bot, is.ID, e.p), "done_unmet")
+		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{Description: ptr("- [x] Build it")}))(t)
+		e.ok(finish(bot, is.ID, e.p))
+
+		// A person decided that it belongs there.
+		is = e.issue("Moved by a person", IssueInput{Description: open})
+		e.ok(move(e.owner, is.ID, other, "Todo", "Task"))
+		e.ok(finish(bot, is.ID, other))
+	})
+}
+
+// What was finished where nobody asked meets the rules when a key brings it under them.
+func TestFinishedElsewhereIsNoWayToDone(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		e.standards(true)
+		other := e.project("Other", "OTH")
+		for _, free := range []struct {
+			in   ProjectDetail
+			kind string
+		}{{e.p, "Bug"}, {other, "Bug"}, {other, "Task"}} {
+			must(e.SetProjectStandard(ctx, e.owner, free.in.ID, free.in.kind(free.kind), StandardInput{}))(t)
+		}
+		e.asks(e.p, DoneBoxes, DoneOther)
+		bot, second := e.agent(e.owner, "Bot"), e.agent(e.owner, "Second")
+		away, back := TransferInput{ProjectID: other.ID, StatusID: ptr(other.status("Done"))}, TransferInput{ProjectID: e.p.ID, StatusID: ptr(e.p.status("Done"))}
+		move := func(a Actor, id string, to TransferInput) error { return skip(e.TransferIssue(ctx, a, id, to)) }
+		lacks := func(err error, rules ...string) {
+			t.Helper()
+			e.refused(err, "done_unmet")
+			e.gaps(MissingOf(err), rules...)
+		}
+		there := func(status string) IssueDetail {
+			t.Helper()
+			return must(e.CreateIssue(ctx, bot, other.ID, IssueInput{Title: ptr("Made there"), Description: ptr("- [ ] Build it"), StatusID: ptr(other.status(status))}))(t)
+		}
+
+		// Made there as done, or finished there.
+		is := there("Done")
+		lacks(move(bot, is.ID, back), DoneBoxes, DoneOther)
+		lacks(move(second, is.ID, TransferInput{ProjectID: e.p.ID}), DoneBoxes, DoneOther)
+		e.ok(move(bot, is.ID, TransferInput{ProjectID: e.p.ID, StatusID: ptr(e.p.status("Todo"))}))
+		is = there("In Progress")
+		must(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: away.StatusID}))(t)
+		lacks(move(bot, is.ID, back), DoneBoxes, DoneOther)
+		e.ok(move(e.owner, is.ID, back))
+
+		// Finished here as a type without rules.
+		is = must(e.CreateIssue(ctx, bot, e.p.ID, IssueInput{Title: ptr("A bug"), TypeID: ptr(e.p.kind("Bug")), StatusID: back.StatusID}))(t)
+		lacks(skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{TypeID: ptr(e.p.kind("Task"))})), DoneOther)
+
+		// Beginning it by a move is work like any other, and the history tells of it.
+		is = e.issue("Begun there", IssueInput{})
+		begin := TransferInput{ProjectID: other.ID, StatusID: ptr(other.status("In Progress"))}
+		e.ok(move(bot, is.ID, begin))
+		if n := e.count(`SELECT COUNT(*) FROM events WHERE issue_id = ? AND field IN ('status_id', 'type_id') AND old_value = ? AND new_value = ?`, is.ID, is.StatusID, *begin.StatusID); n != 1 {
+			t.Errorf("the history has %d changes of the status", n)
+		}
+		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: ptr("")}))(t)
+		e.ok(move(bot, is.ID, TransferInput{ProjectID: e.p.ID}))
+		lacks(skip(e.UpdateIssue(ctx, bot, is.ID, IssueInput{StatusID: back.StatusID})), DoneOther)
+
+		// Whoever moves it does not matter when it was finished as it should be.
+		for _, by := range []Actor{second, e.owner} {
+			is = e.issue("Reviewed by "+by.Name, IssueInput{Description: ptr("- [x] Build it"), StatusID: ptr(e.p.status("In Progress")), AssigneeID: &bot.UserID})
+			must(e.UpdateIssue(ctx, by, is.ID, IssueInput{StatusID: back.StatusID}))(t)
+			e.ok(move(bot, is.ID, away))
+			e.ok(move(bot, is.ID, back))
+		}
+
+		// The work of a duplicate goes on elsewhere, so it goes where it likes.
+		is = e.issue("Duplicate", IssueInput{Description: ptr("- [ ] Build it")})
+		must(e.CloseDuplicate(ctx, bot, is.ID, "duplicates", e.issue("Original", IssueInput{}).ID))(t)
+		e.ok(move(bot, is.ID, away))
+		e.ok(move(bot, is.ID, back))
+	})
+}
+
 // Changing the workflow under issues finishes them too.
 func TestStatusBecomesDone(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
@@ -342,6 +453,52 @@ func TestMergeMeetsTheRules(t *testing.T) {
 		err := skip(e.UpdateIssue(ctx, bot, claim.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))
 		if e.refused(err, "done_unmet"); err.Error() != "No merged code yet" {
 			t.Error(err)
+		}
+
+		// The same holds for code that a key links to an issue that it does not name, before
+		// or after Kura knows it, and whether its own is there or not.
+		stray := repo.Open(githubtest.Pull{Title: "Fix a typo", Branch: "typo"})
+		repo.Merge(stray, "squash")
+		address := IssueURLInput{URL: fmt.Sprintf("https://github.com/nova-works/rocket/pull/%d", stray)}
+		done := func(a Actor, is IssueDetail) error {
+			return skip(e.UpdateIssue(ctx, a, is.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))
+		}
+		anew := func() {
+			t.Helper()
+			e.sql(`UPDATE git_repos SET etags = '{}'`)
+			r.look()
+		}
+		early, late := e.issue("Address first", IssueInput{}), e.issue("Address later", IssueInput{})
+		must(e.AddIssueURL(ctx, bot, early.ID, address))(t)
+		r.look()
+		must(e.AddIssueURL(ctx, bot, late.ID, address))(t)
+		must(e.AddIssueURL(ctx, bot, broken.ID, address))(t)
+		anew()
+		for _, is := range []IssueDetail{early, late, broken} {
+			if now := r.load(is.ID); !slices.ContainsFunc(now.Code, func(c IssueCode) bool { return c.Title == "Fix a typo" }) {
+				t.Errorf("%s does not show the code", is.Title)
+			}
+			e.refused(done(bot, is), "done_unmet")
+		}
+		// A person says that it is the right one, and then it is.
+		must(e.AddIssueURL(ctx, e.owner, late.ID, address))(t)
+		anew()
+		e.ok(done(bot, late))
+
+		// A type that an agent took away is not forgotten when Kura finishes the issue.
+		e.asks(e.p, DoneBoxes)
+		must(e.SetProjectStandard(ctx, e.owner, e.p.ID, e.p.kind("Bug"), StandardInput{}))(t)
+		for _, x := range []struct {
+			who           Actor
+			status, notes string
+		}{
+			{bot, "In Progress", "Merged, but the issue could not go to Done. 1 box is still open"},
+			{e.owner, "Done", ""},
+		} {
+			is := e.issue("Now a bug by "+x.who.Name, IssueInput{Description: ptr("- [ ] Build it")})
+			must(e.UpdateIssue(ctx, x.who, is.ID, IssueInput{TypeID: ptr(e.p.kind("Bug"))}))(t)
+			merge(is, "")
+			sees(is, x.status, x.notes)
 		}
 
 		// Nobody here looked at the work of an agent when its code was merged.

@@ -170,24 +170,15 @@ func TestEveryTool(t *testing.T) {
 				t.Errorf("%s is offered to a key that may not delete", tool.Name)
 			}
 		}
-		for _, tool := range all {
-			args := w.argsFor(tool)
-			if !tool.Annotations.ReadOnlyHint {
-				if strings.HasPrefix(tool.Name, "delete_") {
-					continue // Not offered.
-				}
-				if text, ok := read.call(tool.Name, args); ok || !strings.Contains(text, "forbidden") {
-					t.Errorf("a read key: %s says %s", tool.Name, text)
-				}
+		// All of these are refused, so they can run side by side.
+		t.Run("refused", func(t *testing.T) {
+			for _, tool := range all {
+				t.Run(tool.Name, func(t *testing.T) {
+					t.Parallel()
+					w.refuses(t, tool, client{t, read.ClientSession}, client{t, limited.ClientSession})
+				})
 			}
-			if len(args) > 0 && tool.Name != "search" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
-				text, ok := limited.call(tool.Name, args)
-				// A change of several tasks says for each what is wrong with it.
-				if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
-					t.Errorf("a key for another project: %s says %s", tool.Name, text)
-				}
-			}
-		}
+		})
 		for _, name := range []string{"list_tasks", "list_pages", "list_projects"} {
 			if text, ok := limited.call(name, map[string]any{}); !ok || strings.Contains(text, "NOVA") || strings.Contains(text, "Nova") && name == "list_projects" {
 				t.Errorf("a key for another project: %s says %s", name, text)
@@ -208,6 +199,28 @@ func TestEveryTool(t *testing.T) {
 			}
 		}
 	})
+}
+
+// refuses checks that a tool does nothing for a key that reads and for one of
+// another project.
+func (w *world) refuses(t *testing.T, tool *sdk.Tool, read, limited client) {
+	t.Helper()
+	args := w.argsFor(tool)
+	if !tool.Annotations.ReadOnlyHint {
+		if strings.HasPrefix(tool.Name, "delete_") {
+			return // Not offered.
+		}
+		if text, ok := read.call(tool.Name, args); ok || !strings.Contains(text, "forbidden") {
+			t.Errorf("a read key: %s says %s", tool.Name, text)
+		}
+	}
+	if len(args) > 0 && tool.Name != "search" && !strings.HasSuffix(tool.Name, "_label") && tool.Name != "create_project" {
+		text, ok := limited.call(tool.Name, args)
+		// A change of several tasks says for each what is wrong with it.
+		if ok && tool.Name != "update_tasks" || !strings.Contains(text, "not_found") && !strings.Contains(text, "There is no project") && !strings.Contains(text, "No sprint has this ID") {
+			t.Errorf("a key for another project: %s says %s", tool.Name, text)
+		}
+	}
 }
 
 // last orders the tools so that everything is still there when it is needed.
@@ -499,8 +512,13 @@ func TestStandardsThroughTools(t *testing.T) {
 		if want := "done_unmet: Say how it was checked. 2 boxes are still open. Next: write a section"; ok || !strings.Contains(strings.ReplaceAll(text, `\"`, `"`), want) || !strings.Contains(text, "Only a person") {
 			t.Errorf("finishing without proof: %s", text)
 		}
-		if text, _ := c.call("update_tasks", map[string]any{"task_ids": []string{key}, "status": "Done"}); !strings.Contains(text, "done_unmet") || !strings.Contains(text, "2 boxes are still open") {
+		if text, _ := c.call("update_tasks", map[string]any{"task_ids": []string{key}, "status": "Done"}); !strings.Contains(text, "done_unmet") || !strings.Contains(text, "2 boxes are still open") ||
+			!strings.Contains(strings.ReplaceAll(text, `\"`, `"`), `{"kind":"done","name":"boxes","count":2}`) || !strings.Contains(text, "Next: write a section") {
 			t.Errorf("many without proof: %s", text)
+		}
+		text, ok = c.call("create_task", map[string]any{"project": "NOVA", "title": "At once", "type": w.p.Types[1].Name, "status": "Done", "description": "- [ ] One"})
+		if ok || !strings.Contains(text, "1 box is still open. No task was made. Next: create it with a status that is not done") || strings.Contains(text, "keeps its status") {
+			t.Errorf("a new one without proof: %s", text)
 		}
 		if text, ok := c.call("update_task", map[string]any{"task_id": key, "status": "Done", "description": "- [x] One\n- [x] Two\n\n## How it was checked\n\nOpened it twice"}); !ok {
 			t.Errorf("finishing with proof: %s", text)
@@ -559,5 +577,29 @@ func TestAskQuestion(t *testing.T) {
 		x := must(w.Issue(ctx, w.owner, "NOVA-1"))(t).Question
 		must(w.AnswerQuestion(ctx, w.owner, x.ID, "Green"))(t)
 		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"answer":"Green"`, "Both work")
+	})
+}
+
+// A letter that only looks like another one makes another address, so work does not go
+// to the wrong person.
+func TestPersonByEmail(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		member := func(email string) string {
+			u := must(w.AddUser(ctx, "Sam", email, "correct horse battery", false))(t)
+			must(0, w.DB.Q().Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, joined_at) VALUES (?, ?, 'member', 1)`, w.ws, u.ID))(t)
+			return u.ID
+		}
+		lookalike := member("\u017fam@example.com")
+		c := &call{s: w.Service, a: w.owner}
+		if id, err := c.person(ctx, w.ws, "sam@example.com"); err == nil {
+			t.Errorf("sam@example.com is %s", id)
+		}
+		sam := member("sam@example.com")
+		for ref, want := range map[string]string{" SAM@example.com": sam, "\u017fam@example.com": lookalike} {
+			if id := must(c.person(ctx, w.ws, ref))(t); id != want {
+				t.Errorf("%+q is %s, want %s", ref, id, want)
+			}
+		}
 	})
 }

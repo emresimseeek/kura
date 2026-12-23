@@ -111,7 +111,8 @@ type releaseName struct {
 // matchRelease finds the release in Kura that one at GitHub means, or "" for none:
 // the one named like the tag, then the only one of the same version, then the one
 // named like the title. Of two with the same version neither is it. A pre-release
-// does not go by its title, which often names the final version.
+// does not go by its title, which often names the final version. A release can be in
+// own with several names.
 func matchRelease(tag, title string, prerelease bool, own []releaseName) string {
 	named := func(name string) string {
 		name = strings.TrimSpace(name)
@@ -125,7 +126,7 @@ func matchRelease(tag, title string, prerelease bool, own []releaseName) string 
 	}
 	var same []string
 	for _, r := range own {
-		if sameVersion(r.Name, tag) {
+		if sameVersion(r.Name, tag) && !slices.Contains(same, r.ID) {
 			same = append(same, r.ID)
 		}
 	}
@@ -259,7 +260,9 @@ func settleRelease(own Release, at gitRelease) settled {
 			out.State = "released"
 		}
 		out.ReleasedAt = at.PublishedAt
-		out.ReleaseDate = optional(gitDay(*at.PublishedAt))
+		if at.PublishedDay != nil {
+			out.ReleaseDate = at.PublishedDay
+		}
 	}
 	notes := strings.ReplaceAll(at.Notes, "\r\n", "\n")
 	theirs := strings.TrimSpace(notes)
@@ -274,9 +277,30 @@ func settleRelease(own Release, at gitRelease) settled {
 	return out
 }
 
-// gitDay is the date of a release. It is the same on every server, so it does not
-// go by where anybody lives.
-func gitDay(at int64) string { return time.UnixMilli(at).UTC().Format(time.DateOnly) }
+// publishedDay is the date of a release: the day on which it came out where the person
+// lives who connected the repository. It is decided once and then kept in the row, so
+// that no old date moves when that person changes the time zone or somebody else connects
+// the repository again. Only another time at GitHub decides it anew. known is what row
+// was before, or nil.
+func publishedDay(known *gitRelease, row gitRelease, zone string) *string {
+	if row.PublishedAt == nil {
+		return nil
+	}
+	if known != nil && known.PublishedDay != nil && known.PublishedAt != nil && *known.PublishedAt == *row.PublishedAt {
+		return known.PublishedDay
+	}
+	return new(dayIn(time.UnixMilli(*row.PublishedAt), zone))
+}
+
+// correctedDate is the date of a release here once the day of the leading row at is
+// known, for one that got the day in UTC from Kura 1.4. A date that is not that one was
+// chosen by somebody and stays, and so does that of a planned release.
+func correctedDate(own Release, at gitRelease) *string {
+	if own.State == "planned" || at.PublishedAt == nil || deref(own.ReleaseDate) != dayIn(time.UnixMilli(*at.PublishedAt), "UTC") {
+		return own.ReleaseDate
+	}
+	return at.PublishedDay
+}
 
 // unixMilli is a time as it is stored, and 0 for none.
 func unixMilli(t time.Time) int64 {
@@ -340,6 +364,29 @@ func latest(all []shipped, wanted func(o shipped, v version, ok bool) bool) stri
 		}
 	}
 	return best.Tag
+}
+
+// isSettled tells whether the commits that name no pull request really came without one.
+// GitHub learns that only some seconds after a merge, for the commits behind a merge commit
+// last of all. start is when the round began. A commit can be made while it goes on, but one
+// with a date far ahead must not keep it waiting.
+func isSettled(commits []github.Commit, branch string, start time.Time) bool {
+	alone, fresh := false, false
+	for _, c := range commits {
+		single := !c.Merge && pullOf(c, branch) == 0
+		alone = alone || single
+		if (single || c.Merge) && isFresh(c.At, start) {
+			fresh = true
+		}
+	}
+	return !alone || !fresh
+}
+
+// isFresh tells whether something happened so shortly before a round that GitHub may not
+// say everything about it yet.
+func isFresh(at, start time.Time) bool {
+	age := start.Sub(at)
+	return age < gitSettles && age > -gitRoundTime
 }
 
 // How code finds its issue
@@ -472,6 +519,12 @@ const (
 	gitRound = 5 * time.Minute
 	// gitPause is the least time between two rounds of a repository.
 	gitPause = 10 * time.Second
+	// gitLag is how long after a message the lists of GitHub may still not have what it is
+	// about. A new release takes up to 2 seconds.
+	gitLag = 5 * time.Second
+	// gitSettles is how long after a merge GitHub may still not name the pull request of a
+	// commit. It takes up to 6 seconds.
+	gitSettles = 30 * time.Second
 	// gitClosed is how long to wait when the way is barred, which only a person can change.
 	gitClosed = time.Hour
 )

@@ -241,6 +241,7 @@ export const planning = {
   "release.noCode": "No code",
   "release.plannedFor": "Planned for {name}",
   "release.comesWith": "Comes with {name}",
+  "release.cameWith": "Came out with {name}",
 
   "release.notes": "Release notes",
   "release.otherNotes": "GitHub has other notes",
@@ -301,6 +302,10 @@ export const planning = {
   "inbox.reopened": "was reopened",
   "inbox.assigned": "assigned",
   "inbox.status": "changed the status",
+  "inbox.moved": {
+    one: "pull requests moved {count} issue",
+    other: "pull requests moved {count} issues",
+  },
   "inbox.approval": "needs your approval",
   "inbox.quiet": "its agent has gone quiet",
   "inbox.asked": "asked a question",
@@ -471,6 +476,8 @@ export const planning = {
   "activity.linked": "{actor} linked an issue",
   "activity.unlinked": "{actor} removed a linked issue",
   "activity.urls": "{actor} changed the web links",
+  "activity.githubClosed": "{actor} finished this because it was closed at GitHub",
+  "activity.githubLeft": "{actor} took this over completely. Nothing comes from GitHub any more",
   "activity.pullOpened": "{actor} acted on an opened pull request",
   "activity.pullMerged": "{actor} acted on a merged pull request",
   "activity.fileAdded": "{actor} attached {name}",

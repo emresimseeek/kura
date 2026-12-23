@@ -29,6 +29,9 @@ export function reconnectDelay(attempt: number, random = Math.random()): number 
 /** Every query about any issue or page. An open issue can be cached by ID or by key. */
 const openItems: QueryKey[] = [["issue"], ["page"]];
 
+/** What strangers wrote. It is kept apart, because it is never stored in the browser. */
+const fromGitHub = (project: string): QueryKey[] => [keys.githubBox(project), ["github-text"]];
+
 /** The query keys a message makes stale. Only what is on screen loads again. */
 export function staleKeys(message: LiveMessage): QueryKey[] {
   const { kind, workspace_id: workspace, project_id: project } = message;
@@ -56,6 +59,8 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
             keys.projectRepos(project),
             keys.releases(project),
             ["project", project, "code"],
+            ...fromGitHub(project),
+            keys.needsYou(workspace),
             // Builds and pull requests stand on issues.
             keys.issues(workspace),
             keys.pinnedFilters(workspace),
@@ -85,14 +90,16 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
     // For many issues at once. Projects, sprints and releases count theirs, and a page shows them.
     const stale: QueryKey[] = [keys.issues(workspace), keys.projects(workspace), ["sprint"]];
     stale.push(keys.pinnedFilters(workspace), keys.needsYou(workspace));
-    if (project) stale.push(keys.project(project));
+    if (project) stale.push(keys.project(project), ...fromGitHub(project));
     // A started or stopped timer is a change of its issue. It is shown on every screen.
     return [...stale, ...openItems, keys.timer, keys.trash(workspace), ...history];
   }
   // A project, its settings or its sprints changed, or a member or the workspace itself. The last
   // two can change what the person may see, so nothing of the workspace is kept.
   const stale: QueryKey[] = [keys.workspace(workspace), keys.issues(workspace), ["pages"]];
-  if (project) return [...stale, keys.project(project), ["sprint"], ...openItems];
+  if (project) {
+    return [...stale, keys.project(project), ...fromGitHub(project), ["sprint"], ...openItems];
+  }
   return [...stale, keys.workspaces, ["project"], ...openItems];
 }
 

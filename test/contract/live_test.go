@@ -88,6 +88,7 @@ func (l *live) closed(t *testing.T, after string) {
 }
 
 func TestLiveReachesOnlyPeopleWithAccess(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	for _, p := range []persona{signedOut, readKey, adminKey} {
 		code, status := "session_required", 403
@@ -160,6 +161,7 @@ func TestLiveReachesOnlyPeopleWithAccess(t *testing.T) {
 }
 
 func TestPublicProject(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	nobody, author := w.callers[signedOut], w.callers[lead]
 	p := w.newProject(t, obj{"visibility": "public"})
@@ -210,6 +212,7 @@ func TestPublicProject(t *testing.T) {
 
 // A page loads its data before it connects. What changes in between must reach it.
 func TestLiveTellsWhatChangedWhileThePageLoaded(t *testing.T) {
+	t.Parallel()
 	w := getWorld(t)
 	author := w.callers[lead]
 	id := author.issue(t, w.proj, nil)["id"]

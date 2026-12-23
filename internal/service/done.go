@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,14 +82,68 @@ func (s *Service) meetDone(ctx context.Context, q *store.Q, a Actor, p Project, 
 	return []Event{issueEvent(p, is.ID, "issue.updated").changed("done_reason", nil, &why)}, nil
 }
 
+// finishedGaps returns what an issue that is done already lacks by the rules of project p,
+// as they would have been for whoever finished it. A key is asked for it where it brings
+// such an issue under rules that nobody has asked about yet: a type or project that had
+// none is no way around those here. What a person finished is free, and so are finished
+// work from an import and a duplicate, whose work goes on in another issue.
+func finishedGaps(ctx context.Context, q *store.Q, a Actor, p Project, before, is Issue) (StandardGaps, error) {
+	if a.KeyID == "" || is.ResolvedAt == nil || is.DeletedAt != nil {
+		return nil, nil
+	}
+	var by struct {
+		ID        string `db:"id"`
+		Kind      string `db:"kind"`
+		Key       string `db:"api_key_id"`
+		Via       string `db:"via"`
+		Duplicate bool   `db:"duplicate"`
+	}
+	err := q.Get(ctx, &by, `SELECT COALESCE(e.actor_id, '') AS id, COALESCE(u.kind, '') AS kind, COALESCE(e.api_key_id, '') AS api_key_id, e.via,
+			EXISTS (SELECT 1 FROM issue_links l WHERE l.source_id = e.issue_id AND l.resolved_at = ?) AS duplicate
+		FROM events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.issue_id = ? AND e.kind = 'issue.resolved' ORDER BY e.id DESC LIMIT 1`, before.ResolvedAt, is.ID)
+	if store.NotFound(err) {
+		return nil, nil
+	}
+	person := by.ID != "" && by.Kind != "agent" && by.Key == ""
+	if err != nil || person || by.Duplicate || by.Via == "import" {
+		return nil, err
+	}
+	return doneGaps(ctx, q, newRuleBook(q, false), Actor{UserID: by.ID, Kind: by.Kind, KeyID: a.KeyID}, p, before, is)
+}
+
+// keepOriginals refuses to let a key delete issues in which the work of a duplicate goes
+// on. The rules before done did not count for that only because of the link, as in
+// UnlinkIssues. Duplicates that the key cannot see are none of its doing.
+func (s *Service) keepOriginals(ctx context.Context, q *store.Q, a Actor, ids []string) error {
+	if a.KeyID == "" || len(ids) == 0 {
+		return nil
+	}
+	var duplicates []string
+	if err := q.SelectIn(ctx, &duplicates, `SELECT i.id FROM issue_links l JOIN issues i ON i.id = l.source_id
+		WHERE l.target_id IN (?) AND l.resolved_at = i.resolved_at AND i.deleted_at IS NULL ORDER BY l.id`, ids); err != nil {
+		return err
+	}
+	for _, id := range duplicates {
+		is, _, err := s.issue(ctx, q, a, id, canRead)
+		if errors.Is(err, errNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		return fail(409, "wrong_state", is.Key+" was finished as a duplicate of this. Open it again before you delete this")
+	}
+	return nil
+}
+
 // doneGaps returns what an issue lacks to be finished in project p.
 func doneGaps(ctx context.Context, q *store.Q, book *ruleBook, a Actor, p Project, before, is Issue) (gaps StandardGaps, err error) {
 	types, err := typesOf(ctx, q, a, before, is)
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range types {
-		r, err := book.issues(ctx, id)
+	for _, t := range types {
+		r, err := book.issues(ctx, t.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -108,7 +163,7 @@ func doneGaps(ctx context.Context, q *store.Q, book *ruleBook, a Actor, p Projec
 			case DoneBoxes:
 				gap.fillBoxes(is.Description)
 			case DoneCode:
-				err = gap.fillCode(ctx, q, p.ID, is.ID)
+				err = gap.fillCode(ctx, q, t.ProjectID, p.ID, is.ID)
 			case DoneOther:
 				var own bool
 				if own, err = ownWork(ctx, q, a, before, is); own {
@@ -129,24 +184,29 @@ func doneGaps(ctx context.Context, q *store.Q, book *ruleBook, a Actor, p Projec
 	return gaps, nil
 }
 
-// typesOf returns the types whose rules hold when is gets finished: the one it has, and for
-// a key also those that keys took from it, because another type is no way around a rule.
-func typesOf(ctx context.Context, q *store.Q, a Actor, before, is Issue) ([]string, error) {
-	types := []string{is.TypeID}
-	if a.KeyID == "" || before.ID == "" {
+// heldType is a type whose rules hold, with its project.
+type heldType struct {
+	ID        string `db:"id"`
+	ProjectID string `db:"project_id"`
+}
+
+// typesOf returns the types whose rules hold when is gets finished: the one it has, and
+// unless a person finishes it also those that keys took from it, because neither another
+// type nor another project is a way around a rule. Kura itself counts like a key: it
+// finishes issues when code is merged, and nobody looked at the type then.
+func typesOf(ctx context.Context, q *store.Q, a Actor, before, is Issue) ([]heldType, error) {
+	types := []heldType{{is.TypeID, is.ProjectID}}
+	if before.ID == "" || a.UserID != "" && a.KeyID == "" {
 		return types, nil
 	}
-	var old []string
-	if err := q.Select(ctx, &old, `SELECT DISTINCT t.id FROM events e JOIN issue_types t ON t.id = e.old_value
-		WHERE e.issue_id = ? AND e.field = 'type_id' AND e.api_key_id IS NOT NULL AND t.project_id = ? ORDER BY t.id`, is.ID, is.ProjectID); err != nil {
+	var old []heldType
+	if err := q.Select(ctx, &old, `SELECT t.id, t.project_id FROM issue_types t WHERE t.id IN (SELECT e.old_value FROM events e WHERE e.issue_id = ? AND e.field = 'type_id' AND e.api_key_id IS NOT NULL)
+		OR t.id IN (SELECT k.type_id FROM issue_keys k WHERE k.issue_id = ?) ORDER BY t.id`, is.ID, is.ID); err != nil {
 		return nil, err
 	}
-	if before.ProjectID == is.ProjectID {
-		old = append(old, before.TypeID)
-	}
-	for _, id := range old {
-		if !slices.Contains(types, id) {
-			types = append(types, id)
+	for _, t := range append(old, heldType{before.TypeID, before.ProjectID}) {
+		if !slices.Contains(types, t) {
+			types = append(types, t)
 		}
 	}
 	return types, nil
@@ -169,18 +229,19 @@ func (g *StandardMissing) fillBoxes(text string) {
 	}
 }
 
-// fillCode looks at the merged code of an issue, as far as Kura read it itself. What
-// somebody wrote beside an address proves nothing, and neither does code that only
-// refers to the issue. Without a repository nothing is asked for.
-func (g *StandardMissing) fillCode(ctx context.Context, q *store.Q, projectID, issueID string) error {
+// fillCode looks at the merged code of an issue, as far as Kura read it itself. What a key
+// says belongs to the issue proves nothing, and neither does code that only refers to it.
+// asking is the project whose rule it is, and projectID the one of the issue, which can
+// have moved. Nothing is asked for where the rule is from a project without a repository.
+func (g *StandardMissing) fillCode(ctx context.Context, q *store.Q, asking, projectID, issueID string) error {
 	var connected bool
-	if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND enabled)`, projectID); err != nil || !connected {
+	if err := q.Get(ctx, &connected, `SELECT EXISTS (SELECT 1 FROM project_repos WHERE project_id = ? AND enabled)`, asking); err != nil || !connected {
 		return err
 	}
 	var merged []doneCode
 	if err := q.Select(ctx, &merged, `SELECT c.repo_id, c.number, c.sha, CASE WHEN pr.enabled THEN CASE WHEN c.sha = gr.head THEN gr.build_state ELSE c.build_state END END AS build_state`+
 		projectCodeFrom+`JOIN git_change_issues ci ON ci.change_id = c.id
-		WHERE ci.issue_id = ? AND ci.moves AND NOT ci.removed AND c.state = 'merged' AND pr.project_id = ? AND `+codeKnown+codeOrder, issueID, projectID); err != nil {
+		WHERE ci.issue_id = ? AND ci.moves AND NOT ci.by_key AND NOT ci.removed AND c.state = 'merged' AND pr.project_id IN (?, ?) AND `+codeKnown+codeOrder, issueID, asking, projectID); err != nil {
 		return err
 	}
 	g.judge(merged)
@@ -222,8 +283,8 @@ func (g *StandardMissing) judge(merged []doneCode) {
 }
 
 // ownWork reports whether the one who finishes an issue is an agent that did the work. An
-// agent did it when the issue is or was assigned to it while it was in progress, or when it
-// made the issue finished as it is. Kura finishes issues by itself when code is merged or
+// agent did it when the issue is or was assigned to it while it was in progress, when it
+// gave the issue away itself, or when it made the issue finished as it is. Kura finishes issues by itself when code is merged or
 // an issue is closed elsewhere. Nobody here looked at it then, so work of an agent waits.
 func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, error) {
 	if a.Kind != "agent" && a.UserID != "" {
@@ -233,10 +294,10 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 		return a.Kind == "agent", nil
 	}
 	var steps []workStep
-	if err := q.Select(ctx, &steps, `SELECT e.field, COALESCE(e.actor_id, '') AS actor_id, COALESCE(e.old_value, '') AS old_value, COALESCE(e.new_value, '') AS new_value,
+	if err := q.Select(ctx, &steps, `SELECT CASE WHEN e.kind = 'issue.created' THEN e.kind ELSE e.field END AS field, COALESCE(e.actor_id, '') AS actor_id, COALESCE(e.old_value, '') AS old_value, COALESCE(e.new_value, '') AS new_value,
 			COALESCE(o.category, '') AS old_category, COALESCE(n.category, '') AS new_category
 		FROM events e LEFT JOIN statuses o ON o.id = e.old_value LEFT JOIN statuses n ON n.id = e.new_value
-		WHERE e.issue_id = ? AND e.field IN ('status_id', 'assignee_id') ORDER BY e.id`, is.ID); err != nil {
+		WHERE e.issue_id = ? AND (e.field IN ('status_id', 'assignee_id') OR e.kind = 'issue.created') ORDER BY e.id`, is.ID); err != nil {
 		return false, err
 	}
 	category, err := statusCategory(ctx, q, before.StatusID)
@@ -255,8 +316,9 @@ func ownWork(ctx context.Context, q *store.Q, a Actor, before, is Issue) (bool, 
 	return false, nil
 }
 
-// workStep is a change of the status or the assignee of an issue.
+// workStep is a change of the status or the assignee of an issue, or that it was made.
 type workStep struct {
+	// Field is issue.created for the latter.
 	Field string `db:"field"`
 	Actor string `db:"actor_id"`
 	Old   string `db:"old_value"`
@@ -266,14 +328,16 @@ type workStep struct {
 	Is  string `db:"new_category"`
 }
 
-// workedOn returns who had an issue while it was in progress, and who began it. category and
-// assignee are the present ones.
+// workedOn returns who had an issue while it was in progress, who began it, who gave it
+// away before that, because nobody can tell what they had done by then, and who made it
+// when it was finished at once. category and assignee are the present ones.
 func workedOn(steps []workStep, category, assignee string) (who []string) {
 	// The first change of each says what it was at the beginning.
 	for _, st := range slices.Backward(steps) {
-		if st.Field == "status_id" {
+		switch st.Field {
+		case "status_id":
 			category = st.Was
-		} else {
+		case "assignee_id":
 			assignee = st.Old
 		}
 	}
@@ -283,12 +347,22 @@ func workedOn(steps []workStep, category, assignee string) (who []string) {
 		}
 	}
 	for i := -1; i < len(steps); i++ {
-		if i >= 0 && steps[i].Field == "status_id" {
-			if category = steps[i].Is; category == inProgress {
-				add(steps[i].Actor)
+		if i >= 0 {
+			switch st := steps[i]; st.Field {
+			case "status_id":
+				if category = st.Is; category == inProgress {
+					add(st.Actor)
+				}
+			case "assignee_id":
+				if st.Actor == st.Old {
+					add(st.Old)
+				}
+				assignee = st.New
+			default:
+				if category == "done" {
+					add(st.Actor)
+				}
 			}
-		} else if i >= 0 {
-			assignee = steps[i].New
 		}
 		if category == inProgress {
 			add(assignee)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/emresimseeek/kura/internal/github/githubtest"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
@@ -71,6 +72,83 @@ func TestLockOrder(t *testing.T) {
 			if err := <-result; err != nil {
 				t.Errorf("%s: whoever waited: %v", c.name, err)
 			}
+		}
+	})
+}
+
+// The reader waits for a workspace without having anything in it, because whoever deletes
+// that takes the repository and its code along.
+func TestReaderWaitsForTheWorkspace(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		is := e.issue("One", IssueInput{})
+		for name, step := range map[string]func(repo *githubtest.Repo){
+			"a pull request": func(repo *githubtest.Repo) { repo.Open(githubtest.Pull{Title: is.Key + " Lists", Branch: "lists"}) },
+			"a commit":       func(repo *githubtest.Repo) { repo.Commit("main", "ada", is.Key+" Repair") },
+		} {
+			fake, app, repo := newLife()
+			r := e.follow(fake, app, repo, fake.Now(), "off")
+			r.look()
+			step(repo)
+			e.sql(`UPDATE git_repos SET next_read_at = 0`)
+			result := make(chan error, 1)
+			err := e.DB.Tx(ctx, func(q *store.Q) error {
+				if err := q.Lock(ctx, "workspaces", e.ws.ID); err != nil {
+					return err
+				}
+				go func() { result <- e.ReadGitRepos(ctx) }()
+				if err := e.someoneWaits(ctx, result); err != nil {
+					return err
+				}
+				return q.Exec(ctx, `SELECT 1 FROM git_repos WHERE id = ? FOR UPDATE NOWAIT`, r.id)
+			})
+			if err != nil {
+				t.Errorf("%s: whoever has the workspace: %v", name, err)
+			}
+			if err := <-result; err != nil || len(r.load(is.ID).Code) != 1 {
+				t.Errorf("%s: the reader: %v", name, err)
+			}
+		}
+	})
+}
+
+// A message about an issue that is gone waits for whoever decides about it, without having
+// the repository, because that one asks for a look at it.
+func TestMessageWaitsForTheIssue(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.Postgres {
+			t.Skip("SQLite has one writer at a time")
+		}
+		ctx := t.Context()
+		r, repo := e.newTracks(false)
+		n := repo.OpenIssue(githubtest.Issue{Title: "A wish", Author: "sam"})
+		r.settle()
+		r.fake.Messages()
+		repo.DeleteIssue(n)
+		var account string
+		e.ok(e.DB.Q().Get(ctx, &account, `SELECT id FROM git_accounts`))
+		m := r.fake.Messages()[0]
+		result := make(chan error, 1)
+		if err := e.DB.Tx(ctx, func(q *store.Q) error {
+			if err := q.Lock(ctx, "git_issues", r.row(n).ID); err != nil {
+				return err
+			}
+			go func() {
+				_, err := e.ReceiveGitMessage(ctx, "192.0.2.7", account, m.Event, m.Signature, m.Body)
+				result <- err
+			}()
+			if err := e.someoneWaits(ctx, result); err != nil {
+				return err
+			}
+			return q.Exec(ctx, `SELECT 1 FROM git_repos WHERE id = ? FOR UPDATE NOWAIT`, r.id)
+		}); err != nil {
+			t.Errorf("whoever decides: %v", err)
+		}
+		if err := <-result; err != nil || !r.row(n).Look {
+			t.Errorf("the message: %v", err)
 		}
 	})
 }

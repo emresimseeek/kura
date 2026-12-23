@@ -45,6 +45,25 @@ func TestRefusedMove(t *testing.T) {
 	}
 }
 
+// It is asked for whenever somebody adds an address, so it must not read the whole history.
+func TestRestoredHasAnIndex(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		if e.DB.Dialect != store.SQLite {
+			t.Skip("PostgreSQL chooses by the size of the table")
+		}
+		var plan []struct {
+			ID      int    `db:"id"`
+			Parent  int    `db:"parent"`
+			NotUsed int    `db:"notused"`
+			Detail  string `db:"detail"`
+		}
+		e.ok(e.DB.Q().Select(t.Context(), &plan, "EXPLAIN QUERY PLAN "+restoredSQL, e.p.ID))
+		if got := fmt.Sprint(plan); !strings.Contains(got, "events_restored") {
+			t.Errorf("the plan: %s", got)
+		}
+	})
+}
+
 // moving lets pull requests move the issues of the project.
 func (r *reading) moving() *reading {
 	r.sql(`UPDATE project_repos SET opened_status_id = ?, merged_status_id = ? WHERE id = ?`, r.p.status("In Progress"), r.p.status("Done"), r.link)
@@ -280,16 +299,22 @@ func TestMergeVouchesOnce(t *testing.T) {
 	})
 }
 
-// After a long time without a look there is one line for the project and no flood.
+// After a long time without a look everybody gets one message for the project and no flood.
 func TestManyMovesAtOnce(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		fake, app, repo := newLife()
 		r := e.follow(fake, app, repo, fake.Now(), "off").moving()
 		watcher := e.join("Mia Member", "member")
+		// Vera follows nothing that moves, and Lara cannot see the project any more.
+		vera, lara := e.join("Vera Viewer", "viewer"), e.join("Lara Limited", "member", e.project("Atlas", "ATL").ID)
+		e.Cfg.SMTPURL = "smtp://127.0.0.1:1"
+		must(e.SetNotificationSettings(t.Context(), watcher, NotificationSettingsInput{Email: ptr(true)}))(t)
 		for i := range movesAtOnce + 1 {
 			is := e.issue(fmt.Sprintf("Issue %d", i), IssueInput{AssigneeID: &watcher.UserID})
+			e.sql(`INSERT INTO watchers (id, user_id, issue_id, created_at) VALUES (?, ?, ?, 1)`, store.NewID(), lara.UserID, is.ID)
 			repo.Open(githubtest.Pull{Title: is.Key + " Work", Branch: fmt.Sprintf("work-%d", i)})
 		}
+		e.mails()
 		e.sql(`DELETE FROM notifications`)
 		r.look()
 		if n := e.count(`SELECT COUNT(*) FROM issues WHERE status_id = ?`, e.p.status("In Progress")); n != movesAtOnce+1 {
@@ -298,8 +323,96 @@ func TestManyMovesAtOnce(t *testing.T) {
 		if n := e.count(`SELECT COUNT(*) FROM events WHERE kind = 'repository.moved' AND new_value = ?`, fmt.Sprint(movesAtOnce+1)); n != 1 {
 			t.Errorf("%d lines for the project", n)
 		}
-		if n := e.count(`SELECT COUNT(*) FROM notifications`); n != 0 {
-			t.Errorf("%d notifications", n)
+		for _, x := range []struct {
+			who  Actor
+			want int
+		}{{watcher, 1}, {vera, 0}, {lara, 0}} {
+			list := must(e.Notifications(t.Context(), x.who, NotificationQuery{Kind: []string{"status"}}))(t)
+			if len(list.Items) != x.want || list.Unread != x.want {
+				t.Fatalf("%s has %s", x.who.Name, toJSON(list))
+			}
+			for _, n := range list.Items {
+				if n.Event.Kind != "repository.moved" || deref(n.Event.NewValue) != fmt.Sprint(movesAtOnce+1) || n.Title != e.p.Name || n.Key != e.p.Key {
+					t.Errorf("the message is %s", toJSON(n))
+				}
+			}
+		}
+		if mails := e.mails(); len(mails) != 1 || !strings.Contains(mails[0].Text, "/w/"+e.ws.Slug+"/p/"+e.p.Key+"\n") || !strings.HasPrefix(mails[0].Text, "Pull requests moved") {
+			t.Errorf("mails: %+v", mails)
 		}
 	})
+}
+
+// A server that was off ends where one that saw every step does, also with these.
+func TestReleasesWheneverTheyAreSeen(t *testing.T) {
+	type world struct {
+		*reading
+		key string
+	}
+	merge := func(w world, title, branch string) func() {
+		return func() { w.repo.Merge(w.repo.Open(githubtest.Pull{Title: title, Branch: branch}), "squash") }
+	}
+	// drafted is a draft that gets another version before it comes out, as tools do that
+	// write them.
+	drafted := func(w world) []func() {
+		var id int64
+		return []func(){merge(w, w.key+" Lists", "a"), func() { id = w.repo.Release(githubtest.Release{Tag: "v1.1.0", Notes: "Soon", Draft: true}) },
+			func() { w.repo.Retag(id, "v1.2.0") }, func() { w.repo.Publish(id) }}
+	}
+	release := func(w world, tag string) func() { return func() { w.repo.Release(githubtest.Release{Tag: tag}) } }
+	for _, x := range []struct {
+		name  string
+		plan  []string
+		steps func(w world) []func()
+		want  []string
+	}{
+		{"code of one issue in two releases", nil, func(w world) []func() {
+			return []func(){merge(w, w.key+" Lists", "a"), release(w, "v1.1.0"), merge(w, w.key+" Rest", "b"), release(w, "v1.2.0")}
+		}, []string{"One is Done", "\n  in v1.1.0"}},
+		{"a pre-release that becomes final", nil, func(w world) []func() {
+			var id int64
+			return []func(){merge(w, w.key+" Lists", "a"), func() { w.repo.Release(githubtest.Release{Tag: "v1.1.0-rc.1", Prerelease: true}) },
+				merge(w, "Last repair", "b"), func() { id = w.repo.Release(githubtest.Release{Tag: "v1.1.0", Prerelease: true}) },
+				func() { w.repo.Edit(id, "", "", false) }}
+		}, []string{`changes ["Last repair" "NOVA-1 Lists"]`, "compare/v1.0.0...v1.1.0\"", "One is Done", "\n  in v1.1.0"}},
+		{"a draft that means another planned one", []string{"1.1", "1.2"}, drafted, []string{`1.1 planned  0 "" from own`, "1.2 released", "\n  in 1.2"}},
+		{"a draft that means a planned one no longer", []string{"1.1"}, drafted, []string{`1.1 planned  0 "" from own`, "v1.2.0 released", "\n  in v1.2.0"}},
+		{"a draft that means a planned one now", []string{"1.2"}, drafted, []string{"1.2 released", "\n  in 1.2"}},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			each(t, func(t *testing.T, e *env) {
+				is := e.issue("One", IssueInput{})
+				play := func(always bool) string {
+					t.Helper()
+					e.sql(`DELETE FROM issue_urls`)
+					e.sql(`UPDATE issues SET status_id = ?, resolved_at = NULL, start_date = NULL`, e.p.status("Todo"))
+					fake, app, repo := newLife()
+					r := e.follow(fake, app, repo, fake.Now(), "off").moving()
+					for _, name := range x.plan {
+						must(e.CreateRelease(t.Context(), e.owner, e.p.ID, ReleaseInput{Name: &name}))(t)
+					}
+					for _, step := range x.steps(world{r, is.Key}) {
+						step()
+						if always {
+							for _, m := range fake.Messages() {
+								r.hear(m)
+							}
+							r.look()
+						}
+					}
+					r.look()
+					return r.state() + "\n" + r.sees(is.ID)
+				}
+				seen, late := play(true), play(false)
+				if seen != late {
+					t.Errorf("seen step by step:\n%s\nseen once:\n%s", seen, late)
+				}
+				for _, part := range x.want {
+					if !strings.Contains(late, part) {
+						t.Errorf("%q is missing in\n%s", part, late)
+					}
+				}
+			})
+		})
+	}
 }

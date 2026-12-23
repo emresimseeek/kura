@@ -99,7 +99,8 @@ type IssueDetail struct {
 	// Stop tells who stopped the agent.
 	Stop *AgentStop `json:"stop" doc:"Who stopped the agent. null unless agent_state is stopped"`
 	// GitHub is where the issue came from.
-	GitHub *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
+	GitHub  *IssueGitHub `json:"github" doc:"The issue at GitHub that this one follows. null for one that was made here"`
+	Outside bool         `json:"outside" doc:"Somebody without write rights at GitHub wrote this issue, or the one that it is a copy of"`
 	// TakenFrom is who had the issue until this change took it from them.
 	TakenFrom string `json:"-"`
 }
@@ -364,6 +365,9 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		return d, err
 	}
 	if d.Code, err = changesOf(ctx, q, is.ID); err != nil {
+		return d, err
+	}
+	if d.Outside, err = fromOutside(ctx, q, is.ID); err != nil {
 		return d, err
 	}
 	if d.GitHub, err = issueGitHub(ctx, q, is.ID, a.Person() == nil && acc.Level >= canWrite); err != nil {
@@ -1261,6 +1265,9 @@ func (s *Service) editIssue(ctx context.Context, q *store.Q, a Actor, acc projec
 					return err
 				}
 			}
+			if err := mayBegin(ctx, q, a, before, category); err != nil {
+				return err
+			}
 		}
 		start := is.StartDate
 		if err := s.enterStatus(ctx, q, a, is, was, category); err != nil {
@@ -1807,6 +1814,13 @@ func (s *Service) changeIssue(ctx context.Context, q *store.Q, a Actor, acc proj
 		}
 		events = append(events, why...)
 	}
+	if before.ResolvedAt != nil && is.TypeID != before.TypeID {
+		if gaps, err := finishedGaps(ctx, q, a, p, before, *is); err != nil {
+			return err
+		} else if len(gaps) > 0 {
+			return errDoneUnmet(gaps, "")
+		}
+	}
 	is.UpdatedAt = store.Now()
 	if err := q.Exec(ctx, `UPDATE issues SET type_id = ?, status_id = ?, sprint_id = ?, title = ?, description = ?, priority = ?, assignee_id = ?, estimate = ?,
 		start_date = ?, due_date = ?, recurrence = ?, recurrence_day = ?, checklist_total = ?, checklist_done = ?, revision = ?, resolved_at = ?, archived_at = ?, standard_missing = ?, updated_at = ? WHERE id = ?`,
@@ -1998,6 +2012,13 @@ func (s *Service) copyIssue(ctx context.Context, q *store.Q, a Actor, p Project,
 	if err := insertIssue(ctx, q, p, is); err != nil {
 		return err
 	}
+	if outside, err := fromOutside(ctx, q, from); err != nil {
+		return err
+	} else if outside {
+		if err := q.Exec(ctx, `UPDATE issues SET outside = TRUE WHERE id = ?`, is.ID); err != nil {
+			return err
+		}
+	}
 	for _, f := range files {
 		if err := insertFile(ctx, q, f); err != nil {
 			return err
@@ -2042,6 +2063,8 @@ type IssueURL struct {
 	// ChangeID is the pull request or commit in git_changes behind the address. Title and
 	// state of a pull request are then those of GitHub.
 	ChangeID *string `db:"change_id" json:"-"`
+	// ByKey says that an API key added it, which is no proof before done.
+	ByKey bool `db:"by_key" json:"-"`
 }
 
 type IssueURLInput struct {
@@ -2106,8 +2129,8 @@ func newIssueURL(in IssueURLInput) (IssueURL, error) {
 }
 
 func insertIssueURL(ctx context.Context, q *store.Q, u IssueURL) error {
-	return q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at, change_id",
-		u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt, u.ChangeID)
+	return q.Insert(ctx, "issue_urls", "id, issue_id, kind, url, title, state, created_by, created_at, change_id, by_key",
+		u.ID, u.IssueID, u.Kind, u.URL, u.Title, u.State, u.CreatedBy, u.CreatedAt, u.ChangeID, u.ByKey)
 }
 
 func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in IssueURLInput) (IssueURL, error) {
@@ -2115,7 +2138,7 @@ func (s *Service) AddIssueURL(ctx context.Context, a Actor, ref string, in Issue
 	if err != nil {
 		return u, err
 	}
-	u.CreatedBy = &a.UserID
+	u.CreatedBy, u.ByKey = &a.UserID, a.KeyID != ""
 	err = s.DB.Tx(ctx, func(q *store.Q) error {
 		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
 		if err != nil {
@@ -2339,6 +2362,9 @@ func (s *Service) setDeleted(ctx context.Context, q *store.Q, a Actor, p Project
 			if err := s.stopIssueTimers(ctx, q, a, "issue_id = ?", id); err != nil {
 				return err
 			}
+		}
+		if err := s.keepOriginals(ctx, q, a, ids); err != nil {
+			return err
 		}
 	}
 	events := make([]Event, len(ids))

@@ -175,6 +175,10 @@ function useDescribe({ issue, project, lookup }: HistoryProps) {
         return t("issues.history.pullOpened", { actor, url: after ?? "" });
       case "pull_merged":
         return t("issues.history.pullMerged", { actor, url: after ?? "" });
+      case "github_closed":
+        return t("issues.history.githubClosed", { actor });
+      case "github_follows":
+        return t("issues.history.githubLeft", { actor });
       case "files":
         return after
           ? t("issues.history.fileAdded", { actor, name: after })

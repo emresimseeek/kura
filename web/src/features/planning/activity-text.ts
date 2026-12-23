@@ -80,6 +80,10 @@ export function useActivityText(workspaceId: string): (entry: Happened) => strin
         return t("planning.activity.pullOpened", { actor });
       case "pull_merged":
         return t("planning.activity.pullMerged", { actor });
+      case "github_closed":
+        return t("planning.activity.githubClosed", { actor });
+      case "github_follows":
+        return t("planning.activity.githubLeft", { actor });
       case "files":
         return after
           ? t("planning.activity.fileAdded", { actor, name: after })

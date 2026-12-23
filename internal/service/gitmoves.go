@@ -19,11 +19,15 @@ import (
 // a long time without a look, give one for the project.
 const movesAtOnce = 20
 
+// restoredSQL has the conditions of the index events_restored, because the history grows
+// without an end.
+const restoredSQL = `SELECT MAX(created_at) FROM events WHERE project_id = ? AND kind = 'project.updated' AND field = 'archived_at' AND new_value IS NULL`
+
 // movesSince is from when on pull requests move the issues of a project. What happened
 // while it was archived moves nothing either.
 func movesSince(ctx context.Context, q *store.Q, pr ProjectRepo) (int64, error) {
 	var back *int64
-	err := q.Get(ctx, &back, `SELECT MAX(created_at) FROM events WHERE project_id = ? AND kind = 'project.updated' AND field = 'archived_at' AND new_value IS NULL`, pr.ProjectID)
+	err := q.Get(ctx, &back, restoredSQL, pr.ProjectID)
 	if err != nil || back == nil {
 		return pr.EnabledAt, err
 	}
@@ -133,7 +137,7 @@ func (s *Service) moveIssues(ctx context.Context, v *gitVisit) error {
 			touched[m.ProjectID][m.IssueID] = true
 		}
 	}
-	moved := map[string]map[string]bool{}
+	moved := map[string][]string{}
 	for _, w := range all {
 		quiet := len(touched[w.ProjectID]) > movesAtOnce
 		if len(w.steps) == 0 {
@@ -146,19 +150,18 @@ func (s *Service) moveIssues(ctx context.Context, v *gitVisit) error {
 			if err != nil {
 				return err
 			}
-			if did && quiet {
-				if moved[w.ProjectID] == nil {
-					moved[w.ProjectID] = map[string]bool{}
-				}
-				moved[w.ProjectID][w.IssueID] = true
+			if did && quiet && !slices.Contains(moved[w.ProjectID], w.IssueID) {
+				moved[w.ProjectID] = append(moved[w.ProjectID], w.IssueID)
 			}
 		}
 	}
 	for _, pr := range v.projects {
-		if n := len(moved[pr.ProjectID]); n > 0 {
+		if ids := moved[pr.ProjectID]; len(ids) > 0 {
 			if err := s.DB.Tx(ctx, func(q *store.Q) error {
 				p := Project{ID: pr.ProjectID, WorkspaceID: v.repo.WorkspaceID}
-				return s.record(ctx, q, systemActor, projectEvent(p, "repository.moved").changed("", nil, new(fmt.Sprint(n))))
+				e := projectEvent(p, "repository.moved").changed("", nil, new(fmt.Sprint(len(ids))))
+				e.Issues = ids
+				return s.record(ctx, q, systemActor, e)
 			}); err != nil {
 				return err
 			}
@@ -237,7 +240,7 @@ func (s *Service) advance(ctx context.Context, q *store.Q, pr ProjectRepo, m due
 	a := systemActor
 	a.Quiet = quiet
 	// The start date is a day where the person lives who connected the two.
-	if err := q.Get(ctx, &a.Zone, `SELECT COALESCE((SELECT u.time_zone FROM project_repos pr JOIN users u ON u.id = pr.created_by WHERE pr.id = ?), 'UTC')`, pr.ID); err != nil {
+	if a.Zone, err = connectorZone(ctx, q, pr.ID); err != nil {
 		return false, err
 	}
 	if err := s.record(ctx, q, a, issueEvent(p, is.ID, "issue.updated").changed("pull_"+step, nil, &m.URL)); err != nil {

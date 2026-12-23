@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -206,6 +207,9 @@ func (w *world) endpoints() []endpoint {
 				continue
 			}
 			ep := endpoint{method: method, path: short, url: prefix + url}
+			if ep.String() == "GET /projects/{id}/issues/archive-done" {
+				ep.url += "?after_days=7"
+			}
 			if op.RequestBody != nil {
 				raw, err := json.Marshal(example(doc.Components.Schemas, op.RequestBody.Content["application/json"].Schema))
 				must(raw, err)(w.t)
@@ -311,11 +315,26 @@ func (w *world) unchanged(who string, fn func()) {
 	}
 }
 
+// together calls fn for every endpoint, eight at a time. None of them may
+// change anything, so their order does not matter, and the data shows it at the end.
+func together(all []endpoint, fn func(ep endpoint)) {
+	var wg sync.WaitGroup
+	turns := make(chan struct{}, 8)
+	for _, ep := range all {
+		turns <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-turns }()
+			fn(ep)
+		})
+	}
+	wg.Wait()
+}
+
 func TestEveryEndpointRefuses(t *testing.T) {
 	each(t, func(w *world) {
 		all := w.endpoints()
 		w.unchanged("nobody", func() {
-			for _, ep := range all {
+			together(all, func(ep endpoint) {
 				open := strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() ||
 					slices.Contains([]string{"GET /instance", "POST /setup", "GET /invitations/{token}"}, ep.String())
 				if status, body := w.call(ep, nil); !open && status != 401 {
@@ -323,49 +342,49 @@ func TestEveryEndpointRefuses(t *testing.T) {
 				} else if strings.HasPrefix(ep.path, "/public/") && status != 404 {
 					w.t.Errorf("a project that is not public: %s answers %d", ep, status)
 				}
-			}
+			})
 		})
 		w.unchanged("an outsider", func() {
-			for _, ep := range all {
+			together(all, func(ep endpoint) {
 				if !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.forGitHub() {
-					continue
+					return
 				}
 				if status, body := w.call(ep, w.session("Oscar")); status != 403 && status != 404 && ep.path != "/me/notification-settings/workspaces/{id}" {
 					w.t.Errorf("an outsider: %s answers %d %.150s", ep, status, body)
 				}
-			}
+			})
 		})
 		w.unchanged("a viewer", func() {
-			for _, ep := range all {
+			together(all, func(ep endpoint) {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
 					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() {
-					continue
+					return
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
 					w.t.Errorf("a viewer: %s answers %d %.150s", ep, status, body)
 				}
-			}
+			})
 		})
 		read, write := w.key("read"), w.key("read", "write")
 		w.unchanged("a read key", func() {
-			for _, ep := range all {
+			together(all, func(ep endpoint) {
 				if ep.method == "GET" || strings.HasPrefix(ep.path, "/auth/") || ep.path == "/setup" || ep.forGitHub() {
-					continue
+					return
 				}
 				if status, body := w.call(ep, read); status != 403 && status != 404 {
 					w.t.Errorf("a read key: %s answers %d %.150s", ep, status, body)
 				}
-			}
+			})
 		})
 		w.unchanged("a key without delete", func() {
-			for _, ep := range all {
+			together(all, func(ep endpoint) {
 				if ep.method != "DELETE" || strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || ep.path == "/pages/{id}/issues/{issue}" {
-					continue
+					return
 				}
 				if status, body := w.call(ep, write); status != 403 && status != 404 {
 					w.t.Errorf("a key without delete: %s answers %d %.150s", ep, status, body)
 				}
-			}
+			})
 		})
 	})
 }
@@ -411,14 +430,27 @@ func TestRequests(t *testing.T) {
 		if status, _ := w.call(endpoint{method: "GET", url: "/api/v1/nothing"}, nil); status != 404 {
 			w.t.Errorf("an unknown endpoint: %d", status)
 		}
-		// GET for the owner works everywhere and never fails on the server.
+		// GET for the owner works everywhere and never fails on the server. Only the
+		// form of GitHub needs a repository, and no project of the world has one.
+		noForm := 0
 		for _, ep := range w.endpoints() {
 			if ep.method != "GET" || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/public/") || strings.HasPrefix(ep.path, "/calendar/") || ep.forGitHub() {
 				continue
 			}
-			if status, body := w.call(ep, w.session("Olga")); status != 200 {
+			status, body := w.call(ep, w.session("Olga"))
+			if ep.path == "/releases/{id}/github-form" {
+				noForm++
+				if status != 409 || !strings.Contains(body, `"code":"not_connected"`) {
+					w.t.Errorf("the form without a repository: %d %.150s", status, body)
+				}
+				continue
+			}
+			if status != 200 {
 				w.t.Errorf("the owner: %s answers %d %.150s", ep, status, body)
 			}
+		}
+		if noForm != 1 {
+			w.t.Errorf("the form of GitHub was asked for %d times", noForm)
 		}
 	})
 }

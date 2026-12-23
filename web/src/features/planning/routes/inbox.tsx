@@ -216,6 +216,7 @@ export default function InboxRoute() {
         <DayGroups items={items} time={(item) => item.created_at}>
           {(item) => {
             const isUnread = item.read_at === null;
+            const byCode = item.event.kind === "repository.moved";
             const from = workspaces.find((other) => other.id === item.event.workspace_id);
             return (
               <li
@@ -231,12 +232,12 @@ export default function InboxRoute() {
                       isUnread && "border-primary bg-primary",
                     )}
                   />
-                  {item.details ? (
+                  {item.details || byCode ? (
                     <span
                       aria-hidden="true"
                       className="flex size-5 shrink-0 items-center justify-center rounded-full border text-muted-foreground"
                     >
-                      {gitNotice(item) ? (
+                      {byCode || gitNotice(item) ? (
                         <FolderGit2 className="size-[65%]" />
                       ) : (
                         <Server className="size-[65%]" />

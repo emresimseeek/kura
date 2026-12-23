@@ -12,6 +12,7 @@ var (
 	repoName  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 	// CommitID is the ID of a commit, whole or shortened.
 	CommitID = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+	lostTag  = regexp.MustCompile(`^untagged-[0-9a-f]{10,40}$`)
 )
 
 // SplitName takes the name of a repository apart. It refuses everything that could

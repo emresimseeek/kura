@@ -55,7 +55,7 @@ const test = base.extend<{ github: string }>({
 
 test.skip(onPostgres, "The program has a SQLite of its own");
 
-test("connects GitHub, takes over its releases and links a change without an issue", async ({
+test("connects GitHub, takes over its releases and issues, and decides about those of strangers", async ({
   page,
   api,
 }) => {
@@ -114,8 +114,53 @@ test("connects GitHub, takes over its releases and links a change without an iss
   await page.getByRole("option", { name: new RegExp(rounding.key) }).click();
   await expect(change.getByRole("link", { name: rounding.key })).toBeVisible();
 
+  // One of the rows ends with two issues, and the authors stand below each other all the same.
+  const authors = page.getByText(/^(ada|lin)$/);
+  const ends = await authors.evaluateAll((all) =>
+    all.map((author) => author.getBoundingClientRect().right.toFixed(1)),
+  );
+  expect(ends.length).toBeGreaterThan(2);
+  expect(new Set(ends).size).toBe(1);
+
   await page.getByRole("link", { name: "v1.1.0" }).click();
   await expect(page.getByRole("heading", { name: "v1.1.0", level: 1 })).toBeVisible();
-  await expect(page.getByRole("link", { name: "On GitHub", exact: true })).toBeVisible();
+  const there = page.getByRole("link", { name: "On GitHub", exact: true });
+  await expect(there).toBeVisible();
+  expect((await there.boundingBox())?.height).toBeGreaterThanOrEqual(24);
   await expect(page.getByText("Search finds products by their number.")).toBeVisible();
+
+  // The title at GitHub stands below the name and does not move it off the line of the buttons.
+  await expect(page.getByText("Find it by number", { exact: true })).toBeVisible();
+  const centers = await page.locator("[data-release-head]").evaluate((head) =>
+    [...head.querySelectorAll("h1, button")].map((part) => {
+      const { top, height } = part.getBoundingClientRect();
+      return Math.round(top + height / 2);
+    }),
+  );
+  expect(centers.length).toBeGreaterThan(1);
+  expect(new Set(centers).size).toBe(1);
+
+  await page.goto(`/settings/w/${slug}/p/ROC/code`);
+  await loaded(page);
+  await page.getByRole("button", { name: "Take over issues" }).click();
+  await page.getByRole("button", { name: "Take over 3 issues" }).click();
+  await expect(page.getByText(/^3 issues taken over/)).toBeVisible({ timeout: 30_000 });
+
+  await page.goto(`/w/${slug}/p/ROC/list`);
+  await expect(page.getByRole("link", { name: "Pay in two parts" })).toBeVisible();
+  await page.getByRole("link", { name: "2 issues from GitHub wait for a look" }).click();
+  // The newest comes first.
+  await expect(page.getByRole("heading", { name: "Where is my order" })).toBeVisible();
+  await page.getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Dark theme for the till" })).toBeVisible();
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(page.getByText(/is in the project now$/)).toBeVisible();
+  await expect(page.getByText("Nothing waits", { exact: true })).toBeVisible();
+
+  await page.goto(`/w/${slug}/p/ROC/list`);
+  const inside = page.getByRole("link", { name: "Dark theme for the till" });
+  await expect(inside).toBeVisible();
+  await expect(page.getByRole("link", { name: "Where is my order" })).toBeHidden();
+  await inside.click();
+  await expect(page.getByText("mirelle opened it")).toBeVisible();
 });

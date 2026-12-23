@@ -24,7 +24,14 @@ export function useOpenNotification(): (item: Notification) => void {
       void navigate({ to: "/settings/admin/system" });
       return;
     }
-    const { issue_id: issue, page_id: page, workspace_id: workspaceId } = item.event;
+    const { kind, issue_id: issue, page_id: page, workspace_id: workspaceId } = item.event;
+    if (kind === "repository.moved") {
+      const slug = workspaces.find((workspace) => workspace.id === workspaceId)?.slug;
+      if (slug && item.key) {
+        void navigate({ to: "/w/$slug/p/$projectKey", params: { slug, projectKey: item.key } });
+      }
+      return;
+    }
     if (issue && workspaceId === here.id) openIssue(issue);
     else if (issue) void navigate({ to: "/i/$ref", params: { ref: issue } });
     else if (page) void navigate({ to: "/p/$id", params: { id: page } });

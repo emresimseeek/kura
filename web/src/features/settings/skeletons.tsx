@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
-import { Copy, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { accountQuery } from "@/api/account";
 import { instanceQuery } from "@/api/instance";
@@ -17,6 +17,7 @@ import {
   Line,
   Loading,
   range,
+  TextSkeleton,
   Waiting,
   widthOf,
 } from "@/components/skeletons";
@@ -59,8 +60,6 @@ import { Facts, rowClass, rowsClass } from "./components/layout";
 import {
   accentTileClass,
   checkRowClass,
-  codeClass,
-  codeLinesClass,
   counts,
   entryActorClass,
   entryClass,
@@ -85,7 +84,6 @@ import {
   WorkspaceGroupSkeleton,
 } from "./menu-group";
 import { accountPages, adminPages } from "./nav";
-import { WorkflowSteps, workflowFile, workflowOf } from "./project/release-steps";
 import { SettingsPage } from "./settings-page";
 import { offNote } from "./standards/off-note";
 
@@ -1101,15 +1099,8 @@ export function ProjectSprintsScreenSkeleton() {
   );
 }
 
+/** Below the switch it is not known what comes first, see routes/project-releases.tsx. */
 export function ProjectReleasesScreenSkeleton() {
-  const project = useKnownProject();
-  const { projectKey = "" } = useParams({ strict: false });
-  const copy = (
-    <Button variant="outline">
-      <Copy aria-hidden="true" />
-      {t("settings.copy")}
-    </Button>
-  );
   return (
     <SettingsPage
       title={t("settings.page.releases")}
@@ -1120,39 +1111,23 @@ export function ProjectReleasesScreenSkeleton() {
         label={t("settings.releases.auto")}
         description={t("settings.releases.autoHint")}
       />
-      <WorkflowSteps projectKey={projectKey}>
-        <div className="grid min-w-0 gap-2">
-          <div className="flex items-center gap-2">
-            <h3 className="min-w-0 flex-1 font-medium">{workflowFile}</h3>
-            {copy}
-          </div>
-          {/* It has as many lines for every project. */}
-          <pre className={cn(codeClass, codeLinesClass, !project && "text-transparent")}>
-            {workflowOf(project ?? { id: "", key: projectKey })}
-          </pre>
-        </div>
-      </WorkflowSteps>
-      <Section title={t("settings.releases.agent")}>
-        <Field>
-          <FieldLabel>{t("settings.releases.agentLabel")}</FieldLabel>
-          <div className="flex gap-2">
-            <Input readOnly className="font-mono" />
-            {copy}
-          </div>
-        </Field>
-        <p>
-          <span className="underline underline-offset-3">{t("settings.releases.agentLink")}</span>
-        </p>
-      </Section>
+      <TextSkeleton lines={8} />
     </SettingsPage>
   );
 }
 
 /** One connected repository, see routes/project-code.tsx. */
 export const RepoSkeleton = () => (
-  <FactsSkeleton
-    labels={[t("git.repo.lastLook"), t("git.repo.news"), t("git.repo.branch"), t("git.repo.build")]}
-  />
+  <Section title={<Line width={144} />}>
+    <FactsSkeleton
+      labels={[
+        t("git.repo.lastLook"),
+        t("git.repo.news"),
+        t("git.repo.branch"),
+        t("git.repo.build"),
+      ]}
+    />
+  </Section>
 );
 
 export function ProjectCodeScreenSkeleton() {

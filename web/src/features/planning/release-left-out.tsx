@@ -6,11 +6,11 @@ import { canManageProject, useUpdateProject } from "@/api/projects";
 import type { Release } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
+import { issueGroup, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { finishedQuery } from "./release-data";
 import { shortName } from "./release-head";
 import { IssueGroup } from "./release-issue-group";
-import { issueGroup, useFocusNext } from "./use-focus-next";
 
 /** As many as one request takes out again. */
 const mostBack = 500;

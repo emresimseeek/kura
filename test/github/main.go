@@ -90,11 +90,11 @@ func serve(ctx context.Context) error {
 	return nil
 }
 
-// world is a small shop with two versions out, and work since then. Its issues have the
+// world is a small shop with two versions out, work since then, and a few open issues. Its issues have the
 // key ROC.
 func world() (fake *githubtest.Fake, token string) {
 	fake = githubtest.New()
-	repo := fake.NewRepo("nova-works/rocket", true)
+	repo := fake.NewRepo("nova-works/rocket", false)
 	merge := func(in githubtest.Pull) {
 		fake.Pass(5 * time.Hour)
 		repo.Merge(repo.Open(in), "squash")
@@ -115,7 +115,12 @@ func world() (fake *githubtest.Fake, token string) {
 	merge(githubtest.Pull{Title: "Update the build image to 24.04.3", Branch: "bot/image-24.04.3", Author: "updates[bot]"})
 	fake.Pass(3 * time.Hour)
 	repo.Commit("main", "ada", "Say on the receipt which address was used\n\nPeople asked for it often.")
-	merge(githubtest.Pull{Title: "Orders can be exported as a table", Branch: "roc-4-export"})
+	merge(githubtest.Pull{Title: "ROC-3 ROC-4 Orders can be exported as a table", Branch: "export"})
 	repo.Open(githubtest.Pull{Title: "ROC-5 Remember the last filter", Branch: "last-filter", Author: "lin"})
+
+	// Two of the issues are by somebody who may not write to the repository.
+	repo.OpenIssue(githubtest.Issue{Title: "Pay in two parts", Text: "Many shops ask for it.", Labels: []string{"payments"}})
+	repo.OpenIssue(githubtest.Issue{Title: "Dark theme for the till", Text: "The till is too bright in the evening.", Author: "mirelle"})
+	repo.OpenIssue(githubtest.Issue{Title: "Where is my order", Text: "It did not come yet.", Author: "mirelle"})
 	return fake, fake.Token("nova-works", repo)
 }

@@ -55,8 +55,8 @@ func (s *Service) SimilarIssues(ctx context.Context, a Actor, projectID, title s
 	f := filter{args: []any{arg}}
 	f.add("m.kind = 'issue'")
 	f.add(openHere, projectID)
+	var left filter
 	if except = slices.DeleteFunc(slices.Clone(except), func(id string) bool { return id == "" }); len(except) > 0 {
-		var left filter
 		left.in("i.id", except)
 		f.add("NOT ("+left.String()+")", left.args...)
 	}
@@ -70,8 +70,13 @@ func (s *Service) SimilarIssues(ctx context.Context, a Actor, projectID, title s
 		WHERE `+f.String()+` ORDER BY i.number DESC LIMIT ?`, append(f.args, maxCompared)...); err != nil || len(found) == 0 {
 		return out, err
 	}
+	others := filter{}
+	others.add(openHere, projectID)
+	if len(except) > 0 {
+		others.add("NOT ("+left.String()+")", left.args...)
+	}
 	var open int
-	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM issues i JOIN statuses st ON st.id = i.status_id WHERE `+openHere, projectID); err != nil {
+	if err := q.Get(ctx, &open, `SELECT COUNT(*) FROM issues i JOIN statuses st ON st.id = i.status_id WHERE `+others.String(), others.args...); err != nil {
 		return nil, err
 	}
 	for _, c := range closest(words, open, found) {
@@ -85,6 +90,17 @@ var fillWords = func() map[string]bool {
 	out := map[string]bool{}
 	for w := range strings.FieldsSeq(`a an the and or of in on at to for from by with as is are be it its this that not no when if
 		ve veya ya ile icin bir bu su o da de ki mi her ne gibi olarak olan degil`) {
+		out[w] = true
+	}
+	return out
+}()
+
+// taskWords say what is to be done and hardly ever what it is about, as the index writes
+// them. They count next to nothing.
+var taskWords = func() map[string]bool {
+	out := map[string]bool{}
+	for w := range strings.FieldsSeq(`add build change check create fix implement improve make move remove rename show support test update use write
+		ekle eklensin degistir degissin duzelt duzelsin goster guncelle iyilestir kaldir kontrol olustur sil tasi yap yapilsin yaz yazilsin`) {
 		out[w] = true
 	}
 	return out
@@ -146,38 +162,62 @@ func sameWord(one, two string) bool {
 }
 
 // closest picks the candidates that are close enough to a title with these words. open is
-// how many open issues there are. None is better than a wrong one, so two words in common
-// have to be a good part of one of the titles. One word is enough when hardly any other
-// issue has it and the titles are short.
+// how many other open issues there are. None is better than a wrong one, so two words in
+// common have to say a good part of one of the titles, and words that many titles have say
+// little: tasks of one form, such as one for each page, are not the same. One word is
+// enough when hardly any other issue has it and the titles are short.
 func closest(words []string, open int, found []similarCandidate) []similarCandidate {
 	type match struct {
 		candidate similarCandidate
-		of        []int
-		length    int
-		score     float64
+		// of are the words in common, and rest those that only the candidate has.
+		of          []int
+		rest        []string
+		length      int
+		mine, other float64
 	}
 	matches := make([]match, 0, len(found))
-	having := make([]int, len(words))
+	having, written := make([]int, len(words)), map[string]int{}
 	for _, c := range found {
 		all := titleWords(c.Words)
-		others, m := slices.Clone(all), match{candidate: c, length: len(all)}
+		m := match{candidate: c, rest: slices.Clone(all), length: len(all)}
 		for i, w := range words {
-			if at := slices.IndexFunc(others, func(o string) bool { return sameWord(w, o) }); at >= 0 {
+			if at := slices.IndexFunc(m.rest, func(o string) bool { return sameWord(w, o) }); at >= 0 {
 				m.of = append(m.of, i)
 				having[i]++
 				// Each word stands for one.
-				others = slices.Delete(others, at, at+1)
+				m.rest = slices.Delete(m.rest, at, at+1)
 			}
+		}
+		for _, w := range all {
+			written[w]++
 		}
 		if len(m.of) > 0 && !otherNumbers(words, all) {
 			matches = append(matches, m)
 		}
 	}
-	// A word that few issues have says more.
-	weights, total := make([]float64, len(words)), 0.0
-	for i, n := range having {
-		weights[i] = math.Log(1 + float64(max(open, 1))/float64(max(n, 1)))
-		total += weights[i]
+	// A word that few titles have says more. The new one is a title too.
+	titles := open + 1
+	weight := func(word string, in int) float64 {
+		if taskWords[word] {
+			// Not zero, because a title can have nothing else.
+			return 0.01
+		}
+		return math.Log(float64(titles+1) / float64(min(in, titles)))
+	}
+	total := 0.0
+	for i, w := range words {
+		total += weight(w, having[i]+1)
+	}
+	for i := range matches {
+		m := &matches[i]
+		common, rest := 0.0, 0.0
+		for _, i := range m.of {
+			common += weight(words[i], having[i]+1)
+		}
+		for _, w := range m.rest {
+			rest += weight(w, written[w])
+		}
+		m.mine, m.other = common/total, common/(common+rest)
 	}
 	matches = slices.DeleteFunc(matches, func(m match) bool {
 		n := len(m.of)
@@ -185,33 +225,21 @@ func closest(words []string, open int, found []similarCandidate) []similarCandid
 			return false
 		}
 		if n > 1 {
-			return max(share(m.of, weights, total), float64(n)/float64(m.length)) < 0.5
+			return max(m.mine, m.other) < 0.5
 		}
-		rare := having[m.of[0]] <= maxSimilar && having[m.of[0]]*10 <= open && len([]rune(words[m.of[0]])) >= leastStem
+		word := words[m.of[0]]
+		rare := having[m.of[0]] <= maxSimilar && having[m.of[0]]*10 <= open && len([]rune(word)) >= leastStem && !taskWords[word]
 		return !rare || max(len(words), m.length) > 2
 	})
-	for i := range matches {
-		m := &matches[i]
-		// What was typed counts more than what the other title says besides.
-		m.score = 2*share(m.of, weights, total) + float64(len(m.of))/float64(m.length)
-	}
 	slices.SortFunc(matches, func(x, y match) int {
-		return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(y.candidate.Number, x.candidate.Number))
+		// What was typed counts more than what the other title says besides.
+		return cmp.Or(cmp.Compare(2*y.mine+y.other, 2*x.mine+x.other), cmp.Compare(y.candidate.Number, x.candidate.Number))
 	})
 	var out []similarCandidate
 	for _, m := range matches[:min(len(matches), maxSimilar)] {
 		out = append(out, m.candidate)
 	}
 	return out
-}
-
-// share is how much of a title the words of say.
-func share(of []int, weights []float64, total float64) float64 {
-	sum := 0.0
-	for _, i := range of {
-		sum += weights[i]
-	}
-	return sum / total
 }
 
 // otherNumbers tells whether two titles are about different numbers, such as two versions
@@ -275,6 +303,9 @@ func (s *Service) CloseDuplicate(ctx context.Context, a Actor, ref, kind, target
 			}
 			// The next one of a series would be a duplicate again.
 			if err := s.changeIssue(ctx, q, a, acc, &is, IssueInput{StatusID: &status, Recurrence: new(string), AsDuplicate: true}); err != nil {
+				return err
+			}
+			if err := q.Exec(ctx, `UPDATE issue_links SET resolved_at = ? WHERE id = ?`, is.ResolvedAt, linkID); err != nil {
 				return err
 			}
 		} else if err := s.agentWorked(ctx, q, a, &is); err != nil {

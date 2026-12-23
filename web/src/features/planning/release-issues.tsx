@@ -7,6 +7,7 @@ import type { Issue, Release } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { Button } from "@/components/ui/button";
 import { useProject } from "@/features/shell";
+import { issueGroup, issueLink, useFocusNext } from "@/hooks/use-focus-next";
 import { t } from "@/i18n";
 import { AddIssuesDialog } from "./release-add-issues";
 import { CodeError, CodeFacts, CodeGroups, codeFact, useCode } from "./release-code-list";
@@ -15,7 +16,6 @@ import { shortName } from "./release-head";
 import { IssueGroup } from "./release-issue-group";
 import { LeftOut } from "./release-left-out";
 import { ReleaseIssuesSkeleton } from "./skeletons";
-import { issueGroup, issueLink, useFocusNext } from "./use-focus-next";
 
 /** What is in a release: open issues first, because they decide whether it can go out. */
 export function ReleaseIssues({
@@ -45,7 +45,7 @@ export function ReleaseIssues({
   const planned = release.state === "planned";
   const code = useCode(release, planned && writable);
   const { known } = code;
-  const fact = known && ((issue: Issue) => codeFact(known, issue));
+  const fact = known && ((issue: Issue) => codeFact(known, issue, releases));
   const loading = list.isPending || code.waiting;
   // On the list only the first of each group show, and the page of the release is one step away.
   const removal = first ? "pointer" : "touch";
@@ -146,8 +146,8 @@ export function ReleaseIssues({
         />
       )}
       {!loading && known && <CodeFacts code={known.code} />}
-      {!loading && code.error !== undefined && (
-        <CodeError error={code.error} onRetry={code.retry} />
+      {!loading && code.error !== null && (
+        <CodeError error={code.error} retrying={code.retrying} onRetry={code.retry} />
       )}
       {adding && <AddIssuesDialog release={release} onClose={close} />}
     </div>

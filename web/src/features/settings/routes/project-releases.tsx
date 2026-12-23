@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { useProjectRepos } from "@/api/git";
+import { useReleaseRepo } from "@/api/git";
 import { useUpdateProject } from "@/api/projects";
 import { Button } from "@/components/ui/button";
 import { useProject, useWorkspace } from "@/features/shell";
@@ -8,13 +8,16 @@ import { SwitchRow } from "../components/form";
 import { ReleaseByAgent, ReleaseWorkflow } from "../project/release-workflow";
 import { useManage } from "../project/use-manage";
 import { SettingsPage } from "../settings-page";
+import { ProjectReleasesScreenSkeleton } from "../skeletons";
 
 export default function ProjectReleasesRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const { manage, notice } = useManage();
   const update = useUpdateProject(project.id);
-  const giver = useProjectRepos(project.id).data?.find((repo) => repo.follows_releases);
+  const giver = useReleaseRepo(project.id);
+  // It has a sentence between the parts of the page, which would move them when it came later.
+  if (giver === undefined) return <ProjectReleasesScreenSkeleton />;
   return (
     <SettingsPage
       title={t("settings.page.releases")}

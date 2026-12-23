@@ -437,6 +437,8 @@ func (t *toolset) discussion() {
 				Key    string `json:"key,omitempty"`
 				TaskID string `json:"task_id,omitempty"`
 				PageID string `json:"page_id,omitempty"`
+				// Tasks is how many pull requests moved at once. Then title and key are those of the project.
+				Tasks  int    `json:"tasks,omitempty"`
 				ReadAt string `json:"read_at,omitempty"`
 			}
 			out := []item{}
@@ -445,6 +447,9 @@ func (t *toolset) discussion() {
 					TaskID: deref(n.Event.IssueID), PageID: deref(n.Event.PageID), ReadAt: atPtr(n.ReadAt)}
 				if n.Actor != nil {
 					v.Actor = n.Actor.Name
+				}
+				if n.Event.Kind == "repository.moved" {
+					v.Tasks, _ = strconv.Atoi(deref(n.Event.NewValue))
 				}
 				out = append(out, v)
 			}
