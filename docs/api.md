@@ -398,7 +398,7 @@ CustomField = {id, project_id, name, type, options: string[], hidden_options: st
 - `plan_first` of a type makes agents hand in a plan first, see Issues. `plan_first_at` says since when. Subtasks have no such switch.
 - `parent_done` is what happens when the last open child of an issue is finished. `tell` lets the assignee of the parent know, or
   the reporter when an agent or nobody has it, and who manages the project when that is no person either. `finish` gives the parent the first `done` status, and tells instead, with the reason, when transitions,
-  standards or the rules before done refuse that or an agent works on it, and without one when a child is a duplicate of the parent, where the work goes on. An archived parent is left alone. Reopening a child changes nothing above it.
+  standards or the rules before done refuse that, an agent works on it or was stopped on it, or the last child was finished by an agent and the parent still needs a plan, and without one when a child is a duplicate of the parent, where the work goes on. An archived parent is left alone. Reopening a child changes nothing above it.
 - `archive_after_days` is 0 for never, or 7, 14, 30 or 90. Finished issues are archived that long after `resolved_at`, except those in the active sprint or
   a planned release, and those with an open child.
 - `sprints_auto` begins the next planned sprint on its first day, in the time zone of who turned it on (`sprints_auto_by`). A sprint whose
@@ -834,12 +834,12 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
     for a person, or another one in progress, and before it can change the type: 409 `plan_needed`. That also holds for a new issue. It does
     not hold for an issue that the agent took before the switch was turned on. An issue without a plan cannot go to another project either.
     One approved plan is enough for good, and Kura
-    itself, such as with a merge, is not held back.
+    itself, such as with a merge, is not held back. What it does because of an agent is: `parent_done` after the last child that an agent finished.
 - `stop` makes the agent of an open issue `stopped`, in any state but `needs_approval`. It keeps the issue, its open question is closed, `agent.stopped`
   is written, and nothing wakes it. Every change of that account on the issue is then 409 `stopped`, except an update with nothing but
   `handover`. `stop` of the issue says who did it, when, and whether a note has come since.
   - Only signed-in people stop, and only they end it: with `resend`, `take-back`, another assignee or another status. With a key that is
-    409 `stopped` too. What Kura does by itself, such as with a merge, is not held back.
+    409 `stopped` too. What Kura does by itself, such as with a merge, is not held back, but `parent_done` leaves a stopped issue open.
   - An issue assigned to an agent whose work is paused is `stopped` at once, unless its owner has to approve first. That sends no
     `agent.stopped` to webhooks, because nothing had begun. Until its owner lets it work again, approve and `resend` are 409 `agent_paused`.
   - Kura refuses what an agent writes. It cannot end the program.

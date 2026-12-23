@@ -98,6 +98,61 @@ func TestLastChild(t *testing.T) {
 	})
 }
 
+// The last child is no way for an agent around a stop or a plan.
+func TestLastChildOfAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		done, sub := e.p.status("Done"), e.p.kind("Subtask")
+		bot, other := e.agent(e.owner, "Bot"), e.agent(e.owner, "Other")
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{ParentDone: ptr(parentFinish)}))(t)
+		under := func(a Actor, parent IssueDetail) IssueDetail {
+			t.Helper()
+			return must(e.CreateIssue(ctx, a, e.p.ID, IssueInput{Title: ptr("Child"), ParentID: &parent.ID, TypeID: &sub}))(t)
+		}
+		finish := func(a Actor, is IssueDetail) {
+			t.Helper()
+			must(e.UpdateIssue(ctx, a, is.ID, IssueInput{StatusID: &done}))(t)
+		}
+		open := func(what string, parent IssueDetail, reason string) {
+			t.Helper()
+			if got := e.load(parent.ID); got.ResolvedAt != nil || !slices.Equal(e.told(parent.ID), []string{"Olga Owner:" + reason}) {
+				t.Errorf("%s: finished %v, told %q", what, got.ResolvedAt != nil, e.told(parent.ID))
+			}
+		}
+		for _, a := range []Actor{bot, other, e.key(e.owner, "", nil), e.owner} {
+			stopped := e.issue("Stopped", IssueInput{})
+			must(e.ClaimIssue(ctx, bot, stopped.ID, ClaimInput{}))(t)
+			e.stop(stopped.Issue, e.owner)
+			finish(a, under(a, stopped))
+			if open("stopped", stopped, "stopped"); e.state(stopped.ID) != agentStopped {
+				t.Errorf("after the last child of %s the agent is %s", a.Name, e.state(stopped.ID))
+			}
+		}
+
+		epic, task := e.p.kind("Epic"), e.p.kind("Task")
+		e.planFirst(task, true)
+		planned := e.issue("Planned", IssueInput{})
+		finish(bot, under(bot, planned))
+		open("without a plan", planned, "plan_needed")
+		// Also one level further up, where Kura finishes the one between.
+		e.planFirst(task, false)
+		e.planFirst(epic, true)
+		top := e.issue("Top", IssueInput{TypeID: &epic})
+		story := e.issue("Story", IssueInput{TypeID: &task, ParentID: &top.ID})
+		finish(bot, under(bot, story))
+		if e.load(story.ID).ResolvedAt == nil {
+			t.Error("the one between is open")
+		}
+		open("two levels up", top, "plan_needed")
+		// A person needs none.
+		alone := e.issue("Alone", IssueInput{TypeID: &epic})
+		finish(e.owner, e.issue("Child", IssueInput{TypeID: &task, ParentID: &alone.ID}))
+		if e.load(alone.ID).ResolvedAt == nil {
+			t.Error("the last child of a person did not finish the parent")
+		}
+	})
+}
+
 func TestArchiveFinished(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()

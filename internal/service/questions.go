@@ -235,7 +235,7 @@ func (s *Service) PlanState(ctx context.Context, is Issue) (string, error) {
 // plan first, while no person has approved one, and from giving it another type because of
 // that. before is nil for a new issue. It is called when the status or the type changes.
 func planHolds(ctx context.Context, q *store.Q, a Actor, before *Issue, is Issue) error {
-	if a.Kind != "agent" {
+	if a.Kind != "agent" && !a.forAgent {
 		return nil
 	}
 	was := is

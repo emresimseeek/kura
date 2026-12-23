@@ -250,7 +250,7 @@ func heldBackOn(ctx context.Context, q *store.Q, a Actor, ids []string) error {
 // goesOn checks that a may end the stop of an issue, which is for people. What Kura does
 // for merged code goes on all the same.
 func (is Issue) goesOn(a Actor) error {
-	if deref(is.AgentState) != agentStopped || a.UserID == "" || a.KeyID == "" && a.Kind != "agent" {
+	if deref(is.AgentState) != agentStopped || !a.forAgent && (a.UserID == "" || a.KeyID == "" && a.Kind != "agent") {
 		return nil
 	}
 	return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped. Only a person can let it go on, in the web app")

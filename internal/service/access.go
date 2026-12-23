@@ -45,6 +45,9 @@ type Actor struct {
 	// handsOver is set for a call that leaves nothing but a handover note, which a
 	// stopped agent may still do.
 	handsOver bool
+	// forAgent is set where Kura acts because of what an agent did. What a plan or a stop
+	// keeps from the agent, Kura does not do in its place then.
+	forAgent bool
 }
 
 func (a Actor) allows(scope string) bool {

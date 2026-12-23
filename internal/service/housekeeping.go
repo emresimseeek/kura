@@ -53,7 +53,7 @@ func (s *Service) childFinished(ctx context.Context, q *store.Q, a Actor, p Proj
 		return nil
 	}
 	by := systemActor
-	by.Quiet = a.Quiet
+	by.Quiet, by.forAgent = a.Quiet, a.forAgent || a.Kind == "agent"
 	if by.Zone, err = zoneOf(ctx, q, a); err != nil {
 		return err
 	}
@@ -81,7 +81,11 @@ func (s *Service) childFinished(ctx context.Context, q *store.Q, a Actor, p Proj
 // finishParent gives an issue the first status for finished work, or returns the error code
 // of what is against it.
 func (s *Service) finishParent(ctx context.Context, q *store.Q, by Actor, p Project, parent Issue) (string, error) {
-	if parent.ClaimedAt != nil {
+	switch {
+	case deref(parent.AgentState) == agentStopped:
+		// Whoever stopped the work decides how it goes on, and not the last child.
+		return codeStopped, nil
+	case parent.ClaimedAt != nil:
 		return "held", nil
 	}
 	var done string
