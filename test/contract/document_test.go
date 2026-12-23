@@ -54,9 +54,11 @@ func parseDocument(text string) (*document, error) {
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
 		if strings.HasPrefix(line, "```") {
-			lang := strings.TrimPrefix(line, "```")
+			lang := strings.TrimLeft(line, "`")
+			fence := line[:len(line)-len(lang)]
 			start := i + 1
-			for i++; i < len(lines) && strings.TrimSpace(lines[i]) != "```"; i++ {
+			// A longer fence holds an example with a fence of its own.
+			for i++; i < len(lines) && !closesFence(strings.TrimSpace(lines[i]), fence); i++ {
 			}
 			if lang != "ts" {
 				continue
@@ -117,6 +119,11 @@ func parseDocument(text string) (*document, error) {
 	doc.shapes["WebhookKind"] = kinds
 	doc.order = append(doc.order, "WebhookKind")
 	return doc, nil
+}
+
+// closesFence tells whether a line ends the code that began with this fence.
+func closesFence(line, fence string) bool {
+	return strings.HasPrefix(line, fence) && strings.Trim(line, "`") == ""
 }
 
 // tableCells splits a Markdown table row. A pipe written as \| is text.
