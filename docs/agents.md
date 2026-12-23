@@ -281,7 +281,8 @@ An epic with its tasks, their subtasks and what blocks what goes into one `creat
 - An entry has the inputs of `create_task` except `project`, `workspace` and `plan`. `ref` is a name of your own for it.
 - `parent` is the `ref` of an entry above it or a key. Without it the entry stands below the main task, and with `none` on its own.
 - `blocked_by` is a list of refs, in any order, or keys, at most 500 in the whole plan.
-- All of them are made, or none. The refusal names everything that is wrong, with the number and the `ref` of each entry.
+- All of them are made, or none. The refusal names every input that is wrong, with the number and the `ref` of each entry. What the
+  standard of a type or another rule asks of a whole entry comes once its inputs are right.
 - Every rule for one task holds for each of them. `missing` says what to add.
 - When you do not know whether a call arrived, send the very same again. It answers with the tasks that are there and
   `already_created`, as long as the main one is not finished. A call with one other word is a new plan.
@@ -378,7 +379,8 @@ and leave a handover note with `handover` of `update_task` and nothing else.
 - Nothing wakes a stopped agent, no comment and no mention. `agent.stopped` tells a webhook of it, for a program that can
   end the session.
 - The issue stays with the agent. "Start again" asks it to go on, and "Take back" makes the issue free. Only people can do that, and
-  only the owner of an agent can stop all its work and let it work again.
+  only the owner of an agent can stop all its work and let it work again. Another agent that wants to take or finish the issue is refused with
+  `held`: its own work goes on.
 - An agent that works with the key of a person is not stopped by this, because Kura sees that person.
 
 Kura only sees calls. It cannot look into a program on your computer, wake it without a webhook, or

@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +65,8 @@ type planCheck struct {
 	refs map[string]int
 	// parents has the entry above each one, -1 for the main issue and less for any other.
 	parents []int
+	// lost are the entries whose parent was refused, so nothing can be said about the two.
+	lost map[int]bool
 	// blockers are the entries that block each one.
 	blockers [][]int
 	// problems begins with those of the main issue.
@@ -79,7 +83,7 @@ const (
 // checkPlan looks at what the entries say about each other.
 func checkPlan(in IssuePlanInput) *planCheck {
 	n := len(in.Plan)
-	c := &planCheck{in: in, refs: map[string]int{}, parents: make([]int, n), blockers: make([][]int, n), problems: make([][]string, n+1)}
+	c := &planCheck{in: in, refs: map[string]int{}, lost: map[int]bool{}, parents: make([]int, n), blockers: make([][]int, n), problems: make([][]string, n+1)}
 	c.wrong(belowMain, in.Problem)
 	for i := range in.Plan {
 		e := &in.Plan[i]
@@ -108,7 +112,7 @@ func checkPlan(in IssuePlanInput) *planCheck {
 			case !ok:
 				c.parents[i] = belowOther
 			case above >= i:
-				c.parents[i] = belowOther
+				c.parents[i], c.lost[i] = belowOther, true
 				c.wrong(i, `Its parent "`+parent+`" has to stand above it in the plan`)
 			default:
 				c.parents[i] = above
@@ -159,10 +163,10 @@ func (c *planCheck) findCircles() {
 	}
 }
 
-// wrong notes a problem of an entry, or with belowMain of the main issue.
+// wrong notes a problem of an entry, or with belowMain of the main issue. It says each once.
 func (c *planCheck) wrong(i int, problem string) {
-	if problem != "" {
-		c.problems[i+1] = append(c.problems[i+1], strings.TrimRight(problem, "."))
+	if problem = strings.TrimRight(problem, "."); problem != "" && !slices.Contains(c.problems[i+1], problem) {
+		c.problems[i+1] = append(c.problems[i+1], problem)
 	}
 }
 
@@ -216,7 +220,7 @@ func (c *planCheck) err() error {
 		return nil
 	}
 	if len(c.unchecked) > 0 {
-		lines = append(lines, "Not checked, because what is above was refused: entry "+strings.Join(c.unchecked, ", "))
+		lines = append(lines, "Not fully checked, because what is above was refused: entry "+strings.Join(c.unchecked, ", "))
 	}
 	return invalid("Nothing was created.\n" + strings.Join(lines, "\n"))
 }
@@ -328,15 +332,17 @@ func (s *Service) createPlan(ctx context.Context, q *store.Q, a Actor, acc proje
 	quiet.Quiet = true
 	made := make([]Issue, len(in.Plan)+1)
 	create := func(i int, input IssueInput, mark string) error {
-		if len(c.problems[i+1]) > 0 {
-			return nil
+		if len(c.problems[i+1]) == 0 {
+			is, err := s.newIssue(ctx, q, quiet, acc, input)
+			if err == nil {
+				made[i+1] = is
+				return q.Exec(ctx, `UPDATE issues SET plan_hash = ? WHERE id = ?`, mark, is.ID)
+			}
+			if err := c.refused(i, err); err != nil {
+				return err
+			}
 		}
-		is, err := s.newIssue(ctx, q, quiet, acc, input)
-		if err != nil {
-			return c.refused(i, err)
-		}
-		made[i+1] = is
-		return q.Exec(ctx, `UPDATE issues SET plan_hash = ? WHERE id = ?`, mark, is.ID)
+		return s.eachInput(ctx, q, quiet, acc, c, i, input)
 	}
 	if err := create(belowMain, in.Issue, hash); err != nil {
 		return IssuePlan{}, err
@@ -346,12 +352,15 @@ func (s *Service) createPlan(ctx context.Context, q *store.Q, a Actor, acc proje
 		case c.parents[i] != belowOther:
 			above := made[c.parents[i]+1].ID
 			if above == "" {
-				if len(c.problems[i+1]) == 0 {
-					c.unchecked = append(c.unchecked, strconv.Itoa(i+1))
+				c.lost[i] = true
+				c.unchecked = append(c.unchecked, strconv.Itoa(i+1))
+				if err := s.eachInput(ctx, q, quiet, acc, c, i, e.IssueInput); err != nil {
+					return IssuePlan{}, err
 				}
 				continue
 			}
 			e.ParentID = &above
+		case c.lost[i]:
 		case !strings.EqualFold(parent, noParent):
 			e.ParentID = &parent
 		}
@@ -391,6 +400,74 @@ func (s *Service) createPlan(ctx context.Context, q *store.Q, a Actor, acc proje
 	return out, s.record(ctx, q, a, e)
 }
 
+// eachInput looks at the inputs of an entry that was refused one by one, because the rules
+// for an issue stop at the first that is wrong. What a rule says about the whole entry, such
+// as the standard of its type, has to wait until its inputs are right.
+func (s *Service) eachInput(ctx context.Context, q *store.Q, a Actor, acc projectAccess, c *planCheck, i int, in IssueInput) error {
+	if in.Title == nil {
+		if err := c.refused(i, errNoTitle); err != nil {
+			return err
+		}
+	}
+	if _, err := plainIssue(ctx, q, a, acc.Project, &in); err != nil {
+		return err
+	}
+	// It goes away again with everything else of this call.
+	plain, err := plainIssue(ctx, q, a, acc.Project, &IssueInput{})
+	if err != nil {
+		return err
+	}
+	if err := insertIssue(ctx, q, acc.Project, &plain); err != nil {
+		return err
+	}
+	alone := []IssueInput{{Title: in.Title}, {Description: in.Description}, {Priority: in.Priority}, {Estimate: in.Estimate},
+		{StartDate: in.StartDate}, {DueDate: in.DueDate}, {StartDate: in.StartDate, DueDate: in.DueDate}, {Recurrence: in.Recurrence},
+		{AssigneeID: in.AssigneeID}, {SprintID: in.SprintID}, {StatusID: in.StatusID}, {DoneReason: in.DoneReason},
+		{LabelIDs: in.LabelIDs, AddLabels: in.AddLabels, DropLabels: in.DropLabels}, {ReleaseIDs: in.ReleaseIDs}}
+	if !c.lost[i] {
+		alone = append(alone, IssueInput{TypeID: in.TypeID, ParentID: in.ParentID})
+	}
+	for _, id := range slices.Sorted(maps.Keys(in.Fields)) {
+		alone = append(alone, IssueInput{Fields: map[string]any{id: in.Fields[id]}})
+	}
+	for _, one := range alone {
+		if reflect.ValueOf(one).IsZero() {
+			continue
+		}
+		is := plain
+		err := s.editIssue(ctx, q, a, acc, &is, one, true)
+		if err == nil {
+			_, err = s.setIssueParts(ctx, q, acc.Project, is, one, false)
+		}
+		if err := c.refused(i, err); err != nil {
+			return err
+		}
+	}
+	fields, err := projectFields(ctx, q, acc.Project.ID)
+	if err != nil {
+		return err
+	}
+	for _, f := range fields {
+		if _, given := in.Fields[f.ID]; f.Required && !given && f.DefaultRaw == nil {
+			c.wrong(i, f.Name+" is required")
+		}
+	}
+	if id := deref(in.PageID); id != "" {
+		_, sp, err := s.page(ctx, q, a, id, canRead)
+		if err == nil && sp.WorkspaceID != acc.Project.WorkspaceID {
+			err = errNotFound
+		}
+		if err := c.refused(i, err); err != nil {
+			return err
+		}
+	}
+	if in.Handover != nil {
+		_, err := addHandover(ctx, q, a, acc.Project, plain.ID, *in.Handover)
+		return c.refused(i, err)
+	}
+	return nil
+}
+
 // outsidePlan checks the parents that are no entries, and returns the IDs of the blockers
 // that are none.
 func (s *Service) outsidePlan(ctx context.Context, q *store.Q, a Actor, acc projectAccess, c *planCheck) ([][]string, error) {
@@ -406,6 +483,7 @@ func (s *Service) outsidePlan(ctx context.Context, q *store.Q, a Actor, acc proj
 				return nil, err
 			}
 			if err != nil || is.DeletedAt != nil || is.ProjectID != acc.Project.ID {
+				c.lost[i] = true
 				c.wrong(i, unknown("Its parent", parent, "of this project"))
 			}
 		}

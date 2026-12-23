@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -453,14 +454,19 @@ func (c *call) input(ctx context.Context, p service.Project, f taskFields) (serv
 			return in, err
 		}
 	}
+	return in, together(refused)
+}
+
+// together is one refusal for several, or nil.
+func together(refused []error) error {
 	if len(refused) < 2 {
-		return in, errors.Join(refused...)
+		return errors.Join(refused...)
 	}
 	all := make([]string, len(refused))
 	for i, err := range refused {
 		all[i] = strings.TrimRight(err.Error(), ".")
 	}
-	return in, refuse(strings.Join(all, ". "))
+	return refuse(strings.Join(all, ". "))
 }
 
 // failure is err unless it is a refusal, which says what the caller did wrong.
@@ -471,26 +477,34 @@ func failure(err error) error {
 	return nil
 }
 
-// fields turns custom field names into IDs, and for user fields names of people.
+// fields turns custom field names into IDs, and for user fields names of people. A refusal
+// has all that mean nothing, and the others come along.
 func (c *call) fields(ctx context.Context, p service.Project, values map[string]any) (map[string]any, error) {
 	full, err := c.fullProject(ctx, p.ID)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{}
-	for ref, value := range values {
+	out, refused := map[string]any{}, []error{}
+	for _, ref := range slices.Sorted(maps.Keys(values)) {
+		value := values[ref]
 		f, err := pick("custom field", ref, full.Fields, func(f service.CustomField) (string, []string) { return f.ID, []string{f.Name} })
-		if err != nil {
+		if err == nil {
+			if name, ok := value.(string); ok && f.Type == "user" && name != "" {
+				var id string
+				if id, err = c.person(ctx, p.WorkspaceID, name); err == nil {
+					value = id
+				}
+			}
+			out[f.ID] = value
+		}
+		if err := failure(err); err != nil {
 			return nil, err
 		}
-		if name, ok := value.(string); ok && f.Type == "user" && name != "" {
-			if value, err = c.person(ctx, p.WorkspaceID, name); err != nil {
-				return nil, err
-			}
+		if err != nil {
+			refused = append(refused, err)
 		}
-		out[f.ID] = value
 	}
-	return out, nil
+	return out, together(refused)
 }
 
 // update changes the task that ref names.

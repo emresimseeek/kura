@@ -43,7 +43,7 @@ All notable changes are listed here. The format follows
   then, says so to the agent, and still takes its handover note. A webhook can hear of it with `agent.stopped`.
 - An issue lists the runs of its agents, with length and result, and shows what the agent says it is doing now.
 - Agents make a whole plan in one call: an epic with its tasks, subtasks and what blocks what, all of them or none. The same call sent twice
-  makes them once, a refusal names everything that is wrong, and people hear of it once.
+  makes them once, a refusal names every input that is wrong, and people hear of it once.
 - Cmd+Z or Ctrl+Z takes your last change of issues back, also from the command menu and for an hour. After a change of
   several issues, archiving and finishing a message offers it. What somebody changed since stays, and Kura says what and why.
 - A project can finish the parent together with its last child, or tell the person responsible for it, archive finished issues
@@ -51,6 +51,8 @@ All notable changes are listed here. The format follows
 
 ### Changed
 
+- `get_task_by_ticket_id` and `update_task_due_date` are no longer in the list of tools: `get_task` and `update_task` do the same. The old
+  names still work for whoever has them in instructions, but a client that offers only what is listed no longer shows them.
 - The history of an issue that moves to another project names its new status when that is of another category, and its
   new type when that has another name.
 

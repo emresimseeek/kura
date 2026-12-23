@@ -864,7 +864,8 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   back in the same way, and `agent.removed` is written before that with the agent as `old_value`.
 - `/projects/{id}/issues/plan` makes an `issue` and up to 50 more of its `plan`, all of them or none, under the same rules as one alone. `parent` is
   the `ref` of an entry above, an ID or a key; without it the main issue, and `none` for no parent. `blocked_by` takes refs in any order, IDs and
-  keys, at most 500 in all entries together. `parent_id` is refused in an entry. All that is wrong comes in one 422 `invalid`, whose `detail` has a line for each entry; what stands below
+  keys, at most 500 in all entries together. `parent_id` is refused in an entry. All that is wrong comes in one 422 `invalid`, whose `detail` has a line for each entry with every
+  input that is wrong. What a rule says about a whole entry, such as the standard of its type, comes once its inputs are right. How an entry fits below
   a refused one is not checked, and the last line says so. The same call by the same account again makes nothing and answers with the same issues and
   `already_created: true`, while the main one is neither finished nor in the trash. Those that are in the trash meanwhile are left out. Whoever got one of
   the issues, and the owner of an agent that needs approval first, is told once (`issue.planned`),

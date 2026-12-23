@@ -1615,27 +1615,36 @@ func (s *Service) CreateIssue(ctx context.Context, a Actor, projectID string, in
 
 // newIssue makes an issue in a project loaded with canWrite, whose workspace is shared.
 func (s *Service) newIssue(ctx context.Context, q *store.Q, a Actor, acc projectAccess, in IssueInput) (Issue, error) {
-	is := Issue{ID: store.NewID(), ProjectID: acc.Project.ID, Priority: "none", ReporterID: &a.UserID}
 	if in.Title == nil {
-		return is, invalid("Title is required")
+		return Issue{}, errNoTitle
 	}
-	var err error
-	if in.StatusID == nil || *in.StatusID == "" {
-		in.StatusID = nil
-		if is.StatusID, err = openStatus(ctx, q, is.ProjectID); err != nil {
-			return is, err
-		}
-	}
-	if in.TypeID == nil || *in.TypeID == "" {
-		in.TypeID = nil
-		if err := q.Get(ctx, &is.TypeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard' ORDER BY rank LIMIT 1`, is.ProjectID); err != nil {
-			return is, err
-		}
+	is, err := plainIssue(ctx, q, a, acc.Project, &in)
+	if err != nil {
+		return is, err
 	}
 	if err := s.editIssue(ctx, q, a, acc, &is, in, true); err != nil {
 		return is, err
 	}
 	return is, s.addIssue(ctx, q, a, acc.Project, &is, in)
+}
+
+var errNoTitle = invalid("Title is required")
+
+// plainIssue is a new issue before anything of in is applied. An empty status or type in
+// it means the first one that fits.
+func plainIssue(ctx context.Context, q *store.Q, a Actor, p Project, in *IssueInput) (is Issue, err error) {
+	is = Issue{ID: store.NewID(), ProjectID: p.ID, Priority: "none", ReporterID: &a.UserID}
+	if deref(in.StatusID) == "" {
+		in.StatusID = nil
+		if is.StatusID, err = openStatus(ctx, q, p.ID); err != nil {
+			return is, err
+		}
+	}
+	if deref(in.TypeID) == "" {
+		in.TypeID = nil
+		err = q.Get(ctx, &is.TypeID, `SELECT id FROM issue_types WHERE project_id = ? AND level = 'standard' ORDER BY rank LIMIT 1`, p.ID)
+	}
+	return is, err
 }
 
 // addIssue stores a checked new issue with everything that follows from it.

@@ -169,16 +169,16 @@ func TestPlanIsRefusedWhole(t *testing.T) {
 		}})
 		e.refused(err, "invalid")
 		want := "Nothing was created.\n" +
-			"Entry 2 (ref odd, \"Nobody has this\"): Its blocker \"" + secret.Key + "\" is neither the ref of an entry nor an issue of this workspace\n" +
+			"Entry 2 (ref odd, \"Nobody has this\"): Its blocker \"" + secret.Key + "\" is neither the ref of an entry nor an issue of this workspace. Unknown priority\n" +
 			"Entry 4 (\"Further below\"): Its parent \"typo\" is neither the ref of an entry nor an issue of this project\n" +
 			"Entry 5: Title is required\n" +
 			"Entry 6 (\"Last\"): A subtask needs a parent\n" +
-			"Not checked, because what is above was refused: entry 3"
+			"Not fully checked, because what is above was refused: entry 3"
 		if err.Error() != want {
 			t.Errorf("got\n%s\nwant\n%s", err, want)
 		}
 		_, err = e.CreateIssuePlan(ctx, mia, e.p.ID, IssuePlanInput{Issue: IssueInput{Title: ptr("Import"), TypeID: subtask}, Plan: []PlannedIssue{entry("One", PlannedIssue{})}})
-		if fmt.Sprint(err) != "Nothing was created.\nMain issue: A subtask needs a parent\nNot checked, because what is above was refused: entry 1" {
+		if fmt.Sprint(err) != "Nothing was created.\nMain issue: A subtask needs a parent\nNot fully checked, because what is above was refused: entry 1" {
 			t.Errorf("the main one: %v", err)
 		}
 		if after := e.everything(); after != before {
@@ -196,6 +196,40 @@ func TestPlanIsRefusedWhole(t *testing.T) {
 		in.Plan[1].BlockedBy = append(in.Plan[1].BlockedBy, "NOVA-999")
 		if err := skip(e.CreateIssuePlan(ctx, mia, e.p.ID, in)); codeOf(err) != "invalid" || !strings.Contains(err.Error(), "at most 500 blocked_by") {
 			t.Errorf("one more: %v", err)
+		}
+	})
+}
+
+// One answer has every input that is wrong, also in an entry that was refused before.
+func TestPlanNamesEveryFault(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		size := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Size"), Type: ptr("number")}))(t)
+		team := must(e.CreateField(ctx, e.owner, e.p.ID, FieldInput{Name: ptr("Team"), Type: ptr("text"), Required: ptr(true)}))(t)
+		fine := map[string]any{team.ID: "Web"}
+		before := e.everything()
+		_, err := e.CreateIssuePlan(ctx, e.owner, e.p.ID, IssuePlanInput{
+			Issue: IssueInput{Title: ptr("Import"), Fields: fine},
+			Plan: []PlannedIssue{
+				entry("A", PlannedIssue{Ref: "a", Problem: "There is no label zz.", IssueInput: IssueInput{Priority: ptr("huge"), DueDate: ptr("tomorrow"), Estimate: ptr(-1.0),
+					StatusID: ptr("nowhere"), LabelIDs: &[]string{"none"}, Fields: map[string]any{size.ID: "big"}}}),
+				entry("", PlannedIssue{Problem: "There is no input x", IssueInput: IssueInput{StartDate: ptr("2031-05-02"), DueDate: ptr("2031-05-01"), Fields: fine}}),
+				entry("B", PlannedIssue{Parent: ptr("typo"), IssueInput: IssueInput{TypeID: ptr(e.p.kind("Subtask")), Recurrence: ptr("often"), Fields: fine}}),
+				entry("C", PlannedIssue{Parent: ptr("a"), Problem: "There is no person Bob", IssueInput: IssueInput{Priority: ptr("huge"), Fields: fine}}),
+			}})
+		e.refused(err, "invalid")
+		want := []string{"Nothing was created.",
+			`Entry 1 (ref a, "A"): There is no label zz. Unknown priority. The estimate must be a positive number. Due date must be a date like 2026-01-31. ` +
+				`The status is not in this project. A label is not in this workspace. Size has a value that does not fit its type. Team is required`,
+			`Entry 2: There is no input x. Title is required. The start date must not be after the due date`,
+			`Entry 3 ("B"): Its parent "typo" is neither the ref of an entry nor an issue of this project. Repeat must be a number and a unit, like 1d, 2w, 1m, 1y or 1w:mon,thu`,
+			`Entry 4 ("C"): There is no person Bob. Unknown priority`,
+			`Not fully checked, because what is above was refused: entry 4`}
+		if got := strings.Split(err.Error(), "\n"); !slices.Equal(got, want) {
+			t.Errorf("got\n%s\nwant\n%s", err, strings.Join(want, "\n"))
+		}
+		if after := e.everything(); after != before {
+			t.Errorf("%s is left, before it was %s", after, before)
 		}
 	})
 }
