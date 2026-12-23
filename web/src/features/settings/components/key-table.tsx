@@ -31,6 +31,29 @@ export const onlyColumn = "@max-2xl:px-0";
 export const keyRowClass = "h-13";
 export const callRowClass = "h-10";
 
+/** Grid columns shared by the single column header and every key row under an owner or agent. */
+export const groupedKeyGrid =
+  "grid min-w-0 grid-cols-[minmax(0,1fr)_1.75rem] items-center gap-x-3 @2xl:grid-cols-[minmax(0,1fr)_22%_32%_6.5rem_1.75rem] @4xl:grid-cols-[minmax(0,1fr)_17%_28%_18%_6.5rem_1.75rem]";
+export const groupedKeyFromMedium = "hidden min-w-0 @2xl:block";
+export const groupedKeyFromWide = "hidden min-w-0 @4xl:block";
+
+export function GroupedKeyHead() {
+  return (
+    <div
+      className={cn(groupedKeyGrid, "border-b pb-2 pl-7 font-medium text-muted-foreground text-xs")}
+    >
+      <div className="truncate">{t("keys.key")}</div>
+      <div className={groupedKeyFromMedium}>{t("keys.access")}</div>
+      <div className={groupedKeyFromMedium}>{t("keys.lastAction")}</div>
+      <div className={groupedKeyFromWide}>{t("keys.from")}</div>
+      <div className={groupedKeyFromMedium}>{t("keys.expires")}</div>
+      <div>
+        <span className="sr-only">{t("keys.menu")}</span>
+      </div>
+    </div>
+  );
+}
+
 export function KeyTableHead() {
   return (
     <TableHeader>

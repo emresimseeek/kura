@@ -62,10 +62,13 @@ func registerWorkspaces(r *router) {
 	route(r, "GET", "/workspaces/{id}/needs-you", "List what waits for you", func(ctx context.Context, a service.Actor, in *IDPath) (service.NeedsYou, error) {
 		return r.s.NeedsYou(ctx, a, in.ID)
 	})
-	route(r, "POST", "/workspaces/{id}/agents", "Create an agent", func(ctx context.Context, a service.Actor, in *nameBody) (service.Member, error) {
-		return r.s.CreateAgent(ctx, a, in.ID, in.Body.Name)
+	route(r, "POST", "/workspaces/{id}/agents", "Create an agent", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.CreateAgentInput
+	}) (service.Member, error) {
+		return r.s.CreateAgentWith(ctx, a, in.ID, in.Body)
 	})
-	route(r, "PATCH", "/agents/{id}", "Change the name of an agent", func(ctx context.Context, a service.Actor, in *struct {
+	route(r, "PATCH", "/agents/{id}", "Change the name or program of an agent", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body service.AgentInput
 	}) (service.User, error) {

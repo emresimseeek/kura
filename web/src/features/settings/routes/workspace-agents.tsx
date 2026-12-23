@@ -1,24 +1,18 @@
 import { Bot, CircleStop, KeyRound, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useAccount, useApiKeys } from "@/api/account";
-import {
-  namesOf,
-  useCreateAgent,
-  useMembers,
-  useRenameAgent,
-  useUpdateMember,
-  useWorkspaceAccess,
-} from "@/api/members";
+import { namesOf, useMembers, useUpdateMember, useWorkspaceAccess } from "@/api/members";
 import type { MemberUser, WorkspaceRole } from "@/api/types";
-import { Actions, Section } from "@/components/layout";
+import { EmptyState } from "@/components/empty-state";
+import { Actions } from "@/components/layout";
 import { RowMenu } from "@/components/row-menu";
-import { TextField } from "@/components/text-field";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/user-avatar";
 import { WorkspaceUsage } from "@/features/planning/usage-report";
 import { useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
+import { CreateAgentForm, EditAgentForm } from "../components/agent-form";
 import {
   MergeForm,
   NameOffer,
@@ -29,11 +23,11 @@ import {
   removalOf,
 } from "../components/agent-names";
 import { PauseDialog, ResumeDialog } from "../components/agent-pause";
-import { KeyTable } from "../components/api-keys";
-import { Form, Modal } from "../components/form";
+import { type KeyGroup, KeyGroupList } from "../components/api-keys";
+import { Modal } from "../components/form";
 import { NewKeyDialog } from "../components/key-form";
 import { useKeyOwners } from "../components/key-parts";
-import { Loaded, Rows, RowText } from "../components/layout";
+import { Loaded, RowText, rowClass } from "../components/layout";
 import { RoleChoice } from "../components/role";
 import { SettingsPage } from "../settings-page";
 import { AgentsSkeleton } from "../skeletons";
@@ -43,7 +37,7 @@ export default function WorkspaceAgentsRoute() {
   const account = useAccount();
   const members = useMembers(workspace.id);
   const update = useUpdateMember(workspace.id);
-  const [naming, setNaming] = useState<MemberUser | "new" | null>(null);
+  const [editing, setEditing] = useState<MemberUser | "new" | null>(null);
   const [keyFor, setKeyFor] = useState<string | null>(null);
   const [merging, setMerging] = useState<MemberUser | null>(null);
   const [removing, setRemoving] = useState<Removal | null>(null);
@@ -54,11 +48,8 @@ export default function WorkspaceAgentsRoute() {
   const owners = useKeyOwners();
   const allKeys = useApiKeys().data;
   const inUse = allKeys?.filter((key) => key.revoked_at === null);
-  // The own agents that work here. Nobody sees the keys of others.
-  const here = owners.filter((owner) => owner.workspaces.includes(workspace.id));
-  const keys = inUse?.filter((key) => here.some((owner) => owner.id === key.user_id));
   const create = access.writeShared && (
-    <Button onClick={() => setNaming("new")}>
+    <Button onClick={() => setEditing("new")}>
       <Plus aria-hidden="true" className="bar-icon" />
       {t("settings.agents.create")}
     </Button>
@@ -67,65 +58,46 @@ export default function WorkspaceAgentsRoute() {
   return (
     <SettingsPage wide="very" title={t("settings.page.agents")} actions={create}>
       <Loaded query={members} skeleton={<AgentsSkeleton />}>
-        {(data) => (
-          <Rows
-            items={data.filter(({ user }) => user.kind === "agent" && !user.program_of)}
-            rowKey={(member) => member.user.id}
-            empty={{
-              icon: Bot,
-              title: t("settings.agents.empty"),
-              description: t("settings.agents.emptyHint"),
-              action: create && (
-                <Button variant="outline" onClick={() => setNaming("new")}>
-                  {t("settings.agents.create")}
-                </Button>
-              ),
-            }}
-            below={({ user }) => {
-              const own = user.owner_id === account.id;
-              const names = namesOf(data, user.id);
-              return (
-                <>
-                  {own && (
-                    <NameOffer
-                      workspaceId={workspace.id}
-                      agent={user}
-                      alone={names.length === 0 && user.programs.length === 1}
-                    />
-                  )}
-                  <NameRows
-                    agent={user}
-                    names={names}
-                    own={own}
-                    manage={own || access.manage}
-                    onRename={setNaming}
-                    onMerge={setMerging}
-                    onRemove={(user) => setRemoving(removalOf(user, data))}
-                  />
-                </>
-              );
-            }}
-          >
-            {(member) => {
-              const own = member.user.owner_id === account.id;
-              const manage = own || access.manage;
-              const owner = data.find((item) => item.user.id === member.user.owner_id)?.user.name;
-              const count = inUse?.filter((key) => key.user_id === member.user.id).length;
-              // Said only where it tells the agent from the names below it.
-              const programs =
-                namesOf(data, member.user.id).length > 0 && otherPrograms(member.user);
-              const held =
-                own &&
-                count !== undefined &&
-                (count > 0 ? t("keys.count", { count }) : t("keys.noKey"));
-              return (
-                <>
+        {(data) => {
+          const agents = data.filter(({ user }) => user.kind === "agent" && !user.program_of);
+          if (agents.length === 0) {
+            return (
+              <EmptyState
+                icon={Bot}
+                title={t("settings.agents.empty")}
+                description={t("settings.agents.emptyHint")}
+                action={
+                  create && (
+                    <Button variant="outline" onClick={() => setEditing("new")}>
+                      {t("settings.agents.create")}
+                    </Button>
+                  )
+                }
+              />
+            );
+          }
+          const groups: KeyGroup[] = agents.map((member) => {
+            const own = member.user.owner_id === account.id;
+            const manage = own || access.manage;
+            const owner = data.find((item) => item.user.id === member.user.owner_id)?.user.name;
+            const names = namesOf(data, member.user.id);
+            const agentKeys = own
+              ? (inUse?.filter((key) => key.user_id === member.user.id) ?? [])
+              : [];
+            // Said only where it tells the agent from the names below it.
+            const programs = names.length > 0 && otherPrograms(member.user);
+            return {
+              id: member.user.id,
+              showKeys: own && inUse !== undefined,
+              keys: agentKeys,
+              empty: <p className="py-2 pl-7 text-muted-foreground text-xs">{t("keys.noKey")}</p>,
+              header: (
+                <div className={rowClass}>
                   <UserAvatar user={member.user} size="sm" decorative />
                   <RowText
                     title={member.user.name}
                     meta={[
                       owner,
-                      held,
                       programs,
                       member.user.paused_at !== null && t("issues.agent.stopped"),
                     ]
@@ -160,9 +132,9 @@ export default function WorkspaceAgentsRoute() {
                       <RowMenu label={t("common.actionsFor", { name: member.user.name })}>
                         {own && (
                           <>
-                            <DropdownMenuItem onSelect={() => setNaming(member.user)}>
+                            <DropdownMenuItem onSelect={() => setEditing(member.user)}>
                               <Pencil aria-hidden="true" />
-                              {t("settings.rename")}
+                              {t("settings.edit")}
                             </DropdownMenuItem>
                             {member.user.paused_at === null ? (
                               <DropdownMenuItem onSelect={() => setPausing(member.user)}>
@@ -190,30 +162,51 @@ export default function WorkspaceAgentsRoute() {
                   ) : (
                     <span className="text-muted-foreground">{t(`common.role.${member.role}`)}</span>
                   )}
+                </div>
+              ),
+              between: (
+                <>
+                  {own && (
+                    <NameOffer
+                      workspaceId={workspace.id}
+                      agent={member.user}
+                      alone={names.length === 0 && member.user.programs.length === 1}
+                    />
+                  )}
+                  <NameRows
+                    agent={member.user}
+                    names={names}
+                    own={own}
+                    manage={manage}
+                    onRename={setEditing}
+                    onMerge={setMerging}
+                    onRemove={(user) => setRemoving(removalOf(user, data))}
+                  />
                 </>
-              );
-            }}
-          </Rows>
-        )}
+              ),
+            };
+          });
+          return <KeyGroupList groups={groups} label={t("settings.page.agents")} />;
+        }}
       </Loaded>
-      {keys && here.length > 0 && (
-        <Section title={t("keys.ofAgents")} detail={keys.length || undefined}>
-          {keys.length > 0 ? (
-            <KeyTable keys={keys} owners={owners} label={t("keys.ofAgents")} />
-          ) : (
-            <p className="text-muted-foreground">{t("keys.noneOfAgents")}</p>
-          )}
-        </Section>
-      )}
       <WorkspaceUsage workspaceId={workspace.id} />
       <Modal
-        open={naming !== null}
-        onOpenChange={() => setNaming(null)}
-        title={naming === "new" ? t("settings.agents.create") : t("settings.rename")}
+        open={editing !== null}
+        onOpenChange={() => setEditing(null)}
+        title={
+          editing === "new"
+            ? t("settings.agents.create")
+            : t("settings.editItem", { name: editing?.name ?? "" })
+        }
       >
-        {naming && (
-          <NameForm agent={naming === "new" ? null : naming} onDone={() => setNaming(null)} />
-        )}
+        {editing === "new" ? (
+          <CreateAgentForm
+            existingNames={all.map((member) => member.user.name)}
+            onDone={() => setEditing(null)}
+          />
+        ) : editing ? (
+          <EditAgentForm agent={editing} onDone={() => setEditing(null)} />
+        ) : null}
       </Modal>
       <NewKeyDialog
         open={keyFor !== null}
@@ -243,33 +236,5 @@ export default function WorkspaceAgentsRoute() {
       <PauseDialog agent={pausing} members={all} onClose={() => setPausing(null)} />
       <ResumeDialog agent={resuming} members={all} onClose={() => setResuming(null)} />
     </SettingsPage>
-  );
-}
-
-function NameForm({ agent, onDone }: { agent: MemberUser | null; onDone: () => void }) {
-  const workspace = useWorkspace();
-  const create = useCreateAgent(workspace.id);
-  const rename = useRenameAgent(workspace.id);
-  const [name, setName] = useState(agent?.name ?? "");
-  return (
-    <Form
-      onSubmit={async () => {
-        if (agent) await rename.mutateAsync({ id: agent.id, name });
-        else await create.mutateAsync(name);
-        onDone();
-      }}
-      submitLabel={agent ? t("settings.rename") : t("settings.agents.create")}
-      pending={create.isPending || rename.isPending}
-      error={create.error ?? rename.error}
-    >
-      <TextField
-        label={t("settings.name")}
-        required
-        maxLength={80}
-        autoComplete="off"
-        value={name}
-        onChange={(event) => setName(event.target.value)}
-      />
-    </Form>
   );
 }

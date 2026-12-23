@@ -140,15 +140,17 @@ export function useRemoveMember(workspaceId: string) {
 }
 
 export function useCreateAgent(workspaceId: string) {
-  return useMembersChange(workspaceId, (name: string) =>
-    api.post<Member>(`/workspaces/${workspaceId}/agents`, { name }),
+  return useMembersChange(workspaceId, (input: { name: string; program?: string }) =>
+    api.post<Member>(`/workspaces/${workspaceId}/agents`, input),
   );
 }
 
-/** Gives an agent or the name of a program another name. It never gets an offer for one again. */
+/** Gives an agent or the name of a program another name or program. Renaming ends any offer for one. */
 export function useRenameAgent(workspaceId: string) {
-  return useMembersChange(workspaceId, ({ id, name }: { id: string; name: string }) =>
-    api.patch<User>(`/agents/${id}`, { name }),
+  return useMembersChange(
+    workspaceId,
+    ({ id, name, program }: { id: string; name?: string; program?: string }) =>
+      api.patch<User>(`/agents/${id}`, { name, program }),
   );
 }
 

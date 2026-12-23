@@ -262,21 +262,46 @@ func (a Actor) names() int {
 	return len(used)
 }
 
+// KnownProgramLabel returns the canonical display label for a known program ID, or empty if unknown.
+func knownProgramLabel(id string) string {
+	for _, label := range KnownPrograms {
+		if strings.ToLower(label) == id {
+			return label
+		}
+	}
+	return ""
+}
+
+func isKnownProgram(id string) bool {
+	return knownProgramLabel(id) != ""
+}
+
 // Sign returns the caller under the name of the program that calls, which gets one when it
 // calls a tool for the first time. That never fails for what a program says: whoever is
 // unknown works as the agent itself.
 func (s *Service) Sign(ctx context.Context, a Actor, c Client) (Actor, error) {
-	if a.Kind != "agent" || a.KeyID == "" || !a.ownNames {
+	if a.Kind != "agent" || a.KeyID == "" {
 		return a, nil
 	}
 	id, label := c.program()
-	if id == "" {
+	if a.program == nil && id != "" && isKnownProgram(id) {
+		if err := s.setAgentProgram(ctx, a.AgentID, id); err != nil {
+			return a, err
+		}
+		a.program = &id
+	}
+	if !a.ownNames || id == "" {
 		return a, nil
 	}
 	if named, ok := a.as(id); ok || a.names() >= maxPrograms {
 		return named, nil
 	}
 	return s.newProgram(ctx, a, c, id, label)
+}
+
+func (s *Service) setAgentProgram(ctx context.Context, agentID, program string) error {
+	return s.DB.Q().Exec(ctx, `UPDATE users SET program = ?, updated_at = ? WHERE id = ? AND kind = 'agent' AND program IS NULL`,
+		program, store.Now(), agentID)
 }
 
 // signsStill gives back the agent itself when its key stopped giving names since the call
@@ -346,8 +371,8 @@ func (s *Service) newProgram(ctx context.Context, a Actor, c Client, id, label s
 			return err
 		}
 		now := store.Now()
-		if err := q.Exec(ctx, `INSERT INTO users (id, kind, owner_id, program_of, name, created_at, updated_at)
-			SELECT CAST(? AS TEXT), kind, owner_id, id, CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT) FROM users WHERE id = ?`, x.UserID, x.Name, now, now, a.AgentID); err != nil {
+		if err := q.Exec(ctx, `INSERT INTO users (id, kind, owner_id, program_of, program, name, created_at, updated_at)
+			SELECT CAST(? AS TEXT), kind, owner_id, id, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS BIGINT), CAST(? AS BIGINT) FROM users WHERE id = ?`, x.UserID, id, x.Name, now, now, a.AgentID); err != nil {
 			return err
 		}
 		if err := q.Exec(ctx, `INSERT INTO workspace_members (workspace_id, user_id, role, limited, joined_at)
@@ -430,6 +455,12 @@ func firstProgram(ctx context.Context, q *store.Q, a Actor, c Client) error {
 	}
 	// The first of equal ones is whoever calls now.
 	most := slices.MaxFunc(all, func(x, y tally) int { return cmp.Compare(x.calls, y.calls) })
+	if isKnownProgram(most.id) {
+		if err := q.Exec(ctx, `UPDATE users SET program = ?, updated_at = ? WHERE id = ? AND kind = 'agent' AND program IS NULL`,
+			most.id, store.Now(), a.AgentID); err != nil {
+			return err
+		}
+	}
 	return addProgram(ctx, q, a.AgentID, most.id, most.label, a.AgentID)
 }
 
