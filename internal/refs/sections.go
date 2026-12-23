@@ -44,7 +44,8 @@ var (
 func NewOutline(md string) Outline {
 	o := Outline{Lines: strings.Split(md, "\n"), fences: map[int]bool{}}
 	used := addresses{}
-	fold := 0 // the line that closes the open folded part
+	fold := 0         // the line that closes the open folded part
+	var foldEnd []int // the result of foldEnds, once it is needed
 	add := func(level int, source string, first, end int) {
 		o.Headings = append(o.Headings, Heading{level, plain(source), used.of(source), first, end, fold})
 	}
@@ -126,9 +127,12 @@ func NewOutline(md string) Outline {
 		if end, ok := htmlBlock(rest, para != nil || lazy); ok {
 			para, lazy, list = nil, false, -1
 			html, htmlEnd = end == nil || !end.MatchString(line), end
-			if last := foldEnd(o.Lines, i); fold == 0 && last > 0 {
-				// It ends at the blank line below its label, and its text is like any other.
-				fold = last
+			if fold == 0 && startsFold(o.Lines, i) {
+				if foldEnd == nil {
+					foldEnd = foldEnds(o.Lines)
+				}
+				// The HTML ends at the blank line below its label, and its text is like any other.
+				fold = foldEnd[i+3]
 			}
 			continue
 		}

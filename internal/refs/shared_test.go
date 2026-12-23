@@ -51,6 +51,14 @@ func TestAddressOfManyNestedLinks(t *testing.T) {
 	}
 }
 
+// Every beginning of a folded part was once a pass over the rest of the text.
+func TestOutlineOfManyFoldedParts(t *testing.T) {
+	hostile := strings.Repeat("<details>\n<summary></summary>\n\n<!--\n```x\n-->\n", 200_000)
+	if o := NewOutline(hostile + "\n# Last"); len(o.Headings) != 1 || o.Headings[0].Fold != 0 {
+		t.Errorf("the headings are %+v, want only the last, in no folded part", o.Headings)
+	}
+}
+
 func TestOnlyBoxesDiffer(t *testing.T) {
 	type example struct {
 		Name, Before, After string

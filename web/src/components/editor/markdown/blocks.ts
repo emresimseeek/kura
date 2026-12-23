@@ -43,7 +43,8 @@ const deepest = 40;
 const setext = /^ {0,3}(=+|-+)[ \t]*$/;
 const heading = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
 const rule = /^ {0,3}([-*_])[ \t]*(?:\1[ \t]*){2,}$/;
-const fence = /^( {0,3})(`{3,}(?!.*`)|~{3,})(.*)$/;
+// The first "`" after a run ends the try with fewer signs at once, without a look at the whole line.
+const fence = /^( {0,3})(`{3,}(?!`|.*`)|~{3,})(.*)$/;
 const quoteMark = /^ {0,3}>[ \t]?/;
 const listMark = /^( {0,3})([-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const checkbox = /^\[([ xX])\](?:[ \t]+|$)/;
@@ -171,30 +172,48 @@ function endsInParagraph(lines: string[], depth: number): boolean {
 }
 
 /**
- * The line that closes the folded part begun at a line. Only one form counts, so that the text
- * reads the same everywhere: tags and label on lines of their own, and a blank line on both sides
- * of the content. All other HTML stays text.
+ * Whether a folded part can begin at a line. Only one form counts, so that the text reads the same
+ * everywhere: tags and label on lines of their own, and a blank line on both sides of the content,
+ * which starts three lines below. All other HTML stays text.
  */
-function foldEndOf(lines: string[], start: number): number | null {
-  if (!foldStart.test(lines[start] ?? "") || !foldLabel.test(lines[start + 1] ?? "")) return null;
-  if (!blank(lines[start + 2])) return null;
-  let close: RegExp | null = null;
-  for (let at = start + 3; at < lines.length; at += 1) {
+const startsFold = (lines: string[], at: number) =>
+  foldStart.test(lines[at] ?? "") && foldLabel.test(lines[at + 1] ?? "") && blank(lines[at + 2]);
+
+/**
+ * For each line the one that closes a folded part whose content goes on there outside of a code
+ * block, or 0. It goes up from the last line and takes what it knows of those below, so that a text
+ * with many beginnings is not read again for each of them.
+ */
+function foldEndsOf(lines: string[]): number[] {
+  const ends = new Array<number>(lines.length + 2).fill(0);
+  // The lines that can close a code block of each sign, the nearest one last. One that is no longer
+  // than a nearer one is never needed.
+  const closers = new Map<string, { at: number; length: number }[]>([
+    ["`", []],
+    ["~", []],
+  ]);
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
     const line = lines[at] ?? "";
-    if (close) {
-      if (close.test(line)) close = null;
-    } else if (line === foldEnd) {
-      return blank(lines[at - 1]) && blank(lines[at + 1]) ? at : null;
-    } else if (/^ {0,3}<\/?details[\s>]/i.test(line)) {
-      return null;
-    } else {
-      const marks = fence.exec(line)?.[2];
-      if (marks) close = fenceClose(marks);
+    const marks = fence.exec(line)?.[2];
+    if (line === foldEnd) {
+      if (blank(lines[at - 1]) && blank(lines[at + 1])) ends[at] = at;
+    } else if (marks) {
+      const close = closers.get(marks[0] ?? "")?.findLast(({ length }) => length >= marks.length);
+      if (close) ends[at] = ends[close.at + 1] ?? 0;
+    } else if (!/^ {0,3}<\/?details[\s>]/i.test(line)) {
+      ends[at] = ends[at + 1] ?? 0;
+    }
+    const close = fenceMarks.exec(line)?.[1];
+    const longer = close && closers.get(close[0] ?? "");
+    if (longer) {
+      while ((longer.at(-1)?.length ?? Number.POSITIVE_INFINITY) <= close.length) longer.pop();
+      longer.push({ at, length: close.length });
     }
   }
-  return null;
+  return ends;
 }
 
+const fenceMarks = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const fenceClose = (marks: string) => new RegExp(`^ {0,3}${marks[0]}{${marks.length},}[ \\t]*$`);
 
 /** A paragraph line taken into a container must not turn into an underline there. */
@@ -204,6 +223,7 @@ function parseLines(lines: string[], context: Context): Placed[] {
   const placed: Placed[] = [];
   const nested: Context = { ...context, depth: context.depth + 1, inner: true };
   let at = 0;
+  let foldEnds: number[] | undefined;
 
   const add = (block: Block, start: number, end: number) => {
     placed.push({ block, start, end });
@@ -460,9 +480,13 @@ function parseLines(lines: string[], context: Context): Placed[] {
         continue;
       }
     }
-    const folds = context.inner || context.folded ? null : foldEndOf(lines, at);
+    let last = 0;
+    if (!context.inner && !context.folded && startsFold(lines, at)) {
+      foldEnds ??= foldEndsOf(lines);
+      last = foldEnds[at + 3] ?? 0;
+    }
     const markup = htmlStart(line, false);
-    if (folds !== null) fold(folds);
+    if (last) fold(last);
     else if (markup) html(markup.end);
     else if (startsTable(lines, at)) table();
     else if (definition.test(line)) definitions();

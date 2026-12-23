@@ -2,6 +2,7 @@ package refs
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -43,39 +44,59 @@ func htmlBlock(rest string, inParagraph bool) (end *regexp.Regexp, ok bool) {
 	return nil, !inParagraph && loneTag.MatchString(rest)
 }
 
-// foldEnd returns the line that closes the folded part begun at a line, or 0.
-// Only the one form counts that the web app draws as such.
-func foldEnd(lines []string, start int) int {
-	at := func(i int) string {
-		if i >= len(lines) {
-			return ""
-		}
-		return strings.TrimSuffix(lines[i], "\r")
+// startsFold reports whether a folded part can begin at a line, in the one form
+// that the web app draws as such. Its content starts three lines below.
+func startsFold(lines []string, i int) bool {
+	return foldStart.MatchString(lineAt(lines, i)) && foldLabel.MatchString(lineAt(lines, i+1)) && blankAt(lines, i+2)
+}
+
+func lineAt(lines []string, i int) string {
+	if i < 0 || i >= len(lines) {
+		return ""
 	}
-	blank := func(i int) bool { return strings.Trim(at(i), " \t") == "" }
-	if !foldStart.MatchString(at(start)) || !foldLabel.MatchString(at(start+1)) || !blank(start+2) {
-		return 0
-	}
-	fence := ""
-	for i := start + 3; i < len(lines); i++ {
-		line := at(i)
+	return strings.TrimSuffix(lines[i], "\r")
+}
+
+func blankAt(lines []string, i int) bool { return strings.Trim(lineAt(lines, i), " \t") == "" }
+
+// foldEnds returns for each line the one that closes a folded part whose content
+// goes on there outside of a code block, or 0. It goes up from the last line and
+// takes what it knows of those below, so that a text with many beginnings is not
+// read again for each of them.
+func foldEnds(lines []string) []int {
+	type closer struct{ line, length int }
+	ends := make([]int, len(lines)+2)
+	// closers are the lines that can close a code block of each sign, the nearest
+	// one last. One that is no longer than a nearer one is never needed.
+	closers := map[byte][]closer{}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lineAt(lines, i)
 		indent, _ := indentation(line)
 		run, tail := fenceRun(line)
+		fence := run != "" && indent < 4
 		switch {
-		case fence != "":
-			if indent < 4 && strings.HasPrefix(run, fence) && strings.Trim(tail, " \t") == "" {
-				fence = ""
-			}
 		case line == "</details>":
-			if blank(i-1) && blank(i+1) {
-				return i
+			if blankAt(lines, i-1) && blankAt(lines, i+1) {
+				ends[i] = i
 			}
-			return 0
 		case foldInner.MatchString(line):
-			return 0
-		case run != "" && indent < 4 && (run[0] == '~' || !strings.Contains(tail, "`")):
-			fence = run
+		case fence && (run[0] == '~' || !strings.Contains(tail, "`")):
+			for _, c := range slices.Backward(closers[run[0]]) {
+				if c.length >= len(run) {
+					ends[i] = ends[c.line+1]
+					break
+				}
+			}
+		default:
+			ends[i] = ends[i+1]
+		}
+		if fence && strings.Trim(tail, " \t") == "" {
+			longer := closers[run[0]]
+			for len(longer) > 0 && longer[len(longer)-1].length <= len(run) {
+				longer = longer[:len(longer)-1]
+			}
+			closers[run[0]] = append(longer, closer{i, len(run)})
 		}
 	}
-	return 0
+	return ends
 }
