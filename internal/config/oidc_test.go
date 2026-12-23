@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 )
@@ -42,7 +43,8 @@ func TestOIDC(t *testing.T) {
 				t.Fatalf("got %+v, %v", got, err)
 			}
 			if err == nil {
-				if got.Name == "" || got.Issuer != tc.set[issuer] {
+				// Whoever shows it has to know that nobody chose a name.
+				if got.Name != tc.set[name] || got.Title() != cmp.Or(tc.set[name], "Single sign-on") || got.Issuer != tc.set[issuer] {
 					t.Errorf("got %+v", got)
 				}
 				return

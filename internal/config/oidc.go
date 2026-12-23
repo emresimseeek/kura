@@ -15,7 +15,7 @@ type OIDC struct {
 	OAuthApp
 	// Issuer is the address of the server exactly as it calls itself.
 	Issuer string
-	// Name stands on the button.
+	// Name stands on the button. It can be empty, see Title.
 	Name string
 	// TrustEmail counts every address from there as verified.
 	TrustEmail bool
@@ -23,11 +23,19 @@ type OIDC struct {
 
 func (o OIDC) Enabled() bool { return o.Issuer != "" && o.OAuthApp.Enabled() }
 
+// Title names the server in the log and in messages.
+func (o OIDC) Title() string {
+	if o.Name == "" {
+		return "Single sign-on"
+	}
+	return o.Name
+}
+
 func loadOIDC() (OIDC, error) {
 	o := OIDC{
 		OAuthApp: OAuthApp{env("KURA_OIDC_CLIENT_ID", ""), env("KURA_OIDC_CLIENT_SECRET", "")},
 		Issuer:   env("KURA_OIDC_ISSUER", ""),
-		Name:     env("KURA_OIDC_NAME", "Single sign-on"),
+		Name:     env("KURA_OIDC_NAME", ""),
 	}
 	var err error
 	if o.TrustEmail, err = flag("KURA_OIDC_TRUST_EMAIL"); err != nil {

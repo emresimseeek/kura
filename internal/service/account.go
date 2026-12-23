@@ -68,7 +68,7 @@ type Instance struct {
 	Registration      string   `json:"registration" enum:"closed,open"`
 	WorkspaceCreation string   `json:"workspace_creation" enum:"everyone,admins"`
 	Providers         []string `json:"providers"`
-	OIDCName          string   `json:"oidc_name" doc:"What the provider oidc is called, also while it is off. Empty when none is set up"`
+	OIDCName          string   `json:"oidc_name" doc:"What the provider oidc is called, also while it is off. Empty when it has no name of its own or none is set up"`
 	Email             bool     `json:"email"`
 	MaxUploadBytes    int64    `json:"max_upload_bytes"`
 	Version           string   `json:"version"`

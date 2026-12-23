@@ -328,7 +328,7 @@ func (s *Service) withUserInfo(ctx context.Context, server *oidcServer, tok *oau
 }
 
 func (s *Service) oidcUnreachable() error {
-	return fail(502, "oauth_unreachable", s.Cfg.OIDC.Name+" cannot be reached right now. You can sign in with your password")
+	return fail(502, "oauth_unreachable", s.Cfg.OIDC.Title()+" cannot be reached right now. You can sign in with your password")
 }
 
 // warnUnverified tells the administrator why nobody new gets in, which the refusal
@@ -336,10 +336,10 @@ func (s *Service) oidcUnreachable() error {
 func (s *Service) warnUnverified(who oauthIdentity) {
 	s.oidc.warned.Do(func() {
 		if who.Email == "" {
-			s.Log.Warn("the sign-in server gives no email address, so nobody gets a new account through it", "name", s.Cfg.OIDC.Name)
+			s.Log.Warn("the sign-in server gives no email address, so nobody gets a new account through it", "name", s.Cfg.OIDC.Title())
 			return
 		}
-		s.Log.Warn(s.Cfg.OIDC.Name + " does not say that addresses are verified; see KURA_OIDC_TRUST_EMAIL")
+		s.Log.Warn(s.Cfg.OIDC.Title() + " does not say that addresses are verified; see KURA_OIDC_TRUST_EMAIL")
 	})
 }
 
