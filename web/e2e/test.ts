@@ -101,6 +101,8 @@ export const test = base.extend<{ api: Api; noErrors: undefined }>({
         if (response.status() >= 500) problems.push(`${response.status()} ${response.url()}`);
       });
       await use(undefined);
+      // The page may still ask for something. A route that answers it must not fail a test that is over.
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       expect(problems).toEqual([]);
     },
     { auto: true },
