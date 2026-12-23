@@ -15,6 +15,8 @@ test("prints wiki pages and issues without chrome or scroll clipping", async ({ 
 
   await page.goto(`/w/${slug}/p/${project.key}/wiki/${wikiPage.id}`);
   await expect(page.getByText("Printable paragraph.")).toBeVisible();
+  // Before the editor is loaded, the page shows a table that has its head already.
+  await expect(page.locator(".ProseMirror table")).toBeVisible();
 
   await page.evaluate(() => document.documentElement.classList.add("dark"));
   await page.emulateMedia({ media: "print" });
