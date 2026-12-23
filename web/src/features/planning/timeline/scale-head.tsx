@@ -8,56 +8,49 @@ import {
   monthAndYear,
   monthName,
   type Period,
+  placeAt,
   quarterOf,
+  type TimeScale,
   weekday,
-  type Zoom,
 } from "./scale";
 
 interface ScaleProps {
-  zoom: Zoom;
+  scale: TimeScale;
+  /** The periods in view. The lower ones are what a number stands for. */
   upper: Period[];
   lower: Period[];
-  from: number;
-  dayWidth: number;
-  today: number;
+  weekStartsOn: number;
 }
 
 /** The two lines of days at the top, which stay while the rows scroll. */
 export function ScaleHead({
-  zoom,
+  scale,
   upper,
   lower,
-  from,
-  dayWidth,
-  today,
+  weekStartsOn,
   left,
-  issues,
+  summary,
   children,
 }: ScaleProps & {
   /** The first pixel that is in view. */
   left: number;
-  issues: number;
+  /** Stands above the names. */
+  summary?: ReactNode;
   /** The line below the days. */
   children?: ReactNode;
 }) {
+  const { zoom, today, placeOf } = scale;
   const place = ({ start, end }: Period) => ({
-    left: (start - from) * dayWidth,
-    width: (end - start) * dayWidth,
+    left: placeOf(start),
+    width: placeOf(end) - placeOf(start),
   });
-  const middle = (today + 0.5 - from) * dayWidth;
-  // Names that would be cut on the left, or lie under the mark of today, are left out.
-  const shown = lower.filter((period) => {
-    const at = place(period).left;
-    if (zoom === "weeks") return at + 6 >= left;
-    return at + 8 >= left && (zoom === "quarters" || Math.abs(at + 15 - middle) > 22);
-  });
+  const now = placeAt(zoom, today, weekStartsOn).start;
   return (
-    <div className="sticky top-0 z-20 flex shrink-0 bg-background">
-      <div className="sticky left-0 z-10 flex w-(--names) shrink-0 items-end gap-2 border-r border-b bg-background pr-[11px] pb-1.5 pl-(--gutter) text-muted-foreground text-xs leading-5">
-        <span className="min-w-0 flex-1 truncate tabular-nums">
-          {issues > 0 && t("planning.timeline.count", { count: issues })}
-        </span>
-        <span className="w-16 shrink-0 text-right @max-xl:hidden">{t("issues.field.due")}</span>
+    <div className="group/head sticky top-0 z-20 flex shrink-0 bg-background">
+      {/* On one line with the days, or with the sprints and releases below them. */}
+      <div className="group-has-data-[part=plans]/head:pb-[7px] sticky left-0 z-10 flex w-(--names) shrink-0 items-end gap-2 border-r border-b bg-background pr-[11px] pb-1 pl-(--gutter) text-muted-foreground text-xs leading-5">
+        <span className="min-w-0 flex-1 truncate @max-xl:hidden">{summary}</span>
+        <span className="shrink-0 @max-xl:hidden">{t("issues.field.due")}</span>
       </div>
       <div className="min-w-0 flex-1">
         <div
@@ -66,143 +59,155 @@ export function ScaleHead({
           style={{ height: headHeight }}
         >
           {upper.map((period) => {
-            const name =
-              zoom === "quarters"
-                ? t("planning.timeline.quarterName", quarterOf(period.start))
-                : monthAndYear(period.start);
             const at = place(period);
+            // It stays in view until the next one comes too close to read it.
+            const room = at.left + at.width - Math.max(left, at.left) - 24;
+            const name =
+              zoom === "months"
+                ? [t("planning.timeline.quarterName", quarterOf(period.start))]
+                : [monthAndYear(period.start), monthName(period.start)];
+            // The font is 14 px, and titleWidth measures 12.
+            const fitting = name.find((text) => (titleWidth(text) * 14) / 12 <= room);
             return (
               <span
                 key={period.start}
-                className="absolute top-0 h-6 border-l text-sm leading-6"
+                className="absolute top-0 h-7 border-l text-sm leading-7"
                 style={at}
               >
-                {/* Stays in view until the next one comes too close to read it. */}
-                {at.left + at.width - Math.max(left, at.left) >= titleWidth(name) + 16 && (
-                  <span className="sticky left-(--names) inline-block whitespace-nowrap px-2 font-medium">
-                    {name}
+                {fitting && (
+                  <span className="sticky left-(--names) inline-block whitespace-nowrap px-3 font-medium">
+                    {fitting}
                   </span>
                 )}
               </span>
             );
           })}
-          {shown.map((period) => (
+          {lower.map((period) => (
             <LowerTick
               key={period.start}
-              zoom={zoom}
+              scale={scale}
               period={period}
-              style={place(period)}
-              today={today}
+              now={period.start === now}
+              {...place(period)}
+              view={left}
             />
           ))}
-          {zoom === "months" && (
-            <TodayMark className="absolute bottom-0.5 -translate-x-1/2" left={middle} day={today} />
-          )}
         </div>
         {children}
       </div>
-      {zoom === "quarters" && (
-        // The names of the months need the line of days, so the mark stands on the edge.
-        <div className="pointer-events-none absolute inset-y-0 right-0 left-(--names) overflow-x-clip">
-          <span
-            className="absolute -bottom-1 size-2 -translate-x-1/2 rounded-full bg-primary"
-            style={{ left: middle }}
-          />
-        </div>
-      )}
     </div>
   );
 }
 
-function TodayMark({ day, left, className }: { day: number; left?: number; className?: string }) {
+const present = {
+  days: "planning.today",
+  weeks: "planning.timeline.thisWeek",
+} as const;
+
+/** One day, week or month, in the middle of its place. The present one has the mark of today. */
+function LowerTick({
+  scale: { zoom, today },
+  period: { start, end },
+  now,
+  left,
+  width,
+  view,
+}: {
+  scale: TimeScale;
+  period: Period;
+  now: boolean;
+  left: number;
+  width: number;
+  /** The first pixel that is in view. */
+  view: number;
+}) {
+  let text: string;
+  if (zoom === "months") text = monthName(start);
+  else if (now) text = t(present[zoom]);
+  else if (zoom === "days") text = `${weekday(start)} ${dayOfMonth(start)}`;
+  else text = `${dayOfMonth(start)} – ${dayOfMonth(end - 1)}`;
+
+  const mark = now ? 20 : 0;
+  const own = titleWidth(text);
+  const both = !now || own + mark + 12 <= width;
+  const wide = (both ? own : 0) + mark + (now && both ? 6 : 0);
+  // One that the names would cut is left out.
+  if (left + (width - wide) / 2 < view) return null;
   return (
     <span
       className={cn(
-        "flex h-5 min-w-5 items-center justify-center rounded-full bg-primary font-medium text-primary-foreground text-xs tabular-nums",
-        className,
+        "absolute bottom-1 flex h-5 items-center justify-center gap-1.5 whitespace-nowrap text-xs tabular-nums",
+        now ? "font-medium" : "text-muted-foreground",
       )}
-      style={{ left }}
+      style={{ left, width }}
     >
-      {dayOfMonth(day)}
+      {now ? (
+        both && text
+      ) : zoom === "days" ? (
+        <span>
+          {weekday(start)} <span className="text-foreground">{dayOfMonth(start)}</span>
+        </span>
+      ) : (
+        text
+      )}
+      {now && (
+        <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-primary font-medium text-primary-foreground">
+          {dayOfMonth(today)}
+        </span>
+      )}
     </span>
   );
 }
 
-function LowerTick({
-  zoom,
-  period: { start },
-  style,
-  today,
-}: {
-  zoom: Zoom;
-  period: Period;
-  style: { left: number; width: number };
-  today: number;
+/** What lies behind the bars: the weekends, the periods, and the lines around the present one. */
+export function ScaleLines({
+  scale,
+  upper,
+  lower,
+  weekStartsOn,
+  left,
+}: ScaleProps & {
+  /** The first pixel that is in view. */
+  left: number;
 }) {
-  if (zoom === "weeks") {
-    const now = start === today;
-    return (
-      <span
-        className="absolute bottom-0.5 flex h-5 items-center justify-center gap-1 text-muted-foreground text-xs tabular-nums"
-        style={style}
-      >
-        {now ? (
-          <TodayMark day={start} />
-        ) : (
-          <>
-            {weekday(start)}
-            <span className={cn(!isWeekend(start) && "text-foreground")}>{dayOfMonth(start)}</span>
-          </>
-        )}
-      </span>
-    );
-  }
-  return (
-    <span
-      className="absolute bottom-0.5 h-5 truncate px-2 text-muted-foreground text-xs tabular-nums leading-5"
-      style={style}
-    >
-      {zoom === "months" ? dayOfMonth(start) : monthName(start)}
-    </span>
-  );
-}
-
-/** What lies behind the bars: the periods, the weekends and today. */
-export function ScaleLines({ zoom, upper, lower, from, dayWidth, today }: ScaleProps) {
-  const at = (day: number) => (day - from) * dayWidth;
-  const starts = new Set(upper.map((period) => period.start));
+  const { zoom, today, placeOf } = scale;
+  const now = placeAt(zoom, today, weekStartsOn);
+  // Days would be too many lines, so there a week begins with one.
+  const starts =
+    zoom === "days"
+      ? lower.filter(({ start }) => placeAt("weeks", start, weekStartsOn).start === start)
+      : lower;
+  const strong = new Set([now.start, now.end]);
+  if (zoom === "months") for (const { start } of upper) strong.add(start);
+  // Beside the line of the names another one would only make that thicker.
+  const isApart = (day: number) => Math.abs(placeOf(day) - left) > 1;
   return (
     <div
       aria-hidden="true"
       className="pointer-events-none absolute inset-y-0 right-0 left-(--names) overflow-clip"
     >
-      {zoom === "weeks" &&
+      {zoom === "days" &&
         lower
           .filter(({ start }) => isWeekend(start))
-          .map(({ start }) => (
+          .map(({ start, end }) => (
             <span
               key={start}
               className="absolute inset-y-0 bg-muted/60"
-              style={{ left: at(start), width: dayWidth }}
+              style={{ left: placeOf(start), width: placeOf(end) - placeOf(start) }}
             />
           ))}
-      {zoom !== "weeks" &&
-        lower
-          .filter(({ start }) => !starts.has(start))
-          .map(({ start }) => (
-            <span
-              key={start}
-              className="absolute inset-y-0 border-border/50 border-l"
-              style={{ left: at(start) }}
-            />
-          ))}
-      {upper.map(({ start }) => (
-        <span key={start} className="absolute inset-y-0 border-l" style={{ left: at(start) }} />
+      {starts
+        .filter(({ start }) => !strong.has(start) && isApart(start))
+        .map(({ start }) => (
+          <span
+            key={start}
+            className={cn("absolute inset-y-0 border-l", zoom !== "days" && "border-border/50")}
+            style={{ left: placeOf(start) }}
+          />
+        ))}
+      {[...strong].filter(isApart).map((day) => (
+        <span key={day} className="absolute inset-y-0 border-l" style={{ left: placeOf(day) }} />
       ))}
-      <span
-        className="absolute inset-y-0 -ml-px border-primary border-l"
-        style={{ left: at(today + 0.5) }}
-      />
     </div>
   );
 }

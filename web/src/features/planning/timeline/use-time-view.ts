@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import type { Span } from "./scale";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { todayWidth } from "./layout";
+import { openingDay, type Span, timeScale } from "./scale";
 
-/** The part of the days right of the names that lies before today when the view opens. */
-const before = 0.25;
 /** How long a smooth way to a place takes at most. */
 const travelTime = 600;
 
@@ -13,18 +20,25 @@ interface Options {
   range: Span;
   today: number;
   dayWidth: number;
+  weekStartsOn: number;
   onDayWidth: (width: number) => void;
   /** The width of the names, which lie over the days. */
   names: (box: number) => number;
 }
 
 /** Which days are in view. It keeps them in place while the zoom and the range change. */
-export function useTimeView({ range, today, dayWidth, onDayWidth, names }: Options) {
+export function useTimeView(options: Options) {
+  const { range, today, dayWidth, weekStartsOn, onDayWidth, names } = options;
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ left: 0, box: 0 });
-  const [from] = range;
   const covered = names(view.box);
   const width = Math.max(0, view.box - covered);
+  const wide = todayWidth(view.box);
+  const scale = useMemo(
+    () => timeScale(range, today, dayWidth, wide),
+    [range, today, dayWidth, wide],
+  );
+  const { placeOf, dayAt } = scale;
 
   /** A day and its distance from the left end of the days, which both stay together. */
   const held = useRef<{ day: number; at: number } | null>(null);
@@ -34,22 +48,23 @@ export function useTimeView({ range, today, dayWidth, onDayWidth, names }: Optio
   const place = useEffectEvent(() => {
     const box = scroller.current;
     if (!box) return;
-    const room = Math.max(0, box.clientWidth - names(box.clientWidth));
-    held.current ??= { day: today, at: Math.round(room * before) };
-    box.scrollLeft = (held.current.day - from) * dayWidth - held.current.at;
-    setView({ left: box.scrollLeft, box: box.clientWidth });
+    // How wide the days are depends on the box, so its size comes first.
+    if (view.box === 0) return setView({ left: 0, box: box.clientWidth });
+    held.current ??= { day: openingDay(scale, width, weekStartsOn), at: 0 };
+    box.scrollLeft = placeOf(held.current.day) - held.current.at;
+    setView((last) => ({ ...last, left: Math.round(box.scrollLeft) }));
   });
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each of the two moves all days
-  useLayoutEffect(() => place(), [dayWidth, from]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new scale moves all days
+  useLayoutEffect(() => place(), [scale, view.box === 0]);
 
   const onScroll = useCallback(() => {
     const box = scroller.current;
     if (!box) return;
     const left = Math.round(box.scrollLeft);
-    held.current = { day: from + box.scrollLeft / dayWidth, at: 0 };
+    held.current = { day: dayAt(box.scrollLeft), at: 0 };
     setView((last) => (last.left === left ? last : { ...last, left }));
-  }, [from, dayWidth]);
+  }, [dayAt]);
 
   useEffect(() => {
     const box = scroller.current;
@@ -65,9 +80,9 @@ export function useTimeView({ range, today, dayWidth, onDayWidth, names }: Optio
   const zoomTo = (next: number, at?: number) => {
     const box = scroller.current;
     if (!box) return onDayWidth(next);
-    const todayAt = (today + 0.5 - from) * dayWidth - box.scrollLeft;
+    const todayAt = placeOf(today + 0.5) - box.scrollLeft;
     const fixed = at ?? (todayAt >= 0 && todayAt <= width ? todayAt : width / 2);
-    held.current = { day: from + (box.scrollLeft + fixed) / dayWidth, at: fixed };
+    held.current = { day: dayAt(box.scrollLeft + fixed), at: fixed };
     target.current = null;
     onDayWidth(next);
   };
@@ -77,13 +92,14 @@ export function useTimeView({ range, today, dayWidth, onDayWidth, names }: Optio
     (day: number, at = 0) => {
       const box = scroller.current;
       if (!box) return;
-      target.current = { day: day - at / dayWidth, until: Date.now() + travelTime };
-      box.scrollTo({ left: (day - from) * dayWidth - at, behavior: smooth() });
+      const left = placeOf(day) - at;
+      target.current = { day: dayAt(left), until: Date.now() + travelTime };
+      box.scrollTo({ left, behavior: smooth() });
     },
-    [from, dayWidth],
+    [placeOf, dayAt],
   );
 
-  const first = from + view.left / dayWidth;
+  const first = dayAt(view.left);
   /** The day at the left end, or the one it will be in a moment. */
   const leftDay = () =>
     target.current && Date.now() < target.current.until ? target.current.day : first;
@@ -127,6 +143,7 @@ export function useTimeView({ range, today, dayWidth, onDayWidth, names }: Optio
 
   return {
     scroller,
+    scale,
     onScroll,
     /** Pixels between the first day of the range and the left end. */
     left: view.left,
@@ -135,10 +152,10 @@ export function useTimeView({ range, today, dayWidth, onDayWidth, names }: Optio
     names: covered,
     box: view.box,
     /** The days in view, the first and the last one often cut. */
-    days: [Math.floor(first), Math.ceil(first + width / dayWidth)] as Span,
+    days: [Math.floor(first), Math.ceil(dayAt(view.left + width))] as Span,
     leftDay,
     goTo,
-    goToToday: () => goTo(today, width * before),
+    goToToday: () => goTo(openingDay(scale, width, weekStartsOn)),
     zoomTo,
   };
 }

@@ -1,35 +1,45 @@
 import { persisted } from "@/lib/persisted";
 import { getLook } from "@/lib/theme";
-import type { Row } from "./rows";
+import type { TimeScale } from "./scale";
 
 // The measures of the timeline in pixels.
 
-export const headHeight = 48;
+/** A finger needs more room than a mouse. */
+const coarse = window.matchMedia("(pointer: coarse)").matches;
+
+/** The two lines of the scale. */
+export const headHeight = 52;
 /** The line of sprints and releases below the days. */
 export const plansHeight = 32;
-export const rowHeight = 32;
+export const epicHeight = coarse ? 44 : 36;
+export const rowHeight = coarse ? 44 : 32;
 export const introHeight = 168;
-export const barHeight = 22;
+/** Above and below the bars and numbers of a row, whose last pixel is its line. */
+export const barInset = coarse ? 8 : 4;
 /** So narrow a bar can still be seen and taken. */
 export const narrowestBar = 10;
+/** Today is wider than the other days, for what runs and waits now. */
+export const todayWidth = (box: number) => (box < 576 ? 112 : 164);
 
-export const heightOf = (row: Row) => (row.kind === "intro" ? introHeight : rowHeight);
+/** Where a bar or a number stands between the lines of two days: 2 px away from both. */
+export function barPlace({ placeOf }: Pick<TimeScale, "placeOf">, first: number, end: number) {
+  const left = placeOf(first) + 3;
+  return { left, right: Math.max(placeOf(end) - 2, left + narrowestBar) };
+}
 
-/** Only the first row can have another height. */
-export const topOf = (rows: Row[], index: number) =>
-  index * rowHeight + (index > 0 && rows[0]?.kind === "intro" ? introHeight - rowHeight : 0);
-
-/** The lane of the names, and that of the days beside it. */
+/** The lane of the names, and that of the days beside it. Its line at the right counts as padding. */
 export const nameCellClass =
-  "flex w-(--names) shrink-0 items-center gap-2 border-b pr-3 pl-(--gutter)";
+  "flex w-(--names) shrink-0 items-center gap-2 border-r border-b pr-[11px] pl-(--gutter)";
+/** The ground of an epic and of other headings. It hides the lines of the days. */
+export const headingGround = "bg-[color-mix(in_oklab,var(--muted)_45%,var(--background))]";
 export const laneClass = "relative flex min-w-0 flex-1 border-border/60 border-b";
 
-export const namesLimits = { min: 240, max: 760, standard: 520 };
+export const namesLimits = { min: 240, max: 760, standard: 440 };
 export const namesStore = persisted<number>("timeline-table", namesLimits.standard);
 
 /** The width of the names in a box: as chosen, but at most half of it, and less on a phone. */
 export function namesWidth(chosen: number, box: number): number {
-  if (box < 576) return Math.round(box * 0.4);
+  if (box < 576) return Math.round(box * 0.44);
   const wanted = Number.isFinite(chosen) ? chosen : namesLimits.standard;
   return Math.round(
     Math.min(Math.max(wanted, namesLimits.min), namesLimits.max, Math.floor(box / 2)),
@@ -42,7 +52,7 @@ const widths = new Map<string, number>();
 let measured = "";
 let font = "";
 
-/** How wide the title of a bar is, without asking the page to lay it out. */
+/** How wide a short text of 12 px is, without asking the page to lay it out. */
 export function titleWidth(text: string): number {
   const { font: chosen } = getLook();
   if (chosen !== measured) {

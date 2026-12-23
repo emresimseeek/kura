@@ -12,7 +12,8 @@ interface DayDrag {
   /** The box that scrolls, and how much of it the names cover. */
   scroller: HTMLElement;
   names: number;
-  dayWidth: number;
+  /** The day at a pixel from the first one, see TimeScale. */
+  dayAt: (pixel: number) => number;
   /** Called with 0 when it begins, then with each step. */
   onMove: (days: number) => void;
   onDrop: (days: number) => void;
@@ -35,11 +36,13 @@ function swallowClick() {
  */
 export function startDayDrag(event: ReactPointerEvent, options: DayDrag) {
   if (event.button !== 0 || !event.isPrimary) return;
-  const { scroller, names, dayWidth, onMove, onDrop, onCancel } = options;
+  const { scroller, names, dayAt, onMove, onDrop, onCancel } = options;
   const element = event.currentTarget as HTMLElement;
   const { pointerId, clientX: startX, clientY: startY } = event;
   const touch = event.pointerType === "touch";
-  const startLeft = scroller.scrollLeft;
+  const dayUnder = (clientX: number) =>
+    dayAt(clientX - scroller.getBoundingClientRect().left - names + scroller.scrollLeft);
+  const startDay = dayUnder(startX);
   const listening = new AbortController();
   const { signal } = listening;
   let x = startX;
@@ -58,7 +61,7 @@ export function startDayDrag(event: ReactPointerEvent, options: DayDrag) {
     if (active) onCancel();
   };
   const update = () => {
-    const next = Math.round((x - startX + scroller.scrollLeft - startLeft) / dayWidth);
+    const next = Math.round(dayUnder(x) - startDay);
     if (next === days) return;
     days = next;
     onMove(days);

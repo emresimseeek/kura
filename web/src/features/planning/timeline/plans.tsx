@@ -2,13 +2,12 @@ import type { Release, Sprint } from "@/api/types";
 import { cn } from "@/lib/utils";
 import { ReleaseMark, SprintMark } from "../calendar/day-cell";
 import { plansHeight, titleWidth } from "./layout";
-import { dayNumber } from "./scale";
+import { dayNumber, type TimeScale } from "./scale";
 
 interface PlansProps {
   sprints: Sprint[];
   releases: Release[];
-  from: number;
-  dayWidth: number;
+  scale: TimeScale;
 }
 
 /** What a mark is wide besides its name: icon, gap, room at the sides and border. */
@@ -17,13 +16,11 @@ const markRoom = 30;
 const leastName = 48;
 
 /** Sprints as a line below their name, and releases on their day, as in the calendar. */
-export function Plans({ sprints, releases, from, dayWidth }: PlansProps) {
+export function Plans({ sprints, releases, scale: { placeOf } }: PlansProps) {
   if (sprints.length === 0 && releases.length === 0) return null;
   const flags = releases
     .flatMap((release) =>
-      release.release_date
-        ? [{ release, at: (dayNumber(release.release_date) + 0.5 - from) * dayWidth }]
-        : [],
+      release.release_date ? [{ release, at: placeOf(dayNumber(release.release_date) + 0.5) }] : [],
     )
     .sort((a, b) => a.at - b.at)
     .map((flag, index, all) => {
@@ -33,11 +30,15 @@ export function Plans({ sprints, releases, from, dayWidth }: PlansProps) {
       return { ...flag, short, half: short ? 12 : half };
     });
   return (
-    <div className="relative isolate overflow-clip border-b" style={{ height: plansHeight }}>
+    <div
+      data-part="plans"
+      className="relative isolate overflow-clip border-b"
+      style={{ height: plansHeight }}
+    >
       {sprints.map((sprint) => {
         if (!sprint.start_date || !sprint.end_date) return null;
-        const left = (dayNumber(sprint.start_date) - from) * dayWidth;
-        const width = (dayNumber(sprint.end_date) + 1 - from) * dayWidth - left;
+        const left = placeOf(dayNumber(sprint.start_date));
+        const width = placeOf(dayNumber(sprint.end_date) + 1) - left;
         // The name ends before the first release of the sprint.
         const flag = flags.find(({ at, half }) => at + half > left && at - half < left + width);
         const room = Math.min(width, flag ? flag.at - flag.half - left : width) - 4;
@@ -78,7 +79,7 @@ export function Plans({ sprints, releases, from, dayWidth }: PlansProps) {
 }
 
 /** The day of each release, down through all rows. */
-export function ReleaseLines({ releases, from, dayWidth }: Omit<PlansProps, "sprints">) {
+export function ReleaseLines({ releases, scale }: Omit<PlansProps, "sprints">) {
   return releases.map(
     (release) =>
       release.release_date && (
@@ -86,7 +87,7 @@ export function ReleaseLines({ releases, from, dayWidth }: Omit<PlansProps, "spr
           key={release.id}
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 border-foreground/30 border-l border-dashed"
-          style={{ left: (dayNumber(release.release_date) + 0.5 - from) * dayWidth }}
+          style={{ left: scale.placeOf(dayNumber(release.release_date) + 0.5) }}
         />
       ),
   );

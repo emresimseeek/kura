@@ -14,9 +14,10 @@ import {
   hasFilters,
   IssueToolbar,
   openNewIssue,
+  useEpics,
   useIssueFilters,
 } from "@/features/issues";
-import { timelineDone, timelineQuery } from "@/features/issues/views";
+import { calendarQuery } from "@/features/issues/views";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { useToday } from "@/hooks/use-today";
 import { t } from "@/i18n";
@@ -25,8 +26,12 @@ import { type DateChange, DatesDialog } from "../dates-dialog";
 import { spanOf } from "../timeline/rows";
 import { dayNumber, spanText } from "../timeline/scale";
 import { TimelineView } from "../timeline/timeline-view";
+import { useWork } from "../use-work";
+import { workByEpic } from "../work";
 
 const showLinks = persisted("timeline-links", false);
+const showEveryRow = persisted("timeline-every-row", false);
+const showFinishedEpics = persisted("timeline-finished-epics", false);
 const none: Issue[] = [];
 const noSprints: Sprint[] = [];
 const noReleases: Release[] = [];
@@ -35,14 +40,30 @@ export default function TimelineRoute() {
   const workspace = useWorkspace();
   const project = useProject();
   const { filters, setFilters } = useIssueFilters();
-  const done = timelineDone.use();
+  const everyRow = showEveryRow.use();
+  const finishedEpics = showFinishedEpics.use();
   const links = showLinks.use();
   const { mutate } = useUpdateIssue();
   const today = useToday();
   const [editing, setEditing] = useState<Issue | null>(null);
   const [announcement, setAnnouncement] = useState("");
-  const query = useIssues(workspace.id, timelineQuery(project, filters, done));
+  const query = useIssues(workspace.id, calendarQuery(project, filters));
   const issues = query.data?.items ?? none;
+  const filtered = hasFilters(filters);
+
+  const epicQuery = useEpics(workspace.id, project);
+  const known = epicQuery.data?.items ?? none;
+  const epics = useMemo(() => {
+    const levels = new Map(project.types.map(({ id, level }) => [id, level]));
+    const own = issues.filter(({ type_id }) => levels.get(type_id) === "epic");
+    return [...new Map([...known, ...own].map((epic) => [epic.id, epic])).values()];
+  }, [project.types, known, issues]);
+  const works = useWork(project, issues);
+  const groups = useMemo(() => workByEpic(works, epics), [works, epics]);
+  const found = useMemo(
+    () => (filtered ? new Set(issues.map(({ id }) => id)) : null),
+    [filtered, issues],
+  );
 
   const sprintQuery = useSprints(project.sprints_enabled ? project.id : undefined);
   const releaseQuery = useReleases(project.id);
@@ -56,13 +77,13 @@ export default function TimelineRoute() {
   const save = useCallback(
     (change: DateChange) => {
       mutate(change);
-      const issue = issues.find((item) => item.id === change.id);
+      const issue = [...issues, ...epics].find((item) => item.id === change.id);
       const span = issue && spanOf({ ...issue, ...change });
       if (!span) return;
       const date = spanText(span, dayNumber(today));
       setAnnouncement(t("planning.calendar.moved", { key: issue.key, date }));
     },
-    [mutate, issues, today],
+    [mutate, issues, epics, today],
   );
 
   const toolbar = (lead: ReactNode) => (
@@ -75,9 +96,14 @@ export default function TimelineRoute() {
       display={
         <DisplayMenu quiet>
           <DisplaySwitch
-            label={t("issues.display.done")}
-            checked={done}
-            onChange={timelineDone.set}
+            label={t("planning.timeline.everyRow")}
+            checked={everyRow}
+            onChange={showEveryRow.set}
+          />
+          <DisplaySwitch
+            label={t("planning.timeline.finishedEpics")}
+            checked={finishedEpics}
+            onChange={showFinishedEpics.set}
           />
           <DisplaySwitch
             label={t("planning.timeline.links")}
@@ -99,12 +125,15 @@ export default function TimelineRoute() {
       <TimelineView
         key={project.id}
         project={project}
-        issues={issues}
+        groups={groups}
+        found={found}
         sprints={sprints}
         releases={releases}
         toolbar={toolbar}
-        waiting={query.isPending}
+        waiting={query.isPending || epicQuery.isLoading}
         plansWaiting={releaseQuery.isPending || (project.sprints_enabled && sprintQuery.isPending)}
+        everyRow={everyRow}
+        finishedEpics={finishedEpics}
         allLinks={links}
         onSave={save}
         onEdit={setEditing}
@@ -117,9 +146,11 @@ export default function TimelineRoute() {
             />
           ) : (
             <NoRows
-              filtered={hasFilters(filters)}
+              filtered={filtered}
               onClear={() => setFilters({})}
-              onShowDone={done ? undefined : () => timelineDone.set(true)}
+              onShowEpics={
+                epics.length > 0 && !finishedEpics ? () => showFinishedEpics.set(true) : undefined
+              }
               create={
                 canWriteProject(project)
                   ? () => void openNewIssue({ projectId: project.id })
@@ -137,13 +168,13 @@ export default function TimelineRoute() {
 function NoRows({
   filtered,
   onClear,
-  onShowDone,
+  onShowEpics,
   create,
 }: {
   filtered: boolean;
   onClear: () => void;
-  /** Without it finished issues are shown already. */
-  onShowDone?: () => void;
+  /** There are only finished ones, which are hidden. */
+  onShowEpics?: () => void;
   /** Without write access there is none. */
   create?: () => void;
 }) {
@@ -175,9 +206,9 @@ function NoRows({
               {t("issues.create.submit")}
             </Button>
           )}
-          {onShowDone && (
-            <Button variant="outline" onClick={onShowDone}>
-              {t("issues.display.done")}
+          {onShowEpics && (
+            <Button variant="outline" onClick={onShowEpics}>
+              {t("planning.timeline.finishedEpics")}
             </Button>
           )}
         </>

@@ -53,8 +53,6 @@ import {
   parentsQuery,
   plannedQuery,
   projectSorts,
-  timelineDone,
-  timelineQuery,
   waitingQuery,
 } from "@/features/issues/views";
 import { finishedQuery, nextRelease, releaseIssuesQuery } from "@/features/planning/release-data";
@@ -201,7 +199,7 @@ const views = {
   },
   timeline: (place) => {
     const { project } = place;
-    return lists(place, timelineQuery(project, filtersFor(place, project, []), timelineDone.get()));
+    return lists(place, calendarQuery(project, filtersFor(place, project, [])));
   },
   sprints: (place) => all(place, sprintsQuery(place.project.id)),
   releases: async (place) => {

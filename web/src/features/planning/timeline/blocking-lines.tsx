@@ -29,7 +29,7 @@ export function linePath(from: Point, to: Point): string {
     return `${start}V${to.y - round * down}q0 ${round * down} ${round} ${round * down}H${to.x}`;
   }
   // The other bar begins further left, so the line goes back between two rows.
-  const between = to.y - (rowHeight / 2) * down;
+  const between = to.y - Math.round(rowHeight / 2) * down;
   return [
     start,
     `V${between - round * down}q0 ${round * down} ${-round} ${round * down}`,

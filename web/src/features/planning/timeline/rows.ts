@@ -1,22 +1,37 @@
 import type { Issue, ProjectLink } from "@/api/types";
-import { groupBy } from "../group";
+import { daySpan } from "../calendar-model";
 import type { Mode } from "../timeline-model";
-import { dayNumber, type Span } from "./scale";
+import { compareWork, type EpicWork, hasRow, undatedWork, type Work, workNumbers } from "../work";
+import { dayNumber, dayText, type Period, placeAt, type Span, type Zoom } from "./scale";
+
+/** An epic, or all that is below none. Its lane has the numbers. */
+export interface EpicRow {
+  kind: "epic";
+  id: string;
+  /** Null for what is below none. */
+  epic: Issue | null;
+  /** All work below it, also what has a row of its own. */
+  works: Work[];
+  /** Whether there are rows below it that can be folded. */
+  parent: boolean;
+  open: boolean;
+}
 
 export interface IssueRow {
   kind: "issue";
   id: string;
   issue: Issue;
-  depth: number;
-  /** Whether there are rows below it that can be folded. */
-  parent: boolean;
-  open: boolean;
+  work: Work;
+  /** The dates it has, whatever its bar shows. */
   span: Span | null;
-  /** It has no dates of its own, so its span goes from the first to the last of its children. */
-  derived: boolean;
+  bar: BarKind | null;
 }
 
+/** What waits or runs has its bar where the present is, and all other work on its dates. */
+export type BarKind = "now" | "dates";
+
 export type Row =
+  | EpicRow
   | IssueRow
   /** Says how to begin, while no issue has a date. */
   | { kind: "intro"; id: "intro" }
@@ -25,105 +40,139 @@ export type Row =
 
 /** One date alone is one day. */
 export function spanOf(issue: Pick<Issue, "start_date" | "due_date">): Span | null {
-  const start = issue.start_date ?? issue.due_date;
-  const end = issue.due_date ?? issue.start_date;
-  if (!start || !end) return null;
-  const days = [dayNumber(start), dayNumber(end)] as const;
-  return days[0] <= days[1] ? days : [days[1], days[0]];
+  const span = daySpan(issue);
+  return span && [dayNumber(span[0]), dayNumber(span[1])];
+}
+
+function barOf({ group, since, span }: Work): BarKind | null {
+  if (group === "waiting" || since !== null) return "now";
+  if (span) return "dates";
+  return group === "running" ? "now" : null;
 }
 
 /**
- * The dates each issue had when it came on screen. Order and headings follow them, so that a row
- * stays where it is while its bar is moved or set.
+ * The work as it was before its dates were changed here. A row keeps its place and does not become a
+ * number under the hand that moves its bar.
  */
-export type SeenSpans = Map<string, Span | null>;
+export type HeldWork = ReadonlyMap<string, Work>;
 
-interface Node {
-  issue: Issue;
-  children: Node[];
-  span: Span | null;
-  /** The span its place comes from. */
-  seen: Span | null;
-  derived: boolean;
+export interface RowOptions {
+  groups: EpicWork[];
+  /** Names the row for what is below no epic. */
+  otherId: string;
+  held: HeldWork;
+  folded: ReadonlySet<string>;
+  /** Null until somebody folds or unfolds the issues without dates. */
+  undatedOpen: boolean | null;
+  /** Planned work has rows too. */
+  everyRow: boolean;
+  finishedEpics: boolean;
+  /** With a filter, what it found. Epics without any of it are left out. */
+  found: ReadonlySet<string> | null;
 }
 
-/** Those with dates by their first day, the others behind them in the order of the project. */
-function inOrder(nodes: Node[]): Node[] {
-  const first = (node: Node) => node.seen?.[0] ?? Number.POSITIVE_INFINITY;
-  // The difference of two that are infinite is not a number, and counts as equal.
-  return nodes.sort((a, b) => first(a) - first(b) || (b.seen?.[1] ?? 0) - (a.seen?.[1] ?? 0));
-}
+const isUndated = (work: Work) => undatedWork([work]).length > 0;
 
-/** From the first day of all to the last one. */
-function around(spans: (Span | null)[]): Span | null {
-  const known = spans.filter((span) => span !== null);
-  if (known.length === 0) return null;
-  return [Math.min(...known.map(([start]) => start)), Math.max(...known.map(([, end]) => end))];
-}
-
-function trees(issues: Issue[], seen: SeenSpans): Node[] {
-  const ids = new Set(issues.map((issue) => issue.id));
-  const below = groupBy(issues, (issue) =>
-    issue.parent_id && ids.has(issue.parent_id) ? issue.parent_id : "",
-  );
-  const build = (issue: Issue): Node => {
-    const children = inOrder((below.get(issue.id) ?? []).map(build));
-    const own = spanOf(issue);
-    const span = own ?? around(children.map((child) => child.span));
-    if (!seen.has(issue.id)) seen.set(issue.id, own);
-    return {
-      issue,
-      children,
-      span,
-      seen: seen.get(issue.id) ?? around(children.map((child) => child.seen)),
-      derived: own === null && span !== null,
-    };
+/** The epics in the order of the project, each with its rows below it, and at the end what has no date. */
+export function timelineRows(options: RowOptions): Row[] {
+  const { groups, otherId, held, folded, undatedOpen, everyRow, finishedEpics, found } = options;
+  /** The work that decides about the place. It is over when the issue itself goes on. */
+  const placed = (work: Work): Work => {
+    const before = held.get(work.issue.id);
+    return before && (before.group === work.group || !hasRow(work)) ? before : work;
   };
-  return inOrder((below.get("") ?? []).map(build));
+  /** What goes on over weeks comes last, because nothing about it is urgent. */
+  const inOrder = (works: Work[]) =>
+    works.sort((one, other) => {
+      const [a, b] = [placed(one), placed(other)];
+      return Number(a.long) - Number(b.long) || compareWork(a, b);
+    });
+  const rowOf = (work: Work): IssueRow => ({
+    kind: "issue",
+    id: work.issue.id,
+    issue: work.issue,
+    work,
+    span: spanOf(work.issue),
+    bar: barOf(work),
+  });
+  const isShown = ({ epic, works }: EpicWork) => {
+    // What has no date stands at the end anyway.
+    if (!epic) return works.some((work) => !isUndated(placed(work)));
+    if (found) return works.length > 0 || found.has(epic.id);
+    // Whatever is still open below a finished epic must not get lost with it.
+    return (
+      finishedEpics || epic.resolved_at === null || works.some(({ group }) => group !== "done")
+    );
+  };
+
+  const epics = groups.filter(isShown).flatMap(({ epic, works }): Row[] => {
+    const id = epic?.id ?? otherId;
+    const own = works.filter(
+      (work) =>
+        work.group !== "done" &&
+        !isUndated(placed(work)) &&
+        (everyRow || hasRow(work) || held.has(work.issue.id)),
+    );
+    const open = own.length > 0 && !folded.has(id);
+    const heading: EpicRow = { kind: "epic", id, epic, works, parent: own.length > 0, open };
+    return open ? [heading, ...inOrder(own).map(rowOf)] : [heading];
+  });
+
+  const all = groups.flatMap(({ works }) => works);
+  const undated = inOrder(all.filter((work) => isUndated(placed(work)))).map(rowOf);
+  if (undated.length === 0) return epics;
+  // Nothing has a date yet, so that is what there is to do.
+  const first = undated.length === all.length;
+  const intro: Row[] = first ? [{ kind: "intro", id: "intro" }] : [];
+  if (first && epics.length === 0) return [...intro, ...undated];
+  const open = undatedOpen ?? first;
+  const count = undated.filter(({ span }) => span === null).length;
+  return [
+    ...intro,
+    ...epics,
+    { kind: "undated", id: "undated", count, open },
+    ...(open ? undated : []),
+  ];
 }
 
-/**
- * Children come right below their parent. Issues without a date, and with none below them, stand
- * under a heading of their own at the end.
- */
-export function timelineRows(
-  issues: Issue[],
-  seen: SeenSpans,
-  folded: ReadonlySet<string>,
-  undatedOpen: boolean,
-): Row[] {
-  const walk = (nodes: Node[], depth: number): IssueRow[] =>
-    nodes.flatMap(({ issue, children, span, derived }) => {
-      const parent = children.length > 0;
-      const open = parent && !folded.has(issue.id);
-      const row: IssueRow = {
-        kind: "issue",
-        id: issue.id,
-        issue,
-        depth,
-        parent,
-        open,
-        span,
-        derived,
-      };
-      return open ? [row, ...walk(children, depth + 1)] : [row];
-    });
+/** The numbers of one day, week or month. */
+export interface Cell extends Period {
+  done: Work[];
+  planned: Work[];
+}
 
-  const all = trees(issues, seen);
-  const dated = all.filter((node) => node.seen !== null);
-  const undated = all.filter((node) => node.seen === null);
-  if (undated.length === 0) return walk(dated, 0);
-  if (dated.length === 0) return [{ kind: "intro", id: "intro" }, ...walk(undated, 0)];
-  return [
-    ...walk(dated, 0),
-    {
-      kind: "undated",
-      id: "undated",
-      count: undated.filter((node) => node.span === null).length,
-      open: undatedOpen,
-    },
-    ...(undatedOpen ? walk(undated, 0) : []),
-  ];
+/** The numbers in the lane of an epic, the earliest first. */
+export function cellsOf(works: Work[], zoom: Zoom, weekStartsOn: number): Cell[] {
+  const places = new Map<number, Period>();
+  const numbers = workNumbers(works, (day) => {
+    const place = placeAt(zoom, dayNumber(day), weekStartsOn);
+    places.set(place.start, place);
+    return place.start;
+  });
+  return [...numbers]
+    .map(([start, own]) => ({ ...(places.get(start) as Period), ...own }))
+    .sort((a, b) => a.start - b.start);
+}
+
+/** From the first to the last day that has something to show, for rangeOf. */
+export function daysOf(groups: EpicWork[]): Span[] {
+  let first: string | null = null;
+  let last: string | null = null;
+  const reach = (day: string | null | undefined) => {
+    if (!day) return;
+    if (first === null || day < first) first = day;
+    if (last === null || day > last) last = day;
+  };
+  for (const { epic, works } of groups) {
+    reach(epic?.due_date);
+    for (const { day, group, span } of works) {
+      reach(day);
+      if (group === "done") continue;
+      reach(span?.[0]);
+      reach(span?.[1]);
+    }
+  }
+  return first && last ? [[dayNumber(first), dayNumber(last)]] : [];
 }
 
 /** Where a bar is after moving it, or one of its ends. The ends never cross. */
@@ -131,6 +180,12 @@ export function shiftSpan([start, end]: Span, mode: Mode, by: number): Span {
   if (mode === "move") return [start + by, end + by];
   return mode === "start" ? [Math.min(start + by, end), end] : [start, Math.max(end + by, start)];
 }
+
+/** The dates for a span. */
+export const datesOf = ([start, end]: Span) => ({
+  start_date: dayText(start),
+  due_date: dayText(end),
+});
 
 /** The issues that block others, with what they block, while both have a row. */
 export function blockingPairs(

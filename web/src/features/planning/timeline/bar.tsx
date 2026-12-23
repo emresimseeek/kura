@@ -1,45 +1,66 @@
-import type { KeyboardEvent, PointerEvent } from "react";
-import type { Issue, Person, Status } from "@/api/types";
+import type { PointerEvent } from "react";
+import type { Person, Status } from "@/api/types";
+import { useMinute } from "@/components/relative-time";
 import { UserAvatar } from "@/components/user-avatar";
 import { openIssue } from "@/features/issues";
+import { formatElapsed } from "@/features/issues/duration";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { avatarOnStatus, statusSurface, statusTint } from "../status-surface";
+import { avatarOnStatus, statusSurface } from "../status-surface";
 import type { Mode } from "../timeline-model";
-import { barHeight, narrowestBar, rowHeight } from "./layout";
-import type { Span } from "./scale";
+import type { Work } from "../work";
+import { WorkTime, waitName, workTint } from "../work-parts";
+import { barInset, titleWidth } from "./layout";
 
-export interface BarProps {
-  issue: Issue;
-  status: Status | undefined;
-  span: Span;
-  /** In words, for screen readers. */
-  dates: string;
+interface BarPlace {
   /** Pixels from the first day of the timeline. */
   left: number;
   width: number;
+}
+
+export interface BarProps extends BarPlace {
+  work: Work;
+  status: Status | undefined;
+  /** In words, for screen readers. */
+  dates: string;
   /** How long it is. */
   days: number;
-  /** Who does it. */
-  person: Person | undefined;
   /** Its dates can be changed here. */
   movable: boolean;
-  /** It is open and its last day has passed. */
-  late: boolean;
   dragged: boolean;
   /** The text that explains the keys. */
   keysId: string;
   onGrab: (mode: Mode, event: PointerEvent) => void;
-  onShift: (mode: Mode, by: number) => void;
 }
+
+/** With the focus a bar comes out from behind the names, which are always in view themselves. */
+const barClass =
+  "absolute z-[2] scroll-ml-[calc(var(--names)+1rem)] select-none rounded-md text-left text-xs outline-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring";
+const surfaceClass =
+  "absolute inset-0 overflow-clip rounded-[5px] border border-[color-mix(in_oklab,var(--tone)_50%,var(--background))]";
+/** What a bar says stays in view while its beginning is not, 12 px beside the names. */
+const textClass =
+  "sticky left-[calc(var(--names)+0.375rem)] flex h-full w-fit max-w-full items-center";
+
+const inset = { top: barInset, bottom: barInset };
 
 /** The bar that a finger takes near one of its ends is resized, unless it is too short for that. */
 const fingerEnd = 20;
 
-export function Bar(props: BarProps) {
-  const { issue, status, dates, left, days, person, movable, late, dragged, keysId } = props;
-  const { onGrab, onShift } = props;
-  const width = Math.max(props.width, narrowestBar);
+/** The dates of an issue. Its ends can be pulled. */
+export function Bar({
+  work,
+  status,
+  dates,
+  left,
+  width,
+  days,
+  movable,
+  dragged,
+  keysId,
+  onGrab,
+}: BarProps) {
+  const { issue } = work;
   const done = issue.child_count > 0 ? (issue.child_done_count / issue.child_count) * 100 : 0;
 
   const onPointerDown = (event: PointerEvent) => {
@@ -50,40 +71,28 @@ export function Bar(props: BarProps) {
     else if (long && event.clientX > box.right - fingerEnd) onGrab("end", event);
     else onGrab("move", event);
   };
-  const onKeyDown = (event: KeyboardEvent) => {
-    const by = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
-    if (!by || !event.shiftKey) return;
-    event.preventDefault();
-    onShift(event.altKey ? "end" : event.ctrlKey ? "start" : "move", by);
-  };
 
   return (
     <button
       type="button"
       data-part="bar"
       onPointerDown={movable ? onPointerDown : undefined}
-      onKeyDown={movable ? onKeyDown : undefined}
       onClick={() => openIssue(issue.key)}
       aria-label={t("planning.timeline.bar", { key: issue.key, title: issue.title, dates })}
       aria-describedby={movable ? keysId : undefined}
       className={cn(
-        // With the focus it comes out from behind the names, which are always in view themselves.
-        "group/bar absolute z-[2] scroll-ml-[calc(var(--names)+1rem)] select-none rounded-md text-left text-xs outline-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-ring",
+        "group/bar",
+        barClass,
         movable && "cursor-grab",
         dragged && "z-[3] cursor-grabbing",
       )}
-      style={{
-        left,
-        width,
-        top: (rowHeight - barHeight) / 2,
-        height: barHeight,
-        ...statusTint(status),
-      }}
+      style={{ left, width, ...inset, ...workTint(work.group, status) }}
     >
       <span
         className={cn(
           statusSurface(issue),
-          "absolute inset-0 overflow-clip rounded-[5px] border border-[color-mix(in_oklab,var(--tone)_50%,var(--background))] transition-shadow",
+          surfaceClass,
+          "transition-shadow",
           dragged && "shadow-md",
         )}
       >
@@ -93,17 +102,14 @@ export function Bar(props: BarProps) {
             style={{ width: `${done}%` }}
           />
         )}
-        {late && <span className="absolute inset-y-0 right-0 w-1 bg-(--tag-red)" />}
-        <span className="sticky left-(--names) flex h-full w-fit max-w-full items-center gap-1.5 pr-1.5 pl-0.5">
-          {person && width >= 24 && (
-            <UserAvatar user={person} size="xs" decorative className={avatarOnStatus} />
-          )}
-          {width >= 84 && (
-            <span className="truncate tabular-nums first:pl-1.5">
+        {work.overdue && <span className="absolute inset-y-0 right-0 w-1 bg-(--tag-red)" />}
+        {width >= 84 && (
+          <span className={cn(textClass, "px-1.5")}>
+            <span className="truncate tabular-nums">
               {t("planning.timeline.days", { count: days })}
             </span>
-          )}
-        </span>
+          </span>
+        )}
       </span>
       {movable && (
         <>
@@ -111,6 +117,60 @@ export function Bar(props: BarProps) {
           <Handle side="end" outside={width < 28} dragged={dragged} onGrab={onGrab} />
         </>
       )}
+    </button>
+  );
+}
+
+/** What a time takes at most, in the language and font of the person. So all bars look alike. */
+const longestTime = () => titleWidth(formatElapsed((20 * 60 + 50) * 60, true));
+/** The sides of a bar, and a picture with the gap behind it. */
+const sides = 14;
+const pictureWidth = 24;
+
+/**
+ * What waits or runs, in the place of the present: who has it, and for how long. These are not its
+ * dates, so nothing can be pulled here.
+ */
+export function NowBar({
+  work,
+  status,
+  person,
+  left,
+  width,
+}: BarPlace & { work: Work; status: Status | undefined; person: Person | undefined }) {
+  // What fits changes with the time.
+  useMinute();
+  const { issue, group, since } = work;
+  const waits = group === "waiting";
+  const what = waits ? waitName(issue, status) : (status?.name ?? "");
+  const room = width - sides - (person ? pictureWidth : 0);
+  // The mark beside the title says already what it waits for, so the time comes first, and before
+  // the picture too.
+  const time = since === null ? "" : formatElapsed((Date.now() - since) / 1000, true);
+  const whole = waits && titleWidth(`${what}, ${time}`) <= room;
+  const hasTime = since !== null && longestTime() <= width - sides;
+  const hasPicture = !hasTime || longestTime() <= room;
+  const hasText = since === null ? waits || !person : hasTime;
+  return (
+    <button
+      type="button"
+      data-part="bar"
+      onClick={() => openIssue(issue.key)}
+      title={`${issue.key} ${issue.title}`}
+      className={barClass}
+      style={{ left, width, ...inset, ...workTint(group, status) }}
+    >
+      <span className="sr-only">{`${issue.key} ${issue.title}, `}</span>
+      <span className={cn(statusSurface(issue), surfaceClass)}>
+        <span className={cn(textClass, "gap-2 pr-1.5 pl-1")}>
+          {person && hasPicture && (
+            <UserAvatar user={person} size="xs" decorative className={avatarOnStatus} />
+          )}
+          <span className={cn("truncate tabular-nums first:pl-0.5", !hasText && "sr-only")}>
+            {since === null ? what : <WorkTime work={work} status={status} short bare={!whole} />}
+          </span>
+        </span>
+      </span>
     </button>
   );
 }

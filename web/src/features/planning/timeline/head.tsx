@@ -38,7 +38,7 @@ export function TimelineHead(props: TimelineHeadProps) {
         />
       }
       view={zoom}
-      views={zoomSteps.map((value) => ({ value, label: t(`planning.timeline.${value}`) }))}
+      views={zoomSteps.map((value) => ({ value, label: t(`planning.timeline.by.${value}`) }))}
       label={t("planning.timeline.zoom")}
       onView={(next) => onZoom(zooms[next])}
     />

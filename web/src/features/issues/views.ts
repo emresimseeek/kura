@@ -23,7 +23,6 @@ export const allGroup = persisted<string>("all-issues-group", "project");
 export const ownDone = persisted("my-issues-done", false);
 export const allSort = persisted<string>("all-issues-sort", "priority");
 export const allDone = persisted("all-issues-done", false);
-export const timelineDone = persisted("timeline-done", false);
 
 export const listGroupings = [
   "none",
@@ -112,20 +111,9 @@ export function plannedQuery(
   return { ...filters, project_id: project.id, sprint_id: open.map((sprint) => sprint.id) };
 }
 
+/** Calendar and timeline ask for the same, so that changing between them loads nothing. */
 export function calendarQuery(project: ProjectOf, filters: IssueFilters): IssueQuery {
   return { ...filters, project_id: project.id };
-}
-
-export function timelineQuery(
-  project: ProjectOf,
-  filters: IssueFilters,
-  done: boolean,
-): IssueQuery {
-  return {
-    ...filters,
-    project_id: project.id,
-    ...(!done && !filters.category && !filters.status_id && { category: ["!done"] }),
-  };
 }
 
 /** The issues of every project. */
