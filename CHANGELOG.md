@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-23
+
 ### Added
 
 - Sign-in with your own OpenID Connect server, beside Google and GitHub, with a name of your choice on the button. People link it in their
@@ -528,6 +530,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.8.0]: https://github.com/emresimseeek/kura/releases/tag/v1.8.0
 [1.7.0]: https://github.com/emresimseeek/kura/releases/tag/v1.7.0
 [1.6.0]: https://github.com/emresimseeek/kura/releases/tag/v1.6.0
 [1.5.0]: https://github.com/emresimseeek/kura/releases/tag/v1.5.0
