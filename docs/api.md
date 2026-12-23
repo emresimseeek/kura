@@ -78,7 +78,7 @@ session is over.
 | JSON request | 2 MiB as sent, otherwise 413 |
 | Options of a select field | 500 |
 | Import | A file of 64 MiB, 100,000 records, and 1,000 each of statuses, types, fields and standards; CSV 5,000 rows of 1,000 columns |
-| Import of Markdown | A ZIP of 256 MiB with 10,000 entries, 5,000 pages and 64 MiB of text; 1 GiB unpacked, each file up to `max_upload_bytes` |
+| Import of Markdown | A ZIP of 256 MiB with 10,000 entries, 5,000 pages, 16 MiB of text, also as it is written here, and 20,000 different issues and pages mentioned; 1 GiB unpacked, each file up to `max_upload_bytes` |
 | Issue templates | 50 in a project, with 50 issues below each; titles, descriptions and field values of all together 1,000,000 bytes |
 | Reminders to come | 200 for each person |
 | Handover note | 2,000 characters for each of its parts |
@@ -1643,11 +1643,13 @@ WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "dr
   folder `_archived/`, in a tree of their own: one whose parent is not archived is at its top.
   The comment of the ZIP is `kura-wiki 1`, and the entries stand in the order of the pages. What the name and the place of a file cannot say is in a
   block on top of its text, between two lines `---`, with only those of these that are needed: `title`, `icon`, `state: "draft"`, `parent` (the path of a page
-  in the other tree), `replaced_by` (a path too), `files` (the paths of those that the text does not use), and `confirmed` with `confirmed_by`, the day and the person, when
+  in the other tree), `replaced_by` (a path too), `files` (the paths of those that the text does not use), `file_names` (the exact names of files, by path, where the path cannot say them), and `confirmed` with `confirmed_by`, the day and the person, when
   the page is unchanged since. Every value is JSON, except the bare day. Links to what is not in the ZIP have their full address.
+  Names are in NFC. Links with the full address of a page or file in the ZIP become relative too, except those without words (`<…>`).
 - An import of Markdown makes a page of each `.md` and `.markdown` in a ZIP, all or none, and needs write access to the wiki. `parent_id` is the page
   below which they come, `new_page` the title of a page that is made to hold them. With `dry_run=true` the answer is the same, but nothing is
-  stored and every `page_id` is null. Send the file again to import it.
+  stored and every `page_id` is null. Send the file again to import it. `dry_run` is a boolean (`true`, `True`, `1`, `false` …); anything else is
+  422 `invalid`, and nothing is imported.
   - The pages in a folder are below the page with the name of the folder beside it (`Guides.md` and `Guides/`), otherwise below the `README.md` or `index.md` in it,
     otherwise below an empty page made for it. One folder around everything is taken off. The order is by name, `2` before `10`.
   - The title is `title` in the block on top, otherwise a heading of level 1 with which the text begins, which is then taken out of it, otherwise the name of the file. Of the
@@ -1656,7 +1658,7 @@ WikiImport = {pages: {path: string, parent: string|null, title, icon, state: "dr
     `.md` finds the page too. Code stays as it is. A link that leads nowhere stays too and is in `missing`. `[[Page]]` stays text and is counted in `wiki_links`.
   - Files are taken when a page uses them, and each page gets its own. SVG pictures are attached, but not shown. The rest is in `left_out` with the reason: `unused`; `hidden`, once for a
     folder with a dot in front; `too_large`, also a text above 500,000 bytes; `not_text`, not UTF-8; `name`, a path that leads out of the ZIP; `encoding`, a name that is not
-    UTF-8; `deep`, more than 20 levels or 2,500 bytes; `twice`; `link`; `encrypted`; `broken`.
+    UTF-8; `deep`, more than 20 levels, except in an export, or 2,500 bytes; `twice`; `link`; `encrypted`; `broken`.
   - In a ZIP with the comment of an export the order of the entries counts, headings stay where they are, and everything in the block counts. Only `confirmed` does not, because nobody
     confirmed the page here: it counts the pages that say so. Packed again without the comment it is a ZIP like any other.
   - `missing` and `left_out` name at most 1,000 each, and the counts are of all.

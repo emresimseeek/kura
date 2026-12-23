@@ -39,7 +39,7 @@ All notable changes are listed here. The format follows
 - An agent that makes an issue directly in progress or in review counts as having worked on it, so it cannot finish it itself where somebody else has to.
 - Moving an issue to another project is a change of its status in the history also when only one of the two statuses waits for a person.
 - The Markdown export of a wiki says which pages are drafts, archived or replaced by another one, and has their icons, exact titles and all
-  attached files, so an import brings them back.
+  attached files, so an import brings them back. Attached files keep their exact names, and links with the full address lead to the new pages.
 - Imports of JSON and CSV keep the upload in the data folder while they read it, no longer in the folder for temporary files, so they work with a
   read-only root filesystem.
 
