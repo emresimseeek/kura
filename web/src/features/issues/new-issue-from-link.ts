@@ -1,5 +1,7 @@
 import { limits } from "@/api/limits";
 import type { IssueTemplate, Label, LeftOut, Member, Project, ProjectDetail } from "@/api/types";
+import { parseMarkdown } from "@/components/editor/markdown/blocks";
+import { commentsIn } from "@/components/editor/markdown/syntax";
 import { t } from "@/i18n";
 import { fold } from "@/lib/text";
 import { priorities } from "./filter-values";
@@ -82,6 +84,21 @@ function isDay(text: string): boolean {
 
 const isWebAddress = (text: string) => /^https?:\/\/[^\s<>]+$/i.test(text) && URL.canParse(text);
 
+/** What the editor does not show of a text: its comments, and the words behind the language of code. */
+function hiddenIn(markdown: string) {
+  let comments = false;
+  const words: string[] = [];
+  const visit = (part: unknown) => {
+    if (typeof part !== "object" || !part) return;
+    const { type, text, meta } = part as { type?: string; text?: string; meta?: string };
+    if ((type === "raw" || type === "html") && !commentsIn(text ?? "").next().done) comments = true;
+    if (type === "code" && meta) words.push(meta);
+    Object.values(part).forEach(visit);
+  };
+  visit(parseMarkdown(markdown));
+  return { comments, words };
+}
+
 /**
  * What the form is filled with. Nothing here is trusted: what is unknown or not allowed is left out
  * and named, and nothing is created.
@@ -145,6 +162,10 @@ export function fillFromLink(link: NewIssueLink, place: LinkPlace): NewIssueOpti
   };
   const title = shorten((link.title ?? "").replace(/\s+/g, " "), limits.title, "titleCut");
   let description = shorten(link.description ?? "", limits.linkText, "descriptionCut");
+  // Whoever saves it has to see what a stranger wrote, and so does everybody who reads it later.
+  if (hiddenIn(description).comments) description = description.replaceAll("<!--", "&lt;!--");
+  const { words } = hiddenIn(description);
+  if (words.length > 0) notes.push(t("issues.link.unseen", { text: words.join(", ") }));
   if (link.link) {
     if (link.link.length > longestLink || !isWebAddress(link.link)) leave("link", link.link);
     // Many programs share a text that holds the address already.

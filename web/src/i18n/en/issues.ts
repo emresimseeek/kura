@@ -640,5 +640,6 @@ export const issues = {
   "leftOut.link": "link",
   "link.titleCut": "The title was cut after {count} characters.",
   "link.descriptionCut": "The description was cut after {count} characters.",
+  "link.unseen": "The description also holds text that is not shown: {text}",
   "filter.finished": "Finished",
 } as const;

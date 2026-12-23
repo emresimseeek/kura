@@ -597,5 +597,6 @@ export const issues: Translation<typeof english> = {
   "leftOut.link": "bağlantı",
   "link.titleCut": "Başlık {count} karakterden sonra kesildi.",
   "link.descriptionCut": "Açıklama {count} karakterden sonra kesildi.",
+  "link.unseen": "Açıklamada görünmeyen metin de var: {text}",
   "filter.finished": "Bitirilme",
 };
