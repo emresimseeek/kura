@@ -207,6 +207,21 @@ func TestPauseAndResume(t *testing.T) {
 	})
 }
 
+// The owner lets an agent work again while its issues are still being stopped one by one.
+func TestResumeWhilePausing(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "Bot")
+		is := e.issue("One", IssueInput{})
+		must(e.ClaimIssue(ctx, bot, is.ID, ClaimInput{}))(t)
+		must(e.setPaused(ctx, e.owner, bot.UserID, true))(t)
+		must(e.ResumeAgent(ctx, e.owner, bot.UserID, true))(t)
+		if n := must(e.stopAll(ctx, e.owner, bot.UserID))(t); n != 0 || e.state(is.ID) != agentWorking {
+			t.Errorf("%d issues were stopped after that, the agent is %s", n, e.state(is.ID))
+		}
+	})
+}
+
 // A stop that could not be sent yet must not reach a session that began after it.
 func TestLateStop(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {

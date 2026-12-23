@@ -99,10 +99,24 @@ func (s *Service) PauseAgent(ctx context.Context, a Actor, id string) (AgentPaus
 		return out, err
 	}
 	// From here on nothing new comes along, so each issue can have a transaction of its own.
+	out.Issues, err = s.stopAll(ctx, a, id)
+	return out, err
+}
+
+// stopAll stops an agent on each open issue that it has, as long as it is paused, and
+// counts them.
+func (s *Service) stopAll(ctx context.Context, a Actor, id string) (n int, err error) {
 	working := filter{}
 	working.add("i.assignee_id = ? AND i.resolved_at IS NULL AND COALESCE(i.agent_state, '') NOT IN ('needs_approval', 'stopped')", id)
-	out.Issues, err = s.eachMatching(ctx, working, func(q *store.Q, p Project, is *Issue) error { return s.stopWork(ctx, q, a, p, is, false) })
-	return out, err
+	_, err = s.eachMatching(ctx, working, func(q *store.Q, p Project, is *Issue) error {
+		// Its owner can have let it work again meanwhile.
+		if paused, err := isPaused(ctx, q, id); err != nil || !paused {
+			return err
+		}
+		q.AfterCommit(func() { n++ })
+		return s.stopWork(ctx, q, a, p, is, false)
+	})
+	return n, err
 }
 
 // ResumeAgent lets an agent work again, and with startIssues also starts it on the
