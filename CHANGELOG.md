@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-23
+
 ### Added
 
 - Each heading of a wiki page has a link of its own, which a button beside it copies. It opens the page at that
@@ -480,6 +482,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[1.7.0]: https://github.com/emresimseeek/kura/releases/tag/v1.7.0
 [1.6.0]: https://github.com/emresimseeek/kura/releases/tag/v1.6.0
 [1.5.0]: https://github.com/emresimseeek/kura/releases/tag/v1.5.0
 [1.4.0]: https://github.com/emresimseeek/kura/releases/tag/v1.4.0
