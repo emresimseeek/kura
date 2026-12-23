@@ -525,6 +525,7 @@ export const planning = {
     other: "{count} finished since {date}.",
   },
   "flow.usual": "Usual time from start to done: {time}.",
+  "flow.usualMoment": "Usual time from start to done: less than a minute.",
   "flow.due": "Finished by the due date: {kept} of {total}.",
   "flow.perWeek": "Finished and created per week",
   "flow.usualPerWeek": "Usual time per week",

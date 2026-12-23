@@ -491,6 +491,7 @@ export const planning: Translation<typeof english> = {
     other: "{date} tarihinden beri {count} issue bitti.",
   },
   "flow.usual": "Başlangıçtan bitişe olağan süre: {time}.",
+  "flow.usualMoment": "Başlangıçtan bitişe olağan süre: bir dakikadan kısa.",
   "flow.due": "Bitiş tarihine yetişen: {total} issue'dan {kept}.",
   "flow.perWeek": "Haftalık biten ve açılan",
   "flow.usualPerWeek": "Haftalık olağan süre",

@@ -6,7 +6,7 @@ import { formatElapsed } from "@/features/issues/duration";
 import { t } from "@/i18n";
 import { formatDay } from "@/lib/format";
 import { Chart } from "./charts";
-import { flowWeeks, unitOf } from "./flow";
+import { flowWeeks, unitOf, usualText } from "./flow";
 import {
   chartsClass,
   waitBarClass,
@@ -100,9 +100,7 @@ function Facts({ flow }: { flow: Flow }) {
           whole
             ? t("planning.flow.finished", { count: finished })
             : t("planning.flow.finishedSince", { count: finished, date: formatDay(flow.from) }),
-          seconds === null
-            ? t("planning.flow.tooFew")
-            : t("planning.flow.usual", { time: formatElapsed(seconds) }),
+          seconds === null ? t("planning.flow.tooFew") : usualText(seconds),
           due.total > 0 && t("planning.flow.due", due),
         ]
           .filter(Boolean)
