@@ -39,7 +39,7 @@ CLI ──────┘             ▲              │
 | `internal/github/githubtest` | A GitHub for tests, with releases, pull requests, limits and faults |
 | `internal/webhook` | Signs and delivers webhooks, refusing internal addresses |
 | `internal/mailer` | Plain-text mail over SMTP |
-| `internal/refs` | Finds issue, person and page references, headings and their sections in Markdown |
+| `internal/refs` | Finds issue, person and page references, links, comments, headings and their sections in Markdown |
 | `internal/recurrence` | Next date of rules such as `2w` or `1m` |
 | `internal/ics` | Calendar feeds |
 | `web/` | The React app |

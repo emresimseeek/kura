@@ -28,6 +28,7 @@ func TestParse(t *testing.T) {
 		{"unclosed backticks", "NOVA-2\n```\nNOVA-1\n\nNOVA-3", keys("NOVA-2")},
 		{"unclosed tildes", "~~~\n[P](/p/1)", Refs{}},
 		{"quoted and listed fence", "> ```\n> NOVA-1\n> ```\n- ```\n  NOVA-3\n  ```\nNOVA-2", keys("NOVA-2")},
+		{"fence without an end in a list", "- ```\n  NOVA-1\n\n  NOVA-3\nNOVA-2", keys("NOVA-2")},
 		{"inline code", "`NOVA-1` ``a ` NOVA-3`` ```NOVA-4``` `[@A](/u/1)` NOVA-2", keys("NOVA-2")},
 		{"multiline span", "`a\nNOVA-1` NOVA-2", keys("NOVA-2")},
 		{"unmatched backtick", "a ` NOVA-1\n\nNOVA-2 ` \\` NOVA-3 `", keys("NOVA-1", "NOVA-2", "NOVA-3")},

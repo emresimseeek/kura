@@ -1,0 +1,22 @@
+[
+  { "name": "none", "markdown": "[a] (b) [c] ![d] \\[e](f) [g]\\(h) https://example.com", "links": [] },
+  { "name": "kinds", "markdown": "[a](b) ![c](d \"e\") <https://f.example/g>\n\n[h]: i 'j'", "links": ["words | [a](b) | a | b", "picture | ![c](d \"e\") | c | d", "brackets | <https://f.example/g> |  | https://f.example/g", "definition | [h]: i 'j' | h | i"] },
+  { "name": "brackets around the target", "markdown": "[a](<b c.md> (d)) [e]( <f>\n) [g](<h\ni>)\n\n[j]: <k l>", "links": ["words | [a](<b c.md> (d)) | a | b c.md", "words | [e]( <f>\n) | e | f", "definition | [j]: <k l> | j | k l"] },
+  { "name": "brackets in the target", "markdown": "[p](q(r ) [a](b(c)d) [e](f\\)g) [h](i(j) [k](l m) [n]()", "links": ["words | [a](b(c)d) | a | b(c)d", "words | [e](f\\)g) | e | f\\)g", "words | [n]() | n | "] },
+  { "name": "brackets in the words", "markdown": "[a [b] c](d) [e\\]f](g) [[h](i)](j) ]k](l)", "links": ["words | [a [b] c](d) | a [b] c | d", "words | [e\\]f](g) | e\\]f | g", "words | [h](i) | h | i"] },
+  { "name": "a picture in a link", "markdown": "[![a](b) c](d) ![e [f](g)](h)", "links": ["words | [![a](b) c](d) | ![a](b) c | d", "picture | ![a](b) | a | b", "picture | ![e [f](g)](h) | e [f](g) | h", "words | [f](g) | f | g"] },
+  { "name": "code", "markdown": "`[a](b)` [`c`](d) [e`](f)`\n\n    [g](h)\n\n```\n[i](j)\n[k]: l\n```\n\n> ~~~\n> <m:n>\n\n[o](p)", "links": ["words | [`c`](d) | `c` | d", "words | [o](p) | o | p"] },
+  { "name": "code in a list ends with the item", "markdown": "- ```\n  [a](b)\n\n  [c](d)\n[e](f)\n\n1. g\n\n   ```\n   [h](i)\n  [j](k)", "links": ["words | [e](f) | e | f", "words | [j](k) | j | k"] },
+  { "name": "lists, quotes and tables", "markdown": "- [a](b)\n  1. [c]: d\n\n> [e]: f\n> [g](h)\n\n| [i](j) | ![k](l) |\n|---|---|\n\n# [m](n)", "links": ["words | [a](b) | a | b", "definition | [c]: d | c | d", "definition | [e]: f | e | f", "words | [g](h) | g | h", "words | [i](j) | i | j", "picture | ![k](l) | k | l", "words | [m](n) | m | n"] },
+  { "name": "definitions only begin a paragraph", "markdown": "text\n[a]: b\n\n[c]: d\n[e]: f\ng\n[h]: i\n\n[^j]: k\n\n[l]: m n", "links": ["definition | [c]: d | c | d", "definition | [e]: f | e | f"] },
+  { "name": "other letters", "markdown": "ğü🚀 [ş](İ.md) é", "links": ["words | [ş](İ.md) | ş | İ.md"] },
+  { "name": "Windows lines", "markdown": "[a]: b\r\n\r\n[c](d)\r\n", "links": ["definition | [a]: b | a | b", "words | [c](d) | c | d"] },
+
+  { "name": "comments", "markdown": "a <!-- b\nc --> d <!----><!--> e\n\n<!-- f\n\n```\ng --> h\ni", "comments": ["<!-- b\nc -->", "<!---->", "<!-- f\n\n```\ng -->"] },
+  { "name": "comments and code", "markdown": "`<!-- a -->` \\<!-- b --> <!-- ` c -->`\n\n```\n<!-- d -->\n```\n\n    <!-- e -->\n\n<!-- ` -->\n<!-- f -->`", "comments": ["<!-- ` c -->", "<!-- ` -->", "<!-- f -->"] },
+  { "name": "comments in lists and quotes", "markdown": "- a\n\n    <!-- b -->\n- <!-- c\n\n  d --> e\n\n> <!-- f\n> g -->\n> <!-- h\n\n<!-- i -->", "comments": ["<!-- b -->", "<!-- c\n\n  d -->", "<!-- f\n> g -->", "<!-- h\n", "<!-- i -->"] },
+  { "name": "comments after code in a list", "markdown": "- ```\n  <!-- a -->\n\n<!-- b -->", "comments": ["<!-- b -->"] },
+  { "name": "comments in HTML", "markdown": "<div>`<!-- a -->`\n<!-- b --></div>\n\n<pre>\n<!-- c\n\nd --></pre> <!-- e -->\n\n`<!-- f -->`", "comments": ["<!-- a -->", "<!-- b -->", "<!-- c\n\nd -->", "<!-- e -->"] },
+  { "name": "a comment without an end", "markdown": "a <!-- b\n\nc\n<!-- d\n\n```\ne <!-- f\n```\n\ng", "comments": ["<!-- d\n\n```\ne <!-- f\n```\n\ng"] },
+  { "name": "links in comments", "markdown": "<!-- [a](b) -->", "links": ["words | [a](b) | a | b"], "comments": ["<!-- [a](b) -->"] }
+]

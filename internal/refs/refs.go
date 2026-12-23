@@ -105,7 +105,7 @@ func wordRune(r rune) bool {
 // stripCode replaces code blocks and code spans with blanks and resolves
 // backslash escapes.
 func stripCode(md string) string {
-	return eachBlock(md, func(string) string { return "\n" }, stripSpans)
+	return eachBlock(md, func(string) string { return "\n" }, stripSpans, nil)
 }
 
 // spanRe finds the signs that stand for a code span.
@@ -129,25 +129,40 @@ func OutsideCode(md string, fn func(text string) string) string {
 			}
 			return sign
 		})
-	})
+	}, nil)
 }
 
 // eachBlock puts a text together again from what code makes of each line of a code block and
 // text of everything between them. Indented text after a list is taken as part of the list.
-func eachBlock(md string, code, text func(string) string) string {
-	var out, para strings.Builder
+// With html the blocks of HTML are not part of the text, but go there. The three are called in
+// the order of the text, and what they get is together all of it.
+func eachBlock(md string, code, text, html func(string) string) string {
+	var out, para, raw strings.Builder
 	flush := func() {
-		out.WriteString(text(para.String()))
-		para.Reset()
+		if para.Len() > 0 {
+			out.WriteString(text(para.String()))
+			para.Reset()
+		}
+		if raw.Len() > 0 {
+			out.WriteString(html(raw.String()))
+			raw.Reset()
+		}
 	}
 	fence := ""     // the opening run while inside a fenced block
-	quoted := false // the open fence is inside a block quote
+	column := 0     // where the list item begins that the open fence is in
+	inTag := false  // inside a block of HTML
+	quoted := false // the open fence or HTML is inside a block quote
 	fresh := true   // no paragraph is open, so indented text is code
 	inList := false
+	item := 0              // where the text of the last list item begins
+	var tag *regexp.Regexp // ends the open HTML. Without it a blank line does
 	for line := range strings.Lines(md) {
 		body := line[len(quoteRe.FindString(line)):]
 		if fence != "" && quoted && len(body) == len(line) {
 			fence = "" // the quote ended, and its code block with it
+		}
+		if width, rest := indentation(line); fence != "" && !quoted && width < column && strings.TrimSpace(rest) != "" {
+			fence = "" // so did the list item
 		}
 		if fence != "" {
 			if !quoted {
@@ -160,6 +175,18 @@ func eachBlock(md string, code, text func(string) string) string {
 			continue
 		}
 		blank := strings.TrimSpace(body) == ""
+		if inTag && (quoted && len(body) == len(line) || tag == nil && blank) {
+			inTag = false
+			flush()
+		}
+		if inTag {
+			raw.WriteString(line)
+			if tag != nil && tag.MatchString(line) {
+				inTag = false
+				flush()
+			}
+			continue
+		}
 		if fresh && !inList && !blank && indented.MatchString(body) {
 			out.WriteString(code(line))
 			continue
@@ -167,14 +194,29 @@ func eachBlock(md string, code, text func(string) string) string {
 		marker := listRe.FindString(body)
 		if run, rest := fenceRun(body[len(marker):]); run != "" && (run[0] == '~' || !strings.Contains(rest, "`")) {
 			flush()
-			fence, quoted, fresh = run, len(body) < len(line), true
+			fence, quoted, fresh, column = run, len(body) < len(line), true, len(marker)
+			if marker == "" && inList {
+				width, _ := indentation(body)
+				column = min(item, width)
+			}
 			out.WriteString(code(line))
 			continue
 		}
 		if marker != "" {
-			inList = true
+			inList, item = true, len(marker)
 		} else if fresh && !blank && body[0] != ' ' && body[0] != '\t' {
 			inList = false
+		}
+		if rest := strings.TrimLeft(body[len(marker):], " \t"); html != nil && !blank && rest != "" {
+			if end, ok := htmlBlock(strings.TrimRight(rest, "\r\n"), !fresh && marker == ""); ok {
+				flush()
+				raw.WriteString(line)
+				quoted, fresh = len(body) < len(line), true
+				if inTag, tag = end == nil || !end.MatchString(rest), end; !inTag {
+					flush()
+				}
+				continue
+			}
 		}
 		// Code spans never cross a paragraph, heading or list item.
 		if blockStart.MatchString(body) {
@@ -241,42 +283,62 @@ func stripSpans(s string) string {
 // eachSpan calls found for the code spans of a text, a backtick run closed by a run of equal
 // length. An escaped backtick opens none.
 func eachSpan(s string, found func(from, to int)) {
-	run := func(i int) int {
-		n := 0
-		for i+n < len(s) && s[i+n] == '`' {
-			n++
-		}
-		return n
-	}
-	// The last run of each length tells at once that a run is never closed.
-	last := map[int]int{}
-	for i := 0; i < len(s); i++ {
-		if n := run(i); n > 0 {
-			last[n] = i
-			i += n
-		}
-	}
+	spans := newSpans(s)
 	for i := 0; i < len(s); {
 		switch {
-		case s[i] == '\\' && i+1 < len(s) && strings.IndexByte(punctuation, s[i+1]) >= 0:
+		case escaped(s, i):
 			i += 2
 		case s[i] == '`':
-			n, from := run(i), i
-			i += n
-			if last[n] <= from {
-				continue
+			from, closed := i, false
+			if i, closed = spans.end(i); closed {
+				found(from, i)
 			}
-			for m := 0; m != n; {
-				i += m
-				i += strings.IndexByte(s[i:], '`')
-				m = run(i)
-			}
-			i += n
-			found(from, i)
 		default:
 			i++
 		}
 	}
+}
+
+// codeSpans finds the ends of the code spans of a text.
+type codeSpans struct {
+	text string
+	// last is the last run of each length. It tells at once that a run is never closed.
+	last map[int]int
+}
+
+func newSpans(s string) codeSpans {
+	c := codeSpans{s, map[int]int{}}
+	for i := 0; i < len(s); i++ {
+		if n := c.run(i); n > 0 {
+			c.last[n] = i
+			i += n
+		}
+	}
+	return c
+}
+
+func (c codeSpans) run(i int) int {
+	n := 0
+	for i+n < len(c.text) && c.text[i+n] == '`' {
+		n++
+	}
+	return n
+}
+
+// end returns where the code span ends that begins with the run at i, or where the run
+// ends when nothing closes it.
+func (c codeSpans) end(i int) (end int, closed bool) {
+	n, from := c.run(i), i
+	i += n
+	if c.last[n] <= from {
+		return i, false
+	}
+	for m := 0; m != n; {
+		i += m
+		i += strings.IndexByte(c.text[i:], '`')
+		m = c.run(i)
+	}
+	return i + n, true
 }
 
 const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
