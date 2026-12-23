@@ -175,6 +175,12 @@ func (ep endpoint) String() string { return ep.method + " " + ep.path }
 // the place of a session, and a page that of an error. git_test.go has them.
 func (ep endpoint) forGitHub() bool { return strings.HasPrefix(ep.path, "/git/github/") }
 
+// ownReminder tells whether it sets or removes a reminder of the caller. Like watching, that
+// is for everybody who can read, and nobody else sees it.
+func (ep endpoint) ownReminder() bool {
+	return slices.Contains([]string{"PUT /issues/{issue}/reminder", "DELETE /issues/{issue}/reminder", "PUT /pages/{id}/reminder", "DELETE /pages/{id}/reminder"}, ep.String())
+}
+
 func (w *world) endpoints() []endpoint {
 	doc := w.API.OpenAPI()
 	var out []endpoint
@@ -359,7 +365,7 @@ func TestEveryEndpointRefuses(t *testing.T) {
 		w.unchanged("a viewer", func() {
 			together(all, func(ep endpoint) {
 				if ep.method == "GET" || !strings.Contains(ep.path, "{") || strings.HasPrefix(ep.path, "/auth/") || strings.HasPrefix(ep.path, "/me/") ||
-					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() {
+					strings.HasSuffix(ep.path, "/watch") || strings.HasSuffix(ep.path, "/pin") || strings.HasSuffix(ep.path, "/visit") || ep.ownReminder() || strings.HasPrefix(ep.path, "/invitations/{token}") || ep.path == "/workspaces/{id}/filters" || ep.forGitHub() {
 					return
 				}
 				if status, body := w.call(ep, w.session("Vera")); status != 403 && status != 404 {
