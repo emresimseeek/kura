@@ -102,10 +102,6 @@ func (t *toolset) asking() {
 			if err != nil {
 				return nil, err
 			}
-			people, err := c.people(ctx, p.WorkspaceID)
-			if err != nil {
-				return nil, err
-			}
 			if in.Withdraw {
 				if in.Question != "" || in.Plan != "" {
 					return nil, refuse("Take back what is open first, then ask the new one in a second call")
@@ -120,6 +116,10 @@ func (t *toolset) asking() {
 				if x.Kind == kindPlan {
 					return asked{Plan: &plan{State: x.State}}, nil
 				}
+				people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy))
+				if err != nil {
+					return nil, err
+				}
 				return asked{Question: questionView(people, x)}, nil
 			}
 			x, err := c.s.AskQuestion(ctx, c.a, d.ID, service.QuestionInput{Body: in.Question, Explanation: in.Explanation, Options: in.Options, Plan: in.Plan})
@@ -129,6 +129,10 @@ func (t *toolset) asking() {
 			if x.Kind == kindPlan {
 				// The agent knows what it wrote.
 				return asked{Plan: &plan{State: "waiting", At: at(x.CreatedAt)}, Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until plan has the state approved or sent_back, with what to change in answer, or until it is gone because the task was taken back. Do not begin before that. The task stays yours; you can take another one meanwhile."}, nil
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, deref(x.AskedBy), deref(x.AnsweredBy))
+			if err != nil {
+				return nil, err
 			}
 			return asked{Question: questionView(people, x), Next: "Nobody wakes you: Kura cannot reach this session. Look again later with get_task until question has the state answered, or closed when the task was taken back or finished. Until then do what does not depend on it, or take another task. This one stays yours. Leave a handover if you stop before the answer comes."}, nil
 		})

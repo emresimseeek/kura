@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,14 +16,15 @@ type call struct {
 	s *service.Service
 	a service.Actor
 
-	spacesList []service.Workspace
-	byWS       map[string][]service.Project
-	names      map[string]map[string]string
-	labelList  map[string][]service.Label
-	sprintList map[string][]service.Sprint
-	shipList   map[string][]service.Release
-	repoList   map[string][]service.ProjectRepo
-	full       map[string]service.ProjectDetail
+	spacesList   []service.Workspace
+	byWS         map[string][]service.Project
+	names        map[string]map[string]string
+	checkedNames map[string]map[string]bool
+	labelList    map[string][]service.Label
+	sprintList   map[string][]service.Sprint
+	shipList     map[string][]service.Release
+	repoList     map[string][]service.ProjectRepo
+	full         map[string]service.ProjectDetail
 }
 
 func refuse(message string) error {
@@ -187,24 +189,41 @@ func (c *call) fullProject(ctx context.Context, id string) (service.ProjectDetai
 	return out, nil
 }
 
-// people maps user IDs to names, former members included.
-func (c *call) people(ctx context.Context, workspaceID string) (map[string]string, error) {
-	if out, ok := c.names[workspaceID]; ok {
-		return out, nil
+// peopleFor maps the given user IDs to names the caller may see, former members included.
+func (c *call) peopleFor(ctx context.Context, workspaceID string, ids ...string) (map[string]string, error) {
+	seen := c.checkedNames[workspaceID]
+	var missing []string
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		if seen == nil {
+			if c.checkedNames == nil {
+				c.checkedNames = map[string]map[string]bool{}
+			}
+			seen = map[string]bool{}
+			c.checkedNames[workspaceID] = seen
+		}
+		seen[id] = true
+		missing = append(missing, id)
 	}
-	list, err := c.s.People(ctx, c.a, workspaceID)
-	if err != nil {
-		return nil, err
+	if len(missing) > 0 {
+		found, err := c.s.PeopleNames(ctx, c.a, workspaceID, missing)
+		if err != nil {
+			for _, id := range missing {
+				delete(seen, id)
+			}
+			return nil, err
+		}
+		if c.names == nil {
+			c.names = map[string]map[string]string{}
+		}
+		if c.names[workspaceID] == nil {
+			c.names[workspaceID] = map[string]string{}
+		}
+		maps.Copy(c.names[workspaceID], found)
 	}
-	out := make(map[string]string, len(list))
-	for _, p := range list {
-		out[p.ID] = p.Name
-	}
-	if c.names == nil {
-		c.names = map[string]map[string]string{}
-	}
-	c.names[workspaceID] = out
-	return out, nil
+	return c.names[workspaceID], nil
 }
 
 // person turns a name, email address, ID or "me" into a user ID. "none" and

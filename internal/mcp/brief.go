@@ -60,25 +60,26 @@ func (c *call) include(ctx context.Context, d service.IssueDetail, workspaceID s
 			return refuse("include can have " + strings.Join(includable, ", "))
 		}
 	}
-	people, err := c.people(ctx, workspaceID)
-	if err != nil {
-		return err
-	}
+	var handovers []service.Handover
+	var singleHandover *service.Handover
+	var comments []service.Comment
+	var personIDs []string
+	var err error
 	if slices.Contains(wanted, "handovers") {
 		out.HandoverAt = ""
 		if d.HandoverCount > 0 {
-			list, err := c.s.Handovers(ctx, c.a, d.ID)
+			handovers, err = c.s.Handovers(ctx, c.a, d.ID)
 			if err != nil {
 				return err
 			}
-			for _, h := range list {
-				out.Handovers = append(out.Handovers, handoverView(people, h))
+			for _, h := range handovers {
+				personIDs = append(personIDs, deref(h.AuthorID))
 			}
 		}
 	} else if h := d.Handover; h != nil && slices.Contains(wanted, "handover") {
 		out.HandoverAt = ""
-		hv := handoverView(people, *h)
-		out.Handover = &hv
+		singleHandover = h
+		personIDs = append(personIDs, deref(h.AuthorID))
 	}
 	if slices.Contains(wanted, "comments") {
 		list, err := c.s.Comments(ctx, c.a, d.ID, "")
@@ -87,9 +88,27 @@ func (c *call) include(ctx context.Context, d service.IssueDetail, workspaceID s
 		}
 		for _, m := range list {
 			if m.Body != "" {
-				out.Comments = append(out.Comments, commentView(people, m))
+				comments = append(comments, m)
+				personIDs = append(personIDs, deref(m.AuthorID))
 			}
 		}
+	}
+	var people map[string]string
+	if len(personIDs) > 0 {
+		people, err = c.peopleFor(ctx, workspaceID, personIDs...)
+		if err != nil {
+			return err
+		}
+	}
+	for _, h := range handovers {
+		out.Handovers = append(out.Handovers, handoverView(people, h))
+	}
+	if singleHandover != nil {
+		hv := handoverView(people, *singleHandover)
+		out.Handover = &hv
+	}
+	for _, m := range comments {
+		out.Comments = append(out.Comments, commentView(people, m))
 	}
 	if slices.Contains(wanted, "code") {
 		if out.Code, err = c.taskCode(ctx, d); err != nil {

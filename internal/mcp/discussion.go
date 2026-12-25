@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/emresimseeek/kura/internal/service"
 )
 
@@ -59,7 +61,11 @@ func (c *call) comments(ctx context.Context, workspaceID, issueID, pageID string
 	if err != nil {
 		return nil, err
 	}
-	people, err := c.people(ctx, workspaceID)
+	ids := make([]string, 0, len(list.Items))
+	for _, m := range list.Items {
+		ids = append(ids, deref(m.AuthorID))
+	}
+	people, err := c.peopleFor(ctx, workspaceID, ids...)
 	if err != nil {
 		return nil, err
 	}
@@ -103,12 +109,37 @@ type activity struct {
 
 // valueNames maps the IDs that history entries can hold to names. Sprints and
 // releases are only looked up for one project.
-func (c *call) valueNames(ctx context.Context, workspaceID string, projects ...service.Project) (map[string]string, error) {
-	people, err := c.people(ctx, workspaceID)
+func (c *call) valueNames(ctx context.Context, workspaceID string, events []service.Event, projects ...service.Project) (map[string]string, error) {
+	ids := make([]string, 0, len(events))
+	for _, e := range events {
+		if e.ActorID != nil {
+			ids = append(ids, *e.ActorID)
+		}
+		customField := strings.HasPrefix(e.Field, "field:")
+		userField := e.Field == "assignee_id" || e.Field == "reporter_id" || e.Field == "members" || e.Field == "sprints_auto_by" || strings.HasPrefix(e.Kind, "agent.")
+		if !userField && !customField {
+			continue
+		}
+		for _, v := range []*string{e.OldValue, e.NewValue} {
+			for part := range strings.SplitSeq(deref(v), ",") {
+				if part == "" {
+					continue
+				}
+				if customField && uuid.Validate(part) != nil {
+					continue
+				}
+				ids = append(ids, part)
+			}
+		}
+	}
+	people, err := c.peopleFor(ctx, workspaceID, ids...)
 	if err != nil {
 		return nil, err
 	}
 	out := maps.Clone(people)
+	if out == nil {
+		out = map[string]string{}
+	}
 	for _, p := range projects {
 		for _, s := range p.Statuses {
 			out[s.ID] = s.Name
@@ -204,7 +235,7 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 		if err != nil {
 			return nil, err
 		}
-		names, err := c.valueNames(ctx, sp.WorkspaceID)
+		names, err := c.valueNames(ctx, sp.WorkspaceID, events)
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +271,11 @@ func (c *call) feed(ctx context.Context, workspace, project, pageID, before stri
 	if err != nil {
 		return nil, err
 	}
-	names, err := c.valueNames(ctx, workspaceID, projects...)
+	events := make([]service.Event, len(entries))
+	for i, e := range entries {
+		events[i] = e.Event
+	}
+	names, err := c.valueNames(ctx, workspaceID, events, projects...)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +358,7 @@ func (t *toolset) discussion() {
 			if err != nil {
 				return nil, err
 			}
-			names, err := c.valueNames(ctx, p.WorkspaceID, p)
+			names, err := c.valueNames(ctx, p.WorkspaceID, events, p)
 			if err != nil {
 				return nil, err
 			}
@@ -439,7 +474,11 @@ func (t *toolset) discussion() {
 			if err != nil {
 				return nil, err
 			}
-			people, err := c.people(ctx, p.WorkspaceID)
+			ids := make([]string, 0, len(entries))
+			for _, e := range entries {
+				ids = append(ids, deref(e.UserID))
+			}
+			people, err := c.peopleFor(ctx, p.WorkspaceID, ids...)
 			if err != nil {
 				return nil, err
 			}
@@ -565,9 +604,18 @@ func (t *toolset) discussion() {
 				ReplacedBy *replacement  `json:"replaced_by,omitempty"`
 				Passage    string        `json:"passage,omitempty"`
 			}
-			people, err := c.people(ctx, workspaceID)
-			if err != nil {
-				return nil, err
+			var confirmerIDs []string
+			for _, h := range list.Items {
+				if h.Confirmed != nil {
+					confirmerIDs = append(confirmerIDs, deref(h.Confirmed.By))
+				}
+			}
+			var people map[string]string
+			if len(confirmerIDs) > 0 {
+				people, err = c.peopleFor(ctx, workspaceID, confirmerIDs...)
+				if err != nil {
+					return nil, err
+				}
 			}
 			out := []hit{}
 			for _, h := range list.Items {

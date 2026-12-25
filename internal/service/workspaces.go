@@ -424,6 +424,26 @@ func (s *Service) colleagues(ctx context.Context, q *store.Q, a Actor, workspace
 	return out, err
 }
 
+var personSources = []struct {
+	project, col, query string
+	// shared sources also cover the wiki of the workspace.
+	shared bool
+}{
+	{"i.project_id", "i.assignee_id", `SELECT DISTINCT i.assignee_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.assignee_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+	{"i.project_id", "i.reporter_id", `SELECT DISTINCT i.reporter_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.reporter_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+	{"i.project_id", "c.author_id", `SELECT DISTINCT c.author_id FROM comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
+		WHERE c.author_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+	{"sp.project_id", "c.author_id", `SELECT DISTINCT c.author_id FROM comments c JOIN pages pg ON pg.id = c.page_id JOIN spaces sp ON sp.id = pg.space_id
+		WHERE c.author_id IS NOT NULL AND sp.workspace_id = ? AND `, true},
+	{"i.project_id", "t.user_id", `SELECT DISTINCT t.user_id FROM time_entries t JOIN issues i ON i.id = t.issue_id JOIN projects p ON p.id = i.project_id
+		WHERE t.user_id IS NOT NULL AND p.workspace_id = ? AND `, false},
+	{"f.project_id", `REPLACE(v.value, '"', '')`, `SELECT DISTINCT REPLACE(v.value, '"', '') FROM custom_field_values v JOIN custom_fields f ON f.id = v.field_id
+		JOIN projects p ON p.id = f.project_id WHERE f.type = 'user' AND p.workspace_id = ? AND `, false},
+	{"sp.project_id", "pr.author_id", `SELECT DISTINCT pr.author_id FROM page_revisions pr JOIN pages pg ON pg.id = pr.page_id JOIN spaces sp ON sp.id = pg.space_id
+		WHERE pr.author_id IS NOT NULL AND sp.workspace_id = ? AND `, true},
+	{"e.project_id", "e.actor_id", `SELECT DISTINCT e.actor_id FROM events e WHERE e.actor_id IS NOT NULL AND e.workspace_id = ? AND `, true},
+}
+
 // People lists the members and everyone else whose name appears in what the
 // caller can read, so that former members can be shown too.
 func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Person, error) {
@@ -448,25 +468,7 @@ func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Pe
 	if err != nil {
 		return nil, err
 	}
-	for _, from := range []struct {
-		project, query string
-		// shared sources also cover the wiki of the workspace.
-		shared bool
-	}{
-		{"e.project_id", `SELECT DISTINCT e.actor_id FROM events e WHERE e.actor_id IS NOT NULL AND e.workspace_id = ? AND `, true},
-		{"i.project_id", `SELECT DISTINCT i.reporter_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.reporter_id IS NOT NULL AND p.workspace_id = ? AND `, false},
-		{"i.project_id", `SELECT DISTINCT i.assignee_id FROM issues i JOIN projects p ON p.id = i.project_id WHERE i.assignee_id IS NOT NULL AND p.workspace_id = ? AND `, false},
-		{"i.project_id", `SELECT DISTINCT c.author_id FROM comments c JOIN issues i ON i.id = c.issue_id JOIN projects p ON p.id = i.project_id
-			WHERE c.author_id IS NOT NULL AND p.workspace_id = ? AND `, false},
-		{"i.project_id", `SELECT DISTINCT t.user_id FROM time_entries t JOIN issues i ON i.id = t.issue_id JOIN projects p ON p.id = i.project_id
-			WHERE t.user_id IS NOT NULL AND p.workspace_id = ? AND `, false},
-		{"f.project_id", `SELECT DISTINCT REPLACE(v.value, '"', '') FROM custom_field_values v JOIN custom_fields f ON f.id = v.field_id
-			JOIN projects p ON p.id = f.project_id WHERE f.type = 'user' AND p.workspace_id = ? AND `, false},
-		{"sp.project_id", `SELECT DISTINCT c.author_id FROM comments c JOIN pages pg ON pg.id = c.page_id JOIN spaces sp ON sp.id = pg.space_id
-			WHERE c.author_id IS NOT NULL AND sp.workspace_id = ? AND `, true},
-		{"sp.project_id", `SELECT DISTINCT pr.author_id FROM page_revisions pr JOIN pages pg ON pg.id = pr.page_id JOIN spaces sp ON sp.id = pg.space_id
-			WHERE pr.author_id IS NOT NULL AND sp.workspace_id = ? AND `, true},
-	} {
+	for _, from := range personSources {
 		var f filter
 		f.in(from.project, visible)
 		where := f.String()
@@ -494,6 +496,103 @@ func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Pe
 	out := make([]Person, len(rows))
 	for i, r := range rows {
 		out[i] = Person(r)
+	}
+	return out, nil
+}
+
+// PeopleNames returns the names for the requested user IDs that the caller may
+// see in the workspace, applying the same rules as People.
+func (s *Service) PeopleNames(ctx context.Context, a Actor, workspaceID string, userIDs []string) (map[string]string, error) {
+	q := s.DB.Q()
+	if _, err := s.workspaceRole(ctx, q, a, workspaceID, canRead); err != nil {
+		return nil, err
+	}
+	remaining := map[string]bool{}
+	for _, id := range userIDs {
+		if id != "" {
+			remaining[id] = true
+		}
+	}
+	out := map[string]string{}
+	if len(remaining) == 0 {
+		return out, nil
+	}
+	limited, err := s.limitedIn(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	visible, err := s.visibleProjects(ctx, q, a, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	allowed := map[string]bool{}
+	move := func(found map[string]bool) {
+		for id := range found {
+			allowed[id] = true
+			delete(remaining, id)
+		}
+	}
+	if limited {
+		if remaining[a.UserID] {
+			allowed[a.UserID] = true
+			delete(remaining, a.UserID)
+		}
+		if len(remaining) > 0 && len(visible) > 0 {
+			var pf, uf filter
+			pf.in("p.id", visible)
+			uf.in("wm.user_id", slices.Sorted(maps.Keys(remaining)))
+			args := append(slices.Clone(pf.args), uf.args...)
+			found, err := userSet(ctx, q, `SELECT DISTINCT wm.user_id FROM projects p JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+				WHERE `+pf.String()+` AND `+uf.String()+` AND `+levelSQL+` > 0`, args...)
+			if err != nil {
+				return nil, err
+			}
+			move(found)
+		}
+	} else {
+		var uf filter
+		uf.in("user_id", slices.Sorted(maps.Keys(remaining)))
+		found, err := userSet(ctx, q, `SELECT user_id FROM workspace_members WHERE workspace_id = ? AND `+uf.String(), append([]any{workspaceID}, uf.args...)...)
+		if err != nil {
+			return nil, err
+		}
+		move(found)
+	}
+	for _, from := range personSources {
+		if len(remaining) == 0 {
+			break
+		}
+		if len(visible) == 0 && !(from.shared && !limited) {
+			continue
+		}
+		var pf, uf filter
+		pf.in(from.project, visible)
+		where := pf.String()
+		if from.shared && !limited {
+			where = "(" + where + " OR " + from.project + " IS NULL)"
+		}
+		uf.in(from.col, slices.Sorted(maps.Keys(remaining)))
+		args := append(append([]any{workspaceID}, pf.args...), uf.args...)
+		found, err := userSet(ctx, q, from.query+where+` AND `+uf.String(), args...)
+		if err != nil {
+			return nil, err
+		}
+		move(found)
+	}
+	if len(allowed) == 0 {
+		return out, nil
+	}
+	var rows []struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	var f filter
+	f.in("id", slices.Sorted(maps.Keys(allowed)))
+	if err := q.Select(ctx, &rows, `SELECT id, name FROM users WHERE `+f.String(), f.args...); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Name
 	}
 	return out, nil
 }
