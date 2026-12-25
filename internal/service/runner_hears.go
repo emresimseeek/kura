@@ -27,6 +27,7 @@ const (
 	waitCauseDayLimit       = "day_limit"
 	waitCauseMonthLimit     = "month_limit"
 	waitCauseRunnerGone     = "runner_gone"
+	waitCauseRunnerDeleted  = "runner_deleted"
 )
 
 var programLimitBackoff = []time.Duration{
@@ -634,6 +635,8 @@ func jobNeedPresentation(program, runnerName, state, reason, waitCause, detail s
 			return "waiting", firstNonEmpty(detail, "Commit blocked by secret guard"), "Remove the secret or allow the path in project settings, then retry"
 		case waitCause == waitCauseRepo:
 			return "waiting", firstNonEmpty(detail, "Choose which repository to use for this issue"), "Choose a repository on the issue (or set no repository)"
+		case waitCause == waitCauseRunnerDeleted:
+			return "waiting", firstNonEmpty(detail, "The runner was deleted"), "Assign another runner to this agent"
 		case oneOf(reason, "ci", "conflict") || strings.Contains(detail, "automatic attempts"):
 			return "waiting", firstNonEmpty(detail, "Automatic pull request attempts were used up"), "Look at the pull request"
 		default:

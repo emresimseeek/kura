@@ -125,6 +125,30 @@ func TestErrorSourcesDedupeReopenAndLimits(t *testing.T) {
 	})
 }
 
+func TestWrongErrorTokensDoNotBlockValidToken(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+		e.clock = func() time.Time { return now }
+
+		created := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		const ip = "192.0.2.88"
+		for i := range 100 {
+			tok := fmt.Sprintf("kura_err_wrong_%024d", i)
+			_, err := e.ReceiveError(ctx, tok, ip, []byte(`{"title":"spam"}`))
+			if i < maxBadErrorPerMinute {
+				e.refused(err, "unauthenticated")
+			} else {
+				e.refused(err, "rate_limited")
+			}
+		}
+		got := must(e.ReceiveError(ctx, created.Token, ip, []byte(`{"title":"real error"}`)))(t)
+		if got.Status != "created" {
+			t.Fatalf("expected valid token accepted after wrong tokens, got %+v", got)
+		}
+	})
+}
+
 func TestParseErrorPayloadFormats(t *testing.T) {
 	// Title cut at 300 runes and body capped at 64 KB.
 	longTitle := strings.Repeat("a", 350)

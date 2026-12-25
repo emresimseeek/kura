@@ -490,7 +490,9 @@ func TestRunnerDeletionsAccessAndMerge(t *testing.T) {
 		f.runner, f.token = paired.Runner, paired.Token
 		f.ra = must(e.RunnerActor(ctx, f.token, ""))(t)
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, MaxMinutes: 60, Enabled: true}))(t)
-		must(e.RetryJob(ctx, e.owner, jID))(t)
+		if j := must(e.Job(ctx, e.owner, jID))(t); j.State != jobQueued || j.WaitCause != "" {
+			t.Fatalf("expected runner_deleted job requeued on setup runner assignment, got %+v", j)
+		}
 		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsRun: ptr(false)}))(t)
 		if j := must(e.Job(ctx, e.owner, jID))(t); j.State != jobCanceled {
 			t.Fatalf("expected canceled when agents_run turned off, got %s", j.State)

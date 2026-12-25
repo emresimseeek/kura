@@ -96,6 +96,7 @@ type Worker struct {
 	waitDelay         time.Duration
 	sizeFn            func(context.Context, string) int64
 	statfsFn          func(path string) (freeBytes, totalBytes uint64, err error)
+	afterRegisterTmp  func(key string)
 }
 
 type activeRun struct {
@@ -771,14 +772,12 @@ func (w *Worker) handleRun(parentCtx context.Context, conn net.Conn, req buildpr
 		return
 	}
 
-	tmpName, err := mkdirTempRoot(tmpRoot, "run-")
+	tmpName, tmpKey, err := w.mkdirRegisteredTemp(tmpRoot, req.ProjectID, "run-")
 	if err != nil {
 		failMsg(err)
 		return
 	}
 	runTmpDir := filepath.Join(projDir, "tmp", tmpName)
-	tmpKey := projectTmpKey(req.ProjectID, tmpName)
-	w.registerActiveTmp(tmpKey)
 	defer func() {
 		_ = removeTreeNoFollow(context.Background(), tmpRoot, tmpName, true)
 		w.unregisterActiveTmp(tmpKey)
@@ -1220,15 +1219,19 @@ type snapEntry struct {
 }
 
 func (w *Worker) listNonIgnoredPaths(ctx context.Context, buildDir string) ([]string, error) {
-	tmpGit, err := os.MkdirTemp(w.tmpDir, "kura-git-*")
+	tmpRoot, err := os.OpenRoot(w.tmpDir)
 	if err != nil {
 		return nil, err
 	}
-	tmpName := filepath.Base(tmpGit)
-	w.registerActiveTmp(tmpName)
+	defer tmpRoot.Close()
+	tmpName, tmpKey, err := w.mkdirRegisteredTemp(tmpRoot, "", "kura-git-")
+	if err != nil {
+		return nil, err
+	}
+	tmpGit := filepath.Join(w.tmpDir, tmpName)
 	defer func() {
-		_ = os.RemoveAll(tmpGit)
-		w.unregisterActiveTmp(tmpName)
+		_ = removeTreeNoFollow(context.Background(), tmpRoot, tmpName, true)
+		w.unregisterActiveTmp(tmpKey)
 	}()
 
 	gitEnv := []string{
@@ -1530,20 +1533,39 @@ func openSubdirRoot(parent *os.Root, name string, create bool) (*os.Root, error)
 	return parent.OpenRoot(name)
 }
 
-func mkdirTempRoot(root *os.Root, prefix string) (string, error) {
+func (w *Worker) mkdirRegisteredTemp(root *os.Root, projectID, prefix string) (string, string, error) {
 	var b [8]byte
 	for range 32 {
 		if _, err := rand.Read(b[:]); err != nil {
-			return "", err
+			return "", "", err
 		}
 		name := prefix + hex.EncodeToString(b[:])
+		key := name
+		if projectID != "" {
+			key = projectTmpKey(projectID, name)
+		}
+		w.mu.Lock()
+		if w.activeTmp[key] {
+			w.mu.Unlock()
+			continue
+		}
+		w.activeTmp[key] = true
+		hook := w.afterRegisterTmp
+		w.mu.Unlock()
+		if hook != nil {
+			hook(key)
+		}
 		if err := root.Mkdir(name, 0o700); err == nil {
-			return name, nil
-		} else if !errors.Is(err, os.ErrExist) {
-			return "", err
+			return name, key, nil
+		} else if errors.Is(err, os.ErrExist) {
+			w.unregisterActiveTmp(key)
+			continue
+		} else {
+			w.unregisterActiveTmp(key)
+			return "", "", err
 		}
 	}
-	return "", errors.New("could not create unique temp directory")
+	return "", "", errors.New("could not create unique temp directory")
 }
 
 func createTempRoot(root *os.Root, dirRel, prefix string) (string, *os.File, error) {

@@ -997,3 +997,50 @@ func TestResetWorktree(t *testing.T) {
 		t.Fatalf("expected clean second reset, got changed=%v files=%v err=%v", res2.Changed, res2.Files, err)
 	}
 }
+
+func TestCheckUnpushedAtUnknownRemoteAndBase(t *testing.T) {
+	const tok = "tok-unknown"
+	srv := newGitHTTPServer(t, tok)
+	srv.createRepo(t, "acme/unknown", "main")
+
+	m := newTestManager(t)
+	ctx := context.Background()
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/unknown",
+		CloneURL:      srv.url("acme/unknown"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-9",
+		IssueKey:      "KUR-9",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "local.txt"), []byte("work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	com, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName:      "acme/unknown",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-9",
+		IssueKey:      "KUR-9",
+		Message:       "KUR-9 local commit",
+		AuthorName:    "Bot",
+		AuthorEmail:   "bot@example.test",
+	})
+	if err != nil || !com.Committed {
+		t.Fatalf("CommitTurn: %+v err=%v", com, err)
+	}
+
+	unpushed, reason, err := m.CheckUnpushedAt(ctx, "acme/unknown", "KUR-9", "KUR-9", "kura/kur-9", "main", "", "", nil)
+	if !unpushed && err == nil {
+		t.Fatalf("expected unpushed=true or error when remoteOID and baseOID are both empty, got clean (reason=%q)", reason)
+	}
+	removed, _, _, err := m.RemoveWorktree(ctx, "acme/unknown", "KUR-9", "kura/kur-9", "main", "", "")
+	if removed && err == nil {
+		t.Fatal("RemoveWorktree must keep worktree when remoteOID and baseOID are both empty")
+	}
+	if _, err := os.Stat(prep.WorktreeDir); err != nil {
+		t.Fatalf("expected worktree kept on disk, err=%v", err)
+	}
+}
