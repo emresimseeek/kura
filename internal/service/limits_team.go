@@ -1362,15 +1362,16 @@ func subIssueSummary(ctx context.Context, q *store.Q, parentID string) (string, 
 // Project talks (KUR-130)
 
 type ProjectTalk struct {
-	ID        string    `db:"id" json:"id"`
-	ProjectID string    `db:"project_id" json:"project_id"`
-	AgentID   string    `db:"agent_id" json:"agent_id"`
-	AgentKind string    `db:"agent_kind" json:"-"`
-	AgentName string    `db:"agent_name" json:"agent_name"`
-	OwnerName *string   `db:"owner_name" json:"-"`
-	CreatedAt int64     `db:"created_at" json:"created_at"`
-	UpdatedAt int64     `db:"updated_at" json:"updated_at"`
-	Job       *AgentJob `db:"-" json:"job"`
+	ID         string       `db:"id" json:"id"`
+	ProjectID  string       `db:"project_id" json:"project_id"`
+	AgentID    string       `db:"agent_id" json:"agent_id"`
+	AgentKind  string       `db:"agent_kind" json:"-"`
+	AgentName  string       `db:"agent_name" json:"agent_name"`
+	OwnerName  *string      `db:"owner_name" json:"-"`
+	CreatedAt  int64        `db:"created_at" json:"created_at"`
+	UpdatedAt  int64        `db:"updated_at" json:"updated_at"`
+	Job        *AgentJob    `db:"-" json:"job"`
+	WaitingFor []TalkWaiter `db:"-" json:"waiting_for"`
 }
 
 const projectTalkSelect = `SELECT t.id, t.project_id, t.agent_id, u.kind AS agent_kind, u.name AS agent_name,
@@ -1382,7 +1383,14 @@ const projectTalkSelect = `SELECT t.id, t.project_id, t.agent_id, u.kind AS agen
 type TalkMessage struct {
 	ID          string  `db:"id" json:"id"`
 	JobID       string  `db:"job_id" json:"job_id"`
+	Kind        string  `db:"kind" json:"kind" enum:"message,answer,agent_answer,no_answer"`
 	AuthorID    *string `db:"author_id" json:"author_id"`
+	AgentID     *string `db:"-" json:"agent_id,omitempty"`
+	AgentName   string  `db:"-" json:"agent_name,omitempty"`
+	IssueID     *string `db:"-" json:"issue_id,omitempty"`
+	IssueKey    string  `db:"-" json:"issue_key,omitempty"`
+	Reason      string  `db:"-" json:"reason,omitempty" enum:",paused,no_runner,runner_away,job_ended,timeout"`
+	Late        bool    `db:"-" json:"late,omitempty"`
 	Body        string  `db:"body" json:"body"`
 	CreatedAt   int64   `db:"created_at" json:"created_at"`
 	DeliveredAt *int64  `db:"delivered_at" json:"delivered_at"`
@@ -1450,6 +1458,14 @@ func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) (
 		return nil, err
 	}
 	now := s.clock().UnixMilli()
+	talkIDs := make([]string, len(out))
+	for i := range out {
+		talkIDs[i] = out[i].ID
+	}
+	waitersByTalk, err := loadTalkWaitersMap(ctx, q, talkIDs)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].AgentName = PersonName(out[i].AgentKind, out[i].AgentName, out[i].OwnerName)
 		j, err := latestTalkJob(ctx, q, out[i].ID, now)
@@ -1457,6 +1473,7 @@ func (s *Service) ProjectTalks(ctx context.Context, a Actor, projectID string) (
 			return nil, err
 		}
 		out[i].Job = j
+		out[i].WaitingFor = orEmpty(waitersByTalk[out[i].ID])
 	}
 	return out, nil
 }
@@ -1479,6 +1496,10 @@ func (s *Service) ProjectTalk(ctx context.Context, a Actor, projectID, agentID s
 		return ProjectTalk{}, err
 	}
 	t.Job, err = latestTalkJob(ctx, q, t.ID, s.clock().UnixMilli())
+	if err != nil {
+		return ProjectTalk{}, err
+	}
+	t.WaitingFor, err = loadTalkWaiters(ctx, q, t.ID)
 	return t, err
 }
 
@@ -1666,7 +1687,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 			}
 		} else {
 			err := q.Get(ctx, &anchorAt, `SELECT inp.created_at FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
-				WHERE inp.id = ? AND j.talk_id = ? AND inp.kind IN ('message', ?)`, before, t.ID, inputKindTalkAnswer)
+				WHERE inp.id = ? AND j.talk_id = ? AND inp.kind IN ('message', ?, ?, ?)`, before, t.ID, inputKindTalkAnswer, inputKindTalkAgentAnswer, inputKindTalkNoAnswer)
 			if err == nil {
 				hasAnchor = true
 			} else if !store.NotFound(err) {
@@ -1676,7 +1697,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 	}
 
 	f := filter{}
-	f.add("j.talk_id = ? AND inp.kind IN ('message', ?)", t.ID, inputKindTalkAnswer)
+	f.add("j.talk_id = ? AND inp.kind IN ('message', ?, ?, ?)", t.ID, inputKindTalkAnswer, inputKindTalkAgentAnswer, inputKindTalkNoAnswer)
 	if before != "" {
 		if hasAnchor {
 			f.add("(inp.created_at < ? OR (inp.created_at = ? AND inp.id < ?))", anchorAt, anchorAt, anchorID)
@@ -1684,12 +1705,86 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 			f.add("inp.id < ?", before)
 		}
 	}
-	out := []TalkMessage{}
-	err = q.Select(ctx, &out, `SELECT inp.id, inp.job_id, inp.author_id, inp.body, inp.created_at, inp.delivered_at
-		FROM agent_job_inputs inp JOIN agent_jobs j ON j.id = inp.job_id
+	var rows []struct {
+		TalkMessage
+		AuthorKind      string  `db:"author_kind"`
+		AuthorName      string  `db:"author_name"`
+		AuthorOwnerName *string `db:"author_owner_name"`
+		MetaRaw         string  `db:"meta"`
+	}
+	err = q.Select(ctx, &rows, `SELECT inp.id, inp.job_id, inp.kind, inp.author_id, inp.body, inp.created_at, inp.delivered_at,
+		COALESCE(u.kind, '') AS author_kind, COALESCE(u.name, '') AS author_name,
+		CASE WHEN u.kind = 'agent' THEN ow.name END AS author_owner_name, inp.meta
+		FROM agent_job_inputs inp
+		JOIN agent_jobs j ON j.id = inp.job_id
+		LEFT JOIN users u ON u.id = inp.author_id
+		LEFT JOIN users m ON m.id = u.program_of
+		LEFT JOIN users ow ON u.kind = 'agent' AND ow.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE `+f.String()+` ORDER BY inp.created_at DESC, inp.id DESC LIMIT ?`, append(f.args, limit)...)
 	if err != nil {
 		return nil, err
+	}
+	issueIDs := []string{}
+	for _, r := range rows {
+		if oneOf(r.Kind, inputKindTalkAgentAnswer, inputKindTalkNoAnswer) {
+			if tm := fromJSON[talkInputMeta](r.MetaRaw); tm.IssueID != "" {
+				issueIDs = append(issueIDs, tm.IssueID)
+			}
+		}
+	}
+	issueKeys := map[string]string{}
+	if len(issueIDs) > 0 {
+		slices.Sort(issueIDs)
+		issueIDs = slices.Compact(issueIDs)
+		var kf filter
+		kf.in("i.id", issueIDs)
+		var kRows []struct {
+			ID  string `db:"id"`
+			Key string `db:"key"`
+		}
+		if err := q.Select(ctx, &kRows, `SELECT i.id, p.key || '-' || i.number AS key FROM issues i JOIN projects p ON p.id = i.project_id WHERE `+kf.String(), kf.args...); err != nil {
+			return nil, err
+		}
+		for _, kr := range kRows {
+			issueKeys[kr.ID] = kr.Key
+		}
+	}
+	out := make([]TalkMessage, 0, len(rows))
+	for _, r := range rows {
+		msg := r.TalkMessage
+		switch r.Kind {
+		case inputKindTalkAgentAnswer:
+			tm := fromJSON[talkInputMeta](r.MetaRaw)
+			msg.Kind = "agent_answer"
+			msg.AgentID = msg.AuthorID
+			msg.AuthorID = nil
+			msg.AgentName = PersonName(r.AuthorKind, r.AuthorName, r.AuthorOwnerName)
+			if tm.IssueID != "" {
+				id := tm.IssueID
+				msg.IssueID = &id
+				msg.IssueKey = firstNonEmpty(issueKeys[tm.IssueID], tm.IssueKey)
+			} else {
+				msg.IssueKey = tm.IssueKey
+			}
+			msg.Late = tm.Late
+		case inputKindTalkNoAnswer:
+			tm := fromJSON[talkInputMeta](r.MetaRaw)
+			msg.Kind = "no_answer"
+			msg.AgentID = msg.AuthorID
+			msg.AuthorID = nil
+			msg.AgentName = PersonName(r.AuthorKind, r.AuthorName, r.AuthorOwnerName)
+			if tm.IssueID != "" {
+				id := tm.IssueID
+				msg.IssueID = &id
+				msg.IssueKey = firstNonEmpty(issueKeys[tm.IssueID], tm.IssueKey)
+			} else {
+				msg.IssueKey = tm.IssueKey
+			}
+			msg.Reason = tm.Reason
+		default:
+			msg.Kind = r.Kind
+		}
+		out = append(out, msg)
 	}
 
 	// Include ended talk jobs from before answers were stored, while their steps still exist.
@@ -1734,6 +1829,7 @@ func (s *Service) TalkMessages(ctx context.Context, a Actor, projectID, agentID,
 		out = append(out, TalkMessage{
 			ID:          msgID,
 			JobID:       lj.ID,
+			Kind:        inputKindTalkAnswer,
 			AuthorID:    nil,
 			Body:        body,
 			CreatedAt:   lj.EndedAt,
@@ -1830,6 +1926,18 @@ func (s *Service) PostTalkMessage(ctx context.Context, a Actor, projectID, agent
 		var target AgentJob
 		if len(open) > 0 {
 			target = open[0]
+			if target.State == jobQueued && target.HandedAt == nil {
+				if err := q.Exec(ctx, `UPDATE agent_job_inputs SET available_at = NULL WHERE job_id = ? AND group_key = ? AND delivered_at IS NULL`,
+					target.ID, talkAnswerGroupKey); err != nil {
+					return err
+				}
+				if target.NotBefore != nil {
+					if err := q.Exec(ctx, `UPDATE agent_jobs SET not_before = NULL WHERE id = ?`, target.ID); err != nil {
+						return err
+					}
+					target.NotBefore = nil
+				}
+			}
 		} else {
 			newID := store.NewID()
 			if err := q.Insert(ctx, "agent_jobs", "id, agent_id, issue_id, talk_id, project_id, runner_id, program, reason, state, attempt, detail, created_at",
