@@ -85,7 +85,7 @@ func New(s *service.Service, app fs.FS) *Server {
 	})
 	srv.Mux.Handle("/", webApp(app))
 
-	srv.handler = srv.logged(secured(compressed(srv.authenticated(srv.Mux))))
+	srv.handler = srv.logged(srv.secured(compressed(srv.authenticated(srv.Mux))))
 	return srv
 }
 
