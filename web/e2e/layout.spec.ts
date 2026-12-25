@@ -454,7 +454,7 @@ const withButton = {
   ],
   "settings of a workspace": [
     [`/settings/w/${slug}/members`, "Invite person", "Kişi davet et"],
-    [`/settings/w/${slug}/agents`, "Create agent", "Agent oluştur"],
+    [`/settings/w/${slug}/agents`, "New agent", "Yeni agent"],
     [`/settings/w/${slug}/labels`, "Create label", "Label oluştur"],
     [`/settings/w/${slug}/standards`, "New standard", "Yeni standart"],
     [`/settings/w/${slug}/templates`, "New template", "Yeni şablon"],
