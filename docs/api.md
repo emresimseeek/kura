@@ -738,6 +738,9 @@ in progress, counts as having worked on it. An agent cannot finish an issue that
 | PATCH `/issues/{issue}/run` | `{line?, url?}` | AgentRun |
 | POST `/issues/{issue}/questions` | `{body, explanation?, options: string[]}` or `{plan}` | Question |
 | POST `/questions/{id}/answer` | `{answer}` | Question |
+| POST `/questions/{id}/agent-answer` | `{answer, to_person?}` | Question (401 without sign-in; 403 unless authorized agent) |
+| POST `/questions/{id}/agent-plan` | `{decision: "approve"|"send_back"|"pass_on", note?}` | Question (401 without sign-in; 403 unless agent strictly above) |
+| POST `/issues/{issue}/agent-messages` | `{to, text, waits?}` | MessageAgentResult (401 without sign-in; 403 unless agent) |
 | POST `/questions/{id}/withdraw` | | Question |
 | POST `/questions/{id}/approve`, `/questions/{id}/send-back` | `{text}`, not needed to approve | Question |
 | POST `/projects/{id}/issues/plan` | `{issue: IssueInput, plan: PlannedIssue[]}` | `{already_created: boolean, issues: {ref, id, key, title, status_id, standard_missing}[]}` |
@@ -1891,6 +1894,7 @@ Runners execute agents on external machines for a single owner. People endpoints
 | POST `/jobs/{id}/stop` | — | AgentJob |
 | POST `/jobs/{id}/retry` | `{fresh?}` | AgentJob |
 | GET `/projects/{id}/team` | — | TeamNode[] |
+| GET `/projects/{id}/team/status?since=` | — | TeamStatusResult |
 | POST `/projects/{id}/team` | `{role, agent_id, parent_id?, position?, program?, model?, effort?, instructions?}` | TeamNode |
 | PATCH `/projects/{id}/team/{node_id}` | `{role?, agent_id?, parent_id?, position?, program?, model?, effort?, instructions?}` | TeamNode |
 | DELETE `/projects/{id}/team/{node_id}` | — | 204 |
@@ -2001,6 +2005,9 @@ AgentMCPServer = {id, name, url, has_key: boolean, enabled: boolean, builtin: st
 | POST `/runner/jobs/{id}/session` | `{attempt, session}` | `{}` |
 | POST `/runner/jobs/{id}/steps` | `{attempt, steps: [{seq, kind, title, body, at, ms}], usage?: UsageLine[]}` | `{}` |
 | GET `/runner/jobs/{id}/open-question?attempt=` | — | `{open: boolean}` |
+| POST `/runner/jobs/{id}/paths` | `{attempt, paths}` | `{}` |
+| POST `/runner/git-actions/{id}/git` | `{for}` | `{token: id, expires_at: time}` |
+| POST `/runner/git-actions/{id}/result` | `{outcome, head_oid?, target_oid?, conflict_files?, detail?}` | `{}` |
 | POST `/runner/jobs/{id}/end` | `{attempt, outcome: "done"|"failed"|"signed_out"|"limit"|"time"|"stopped"|"waiting", detail, wait_cause?, until?, last_messages?, usage, session_full?, brain_turn?, commits_count?, files_changed?, lines_added?, lines_removed?, unpushed_commits?}` | `{}` |
 | POST `/runner/jobs/{id}/git` | `{attempt, for: "read"|"push"}` | `{token, expires_at}` |
 | POST `/runner/jobs/{id}/pull-request` | `{attempt, branch, head, commits?, title, body}` | `{number, url}` |
