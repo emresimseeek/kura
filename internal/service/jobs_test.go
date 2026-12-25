@@ -2,10 +2,14 @@ package service
 
 import (
 	"fmt"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/store"
+	"github.com/jackc/pgx/v5"
+	"github.com/jmoiron/sqlx"
 )
 
 func explainPlan(t *testing.T, e *env, query string, args ...any) string {
@@ -31,8 +35,27 @@ func explainPlan(t *testing.T, e *env, query string, args ...any) string {
 
 func explainGenericPlan(t *testing.T, e *env, query string) string {
 	t.Helper()
+	var dbName string
+	e.ok(e.DB.Q().Get(t.Context(), &dbName, `SELECT current_database()`))
+	u, err := url.Parse(os.Getenv("KURA_TEST_POSTGRES_URL"))
+	e.ok(err)
+	u.Path = "/" + dbName
+	// pgx's extended query protocol refuses 0 args when the query has $1..$n (EXPLAIN GENERIC_PLAN);
+	// PgConn.Exec sends it over the simple query protocol directly.
+	conn, err := pgx.Connect(t.Context(), u.String())
+	e.ok(err)
+	defer conn.Close(t.Context())
+	_, err = conn.Exec(t.Context(), "SET jit = off")
+	e.ok(err)
+	results, err := conn.PgConn().Exec(t.Context(), "EXPLAIN (GENERIC_PLAN) "+sqlx.Rebind(sqlx.DOLLAR, query)).ReadAll()
+	e.ok(err)
 	var lines []string
-	e.ok(e.DB.Q().Select(t.Context(), &lines, "EXPLAIN (GENERIC_PLAN) "+query))
+	for _, res := range results {
+		e.ok(res.Err)
+		for _, row := range res.Rows {
+			lines = append(lines, string(row[0]))
+		}
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -50,16 +73,17 @@ func checkRemindDuePlan(t *testing.T, label, plan string) {
 
 func TestRemindDueHasAnIndex(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
-		is := e.issue("Due", IssueInput{AssigneeID: &e.owner.UserID, DueDate: ptr(day(0))})
+		due := day(0)
+		is := e.issue("Due", IssueInput{AssigneeID: &e.owner.UserID, DueDate: &due})
 		if e.DB.Dialect == store.Postgres {
 			e.sql(`INSERT INTO issues (id, project_id, number, title, status_id, type_id, assignee_id, due_date, rank, created_at, updated_at)
-				SELECT 'i' || n, project_id, 1000 + n, 'Other', status_id, type_id, assignee_id, '2020-01-01', rank, created_at, updated_at
-				FROM generate_series(1, 500) n, issues WHERE id = ?`, is.ID)
+				SELECT 'i' || n, project_id, 1000 + n, 'Other', status_id, type_id, assignee_id, ?, rank, created_at, updated_at
+				FROM generate_series(1, 500) n, issues WHERE id = ?`, due, is.ID)
 			e.sql(`INSERT INTO events (id, workspace_id, project_id, issue_id, via, kind, new_value, created_at)
 				SELECT 'e' || n, ?, ?, 'i' || ((n - 1) % 500 + 1), 'system',
 					CASE WHEN n % 100 = 0 THEN 'issue.due' WHEN n % 100 = 1 THEN 'issue.overdue' ELSE 'issue.updated' END,
-					'2020-01-01', n
-				FROM generate_series(1, 12500) n`, e.ws.ID, e.p.ID)
+					?, n
+				FROM generate_series(1, 12500) n`, e.ws.ID, e.p.ID, due)
 			e.sql(`INSERT INTO notifications (id, user_id, event_id, created_at)
 				SELECT 'n' || n, ?, 'e' || n, n
 				FROM generate_series(1, 5000) n`, e.owner.UserID)
