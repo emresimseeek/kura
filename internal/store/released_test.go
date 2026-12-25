@@ -65,6 +65,7 @@ var releases = []struct{ version, migration string }{
 	{"1.8", "0015_agent_programs"},
 	{"1.9", "0016_waiting_statuses"},
 	{"2.0", "0017_agent_program"},
+	{"2.1", "0018_runners"},
 	{"1.9.1", "0017_agent_program"},
 }
 
