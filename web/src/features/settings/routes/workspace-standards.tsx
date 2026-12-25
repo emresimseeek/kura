@@ -50,6 +50,7 @@ export default function WorkspaceStandardsRoute() {
   return (
     <SettingsPage
       title={t("settings.page.standards")}
+      howTo="workspaceStandards"
       description={manage ? undefined : t("settings.readOnly")}
       actions={add}
     >

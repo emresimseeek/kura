@@ -48,6 +48,7 @@ export default function AdminWebhooksRoute() {
   return (
     <SettingsPage
       title={t("settings.page.webhooks")}
+      howTo="webhooks"
       actions={
         <Button onClick={() => setEditing("new")}>
           <Plus aria-hidden="true" className="bar-icon" />

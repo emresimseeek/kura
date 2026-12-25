@@ -425,7 +425,7 @@ export const agents = {
 
   "runners.title": "Runners",
   "runners.connect": "Connect a runner",
-  "runners.empty": "Connect a runner on your machine to run agents.",
+  "runners.empty": "Connect a runner on your computer or container to run agents.",
   "runners.meta": "{details}, {state}, {running} of {max} jobs running",
   "runners.metaOffline": "{details}, {state}, away since {when}",
   "runners.kind.container": "Container",
@@ -699,7 +699,7 @@ export const agents = {
   "errorSources.add": "Add source",
   "errorSources.empty": "No error sources yet.",
   "errorSources.emptyHint":
-    "Create a webhook source so monitoring tools can report errors as issues.",
+    "Add a source to get a webhook URL and token so monitoring tools can open issues automatically.",
   "errorSources.name": "Name",
   "errorSources.maxPerHour": "Max new issues per hour",
   "errorSources.enabled": "Enabled",

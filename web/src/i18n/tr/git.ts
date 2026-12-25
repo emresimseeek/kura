@@ -6,7 +6,7 @@ export const git: Translation<typeof english> = {
   managersOnly: "GitHub hesaplarını yalnızca workspace'i yönetenler görür.",
   empty: "GitHub hesabı yok",
   emptyHint:
-    "Bağlayınca projeler repository'lerindeki release, pull request ve commit'leri gösterebilir.",
+    "Projelerin repository, pull request ve release bağlayabilmesi için bir GitHub App (veya fine-grained token) bağla.",
   app: "App",
   token: "Token",
   repos: "{count} bağlı repository",
@@ -63,7 +63,7 @@ export const git: Translation<typeof english> = {
   "repo.connect": "Repository bağla",
   "repo.empty": "Repository yok",
   "repo.emptyHint":
-    "Bağlayınca release'leri, pull request'leri ve commit'leri ait oldukları issue'ların yanında görünür.",
+    "Pull request, commit ve release'leri issue'ların yanında göstermek için bir repository bağla.",
   "repo.noAccount": "Önce workspace'e GitHub bağla.",
   "repo.toWorkspace": "GitHub ayarları",
   "repo.ask": "Workspace'i yöneten biri bağlayabilir.",
@@ -200,7 +200,7 @@ export const git: Translation<typeof english> = {
   "box.more": "GitHub'da {count} issue daha bekliyor. Bunlara karar verilince gelirler.",
   "box.empty": "Bekleyen bir şey yok",
   "box.emptyHint":
-    "Repository'ye yazma yetkisi olmayanların issue ve yorumları, biri içeri alana kadar burada bekler.",
+    "Code ayarlarında GitHub'dan issue alma açıldığında, dış katkı yapanların issue ve yorumları burada bekler.",
   "box.noDeclined": "Reddedilen yok",
   "box.newText": "Yeni metin",
   "box.newComments": "{count} yorum",

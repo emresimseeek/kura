@@ -113,7 +113,7 @@ export const standards: Translation<typeof english> = {
   "list.openTemplates": "Sayfa şablonlarını aç",
   "list.empty": "Henüz standart yok",
   "list.emptyHint":
-    "Standart, bir türdeki yeni issue'ların neye ihtiyacı olduğunu söyler: bölümler, alanlar ya da ikisi.",
+    "Bir issue tipinin backlog'dan çıkmadan önce hangi bölüm veya alanları gerektirdiğini belirlemek için standart oluştur.",
   "list.add": "Yeni standart",
   "list.sections": "{count} zorunlu bölüm",
   "list.fields": "Zorunlu alanlar: {names}",
