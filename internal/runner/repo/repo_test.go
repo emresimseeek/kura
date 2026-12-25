@@ -267,7 +267,7 @@ func TestValidateNamesAndURLs(t *testing.T) {
 }
 
 func TestFormatCommitMessage(t *testing.T) {
-	ans := "First pass.\nCommit: KUR-1 draft\nDone.\nCommit: KUR-1 fix login\nCo-authored-by: Bot <b@e>\nSigned-off-by: X <x@e>\nGenerated with Foo\n"
+	ans := "First pass.\nCommit: KUR-1 draft\nDone.\nCommit: KUR-1 fix login\n\U0001F916 Generated with [Foo](https://example.test)\nCo-authored-by: Bot <b@e>\nSigned-off-by: X <x@e>\nMade-by: Bot\nAssisted-by: Tool\nReviewed-by: Tool\n"
 	if got := FormatCommitMessage(ans, "KUR-1", "Login"); got != "KUR-1 fix login" {
 		t.Fatalf("got %q, want %q", got, "KUR-1 fix login")
 	}
@@ -277,6 +277,176 @@ func TestFormatCommitMessage(t *testing.T) {
 	if got := FormatCommitMessage("Commit: Co-authored-by: Bot <b@e>", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
 		t.Fatalf("trailer-only Commit line should fall back, got %q", got)
 	}
+	if got := FormatCommitMessage("Commit: KUR-1 fix — Generated with [Tool](https://example.test)", "KUR-1", "Fallback"); got != "KUR-1 fix" {
+		t.Fatalf("inline trailer should be stripped, got %q", got)
+	}
+	if got := FormatCommitMessage("Commit: KUR-1 fix by alice@example.com", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+		t.Fatalf("email in Commit line should fall back, got %q", got)
+	}
+	if got := FormatCommitMessage("Commit: KUR-1 see https://openai.com/doc", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+		t.Fatalf("maker link in Commit line should fall back, got %q", got)
+	}
+	for _, line := range []string{
+		"\U0001F916 Generated with [Foo](https://example.test)",
+		"**Made-by:** Bot",
+		"- assisted-by: helper",
+		"> Reviewed-by: checker",
+	} {
+		if !isTrailerLine(line) {
+			t.Errorf("expected %q to be detected as trailer", line)
+		}
+	}
+}
+
+func TestCheckGitVersion(t *testing.T) {
+	if err := checkGitVersionString("git version 2.38.0"); err != nil {
+		t.Errorf("expected 2.38.0 valid: %v", err)
+	}
+	if err := checkGitVersionString("git version 2.54.0 (Apple Git-157)"); err != nil {
+		t.Errorf("expected 2.54.0 valid: %v", err)
+	}
+	if err := checkGitVersionString("git version 2.37.9"); err == nil {
+		t.Error("expected 2.37.9 rejected")
+	}
+}
+
+func TestIntegrateFastForwardMergeConflictAndSymlink(t *testing.T) {
+	const tok = "secret_git_token_int_1"
+	srv := newGitHTTPServer(t, tok)
+	bare, mainOID := srv.createRepo(t, "acme/int", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName: "acme/int", CloneURL: srv.url("acme/int"),
+		DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5", ReadToken: tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep an ignored file that must survive every integrate step.
+	ignoredFile := filepath.Join(prep.WorktreeDir, "build.ignored")
+	if err := os.WriteFile(ignoredFile, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Someone pushes a fast-forward commit to kura/kur-5.
+	other := t.TempDir()
+	runPlainGit(t, "", "clone", bare, other)
+	runPlainGit(t, other, "checkout", "-b", "kura/kur-5")
+	if err := os.WriteFile(filepath.Join(other, "their.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, other, "add", "their.txt")
+	runPlainGit(t, other, "commit", "-m", "their v1")
+	runPlainGit(t, other, "push", "origin", "kura/kur-5")
+	ffOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-5"))
+
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/int", srv.url("acme/int"), "main", "kura/kur-5", "KUR-5", tok); err != nil {
+		t.Fatal(err)
+	}
+	// Uncommitted local edit gets committed before fast-forward/merge.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "local.txt"), []byte("mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	intRes, err := m.Integrate(ctx, IntegrateRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		TargetOID: ffOID, CommitMessage: "KUR-5 local", MergeMessage: "KUR-5 merge",
+		AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !intRes.Merged || intRes.Conflicts {
+		t.Fatalf("expected clean three-way merge, got %+v err=%v", intRes, err)
+	}
+	if _, err := os.Stat(filepath.Join(prep.WorktreeDir, "their.txt")); err != nil {
+		t.Fatalf("expected their.txt materialized: %v", err)
+	}
+	if data, err := os.ReadFile(ignoredFile); err != nil || string(data) != "keep\n" {
+		t.Fatalf("ignored file lost: %q err=%v", string(data), err)
+	}
+	repoPath := filepath.Join(m.ReposDir, "acme", "int.git")
+	parents := strings.Fields(strings.TrimSpace(runPlainGit(t, repoPath, "show", "-s", "--format=%P", "refs/heads/kura/kur-5")))
+	if len(parents) != 2 {
+		t.Fatalf("expected 2-parent merge commit, got %v", parents)
+	}
+
+	// Conflicting edit on README.md.
+	if err := os.WriteFile(filepath.Join(other, "README.md"), []byte("theirs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, other, "add", "README.md")
+	runPlainGit(t, other, "commit", "-m", "conflict theirs")
+	runPlainGit(t, other, "push", "origin", "kura/kur-5")
+	conflictOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-5"))
+
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "README.md"), []byte("ours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/int", srv.url("acme/int"), "main", "kura/kur-5", "KUR-5", tok); err != nil {
+		t.Fatal(err)
+	}
+	cRes, err := m.Integrate(ctx, IntegrateRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		TargetOID: conflictOID, CommitMessage: "KUR-5 ours", MergeMessage: "KUR-5 merge",
+		AuthorName: "Bot", AuthorEmail: "bot@example.test",
+	})
+	if err != nil || !cRes.Conflicts || len(cRes.ConflictFiles) != 1 || cRes.ConflictFiles[0] != "README.md" {
+		t.Fatalf("expected README.md conflict, got %+v err=%v", cRes, err)
+	}
+	if cRes.SecondParent != conflictOID {
+		t.Fatalf("unexpected second parent: %s want %s", cRes.SecondParent, conflictOID)
+	}
+	// CommitTurn refuses while conflict markers remain.
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		Message: "KUR-5 bad", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+	}); !errors.Is(err, ErrConflicts) {
+		t.Fatalf("expected ErrConflicts, got %v", err)
+	}
+	// Resolving strictly to "ours" must still create a 2-parent merge commit.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "README.md"), []byte("ours\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+		Message: "KUR-5 resolved", AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		MergeSecondParent: cRes.SecondParent, ConflictFiles: cRes.ConflictFiles,
+	})
+	if err != nil || !resolved.Committed {
+		t.Fatalf("expected resolved merge commit, got %+v err=%v", resolved, err)
+	}
+	parents2 := strings.Fields(strings.TrimSpace(runPlainGit(t, repoPath, "show", "-s", "--format=%P", resolved.HeadOID)))
+	if len(parents2) != 2 || parents2[1] != conflictOID {
+		t.Fatalf("expected 2 parents ending with %s, got %v", conflictOID, parents2)
+	}
+
+	// Symlink parent directory must block writes outside the worktree.
+	if runtime.GOOS != "windows" {
+		outside := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(other, "sub"), 0o700)
+		_ = os.WriteFile(filepath.Join(other, "sub", "new.txt"), []byte("escape\n"), 0o600)
+		runPlainGit(t, other, "add", "sub/new.txt")
+		runPlainGit(t, other, "commit", "-m", "add sub/new")
+		runPlainGit(t, other, "push", "origin", "kura/kur-5")
+		symTargetOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/heads/kura/kur-5"))
+		if err := os.Symlink(outside, filepath.Join(prep.WorktreeDir, "sub")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := m.FetchRemoteBranch(ctx, "acme/int", srv.url("acme/int"), "main", "kura/kur-5", "KUR-5", tok); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Integrate(ctx, IntegrateRequest{
+			RepoName: "acme/int", DefaultBranch: "main", Branch: "kura/kur-5", IssueKey: "KUR-5",
+			TargetOID: symTargetOID, CommitMessage: "x", MergeMessage: "m",
+			AuthorName: "Bot", AuthorEmail: "bot@example.test",
+		}); !errors.Is(err, ErrTamperedWorktree) {
+			t.Fatalf("expected ErrTamperedWorktree for symlink parent, got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "new.txt")); err == nil {
+			t.Fatalf("write escaped outside worktree via symlink parent")
+		}
+	}
+	_ = mainOID
 }
 
 func TestPrepareCommitPushAndExistingBranch(t *testing.T) {
@@ -608,7 +778,7 @@ func TestCancelDuringPushAndCleanup(t *testing.T) {
 	}
 
 	// Dirty worktree must not be removed.
-	removed, reason, err := m.RemoveWorktree(ctx, "acme/cancel", "KUR-4", "kura/kur-4", "main", prep.BaseOID, "")
+	removed, _, reason, err := m.RemoveWorktree(ctx, "acme/cancel", "KUR-4", "kura/kur-4", "main", prep.BaseOID, "")
 	if err != nil || removed || reason == "" {
 		t.Fatalf("expected dirty worktree kept, got removed=%v reason=%q err=%v", removed, reason, err)
 	}
@@ -622,7 +792,7 @@ func TestCancelDuringPushAndCleanup(t *testing.T) {
 	}
 
 	// Unpushed commit must not be removed.
-	removed, reason, err = m.RemoveWorktree(ctx, "acme/cancel", "KUR-4", "kura/kur-4", "main", prep.BaseOID, "")
+	removed, _, reason, err = m.RemoveWorktree(ctx, "acme/cancel", "KUR-4", "kura/kur-4", "main", prep.BaseOID, "")
 	if err != nil || removed || reason == "" {
 		t.Fatalf("expected unpushed commit kept, got removed=%v reason=%q err=%v", removed, reason, err)
 	}

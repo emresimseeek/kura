@@ -1,10 +1,12 @@
 package repo
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -40,6 +42,107 @@ type gitOpts struct {
 	emptyHome   string
 	extraConfig [][2]string
 	extraEnv    []string
+}
+
+func (m *Manager) gitRunBytes(ctx context.Context, opts gitOpts, args ...string) ([]byte, string, int, error) {
+	timeout := opts.timeout
+	if timeout == 0 {
+		timeout = localGitTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	gitPath := m.gitPath
+	if gitPath == "" {
+		var err error
+		gitPath, err = exec.LookPath("git")
+		if err != nil {
+			return nil, "", -1, fmt.Errorf("git not found: %w", err)
+		}
+	}
+
+	fullArgs := make([]string, 0, len(args)+4)
+	if opts.gitDir != "" {
+		fullArgs = append(fullArgs, "--git-dir="+opts.gitDir)
+	}
+	if opts.workTree != "" {
+		fullArgs = append(fullArgs, "--work-tree="+opts.workTree)
+	}
+	fullArgs = append(fullArgs, args...)
+
+	cmd := exec.CommandContext(ctx, gitPath, fullArgs...)
+	if opts.dir != "" {
+		cmd.Dir = opts.dir
+	}
+	if opts.stdin != "" {
+		cmd.Stdin = strings.NewReader(opts.stdin)
+	}
+	configureProc(cmd)
+	cmd.Env = buildGitEnv(opts)
+
+	var stdout bytes.Buffer
+	stderr := &limitedBuf{limit: maxGitOutput}
+	cmd.Stdout = &stdout
+	cmd.Stderr = stderr
+
+	err := cmd.Run()
+	errStr := redactSecret(stderr.String(), opts.token)
+	code := 0
+	if err != nil {
+		code = -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+		if ctx.Err() != nil {
+			return stdout.Bytes(), errStr, code, fmt.Errorf("git %s: %w", safeVerb(args), ctx.Err())
+		}
+	}
+	return stdout.Bytes(), errStr, code, err
+}
+
+func (m *Manager) readBlobsBatch(ctx context.Context, gitDir string, oids []string) (map[string][]byte, error) {
+	out := make(map[string][]byte, len(oids))
+	if len(oids) == 0 {
+		return out, nil
+	}
+	var in strings.Builder
+	for _, oid := range oids {
+		in.WriteString(oid)
+		in.WriteByte('\n')
+	}
+	raw, errStr, _, err := m.gitRunBytes(ctx, gitOpts{
+		gitDir:    gitDir,
+		emptyHome: m.emptyHome,
+		stdin:     in.String(),
+	}, "cat-file", "--batch")
+	if err != nil {
+		return nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(errStr))
+	}
+	r := bufio.NewReader(bytes.NewReader(raw))
+	for _, want := range oids {
+		hdr, err := r.ReadString('\n')
+		if err != nil {
+			return nil, fmt.Errorf("git cat-file header for %s: %w", want, err)
+		}
+		fields := strings.Fields(hdr)
+		if len(fields) < 3 || fields[1] == "missing" {
+			return nil, fmt.Errorf("git object %s missing", want)
+		}
+		sz, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || sz < 0 || sz > 64<<20 {
+			return nil, fmt.Errorf("invalid object size for %s", want)
+		}
+		data := make([]byte, sz)
+		if _, err := io.ReadFull(r, data); err != nil {
+			return nil, fmt.Errorf("git cat-file body for %s: %w", want, err)
+		}
+		if b, err := r.ReadByte(); err != nil || b != '\n' {
+			return nil, fmt.Errorf("git cat-file terminator for %s", want)
+		}
+		out[want] = data
+	}
+	return out, nil
 }
 
 type limitedBuf struct {
