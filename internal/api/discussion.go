@@ -298,26 +298,40 @@ func registerIssueActions(r *router) {
 	}) (service.Question, error) {
 		return r.s.AskQuestion(ctx, a, in.Issue, in.Body)
 	})
-	route(r, "POST", "/questions/{id}/answer", "Answer a question", func(ctx context.Context, a service.Actor, in *struct {
+	route(r, "POST", "/projects/{id}/questions", "Ask a question to a person without an issue", func(ctx context.Context, a service.Actor, in *struct {
+		IDPath
+		Body service.QuestionInput
+	}) (service.Question, error) {
+		return r.s.AskProjectQuestion(ctx, a, in.ID, in.Body)
+	})
+	route(r, "GET", "/questions/{id}", "Get a question", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
+		return r.s.Question(ctx, a, in.ID)
+	})
+	route(r, "POST", "/questions/{id}/seen", "Mark a question as seen", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
+		return r.s.MarkQuestionSeen(ctx, a, in.ID)
+	})
+	route(r, "POST", "/questions/{id}/answer", "Answer a question or ask back", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body struct {
-			Answer string `json:"answer" doc:"One of the ready answers or any other text, in Markdown"`
+			Answer  string `json:"answer" doc:"One of the ready answers or any other text, in Markdown"`
+			AskBack bool   `json:"ask_back,omitempty" doc:"Append as a follow-up and turn the question back to the other side"`
 		}
 	}) (service.Question, error) {
-		return r.s.AnswerQuestion(ctx, a, in.ID, in.Body.Answer)
+		return r.s.AnswerOrAskBack(ctx, a, in.ID, in.Body.Answer, in.Body.AskBack)
 	})
-	route(r, "POST", "/questions/{id}/agent-answer", "Answer or pass on a question as an authorized agent", func(ctx context.Context, a service.Actor, in *struct {
+	route(r, "POST", "/questions/{id}/agent-answer", "Answer, ask back, or pass on a question as an authorized agent", func(ctx context.Context, a service.Actor, in *struct {
 		IDPath
 		Body struct {
-			Answer   string `json:"answer" doc:"Answer text, or opinion when passing on"`
+			Answer   string `json:"answer" doc:"Answer text, follow-up question, or opinion when passing on"`
 			ToPerson bool   `json:"to_person,omitempty" doc:"Pass the question on to a person"`
 			ToUserID string `json:"to_user_id,omitempty" doc:"ID of a human project member who can write when passing on"`
+			AskBack  bool   `json:"ask_back,omitempty" doc:"Append as a follow-up and turn the question back to the other side"`
 		}
 	}) (service.Question, error) {
 		if a.UserID == "" {
 			return service.Question{}, &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in first"}
 		}
-		return r.s.AnswerQuestionByIDAsAgent(ctx, a, in.ID, in.Body.Answer, in.Body.ToPerson, in.Body.ToUserID)
+		return r.s.AnswerOrAskBackAsAgent(ctx, a, "", in.ID, in.Body.Answer, in.Body.ToPerson, in.Body.ToUserID, in.Body.AskBack)
 	})
 	route(r, "POST", "/questions/{id}/withdraw", "Take a question back", func(ctx context.Context, a service.Actor, in *IDPath) (service.Question, error) {
 		return r.s.WithdrawQuestion(ctx, a, in.ID)

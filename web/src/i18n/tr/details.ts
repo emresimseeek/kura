@@ -561,4 +561,11 @@ export const details: Record<string, string> = {
     "to_user_id yalnızca bir kişiye aktarırken kullanılabilir",
   "to_user_id can only be used when passing on a plan":
     "to_user_id yalnızca bir plan aktarılırken kullanılabilir",
+  "A plan must belong to an issue": "Bir plan bir issue'ya ait olmalı",
+  "Name the person to ask when there is no issue": "Issue olmadığında sorulacak kişiyi belirtin",
+  "Plans cannot be asked back. Approve or send back instead":
+    "Planlar geri sorulamaz. Bunun yerine onaylayın veya geri gönderin",
+  "Cannot ask back and pass on at the same time":
+    "Geri sorma ve bir kişiye aktarma aynı anda yapılamaz",
+  "user_id and item are required": "user_id ve item gerekli",
 };

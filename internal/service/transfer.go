@@ -325,11 +325,18 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 	emails := m.seesEmails()
 	// Drafts are only for people who can write.
 	drafts := acc.Level >= canWrite
+	viewerOwner, err := userHumanOwner(ctx, q, firstNonEmpty(a.AgentID, a.UserID))
+	if err != nil {
+		return Download{}, err
+	}
+	if a.outsideConfined() {
+		viewerOwner = ""
+	}
 	name := acc.Project.Key
 	switch format {
 	case "json":
 		return Download{name + ".json", "application/json", func(w io.Writer) error {
-			ef, err := s.exportProjectFile(ctx, id, name, format, emails, drafts, false)
+			ef, err := s.exportProjectFile(ctx, id, name, format, emails, drafts, viewerOwner, false)
 			if err != nil {
 				return err
 			}
@@ -339,7 +346,7 @@ func (s *Service) ExportProject(ctx context.Context, a Actor, id, format string)
 		}}, nil
 	case "csv":
 		return Download{name + ".csv", "text/csv; charset=utf-8", func(w io.Writer) error {
-			ef, err := s.exportProjectFile(ctx, id, name, format, emails, drafts, false)
+			ef, err := s.exportProjectFile(ctx, id, name, format, emails, drafts, viewerOwner, false)
 			if err != nil {
 				return err
 			}
@@ -373,10 +380,17 @@ func (s *Service) ExportProjectFile(ctx context.Context, a Actor, id, format str
 	if err != nil {
 		return ExportFile{}, err
 	}
-	return s.exportProjectFile(ctx, id, acc.Project.Key, format, m.seesEmails(), acc.Level >= canWrite, gzipOK)
+	viewerOwner, err := userHumanOwner(ctx, q, firstNonEmpty(a.AgentID, a.UserID))
+	if err != nil {
+		return ExportFile{}, err
+	}
+	if a.outsideConfined() {
+		viewerOwner = ""
+	}
+	return s.exportProjectFile(ctx, id, acc.Project.Key, format, m.seesEmails(), acc.Level >= canWrite, viewerOwner, gzipOK)
 }
 
-func (s *Service) exportProjectFile(ctx context.Context, id, key, format string, emails, drafts, gzipOK bool) (ExportFile, error) {
+func (s *Service) exportProjectFile(ctx context.Context, id, key, format string, emails, drafts bool, viewerOwner string, gzipOK bool) (ExportFile, error) {
 	contentType := "application/json"
 	if format == "csv" {
 		contentType = "text/csv; charset=utf-8"
@@ -399,7 +413,7 @@ func (s *Service) exportProjectFile(ctx context.Context, id, key, format string,
 		}
 		var writeErr error
 		if format == "json" {
-			writeErr = s.writeProjectJSON(ctx, dst, id, emails, drafts)
+			writeErr = s.writeProjectJSON(ctx, dst, id, emails, drafts, viewerOwner)
 		} else {
 			writeErr = s.writeProjectCSV(ctx, dst, id, emails)
 		}
@@ -472,7 +486,7 @@ func positionMap[T any](items []T, id func(T) string) map[string]int {
 	return pos
 }
 
-func (s *Service) writeProjectJSON(ctx context.Context, w io.Writer, id string, emails, drafts bool) error {
+func (s *Service) writeProjectJSON(ctx context.Context, w io.Writer, id string, emails, drafts bool, viewerOwner string) error {
 	return s.DB.ReadTx(ctx, func(q *store.Q) error {
 		const liveIssues = `SELECT id FROM issues WHERE project_id = ? AND deleted_at IS NULL`
 		shown := publishedOnly(drafts)
@@ -562,7 +576,7 @@ func (s *Service) writeProjectJSON(ctx context.Context, w io.Writer, id string, 
 		labels = meta.Labels
 		issueTemplates := meta.IssueTemplates
 
-		people, err := collectDumpPeople(ctx, q, proj.WorkspaceID, id, drafts, liveIssues, livePages, fields, issueTemplates, emails)
+		people, err := collectDumpPeople(ctx, q, proj.WorkspaceID, id, drafts, viewerOwner, liveIssues, livePages, fields, issueTemplates, emails)
 		if err != nil {
 			return err
 		}
@@ -617,7 +631,7 @@ func (s *Service) writeProjectJSON(ctx context.Context, w io.Writer, id string, 
 			return err
 		}
 		js.raw(`],"questions":[`)
-		if err := streamDumpQuestions(ctx, q, js, id, liveIssues); err != nil {
+		if err := streamDumpQuestions(ctx, q, js, id, viewerOwner, liveIssues); err != nil {
 			return err
 		}
 		js.raw(`],"pages":[`)
@@ -635,7 +649,7 @@ func (s *Service) writeProjectJSON(ctx context.Context, w io.Writer, id string, 
 	})
 }
 
-func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID string, drafts bool, liveIssues, livePages string, fields []CustomField, issueTemplates []dumpIssueTmpl, emails bool) ([]dumpPerson, error) {
+func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID string, drafts bool, viewerOwner, liveIssues, livePages string, fields []CustomField, issueTemplates []dumpIssueTmpl, emails bool) ([]dumpPerson, error) {
 	ids := map[string]bool{}
 	add := func(p ...*string) {
 		for _, id := range p {
@@ -751,12 +765,27 @@ func collectDumpPeople(ctx context.Context, q *store.Q, workspaceID, projectID s
 		AskedBy    *string `db:"asked_by"`
 		AnsweredBy *string `db:"answered_by"`
 		ToUser     *string `db:"to_user"`
+		SeenBy     *string `db:"seen_by"`
 	}
-	if err := q.Select(ctx, &questionUsers, `SELECT DISTINCT asked_by, answered_by, to_user FROM questions WHERE issue_id IN (`+liveIssues+`)`, projectID); err != nil {
+	qWhere := `qx.issue_id IN (` + liveIssues + `)`
+	qArgs := []any{projectID}
+	if viewerOwner != "" {
+		qWhere = `(` + qWhere + ` OR (qx.issue_id IS NULL AND qx.project_id = ? AND (qx.to_user = ? OR COALESCE(qu.owner_id, qm.owner_id, qx.asked_by) = ?)))`
+		qArgs = append(qArgs, projectID, viewerOwner, viewerOwner)
+	}
+	qFrom := `FROM questions qx LEFT JOIN users qu ON qu.id = qx.asked_by LEFT JOIN users qm ON qm.id = qu.program_of WHERE ` + qWhere
+	if err := q.Select(ctx, &questionUsers, `SELECT DISTINCT qx.asked_by, qx.answered_by, qx.to_user, qx.seen_by `+qFrom, qArgs...); err != nil {
 		return nil, err
 	}
 	for _, r := range questionUsers {
-		add(r.AskedBy, r.AnsweredBy, r.ToUser)
+		add(r.AskedBy, r.AnsweredBy, r.ToUser, r.SeenBy)
+	}
+	var qtAuthors []string
+	if err := q.Select(ctx, &qtAuthors, `SELECT DISTINCT qt.author_id FROM question_texts qt WHERE qt.author_id IS NOT NULL AND qt.question_id IN (SELECT qx.id `+qFrom+`)`, qArgs...); err != nil {
+		return nil, err
+	}
+	for _, id := range qtAuthors {
+		ids[id] = true
 	}
 
 	var lastID string
@@ -1061,19 +1090,37 @@ func streamByID[T any](ctx context.Context, q *store.Q, js *jsonStream, baseQuer
 	}
 }
 
-func streamDumpQuestions(ctx context.Context, q *store.Q, js *jsonStream, projectID, liveIssues string) error {
+func streamDumpQuestions(ctx context.Context, q *store.Q, js *jsonStream, projectID, viewerOwner, liveIssues string) error {
 	var lastID string
 	firstBatch, firstItem := true, true
 	for {
-		rest := `WHERE issue_id IN (` + liveIssues + `)`
+		var ids []string
+		query := `SELECT qx.id FROM questions qx
+			LEFT JOIN users qu ON qu.id = qx.asked_by
+			LEFT JOIN users qm ON qm.id = qu.program_of
+			WHERE `
 		args := []any{projectID}
+		if viewerOwner != "" {
+			query += `(qx.issue_id IN (` + liveIssues + `) OR (qx.issue_id IS NULL AND qx.project_id = ? AND (qx.to_user = ? OR COALESCE(qu.owner_id, qm.owner_id, qx.asked_by) = ?)))`
+			args = append(args, projectID, viewerOwner, viewerOwner)
+		} else {
+			query += `qx.issue_id IN (` + liveIssues + `)`
+		}
 		if !firstBatch {
-			rest += ` AND id > ?`
+			query += ` AND qx.id > ?`
 			args = append(args, lastID)
 		}
-		rest += ` ORDER BY id LIMIT ?`
+		query += ` ORDER BY qx.id LIMIT ?`
 		args = append(args, exportBatchSize)
-		batch, err := selectQuestions(ctx, q, rest, args...)
+		if err := q.Select(ctx, &ids, query, args...); err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		var pick filter
+		pick.in("id", ids)
+		batch, err := selectQuestions(ctx, q, "WHERE "+pick.String()+" ORDER BY id", pick.args...)
 		if err != nil {
 			return err
 		}
@@ -2638,8 +2685,22 @@ func (m *importer) agentWork(ctx context.Context) error {
 		// Files from before there were plans do not say what it is.
 		x.Kind = firstNonEmpty(x.Kind, kindQuestion)
 		plan := x.Kind == kindPlan
-		if !issues[x.IssueID] || !oneOf(x.State, "open", "answered", "withdrawn", "closed") || (x.State == "answered") != (x.Answer != nil) ||
+		hasIssue := x.IssueID != nil && *x.IssueID != ""
+		hasProject := x.ProjectID != nil && *x.ProjectID != ""
+		if hasIssue == hasProject {
+			return errBadExport
+		}
+		if hasIssue && !issues[*x.IssueID] {
+			return errBadExport
+		}
+		if !hasIssue && plan {
+			return errBadExport
+		}
+		if !oneOf(x.State, "open", "answered", "withdrawn", "closed") || (x.State == "answered") != (x.Answer != nil) ||
 			!oneOf(x.Kind, kindQuestion, kindPlan) || (x.Approved != nil) != (plan && x.State == "answered") {
+			return errBadExport
+		}
+		if x.ClosedReason != nil && !oneOf(*x.ClosedReason, closedIssueFinished, closedIssueTaken, closedAgentStopped, closedAgentRemoved, closedImported) {
 			return errBadExport
 		}
 		err := x.check()
@@ -2668,16 +2729,31 @@ func (m *importer) agentWork(ctx context.Context) error {
 		if x.Approved != nil && *x.Approved && m.a.Person() != nil {
 			// No key approves a plan, so none brings an approval along either.
 			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName = "closed", nil, nil, nil, nil
+			x.ClosedReason = optional(closedImported)
 			unapproved = true
 		}
 		if x.State == "open" {
 			x.State = "closed"
+			if x.ClosedReason == nil {
+				x.ClosedReason = optional(closedImported)
+			}
 		}
 		if x.ClosedAt == nil {
 			now := store.Now()
 			x.ClosedAt = &now
 		}
-		x.ID, x.IssueID, x.CommentID = store.NewID(), m.ids[x.IssueID], m.ref(x.CommentID)
+		origTexts := x.Texts
+		x.ID = store.NewID()
+		if hasIssue {
+			mapped := m.ids[*x.IssueID]
+			x.IssueID, x.ProjectID = &mapped, nil
+		} else {
+			pid := m.p.ID
+			x.IssueID, x.ProjectID, x.Holds = nil, &pid, false
+		}
+		x.WaitsForAsker = false
+		x.AskedTalk = nil
+		x.CommentID = m.ref(x.CommentID)
 		if x.AskedBy, x.Imported, err = m.credit(x.AskedBy, x.Imported); err != nil {
 			return err
 		}
@@ -2690,8 +2766,29 @@ func (m *importer) agentWork(ctx context.Context) error {
 		if x.ToUserID, _, err = m.credit(x.ToUserID, nil); err != nil {
 			return err
 		}
+		if x.SeenBy, _, err = m.credit(x.SeenBy, nil); err != nil {
+			return err
+		}
 		if err := insertQuestion(ctx, m.q, x); err != nil {
 			return err
+		}
+		for _, qt := range origTexts {
+			body, err := text("Answer", qt.Body, 1, maxAnswer)
+			if err != nil {
+				return err
+			}
+			if body, err = m.text(body); err != nil {
+				return err
+			}
+			authorID, imported, err := m.credit(qt.AuthorID, qt.Imported)
+			if err != nil {
+				return err
+			}
+			if err := insertQuestionText(ctx, m.q, QuestionText{
+				ID: store.NewID(), QuestionID: x.ID, AuthorID: authorID, Imported: imported, Body: body, CreatedAt: qt.CreatedAt,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	if unapproved {

@@ -1345,7 +1345,7 @@ func subIssueSummary(ctx context.Context, q *store.Q, parentID string) (string, 
 		LastState  *string `db:"last_state"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT p.key || '-' || i.number AS issue_key, i.resolved_at,
-		EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open') AS open_q,
+		EXISTS (SELECT 1 FROM questions q WHERE q.issue_id = i.id AND q.state = 'open' AND q.holds) AS open_q,
 		(SELECT j.state FROM agent_jobs j WHERE j.issue_id = i.id ORDER BY j.id DESC LIMIT 1) AS last_state
 		FROM issues i JOIN projects p ON p.id = i.project_id
 		WHERE i.parent_id = ? AND i.deleted_at IS NULL AND i.archived_at IS NULL

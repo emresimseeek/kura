@@ -7,10 +7,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/emresimseeek/kura/internal/live"
 	"github.com/emresimseeek/kura/internal/store"
 )
 
-// An agent that needs a decision asks one question on its issue and waits.
+// Questions and plans let agents ask people or other agents' owners for a decision.
 // docs/api.md, "Issues", has the rules.
 
 // QuestionInput is what an agent asks.
@@ -19,7 +20,7 @@ type QuestionInput struct {
 	Explanation string   `json:"explanation,omitempty" doc:"What one has to know to answer"`
 	Options     []string `json:"options,omitempty" maxItems:"4" doc:"Two to four ready answers. People can also write one of their own"`
 	Plan        string   `json:"plan,omitempty" doc:"What the agent is going to do, in Markdown, for a person to approve. Instead of a question"`
-	ForPerson   bool     `json:"for_person,omitempty" doc:"When true, only a person may answer this question"`
+	ForPerson   bool     `json:"for_person,omitempty" doc:"When true, only a person or their own agent may answer this question"`
 	ToUserID    string   `json:"to_user_id,omitempty" doc:"ID of a human project member who can write and has to answer; sets for_person"`
 }
 
@@ -59,8 +60,22 @@ func resolveQuestionTarget(ctx context.Context, q *store.Q, p Project, raw strin
 	return &id, nil
 }
 
-// AskQuestion puts a question on the issue that the calling agent has. The agent
-// waits from then on.
+func jobTalkID(ctx context.Context, q *store.Q, a Actor) (*string, error) {
+	if a.JobID == "" {
+		return nil, nil
+	}
+	var talkID *string
+	if err := q.Get(ctx, &talkID, `SELECT talk_id FROM agent_jobs WHERE id = ?`, a.JobID); store.NotFound(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return talkID, nil
+}
+
+// AskQuestion puts a question or plan on an issue. When the assignee asks (or for any plan),
+// the question holds the issue. Any agent with write access may ask a named person without
+// holding the issue, and several non-holding questions may be open at once.
 func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in QuestionInput) (Question, error) {
 	var x Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
@@ -68,24 +83,45 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err != nil {
 			return err
 		}
-		switch {
-		case a.Kind != "agent":
+		if a.Kind != "agent" {
 			return fail(http.StatusForbidden, "forbidden", "Only agents ask questions this way. People write a comment")
+		}
+		if a.outsideConfined() && is.ID != a.JobIssueID {
+			return errOutsideScope
+		}
+		switch {
 		case is.ResolvedAt != nil:
 			return fail(http.StatusConflict, "wrong_state", "The issue is done")
 		case is.ArchivedAt != nil:
 			return fail(http.StatusConflict, "wrong_state", "The issue is archived. Take it out of the archive first")
-		case is.AssigneeID == nil:
-			return fail(http.StatusConflict, "wrong_state", "Only the agent that has the issue can ask. Claim it first")
-		case *is.AssigneeID != a.UserID:
-			return is.heldByOther(ctx, q)
-		case deref(is.AgentState) == agentNeedsApproval:
+		}
+		isPlan := in.Plan != ""
+		hasTo := strings.TrimSpace(in.ToUserID) != ""
+		isAssignee := is.AssigneeID != nil && *is.AssigneeID == a.UserID
+		holds := isAssignee
+		if !isAssignee {
+			if isPlan || !hasTo {
+				if is.AssigneeID == nil {
+					return fail(http.StatusConflict, "wrong_state", "Only the agent that has the issue can ask. Claim it first")
+				}
+				return is.heldByOther(ctx, q)
+			}
+		} else if deref(is.AgentState) == agentNeedsApproval {
 			return fail(http.StatusConflict, "approval_needed", "The agent cannot start on this issue before its owner approves")
 		}
-		x = Question{ID: store.NewID(), IssueID: is.ID, Kind: kindQuestion, AskedBy: &a.UserID, Body: cleanAgentText(a, in.Body), Explanation: cleanAgentText(a, in.Explanation), Options: in.Options,
-			State: "open", ForPerson: in.ForPerson, CreatedAt: store.Now()}
+		askedTalk, err := jobTalkID(ctx, q, a)
+		if err != nil {
+			return err
+		}
+		issueID := is.ID
+		x = Question{
+			ID: store.NewID(), IssueID: &issueID, Kind: kindQuestion, AskedBy: &a.UserID,
+			Body: cleanAgentText(a, in.Body), Explanation: cleanAgentText(a, in.Explanation), Options: in.Options,
+			State: "open", ForPerson: in.ForPerson, Holds: holds, AskedTalk: askedTalk,
+			CreatedAt: store.Now(), Texts: []QuestionText{},
+		}
 		var kind *string
-		if in.Plan != "" {
+		if isPlan {
 			if in.Body != "" {
 				return invalid("Give a question or a plan, not both")
 			}
@@ -102,22 +138,26 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 			x.ForPerson = true
 			x.ToUserID = toUser
 		}
-		if open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open'`, is.ID); err != nil {
-			return err
-		} else if len(open) > 0 {
-			if open[0].Kind == kindPlan {
-				return fail(http.StatusConflict, "question_open", "The plan of the issue waits for a person already. Take that back before you ask something or plan it in another way")
+		if holds {
+			if open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open' AND holds`, is.ID); err != nil {
+				return err
+			} else if len(open) > 0 {
+				if open[0].Kind == kindPlan {
+					return fail(http.StatusConflict, "question_open", "The plan of the issue waits for a person already. Take that back before you ask something or plan it in another way")
+				}
+				return fail(http.StatusConflict, "question_open", "The issue has an open question already. Take that back before you ask another one")
 			}
-			return fail(http.StatusConflict, "question_open", "The issue has an open question already. Take that back before you ask another one")
 		}
 		if err := insertQuestion(ctx, q, x); err != nil {
 			return err
 		}
-		if err := agentAlive(ctx, q, a, &is); err != nil {
-			return err
-		}
-		if err := turnAgent(ctx, q, is.ID, agentWaiting); err != nil {
-			return err
+		if holds {
+			if err := agentAlive(ctx, q, a, &is); err != nil {
+				return err
+			}
+			if err := turnAgent(ctx, q, is.ID, agentWaiting); err != nil {
+				return err
+			}
 		}
 		e := issueEvent(acc.Project, is.ID, "agent.asked").changed("", kind, &x.ID)
 		e.Mentions = newMentions("", x.Body+"\n"+x.Explanation)
@@ -127,10 +167,10 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 		if err := s.record(ctx, q, a, e); err != nil {
 			return err
 		}
-		if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, is, x); err != nil {
+		if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, &is, x); err != nil {
 			return err
 		}
-		if is.ParentID != nil {
+		if holds && is.ParentID != nil {
 			detail := x.Kind
 			if x.Kind == kindQuestion && x.ForPerson {
 				detail = "for person"
@@ -142,9 +182,337 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 	return x, err
 }
 
-// AnswerQuestion answers for a signed-in person. The answer also becomes a
-// comment, and the agent works again.
+// AskProjectQuestion asks a named person without an issue. Only the two people
+// and their agents can see or act on it, and no email or webhook is sent.
+func (s *Service) AskProjectQuestion(ctx context.Context, a Actor, projectID string, in QuestionInput) (Question, error) {
+	var x Question
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		if a.UserID == "" {
+			return errSignIn
+		}
+		acc, err := s.project(ctx, q, a, projectID, canWrite)
+		if err != nil {
+			return err
+		}
+		if a.Kind != "agent" {
+			return fail(http.StatusForbidden, "forbidden", "Only agents ask questions this way")
+		}
+		if a.outsideConfined() {
+			return errOutsideScope
+		}
+		if in.Plan != "" {
+			return invalid("A plan must belong to an issue")
+		}
+		if strings.TrimSpace(in.ToUserID) == "" {
+			return invalid("Name the person to ask when there is no issue")
+		}
+		toUser, err := resolveQuestionTarget(ctx, q, acc.Project, in.ToUserID)
+		if err != nil {
+			return err
+		}
+		askedTalk, err := jobTalkID(ctx, q, a)
+		if err != nil {
+			return err
+		}
+		pid := acc.Project.ID
+		x = Question{
+			ID: store.NewID(), IssueID: nil, ProjectID: &pid, Kind: kindQuestion, AskedBy: &a.UserID,
+			Body: cleanAgentText(a, in.Body), Explanation: cleanAgentText(a, in.Explanation), Options: in.Options,
+			State: "open", ForPerson: true, ToUserID: toUser, Holds: false, WaitsForAsker: false, AskedTalk: askedTalk,
+			CreatedAt: store.Now(), Texts: []QuestionText{},
+		}
+		if err := x.check(); err != nil {
+			return err
+		}
+		if err := insertQuestion(ctx, q, x); err != nil {
+			return err
+		}
+		if err := s.record(ctx, q, a, Event{
+			WorkspaceID: acc.Project.WorkspaceID,
+			ProjectID:   &pid,
+			Kind:        "agent.asked",
+			NewValue:    &x.ID,
+		}); err != nil {
+			return err
+		}
+		return s.syncQuestionTalkEntry(ctx, q, acc.Project, nil, x)
+	})
+	return x, err
+}
+
+// Question loads one question by ID after verifying access. Standalone questions
+// return not_found for everyone except the two people and their agents.
+func (s *Service) Question(ctx context.Context, a Actor, id string) (Question, error) {
+	q := s.DB.Q()
+	found, err := selectQuestions(ctx, q, `WHERE id = ?`, id)
+	if err != nil {
+		return Question{}, err
+	}
+	if len(found) == 0 {
+		return Question{}, errNotFound
+	}
+	x := found[0]
+	if x.IssueID != nil {
+		if _, _, err := s.issue(ctx, q, a, *x.IssueID, canRead); err != nil {
+			return Question{}, err
+		}
+		return x, nil
+	}
+	if x.ProjectID == nil {
+		return Question{}, errNotFound
+	}
+	if _, err := s.project(ctx, q, a, *x.ProjectID, canRead); err != nil {
+		return Question{}, err
+	}
+	party, err := isStandaloneQuestionParty(ctx, q, a, x)
+	if err != nil {
+		return Question{}, err
+	}
+	if !party {
+		return Question{}, errNotFound
+	}
+	return x, nil
+}
+
+// OpenQuestions returns all open questions (not plans) on an issue the caller can read.
+func (s *Service) OpenQuestions(ctx context.Context, a Actor, issueRef string) ([]Question, error) {
+	q := s.DB.Q()
+	is, _, err := s.issue(ctx, q, a, issueRef, canRead)
+	if err != nil {
+		return nil, err
+	}
+	return selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = ? AND state = 'open' ORDER BY CASE WHEN holds THEN 0 ELSE 1 END, id DESC`, is.ID, kindQuestion)
+}
+
+func (s *Service) lockQuestionForAccess(ctx context.Context, q *store.Q, a Actor, id string, need level) (x Question, p Project, is *Issue, err error) {
+	load := func() error {
+		found, err := selectQuestions(ctx, q, `WHERE id = ?`, id)
+		if err == nil && len(found) == 0 {
+			err = errNotFound
+		}
+		if err == nil {
+			x = found[0]
+		}
+		return err
+	}
+	if err := load(); err != nil {
+		return x, p, nil, err
+	}
+	if x.IssueID != nil {
+		loadedIssue, acc, err := s.issue(ctx, q, a, *x.IssueID, need)
+		if err != nil {
+			return x, p, nil, err
+		}
+		if need == canRead {
+			if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
+				return x, p, nil, err
+			}
+		}
+		p, is = acc.Project, &loadedIssue
+	} else {
+		if x.ProjectID == nil {
+			return x, p, nil, errNotFound
+		}
+		acc, err := s.project(ctx, q, a, *x.ProjectID, need)
+		if err != nil {
+			return x, p, nil, err
+		}
+		party, err := isStandaloneQuestionParty(ctx, q, a, x)
+		if err != nil {
+			return x, p, nil, err
+		}
+		if !party {
+			return x, p, nil, errNotFound
+		}
+		if err := q.Share(ctx, "workspaces", acc.Project.WorkspaceID); err != nil {
+			return x, p, nil, err
+		}
+		p = acc.Project
+	}
+	if err := q.Lock(ctx, "questions", id); err != nil {
+		return x, p, nil, err
+	}
+	// Reload after acquiring row locks.
+	if err := load(); err != nil {
+		return x, p, nil, err
+	}
+	if x.IssueID == nil {
+		party, err := isStandaloneQuestionParty(ctx, q, a, x)
+		if err != nil {
+			return x, p, nil, err
+		}
+		if !party {
+			return x, p, nil, errNotFound
+		}
+	}
+	return x, p, is, nil
+}
+
+// MarkQuestionSeen sets seen_at and seen_by once when a caller who may answer
+// (and is not the asker) opens the question.
+func (s *Service) MarkQuestionSeen(ctx context.Context, a Actor, id string) (Question, error) {
+	var out Question
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
+		x, p, is, err := s.lockQuestionForAccess(ctx, q, a, id, canRead)
+		if err != nil {
+			return err
+		}
+		if err := a.mayKeep(); err != nil {
+			return err
+		}
+		out = x
+		if x.State != "open" || x.SeenAt != nil {
+			return nil
+		}
+		ok, err := mayMarkQuestionSeen(ctx, q, a, p, is, x)
+		if err != nil || !ok {
+			return err
+		}
+		now := store.Now()
+		n, err := q.ExecN(ctx, `UPDATE questions SET seen_at = ?, seen_by = ? WHERE id = ? AND seen_at IS NULL`, now, a.UserID, x.ID)
+		if err != nil || n == 0 {
+			return err
+		}
+		out.SeenAt, out.SeenBy = &now, &a.UserID
+		return s.announceQuestion(ctx, q, a, p, out, "question.updated")
+	})
+	return out, err
+}
+
+// TryMarkQuestionSeen best-effort marks an already-loaded question seen for MCP reads.
+func (s *Service) TryMarkQuestionSeen(ctx context.Context, a Actor, x *Question) {
+	if a.Kind != "agent" || x == nil || x.State != "open" || x.SeenAt != nil {
+		return
+	}
+	updated, err := s.MarkQuestionSeen(ctx, a, x.ID)
+	if err == nil && updated.SeenAt != nil {
+		x.SeenAt, x.SeenBy = updated.SeenAt, updated.SeenBy
+	}
+}
+
+func mayMarkQuestionSeen(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, x Question) (bool, error) {
+	if a.UserID == "" || a.outsideConfined() || x.State != "open" || x.SeenAt != nil {
+		return false, nil
+	}
+	if a.Kind == "human" {
+		lvl, err := actorProjectLevel(ctx, q, a.UserID, p.ID)
+		if err != nil || lvl < canWrite {
+			return false, err
+		}
+		if x.AskedBy != nil && a.UserID == *x.AskedBy {
+			return false, nil
+		}
+		return waitsForOwner(ctx, q, a.UserID, p, x)
+	}
+	if a.Kind != "agent" {
+		return false, nil
+	}
+	if x.AskedBy != nil && *x.AskedBy != "" {
+		if same, err := sameAgent(ctx, q, a.UserID, *x.AskedBy); err != nil || same {
+			return false, err
+		}
+	}
+	if x.Kind == kindPlan {
+		if ok, err := mayAnswerForOwner(ctx, q, a, p, x); err != nil || ok {
+			return ok, err
+		}
+		if is != nil {
+			return mayDecidePlan(ctx, q, a, p, *is, x)
+		}
+		return false, nil
+	}
+	return mayAnswerOrReply(ctx, q, a, p, is, x, false)
+}
+
+func mayAnswerOrReply(ctx context.Context, q *store.Q, a Actor, p Project, is *Issue, x Question, toPerson bool) (bool, error) {
+	if a.Kind != "agent" || a.UserID == "" || !a.allows(ScopeWrite) || a.outsideConfined() {
+		return false, nil
+	}
+	if x.WaitsForAsker {
+		if toPerson || x.Kind != kindQuestion {
+			return false, nil
+		}
+		askerOwner, _, err := questionParties(ctx, q, x)
+		if err != nil || askerOwner == "" {
+			return false, err
+		}
+		if ok, err := mayAnswerForOwner(ctx, q, a, p, x); err != nil || ok {
+			return ok, err
+		}
+		if x.AskedBy != nil && *x.AskedBy != "" {
+			if same, err := sameAgent(ctx, q, a.UserID, *x.AskedBy); err != nil {
+				return false, err
+			} else if same {
+				if a.JobID == "" {
+					return a.agentType == agentProgram, nil
+				}
+				return callerHasActiveJobInProject(ctx, q, a, p.ID)
+			}
+		}
+		return false, nil
+	}
+	if !toPerson {
+		if ok, err := mayAnswerForOwner(ctx, q, a, p, x); err != nil || ok {
+			return ok, err
+		}
+	}
+	if is != nil {
+		return mayAnswerQuestion(ctx, q, a, p, *is, x)
+	}
+	return false, nil
+}
+
+func questionDeniedMessage(ctx context.Context, q *store.Q, x Question, isPlan bool) string {
+	if x.WaitsForAsker {
+		return "Only the person or agent that asked can reply while this waits for them"
+	}
+	if x.ToUserID != nil && *x.ToUserID != "" {
+		var name string
+		if err := q.Get(ctx, &name, `SELECT name FROM users WHERE id = ?`, *x.ToUserID); err == nil && name != "" {
+			if isPlan {
+				return "Only " + name + " or their agent can decide this plan"
+			}
+			return "Only " + name + " or their agent can answer this question"
+		}
+	}
+	if isPlan {
+		return "Only a person, their connected program or chat agent, or an authorized agent above can decide this plan"
+	}
+	return "You are not allowed to answer this question. Only who it waits for or an authorized agent can answer"
+}
+
+func checkAgentTextLimit(ctx context.Context, q *store.Q, questionID string) error {
+	var agentTexts int
+	if err := q.Get(ctx, &agentTexts, `SELECT COUNT(*) FROM question_texts qt JOIN users u ON u.id = qt.author_id WHERE qt.question_id = ? AND u.kind = 'agent'`, questionID); err != nil {
+		return err
+	}
+	if agentTexts >= maxAgentQuestionTexts {
+		return fail(http.StatusConflict, "limit_reached", "Agents have exchanged 10 follow-up texts on this question. The two people should continue")
+	}
+	return nil
+}
+
+func (s *Service) announceQuestion(ctx context.Context, q *store.Q, a Actor, p Project, x Question, kind string) error {
+	if x.IssueID != nil {
+		return s.announce(ctx, q, a, issueEvent(p, *x.IssueID, kind))
+	}
+	audience, err := s.standaloneQuestionAudience(ctx, q, x.ID)
+	if err != nil {
+		return err
+	}
+	s.publish(q, live.Message{Kind: kind, WorkspaceID: p.WorkspaceID, ProjectID: p.ID, ActorID: a.UserID}, audience)
+	return nil
+}
+
+// AnswerQuestion answers for a signed-in person. With an issue the answer also
+// becomes a comment, and the agent works again when the question held it.
 func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string) (Question, error) {
+	return s.AnswerOrAskBack(ctx, a, id, answer, false)
+}
+
+// AnswerOrAskBack answers a question or appends a follow-up text that turns it back
+// to the other side, for a signed-in person.
+func (s *Service) AnswerOrAskBack(ctx context.Context, a Actor, id, answer string, askBack bool) (Question, error) {
 	if err := a.Person(); err != nil {
 		return Question{}, err
 	}
@@ -153,7 +521,58 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 			return fail(http.StatusForbidden, "forbidden", "Only people answer the questions of agents")
 		}
 		if x.Kind == kindPlan {
+			if askBack {
+				return invalid("Plans cannot be asked back. Approve or send back instead")
+			}
 			return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
+		}
+		if askBack {
+			if err := x.stillOpen(); err != nil {
+				return err
+			}
+			if x.IssueID == nil {
+				askerOwner, toUser, err := questionParties(ctx, q, *x)
+				if err != nil {
+					return err
+				}
+				if x.WaitsForAsker && a.UserID != askerOwner {
+					return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
+				}
+				if !x.WaitsForAsker && a.UserID != toUser {
+					return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
+				}
+			}
+			words, err := text("Answer", answer, 1, maxAnswer)
+			if err != nil {
+				return err
+			}
+			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &a.UserID, Body: words, CreatedAt: store.Now()}
+			if err := insertQuestionText(ctx, q, qt); err != nil {
+				return err
+			}
+			x.Texts = append(x.Texts, qt)
+			x.WaitsForAsker = !x.WaitsForAsker
+			askerOwner, toUser, err := questionParties(ctx, q, *x)
+			if err != nil {
+				return err
+			}
+			nextSide := toUser
+			if x.WaitsForAsker {
+				nextSide = askerOwner
+			}
+			if x.IssueID == nil {
+				if err := s.record(ctx, q, a, Event{
+					WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
+					Kind: "agent.answered", Field: "ask_back", NewValue: &x.ID,
+					Tell: uniqueNonEmpty([]string{nextSide}),
+				}); err != nil {
+					return err
+				}
+			} else if err := s.announceQuestion(ctx, q, a, p, *x, "question.updated"); err != nil {
+				return err
+			}
+			s.mailArrived(q, nextSide)
+			return nil
 		}
 		correction := false
 		if x.State == "answered" && x.AnsweredBy != nil {
@@ -167,75 +586,175 @@ func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string
 				return err
 			}
 		}
+		askerOwner, toUser, err := questionParties(ctx, q, *x)
+		if err != nil {
+			return err
+		}
+		if x.IssueID == nil && !correction {
+			if x.WaitsForAsker && a.UserID != askerOwner {
+				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
+			}
+			if !x.WaitsForAsker && a.UserID != toUser {
+				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
+			}
+		} else if x.IssueID == nil && correction && a.UserID != toUser {
+			return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, *x, false))
+		}
 		answer, err := text("Answer", answer, 1, maxAnswer)
 		if err != nil {
 			return err
 		}
-		if answer, err = s.ownCopies(ctx, q, a, p.WorkspaceID, "issue_id", x.IssueID, answer); err != nil {
-			return err
+		if x.IssueID != nil {
+			if answer, err = s.ownCopies(ctx, q, a, p.WorkspaceID, "issue_id", *x.IssueID, answer); err != nil {
+				return err
+			}
 		}
 		prefix := ""
 		if correction {
 			prefix = "(Correction) "
 		}
-		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: &x.IssueID}
-		cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &a.UserID, CreatedAt: store.Now(),
-			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + prefix + answer}
-		x.State, x.Answer, x.AnsweredBy, x.AnsweredName, x.CommentID = "answered", &answer, &a.UserID, nil, &cm.ID
-		if correction {
-			// The agent has gone on since, so its state is no longer that of this question.
-			if err := s.recordAnswer(ctx, q, a, p, *x, nil); err != nil {
+		x.State, x.WaitsForAsker, x.Answer, x.AnsweredBy, x.AnsweredName = "answered", false, &answer, &a.UserID, nil
+		if x.IssueID == nil {
+			if err := s.record(ctx, q, a, Event{
+				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
+				Kind: "agent.answered", NewValue: &x.ID,
+				Tell: uniqueNonEmpty([]string{askerOwner}),
+			}); err != nil {
 				return err
 			}
-			return s.insertComment(ctx, q, a, c, cm, answer)
+			s.mailArrived(q, askerOwner, toUser)
+			return nil
 		}
-		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
-			return err
+		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}
+		cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &a.UserID, CreatedAt: store.Now(),
+			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + prefix + answer}
+		x.CommentID = &cm.ID
+		if !correction && x.Holds {
+			if err := turnAgent(ctx, q, *x.IssueID, agentWorking); err != nil {
+				return err
+			}
 		}
 		// Before the comment, which would count as one more reason to wake the agent.
 		if err := s.recordAnswer(ctx, q, a, p, *x, nil); err != nil {
 			return err
 		}
-		// Whoever the agent named in its question has heard of it already.
+		s.mailArrived(q, askerOwner, toUser)
 		return s.insertComment(ctx, q, a, c, cm, answer)
 	})
 }
 
-// AnswerQuestionAsAgent lets an authorized agent answer an open question or pass it on to a person.
+// AnswerQuestionAsAgent lets an authorized agent answer an open question on ref or pass it on to a person.
 func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answer string, toPerson bool, toUserID string) (Question, error) {
+	return s.AnswerOrAskBackAsAgent(ctx, a, ref, "", answer, toPerson, toUserID, false)
+}
+
+// AnswerQuestionByIDAsAgent answers or passes on a specific question ID as an authorized agent.
+func (s *Service) AnswerQuestionByIDAsAgent(ctx context.Context, a Actor, questionID, answer string, toPerson bool, toUserID string) (Question, error) {
+	return s.AnswerOrAskBackAsAgent(ctx, a, "", questionID, answer, toPerson, toUserID, false)
+}
+
+// AnswerOrAskBackAsAgent answers, asks back, or passes on an open question as an authorized agent.
+func (s *Service) AnswerOrAskBackAsAgent(ctx context.Context, a Actor, ref, questionID, answer string, toPerson bool, toUserID string, askBack bool) (Question, error) {
 	if a.Kind != "agent" {
 		return Question{}, fail(http.StatusForbidden, "forbidden", "Only agents use this call")
+	}
+	if a.outsideConfined() {
+		return Question{}, errOutsideScope
+	}
+	if askBack && toPerson {
+		return Question{}, invalid("Cannot ask back and pass on at the same time")
 	}
 	if !toPerson && strings.TrimSpace(toUserID) != "" {
 		return Question{}, invalid("to_user_id can only be used when passing on to a person")
 	}
 	var x Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
-		if err != nil {
-			return err
+		var (
+			p  Project
+			is *Issue
+		)
+		if questionID != "" {
+			var err error
+			x, p, is, err = s.lockQuestionForAccess(ctx, q, a, questionID, canWrite)
+			if err != nil {
+				return err
+			}
+			if x.Kind == kindPlan {
+				if askBack {
+					return invalid("Plans cannot be asked back. Approve or send back instead")
+				}
+				return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
+			}
+			if err := x.stillOpen(); err != nil {
+				return err
+			}
+			ok, err := mayAnswerOrReply(ctx, q, a, p, is, x, toPerson)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, x, false))
+			}
+		} else {
+			loadedIssue, acc, err := s.issue(ctx, q, a, ref, canWrite)
+			if err != nil {
+				return err
+			}
+			p, is = acc.Project, &loadedIssue
+			open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open' ORDER BY id`, is.ID)
+			if err != nil {
+				return err
+			}
+			if len(open) == 0 {
+				return fail(http.StatusConflict, "wrong_state", "This issue has no open question")
+			}
+			var qs, plans []Question
+			for _, cand := range open {
+				if cand.Kind == kindPlan {
+					plans = append(plans, cand)
+				} else {
+					qs = append(qs, cand)
+				}
+			}
+			if len(qs) == 0 && len(plans) > 0 {
+				return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
+			}
+			var eligible []Question
+			for _, cand := range qs {
+				ok, err := mayAnswerOrReply(ctx, q, a, p, is, cand, toPerson)
+				if err != nil {
+					return err
+				}
+				if ok {
+					eligible = append(eligible, cand)
+				}
+			}
+			if len(eligible) == 0 {
+				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, qs[0], false))
+			}
+			if len(eligible) > 1 {
+				ids := make([]string, len(eligible))
+				for i, cand := range eligible {
+					ids[i] = cand.ID
+				}
+				return fail(http.StatusConflict, "several_questions", "This task has several open questions you can answer ("+strings.Join(ids, ", ")+"). Pass question_id")
+			}
+			if err := q.Lock(ctx, "questions", eligible[0].ID); err != nil {
+				return err
+			}
+			reloaded, err := selectQuestions(ctx, q, `WHERE id = ?`, eligible[0].ID)
+			if err != nil {
+				return err
+			}
+			if len(reloaded) == 0 {
+				return errNotFound
+			}
+			x = reloaded[0]
+			if err := x.stillOpen(); err != nil {
+				return err
+			}
 		}
-		open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open'`, is.ID)
-		if err != nil {
-			return err
-		}
-		if len(open) == 0 {
-			return fail(http.StatusConflict, "wrong_state", "This issue has no open question")
-		}
-		x = open[0]
-		if x.Kind == kindPlan {
-			return fail(http.StatusConflict, "wrong_state", "This is a plan. Approve it or send it back")
-		}
-		if x.ForPerson {
-			return fail(http.StatusForbidden, "forbidden", "This question is marked for a person only")
-		}
-		ok, err := mayAnswerQuestion(ctx, q, a, acc.Project, is, x)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fail(http.StatusForbidden, "forbidden", "You are not allowed to answer this question")
-		}
+
 		words, err := text("Answer", cleanAgentText(a, answer), 1, maxAnswer)
 		if err != nil {
 			return err
@@ -244,9 +763,11 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 		if err != nil {
 			return err
 		}
-		c := container{WorkspaceID: acc.Project.WorkspaceID, ProjectID: acc.Project.ID, IssueID: &x.IssueID}
 		if toPerson {
-			toUser, err := resolveQuestionTarget(ctx, q, acc.Project, toUserID)
+			if x.IssueID == nil || is == nil || x.WaitsForAsker {
+				return fail(http.StatusForbidden, "forbidden", "This question cannot be passed on")
+			}
+			toUser, err := resolveQuestionTarget(ctx, q, p, toUserID)
 			if err != nil {
 				return err
 			}
@@ -256,60 +777,133 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 			if err := q.Exec(ctx, `UPDATE questions SET for_person = TRUE, passed_on_by = ?, to_user = ? WHERE id = ?`, callerMain, toUser, x.ID); err != nil {
 				return err
 			}
-			cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
+			c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}
+			cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
 				Body: "Passed on to a person:\n\n" + words}
-			if err := s.record(ctx, q, a, issueEvent(acc.Project, x.IssueID, "agent.passed_question").changed("", nil, &x.ID)); err != nil {
+			if err := s.record(ctx, q, a, issueEvent(p, *x.IssueID, "agent.passed_question").changed("", nil, &x.ID)); err != nil {
 				return err
 			}
-			if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, is, x); err != nil {
+			if err := s.syncQuestionTalkEntry(ctx, q, p, is, x); err != nil {
 				return err
 			}
 			return s.insertCommentSkip(ctx, q, a, c, cm, words, deref(toUser))
 		}
-		if deref(is.AgentState) == agentStopped {
+		if err := checkAgentTextLimit(ctx, q, x.ID); err != nil {
+			return err
+		}
+		if askBack {
+			qt := QuestionText{ID: store.NewID(), QuestionID: x.ID, AuthorID: &callerMain, Body: words, CreatedAt: store.Now()}
+			if err := insertQuestionText(ctx, q, qt); err != nil {
+				return err
+			}
+			nextWaits := !x.WaitsForAsker
+			n, err := q.ExecN(ctx, `UPDATE questions SET waits_for_asker = ? WHERE id = ? AND state = 'open'`, nextWaits, x.ID)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return x.stillOpen()
+			}
+			x.WaitsForAsker = nextWaits
+			x.Texts = append(x.Texts, qt)
+			askerOwner, toUser, err := questionParties(ctx, q, x)
+			if err != nil {
+				return err
+			}
+			nextSide := toUser
+			if x.WaitsForAsker {
+				nextSide = askerOwner
+			}
+			if x.IssueID == nil {
+				if err := s.record(ctx, q, a, Event{
+					WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
+					Kind: "agent.answered", Field: "ask_back", NewValue: &x.ID,
+					Tell: uniqueNonEmpty([]string{nextSide}),
+				}); err != nil {
+					return err
+				}
+			} else if err := s.announceQuestion(ctx, q, a, p, x, "question.updated"); err != nil {
+				return err
+			}
+			s.mailArrived(q, nextSide)
+			return s.publishQuestionTalksChanged(ctx, q, x.ID)
+		}
+		if x.Holds && is != nil && deref(is.AgentState) == agentStopped {
 			return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped")
 		}
 		if err := x.stillOpen(); err != nil {
 			return err
 		}
-		cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
-			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + words}
-		now := store.Now()
-		x.State, x.Answer, x.AnsweredBy, x.CommentID, x.ClosedAt = "answered", &words, &callerMain, &cm.ID, &now
-		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
+		askerOwner, toUser, err := questionParties(ctx, q, x)
+		if err != nil {
 			return err
 		}
-		if err := s.recordAnswer(ctx, q, a, acc.Project, x, nil); err != nil {
+		now := store.Now()
+		x.State, x.WaitsForAsker, x.Answer, x.AnsweredBy, x.ClosedAt = "answered", false, &words, &callerMain, &now
+		if x.IssueID == nil {
+			n, err := q.ExecN(ctx, `UPDATE questions SET state = ?, waits_for_asker = FALSE, answer = ?, approved = ?, answered_by = ?, comment_id = NULL, closed_at = ? WHERE id = ? AND state = 'open'`,
+				x.State, x.Answer, x.Approved, x.AnsweredBy, x.ClosedAt, x.ID)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return x.stillOpen()
+			}
+			if err := s.record(ctx, q, a, Event{
+				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
+				Kind: "agent.answered", NewValue: &x.ID,
+				Tell: uniqueNonEmpty([]string{askerOwner}),
+			}); err != nil {
+				return err
+			}
+			s.mailArrived(q, askerOwner, toUser)
+			return s.publishQuestionTalksChanged(ctx, q, x.ID)
+		}
+		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}
+		cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &callerMain, CreatedAt: now,
+			Body: "> " + strings.ReplaceAll(x.Body, "\n", "\n> ") + "\n\n" + words}
+		x.CommentID = &cm.ID
+		if x.Holds {
+			if err := turnAgent(ctx, q, *x.IssueID, agentWorking); err != nil {
+				return err
+			}
+		}
+		if err := s.recordAnswer(ctx, q, a, p, x, nil); err != nil {
 			return err
 		}
 		if err := s.insertComment(ctx, q, a, c, cm, words); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID); err != nil {
+		n, err := q.ExecN(ctx, `UPDATE questions SET state = ?, waits_for_asker = FALSE, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ? AND state = 'open'`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID)
+		if err != nil {
 			return err
 		}
+		if n == 0 {
+			return x.stillOpen()
+		}
+		s.mailArrived(q, askerOwner, toUser)
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
 }
 
-// AnswerQuestionByIDAsAgent answers or passes on a specific question ID as an agent.
-func (s *Service) AnswerQuestionByIDAsAgent(ctx context.Context, a Actor, questionID, answer string, toPerson bool, toUserID string) (Question, error) {
-	var issueID string
-	if err := s.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM questions WHERE id = ?`, questionID); err != nil {
-		return Question{}, orNotFound(err)
-	}
-	return s.AnswerQuestionAsAgent(ctx, a, issueID, answer, toPerson, toUserID)
-}
-
 // recordAnswer writes that the agent can go on. what says how it went with a plan.
+// For non-holding questions, the issue's assignee is not woken.
 func (s *Service) recordAnswer(ctx context.Context, q *store.Q, a Actor, p Project, x Question, what *string) error {
+	if x.IssueID == nil {
+		return nil
+	}
+	if !x.Holds {
+		e := issueEvent(p, *x.IssueID, "agent.answered").changed("non_holding", what, &x.ID)
+		e.Ref = deref(x.CommentID)
+		return s.record(ctx, q, a, e)
+	}
 	var agent *string
-	if err := q.Get(ctx, &agent, `SELECT assignee_id FROM issues WHERE id = ?`, x.IssueID); err != nil {
+	if err := q.Get(ctx, &agent, `SELECT assignee_id FROM issues WHERE id = ?`, *x.IssueID); err != nil {
 		return err
 	}
-	e := issueEvent(p, x.IssueID, "agent.answered").changed("", what, agent)
+	e := issueEvent(p, *x.IssueID, "agent.answered").changed("", what, agent)
 	e.Ref = deref(x.CommentID)
 	return s.record(ctx, q, a, e)
 }
@@ -332,7 +926,7 @@ func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved b
 		return Question{}, err
 	}
 	return s.endQuestion(ctx, a, id, func(q *store.Q, p Project, x *Question) error {
-		if x.Kind != kindPlan {
+		if x.Kind != kindPlan || x.IssueID == nil {
 			return fail(http.StatusConflict, "wrong_state", "This is a question. Answer it")
 		}
 		overrideAgent := false
@@ -340,7 +934,7 @@ func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved b
 			var prevKind string
 			if err := q.Get(ctx, &prevKind, `SELECT kind FROM users WHERE id = ?`, *x.AnsweredBy); err == nil && prevKind == "agent" {
 				var merged bool
-				if err := q.Get(ctx, &merged, `SELECT EXISTS (SELECT 1 FROM issue_urls WHERE issue_id = ? AND kind = 'pull_request' AND state = 'merged')`, x.IssueID); err != nil {
+				if err := q.Get(ctx, &merged, `SELECT EXISTS (SELECT 1 FROM issue_urls WHERE issue_id = ? AND kind = 'pull_request' AND state = 'merged')`, *x.IssueID); err != nil {
 					return err
 				}
 				if merged {
@@ -362,31 +956,48 @@ func (s *Service) decidePlan(ctx context.Context, a Actor, id string, approved b
 		if err != nil {
 			return err
 		}
-		if words, err = s.ownCopies(ctx, q, a, p.WorkspaceID, "issue_id", x.IssueID, words); err != nil {
+		if words, err = s.ownCopies(ctx, q, a, p.WorkspaceID, "issue_id", *x.IssueID, words); err != nil {
 			return err
 		}
-		x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName = "answered", &words, &approved, &a.UserID, nil
-		cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &a.UserID, CreatedAt: store.Now(), Body: words}
+		x.State, x.WaitsForAsker, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName = "answered", false, &words, &approved, &a.UserID, nil
+		cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &a.UserID, CreatedAt: store.Now(), Body: words}
 		if words != "" {
 			x.CommentID = &cm.ID
 		}
 		if !overrideAgent {
-			if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
+			if err := turnAgent(ctx, q, *x.IssueID, agentWorking); err != nil {
 				return err
 			}
 		}
+		askerOwner, toUser, err := questionParties(ctx, q, *x)
+		if err != nil {
+			return err
+		}
+		s.mailArrived(q, askerOwner, toUser)
 		// As with an answer, the comment is no reason of its own to wake the agent.
 		if err := s.recordAnswer(ctx, q, a, p, *x, &what); err != nil || words == "" {
 			return err
 		}
-		return s.insertComment(ctx, q, a, container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: &x.IssueID}, cm, words)
+		return s.insertComment(ctx, q, a, container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}, cm, words)
 	})
 }
 
-// DecidePlanAsAgent lets an agent strictly above approve, send back, or pass on an open plan.
+// DecidePlanAsAgent lets an authorized agent approve, send back, or pass on an open plan.
 func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision, words, toUserID string) (Question, error) {
+	return s.decidePlanAsAgent(ctx, a, ref, "", decision, words, toUserID)
+}
+
+// DecidePlanByIDAsAgent decides on a specific plan ID as an authorized agent.
+func (s *Service) DecidePlanByIDAsAgent(ctx context.Context, a Actor, questionID, decision, words, toUserID string) (Question, error) {
+	return s.decidePlanAsAgent(ctx, a, "", questionID, decision, words, toUserID)
+}
+
+func (s *Service) decidePlanAsAgent(ctx context.Context, a Actor, ref, questionID, decision, words, toUserID string) (Question, error) {
 	if a.Kind != "agent" {
 		return Question{}, fail(http.StatusForbidden, "forbidden", "Only agents use this call")
+	}
+	if a.outsideConfined() {
+		return Question{}, errOutsideScope
 	}
 	if !oneOf(decision, "approve", "send_back", "pass_on") {
 		return Question{}, invalid("decision must be approve, send_back or pass_on")
@@ -396,33 +1007,75 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 	}
 	var x Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		is, acc, err := s.issue(ctx, q, a, ref, canWrite)
-		if err != nil {
-			return err
+		var (
+			p  Project
+			is *Issue
+		)
+		if questionID != "" {
+			var err error
+			x, p, is, err = s.lockQuestionForAccess(ctx, q, a, questionID, canWrite)
+			if err != nil {
+				return err
+			}
+			if x.Kind != kindPlan || x.IssueID == nil || is == nil {
+				return fail(http.StatusConflict, "wrong_state", "This is a question. Answer it")
+			}
+			if err := x.stillOpen(); err != nil {
+				return err
+			}
+		} else {
+			loadedIssue, acc, err := s.issue(ctx, q, a, ref, canWrite)
+			if err != nil {
+				return err
+			}
+			p, is = acc.Project, &loadedIssue
+			openPlans, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = 'plan' AND state = 'open' AND holds`, is.ID)
+			if err != nil {
+				return err
+			}
+			if len(openPlans) == 0 {
+				if openQs, qErr := selectQuestions(ctx, q, `WHERE issue_id = ? AND kind = 'question' AND state = 'open' AND holds`, is.ID); qErr == nil && len(openQs) > 0 {
+					return fail(http.StatusConflict, "wrong_state", "This is a question. Answer it")
+				}
+				return fail(http.StatusConflict, "wrong_state", "This issue has no open plan")
+			}
+			if err := q.Lock(ctx, "questions", openPlans[0].ID); err != nil {
+				return err
+			}
+			reloaded, err := selectQuestions(ctx, q, `WHERE id = ?`, openPlans[0].ID)
+			if err != nil {
+				return err
+			}
+			if len(reloaded) == 0 {
+				return errNotFound
+			}
+			x = reloaded[0]
+			if err := x.stillOpen(); err != nil {
+				return err
+			}
 		}
 		if deref(is.AgentState) == agentStopped {
 			return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped")
 		}
-		open, err := selectQuestions(ctx, q, `WHERE issue_id = ? AND state = 'open'`, is.ID)
-		if err != nil {
-			return err
-		}
-		if len(open) == 0 {
-			return fail(http.StatusConflict, "wrong_state", "This issue has no open plan")
-		}
-		x = open[0]
-		if x.Kind != kindPlan {
-			return fail(http.StatusConflict, "wrong_state", "This is a question. Answer it")
-		}
-		if is.PlanPerson || x.ForPerson {
-			return fail(http.StatusForbidden, "forbidden", "This plan must be decided by a person")
-		}
-		ok, err := mayDecidePlan(ctx, q, a, acc.Project, is, x)
-		if err != nil {
-			return err
+		ok := false
+		var err error
+		if decision != "pass_on" {
+			ok, err = mayAnswerForOwner(ctx, q, a, p, x)
+			if err != nil {
+				return err
+			}
 		}
 		if !ok {
-			return fail(http.StatusForbidden, "forbidden", "You are not allowed to decide on this plan")
+			ok, err = mayDecidePlan(ctx, q, a, p, *is, x)
+			if err != nil {
+				return err
+			}
+		}
+		if !ok {
+			if is.PlanPerson || x.ForPerson {
+				return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, x, true))
+			}
+			return fail(http.StatusForbidden, "forbidden", questionDeniedMessage(ctx, q, x, true))
 		}
 		least := 0
 		if decision != "approve" {
@@ -436,9 +1089,9 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 		if err != nil {
 			return err
 		}
-		c := container{WorkspaceID: acc.Project.WorkspaceID, ProjectID: acc.Project.ID, IssueID: &x.IssueID}
+		c := container{WorkspaceID: p.WorkspaceID, ProjectID: p.ID, IssueID: x.IssueID}
 		if decision == "pass_on" {
-			toUser, err := resolveQuestionTarget(ctx, q, acc.Project, toUserID)
+			toUser, err := resolveQuestionTarget(ctx, q, p, toUserID)
 			if err != nil {
 				return err
 			}
@@ -448,12 +1101,12 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 			if err := q.Exec(ctx, `UPDATE questions SET for_person = TRUE, passed_on_by = ?, to_user = ? WHERE id = ?`, callerMain, toUser, x.ID); err != nil {
 				return err
 			}
-			cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
+			cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &callerMain, CreatedAt: store.Now(),
 				Body: "Plan passed on to a person:\n\n" + cleanWords}
-			if err := s.record(ctx, q, a, issueEvent(acc.Project, x.IssueID, "agent.passed_plan").changed("", nil, &x.ID)); err != nil {
+			if err := s.record(ctx, q, a, issueEvent(p, *x.IssueID, "agent.passed_plan").changed("", nil, &x.ID)); err != nil {
 				return err
 			}
-			if err := s.syncQuestionTalkEntry(ctx, q, acc.Project, is, x); err != nil {
+			if err := s.syncQuestionTalkEntry(ctx, q, p, is, x); err != nil {
 				return err
 			}
 			return s.insertCommentSkip(ctx, q, a, c, cm, cleanWords, deref(toUser))
@@ -464,15 +1117,15 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 			what = "approved"
 		}
 		now := store.Now()
-		cm := Comment{ID: store.NewID(), IssueID: &x.IssueID, AuthorID: &callerMain, CreatedAt: now, Body: cleanWords}
-		x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.ClosedAt = "answered", &cleanWords, &approved, &callerMain, nil, &now
+		cm := Comment{ID: store.NewID(), IssueID: x.IssueID, AuthorID: &callerMain, CreatedAt: now, Body: cleanWords}
+		x.State, x.WaitsForAsker, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.ClosedAt = "answered", false, &cleanWords, &approved, &callerMain, nil, &now
 		if cleanWords != "" {
 			x.CommentID = &cm.ID
 		}
-		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
+		if err := turnAgent(ctx, q, *x.IssueID, agentWorking); err != nil {
 			return err
 		}
-		if err := s.recordAnswer(ctx, q, a, acc.Project, x, &what); err != nil {
+		if err := s.recordAnswer(ctx, q, a, p, x, &what); err != nil {
 			return err
 		}
 		if cleanWords != "" {
@@ -480,22 +1133,22 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 				return err
 			}
 		}
-		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID); err != nil {
+		n, err := q.ExecN(ctx, `UPDATE questions SET state = ?, waits_for_asker = FALSE, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ? AND state = 'open'`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID)
+		if err != nil {
 			return err
 		}
+		if n == 0 {
+			return x.stillOpen()
+		}
+		askerOwner, toUser, err := questionParties(ctx, q, x)
+		if err != nil {
+			return err
+		}
+		s.mailArrived(q, askerOwner, toUser)
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})
 	return x, err
-}
-
-// DecidePlanByIDAsAgent decides on a specific plan ID as an authorized agent.
-func (s *Service) DecidePlanByIDAsAgent(ctx context.Context, a Actor, questionID, decision, words, toUserID string) (Question, error) {
-	var issueID string
-	if err := s.DB.Q().Get(ctx, &issueID, `SELECT issue_id FROM questions WHERE id = ?`, questionID); err != nil {
-		return Question{}, orNotFound(err)
-	}
-	return s.DecidePlanAsAgent(ctx, a, issueID, decision, words, toUserID)
 }
 
 // What became of the plan that an issue needs, or has anyway.
@@ -542,10 +1195,10 @@ func (is Issue) takenAt() int64 {
 	return *is.ClaimedAt
 }
 
-// LastQuestion is the newest question of an issue that the caller has read, or nil. A plan
-// that came after it does not count.
+// LastQuestion returns the open holding question of an issue if any, else the
+// newest open question, else the newest question overall (plans ignored).
 func (s *Service) LastQuestion(ctx context.Context, is Issue) (*Question, error) {
-	found, err := selectQuestions(ctx, s.DB.Q(), `WHERE issue_id = ? AND kind = 'question' ORDER BY id DESC LIMIT 1`, is.ID)
+	found, err := selectQuestions(ctx, s.DB.Q(), `WHERE issue_id = ? AND kind = 'question' ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
 	if err != nil || len(found) == 0 {
 		return nil, err
 	}
@@ -642,65 +1295,78 @@ func (s *Service) WithdrawQuestion(ctx context.Context, a Actor, id string) (Que
 		if err := x.stillOpen(); err != nil {
 			return err
 		}
-		x.State = "withdrawn"
-		if err := turnAgent(ctx, q, x.IssueID, agentWorking); err != nil {
-			return err
-		}
-		is, err := loadIssue(ctx, q, x.IssueID)
+		x.State, x.WaitsForAsker = "withdrawn", false
+		askerOwner, toUser, err := questionParties(ctx, q, *x)
 		if err != nil {
 			return err
 		}
-		// Another name of the agent can have taken it back.
-		if deref(is.AssigneeID) == a.UserID {
-			if err := agentAlive(ctx, q, a, &is); err != nil {
+		if x.IssueID == nil {
+			if err := s.record(ctx, q, a, Event{
+				WorkspaceID: p.WorkspaceID, ProjectID: x.ProjectID,
+				Kind: "agent.withdrew", NewValue: &x.ID,
+				Tell: uniqueNonEmpty([]string{toUser}),
+			}); err != nil {
 				return err
+			}
+			s.mailArrived(q, askerOwner, toUser)
+			return nil
+		}
+		if x.Holds {
+			if err := turnAgent(ctx, q, *x.IssueID, agentWorking); err != nil {
+				return err
+			}
+			is, err := loadIssue(ctx, q, *x.IssueID)
+			if err != nil {
+				return err
+			}
+			// Another name of the agent can have taken it back.
+			if deref(is.AssigneeID) == a.UserID {
+				if err := agentAlive(ctx, q, a, &is); err != nil {
+					return err
+				}
 			}
 		}
 		var kind *string
 		if x.Kind == kindPlan {
 			kind = optional(kindPlan)
 		}
-		return s.record(ctx, q, a, issueEvent(p, x.IssueID, "agent.withdrew").changed("", kind, &x.ID))
+		s.mailArrived(q, askerOwner, toUser)
+		return s.record(ctx, q, a, issueEvent(p, *x.IssueID, "agent.withdrew").changed("", kind, &x.ID))
 	})
 }
 
-// endQuestion loads a question with its issue locked, so that nobody else ends
-// it at the same time, and saves what end makes of it.
+// endQuestion loads a question with its issue (if any) and question row locked,
+// so that nobody else ends it at the same time, and saves what end makes of it.
 func (s *Service) endQuestion(ctx context.Context, a Actor, id string, end func(q *store.Q, p Project, x *Question) error) (Question, error) {
 	var x Question
 	err := s.DB.Tx(ctx, func(q *store.Q) error {
-		load := func() error {
-			found, err := selectQuestions(ctx, q, `WHERE id = ?`, id)
-			if err == nil && len(found) == 0 {
-				err = errNotFound
-			}
-			if err == nil {
-				x = found[0]
-			}
-			return err
-		}
-		if err := load(); err != nil {
-			return err
-		}
-		is, acc, err := s.issue(ctx, q, a, x.IssueID, canWrite)
+		var (
+			p  Project
+			is *Issue
+		)
+		var err error
+		x, p, is, err = s.lockQuestionForAccess(ctx, q, a, id, canWrite)
 		if err != nil {
 			return err
 		}
-		// Again, because the first read was made before the issue was locked.
-		if err := load(); err != nil {
-			return err
-		}
-		if x.State == "closed" && deref(is.AgentState) == agentStopped {
+		prevState := x.State
+		if x.State == "closed" && is != nil && x.Holds && deref(is.AgentState) == agentStopped {
 			return fail(http.StatusConflict, codeStopped, "The work on "+is.Key+" was stopped")
 		}
-		if err := end(q, acc.Project, &x); err != nil {
+		if err := end(q, p, &x); err != nil {
 			return err
 		}
-		now := store.Now()
-		x.ClosedAt = &now
-		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID); err != nil {
+		if x.State != "open" && x.ClosedAt == nil {
+			now := store.Now()
+			x.ClosedAt = &now
+		}
+		n, err := q.ExecN(ctx, `UPDATE questions SET state = ?, waits_for_asker = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_reason = ?, closed_at = ? WHERE id = ? AND state = ?`,
+			x.State, x.WaitsForAsker, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedReason, x.ClosedAt, x.ID, prevState)
+		if err != nil {
 			return err
+		}
+		if n == 0 {
+			return x.stillOpen()
 		}
 		return s.publishQuestionTalksChanged(ctx, q, x.ID)
 	})

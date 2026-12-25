@@ -1,0 +1,98 @@
+package mcp
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/emresimseeek/kura/internal/service"
+	"github.com/emresimseeek/kura/internal/store"
+)
+
+func TestStandaloneAskBackSeenAndOpenQuestionsMCP(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		addMember := func(name, email string) service.Actor {
+			id := store.NewID()
+			if err := w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", id, "human", email, name, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, id, "member", 1); err != nil {
+				t.Fatal(err)
+			}
+			return service.Actor{UserID: id, Name: name, Kind: "human", Via: "web"}
+		}
+		bob := addMember("Bob", "bob@example.com")
+		carol := addMember("Carol", "carol@example.com")
+
+		aliceBot := must(w.CreateAgent(ctx, w.owner, w.ws, "AliceBot"))(t)
+		bobBot := must(w.CreateAgent(ctx, bob, w.ws, "BobBot"))(t)
+		carolBot := must(w.CreateAgent(ctx, carol, w.ws, "CarolBot"))(t)
+		cAlice := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: aliceBot.User.ID, Scopes: []string{"read", "write"}})
+		cBob := connect(t, w.Service, bob, service.APIKeyInput{UserID: bobBot.User.ID, Scopes: []string{"read", "write"}})
+		cCarol := connect(t, w.Service, carol, service.APIKeyInput{UserID: carolBot.User.ID, Scopes: []string{"read", "write"}})
+
+		// Ask standalone question without an issue.
+		askOut, ok := cAlice.call("ask_question", map[string]any{
+			"project": "NOVA", "to": "Bob", "question": "Which host?", "options": []string{"A", "B"},
+		})
+		if !ok {
+			t.Fatalf("ask_question failed: %s", askOut)
+		}
+		qID := must(w.NeedsYou(ctx, bob, w.ws))(t).Questions[0].ID
+
+		// Carol cannot read standalone question over MCP.
+		if txt, ok := cCarol.call("get_task", map[string]any{"question_id": qID}); ok {
+			t.Fatalf("carol read standalone question: %s", txt)
+		}
+
+		unescape := func(s string) string { return strings.ReplaceAll(s, `\"`, `"`) }
+
+		// Bob reads via get_task(question_id) which sets seen_at and seen_by.
+		got, ok := cBob.call("get_task", map[string]any{"question_id": qID})
+		got = unescape(got)
+		if !ok || !strings.Contains(got, `"seen_by":"BobBot`) || !strings.Contains(got, `"id":"`+qID) {
+			t.Fatalf("bob get_task(question_id) failed: ok=%v %s", ok, got)
+		}
+
+		// Bob asks back, Alice replies, Bob answers.
+		ab, ok := cBob.call("answer_question", map[string]any{"question_id": qID, "answer": "Staging or prod?", "ask_back": true})
+		ab = unescape(ab)
+		if !ok || !strings.Contains(ab, `"waits_for_asker":true`) || !strings.Contains(ab, "Staging or prod?") {
+			t.Fatalf("ask_back failed: ok=%v %s", ok, ab)
+		}
+		ar, ok := cAlice.call("answer_question", map[string]any{"question_id": qID, "answer": "Staging", "ask_back": true})
+		ar = unescape(ar)
+		if !ok || strings.Contains(ar, `"waits_for_asker":true`) || !strings.Contains(ar, "Staging") {
+			t.Fatalf("reply failed: ok=%v %s", ok, ar)
+		}
+		ans, ok := cBob.call("answer_question", map[string]any{"question_id": qID, "answer": "A"})
+		ans = unescape(ans)
+		if !ok || !strings.Contains(ans, `"state":"answered"`) || !strings.Contains(ans, `"answered_by":"BobBot`) {
+			t.Fatalf("answer failed: ok=%v %s", ok, ans)
+		}
+
+		// Multiple open questions on one task appear in open_questions with their IDs.
+		if txt, ok := cAlice.call("ask_question", map[string]any{"task_id": "NOVA-1", "to": "Bob", "question": "One?", "options": []string{"X", "Y"}}); !ok {
+			t.Fatalf("first task ask failed: %s", txt)
+		}
+		if txt, ok := cAlice.call("ask_question", map[string]any{"task_id": "NOVA-1", "to": "Bob", "question": "Two?", "options": []string{"X", "Y"}}); !ok {
+			t.Fatalf("second task ask failed: %s", txt)
+		}
+		taskTxt, ok := cBob.call("get_task", map[string]any{"task_id": "NOVA-1"})
+		taskTxt = unescape(taskTxt)
+		if !ok || !strings.Contains(taskTxt, `"open_questions"`) || !strings.Contains(taskTxt, `"id":"`) {
+			t.Fatalf("get_task missing open_questions: ok=%v %s", ok, taskTxt)
+		}
+		if errTxt, ok := cBob.call("answer_question", map[string]any{"task_id": "NOVA-1", "answer": "X"}); ok || !strings.Contains(errTxt, "several open questions") {
+			t.Fatalf("expected ambiguous error, got ok=%v %s", ok, errTxt)
+		}
+
+		// Notice uses KUR-206 instructions instead of forbidding answers.
+		w.askForOwner(w.p.ID, "Notice check")
+		ownerBot, _ := w.newAgentKeyActor("OwnerNotice", []string{service.ScopeRead, service.ScopeWrite})
+		gotNotice := w.WaitingQuestionsNotice(ctx, ownerBot, "", "codex")
+		if !strings.Contains(gotNotice, "answer_question or decide_plan") || !strings.Contains(gotNotice, "Never guess") || strings.Contains(gotNotice, "Only your owner decides") {
+			t.Fatalf("unexpected waiting notice wording: %q", gotNotice)
+		}
+	})
+}

@@ -175,7 +175,7 @@ func (is Issue) shown() Issue {
 const issueColumns = `i.id, i.project_id, i.number, p.key || '-' || i.number AS key, i.type_id, ` + parentColumn + ` AS parent_id, i.status_id, i.sprint_id, i.repo_id, i.repo_none, i.plan_person, i.title,
 	i.priority, i.assignee_id, i.reporter_id, i.estimate, i.start_date, i.due_date, i.recurrence, i.recurrence_day, i.agent_state, i.agent_state_at, i.agent_seen_at, i.claimed_at, i.claimed_key_id, i.created_by_job_id,
 	EXISTS (SELECT 1 FROM statuses w WHERE w.id = i.status_id AND w.waits_for_person) AS status_waits,
-	CASE WHEN i.agent_state = 'waiting' THEN (SELECT x.kind FROM questions x WHERE x.issue_id = i.id AND x.state = 'open') END AS open_question, i.rank, i.revision,
+	CASE WHEN i.agent_state = 'waiting' THEN (SELECT x.kind FROM questions x WHERE x.issue_id = i.id AND x.state = 'open' AND x.holds) END AS open_question, i.rank, i.revision,
 	i.resolved_at, i.archived_at, i.deleted_at, i.created_at, i.updated_at, i.checklist_total, i.checklist_done, i.standard_missing,
 	` + partColumns + `,
 	(SELECT u.state FROM issue_urls u WHERE u.issue_id = i.id AND u.kind = 'pull_request' ORDER BY u.id DESC LIMIT 1) AS pull_request_state,
@@ -489,7 +489,7 @@ func (s *Service) Issue(ctx context.Context, a Actor, ref string) (IssueDetail, 
 		}
 		d.Handover = &newest
 	}
-	questions, err := selectQuestions(ctx, q, `WHERE issue_id = ? ORDER BY id DESC LIMIT 1`, is.ID)
+	questions, err := selectQuestions(ctx, q, `WHERE issue_id = ? ORDER BY CASE WHEN state = 'open' AND holds THEN 0 WHEN state = 'open' THEN 1 ELSE 2 END, id DESC LIMIT 1`, is.ID)
 	if err != nil {
 		return d, err
 	}
@@ -2871,7 +2871,7 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 		return nil
 	}
 	is.AgentState = optional(state)
-	if err := s.releaseAgent(ctx, q, a, is); err != nil {
+	if err := s.releaseAgent(ctx, q, a, is, releaseReasonFor(is, state)); err != nil {
 		return err
 	}
 	if state == "" || state == agentNeedsApproval || state == agentStopped {
@@ -2891,16 +2891,27 @@ func (s *Service) setAgentState(ctx context.Context, q *store.Q, a Actor, is *Is
 	return nil
 }
 
-// releaseAgent saves the state of is and forgets who held the issue. A question
-// they had asked is closed.
-func (s *Service) releaseAgent(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
+func releaseReasonFor(is *Issue, state string) string {
+	switch {
+	case is.ResolvedAt != nil:
+		return closedIssueFinished
+	case state == agentStopped:
+		return closedAgentStopped
+	default:
+		return closedIssueTaken
+	}
+}
+
+// releaseAgent saves the state of is and forgets who held the issue. Holding questions
+// (and all open questions when the issue finishes) are closed with reason.
+func (s *Service) releaseAgent(ctx context.Context, q *store.Q, a Actor, is *Issue, reason string) error {
 	now := store.Now()
 	is.AgentStateAt, is.AgentSeenAt, is.ClaimedAt, is.ClaimedKeyID = &now, nil, nil, nil
 	if err := q.Exec(ctx, `UPDATE issues SET agent_state = ?, agent_state_at = ?, agent_seen_at = NULL, claimed_at = NULL, claimed_key_id = NULL WHERE id = ?`,
 		is.AgentState, now, is.ID); err != nil {
 		return err
 	}
-	if err := s.closeQuestionsAndPublish(ctx, q, "id = ?", is.ID); err != nil {
+	if err := s.closeQuestionsAndPublish(ctx, q, reason, "id = ?", is.ID); err != nil {
 		return err
 	}
 	return followRun(ctx, q, a, *is)
@@ -3026,7 +3037,7 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 		is.AgentState = optional(agentQueued)
 	}
 	// Always written, so resending restarts the clock for "not started".
-	if err := s.releaseAgent(ctx, q, a, is); err != nil {
+	if err := s.releaseAgent(ctx, q, a, is, closedIssueTaken); err != nil {
 		return err
 	}
 	return s.record(ctx, q, a, issueEvent(p, is.ID, kind).changed("", nil, is.AssigneeID))
@@ -3039,6 +3050,10 @@ func (s *Service) queueAgent(ctx context.Context, q *store.Q, a Actor, p Project
 func (s *Service) agentWorked(ctx context.Context, q *store.Q, a Actor, is *Issue) error {
 	if is.ResolvedAt != nil {
 		if err := s.setAgentState(ctx, q, a, is, ""); err != nil {
+			return err
+		}
+		// Also close non-holding open questions when no agent held the issue.
+		if err := s.closeQuestionsAndPublish(ctx, q, closedIssueFinished, "id = ?", is.ID); err != nil {
 			return err
 		}
 		return s.stopJobsOfIssue(ctx, q, a, is.ID, "", jobCanceled, "The issue was resolved")
