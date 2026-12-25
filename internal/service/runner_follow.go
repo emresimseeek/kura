@@ -36,6 +36,7 @@ type RunnerGitActionRef struct {
 	TargetBranch  string   `json:"target_branch"`
 	ExpectedHead  string   `json:"expected_head"`
 	TargetSHA     string   `json:"target_sha"`
+	OldBaseSHA    string   `json:"old_base_sha,omitempty"`
 	AuthorName    string   `json:"author_name"`
 	AuthorEmail   string   `json:"author_email"`
 }
@@ -67,6 +68,7 @@ type gitActionRow struct {
 	TargetBranch string  `db:"target_branch"`
 	ExpectedHead string  `db:"expected_head"`
 	TargetSHA    string  `db:"target_sha"`
+	OldBaseSHA   string  `db:"old_base_sha"`
 	Reason       string  `db:"reason"`
 	AuthorName   string  `db:"author_name"`
 	AuthorEmail  string  `db:"author_email"`
@@ -328,12 +330,13 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 		TargetBranch  string `db:"target_branch"`
 		ExpectedHead  string `db:"expected_head"`
 		TargetSHA     string `db:"target_sha"`
+		OldBaseSHA    string `db:"old_base_sha"`
 		AuthorName    string `db:"author_name"`
 		AuthorEmail   string `db:"author_email"`
 	}
 	if err := q.Select(ctx, &rows, `SELECT a.id, a.kind, a.issue_id, a.project_id, i.number AS issue_number, p.key AS project_key,
 		gr.name AS repo_name, a.branch, gr.default_branch, COALESCE(gr.branch, '') AS repo_branch,
-		a.target_branch, a.expected_head, a.target_sha, a.author_name, a.author_email
+		a.target_branch, a.expected_head, a.target_sha, a.old_base_sha, a.author_name, a.author_email
 		FROM runner_git_actions a
 		JOIN issues i ON i.id = a.issue_id
 		JOIN projects p ON p.id = a.project_id
@@ -368,6 +371,7 @@ func claimGitActions(ctx context.Context, q *store.Q, runnerID string, now int64
 			TargetBranch:  r.TargetBranch,
 			ExpectedHead:  r.ExpectedHead,
 			TargetSHA:     r.TargetSHA,
+			OldBaseSHA:    r.OldBaseSHA,
 			AuthorName:    r.AuthorName,
 			AuthorEmail:   r.AuthorEmail,
 		})
@@ -479,7 +483,10 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 	detail, _ := line("Detail", in.Detail, 0, 300)
 	now := s.clock().UnixMilli()
 
-	return s.DB.Tx(ctx, func(q *store.Q) error {
+	var retargetRepo gitRepo
+	var retargetPR int64
+	var retargetBase string
+	err := s.DB.Tx(ctx, func(q *store.Q) error {
 		var act gitActionRow
 		if err := q.Get(ctx, &act, `SELECT * FROM runner_git_actions WHERE id = ? AND runner_id = ?`, actionID, ra.RunnerID); err != nil {
 			return orNotFound(err)
@@ -558,9 +565,37 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 				return err
 			}
 			if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'canceled', detail = 'covered by merge', updated_at = ?
-				WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'queued' AND target_sha = ?`,
-				now, act.RepoID, act.PRNumber, firstNonEmpty(targetOID, act.TargetSHA)); err != nil {
+				WHERE repo_id = ? AND pr_number = ? AND kind = ? AND state = 'queued' AND target_sha = ?`,
+				now, act.RepoID, act.PRNumber, act.Kind, firstNonEmpty(targetOID, act.TargetSHA)); err != nil {
 				return err
+			}
+			if act.Kind == "retarget" {
+				if err := q.Exec(ctx, `UPDATE agent_pulls SET base_branch = '', base_pr_number = NULL, base_head_sha = '' WHERE repo_id = ? AND pr_number = ?`,
+					act.RepoID, act.PRNumber); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `UPDATE git_changes SET base = ? WHERE repo_id = ? AND number = ?`,
+					act.TargetBranch, act.RepoID, act.PRNumber); err != nil {
+					return err
+				}
+				if err := q.Exec(ctx, `UPDATE runner_git_actions SET state = 'canceled', detail = 'retargeted to default branch', updated_at = ?
+					WHERE repo_id = ? AND pr_number = ? AND kind = 'follow' AND state = 'queued'`,
+					now, act.RepoID, act.PRNumber); err != nil {
+					return err
+				}
+				if err := q.Get(ctx, &retargetRepo, `SELECT * FROM git_repos WHERE id = ?`, act.RepoID); err == nil {
+					retargetPR = act.PRNumber
+					retargetBase = act.TargetBranch
+				}
+			} else if targetOID != "" {
+				var defBr string
+				_ = q.Get(ctx, &defBr, `SELECT COALESCE(NULLIF(branch, ''), default_branch) FROM git_repos WHERE id = ?`, act.RepoID)
+				if act.TargetBranch != "" && act.TargetBranch != defBr {
+					if err := q.Exec(ctx, `UPDATE agent_pulls SET base_head_sha = ? WHERE repo_id = ? AND pr_number = ? AND base_branch = ?`,
+						targetOID, act.RepoID, act.PRNumber, act.TargetBranch); err != nil {
+						return err
+					}
+				}
 			}
 			if err := s.record(ctx, q, systemActor, issueEvent(p, is.ID, "issue.pull_followed").changed("head", optional(act.ExpectedHead), optional(headOID))); err != nil {
 				return err
@@ -598,4 +633,11 @@ func (s *Service) RunnerGitActionResult(ctx context.Context, ra RunnerActor, act
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if retargetPR > 0 {
+		s.retargetGitHubPullBase(ctx, retargetRepo, retargetPR, retargetBase)
+	}
+	return nil
 }

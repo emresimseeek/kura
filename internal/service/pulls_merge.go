@@ -49,6 +49,9 @@ type agentPullRow struct {
 	MergeRefusedReason string  `db:"merge_refused_reason"`
 	MergedByRule       string  `db:"merged_by_rule"`
 	ClosedNoticedAt    *int64  `db:"closed_noticed_at"`
+	BaseBranch         string  `db:"base_branch"`
+	BasePRNumber       *int64  `db:"base_pr_number"`
+	BaseHeadSHA        string  `db:"base_head_sha"`
 	CreatedAt          int64   `db:"created_at"`
 }
 
@@ -402,6 +405,9 @@ func (s *Service) checkPullMergeConditions(ctx context.Context, q *store.Q, p Pr
 	}
 	if pr.Base != defaultBranch {
 		return false, "The pull request does not target the default branch", false, nil
+	}
+	if ap.BasePRNumber != nil {
+		return false, fmt.Sprintf("The pull request below this one (#%d) must be merged first", *ap.BasePRNumber), false, nil
 	}
 	if pr.Fork {
 		return false, "Fork pull requests cannot be merged automatically", false, nil

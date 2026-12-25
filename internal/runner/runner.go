@@ -78,7 +78,7 @@ type Runner struct {
 	worktreeActions sync.Map
 	// gitActions holds the IDs of program-free follow actions currently running.
 	gitActions sync.Map
-	instance        string
+	instance   string
 
 	reposDir string
 	workDir  string

@@ -156,6 +156,15 @@ function RunnerProjectSettings({ project, locked }: { project: ProjectDetail; lo
                   onChange={(agents_follow) => update.mutate({ agents_follow })}
                 />
               )}
+              {project.agents_rights !== "local" && (
+                <SwitchRow
+                  label={t("agents.project.stack")}
+                  description={t("agents.project.stackHint")}
+                  checked={project.agents_stack}
+                  disabled={locked || update.isPending}
+                  onChange={(agents_stack) => update.mutate({ agents_stack })}
+                />
+              )}
               <ChoiceRow
                 label={t("agents.project.internet")}
                 description={internetHint}

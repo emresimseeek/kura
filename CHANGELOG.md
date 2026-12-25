@@ -14,6 +14,8 @@ All notable changes are listed here. The format follows
   green again.
 - Agents see overlapping file paths of other open jobs and pull requests in their project, via `open_paths`, overlap alerts, and a quiet
   line on the issue. Lock files and generated files are left out.
+- Projects can enable stacked pull requests (`agents_stack`, off at first, up to 3 steps) so blocked work starts on a green open blocker
+  branch and retargets cleanly after merge, squash, or rebase merge.
 
 ### Fixed
 

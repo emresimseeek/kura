@@ -494,6 +494,9 @@ export const agents: Translation<typeof english> = {
   "project.follow.neededHint":
     "Check'ler kırmızı olduğunda veya merge öncesinde default branch'i merge eder.",
   "project.follow.alwaysHint": "Default branch ilerlediğinde merge eder.",
+  "project.stack": "Stacked pull request'lere izin ver",
+  "project.stackHint":
+    "Bloklanmış bir issue'nun yeşil ve açık blocker pull request'in üstünden başlamasını sağlar (en fazla 3 adım).",
   "run.defaultBranchRed": "Default branch kırmızı ({checks}); agent uyandırılmadan bekleniyor.",
   "run.pathOverlap": "Açık işlerde aynı file'lara dokunuluyor: {items}.",
   "project.internet": "Internet",

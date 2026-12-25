@@ -104,6 +104,17 @@ func (c *Client) CreatePull(ctx context.Context, repo string, in CreatePullInput
 	return out.detail(), err
 }
 
+// UpdatePullBase changes the base branch of pull request number.
+func (c *Client) UpdatePullBase(ctx context.Context, repo string, number int64, base string) (PullDetail, error) {
+	target, err := path(repo, "/pulls/"+strconv.FormatInt(number, 10))
+	if err != nil {
+		return PullDetail{}, err
+	}
+	var out restPullDetail
+	_, err = c.do(ctx, http.MethodPatch, target, "", map[string]string{"base": base}, &out)
+	return out.detail(), err
+}
+
 // BranchCompare summarizes how head relates to base via GitHub's REST compare endpoint.
 type BranchCompare struct {
 	Status          string `json:"status"`

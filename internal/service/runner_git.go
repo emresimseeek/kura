@@ -779,6 +779,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	var (
 		target         jobGitTarget
 		expectedBranch string
+		prBaseBranch   string
+		prBaseNumber   *int64
+		prBaseHead     string
 		issueID        string
 		projectID      string
 		workspaceID    string
@@ -814,6 +817,9 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		if branch != expectedBranch {
 			return invalid("Branch must match the branch of the job")
 		}
+		prBaseBranch = j.BaseBranch
+		prBaseNumber = j.BasePRNumber
+		prBaseHead = j.BaseHeadSHA
 		issueID, projectID, workspaceID, agentID = is.ID, p.ID, p.WorkspaceID, j.AgentID
 		return nil
 	})
@@ -829,7 +835,16 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		return RunnerPullRequestOutput{}, err
 	}
 	client := s.github().Token(tok.Token)
-	pr, err := client.FindOpenPull(ctx, target.RepoName, expectedBranch, target.DefaultBranch)
+	createBase := firstNonEmpty(prBaseBranch, target.DefaultBranch)
+	if prBaseNumber != nil && !strings.Contains(prBody, fmt.Sprintf("#%d", *prBaseNumber)) {
+		prefix := fmt.Sprintf("Stacked on #%d.", *prBaseNumber)
+		if prBody == "" {
+			prBody = prefix
+		} else {
+			prBody = prefix + "\n\n" + prBody
+		}
+	}
+	pr, err := client.FindOpenPull(ctx, target.RepoName, expectedBranch, createBase)
 	if err != nil {
 		return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, err)
 	}
@@ -839,7 +854,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 			Title: title,
 			Body:  prBody,
 			Head:  expectedBranch,
-			Base:  target.DefaultBranch,
+			Base:  createBase,
 			Draft: true,
 		})
 		if createErr != nil && isDraftUnsupportedError(createErr) {
@@ -847,14 +862,14 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 				Title: title,
 				Body:  prBody,
 				Head:  expectedBranch,
-				Base:  target.DefaultBranch,
+				Base:  createBase,
 				Draft: false,
 			})
 		}
 		if createErr != nil {
 			if github.KindOf(createErr) == github.Refused {
 				// Race: another call opened the PR just before ours.
-				if found, findErr := client.FindOpenPull(ctx, target.RepoName, expectedBranch, target.DefaultBranch); findErr == nil && found != nil {
+				if found, findErr := client.FindOpenPull(ctx, target.RepoName, expectedBranch, createBase); findErr == nil && found != nil {
 					pr = found
 				}
 			}
@@ -968,6 +983,12 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		}
 		if err := recordAgentPull(ctx, q, target.RepoID, pr.Number, issueID, jobID, expectedBranch, pr.NodeID, pushedHead, openedByKura, now); err != nil {
 			return err
+		}
+		if prBaseNumber != nil && prBaseBranch != "" {
+			if err := q.Exec(ctx, `UPDATE agent_pulls SET base_branch = ?, base_pr_number = ?, base_head_sha = ? WHERE repo_id = ? AND pr_number = ? AND base_pr_number IS NULL`,
+				prBaseBranch, *prBaseNumber, prBaseHead, target.RepoID, pr.Number); err != nil {
+				return err
+			}
 		}
 		allPushed := append([]string{pushedHead}, extraCommits...)
 		for _, sha := range slices.Compact(slices.Sorted(slices.Values(allPushed))) {

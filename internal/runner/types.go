@@ -113,6 +113,7 @@ type GitAction struct {
 	TargetBranch  string   `json:"target_branch"`
 	ExpectedHead  string   `json:"expected_head"`
 	TargetSHA     string   `json:"target_sha"`
+	OldBaseSHA    string   `json:"old_base_sha,omitempty"`
 	AuthorName    string   `json:"author_name"`
 	AuthorEmail   string   `json:"author_email"`
 }
@@ -251,6 +252,7 @@ type JobRepo struct {
 	GitHubID      int64  `json:"github_id,omitempty"`
 	CloneURL      string `json:"clone_url"`
 	DefaultBranch string `json:"default_branch"`
+	BaseBranch    string `json:"base_branch,omitempty"`
 	Branch        string `json:"branch"`
 	MergeDefault  bool   `json:"merge_default,omitempty"`
 }

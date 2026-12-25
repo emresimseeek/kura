@@ -1419,6 +1419,7 @@ func (j *runningJob) prepareRepo() (string, error) {
 		RepoID:        repoID,
 		CloneURL:      j.job.Repo.CloneURL,
 		DefaultBranch: j.job.Repo.DefaultBranch,
+		BaseBranch:    j.job.Repo.BaseBranch,
 		Branch:        j.job.Repo.Branch,
 		IssueID:       j.job.Issue.ID,
 		IssueKey:      j.job.Issue.Key,

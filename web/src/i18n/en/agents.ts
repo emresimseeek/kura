@@ -485,6 +485,9 @@ export const agents = {
   "project.follow.neededHint":
     "Merges the default branch when checks are red or right before a merge.",
   "project.follow.alwaysHint": "Merges the default branch whenever it moves forward.",
+  "project.stack": "Allow stacked pull requests",
+  "project.stackHint":
+    "Lets a blocked issue start on top of a green open blocker pull request (up to 3 steps).",
   "run.defaultBranchRed": "Default branch is red ({checks}); waiting before waking the agent.",
   "run.pathOverlap": "Same files touched in open work: {items}.",
   "project.internet": "Internet",

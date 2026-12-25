@@ -45,7 +45,7 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 		r.wakePoll()
 	}
 
-	if act.Kind != "follow" {
+	if act.Kind != "follow" && act.Kind != "retarget" {
 		report(GitActionResult{Status: "failed", TargetOID: act.TargetSHA, Detail: "unknown git action"})
 		return
 	}
@@ -92,27 +92,52 @@ func (r *Runner) runGitAction(ctx context.Context, act GitAction) {
 	}
 	red.Add(readTok.Token)
 
-	res, err := r.repo.FollowMerge(ctx, repo.FollowRequest{
-		RepoName:      act.RepoName,
-		CloneURL:      act.CloneURL,
-		DefaultBranch: act.DefaultBranch,
-		TargetBranch:  act.TargetBranch,
-		Branch:        act.Branch,
-		IssueKey:      act.IssueKey,
-		FormerKeys:    act.FormerKeys,
-		ExpectedHead:  act.ExpectedHead,
-		AuthorName:    act.AuthorName,
-		AuthorEmail:   act.AuthorEmail,
-		ReadToken:     readTok.Token,
-		GetPushToken: func(pctx context.Context) (string, error) {
-			tok, pErr := r.client.GitActionToken(pctx, act.ID, "push")
-			if pErr != nil {
-				return "", pErr
-			}
-			red.Add(tok.Token)
-			return tok.Token, nil
-		},
-	})
+	var res repo.FollowResult
+	if act.Kind == "retarget" {
+		res, err = r.repo.RetargetOntoDefault(ctx, repo.RetargetRequest{
+			RepoName:      act.RepoName,
+			CloneURL:      act.CloneURL,
+			DefaultBranch: act.DefaultBranch,
+			Branch:        act.Branch,
+			IssueKey:      act.IssueKey,
+			FormerKeys:    act.FormerKeys,
+			ExpectedHead:  act.ExpectedHead,
+			OldBaseSHA:    act.OldBaseSHA,
+			AuthorName:    act.AuthorName,
+			AuthorEmail:   act.AuthorEmail,
+			ReadToken:     readTok.Token,
+			GetPushToken: func(pctx context.Context) (string, error) {
+				tok, pErr := r.client.GitActionToken(pctx, act.ID, "push")
+				if pErr != nil {
+					return "", pErr
+				}
+				red.Add(tok.Token)
+				return tok.Token, nil
+			},
+		})
+	} else {
+		res, err = r.repo.FollowMerge(ctx, repo.FollowRequest{
+			RepoName:      act.RepoName,
+			CloneURL:      act.CloneURL,
+			DefaultBranch: act.DefaultBranch,
+			TargetBranch:  act.TargetBranch,
+			Branch:        act.Branch,
+			IssueKey:      act.IssueKey,
+			FormerKeys:    act.FormerKeys,
+			ExpectedHead:  act.ExpectedHead,
+			AuthorName:    act.AuthorName,
+			AuthorEmail:   act.AuthorEmail,
+			ReadToken:     readTok.Token,
+			GetPushToken: func(pctx context.Context) (string, error) {
+				tok, pErr := r.client.GitActionToken(pctx, act.ID, "push")
+				if pErr != nil {
+					return "", pErr
+				}
+				red.Add(tok.Token)
+				return tok.Token, nil
+			},
+		})
+	}
 	if err != nil {
 		report(GitActionResult{Status: "failed", TargetOID: act.TargetSHA, Detail: err.Error()})
 		return

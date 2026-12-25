@@ -518,6 +518,8 @@ export interface Project {
   agents_merge: "person" | "auto" | "top_agent";
   /** When open agent pull requests follow the default branch: never, needed, or always. */
   agents_follow: "never" | "needed" | "always";
+  /** Allows blocked issues to start on top of a green open blocker pull request (up to 3 steps). */
+  agents_stack: boolean;
   /** Max automatic CI and conflict wake attempts per issue. */
   agents_ci_attempts?: number;
   /** User or agent that reviews work moved to review by an agent. */

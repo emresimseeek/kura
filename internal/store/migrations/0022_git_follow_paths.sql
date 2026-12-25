@@ -13,7 +13,7 @@ CREATE TABLE runner_git_actions (
   issue_id TEXT NOT NULL REFERENCES issues (id) ON DELETE CASCADE,
   agent_id TEXT REFERENCES users (id) ON DELETE SET NULL,
   pr_number BIGINT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('follow')),
+  kind TEXT NOT NULL CHECK (kind IN ('follow', 'retarget')),
   branch TEXT NOT NULL,
   target_branch TEXT NOT NULL,
   expected_head TEXT NOT NULL,
@@ -54,3 +54,13 @@ CREATE TABLE work_path_notices (
   created_at BIGINT NOT NULL,
   PRIMARY KEY (later_job_id, other_job_id, paths_hash)
 );
+
+-- KUR-164: stacked pull requests on top of a green open blocker pull request.
+ALTER TABLE projects ADD COLUMN agents_stack BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agent_jobs ADD COLUMN base_branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_jobs ADD COLUMN base_pr_number BIGINT;
+ALTER TABLE agent_jobs ADD COLUMN base_head_sha TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_pulls ADD COLUMN base_branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_pulls ADD COLUMN base_pr_number BIGINT;
+ALTER TABLE agent_pulls ADD COLUMN base_head_sha TEXT NOT NULL DEFAULT '';
+ALTER TABLE runner_git_actions ADD COLUMN old_base_sha TEXT NOT NULL DEFAULT '';
