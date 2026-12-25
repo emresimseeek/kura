@@ -89,6 +89,20 @@ export function TeamCanvas({
     });
   }, [layout.width, layout.height, layout.nodes.length]);
 
+  // The tree keeps its place in the middle when the sidebar or the window changes the width.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const diff = el.clientWidth - width;
+      width = el.clientWidth;
+      if (diff !== 0) setPan((old) => ({ ...old, x: old.x + diff / 2 }));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const resetView = () => {
     const el = containerRef.current;
     if (!el || layout.nodes.length === 0) {

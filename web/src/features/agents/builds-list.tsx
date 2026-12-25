@@ -129,7 +129,7 @@ export function BuildsList({
                 )}
                 <span
                   className={cn(
-                    "shrink-0",
+                    "shrink-0 sm:min-w-20",
                     build.state === "failed" || build.state === "time"
                       ? "text-[var(--tag-red)]"
                       : build.state === "running"
@@ -138,20 +138,16 @@ export function BuildsList({
                   )}
                 >
                   {t(`agents.runners.buildState.${build.state}`)}
+                  {/* "Done" already says exit 0. */}
+                  {build.exit_code ? (
+                    <span className="ml-1.5 font-mono text-xs tabular-nums">
+                      {t("agents.runners.buildExit", { code: build.exit_code })}
+                    </span>
+                  ) : null}
                 </span>
-                <span className="shrink-0 text-muted-foreground tabular-nums">
+                <span className="shrink-0 text-muted-foreground tabular-nums sm:min-w-32 sm:text-right">
                   {buildTimeText(build, now)}
                 </span>
-                {build.exit_code !== null && (
-                  <span
-                    className={cn(
-                      "shrink-0 font-mono text-xs tabular-nums",
-                      build.exit_code === 0 ? "text-muted-foreground" : "text-[var(--tag-red)]",
-                    )}
-                  >
-                    {t("agents.runners.buildExit", { code: build.exit_code })}
-                  </span>
-                )}
                 {canReorder && onMoveWaiting && build.state === "waiting" && (
                   <span className="flex shrink-0 items-center gap-0.5">
                     <IconButton

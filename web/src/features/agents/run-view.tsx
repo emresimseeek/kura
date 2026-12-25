@@ -171,7 +171,7 @@ export function RunView({
   if (!activeJob) {
     return (
       <div className="flex flex-1 items-center justify-center p-8 text-center text-muted-foreground text-sm">
-        {talkJobs.isPending || explicitJob.isPending
+        {talkJobs.isLoading || explicitJob.isLoading || agentJobsQuery.isLoading
           ? t("common.loading")
           : t("agents.empty.runs", { name: node.role })}
       </div>
