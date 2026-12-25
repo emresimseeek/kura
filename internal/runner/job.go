@@ -1169,6 +1169,7 @@ func (j *runningJob) commitLocalOnStop() {
 		WorktreeKey:       j.worktreeKey(),
 		FormerKeys:        j.job.Issue.FormerKeys,
 		Message:           msg,
+		Coauthor:          j.commitCoauthor(),
 		AuthorName:        authorName,
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
@@ -1536,6 +1537,7 @@ func (j *runningJob) commitAndMaybePush(isFinal bool) error {
 		WorktreeKey:       wtKey,
 		FormerKeys:        j.job.Issue.FormerKeys,
 		Message:           msg,
+		Coauthor:          j.commitCoauthor(),
 		AuthorName:        authorName,
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
@@ -2206,6 +2208,13 @@ func mapOutcome(o program.Outcome) string {
 	default:
 		return OutcomeFailed
 	}
+}
+
+func (j *runningJob) commitCoauthor() string {
+	if !j.job.Project.Coauthor {
+		return ""
+	}
+	return repo.ProgramCoauthor(j.job.Program)
 }
 
 func gitIdentityEnv(agent JobAgent) []string {

@@ -97,6 +97,7 @@ export function makeProject(values: Partial<Project> = {}): Project {
     agents_run: false,
     agents_rights: "pull_request",
     agents_build: false,
+    agents_coauthor: false,
     build_minutes: 10,
     build_setup: "",
     agents_internet: "read",

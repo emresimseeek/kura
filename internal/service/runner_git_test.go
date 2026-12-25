@@ -756,3 +756,208 @@ func TestRunnerCheckAgentPullsContinuesAfterPRFailure(t *testing.T) {
 		}
 	})
 }
+
+type failingUsersTransport struct {
+	base http.RoundTripper
+	fail bool
+}
+
+func (rt *failingUsersTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.fail && req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/users/") {
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Status:     "500 Internal Server Error",
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	}
+	return rt.base.RoundTrip(req)
+}
+
+func hasUserLookupCall(calls []string) bool {
+	return slices.ContainsFunc(calls, func(c string) bool {
+		return strings.HasPrefix(c, "GET /users/")
+	})
+}
+
+func TestRunnerBotEmailAndRetry(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		fake := githubtest.New()
+		e.HTTP = fake.Client()
+		f := e.runnerSetup("Box", worksForOwner)
+		e.clock = fake.Now
+
+		repo := fake.NewRepo("nova-works/rocket", true)
+		app := fake.NewApp("nova-works")
+		instID := app.Install(repo)
+		accountID, _, _ := e.connected(app, instID, repo)
+		wantEmail := github.BotEmail(app.BotUserID(), app.Slug())
+		if app.BotUserID() == app.ID() || wantEmail == "" {
+			t.Fatalf("expected distinct bot user id and email: app=%d bot=%d email=%q", app.ID(), app.BotUserID(), wantEmail)
+		}
+
+		// Empty git_email and git_name: first handoff looks up <slug>[bot], stores bot_user_id, and returns it.
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60,
+			GitName: "", GitEmail: "", Enabled: true,
+		}))(t)
+		fake.Calls()
+		e.issue("First bot job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj1 := f.handoffOne("inst-1")
+		if rj1.Agent.GitEmail != wantEmail || rj1.Agent.GitName != "" || rj1.Agent.Name != "RunnerBot" {
+			t.Fatalf("unexpected first job identity: %+v (want email %q)", rj1.Agent, wantEmail)
+		}
+		if !hasUserLookupCall(fake.Calls()) {
+			t.Fatal("expected GET /users/<slug>[bot] lookup on first handoff")
+		}
+		var stored *int64
+		e.ok(e.DB.Q().Get(ctx, &stored, `SELECT bot_user_id FROM git_accounts WHERE id = ?`, accountID))
+		if stored == nil || *stored != app.BotUserID() {
+			t.Fatalf("expected stored bot_user_id=%d, got %v", app.BotUserID(), stored)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj1.ID, RunnerEndInput{Attempt: rj1.Attempt, Outcome: "done"}))
+
+		// Second handoff reuses the stored bot_user_id without calling GitHub again.
+		e.issue("Second bot job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj2 := f.handoffOne("inst-1")
+		if rj2.Agent.GitEmail != wantEmail {
+			t.Fatalf("expected cached bot email %q, got %q", wantEmail, rj2.Agent.GitEmail)
+		}
+		if calls := fake.Calls(); hasUserLookupCall(calls) {
+			t.Fatalf("expected no repeated user lookup, got calls %v", calls)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj2.ID, RunnerEndInput{Attempt: rj2.Attempt, Outcome: "done"}))
+
+		// Own git_email always wins and skips lookup even when bot_user_id is cleared.
+		e.sql(`UPDATE git_accounts SET bot_user_id = NULL WHERE id = ?`, accountID)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60,
+			GitName: "Custom Name", GitEmail: "own@example.com", Enabled: true,
+		}))(t)
+		e.issue("Own email job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj3 := f.handoffOne("inst-1")
+		if rj3.Agent.GitEmail != "own@example.com" || rj3.Agent.GitName != "Custom Name" {
+			t.Fatalf("expected own identity to win, got %+v", rj3.Agent)
+		}
+		if calls := fake.Calls(); hasUserLookupCall(calls) {
+			t.Fatalf("expected no user lookup when own email is set, got calls %v", calls)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj3.ID, RunnerEndInput{Attempt: rj3.Attempt, Outcome: "done"}))
+
+		// Failed lookup does not stop the job or mark the account broken; it retries after backoff.
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60,
+			GitName: "", GitEmail: "", Enabled: true,
+		}))(t)
+		rt := &failingUsersTransport{base: fake.Client().Transport, fail: true}
+		e.HTTP = &http.Client{Transport: rt}
+		e.issue("Failed lookup job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj4 := f.handoffOne("inst-1")
+		if rj4.Agent.GitEmail != "" {
+			t.Fatalf("expected empty email after failed lookup, got %q", rj4.Agent.GitEmail)
+		}
+		var state string
+		e.ok(e.DB.Q().Get(ctx, &state, `SELECT state FROM git_accounts WHERE id = ?`, accountID))
+		if state != "ok" {
+			t.Fatalf("expected account state to stay ok after lookup failure, got %q", state)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj4.ID, RunnerEndInput{Attempt: rj4.Attempt, Outcome: "done"}))
+
+		// Retry happens after cooldown once GitHub answers again.
+		rt.fail = false
+		fake.Calls()
+		e.issue("Within backoff job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj5 := f.handoffOne("inst-1")
+		if rj5.Agent.GitEmail != "" || hasUserLookupCall(fake.Calls()) {
+			t.Fatalf("expected backoff to skip lookup, got email=%q", rj5.Agent.GitEmail)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj5.ID, RunnerEndInput{Attempt: rj5.Attempt, Outcome: "done"}))
+
+		fake.Pass(botLookupRetry)
+		e.issue("After backoff job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj6 := f.handoffOne("inst-1")
+		if rj6.Agent.GitEmail != wantEmail {
+			t.Fatalf("expected bot email after retry, got %q (want %q)", rj6.Agent.GitEmail, wantEmail)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj6.ID, RunnerEndInput{Attempt: rj6.Attempt, Outcome: "done"}))
+
+		// Token account keeps empty email and makes no user lookup.
+		tokAcc := store.NewID()
+		now := fake.Now().UnixMilli()
+		e.sql(`UPDATE git_repos SET account_id = ? WHERE external_id = ?`, tokAcc, repo.ID())
+		e.sql(`DELETE FROM git_accounts WHERE id = ?`, accountID)
+		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state_at, created_at)
+			VALUES (?, ?, 'token', 99, 'tok-owner', ?, ?, ?)`,
+			tokAcc, e.ws.ID, e.sealGitKey(tokAcc, "github_pat_test"), now, now)
+		fake.Calls()
+		e.issue("Token repo job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj7 := f.handoffOne("inst-1")
+		if rj7.Agent.GitEmail != "" || hasUserLookupCall(fake.Calls()) {
+			t.Fatalf("expected empty email and no lookup for token account, got %q", rj7.Agent.GitEmail)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj7.ID, RunnerEndInput{Attempt: rj7.Attempt, Outcome: "done"}))
+
+		// Project without repository keeps empty email.
+		e.sql(`DELETE FROM project_repos WHERE project_id = ?`, e.p.ID)
+		e.issue("No repo job", IssueInput{AssigneeID: &f.bot.UserID})
+		rj8 := f.handoffOne("inst-1")
+		if rj8.Agent.GitEmail != "" {
+			t.Fatalf("expected empty email without repository, got %q", rj8.Agent.GitEmail)
+		}
+		e.ok(e.RunnerEnd(ctx, f.ra, rj8.ID, RunnerEndInput{Attempt: rj8.Attempt, Outcome: "done"}))
+	})
+}
+
+func TestProjectAgentsCoauthorPermissionsAndHandoff(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		mia := e.join("Mia Member", "member")
+		ownerKey := e.key(e.owner, "", []string{ScopeRead, ScopeWrite})
+
+		// Default is false.
+		pd := must(e.Project(ctx, e.owner, e.p.ID))(t)
+		if pd.AgentsCoauthor {
+			t.Fatal("expected agents_coauthor default false")
+		}
+		e.issue("Coauthor off job", IssueInput{AssigneeID: &f.bot.UserID})
+		rjOff := f.handoffOne("inst-1")
+		if rjOff.Project.Coauthor {
+			t.Fatal("expected job project.coauthor false when setting is off")
+		}
+		agentKey := must(f.KeyActor(ctx, rjOff.Key, "mcp", ""))(t)
+
+		// Non-manager, agent key, and user API key may not change agents_coauthor.
+		e.refused(skip(e.UpdateProject(ctx, mia, e.p.ID, ProjectInput{AgentsCoauthor: ptr(true)})), "forbidden")
+		e.refused(skip(e.UpdateProject(ctx, agentKey, e.p.ID, ProjectInput{AgentsCoauthor: ptr(true)})), "forbidden")
+		e.refused(skip(e.UpdateProject(ctx, ownerKey, e.p.ID, ProjectInput{AgentsCoauthor: ptr(true)})), "session_required")
+		e.refused(skip(e.CreateProject(ctx, ownerKey, e.ws.ID, ProjectInput{Name: ptr("Denied"), Key: ptr("DNY"), AgentsCoauthor: ptr(true)})), "session_required")
+		e.ok(e.RunnerEnd(ctx, f.ra, rjOff.ID, RunnerEndInput{Attempt: rjOff.Attempt, Outcome: "done"}))
+
+		// Signed-in manager can turn it on; copy_from preserves it; handoff carries it.
+		updated := must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsCoauthor: ptr(true)}))(t)
+		if !updated.AgentsCoauthor {
+			t.Fatal("expected agents_coauthor true after manager update")
+		}
+		var auditCount int
+		e.ok(e.DB.Q().Get(ctx, &auditCount, `SELECT COUNT(*) FROM events WHERE project_id = ? AND field = 'agents_coauthor' AND new_value = 'true'`, e.p.ID))
+		if auditCount != 1 {
+			t.Fatalf("expected 1 agents_coauthor event, got %d", auditCount)
+		}
+		copied := must(e.CreateProjectFrom(ctx, e.owner, e.ws.ID, NewProjectInput{
+			ProjectInput: ProjectInput{Name: ptr("Copied"), Key: ptr("CPY")},
+			CopyFrom:     e.p.ID,
+		}))(t)
+		if !copied.AgentsCoauthor {
+			t.Fatal("expected copy_from to preserve agents_coauthor")
+		}
+
+		e.issue("Coauthor on job", IssueInput{AssigneeID: &f.bot.UserID})
+		rjOn := f.handoffOne("inst-1")
+		if !rjOn.Project.Coauthor {
+			t.Fatal("expected job project.coauthor true when setting is on")
+		}
+	})
+}

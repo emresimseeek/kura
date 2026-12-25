@@ -491,6 +491,7 @@ type RunnerJobProject struct {
 	Key          string            `json:"key"`
 	Rights       string            `json:"rights"`
 	Build        bool              `json:"build"`
+	Coauthor     bool              `json:"coauthor,omitempty"`
 	BuildMinutes int64             `json:"build_minutes,omitempty"`
 	BuildSetup   string            `json:"build_setup,omitempty"`
 	BuildEnv     map[string]string `json:"build_env,omitempty"`
@@ -2118,6 +2119,7 @@ func (s *Service) pollStep(ctx context.Context, ra RunnerActor, seq int64, repla
 				break
 			}
 			// Do not immediately re-hand a job already handed in this same poll sequence.
+			s.prepareJobBotEmail(ctx, jobID)
 			rj, hi, handed, limitWake, jobStale, err := s.handoffJob(ctx, ra, seq, now, jobID, runner.MaxJobs, runningMap)
 			if err != nil {
 				return out, 0, false, err
@@ -2720,6 +2722,16 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 		if err != nil {
 			return err
 		}
+		gitEmail := setup.GitEmail
+		if strings.TrimSpace(gitEmail) == "" && chosenRepoID != "" {
+			botEmail, err := repoBotEmail(ctx, q, chosenRepoID)
+			if err != nil {
+				return err
+			}
+			if botEmail != "" {
+				gitEmail = botEmail
+			}
+		}
 		out = RunnerJob{
 			ID:           j.ID,
 			Attempt:      attempt,
@@ -2727,8 +2739,8 @@ func (s *Service) handoffJob(ctx context.Context, ra RunnerActor, seq, now int64
 			Key:          keyToken,
 			MCPURL:       s.Cfg.BaseURL + "/mcp",
 			Issue:        RunnerJobIssue{ID: is.ID, Key: issueK, FormerKeys: formerKeys, Title: is.Title, URL: s.Cfg.BaseURL + "/i/" + is.ID},
-			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
-			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: setup.GitEmail},
+			Project:      RunnerJobProject{ID: p.ID, Key: p.Key, Rights: projectRights, Build: p.AgentsBuild, Coauthor: p.AgentsCoauthor, BuildMinutes: p.BuildMinutes, BuildSetup: buildSetup, BuildEnv: buildEnv, Internet: p.AgentsInternet, LeakAllow: leakAllows},
+			Agent:        RunnerJobAgent{ID: *j.AgentID, Name: agName, GitName: setup.GitName, GitEmail: gitEmail},
 			Program:      setup.Program,
 			Model:        setup.Model,
 			Effort:       setup.Effort,

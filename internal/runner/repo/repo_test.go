@@ -1044,3 +1044,152 @@ func TestCheckUnpushedAtUnknownRemoteAndBase(t *testing.T) {
 		t.Fatalf("expected worktree kept on disk, err=%v", err)
 	}
 }
+
+func TestProgramCoauthorAndCommitTrailers(t *testing.T) {
+	cases := map[string]string{
+		"claude code": "Co-authored-by: Claude Code <noreply@anthropic.com>",
+		"codex":       "Co-authored-by: Codex <noreply@openai.com>",
+		"antigravity": "",
+		"opencode":    "",
+	}
+	for prog, want := range cases {
+		if got := ProgramCoauthor(prog); got != want {
+			t.Fatalf("ProgramCoauthor(%q) = %q, want %q", prog, got, want)
+		}
+	}
+
+	const tok = "tok-coauthor"
+	srv := newGitHTTPServer(t, tok)
+	remoteBare, _ := srv.createRepo(t, "acme/coauthor", "main")
+	m := newTestManager(t)
+	ctx := context.Background()
+
+	prep, err := m.Prepare(ctx, PrepareRequest{
+		RepoName:      "acme/coauthor",
+		CloneURL:      srv.url("acme/coauthor"),
+		DefaultBranch: "main",
+		Branch:        "kura/kur-10",
+		IssueKey:      "KUR-10",
+		ReadToken:     tok,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := filepath.Join(m.ReposDir, "acme", "coauthor.git")
+	commitBody := func(ref string) string {
+		return strings.TrimRight(runPlainGit(t, bare, "log", "-1", "--format=%B", ref), "\r\n")
+	}
+
+	// Setting off: agent-written Co-authored-by lines are removed.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName:      "acme/coauthor",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-10",
+		IssueKey:      "KUR-10",
+		Message:       "KUR-10 first\n\nCo-authored-by: Evil <e@e>",
+		AuthorName:    "Bot",
+		AuthorEmail:   "12345+kura-app[bot]@users.noreply.github.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := commitBody("refs/heads/kura/kur-10"); got != "KUR-10 first" {
+		t.Fatalf("expected agent trailer stripped when off, got %q", got)
+	}
+
+	// Setting on: agent trailers (including duplicates) are stripped and exactly one line is appended.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "b.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName:      "acme/coauthor",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-10",
+		IssueKey:      "KUR-10",
+		Message:       "KUR-10 second\n\nCo-authored-by: Evil <e@e>\nCo-authored-by: Codex <noreply@openai.com>",
+		Coauthor:      ProgramCoauthor("codex"),
+		AuthorName:    "Bot",
+		AuthorEmail:   "12345+kura-app[bot]@users.noreply.github.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantCodex := "KUR-10 second\n\nCo-authored-by: Codex <noreply@openai.com>"
+	if got := commitBody("refs/heads/kura/kur-10"); got != wantCodex {
+		t.Fatalf("got %q, want %q", got, wantCodex)
+	}
+
+	// Claude Code trailer.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "c.txt"), []byte("three\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName:      "acme/coauthor",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-10",
+		IssueKey:      "KUR-10",
+		Message:       "KUR-10 third",
+		Coauthor:      ProgramCoauthor("claude code"),
+		AuthorName:    "Bot",
+		AuthorEmail:   "12345+kura-app[bot]@users.noreply.github.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantClaude := "KUR-10 third\n\nCo-authored-by: Claude Code <noreply@anthropic.com>"
+	if got := commitBody("refs/heads/kura/kur-10"); got != wantClaude {
+		t.Fatalf("got %q, want %q", got, wantClaude)
+	}
+
+	// Default-branch merge commit made by Integrate gets no co-author line.
+	other := t.TempDir()
+	runPlainGit(t, "", "clone", remoteBare, other)
+	if err := os.WriteFile(filepath.Join(other, "upstream.txt"), []byte("upstream\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runPlainGit(t, other, "add", "upstream.txt")
+	runPlainGit(t, other, "commit", "-m", "upstream change")
+	runPlainGit(t, other, "push", "origin", "main")
+	if _, _, err := m.FetchRemoteBranch(ctx, "acme/coauthor", srv.url("acme/coauthor"), "main", "kura/kur-10", "KUR-10", tok); err != nil {
+		t.Fatal(err)
+	}
+	defOID := strings.TrimSpace(runPlainGit(t, bare, "rev-parse", "refs/remotes/origin/main"))
+	intRes, err := m.Integrate(ctx, IntegrateRequest{
+		RepoName:      "acme/coauthor",
+		DefaultBranch: "main",
+		Branch:        "kura/kur-10",
+		IssueKey:      "KUR-10",
+		TargetOID:     defOID,
+		CommitMessage: "KUR-10 wip",
+		MergeMessage:  "KUR-10 merge main",
+		AuthorName:    "Bot",
+		AuthorEmail:   "12345+kura-app[bot]@users.noreply.github.com",
+	})
+	if err != nil || !intRes.Merged {
+		t.Fatalf("Integrate: %+v err=%v", intRes, err)
+	}
+	if got := commitBody("refs/heads/kura/kur-10"); strings.Contains(strings.ToLower(got), "co-authored-by:") {
+		t.Fatalf("expected merge commit without co-author line, got %q", got)
+	}
+
+	// Two-parent commit through CommitTurn also omits the co-author line.
+	if err := os.WriteFile(filepath.Join(prep.WorktreeDir, "d.txt"), []byte("four\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CommitTurn(ctx, CommitRequest{
+		RepoName:          "acme/coauthor",
+		DefaultBranch:     "main",
+		Branch:            "kura/kur-10",
+		IssueKey:          "KUR-10",
+		Message:           "KUR-10 resolve",
+		Coauthor:          ProgramCoauthor("codex"),
+		MergeSecondParent: defOID,
+		AuthorName:        "Bot",
+		AuthorEmail:       "12345+kura-app[bot]@users.noreply.github.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := commitBody("refs/heads/kura/kur-10"); strings.Contains(strings.ToLower(got), "co-authored-by:") {
+		t.Fatalf("expected two-parent commit without co-author line, got %q", got)
+	}
+}

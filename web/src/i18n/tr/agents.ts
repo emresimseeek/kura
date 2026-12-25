@@ -390,6 +390,9 @@ export const agents: Translation<typeof english> = {
   "project.monthTokensHint": "Bu ay {used} kullanıldı. 0 limiti kapatır.",
   "project.newIssues": "Job başına yeni issue",
   "project.newIssuesHint": "Bir job'ın açabileceği en fazla yeni issue (0–50). 0 kapatır.",
+  "project.coauthor": "Programı co-author olarak yaz",
+  "project.coauthorHint":
+    "Her commit'e programla birlikte bir Co-authored-by satırı ekler. History'de görünür kalır.",
   "project.leakAllows.title": "İzin verilen path'ler (secret guard)",
   "project.leakAllows.hint": "Commit secret guard'dan muaf repository-relative path veya glob'lar.",
   "project.leakAllows.pattern": "Path veya glob",

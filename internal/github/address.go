@@ -83,6 +83,15 @@ func RepoURL(repo string) string { return Web + "/" + repo }
 // AppURL is the page of an app, from where its owner can remove it.
 func AppURL(slug string) string { return Web + "/apps/" + url.PathEscape(slug) }
 
+// BotEmail returns the GitHub noreply commit email for an app's bot user account.
+// userID is the user ID of "<slug>[bot]", not the app ID.
+func BotEmail(userID int64, slug string) string {
+	if userID <= 0 || slug == "" {
+		return ""
+	}
+	return strconv.FormatInt(userID, 10) + "+" + slug + "[bot]@users.noreply.github.com"
+}
+
 // TagURL is the page of a tag, with its release when it has one.
 func TagURL(repo, tag string) string { return RepoURL(repo) + "/releases/tag/" + url.PathEscape(tag) }
 

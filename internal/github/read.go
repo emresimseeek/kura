@@ -173,6 +173,19 @@ func (c *Client) Me(ctx context.Context) (Owner, error) {
 	return out, err
 }
 
+// User reads the public profile of a user or bot account (such as "<slug>[bot]").
+func (c *Client) User(ctx context.Context, username string) (Owner, error) {
+	var out Owner
+	if username == "" {
+		return out, &Error{Kind: Refused, Message: "username is required"}
+	}
+	_, err := c.get(ctx, "/users/"+url.PathEscape(username), "", &out)
+	if err == nil && out.ID == 0 {
+		err = down("the answer lacks the user")
+	}
+	return out, err
+}
+
 // Repos lists the repositories that the sign-in may read, by name for a token.
 func (c *Client) Repos(ctx context.Context) ([]Repo, error) {
 	out := []Repo{}

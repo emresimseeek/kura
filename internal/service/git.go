@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/emresimseeek/kura/internal/github"
 	"github.com/emresimseeek/kura/internal/store"
@@ -46,13 +47,14 @@ type GitAccount struct {
 	AppID                 *int64  `db:"app_id" json:"-"`
 	AppClientID           *string `db:"app_client_id" json:"-"`
 	AppSlug               *string `db:"app_slug" json:"-"`
+	BotUserID             *int64  `db:"bot_user_id" json:"-"`
 	InstallationID        *int64  `db:"installation_id" json:"-"`
 	WarnedAt              *int64  `db:"warned_at" json:"-"`
 }
 
 // gitAccountSelect leaves the secrets in the database. Only gitClient and
 // gitMessageSecret read them.
-const gitAccountSelect = `SELECT ga.id, ga.workspace_id, ga.kind, ga.external_id, ga.name, ga.app_id, ga.app_client_id, ga.app_slug, ga.installation_id,
+const gitAccountSelect = `SELECT ga.id, ga.workspace_id, ga.kind, ga.external_id, ga.name, ga.app_id, ga.app_client_id, ga.app_slug, ga.bot_user_id, ga.installation_id,
 	ga.messages, ga.state, ga.state_at, ga.expires_at, ga.warned_at, ga.last_message_at, ga.missing_permissions, ga.missing_events, ga.permissions_url, ga.created_by, ga.created_at,
 	(SELECT COUNT(*) FROM git_repos gr WHERE gr.account_id = ga.id AND EXISTS (SELECT 1 FROM project_repos pr WHERE pr.repo_id = gr.id AND pr.enabled)) AS repo_count
 	FROM git_accounts ga `
@@ -98,8 +100,9 @@ func (s *Service) github() github.API { return github.API{HTTP: s.HTTP, Now: s.c
 // gitClients keeps a client for each account, because it remembers the token of an
 // hour and how long GitHub wants to be left alone.
 type gitClients struct {
-	mu   sync.Mutex
-	byID map[string]gitClientEntry
+	mu         sync.Mutex
+	byID       map[string]gitClientEntry
+	botRetryAt map[string]time.Time
 }
 
 type gitClientEntry struct {
@@ -187,6 +190,7 @@ func (s *Service) dropGitClient(accountID string) {
 	s.git.mu.Lock()
 	defer s.git.mu.Unlock()
 	delete(s.git.byID, accountID)
+	delete(s.git.botRetryAt, accountID)
 }
 
 // Repositories
