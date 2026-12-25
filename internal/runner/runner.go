@@ -45,6 +45,8 @@ type Options struct {
 	IdlePollPause           time.Duration
 	MissingProgramInterval  time.Duration
 	SignedInProgramInterval time.Duration
+	SignedOutWatchInterval  time.Duration
+	SignedOutProbeInterval  time.Duration
 	SpoolBytes              int
 	SpoolSteps              int
 	MinDiskFreeBytes        uint64
@@ -57,6 +59,7 @@ type Options struct {
 	VerifyBinary            func(ctx context.Context, wantVersion string) bool
 	WillRestart             func() bool
 	InContainer             func() bool
+	CheckSandbox            func(ctx context.Context) program.SandboxProbe
 	UpdateCheckInterval     time.Duration
 	SleepCheckInterval      time.Duration
 	SleepGapThreshold       time.Duration
@@ -90,20 +93,24 @@ type Runner struct {
 	syncDir  string
 	stateDir string
 
-	programs        map[string]program.Program
-	progMu          sync.RWMutex
-	programStatuses map[string]program.Status
-	progChecking    atomic.Bool
-	progWake        chan struct{}
-	diskUsedBytes   atomic.Int64
-	diskCheckedAt   atomic.Int64
-	diskFreeBytes   atomic.Int64
-	diskTotalBytes  atomic.Int64
-	diskSpaceOK     atomic.Bool
-	diskLow         atomic.Bool
-	diskLowCleanAt  atomic.Int64
-	gcRunning       atomic.Bool
-	cleanNowRunning atomic.Bool
+	programs          map[string]program.Program
+	progMu            sync.RWMutex
+	programStatuses   map[string]program.Status
+	authStamps        map[string]string
+	authRecheck       map[string]bool // used only by programRefreshLoop
+	programsCheckedAt atomic.Int64
+	progChecking      atomic.Bool
+	progCheckPending  atomic.Bool
+	progWake          chan struct{}
+	diskUsedBytes     atomic.Int64
+	diskCheckedAt     atomic.Int64
+	diskFreeBytes     atomic.Int64
+	diskTotalBytes    atomic.Int64
+	diskSpaceOK       atomic.Bool
+	diskLow           atomic.Bool
+	diskLowCleanAt    atomic.Int64
+	gcRunning         atomic.Bool
+	cleanNowRunning   atomic.Bool
 
 	diskSettingsMu sync.Mutex
 	diskSettings   diskSettingsState
@@ -190,6 +197,12 @@ func New(opts Options) (*Runner, error) {
 	if opts.SignedInProgramInterval <= 0 {
 		opts.SignedInProgramInterval = 6 * time.Hour
 	}
+	if opts.SignedOutWatchInterval <= 0 {
+		opts.SignedOutWatchInterval = 3 * time.Second
+	}
+	if opts.SignedOutProbeInterval <= 0 {
+		opts.SignedOutProbeInterval = 15 * time.Second
+	}
 	if opts.SpoolBytes <= 0 {
 		opts.SpoolBytes = defaultSpoolBytes
 	}
@@ -216,6 +229,9 @@ func New(opts Options) (*Runner, error) {
 	}
 	if opts.InContainer == nil {
 		opts.InContainer = update.InContainer
+	}
+	if opts.CheckSandbox == nil {
+		opts.CheckSandbox = program.CheckSandbox
 	}
 	if opts.SleepCheckInterval <= 0 {
 		opts.SleepCheckInterval = defaultSleepCheckInterval
@@ -283,6 +299,8 @@ func New(opts Options) (*Runner, error) {
 		stateDir:        stateDir,
 		programs:        opts.Programs,
 		programStatuses: make(map[string]program.Status, len(opts.Programs)),
+		authStamps:      make(map[string]string, len(opts.Programs)),
+		authRecheck:     make(map[string]bool, len(opts.Programs)),
 		progWake:        make(chan struct{}, 1),
 		maxJobs:         2,
 		active:          make(map[string]*runningJob),
@@ -400,6 +418,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			RestartVersion:    restartVersion,
 			Platform:          platformName(),
 			Programs:          r.programStatusesSnapshot(),
+			ProgramsCheckedAt: r.programsCheckedAtSnapshot(),
 			Running:           r.runningList(),
 			Free:              r.freeSlots(),
 			DiskUsedBytes:     usedBytes,
@@ -598,6 +617,9 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 	r.mu.Unlock()
 	r.builds.applyPollConfig(resp.BuildPlaces, resp.BuildOrder)
 	if r.applyRemoteDiskSettings(ctx, resp.Disk) {
+		changed = true
+	}
+	if r.applyRemoteCheckRequest(ctx, resp.CheckPrograms, resp.CheckRequestID) {
 		changed = true
 	}
 	if len(resp.WorktreeActions) > 0 {
@@ -1081,6 +1103,7 @@ func (r *Runner) shutdown(replaced bool) {
 		Version:           r.opts.Version,
 		Platform:          platformName(),
 		Programs:          r.programStatusesSnapshot(),
+		ProgramsCheckedAt: r.programsCheckedAtSnapshot(),
 		Running:           r.pendingEndRunningList(),
 		Free:              0,
 		DiskUsedBytes:     rb,
@@ -1204,6 +1227,32 @@ func (r *Runner) applyRemoteDiskSettings(ctx context.Context, ds *DiskSettings) 
 		}
 	}
 	return limitsChanged || triggerClean
+}
+
+func (r *Runner) applyRemoteCheckRequest(ctx context.Context, checkNow bool, checkID string) bool {
+	if !checkNow || checkID == "" || len(checkID) > 128 || !safeJobIDRe.MatchString(checkID) {
+		return false
+	}
+	r.diskSettingsMu.Lock()
+	if slices.Contains(r.diskSettings.SeenCheckIDs, checkID) {
+		r.diskSettingsMu.Unlock()
+		return false
+	}
+	r.diskSettings.SeenCheckIDs = append(r.diskSettings.SeenCheckIDs, checkID)
+	if len(r.diskSettings.SeenCheckIDs) > maxSeenCleanIDs {
+		r.diskSettings.SeenCheckIDs = r.diskSettings.SeenCheckIDs[len(r.diskSettings.SeenCheckIDs)-maxSeenCleanIDs:]
+	}
+	stCopy := r.diskSettings
+	r.diskSettingsMu.Unlock()
+	if err := saveDiskSettingsState(r.stateDir, stCopy); err != nil {
+		r.log.Warn("could not save program check request state", "err", err)
+	}
+	if r.runCtx != nil {
+		r.triggerProgramCheck()
+	} else {
+		r.checkPrograms(ctx)
+	}
+	return true
 }
 
 func diskSettingsLimitsEqual(a, b DiskSettings) bool {
@@ -1385,6 +1434,25 @@ func (r *Runner) programStatusesSnapshot() map[string]program.Status {
 	return maps.Clone(r.programStatuses)
 }
 
+func (r *Runner) programsCheckedAtSnapshot() *int64 {
+	v := r.programsCheckedAt.Load()
+	if v <= 0 {
+		return nil
+	}
+	return &v
+}
+
+func (r *Runner) hasSignedOutInstalledProgram() bool {
+	r.progMu.RLock()
+	defer r.progMu.RUnlock()
+	for _, st := range r.programStatuses {
+		if st.Version != "" && !st.SignedIn && (st.SandboxOK == nil || *st.SandboxOK) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Runner) programRefreshInterval() time.Duration {
 	r.progMu.RLock()
 	defer r.progMu.RUnlock()
@@ -1397,6 +1465,7 @@ func (r *Runner) programRefreshInterval() time.Duration {
 }
 
 func (r *Runner) triggerProgramCheck() {
+	r.progCheckPending.Store(true)
 	select {
 	case r.progWake <- struct{}{}:
 	default:
@@ -1404,36 +1473,158 @@ func (r *Runner) triggerProgramCheck() {
 }
 
 func (r *Runner) programRefreshLoop(ctx context.Context) {
+	lastProbe := make(map[string]time.Time)
+	r.seedSignedOutProbeTimes(lastProbe, r.now())
+	nextFull := r.now().Add(r.jitter(r.programRefreshInterval()))
 	for {
-		interval := r.programRefreshInterval()
-		timer := time.NewTimer(r.jitter(interval))
+		now := r.now()
+		wait := nextFull.Sub(now)
+		if r.hasSignedOutInstalledProgram() && r.opts.SignedOutWatchInterval < wait {
+			wait = r.opts.SignedOutWatchInterval
+		}
+		if wait < 0 {
+			wait = 0
+		}
+		timer := time.NewTimer(wait)
+		woken := false
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-r.progWake:
 			timer.Stop()
+			woken = true
 		case <-timer.C:
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		r.checkPrograms(ctx)
+		if woken {
+			if !r.progCheckPending.Load() {
+				continue
+			}
+			r.checkPrograms(ctx)
+			r.seedSignedOutProbeTimes(lastProbe, r.now())
+			nextFull = r.now().Add(r.jitter(r.programRefreshInterval()))
+			continue
+		}
+		if !r.now().Before(nextFull) || r.progCheckPending.Load() {
+			r.checkPrograms(ctx)
+			r.seedSignedOutProbeTimes(lastProbe, r.now())
+			nextFull = r.now().Add(r.jitter(r.programRefreshInterval()))
+			continue
+		}
+		if r.watchSignedOutPrograms(ctx, lastProbe) || r.progCheckPending.Load() {
+			r.checkPrograms(ctx)
+			r.seedSignedOutProbeTimes(lastProbe, r.now())
+			nextFull = r.now().Add(r.jitter(r.programRefreshInterval()))
+		}
 	}
 }
 
-func (r *Runner) checkPrograms(ctx context.Context) {
-	if !r.progChecking.CompareAndSwap(false, true) {
-		return
+func (r *Runner) seedSignedOutProbeTimes(lastProbe map[string]time.Time, now time.Time) {
+	r.progMu.RLock()
+	for name, st := range r.programStatuses {
+		if st.Version != "" && !st.SignedIn && (st.SandboxOK == nil || *st.SandboxOK) {
+			lastProbe[name] = now
+		} else {
+			delete(lastProbe, name)
+		}
 	}
-	defer r.progChecking.Store(false)
+	r.progMu.RUnlock()
+}
 
+func (r *Runner) watchSignedOutPrograms(ctx context.Context, lastProbe map[string]time.Time) bool {
+	type candidate struct {
+		name      string
+		watcher   program.AuthWatcher
+		prevStamp string
+	}
+	var cands []candidate
+	r.progMu.RLock()
+	for name, st := range r.programStatuses {
+		if st.Version == "" || st.SignedIn || (st.SandboxOK != nil && !*st.SandboxOK) {
+			continue
+		}
+		w, ok := r.programs[name].(program.AuthWatcher)
+		if !ok {
+			continue
+		}
+		cands = append(cands, candidate{name: name, watcher: w, prevStamp: r.authStamps[name]})
+	}
+	r.progMu.RUnlock()
+
+	if len(cands) == 0 {
+		return false
+	}
+	watchCtx := program.WithWallRunnerDir(ctx, r.opts.Dir)
+	now := r.now()
+	for _, c := range cands {
+		if ctx.Err() != nil {
+			return false
+		}
+		curStamp := c.watcher.AuthStamp()
+		stampChanged := curStamp != c.prevStamp
+		last := lastProbe[c.name]
+		probeDue := (c.watcher.MayUseKeychain() || r.authRecheck[c.name]) && (last.IsZero() || now.Sub(last) >= r.opts.SignedOutProbeInterval)
+		if !stampChanged && !probeDue {
+			continue
+		}
+		lastProbe[c.name] = now
+		signedIn, err := c.watcher.CheckSignedIn(watchCtx)
+		if err == nil && signedIn {
+			delete(r.authRecheck, c.name)
+			return true
+		}
+		// A status command may write the watched files itself (OpenCode touches its
+		// database on every start), so the stamp that counts is the one after it. A
+		// sign-in that ended during the command is found by one more look later on.
+		after := c.watcher.AuthStamp()
+		r.progMu.Lock()
+		r.authStamps[c.name] = after
+		r.progMu.Unlock()
+		if stampChanged && after != curStamp {
+			r.authRecheck[c.name] = true
+		} else {
+			delete(r.authRecheck, c.name)
+		}
+	}
+	return false
+}
+
+func (r *Runner) checkPrograms(ctx context.Context) {
+	r.progCheckPending.Store(true)
+	for {
+		if !r.progChecking.CompareAndSwap(false, true) {
+			return
+		}
+		for r.progCheckPending.Swap(false) {
+			if ctx.Err() != nil {
+				r.progChecking.Store(false)
+				return
+			}
+			r.runProgramCheckOnce(ctx)
+		}
+		r.progChecking.Store(false)
+		if !r.progCheckPending.Load() || ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+func (r *Runner) runProgramCheckOnce(ctx context.Context) {
 	next := make(map[string]program.Status, len(r.programs))
-	sandbox := program.CheckSandbox(ctx)
+	stamps := make(map[string]string, len(r.programs))
+	sandbox := r.opts.CheckSandbox(ctx)
 	checkCtx := program.WithWallProbe(program.WithWallRunnerDir(ctx, r.opts.Dir), sandbox)
 	for name, prog := range r.programs {
 		if ctx.Err() != nil {
 			return
+		}
+		var stamp string
+		if w, ok := prog.(program.AuthWatcher); ok {
+			// Snapshot before Check so a sign-in finishing mid-check triggers the next watch tick.
+			stamp = w.AuthStamp()
 		}
 		st, err := prog.Check(checkCtx)
 		if err != nil {
@@ -1442,40 +1633,24 @@ func (r *Runner) checkPrograms(ctx context.Context) {
 			program.ApplySandbox(name, &st, sandbox)
 		}
 		next[name] = st
+		if st.Version != "" && !st.SignedIn {
+			stamps[name] = stamp
+		}
+	}
+	if ctx.Err() != nil {
+		return
 	}
 
+	checkedAt := r.now().UnixMilli()
 	r.progMu.Lock()
-	changed := !programStatusesEqual(r.programStatuses, next)
 	r.programStatuses = next
+	r.authStamps = stamps
+	r.programsCheckedAt.Store(checkedAt)
 	r.progMu.Unlock()
 
-	if changed {
+	if !r.progCheckPending.Load() {
 		r.wakePoll()
 	}
-}
-
-func programStatusesEqual(a, b map[string]program.Status) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, va := range a {
-		vb, ok := b[k]
-		if !ok || va.Version != vb.Version || va.SignedIn != vb.SignedIn || va.Detail != vb.Detail || va.SandboxDetail != vb.SandboxDetail {
-			return false
-		}
-		if (va.SandboxOK == nil) != (vb.SandboxOK == nil) {
-			return false
-		}
-		if va.SandboxOK != nil && *va.SandboxOK != *vb.SandboxOK {
-			return false
-		}
-		if !slices.EqualFunc(va.Models, vb.Models, func(x, y program.Model) bool {
-			return x.ID == y.ID && x.Label == y.Label && x.Default == y.Default && slices.Equal(x.Efforts, y.Efforts)
-		}) {
-			return false
-		}
-	}
-	return true
 }
 
 func (r *Runner) cleanTempDirs() {

@@ -2734,6 +2734,9 @@ export interface Runner {
   restart_version?: string;
   platform: string;
   programs: Record<string, RunnerProgram>;
+  programs_checked_at?: number;
+  check_request_id?: string;
+  check_requested_at?: number;
   max_jobs: number;
   build_places: number;
   build_ready: boolean;

@@ -6,8 +6,13 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A runner notices a new sign-in of a program within seconds, without a restart. The Runners page shows when the programs were last checked and has "Check again".
+
 ### Fixed
 
+- Plain Enter now sends messages in the full agent chat as well as the compact composer; Shift+Enter inserts a new line, IME composition never sends, and Enter inserts a new line on touch keyboards (Ctrl/Cmd+Enter and the send button still send).
 - A 401 or 403 from a proxy, CDN or firewall in front of Kura no longer stops a paired runner as "token rejected": it retries with pauses growing up to 5 minutes until `proxy_retry_hours` in `runner.json` (default 24, 0 never gives up), then stays running without sending requests until restarted (`kura runner status` shows why).
 - The Inbox count in the sidebar and Home now agree by counting the open workspace plus notices without a workspace (`include_system=true`), while unread counts for other workspaces appear as a mark on the workspace switcher button and beside each workspace in its menu.
 
