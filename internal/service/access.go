@@ -49,6 +49,7 @@ type Actor struct {
 	// ownNames says that the key lets programs work under their own names, and signatures
 	// are those that have worked with this agent.
 	ownNames   bool
+	agentType  string
 	program    *string
 	signatures []signature
 	// handsOver is set for a call that leaves nothing but a handover note, which a

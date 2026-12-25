@@ -1205,6 +1205,15 @@ func (s *Service) CreateAPIKey(ctx context.Context, a Actor, in APIKeyInput) (AP
 		if err := notAName(ctx, q, k.UserID, anything); err != nil {
 			return err
 		}
+		if k.UserID != a.UserID {
+			var agentType string
+			if err := q.Get(ctx, &agentType, `SELECT COALESCE(agent_type, '') FROM users WHERE id = ?`, k.UserID); err != nil {
+				return err
+			}
+			if agentType == agentRunner {
+				return fail(409, "wrong_state", "A runner agent gets its key for each job")
+			}
+		}
 		if err := q.Insert(ctx, "api_keys", "id, user_id, name, prefix, key_hash, scopes, limited, own_names, expires_at, created_at",
 			k.ID, k.UserID, k.Name, k.Prefix, hashToken(token), strings.Join(k.Scopes, ","), k.Limited, k.OwnNames, k.ExpiresAt, k.CreatedAt); err != nil {
 			return err
@@ -1412,7 +1421,7 @@ func (s *Service) keyActor(ctx context.Context, where, lookup, via, ip string) (
 		return Actor{}, err
 	}
 	if a.Kind == "agent" {
-		a.AgentID, a.AgentName, a.ownNames, a.program = row.ID, row.Name, row.OwnNames, row.Program
+		a.AgentID, a.AgentName, a.ownNames, a.agentType, a.program = row.ID, row.Name, row.OwnNames, deref(row.AgentType), row.Program
 		if a.signatures, err = signaturesOf(ctx, q, row.ID); err != nil {
 			return Actor{}, err
 		}

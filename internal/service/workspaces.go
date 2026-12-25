@@ -499,10 +499,11 @@ func (s *Service) People(ctx context.Context, a Actor, workspaceID string) ([]Pe
 		OwnerName    *string `db:"owner_name"`
 		AvatarFileID *string `db:"avatar_file_id"`
 		Program      *string `db:"program"`
+		AgentType    *string `db:"agent_type"`
 	}
 	var f filter
 	f.in("u.id", slices.Sorted(maps.Keys(ids)))
-	if err := q.Select(ctx, &rows, `SELECT u.id, u.kind, u.name, CASE WHEN u.kind = 'agent' THEN o.name END AS owner_name, u.avatar_file_id, u.program
+	if err := q.Select(ctx, &rows, `SELECT u.id, u.kind, u.name, CASE WHEN u.kind = 'agent' THEN o.name END AS owner_name, u.avatar_file_id, u.program, u.agent_type
 		FROM users u LEFT JOIN users m ON m.id = u.program_of
 		LEFT JOIN users o ON u.kind = 'agent' AND o.id = COALESCE(u.owner_id, m.owner_id)
 		WHERE `+f.String()+` ORDER BY LOWER(u.name), u.id`, f.args...); err != nil {

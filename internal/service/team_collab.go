@@ -604,7 +604,7 @@ func resolveProjectAgentByRef(ctx context.Context, q *store.Q, workspaceID, ref 
 	err := q.Select(ctx, &rows, `SELECT u.id, u.name, ow.name AS owner_name
 		FROM users u JOIN workspace_members wm ON wm.user_id = u.id
 		LEFT JOIN users ow ON ow.id = u.owner_id
-		WHERE wm.workspace_id = ? AND u.kind = 'agent' AND u.program_of IS NULL
+		WHERE wm.workspace_id = ? AND u.kind = 'agent' AND u.agent_type = 'runner' AND u.program_of IS NULL
 		ORDER BY u.id`, workspaceID)
 	if err != nil {
 		return "", err

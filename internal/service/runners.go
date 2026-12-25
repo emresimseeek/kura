@@ -999,6 +999,26 @@ func (s *Service) SetAgentSetup(ctx context.Context, a Actor, agentID string, in
 		if err := q.Lock(ctx, "users", agentID); err != nil {
 			return err
 		}
+		var agentType string
+		if err := q.Get(ctx, &agentType, `SELECT COALESCE(agent_type, '') FROM users WHERE id = ?`, agentID); err != nil {
+			return err
+		}
+		if agentType == agentProgram {
+			var hasValidKey bool
+			if err := q.Get(ctx, &hasValidKey, `SELECT EXISTS (SELECT 1 FROM api_keys
+				WHERE user_id IN (SELECT id FROM users WHERE id = ? OR program_of = ?)
+					AND NOT hidden AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?))`,
+				agentID, agentID, s.clock().UnixMilli()); err != nil {
+				return err
+			}
+			if hasValidKey {
+				return fail(http.StatusConflict, "wrong_state", "This connected program has a valid key. Add a new agent instead.")
+			}
+			if err := q.Exec(ctx, `UPDATE users SET agent_type = ?, updated_at = ? WHERE id = ? OR program_of = ?`,
+				agentRunner, s.clock().UnixMilli(), agentID, agentID); err != nil {
+				return err
+			}
+		}
 		var prevRunner *string
 		var prevEnabled bool
 		var prevJobTokens = defaultMaxJobTokens
