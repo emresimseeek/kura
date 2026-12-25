@@ -47,6 +47,8 @@ type Spec struct {
 	Instructions, Prompt string
 	// MCPURL is Kura, the only MCP server of the session, and Key the key for it.
 	MCPURL, Key string
+	// Network lets the agent's shell reach hosts beyond Kura when true.
+	Network bool
 	// Env is added to the small environment that every program gets.
 	Env []string
 }

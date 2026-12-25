@@ -1,0 +1,121 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/emresimseeek/kura/internal/runner"
+	"github.com/emresimseeek/kura/internal/runner/program"
+)
+
+// runnerPrograms holds the adapters built into this binary. Empty until the
+// program adapter packages are added.
+var runnerPrograms = map[string]program.Program{}
+
+var errRunnerUsage = errors.New("use kura runner, kura runner pair [--name NAME] ADDRESS CODE, or kura runner status")
+
+func runnerCommand(ctx context.Context, args []string, out io.Writer) error {
+	dir, err := runner.DefaultDir()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return runRunnerLoop(ctx, dir)
+	}
+	switch args[0] {
+	case "pair":
+		return runRunnerPair(ctx, dir, args[1:], out)
+	case "status":
+		return runRunnerStatus(ctx, dir, args[1:], out)
+	default:
+		return errRunnerUsage
+	}
+}
+
+func runRunnerPair(ctx context.Context, dir string, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("kura runner pair", flag.ContinueOnError)
+	flags.SetOutput(out)
+	name := flags.String("name", "", "name for this runner (defaults to hostname)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 2 {
+		return errRunnerUsage
+	}
+	cfg, err := runner.Pair(ctx, dir, flags.Arg(0), flags.Arg(1), *name, versionName())
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Paired runner %q with %s.\nConfig saved to %s.\n", cfg.Name, cfg.ServerURL, runner.ConfigPath(dir))
+	return nil
+}
+
+func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writer) error {
+	if len(args) != 0 {
+		return errRunnerUsage
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	rep := runner.Inspect(checkCtx, dir, runnerPrograms)
+
+	fmt.Fprintf(out, "Folder: %s\n", rep.Dir)
+	switch {
+	case rep.Paired:
+		fmt.Fprintf(out, "Paired: yes (%s as %q)\n", rep.ServerURL, rep.RunnerName)
+	case rep.ConfigError != "":
+		fmt.Fprintf(out, "Paired: error (%s)\n", rep.ConfigError)
+	default:
+		fmt.Fprintln(out, "Paired: no")
+	}
+	fmt.Fprintf(out, "Disk: %.1f MB / %d GB\n", float64(rep.DiskUsed)/(1<<20), rep.DiskLimitGB)
+
+	if len(rep.Programs) == 0 {
+		fmt.Fprintln(out, "Programs: none built into this version")
+		return nil
+	}
+	fmt.Fprintln(out, "Programs:")
+	for _, p := range rep.Programs {
+		switch {
+		case p.Err != "":
+			fmt.Fprintf(out, "  %s: error (%s)\n", p.Name, p.Err)
+		case p.Status.Version == "":
+			fmt.Fprintf(out, "  %s: not installed\n", p.Name)
+		case p.Status.SignedIn:
+			fmt.Fprintf(out, "  %s: %s, signed in\n", p.Name, p.Status.Version)
+		default:
+			if p.Status.Detail != "" {
+				fmt.Fprintf(out, "  %s: %s, signed out (%s)\n", p.Name, p.Status.Version, p.Status.Detail)
+			} else {
+				fmt.Fprintf(out, "  %s: %s, signed out\n", p.Name, p.Status.Version)
+			}
+		}
+	}
+	return nil
+}
+
+func runRunnerLoop(ctx context.Context, dir string) error {
+	cfg, err := runner.LoadConfig(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("not paired yet, run kura runner pair ADDRESS CODE")
+		}
+		return err
+	}
+	r, err := runner.New(runner.Options{
+		Dir:      dir,
+		Config:   cfg,
+		Version:  versionName(),
+		Programs: runnerPrograms,
+		Log:      slog.New(slog.NewTextHandler(os.Stderr, nil)),
+	})
+	if err != nil {
+		return err
+	}
+	return r.Run(ctx)
+}
