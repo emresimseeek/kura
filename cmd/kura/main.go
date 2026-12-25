@@ -53,6 +53,7 @@ Usage: kura [command]
   runner                            run paired agent jobs on this machine
   runner pair [--name N] URL CODE   pair this machine with a Kura server
   runner install [--version V] P    install or update one agent program
+  runner autostart on|off|status    start kura runner when you sign in
   runner status                     show pairing, disk use and program sign-ins
   build-worker                      run the isolated build worker container
   build-proxy                       run the build network allowlist proxy

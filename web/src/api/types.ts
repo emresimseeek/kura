@@ -2739,6 +2739,7 @@ export interface Runner {
   disk: RunnerDisk;
   unpushed_worktrees: UnpushedWorktree[];
   memory_bytes: number;
+  in_container?: boolean;
   created_at: number;
   last_seen_at: number | null;
   online: boolean;
@@ -2825,6 +2826,7 @@ export interface AgentSetupInput {
   git_name?: string;
   git_email?: string;
   brain_after_web?: boolean;
+  stop_running?: boolean;
   enabled: boolean;
 }
 

@@ -193,3 +193,16 @@ func ApplySandbox(name string, st *Status, probe SandboxProbe) {
 	}
 	st.SandboxDetail = ""
 }
+
+// NoOuterWallNotice returns a plain one-sentence notice when running on a
+// platform without Linux's outer bubblewrap wall.
+func NoOuterWallNotice(goos string) string {
+	switch goos {
+	case "darwin":
+		return "On macOS there is no outer sandbox wall; only each program's own sandbox applies."
+	case "windows":
+		return "On Windows there is no outer sandbox wall; only each program's own sandbox applies."
+	default:
+		return ""
+	}
+}

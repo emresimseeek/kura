@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // RemoveTree removes dir and all descendants without following symlinks.
@@ -25,4 +26,26 @@ func RemoveTree(dir string) error {
 	}
 	defer root.Close()
 	return removeTreeNoFollow(root, base)
+}
+
+var sharingRetryDelays = []time.Duration{
+	20 * time.Millisecond,
+	40 * time.Millisecond,
+	80 * time.Millisecond,
+	160 * time.Millisecond,
+	320 * time.Millisecond,
+}
+
+// removeWithRetry retries delete only on Windows sharing/lock violations,
+// with a short bounded backoff. All other errors return immediately.
+func removeWithRetry(fn func() error) error {
+	err := fn()
+	for _, d := range sharingRetryDelays {
+		if err == nil || !isSharingError(err) {
+			return err
+		}
+		time.Sleep(d)
+		err = fn()
+	}
+	return err
 }

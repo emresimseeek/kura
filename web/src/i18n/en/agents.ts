@@ -262,7 +262,8 @@ export const agents = {
   "run.openIssue": "Open {key}",
   "run.timelineLabel": "Run timeline",
   "run.selectStep": "Choose a step to inspect it.",
-  "run.runnerAway": "Runner is not responding.",
+  "run.runnerAway": "Runner is away; waiting for it to return.",
+  "run.runnerAwayQueued": "Waiting for a runner that is away.",
   "run.virtualized": "{count} steps",
   "run.jobLink": "Open run",
   "run.issueStatus": "Runner job: {state}",
@@ -361,12 +362,24 @@ export const agents = {
   "settings.resume": "Resume",
   "settings.save": "Save",
   "settings.removeAgent": "Remove agent",
+  "settings.moveTitle": "Move {name} to {runner}?",
+  "settings.moveDescriptionOnline":
+    "A job is running on {oldRunner}. End it there so it hands over and pushes its branch before {newRunner} continues.",
+  "settings.moveDescriptionAway":
+    "{oldRunner} is away. {newRunner} continues from the last push, and {oldRunner} learns its job ended without pushing when it returns.",
+  "settings.moveConfirm": "End job and move",
 
   "runners.title": "Runners",
   "runners.connect": "Connect a runner",
   "runners.empty": "Connect a runner on your machine to run agents.",
-  "runners.meta": "{platform}, Kura {version}, {running} of {max} jobs running",
-  "runners.metaOffline": "Not seen since {when}.",
+  "runners.meta": "{details}, {state}, {running} of {max} jobs running",
+  "runners.metaOffline": "{details}, {state}, away since {when}",
+  "runners.kind.container": "Container",
+  "runners.kind.home": "Own computer",
+  "runners.noOuterWall.darwin":
+    "On macOS there is no outer sandbox wall; only each program's own sandbox applies.",
+  "runners.noOuterWall.windows":
+    "On Windows there is no outer sandbox wall; only each program's own sandbox applies.",
   "runners.restartDue": "Restart due ({version})",
   "runners.restartDuePlain": "Restart due",
   "runners.state.online": "Online",

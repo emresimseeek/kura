@@ -265,7 +265,8 @@ export const agents: Translation<typeof english> = {
   "run.openIssue": "{key} aç",
   "run.timelineLabel": "Run zaman çizelgesi",
   "run.selectStep": "Detayını görmek için bir step seç.",
-  "run.runnerAway": "Runner yanıt vermiyor.",
+  "run.runnerAway": "Runner ulaşılamıyor; geri dönmesi bekleniyor.",
+  "run.runnerAwayQueued": "Ulaşılamayan bir runner bekleniyor.",
   "run.virtualized": "{count} step",
   "run.jobLink": "Run'ı aç",
   "run.issueStatus": "Runner job: {state}",
@@ -364,12 +365,24 @@ export const agents: Translation<typeof english> = {
   "settings.resume": "Sürdür",
   "settings.save": "Kaydet",
   "settings.removeAgent": "Agent'ı kaldır",
+  "settings.moveTitle": "{name}, {runner} runner'ına taşınsın mı?",
+  "settings.moveDescriptionOnline":
+    "{oldRunner} üzerinde çalışan bir job var. Handover bırakıp branch'i push etmesi için orada sonlandırılsın, sonraki job {newRunner} üzerinde devam etsin.",
+  "settings.moveDescriptionAway":
+    "{oldRunner} ulaşılamıyor. {newRunner} son push'tan devam eder; {oldRunner} döndüğünde job'un bittiğini görür ve push etmez.",
+  "settings.moveConfirm": "Job'u bitir ve taşı",
 
   "runners.title": "Runner'lar",
   "runners.connect": "Runner bağla",
   "runners.empty": "Agent'ları çalıştırmak için bilgisayarında bir runner bağla.",
-  "runners.meta": "{platform}, Kura {version}, {running} / {max} job çalışıyor",
-  "runners.metaOffline": "Son görülme: {when}.",
+  "runners.meta": "{details}, {state}, {running} / {max} job çalışıyor",
+  "runners.metaOffline": "{details}, {state}, {when} itibarıyla ulaşılamıyor",
+  "runners.kind.container": "Container",
+  "runners.kind.home": "Kendi bilgisayarı",
+  "runners.noOuterWall.darwin":
+    "macOS üzerinde dış sandbox wall yoktur; yalnızca her programın kendi sandbox'ı uygulanır.",
+  "runners.noOuterWall.windows":
+    "Windows üzerinde dış sandbox wall yoktur; yalnızca her programın kendi sandbox'ı uygulanır.",
   "runners.restartDue": "Restart gerekiyor ({version})",
   "runners.restartDuePlain": "Restart gerekiyor",
   "runners.state.online": "Çevrimiçi",

@@ -21,6 +21,7 @@ import (
 
 	"github.com/emresimseeek/kura/internal/runner/program"
 	"github.com/emresimseeek/kura/internal/runner/repo"
+	"github.com/emresimseeek/kura/internal/update"
 )
 
 // Options configures a Runner. Zero fields use safe defaults.
@@ -55,7 +56,10 @@ type Options struct {
 	CheckRestart            func(version string) (string, bool)
 	VerifyBinary            func(ctx context.Context, wantVersion string) bool
 	WillRestart             func() bool
+	InContainer             func() bool
 	UpdateCheckInterval     time.Duration
+	SleepCheckInterval      time.Duration
+	SleepGapThreshold       time.Duration
 }
 
 type pendingEnd struct {
@@ -208,6 +212,15 @@ func New(opts Options) (*Runner, error) {
 	}
 	if opts.WillRestart == nil {
 		opts.WillRestart = defaultWillRestart
+	}
+	if opts.InContainer == nil {
+		opts.InContainer = update.InContainer
+	}
+	if opts.SleepCheckInterval <= 0 {
+		opts.SleepCheckInterval = defaultSleepCheckInterval
+	}
+	if opts.SleepGapThreshold <= 0 {
+		opts.SleepGapThreshold = defaultSleepGapThreshold
 	}
 	if opts.Log == nil {
 		opts.Log = slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -365,6 +378,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		restartDue, restartVersion := r.restartDue, r.restartVersion
 		r.mu.Unlock()
 		usedBytes, runnerBytes, buildBytes, freeBytes, totalBytes, buildReady := r.diskReport()
+		inContainer := r.opts.InContainer()
 		req := PollRequest{
 			Instance:          r.instance,
 			Version:           r.opts.Version,
@@ -383,6 +397,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			UnpushedWorktrees: r.unpushedWorktreesSnapshot(),
 			MemoryBytes:       memoryBytes(),
 			BuildReady:        buildReady,
+			InContainer:       &inContainer,
 		}
 		resp, err := r.client.Poll(callCtx, req)
 		callCancel()
@@ -517,7 +532,11 @@ func (r *Runner) applyPollResponse(ctx context.Context, resp PollResponse) bool 
 		r.mu.Lock()
 		rj := r.active[s.Job]
 		r.mu.Unlock()
-		if rj != nil && rj.requestStop(stopServer, s.Reason) {
+		reason := stopServer
+		if s.Reason == "move" {
+			reason = stopMove
+		}
+		if rj != nil && rj.requestStop(reason, s.Reason) {
 			changed = true
 		}
 	}
@@ -972,6 +991,7 @@ func (r *Runner) shutdown(replaced bool) {
 			freePtr, totalPtr = &f, &tot
 		}
 	}
+	inContainer := r.opts.InContainer()
 	_, _ = r.client.Poll(pollCtx, PollRequest{
 		Instance:          r.instance,
 		Version:           r.opts.Version,
@@ -986,6 +1006,7 @@ func (r *Runner) shutdown(replaced bool) {
 		DiskLow:           r.isDiskLow(),
 		UnpushedWorktrees: r.unpushedWorktreesSnapshot(),
 		MemoryBytes:       memoryBytes(),
+		InContainer:       &inContainer,
 	})
 }
 

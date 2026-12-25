@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/emresimseeek/kura/internal/runner"
@@ -23,7 +24,7 @@ var runnerPrograms = map[string]program.Program{
 	program.OpenCode:    &program.OpenCodeCLI{},
 }
 
-var errRunnerUsage = errors.New("use kura runner, kura runner pair [--name NAME] ADDRESS CODE, kura runner install [--version VER] [--dir DIR] PROGRAM, or kura runner status")
+var errRunnerUsage = errors.New("use kura runner, kura runner pair [--name NAME] ADDRESS CODE, kura runner install [--version VER] [--dir DIR] PROGRAM, kura runner autostart on|off|status, or kura runner status")
 
 func runnerCommand(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) > 0 && args[0] == "install" {
@@ -41,6 +42,53 @@ func runnerCommand(ctx context.Context, args []string, out io.Writer) error {
 		return runRunnerPair(ctx, dir, args[1:], out)
 	case "status":
 		return runRunnerStatus(ctx, dir, args[1:], out)
+	case "autostart":
+		return runRunnerAutostart(ctx, dir, args[1:], out)
+	default:
+		return errRunnerUsage
+	}
+}
+
+func runRunnerAutostart(ctx context.Context, dir string, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errRunnerUsage
+	}
+	cfg, err := runner.DefaultAutostartConfig(dir)
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "on":
+		art, err := runner.EnableAutostart(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Autostart enabled (%s): %s\n", art.Kind, art.Path)
+		fmt.Fprintln(out, art.Content)
+		if art.ExtraNote != "" {
+			fmt.Fprintln(out, art.ExtraNote)
+		}
+		return nil
+	case "off":
+		art, err := runner.DisableAutostart(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Autostart disabled (%s): %s\n", art.Kind, art.Path)
+		return nil
+	case "status":
+		st, err := runner.InspectAutostart(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Autostart: %s (%s)\n", st.Path, st.Detail)
+		if st.Content != "" {
+			fmt.Fprintln(out, st.Content)
+		}
+		if st.ExtraNote != "" {
+			fmt.Fprintln(out, st.ExtraNote)
+		}
+		return nil
 	default:
 		return errRunnerUsage
 	}
@@ -88,6 +136,9 @@ func runRunnerPair(ctx context.Context, dir string, args []string, out io.Writer
 		return err
 	}
 	fmt.Fprintf(out, "Paired runner %q with %s.\nConfig saved to %s.\n", cfg.Name, cfg.ServerURL, runner.ConfigPath(dir))
+	if note := program.NoOuterWallNotice(runtime.GOOS); note != "" {
+		fmt.Fprintln(out, note)
+	}
 	return nil
 }
 
@@ -119,6 +170,9 @@ func runRunnerStatus(ctx context.Context, dir string, args []string, out io.Writ
 	}
 	if next, due := update.PendingRestart("", versionName()); due {
 		fmt.Fprintf(out, "Update: kura %s installed; restart runner to use it\n", next)
+	}
+	if note := program.NoOuterWallNotice(runtime.GOOS); note != "" {
+		fmt.Fprintln(out, note)
 	}
 
 	if len(rep.Programs) == 0 {

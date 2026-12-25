@@ -32,3 +32,5 @@ func configureProc(cmd *exec.Cmd) {
 		return err
 	}
 }
+
+func isSharingError(_ error) bool { return false }

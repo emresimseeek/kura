@@ -8,8 +8,9 @@ Supported program adapters: `claude code`, `codex`, `antigravity`, and `opencode
 
 ## Requirements and platforms
 
-- Linux and macOS are supported.
-- On Windows the `kura` binary builds, and `kura runner` reports that it is not supported yet.
+- Linux, macOS, and Windows are supported. For personal computers, see [runner-home.md](runner-home.md).
+- On Windows, every agent program runs inside a kill-on-close Job Object assigned before the process resumes, and `kura runner autostart on|off|status` registers a user Task Scheduler logon task (no administrator rights, no service).
+- The outer `bubblewrap` wall exists only on Linux. On macOS and Windows, only each program's own sandbox applies (shown once when pairing, in `kura runner status`, and on the runner in the web app).
 - `git` 2.38 or newer is required for `git merge-tree --write-tree`.
 - The `kura-runner` container image uses Debian 13.7 (glibc) because Antigravity CLI rejects musl libc (Alpine).
 - None of the four agent programs require Node.js; all four ship native Linux binaries.
@@ -44,6 +45,7 @@ Note that Antigravity's official installer states that `agy` self-updates in the
 
 For `kura` itself, `kura runner` checks at most once every 24 hours in a detached process when not running in a container, as a development build, from a package manager path, or in an unwritable directory (disable with `kura update --auto off` or `KURA_AUTO_UPDATE=off`).
 When a newer `kura` is installed on disk, the runner keeps executing the old binary for running jobs.
+Start with your user session using `kura runner autostart on|off|status` (systemd user unit on Linux, LaunchAgent on macOS, Task Scheduler logon task on Windows; see [runner-home.md](runner-home.md)).
 Because neither systemd nor launchd exposes its restart policy in the child environment, `kura runner` reports that a restart is due (in logs and `kura runner status`) and exits cleanly to restart when idle only if `KURA_RUNNER_RESTART=1` is set alongside `Restart=always` or `KeepAlive`.
 
 ## Pairing and running

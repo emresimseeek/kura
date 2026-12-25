@@ -153,16 +153,36 @@ function RunnerSection({
   const builds = buildsQuery.data ?? [];
   const actions = actionsQuery.data ?? [];
 
+  const whereLabel =
+    runner.in_container === true
+      ? t("agents.runners.kind.container")
+      : runner.in_container === false
+        ? t("agents.runners.kind.home")
+        : "";
+  const baseParts = [
+    runner.platform || "—",
+    runner.version ? `Kura ${runner.version}` : "",
+    whereLabel,
+  ].filter(Boolean);
   const metaLine = runner.online
     ? t("agents.runners.meta", {
-        platform: runner.platform || "—",
-        version: runner.version || "—",
+        details: baseParts.join(", "),
+        state: t(`agents.runners.state.${runner.state}`),
         running: runner.running_jobs,
         max: runner.max_jobs,
       })
     : runner.last_seen_at
-      ? t("agents.runners.metaOffline", { when: formatRelative(runner.last_seen_at) })
-      : t(`agents.runners.state.${runner.state}`);
+      ? t("agents.runners.metaOffline", {
+          details: baseParts.join(", "),
+          state: t(`agents.runners.state.${runner.state}`),
+          when: formatRelative(runner.last_seen_at),
+        })
+      : `${baseParts.join(", ")}, ${t(`agents.runners.state.${runner.state}`)}`;
+  const noOuterWallKey = runner.platform.startsWith("windows")
+    ? "agents.runners.noOuterWall.windows"
+    : runner.platform.startsWith("darwin")
+      ? "agents.runners.noOuterWall.darwin"
+      : null;
 
   const saveQuiet = (patch: Partial<QuietHours>) => {
     update.mutate({
@@ -226,6 +246,9 @@ function RunnerSection({
               ? ` · ${t("agents.runners.memory", { size: formatBytes(runner.memory_bytes) })}`
               : ""}
           </p>
+          {noOuterWallKey && (
+            <p className="mt-0.5 text-muted-foreground text-xs">{t(noOuterWallKey)}</p>
+          )}
         </div>
         <Button
           variant="outline"

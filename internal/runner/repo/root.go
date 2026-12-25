@@ -234,11 +234,11 @@ func removeInRoot(root *os.Root, rel string) error {
 	if testBeforeRootWrite != nil {
 		testBeforeRootWrite(rel)
 	}
-	return root.Remove(rel)
+	return removeWithRetry(func() error { return root.Remove(rel) })
 }
 
 func removeTreeNoFollow(root *os.Root, rel string) error {
-	if err := root.RemoveAll(rel); err == nil {
+	if err := removeWithRetry(func() error { return root.RemoveAll(rel) }); err == nil {
 		return nil
 	}
 	return removeTreeSlow(root, rel)
@@ -253,7 +253,7 @@ func removeTreeSlow(root *os.Root, rel string) error {
 		return err
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		return root.Remove(rel)
+		return removeWithRetry(func() error { return root.Remove(rel) })
 	}
 	if st.Mode().Perm()&0o700 != 0o700 {
 		_ = root.Chmod(rel, st.Mode().Perm()|0o700)
@@ -275,7 +275,7 @@ func removeTreeSlow(root *os.Root, rel string) error {
 			firstErr = err
 		}
 	}
-	if err := root.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+	if err := removeWithRetry(func() error { return root.Remove(rel) }); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
 		firstErr = err
 	}
 	return firstErr

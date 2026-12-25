@@ -138,8 +138,13 @@ func NormalizeProgramName(name string) (string, error) {
 	}
 }
 
-// DefaultBinDir returns $HOME/.local/bin.
+// DefaultBinDir returns $HOME/.local/bin on Unix, or %LOCALAPPDATA%\kura\bin on Windows.
 func DefaultBinDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			return filepath.Join(filepath.Clean(local), "kura", "bin"), nil
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return "", errors.New("cannot locate home directory")
@@ -147,8 +152,14 @@ func DefaultBinDir() (string, error) {
 	return filepath.Join(home, ".local", "bin"), nil
 }
 
-// DefaultShareDir returns $XDG_DATA_HOME/kura-runner or $HOME/.local/share/kura-runner.
+// DefaultShareDir returns $XDG_DATA_HOME/kura-runner (or $HOME/.local/share/kura-runner)
+// on Unix, and %LOCALAPPDATA%\kura-runner on Windows.
 func DefaultShareDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			return filepath.Join(filepath.Clean(local), "kura-runner"), nil
+		}
+	}
 	if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
 		return filepath.Join(filepath.Clean(xdg), "kura-runner"), nil
 	}
@@ -175,8 +186,8 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
-	if goos != "linux" && goos != "darwin" {
-		return InstallResult{}, fmt.Errorf("installing %s is supported on linux and macOS, not %s", canon, goos)
+	if goos != "linux" && goos != "darwin" && goos != "windows" {
+		return InstallResult{}, fmt.Errorf("installing %s is supported on linux, macOS, and Windows, not %s", canon, goos)
 	}
 	if goarch != "amd64" && goarch != "arm64" {
 		return InstallResult{}, fmt.Errorf("unsupported architecture %s", goarch)
@@ -254,6 +265,8 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		hasAVX2, missingSSE := opts.hasAVX2, opts.missingSSE
 		if !opts.cpuChecked && goos == "linux" && goarch == "amd64" {
 			hasAVX2, missingSSE = detectLinuxX64CPU()
+		} else if !opts.cpuChecked && goos == "windows" && goarch == "amd64" {
+			hasAVX2 = true
 		}
 		if missingSSE {
 			return InstallResult{}, errors.New("opencode requires an x86-64 CPU with SSE4.2 and POPCNT")
@@ -269,7 +282,13 @@ func installClaude(ctx context.Context, base *http.Client, ep installEndpoints, 
 	if arch == "amd64" {
 		arch = "x64"
 	}
-	platform := goos + "-" + arch
+	osName := goos
+	binName := "claude"
+	if goos == "windows" {
+		osName = "win32"
+		binName = "claude.exe"
+	}
+	platform := osName + "-" + arch
 	if goos == "linux" && musl {
 		platform += "-musl"
 	}
@@ -311,6 +330,9 @@ func installClaude(ctx context.Context, base *http.Client, ep installEndpoints, 
 	}
 	entry, ok := manifest.Platforms[platform]
 	if !ok {
+		if goos == "windows" {
+			return InstallResult{}, fmt.Errorf("claude %s has no native Windows version for %s.", ver, platform)
+		}
 		return InstallResult{}, fmt.Errorf("claude %s has no binary for %s", ver, platform)
 	}
 	if !sha256HexRe.MatchString(entry.Checksum) {
@@ -319,10 +341,17 @@ func installClaude(ctx context.Context, base *http.Client, ep installEndpoints, 
 	if entry.Size <= 0 || entry.Size > maxBinaryBytes {
 		return InstallResult{}, fmt.Errorf("claude manifest has invalid size for %s", platform)
 	}
+	remoteBin := binName
+	if entry.Binary != "" {
+		if entry.Binary != "claude" && entry.Binary != "claude.exe" {
+			return InstallResult{}, fmt.Errorf("claude manifest has unexpected binary name %q", entry.Binary)
+		}
+		remoteBin = entry.Binary
+	}
 
 	progress(out, "Downloading claude %s (%s)...\n", ver, platform)
-	binURL := ep.claudeBaseURL + "/" + ver + "/" + platform + "/claude"
-	staged := filepath.Join(tmpDir, "claude")
+	binURL := ep.claudeBaseURL + "/" + ver + "/" + platform + "/" + remoteBin
+	staged := filepath.Join(tmpDir, binName)
 	n, sumHex, err := downloadSHA256(ctx, base, binURL, ep.claudeHosts, ep.allowLoopback, staged, entry.Size)
 	if err != nil {
 		return InstallResult{}, fmt.Errorf("download claude: %w", err)
@@ -334,7 +363,7 @@ func installClaude(ctx context.Context, base *http.Client, ep installEndpoints, 
 		return InstallResult{}, errors.New("claude SHA-256 checksum mismatch")
 	}
 
-	dst := filepath.Join(binDir, "claude")
+	dst := filepath.Join(binDir, binName)
 	if err := installFileAtomic(staged, dst, 0o755); err != nil {
 		return InstallResult{}, err
 	}
@@ -366,6 +395,10 @@ func installCodex(ctx context.Context, base *http.Client, ep installEndpoints, r
 		target = "x86_64-apple-darwin"
 	case "darwin/arm64":
 		target = "aarch64-apple-darwin"
+	case "windows/amd64":
+		target = "x86_64-pc-windows-msvc"
+	case "windows/arm64":
+		target = "aarch64-pc-windows-msvc"
 	default:
 		return InstallResult{}, fmt.Errorf("unsupported codex platform %s/%s", goos, goarch)
 	}
@@ -432,7 +465,21 @@ func installCodex(ctx context.Context, base *http.Client, ep installEndpoints, r
 		"bin/codex-code-mode-host": "bin/codex-code-mode-host",
 		"bin/codex-exec-server":    "bin/codex-exec-server",
 	}
-	found, err := extractTarGz(archivePath, stageRel, want, []string{"bin/codex"})
+	required := []string{"bin/codex"}
+	installBins := []string{"bin/codex", "bin/codex-code-mode-host", "bin/codex-exec-server"}
+	if goos == "windows" {
+		want = map[string]string{
+			"bin/codex.exe":                                   "bin/codex.exe",
+			"bin/codex-code-mode-host.exe":                    "bin/codex-code-mode-host.exe",
+			"bin/codex-exec-server.exe":                       "bin/codex-exec-server.exe",
+			"codex-resources/codex-command-runner.exe":        "codex-resources/codex-command-runner.exe",
+			"codex-resources/codex-windows-sandbox-setup.exe": "codex-resources/codex-windows-sandbox-setup.exe",
+			"codex-path/rg.exe":                               "codex-path/rg.exe",
+		}
+		required = []string{"bin/codex.exe"}
+		installBins = []string{"bin/codex.exe", "bin/codex-code-mode-host.exe", "bin/codex-exec-server.exe"}
+	}
+	found, err := extractTarGz(archivePath, stageRel, want, required)
 	if err != nil {
 		return InstallResult{}, fmt.Errorf("extract codex archive: %w", err)
 	}
@@ -458,22 +505,36 @@ func installCodex(ctx context.Context, base *http.Client, ep installEndpoints, r
 		_ = os.RemoveAll(backupRel)
 	}
 
-	for _, rel := range []string{"bin/codex", "bin/codex-code-mode-host", "bin/codex-exec-server"} {
+	for _, rel := range installBins {
 		if !found[rel] {
 			continue
 		}
 		name := path.Base(rel)
-		if err := replaceSymlinkAtomic(filepath.Join(relRoot, filepath.FromSlash(rel)), filepath.Join(binDir, name)); err != nil {
-			return InstallResult{}, err
+		src := filepath.Join(relRoot, filepath.FromSlash(rel))
+		dstBin := filepath.Join(binDir, name)
+		if goos == "windows" {
+			if err := installFileAtomic(src, dstBin, 0o755); err != nil {
+				return InstallResult{}, err
+			}
+		} else {
+			if err := replaceSymlinkAtomic(src, dstBin); err != nil {
+				return InstallResult{}, err
+			}
 		}
 	}
-	dst := filepath.Join(binDir, "codex")
+	mainName := "codex"
+	note := "sigstore bundle (.sigstore) is published on the release; verify externally with cosign if required"
+	if goos == "windows" {
+		mainName = "codex.exe"
+		note = fmt.Sprintf("companion binaries were extracted to %s; sigstore bundle (.sigstore) is published on the release for optional cosign verification", relRoot)
+	}
+	dst := filepath.Join(binDir, mainName)
 	return InstallResult{
 		Program:  program.Codex,
 		Version:  resolvedVer,
 		Path:     dst,
 		Verified: "sha256 from release metadata and codex-package_SHA256SUMS",
-		Note:     "sigstore bundle (.sigstore) is published on the release; verify externally with cosign if required",
+		Note:     note,
 	}, nil
 }
 
@@ -598,7 +659,11 @@ func installAntigravity(ctx context.Context, base *http.Client, ep installEndpoi
 		}
 		staged = filepath.Join(extractDir, "agy")
 	}
-	dst := filepath.Join(binDir, "agy")
+	binName := "agy"
+	if goos == "windows" {
+		binName = "agy.exe"
+	}
+	dst := filepath.Join(binDir, binName)
 	if err := installFileAtomic(staged, dst, 0o755); err != nil {
 		return InstallResult{}, err
 	}
@@ -703,12 +768,18 @@ func installOpenCode(ctx context.Context, base *http.Client, ep installEndpoints
 	}
 
 	extractDir := filepath.Join(tmpDir, "opencode-extract")
-	want := map[string]string{"package/bin/opencode": "opencode"}
-	if _, err := extractTarGz(archivePath, extractDir, want, []string{"package/bin/opencode"}); err != nil {
+	entryName := "package/bin/opencode"
+	binName := "opencode"
+	if goos == "windows" {
+		entryName = "package/bin/opencode.exe"
+		binName = "opencode.exe"
+	}
+	want := map[string]string{entryName: binName}
+	if _, err := extractTarGz(archivePath, extractDir, want, []string{entryName}); err != nil {
 		return InstallResult{}, fmt.Errorf("extract opencode archive: %w", err)
 	}
-	dst := filepath.Join(binDir, "opencode")
-	if err := installFileAtomic(filepath.Join(extractDir, "opencode"), dst, 0o755); err != nil {
+	dst := filepath.Join(binDir, binName)
+	if err := installFileAtomic(filepath.Join(extractDir, binName), dst, 0o755); err != nil {
 		return InstallResult{}, err
 	}
 	return InstallResult{
