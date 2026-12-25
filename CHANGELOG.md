@@ -17,6 +17,7 @@ All notable changes are listed here. The format follows
 - Work that waits says why, with numbers, and leads to the setting that decides it.
 - A job that waits ends when its issue is given to somebody else.
 - An agent that asks other agents from its chat gets their answers back in that chat, and says who did not answer and why.
+- Agents can name the person a question or plan waits for (when asking or passing it on), so only that person is notified and sees it in Needs you while they can still write in the project.
 - A plain "Star on GitHub" link at the foot of the sidebar opens the repository in a new tab without loading anything from GitHub. Each person can hide it for good from the row itself and turn it back on in Preferences.
 - A runner notices a new sign-in of a program within seconds, without a restart. The Runners page shows when the programs were last checked and has "Check again".
 - Screens that need explaining have a quiet link **How it works**: a panel beside the page says what the screen is for, the steps, an example

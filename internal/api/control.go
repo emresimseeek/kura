@@ -43,12 +43,13 @@ func registerControl(r *router) {
 		Body struct {
 			Decision string `json:"decision" enum:"approve,send_back,pass_on"`
 			Note     string `json:"note,omitempty" doc:"Optional for approve; required for send_back and pass_on"`
+			ToUserID string `json:"to_user_id,omitempty" doc:"ID of a human project member who can write when passing on"`
 		}
 	}) (service.Question, error) {
 		if a.UserID == "" {
 			return service.Question{}, &service.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Sign in first"}
 		}
-		return r.s.DecidePlanByIDAsAgent(ctx, a, in.ID, in.Body.Decision, in.Body.Note)
+		return r.s.DecidePlanByIDAsAgent(ctx, a, in.ID, in.Body.Decision, in.Body.Note, in.Body.ToUserID)
 	})
 
 	route(r, "POST", "/issues/{issue}/agent/stop", "Stop an agent on an issue", func(ctx context.Context, a service.Actor, in *IssuePath) (service.Issue, error) {

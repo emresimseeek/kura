@@ -156,3 +156,181 @@ func TestQuietAfterAnswer(t *testing.T) {
 		}
 	})
 }
+
+func TestQuestionToUser(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		nora := e.join("Nora", "member")
+		mia := e.join("Mia", "member")
+		viewer := e.join("Ada Viewer", "viewer")
+		disabled := e.join("Ada Disabled", "member")
+		e.sql(`UPDATE users SET disabled_at = 1 WHERE id = ?`, disabled.UserID)
+		stranger := e.person("Ada Stranger")
+
+		f := e.runnerSetup("AskToBox", worksForMembers)
+		above := f.bot
+		mid := e.runnerAgent(e.owner, "Mid")
+		must(e.SetAgentSetup(ctx, e.owner, mid.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, Enabled: true,
+		}))(t)
+		nAbove := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Top", AgentID: above.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Mid", AgentID: mid.UserID, ParentID: &nAbove.ID}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, above.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAnswer: ptr(answerAbove), AgentsPlans: ptr(answerAbove)}))(t)
+		aboveKey, _ := activeJobActor(t, e, f, above, e.p.ID)
+
+		notices := func(userID, kind string) int {
+			return e.count(`SELECT COUNT(*) FROM notifications n JOIN events ev ON ev.id = n.event_id WHERE n.user_id = ? AND ev.kind = ?`, userID, kind)
+		}
+
+		// Refusals: viewer, agent, disabled, stranger, missing ID (same error text as stranger).
+		is := must(e.CreateIssue(ctx, mia, e.p.ID, IssueInput{Title: ptr("Target checks")}))(t)
+		must(e.ClaimIssue(ctx, mid, is.ID, ClaimInput{}))(t)
+		askTo := func(a Actor, to string) error {
+			return skip(e.AskQuestion(ctx, a, is.ID, QuestionInput{Body: "Which?", Options: twoWays, ToUserID: to}))
+		}
+		e.refused(askTo(mid, viewer.UserID), "invalid")
+		e.refused(askTo(mid, above.UserID), "invalid")
+		e.refused(askTo(mid, disabled.UserID), "invalid")
+		errStranger := askTo(mid, stranger.UserID)
+		errMissing := askTo(mid, "no-such-user")
+		e.refused(errStranger, "invalid")
+		e.refused(errMissing, "invalid")
+		if errStranger.Error() != errMissing.Error() {
+			t.Errorf("stranger error %q differs from missing error %q", errStranger.Error(), errMissing.Error())
+		}
+
+		// An outside-confined actor gets the same refusal for stranger and missing IDs.
+		confined := mid
+		confined.JobOutside = true
+		errOutStranger := askTo(confined, stranger.UserID)
+		errOutMissing := askTo(confined, "no-such-user")
+		if errOutStranger == nil || errOutMissing == nil || errOutStranger.Error() != errOutMissing.Error() {
+			t.Errorf("confined stranger/missing errors differ: %v vs %v", errOutStranger, errOutMissing)
+		}
+
+		// Mentioning Nora in the question text while naming her sends only one notification (agent.asked).
+		x := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{
+			Body:     "Which database, [@Nora](/u/" + nora.UserID + ")?",
+			Options:  twoWays,
+			ToUserID: nora.UserID,
+		}))(t)
+		if !x.ForPerson || deref(x.ToUserID) != nora.UserID {
+			t.Fatalf("expected for_person=true and to_user_id=%s, got %+v", nora.UserID, x)
+		}
+		if notices(nora.UserID, "agent.asked") != 1 || notices(nora.UserID, "mentioned") != 0 ||
+			notices(mia.UserID, "agent.asked") != 0 || notices(e.owner.UserID, "agent.asked") != 0 {
+			t.Errorf("unexpected notices: nora(asked=%d,ment=%d) mia=%d owner=%d",
+				notices(nora.UserID, "agent.asked"), notices(nora.UserID, "mentioned"),
+				notices(mia.UserID, "agent.asked"), notices(e.owner.UserID, "agent.asked"))
+		}
+		e.needsAre(nora, "question Target checks")
+		e.needsAre(mia)
+		e.needsAre(e.owner)
+		e.needsAre(viewer)
+		e.needsAre(mid)
+
+		// team_status names Nora.
+		st := must(e.TeamStatusSince(ctx, e.owner, e.p.ID, 1))(t)
+		foundWait := false
+		for _, w := range st.WaitingForPerson {
+			if w.Key == is.Key && w.For == "Nora" && w.ForPerson {
+				foundWait = true
+			}
+		}
+		if !foundWait {
+			t.Fatalf("expected team_status waiting_for_person to name Nora on %s, got %+v", is.Key, st.WaitingForPerson)
+		}
+
+		// Agent above cannot answer a question with to_user_id.
+		e.refused(skip(e.AnswerQuestionAsAgent(ctx, aboveKey, is.ID, "SQLite", false, "")), "forbidden")
+		e.refused(skip(e.AnswerQuestionAsAgent(ctx, aboveKey, is.ID, "SQLite", false, nora.UserID)), "invalid")
+
+		// Losing write access makes the old rule apply again without any job.
+		e.sql(`UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, nora.UserID)
+		e.needsAre(nora)
+		e.needsAre(mia, "question Target checks")
+		e.needsAre(e.owner, "question Target checks")
+		st = must(e.TeamStatusSince(ctx, e.owner, e.p.ID, 1))(t)
+		for _, w := range st.WaitingForPerson {
+			if w.Key == is.Key && w.For != "" {
+				t.Errorf("downgraded person should not be named in team_status: %+v", w)
+			}
+		}
+		// Restore write access; disabling Nora also falls back to old rule.
+		e.sql(`UPDATE workspace_members SET role = 'member' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, nora.UserID)
+		e.needsAre(nora, "question Target checks")
+		e.needsAre(mia)
+		e.sql(`UPDATE users SET disabled_at = 1 WHERE id = ?`, nora.UserID)
+		e.needsAre(mia, "question Target checks")
+		e.needsAre(e.owner, "question Target checks")
+		e.sql(`UPDATE users SET disabled_at = NULL WHERE id = ?`, nora.UserID)
+		e.needsAre(nora, "question Target checks")
+
+		// Somebody else can answer so absence does not block work; Needs You clears.
+		must(e.AnswerQuestion(ctx, mia, x.ID, "SQLite"))(t)
+		e.needsAre(nora)
+		e.needsAre(mia)
+		e.needsAre(e.owner)
+
+		// Without a name: old rule applies (reporter notified, reporter and agent owner see Needs You).
+		isPlain := must(e.CreateIssue(ctx, mia, e.p.ID, IssueInput{Title: ptr("Plain question")}))(t)
+		must(e.ClaimIssue(ctx, mid, isPlain.ID, ClaimInput{}))(t)
+		plainQ := must(e.AskQuestion(ctx, mid, isPlain.ID, QuestionInput{Body: "Plain?", Options: twoWays}))(t)
+		if notices(mia.UserID, "agent.asked") != 1 || notices(nora.UserID, "agent.asked") != 1 {
+			t.Errorf("plain question notices wrong: mia=%d nora=%d", notices(mia.UserID, "agent.asked"), notices(nora.UserID, "agent.asked"))
+		}
+		e.needsAre(mia, "question Plain question")
+		e.needsAre(e.owner, "question Plain question")
+		e.needsAre(nora)
+
+		// Passing on a question to Nora (while note also mentions Nora) tells only Nora once.
+		e.refused(skip(e.AnswerQuestionAsAgent(ctx, aboveKey, isPlain.ID, "See Nora", false, nora.UserID)), "invalid")
+		passed := must(e.AnswerQuestionAsAgent(ctx, aboveKey, isPlain.ID, "Please check [@Nora](/u/"+nora.UserID+")", true, nora.UserID))(t)
+		if !passed.ForPerson || deref(passed.PassedOnBy) != above.UserID || deref(passed.ToUserID) != nora.UserID {
+			t.Fatalf("unexpected passed question: %+v", passed)
+		}
+		if notices(nora.UserID, "agent.passed_question") != 1 || notices(nora.UserID, "mentioned") != 0 ||
+			notices(mia.UserID, "agent.passed_question") != 0 || notices(e.owner.UserID, "agent.passed_question") != 0 {
+			t.Errorf("unexpected pass-on notices: nora(passed=%d,ment=%d) mia=%d owner=%d",
+				notices(nora.UserID, "agent.passed_question"), notices(nora.UserID, "mentioned"),
+				notices(mia.UserID, "agent.passed_question"), notices(e.owner.UserID, "agent.passed_question"))
+		}
+		e.needsAre(nora, "question Plain question")
+		e.needsAre(mia)
+		e.needsAre(e.owner)
+		must(e.AnswerQuestion(ctx, e.owner, plainQ.ID, "SQLite"))(t)
+		e.needsAre(nora)
+
+		// Handing in a plan to Nora directly.
+		isPlan := must(e.CreateIssue(ctx, mia, e.p.ID, IssueInput{Title: ptr("Direct plan")}))(t)
+		must(e.ClaimIssue(ctx, mid, isPlan.ID, ClaimInput{}))(t)
+		pl := must(e.AskQuestion(ctx, mid, isPlan.ID, QuestionInput{Plan: "Step 1", ToUserID: nora.UserID}))(t)
+		if !pl.ForPerson || deref(pl.ToUserID) != nora.UserID || notices(nora.UserID, "agent.asked") != 2 {
+			t.Fatalf("unexpected direct plan: %+v nora asked=%d", pl, notices(nora.UserID, "agent.asked"))
+		}
+		e.needsAre(nora, "plan Direct plan")
+		e.needsAre(mia)
+		must(e.ApprovePlan(ctx, e.owner, pl.ID, "Go ahead"))(t)
+		e.needsAre(nora)
+
+		// Passing on a plan to Nora.
+		isPassPlan := must(e.CreateIssue(ctx, mia, e.p.ID, IssueInput{Title: ptr("Passed plan")}))(t)
+		must(e.ClaimIssue(ctx, mid, isPassPlan.ID, ClaimInput{}))(t)
+		must(e.AskQuestion(ctx, mid, isPassPlan.ID, QuestionInput{Plan: "Step 2"}))(t)
+		e.refused(skip(e.DecidePlanAsAgent(ctx, aboveKey, isPassPlan.ID, "approve", "", nora.UserID)), "invalid")
+		passedPlan := must(e.DecidePlanAsAgent(ctx, aboveKey, isPassPlan.ID, "pass_on", "Need Nora", nora.UserID))(t)
+		if !passedPlan.ForPerson || deref(passedPlan.PassedOnBy) != above.UserID || deref(passedPlan.ToUserID) != nora.UserID {
+			t.Fatalf("unexpected passed plan: %+v", passedPlan)
+		}
+		if notices(nora.UserID, "agent.passed_plan") != 1 || notices(mia.UserID, "agent.passed_plan") != 0 {
+			t.Errorf("unexpected passed_plan notices: nora=%d mia=%d", notices(nora.UserID, "agent.passed_plan"), notices(mia.UserID, "agent.passed_plan"))
+		}
+		e.needsAre(nora, "plan Passed plan")
+		e.needsAre(mia)
+		e.needsAre(e.owner)
+	})
+}

@@ -1184,10 +1184,10 @@ func TestPersonalTeamsIsolationAndLimits(t *testing.T) {
 		}
 		e.refused(skip(e.MessageAgent(ctx, nKey, MessageAgentInput{To: adaWorker.UserID, Task: a1.ID, Text: "Cross"})), "forbidden")
 		q := must(e.AskQuestion(ctx, aKey, a1.ID, QuestionInput{Body: "Pick?", Options: []string{"A", "B"}}))(t)
-		e.refused(skip(e.AnswerQuestionByIDAsAgent(ctx, nKey, q.ID, "A", false)), "forbidden")
+		e.refused(skip(e.AnswerQuestionByIDAsAgent(ctx, nKey, q.ID, "A", false, "")), "forbidden")
 		planIss := e.issue("Ada plan", IssueInput{StatusID: ptr(e.p.status("Todo")), AssigneeID: &adaWorker.UserID})
 		pl := must(e.AskQuestion(ctx, adaWorker, planIss.ID, QuestionInput{Plan: "Plan body"}))(t)
-		e.refused(skip(e.DecidePlanByIDAsAgent(ctx, nKey, pl.ID, "approve", "")), "forbidden")
+		e.refused(skip(e.DecidePlanByIDAsAgent(ctx, nKey, pl.ID, "approve", "", "")), "forbidden")
 		e.refused(skip(e.StopAgent(ctx, nKey, a1.ID)), "forbidden")
 
 		// Sub-issue owned by Ada finishing does not notify Nora's parent issue.

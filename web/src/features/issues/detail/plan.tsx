@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import type { Lookup } from "../lookup";
 import { touchAnswerClass } from "../measures";
 import { type Edges, foldHeight } from "./fold";
-import { cardClass } from "./question";
+import { cardClass, ForPersonLine } from "./question";
 
 /** What an agent wants to do. It does not go on before a person approves it here. */
 export function OpenPlan({
@@ -39,15 +39,7 @@ export function OpenPlan({
         <RelativeTime value={plan.created_at} className="shrink-0 text-xs leading-5" />
       </div>
       {/* A new plan starts folded and with an empty field. */}
-      {plan.for_person && (
-        <p className="text-muted-foreground text-xs">
-          {plan.passed_on_by
-            ? t("issues.question.passedOn", {
-                name: creditName(lookup.user(plan.passed_on_by), null),
-              })
-            : t("issues.question.forPerson")}
-        </p>
-      )}
+      <ForPersonLine question={plan} lookup={lookup} />
       <PlanText key={`text.${plan.id}`} text={plan.body} workspaceId={lookup.workspaceId} />
       {writable && <PlanDecision key={plan.id} plan={plan} />}
     </section>

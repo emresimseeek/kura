@@ -756,6 +756,50 @@ func TestAskQuestion(t *testing.T) {
 	})
 }
 
+func TestAskQuestionTo(t *testing.T) {
+	each(t, func(t *testing.T, w *world) {
+		ctx := t.Context()
+		addMember := func(name, email string) string {
+			id := store.NewID()
+			if err := w.DB.Q().Insert(ctx, "users", "id, kind, email, name, created_at, updated_at", id, "human", email, name, 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.DB.Q().Insert(ctx, "workspace_members", "workspace_id, user_id, role, joined_at", w.ws, id, "member", 1); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		addMember("Nora", "nora@example.com")
+		addMember("Ada", "ada1@example.com")
+		addMember("Ada", "ada2@example.com")
+		bot := must(w.CreateAgent(ctx, w.owner, w.ws, "Bot"))(t)
+		c := connect(t, w.Service, w.owner, service.APIKeyInput{UserID: bot.User.ID, Scopes: []string{"read", "write"}})
+		use := func(name string, args map[string]any, good bool, wants ...string) {
+			t.Helper()
+			text, ok := c.call(name, args)
+			text = strings.ReplaceAll(text, `\"`, `"`)
+			if ok != good {
+				t.Fatalf("%s ok=%v text=%s", name, ok, text)
+			}
+			for _, want := range wants {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s says %s, want %s", name, text, want)
+				}
+			}
+		}
+
+		use("claim_task", map[string]any{"task_id": "NOVA-1"}, true, `"agent_state":"working"`)
+		// "me" is refused for agents.
+		use("ask_question", map[string]any{"task_id": "NOVA-1", "question": "Which?", "options": []string{"A", "B"}, "to": "me"}, false, `not "me"`)
+		// Two people with the same name are refused with choices.
+		use("ask_question", map[string]any{"task_id": "NOVA-1", "question": "Which?", "options": []string{"A", "B"}, "to": "Ada"}, false, "Several match", "Ada")
+		// Resolved by name; get_task and team_status name Nora.
+		use("ask_question", map[string]any{"task_id": "NOVA-1", "question": "Which?", "options": []string{"A", "B"}, "to": "Nora"}, true, `"for_person":true`, `"for":"Nora"`)
+		use("get_task", map[string]any{"task_id": "NOVA-1"}, true, `"for_person":true`, `"for":"Nora"`)
+		use("team_status", map[string]any{"project": "NOVA"}, true, `"waiting_for_person"`, `"for":"Nora"`)
+	})
+}
+
 // Only the agent that was stopped is told to end.
 func TestStoppedThroughTools(t *testing.T) {
 	each(t, func(t *testing.T, w *world) {
