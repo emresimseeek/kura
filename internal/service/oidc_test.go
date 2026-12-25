@@ -645,6 +645,9 @@ func TestOIDCKeysOutOfReach(t *testing.T) {
 			if !strings.Contains(e.log.String(), `step=keys problem="`+problem+`"`) {
 				t.Errorf("the log does not say %q:\n%s", problem, e.log)
 			}
+			// The library may hand a question that just failed to the next one who asks. After
+			// this time the server is read anew, and the next sign-in asks for itself.
+			e.at = e.at.Add(discoveryLifetime)
 		}
 		e.server.set(func() { e.server.fails = nil })
 		must(e.signIn(ctx, e.owner, ""))(t)
