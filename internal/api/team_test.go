@@ -75,11 +75,19 @@ func TestTeamTalksProposalsAndPlannedWorkHTTP(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("POST talk message: %d %s", rec.Code, rec.Body)
 		}
+		// GET talk returns waiting_for as an array (never null) and TalkMessage includes kind.
+		req = httptest.NewRequest("GET", prefix+"/projects/"+p.ID+"/talks/"+bot.User.ID, nil)
+		req.Header.Set("Cookie", sessionCookie+"="+w.tokens["Olga"])
+		rec = httptest.NewRecorder()
+		w.ServeHTTP(rec, req)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"waiting_for":[]`) {
+			t.Fatalf("GET talk: %d %s", rec.Code, rec.Body)
+		}
 		req = httptest.NewRequest("GET", prefix+"/projects/"+p.ID+"/talks/"+bot.User.ID+"/messages?limit=1", nil)
 		req.Header.Set("Cookie", sessionCookie+"="+w.tokens["Olga"])
 		rec = httptest.NewRecorder()
 		w.ServeHTTP(rec, req)
-		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Status?") {
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Status?") || !strings.Contains(rec.Body.String(), `"kind":"message"`) {
 			t.Fatalf("GET talk messages: %d %s", rec.Code, rec.Body)
 		}
 		var msgs []service.TalkMessage

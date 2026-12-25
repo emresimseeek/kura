@@ -154,6 +154,7 @@ func (e *env) fill() {
 		{"work_paths", "id, project_id, repo_id, source_kind, source_id, path, updated_at", []any{store.NewID(), e.p.ID, repo, "job", job, "internal/service/backup.go", now}},
 		{"work_path_notices", "project_id, later_job_id, other_job_id, paths_hash, created_at", []any{e.p.ID, job, job, "hash-1", now}},
 		{"runner_model_limits", "runner_id, program, model, limit_until, limit_hits, limit_detail, updated_at", []any{runner, "codex", "gpt-5", now + 60_000, 1, "rate limit", now}},
+		{"talk_waiters", "id, talk_id, project_id, issue_id, asker_agent_id, asked_agent_id, target_job_id, question_input_id, comment_id, state, reason, created_at, closed_at, deadline_at, notice_sent_at", []any{store.NewID(), talk, e.p.ID, first.ID, bot.UserID, "0tool", job, nil, question.ID, "waiting", "", now, nil, now + 900_000, nil}},
 	} {
 		if x.table == "team_nodes" || x.table == "brain_pages" || e.count(`SELECT COUNT(*) FROM `+x.table) == 0 {
 			e.ok(e.DB.Q().Insert(ctx, x.table, x.columns, x.values...))
