@@ -21,7 +21,7 @@ import {
   useProjectTeams,
   useRunners,
 } from "@/api/runners";
-import type { AgentJob, TeamNode } from "@/api/types";
+import type { AgentJob, TalkWaiter, TeamNode } from "@/api/types";
 import { findAgentProgram, ProgramLogo } from "@/components/agent-programs";
 import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -129,6 +129,12 @@ export default function ProjectAgentsPageRoute() {
   const talkJobs = useMemo(() => {
     const map = new Map<string, AgentJob | null>();
     for (const talk of talks) map.set(talk.agent_id, talk.job);
+    return map;
+  }, [talks]);
+
+  const talkWaiters = useMemo(() => {
+    const map = new Map<string, readonly TalkWaiter[]>();
+    for (const talk of talks) map.set(talk.agent_id, talk.waiting_for ?? []);
     return map;
   }, [talks]);
 
@@ -432,9 +438,11 @@ export default function ProjectAgentsPageRoute() {
         {tab === "talk" && !isOtherTeam && (
           <TalkView
             workspaceId={workspace.id}
+            slug={workspace.slug}
             projectId={project.id}
             node={selectedNode}
             talkJob={talkJobs.get(selectedNode.agent_id) ?? null}
+            waitingFor={talkWaiters.get(selectedNode.agent_id) ?? []}
             canWrite={canWrite}
             canManage={canManage}
             proposals={proposals}

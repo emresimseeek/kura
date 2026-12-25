@@ -24,6 +24,7 @@ import type {
   LiveMessage,
   NeedsYou,
   PinnedFilter,
+  ProjectTalk,
 } from "./types";
 
 const firstDelay = 1_000;
@@ -70,6 +71,8 @@ export function staleKeys(message: LiveMessage): QueryKey[] {
       return [keys.templates(workspace), ["pages"], ["page"]];
     case "issue_template.updated":
       return project ? [keys.issueTemplates(project)] : [];
+    case "talk.changed":
+      return project ? [keys.projectTalks(project)] : [];
     case "git.updated":
       // An account, a connected repository, or what was read from it.
       return project
@@ -463,6 +466,29 @@ function createUpdater(queryClient: QueryClient) {
           });
         } else {
           void queryClient.invalidateQueries({ queryKey: keys.runnerBuildsAll });
+        }
+        continue;
+      }
+      if (message.kind === "talk.changed") {
+        if (message.project_id) {
+          const talksKey = keys.projectTalks(message.project_id);
+          const talks = queryClient.getQueryData<ProjectTalk[]>(talksKey);
+          const talk = message.talk_id
+            ? talks?.find((item) => item.id === message.talk_id)
+            : undefined;
+          if (talk) {
+            refresh(talksKey, true);
+            const talkKey = keys.projectTalk(message.project_id, talk.agent_id);
+            if (queryClient.getQueryCache().find({ queryKey: talkKey, exact: true })) {
+              refresh(talkKey, true);
+            }
+            const msgKey = keys.projectTalkMessages(message.project_id, talk.agent_id);
+            if (queryClient.getQueryCache().find({ queryKey: msgKey, exact: true })) {
+              refresh(msgKey, true);
+            }
+          } else {
+            refresh(talksKey);
+          }
         }
         continue;
       }

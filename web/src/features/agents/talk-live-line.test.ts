@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { AgentJob, Issue, JobStep, ProjectTalk, TeamNode } from "@/api/types";
+import type { AgentJob, Issue, JobStep, ProjectTalk, TalkWaiter, TeamNode } from "@/api/types";
 import { setLocale, t } from "@/i18n";
 import { deriveAgentStatus } from "./status";
-import { formatLiveElapsed, liveAnswerText, liveLineText } from "./talk-live-line";
+import {
+  formatLiveElapsed,
+  liveAnswerText,
+  liveLineText,
+  waitingAgentNames,
+  waitingLineText,
+} from "./talk-live-line";
 
 function makeJob(overrides: Partial<AgentJob> = {}): AgentJob {
   return {
@@ -154,6 +160,62 @@ describe("liveLineText", () => {
   });
 });
 
+describe("waitingLineText", () => {
+  const makeWaiter = (overrides: Partial<TalkWaiter> & { id: string }): TalkWaiter => ({
+    agent_id: "h1",
+    agent_name: "Helium-1",
+    issue_id: "i1",
+    issue_key: "KUR-1",
+    since: 10_000,
+    ...overrides,
+  });
+
+  it("formats one, several, and duplicate agents in English and Turkish", () => {
+    setLocale("en");
+    expect(waitingLineText([], t)).toBe("");
+    expect(waitingLineText([makeWaiter({ id: "w1" })], t)).toBe("Waiting for Helium-1");
+    expect(
+      waitingLineText(
+        [
+          makeWaiter({ id: "w1", agent_id: "h1", agent_name: "Helium-1", issue_key: "KUR-1" }),
+          makeWaiter({ id: "w2", agent_id: "h2", agent_name: "Helium-2", issue_key: "KUR-2" }),
+        ],
+        t,
+      ),
+    ).toBe("Waiting for Helium-1 and Helium-2");
+    expect(
+      waitingLineText(
+        [
+          makeWaiter({ id: "w1", agent_id: "h1", agent_name: "Helium-1", issue_key: "KUR-1" }),
+          makeWaiter({ id: "w2", agent_id: "h2", agent_name: "Helium-2", issue_key: "KUR-2" }),
+          makeWaiter({ id: "w3", agent_id: "h3", agent_name: "Helium-3", issue_key: "KUR-3" }),
+        ],
+        t,
+      ),
+    ).toBe("Waiting for Helium-1, Helium-2, and Helium-3");
+    // Same agent waiting on two issues is listed once.
+    const dupes = [
+      makeWaiter({ id: "w1", agent_id: "h1", agent_name: "Helium-1", issue_id: "i1" }),
+      makeWaiter({ id: "w2", agent_id: "h1", agent_name: "Helium-1", issue_id: "i2" }),
+    ];
+    expect(waitingAgentNames(dupes, t)).toEqual(["Helium-1"]);
+    expect(waitingLineText(dupes, t)).toBe("Waiting for Helium-1");
+
+    setLocale("tr");
+    expect(waitingLineText([makeWaiter({ id: "w1" })], t)).toBe("Helium-1 bekleniyor");
+    expect(
+      waitingLineText(
+        [
+          makeWaiter({ id: "w1", agent_id: "h1", agent_name: "Helium-1" }),
+          makeWaiter({ id: "w2", agent_id: "h2", agent_name: "Helium-2" }),
+        ],
+        t,
+      ),
+    ).toBe("Helium-1 ve Helium-2 bekleniyor");
+    setLocale("en");
+  });
+});
+
 describe("deriveAgentStatus", () => {
   const reviewIssue = {
     id: "i1",
@@ -172,6 +234,7 @@ describe("deriveAgentStatus", () => {
       created_at: 1,
       updated_at: 2,
       job: makeJob({ state: "done", ended_at: 20_000 }),
+      waiting_for: [],
     };
     const status = deriveAgentStatus(
       makeNode({ has_runner: true }),

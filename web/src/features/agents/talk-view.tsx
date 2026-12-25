@@ -1,7 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useMessageJob, usePostTalkMessage, useStopJob, useTalkMessages } from "@/api/runners";
-import type { AgentJob, AgentProposal, TeamNode } from "@/api/types";
-import { Markdown } from "@/components/editor";
+import type { AgentJob, AgentProposal, TalkWaiter, TeamNode } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
 import { ScrollArea } from "@/components/layout";
 import { Button } from "@/components/ui/button";
@@ -10,13 +9,16 @@ import { cn } from "@/lib/utils";
 import { AgentComposer } from "./composer";
 import { ProposalCard } from "./proposal-card";
 import { isTalkJobOpen, TalkLiveLine } from "./talk-live-line";
+import { TalkMessageItem } from "./talk-message";
 import { useStickToEnd } from "./use-stick-to-end";
 
 interface TalkViewProps {
   workspaceId: string;
+  slug: string;
   projectId: string;
   node: TeamNode;
   talkJob: AgentJob | null;
+  waitingFor?: readonly TalkWaiter[];
   canWrite: boolean;
   canManage: boolean;
   proposals: readonly AgentProposal[];
@@ -26,9 +28,11 @@ interface TalkViewProps {
 /** Wide centered conversation view matching B-dark.png / B-light.png. */
 export function TalkView({
   workspaceId,
+  slug,
   projectId,
   node,
   talkJob,
+  waitingFor = [],
   canWrite,
   canManage,
   proposals,
@@ -69,6 +73,7 @@ export function TalkView({
     !messages.isError &&
     !activeJob &&
     !sending &&
+    waitingFor.length === 0 &&
     ordered.length === 0 &&
     showProposals.length === 0;
 
@@ -105,25 +110,20 @@ export function TalkView({
             </p>
           )}
 
-          {ordered.map((message) =>
-            message.author_id ? (
-              <div
-                key={message.id}
-                className="min-w-0 max-w-[85%] self-end rounded-[14px] bg-muted px-3.5 py-2.5 text-[15px] leading-6"
-              >
-                <Markdown value={message.body} workspaceId={workspaceId} />
-              </div>
-            ) : (
-              <div key={message.id} className="min-w-0">
-                <Markdown value={message.body} workspaceId={workspaceId} />
-              </div>
-            ),
-          )}
+          {ordered.map((message) => (
+            <TalkMessageItem
+              key={message.id}
+              message={message}
+              slug={slug}
+              workspaceId={workspaceId}
+            />
+          ))}
 
           <TalkLiveLine
             workspaceId={workspaceId}
             job={activeJob}
             sending={sending}
+            waitingFor={waitingFor}
             onStop={activeJob ? () => stop.mutate(activeJob.id) : undefined}
             stopping={stop.isPending}
             onOpenRun={onOpenRun}
