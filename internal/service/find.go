@@ -551,17 +551,20 @@ type Notification struct {
 }
 
 type NotificationList struct {
-	Unread int            `json:"unread"`
-	Items  []Notification `json:"items"`
-	More   bool           `json:"-"`
+	Unread            int            `json:"unread"`
+	UnreadByWorkspace map[string]int `json:"unread_by_workspace"`
+	UnreadSystem      int            `json:"unread_system"`
+	Items             []Notification `json:"items"`
+	More              bool           `json:"-"`
 }
 
 type NotificationQuery struct {
-	Unread      bool     `query:"unread" doc:"Only unread ones"`
-	WorkspaceID string   `query:"workspace_id"`
-	Kind        []string `query:"kind" doc:"assigned, mentioned, commented, status or due"`
-	Before      string   `query:"before" doc:"The ID of the last item received"`
-	Limit       int      `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
+	Unread        bool     `query:"unread" doc:"Only unread ones"`
+	WorkspaceID   string   `query:"workspace_id"`
+	IncludeSystem bool     `query:"include_system" doc:"With workspace_id, also include notices that belong to no workspace"`
+	Kind          []string `query:"kind" doc:"assigned, mentioned, commented, status or due"`
+	Before        string   `query:"before" doc:"The ID of the last item received"`
+	Limit         int      `query:"limit" minimum:"0" maximum:"200" doc:"50 when not given"`
 }
 
 // notificationEvents tells the events behind each kind of notification, as
@@ -611,7 +614,7 @@ const sharedLevelSQL = `(SELECT MIN(CASE
 // Notifications lists the caller's inbox, newest first. What they can no longer
 // read is left out and not counted.
 func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQuery) (NotificationList, error) {
-	out := NotificationList{Items: []Notification{}}
+	out := NotificationList{Items: []Notification{}, UnreadByWorkspace: map[string]int{}}
 	if a.UserID == "" {
 		return out, errSignIn
 	}
@@ -644,9 +647,6 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 	if a.limited() {
 		cf.in("plvl.id", a.Projects)
 	}
-	if in.WorkspaceID != "" {
-		cf.add("e.workspace_id = ?", in.WorkspaceID)
-	}
 	if a.outsideConfined() {
 		var oi, op filter
 		if err := s.outsideIssueFilter(ctx, q, a, &oi, "i.id"); err != nil {
@@ -664,7 +664,7 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 		SELECT wm.workspace_id, ` + sharedLevelSQL + ` AS l
 		FROM workspace_members wm WHERE wm.user_id = ?
 	)
-	SELECT COUNT(*) FROM notifications n
+	SELECT e.workspace_id, COUNT(*) AS n FROM notifications n
 		JOIN events e ON e.id = n.event_id
 		JOIN wlvl ON wlvl.workspace_id = e.workspace_id
 		LEFT JOIN issues i ON i.id = e.issue_id
@@ -675,32 +675,54 @@ func (s *Service) Notifications(ctx context.Context, a Actor, in NotificationQue
 			(i.id IS NOT NULL AND plvl.l > 0)
 			OR (pg.id IS NOT NULL AND COALESCE(plvl.l, wlvl.l) >= CASE WHEN pg.state = 'draft' THEN 2 ELSE 1 END AND (pg.state = 'published' OR COALESCE(plvl.l, wlvl.l) >= 2))
 			OR (e.kind IN ('repository.moved', 'agent.proposal_created') AND plvl.l > 0)
-		)`
-	if err := q.Get(ctx, &out.Unread, countSQL, append([]any{a.UserID, a.UserID}, cf.args...)...); err != nil {
+		)
+		GROUP BY e.workspace_id`
+	var counts []struct {
+		WorkspaceID string `db:"workspace_id"`
+		N           int    `db:"n"`
+	}
+	if err := q.Select(ctx, &counts, countSQL, append([]any{a.UserID, a.UserID}, cf.args...)...); err != nil {
 		return out, err
+	}
+	for _, c := range counts {
+		if c.N > 0 {
+			out.UnreadByWorkspace[c.WorkspaceID] += c.N
+		}
 	}
 	// Installation notices are for administrators; personal runner notices are for every human in a browser.
 	isAdmin := a.admin() == nil
-	notices := a.Person() == nil && in.WorkspaceID == ""
-	if notices {
-		var n int
+	canSeeSystem := a.Person() == nil
+	if canSeeSystem {
 		query := `SELECT COUNT(*) FROM system_notices WHERE read_at IS NULL AND user_id = ?`
 		if !isAdmin {
 			query += ` AND kind LIKE 'runner.%'`
 		}
-		if err := q.Get(ctx, &n, query, a.UserID); err != nil {
+		if err := q.Get(ctx, &out.UnreadSystem, query, a.UserID); err != nil {
 			return out, err
 		}
-		out.Unread += n
 	}
 	// Reminders are private, so no key gets them, not even one of the person.
 	private := a.Person() == nil
 	if private {
-		n, err := unreadReminders(ctx, q, a.UserID, in.WorkspaceID)
+		rem, err := unreadRemindersByWorkspace(ctx, q, a.UserID)
 		if err != nil {
 			return out, err
 		}
-		out.Unread += n
+		for wsID, n := range rem {
+			out.UnreadByWorkspace[wsID] += n
+		}
+	}
+	notices := canSeeSystem && (in.WorkspaceID == "" || in.IncludeSystem)
+	if in.WorkspaceID == "" {
+		for _, n := range out.UnreadByWorkspace {
+			out.Unread += n
+		}
+		out.Unread += out.UnreadSystem
+	} else {
+		out.Unread = out.UnreadByWorkspace[in.WorkspaceID]
+		if notices {
+			out.Unread += out.UnreadSystem
+		}
 	}
 	if in.Unread {
 		f.add("n.read_at IS NULL")

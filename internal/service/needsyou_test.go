@@ -195,3 +195,45 @@ func TestQuietAfterWaiting(t *testing.T) {
 		}
 	})
 }
+
+func TestNeedsYouTwoWorkspaces(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		otherWS := must(e.CreateWorkspace(ctx, e.owner, WorkspaceInput{Name: ptr("North")}))(t)
+		otherProj := must(e.CreateProject(ctx, e.owner, otherWS.ID, ProjectInput{Name: ptr("North App"), Key: ptr("NTH")}))(t)
+		otherMember := must(e.CreateAgent(ctx, e.owner, otherWS.ID, "North Bot"))(t)
+		otherBot := e.key(e.owner, otherMember.User.ID, nil)
+		title := "Idle in North"
+		otherIssue := must(e.CreateIssue(ctx, e.owner, otherProj.ID, IssueInput{Title: &title}))(t)
+		must(e.ClaimIssue(ctx, otherBot, otherIssue.ID, ClaimInput{}))(t)
+		// Clear the claim notification first; then transition to not_started via MarkIdleAgents.
+		e.ok(e.MarkNotifications(ctx, e.owner, nil, true, true))
+		e.sql(`UPDATE issues SET agent_state = ?, agent_state_at = 1 WHERE id = ?`, agentQueued, otherIssue.ID)
+		e.ok(e.MarkIdleAgents(ctx))
+
+		// Add a waiting GitHub issue in e.ws to confirm GitHub entries stay outside Total.
+		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state_at, created_at) VALUES ('ga1', ?, 'token', 1, 'org', 's', 1, 1)`, e.ws.ID)
+		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at) VALUES ('gr1', ?, 'ga1', 1, 'org/repo', 'main', 1, 1)`, e.ws.ID)
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled_at, created_at) VALUES ('pr1', ?, 'gr1', 1, 1)`, e.p.ID)
+		e.sql(`INSERT INTO git_issues (id, project_repo_id, external_id, number, url, place, title, outside, state, changed_at, created_at) VALUES ('gi1', 'pr1', 1, 1, 'https://example.com/i/1', 'waiting', 'Stray issue', TRUE, 'open', 1, 1)`)
+
+		here := must(e.NeedsYou(ctx, e.owner, e.ws.ID))(t)
+		if here.Total != 0 || len(here.Items) != 0 {
+			t.Errorf("first workspace NeedsYou = total %d items %d, want 0", here.Total, len(here.Items))
+		}
+		if len(here.GitHub) != 1 || here.GitHub[0].Issues != 1 {
+			t.Errorf("first workspace GitHub = %+v, want 1 waiting issue", here.GitHub)
+		}
+
+		there := must(e.NeedsYou(ctx, e.owner, otherWS.ID))(t)
+		if there.Total != 1 || len(there.Items) != 1 || there.Items[0].Issue.ID != otherIssue.ID || there.Items[0].Reason != agentNotStarted {
+			t.Errorf("other workspace NeedsYou = %+v, want only %s (%s)", there, otherIssue.ID, agentNotStarted)
+		}
+
+		// Confirm that MarkIdleAgents (not_started) does not produce an inbox notification in the other workspace.
+		notifs := must(e.Notifications(ctx, e.owner, NotificationQuery{}))(t)
+		if notifs.UnreadByWorkspace[otherWS.ID] != 0 {
+			t.Errorf("expected no inbox notice for not_started in other workspace, got %v", notifs.UnreadByWorkspace)
+		}
+	})
+}
