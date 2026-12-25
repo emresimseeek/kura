@@ -16,8 +16,10 @@ import { useAction } from "./use-action";
 
 /** Approves the plan of an agent or sends it back, which then goes on. The text becomes a comment. */
 export function useDecidePlan() {
-  return useIssueAction(({ id, approve, text }: { id: string; approve: boolean; text?: string }) =>
-    api.post<Question>(`/questions/${id}/${approve ? "approve" : "send-back"}`, { text }),
+  return useIssueAction(
+    ({ id, approve, text }: { id: string; approve: boolean; text?: string }) =>
+      api.post<Question>(`/questions/${id}/${approve ? "approve" : "send-back"}`, { text }),
+    { extraKeys: [["talks"]] },
   );
 }
 

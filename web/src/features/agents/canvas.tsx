@@ -21,7 +21,9 @@ import { type AgentLiveStatus, ProgramTile, StatusDot } from "./status";
 interface TeamCanvasProps {
   projectId: string;
   nodes: readonly TeamNode[];
+  standaloneNodes?: readonly TeamNode[];
   statuses: ReadonlyMap<string, AgentLiveStatus>;
+  unreadAgentIds?: ReadonlySet<string>;
   selectedNode: TeamNode | null;
   onSelectNode: (node: TeamNode) => void;
   renderAddBelow?: (node: TeamNode) => React.ReactNode;
@@ -38,7 +40,9 @@ const clampZoom = (z: number) => Math.max(minZoom, Math.min(maxZoom, z));
 export function TeamCanvas({
   projectId,
   nodes,
+  standaloneNodes = [],
   statuses,
+  unreadAgentIds,
   selectedNode,
   onSelectNode,
   renderAddBelow,
@@ -401,6 +405,16 @@ export function TeamCanvas({
                       <span className="truncate">{status.line}</span>
                     </div>
                   </div>
+                  {unreadAgentIds?.has(node.agent_id) && (
+                    <>
+                      <span
+                        data-talk-unread=""
+                        aria-hidden="true"
+                        className="size-2 shrink-0 rounded-full bg-primary"
+                      />
+                      <span className="sr-only"> {t("agents.talk.unread")}</span>
+                    </>
+                  )}
                 </button>
                 {isSelected && canManage && !readOnly && renderAddBelow && (
                   <div
@@ -457,6 +471,40 @@ export function TeamCanvas({
           </IconButton>
         </div>
       </div>
+
+      {standaloneNodes.length > 0 && (
+        <div className="flex shrink-0 flex-wrap gap-2 border-t bg-background px-(--gutter) py-2.5">
+          {standaloneNodes.map((node) => {
+            const isSelected = selectedNode?.id === node.id;
+            const unread = Boolean(unreadAgentIds?.has(node.agent_id));
+            return (
+              <button
+                key={node.id}
+                type="button"
+                aria-current={isSelected ? "true" : undefined}
+                onClick={() => onSelectNode(node)}
+                className={cn(
+                  "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm transition-colors",
+                  isSelected ? "bg-muted font-medium" : "hover:bg-muted/50",
+                )}
+              >
+                <ProgramTile program={node.effective_program} size={24} />
+                <span className="truncate">{node.role}</span>
+                {unread && (
+                  <>
+                    <span
+                      data-talk-unread=""
+                      aria-hidden="true"
+                      className="size-2 shrink-0 rounded-full bg-primary"
+                    />
+                    <span className="sr-only"> {t("agents.talk.unread")}</span>
+                  </>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {proposals.length > 0 && (
         <div className="max-h-56 shrink-0 overflow-y-auto border-t bg-background px-(--gutter) py-3">

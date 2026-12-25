@@ -21,7 +21,7 @@ import {
   useProjectTeams,
   useRunners,
 } from "@/api/runners";
-import type { AgentJob, TalkWaiter, TeamNode } from "@/api/types";
+import type { AgentJob, ProjectTalk, TalkWaiter, TeamNode } from "@/api/types";
 import { findAgentProgram, ProgramLogo } from "@/components/agent-programs";
 import { Choice } from "@/components/choice";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -66,6 +66,39 @@ function PanelAgentLogo({ program }: { program: string | null | undefined }) {
   return <Bot aria-hidden="true" className="size-[18px] shrink-0 text-muted-foreground" />;
 }
 
+function talkFallbackNode(talk: ProjectTalk, projectId: string, ownerId: string): TeamNode {
+  return {
+    id: `talk-${talk.id}`,
+    project_id: projectId,
+    team_of: ownerId,
+    role: talk.agent_name,
+    purpose: "",
+    duty: "works",
+    effective_duty: "works",
+    has_children: false,
+    agent_id: talk.agent_id,
+    agent_name: talk.agent_name,
+    owner_id: ownerId,
+    parent_id: null,
+    position: 0,
+    program: null,
+    model: null,
+    effort: null,
+    instructions: null,
+    created_at: talk.created_at,
+    updated_at: talk.updated_at,
+    effective_program: talk.job?.program ?? "",
+    effective_model: "",
+    effective_effort: "",
+    effective_instructions: "",
+    has_setup: talk.has_setup,
+    setup_enabled: false,
+    has_runner: false,
+    active_job: talk.job ?? undefined,
+    tokens_today: 0,
+  };
+}
+
 export default function ProjectAgentsPageRoute() {
   const workspace = useWorkspace();
   const project = useProject();
@@ -107,15 +140,34 @@ export default function ProjectAgentsPageRoute() {
   const proposals = isOtherTeam ? [] : (proposalsQuery.data ?? []);
   const runners = runnersQuery.data ?? [];
 
+  const standaloneNodes = useMemo(() => {
+    if (isOtherTeam) return [];
+    const inTeam = new Set(nodes.map((node) => node.agent_id));
+    return talks
+      .filter(
+        (talk) =>
+          !inTeam.has(talk.agent_id) &&
+          (talk.open_questions > 0 ||
+            search.agent === talk.agent_id ||
+            search.agent === `talk-${talk.id}`),
+      )
+      .map((talk) => talkFallbackNode(talk, project.id, account.id));
+  }, [account.id, isOtherTeam, nodes, project.id, search.agent, talks]);
+
   const flatNodes = useMemo(() => flattenTree(nodes), [nodes]);
   const explicitNode = useMemo(
     () =>
       search.agent
-        ? (nodes.find((n) => n.id === search.agent || n.agent_id === search.agent) ?? null)
+        ? (nodes.find((n) => n.id === search.agent || n.agent_id === search.agent) ??
+          standaloneNodes.find((n) => n.id === search.agent || n.agent_id === search.agent) ??
+          null)
         : null,
-    [nodes, search.agent],
+    [nodes, search.agent, standaloneNodes],
   );
-  const selectedNode = explicitNode ?? flatNodes[0]?.node ?? null;
+  const selectedNode = explicitNode ?? flatNodes[0]?.node ?? standaloneNodes[0] ?? null;
+  const isStandaloneTalk = Boolean(
+    selectedNode && !nodes.some((node) => node.id === selectedNode.id),
+  );
 
   const statuses = useMemo(() => {
     const map = new Map<string, AgentLiveStatus>();
@@ -136,6 +188,20 @@ export default function ProjectAgentsPageRoute() {
     const map = new Map<string, readonly TalkWaiter[]>();
     for (const talk of talks) map.set(talk.agent_id, talk.waiting_for ?? []);
     return map;
+  }, [talks]);
+
+  const talkByAgent = useMemo(() => {
+    const map = new Map<string, ProjectTalk>();
+    for (const talk of talks) map.set(talk.agent_id, talk);
+    return map;
+  }, [talks]);
+
+  const unreadAgentIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const talk of talks) {
+      if (talk.unread) set.add(talk.agent_id);
+    }
+    return set;
   }, [talks]);
 
   const treeWidth = useMemo(() => layoutTree(nodes).width, [nodes]);
@@ -206,8 +272,9 @@ export default function ProjectAgentsPageRoute() {
     }
   }, [containerWidth, leftMode]);
 
-  const tab: AgentTab = isOtherTeam ? "runs" : (search.tab ?? "talk");
+  const tab: AgentTab = isOtherTeam ? "runs" : isStandaloneTalk ? "talk" : (search.tab ?? "talk");
   const phonePaneOpen = phone && explicitNode !== null;
+  const visibleTabs = isStandaloneTalk ? (["talk"] as const) : ownTabs;
 
   const workingCount = useMemo(
     () =>
@@ -262,16 +329,17 @@ export default function ProjectAgentsPageRoute() {
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: AgentTab) => {
-    const index = ownTabs.indexOf(current);
+    const index = visibleTabs.indexOf(current);
     if (index === -1) return;
     let nextIndex: number | null = null;
-    if (event.key === "ArrowRight") nextIndex = (index + 1) % ownTabs.length;
-    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + ownTabs.length) % ownTabs.length;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % visibleTabs.length;
+    else if (event.key === "ArrowLeft")
+      nextIndex = (index - 1 + visibleTabs.length) % visibleTabs.length;
     else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = ownTabs.length - 1;
+    else if (event.key === "End") nextIndex = visibleTabs.length - 1;
     if (nextIndex === null) return;
     event.preventDefault();
-    const nextTab = ownTabs[nextIndex];
+    const nextTab = visibleTabs[nextIndex];
     if (!nextTab) return;
     updateSearch({ tab: nextTab }, true);
     tabRefs.current.get(nextTab)?.focus();
@@ -354,7 +422,7 @@ export default function ProjectAgentsPageRoute() {
   }
 
   // Empty states: other team shows quiet message; own team shows runner or two-click menu.
-  if (nodes.length === 0) {
+  if (nodes.length === 0 && standaloneNodes.length === 0) {
     if (isOtherTeam) {
       return (
         <>
@@ -443,6 +511,9 @@ export default function ProjectAgentsPageRoute() {
             node={selectedNode}
             talkJob={talkJobs.get(selectedNode.agent_id) ?? null}
             waitingFor={talkWaiters.get(selectedNode.agent_id) ?? []}
+            unread={unreadAgentIds.has(selectedNode.agent_id)}
+            talkUpdatedAt={talkByAgent.get(selectedNode.agent_id)?.updated_at}
+            highlightQuestionId={search.question}
             canWrite={canWrite}
             canManage={canManage}
             proposals={proposals}
@@ -524,7 +595,9 @@ export default function ProjectAgentsPageRoute() {
             {phone || leftMode === "list" ? (
               <TeamList
                 nodes={nodes}
+                standaloneNodes={standaloneNodes}
                 statuses={statuses}
+                unreadAgentIds={unreadAgentIds}
                 selectedId={phone ? null : (selectedNode?.id ?? null)}
                 onSelect={openFromList}
                 phone={phone}
@@ -537,7 +610,9 @@ export default function ProjectAgentsPageRoute() {
               <TeamCanvas
                 projectId={project.id}
                 nodes={nodes}
+                standaloneNodes={standaloneNodes}
                 statuses={statuses}
+                unreadAgentIds={unreadAgentIds}
                 selectedNode={selectedNode}
                 onSelectNode={(node) => selectNode(node, tab)}
                 renderAddBelow={(node) => (
@@ -635,7 +710,7 @@ export default function ProjectAgentsPageRoute() {
                         className="-mr-2 shrink-0"
                       >
                         {!isOtherTeam &&
-                          ownTabs.map((item) => (
+                          visibleTabs.map((item) => (
                             <DropdownMenuItem
                               key={item}
                               onSelect={() => updateSearch({ tab: item }, true)}
@@ -682,8 +757,10 @@ export default function ProjectAgentsPageRoute() {
                       aria-label={selectedNode.role}
                       className="-mr-2.5 flex shrink-0 items-center gap-0.5"
                     >
-                      {ownTabs.map((item) => {
+                      {visibleTabs.map((item) => {
                         const selected = tab === item;
+                        const showUnread =
+                          item === "talk" && !selected && unreadAgentIds.has(selectedNode.agent_id);
                         return (
                           <button
                             key={item}
@@ -699,13 +776,23 @@ export default function ProjectAgentsPageRoute() {
                             onClick={() => updateSearch({ tab: item }, true)}
                             onKeyDown={(event) => handleTabKeyDown(event, item)}
                             className={cn(
-                              "h-[30px] rounded-lg px-2.5 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                              "inline-flex h-[30px] items-center gap-1.5 rounded-lg px-2.5 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
                               selected
                                 ? "bg-muted font-medium text-foreground"
                                 : "text-muted-foreground hover:text-foreground",
                             )}
                           >
                             {t(`agents.tab.${item}`)}
+                            {showUnread && (
+                              <>
+                                <span
+                                  data-talk-unread=""
+                                  aria-hidden="true"
+                                  className="size-1.5 shrink-0 rounded-full bg-primary"
+                                />
+                                <span className="sr-only"> {t("agents.talk.unread")}</span>
+                              </>
+                            )}
                           </button>
                         );
                       })}
