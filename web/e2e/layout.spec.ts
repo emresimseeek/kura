@@ -251,11 +251,13 @@ test("the cursor in a table that scrolls stays in view", { tag: "@layout" }, asy
   await page.setViewportSize({ width: 1024, height: 700 });
   await page.goto(`/w/${slug}/p/${project.key}/wiki/${id}`);
   await loaded(page);
-  await expect(page.locator(".table-box[data-scrolls]")).toBeVisible();
-  const rows = page.locator(".table-box tr");
+  // Until the editor is there, a copy of the text to read stands in its place.
+  const shown = page.locator("[contenteditable=true] .table-box");
+  await expect(shown.and(page.locator("[data-scrolls]"))).toBeVisible();
+  const rows = shown.locator("tr");
   // The first cell of a new row stays in place at the side, and still has to be scrolled to.
   await rows.last().locator("td").last().click();
-  await page.locator(".table-box").evaluate((box) => {
+  await shown.evaluate((box) => {
     const area = box.closest("[data-slot=scroll-area]");
     if (area)
       area.scrollTop += box.getBoundingClientRect().bottom - area.getBoundingClientRect().bottom;
