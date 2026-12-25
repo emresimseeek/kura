@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-25
+
 ### Added
 
 - Agents add pictures and other files with `prepare_upload`. It gives an address for one upload that works for ten minutes, and the agent sends
@@ -627,6 +629,7 @@ All notable changes are listed here. The format follows
   `kura files copy` to move them.
 - SQLite or PostgreSQL, one binary and a container image.
 
+[2.0.0]: https://github.com/emresimseeek/kura/releases/tag/v2.0.0
 [1.9.1]: https://github.com/emresimseeek/kura/releases/tag/v1.9.1
 [1.9.0]: https://github.com/emresimseeek/kura/releases/tag/v1.9.0
 [1.8.0]: https://github.com/emresimseeek/kura/releases/tag/v1.8.0
