@@ -154,6 +154,7 @@ type Q struct {
 		SelectContext(ctx context.Context, dest any, query string, args ...any) error
 	}
 	Dialect Dialect
+	before  *[]func() error
 	after   *[]func()
 	// What Collect was given in this transaction, and who gets it.
 	collected []any
@@ -170,13 +171,19 @@ func (db *DB) Tx(ctx context.Context, fn func(q *Q) error) error {
 		return err
 	}
 	defer tx.Rollback()
+	var before []func() error
 	var after []func()
-	q := &Q{x: tx, Dialect: db.Dialect, after: &after}
+	q := &Q{x: tx, Dialect: db.Dialect, before: &before, after: &after}
 	if err := fn(q); err != nil {
 		return err
 	}
 	if q.handle != nil {
 		if err := q.handle(q.collected); err != nil {
+			return err
+		}
+	}
+	for _, f := range before {
+		if err := f(); err != nil {
 			return err
 		}
 	}
@@ -202,6 +209,16 @@ func (db *DB) ReadTx(ctx context.Context, fn func(q *Q) error) error {
 	}
 	defer tx.Rollback()
 	return fn(&Q{x: tx, Dialect: db.Dialect})
+}
+
+// BeforeCommit runs f inside the transaction after Collect handlers (such as
+// queueRunnerJobs) and right before Commit. Outside a transaction it runs at once.
+func (q *Q) BeforeCommit(f func() error) error {
+	if q.before == nil {
+		return f()
+	}
+	*q.before = append(*q.before, f)
+	return nil
 }
 
 func (q *Q) AfterCommit(f func()) {
