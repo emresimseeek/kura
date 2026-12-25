@@ -183,17 +183,10 @@ function CommentItem({
         {comment.agent_message && (
           <span className="truncate text-muted-foreground text-xs">
             {recipient
-              ? t(
-                  comment.message_waits
-                    ? "agents.message.toWaits"
-                    : "agents.message.to",
-                  { name: recipient.name },
-                )
-              : t(
-                  comment.message_waits
-                    ? "agents.message.labelWaits"
-                    : "agents.message.label",
-                )}
+              ? t(comment.message_waits ? "agents.message.toWaits" : "agents.message.to", {
+                  name: recipient.name,
+                })
+              : t(comment.message_waits ? "agents.message.labelWaits" : "agents.message.label")}
           </span>
         )}
         <RelativeTime
