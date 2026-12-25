@@ -144,7 +144,7 @@ func (m *Manager) FollowMerge(ctx context.Context, req FollowRequest) (FollowRes
 		return res, fmt.Errorf("unexpected merge-tree result")
 	}
 
-	msg := strings.TrimSpace(stripTrailers(req.IssueKey + " merge " + targetBranch))
+	msg := strings.TrimSpace(stripTrailers("Merge " + targetBranch))
 	name := cleanGitIdent(req.AuthorName)
 	if name == "" {
 		name = "Kura Agent"

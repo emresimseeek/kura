@@ -1,4 +1,4 @@
--- Each person gets an own team tree per project (KUR-183).
+-- Each person gets an own team tree per project.
 
 ALTER TABLE team_nodes ADD COLUMN team_of TEXT REFERENCES users (id) ON DELETE CASCADE;
 

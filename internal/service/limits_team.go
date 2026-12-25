@@ -419,7 +419,7 @@ func (s *Service) wakeProjectLimitJobs(ctx context.Context, q *store.Q, projectI
 	return nil
 }
 
-// Team tree (KUR-120 / KUR-130)
+// Team tree
 
 type TeamNode struct {
 	ID           string  `db:"id" json:"id"`
@@ -1384,7 +1384,7 @@ func subIssueSummary(ctx context.Context, q *store.Q, parentID string) (string, 
 	return strings.Join(parts, ". ") + ".", nil
 }
 
-// Project talks (KUR-130)
+// Project talks
 
 type ProjectTalk struct {
 	ID         string       `db:"id" json:"id"`
@@ -2031,7 +2031,7 @@ func (s *Service) checkCanStartTalk(ctx context.Context, q *store.Q, setup Agent
 	return nil
 }
 
-// Agent proposals (KUR-130)
+// Agent proposals
 
 type AgentProposal struct {
 	ID                string  `db:"id" json:"id"`
@@ -2877,7 +2877,7 @@ func (s *Service) RefuseAgentProposal(ctx context.Context, a Actor, projectID, p
 	return out, err
 }
 
-// Planned work (KUR-134)
+// Planned work
 
 type PlannedWork struct {
 	ID            string  `db:"id" json:"id"`

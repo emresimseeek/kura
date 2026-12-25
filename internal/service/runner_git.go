@@ -790,7 +790,6 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		prBaseNumber   *int64
 		prBaseHead     string
 		issueID        string
-		issueK         string
 		hasOpenQ       bool
 		projectID      string
 		workspaceID    string
@@ -847,7 +846,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		} else if !store.NotFound(err) {
 			return err
 		}
-		issueID, issueK, projectID, workspaceID, agentID = is.ID, issueKey(p.Key, is.Number), p.ID, p.WorkspaceID, j.AgentID
+		issueID, projectID, workspaceID, agentID = is.ID, p.ID, p.WorkspaceID, j.AgentID
 		if err := q.Get(ctx, &hasOpenQ, `SELECT EXISTS (SELECT 1 FROM questions WHERE issue_id = ? AND state = 'open')`, is.ID); err != nil {
 			return err
 		}
@@ -866,7 +865,6 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	}
 	client := s.github().Token(tok.Token)
 	createBase := firstNonEmpty(prBaseBranch, target.DefaultBranch)
-	prBody = ensureIssueKeyInPRBody(prBody, issueK)
 	if prBaseNumber != nil && !strings.Contains(prBody, fmt.Sprintf("#%d", *prBaseNumber)) {
 		prefix := fmt.Sprintf("Stacked on #%d.", *prBaseNumber)
 		if prBody == "" {
@@ -884,7 +882,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 		return RunnerPullRequestOutput{}, s.asked(ctx, target.AccountID, err)
 	}
 	openedByKura := false
-	waitingBody := "Waiting for an answer on " + issueK + " before finishing this pull request.\n\nRefs " + issueK
+	waitingBody := "Waiting for an answer before this pull request is finished."
 	if prBaseNumber != nil {
 		waitingBody = fmt.Sprintf("Stacked on #%d.\n\n%s", *prBaseNumber, waitingBody)
 	}
@@ -1111,7 +1109,7 @@ func (s *Service) RunnerPullRequest(ctx context.Context, ra RunnerActor, jobID s
 	return RunnerPullRequestOutput{Number: pr.Number, URL: pr.URL}, nil
 }
 
-// CI and conflict evaluation (KUR-116, KUR-122)
+// CI and conflict evaluation
 
 type agentPullCandidate struct {
 	ChangeID     string `db:"change_id"`
@@ -1888,23 +1886,6 @@ func hashPRText(s string) string {
 	norm := strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
 	sum := sha256.Sum256([]byte(norm))
 	return hex.EncodeToString(sum[:])
-}
-
-func ensureIssueKeyInPRBody(body, issueKey string) string {
-	key := strings.TrimSpace(issueKey)
-	if key == "" {
-		return body
-	}
-	for _, fk := range codeKeys("", "", body) {
-		if strings.EqualFold(fk.Key, key) {
-			return body
-		}
-	}
-	body = strings.TrimSpace(body)
-	if body == "" {
-		return "Refs " + key
-	}
-	return body + "\n\nRefs " + key
 }
 
 func stripControlAndBidi(raw string) string {

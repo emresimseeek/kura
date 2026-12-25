@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"regexp"
@@ -16,17 +17,15 @@ import (
 const MaxCommitSubjectRunes = 72
 
 var (
-	prTextKeyRe = regexp.MustCompile(`(?i:\b(closes|fixes|resolves|refs):?)((?:[ \t]*(?:,|&|\band\b)?[ \t]*\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}\b)+)`)
-	prNotSaidRe = regexp.MustCompile("(?s)<!--.*?(?:-->|$)|```.*?(?:```|$)|`[^`\n]*`")
-	htmlCommRe  = regexp.MustCompile(`(?s)<!--.*?-->`)
-	htmlTagRe   = regexp.MustCompile(`<[^>]+>`)
-	mdImageRe   = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
-	mdLinkRe    = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
-	bareURLRe   = regexp.MustCompile(`(?i)https?://\S+`)
-	mentionRe   = regexp.MustCompile(`(^|[^A-Za-z0-9._%+-])@([A-Za-z0-9][A-Za-z0-9._-]*)`)
-	ansiCSIRe   = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
-	ansiOSCRe   = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	ansiEscRe   = regexp.MustCompile(`\x1b[@-Z\\-_]`)
+	htmlCommRe = regexp.MustCompile(`(?s)<!--.*?-->`)
+	htmlTagRe  = regexp.MustCompile(`<[^>]+>`)
+	mdImageRe  = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
+	mdLinkRe   = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+	bareURLRe  = regexp.MustCompile(`(?i)https?://\S+`)
+	mentionRe  = regexp.MustCompile(`(^|[^A-Za-z0-9._%+-])@([A-Za-z0-9][A-Za-z0-9._-]*)`)
+	ansiCSIRe  = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	ansiOSCRe  = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	ansiEscRe  = regexp.MustCompile(`\x1b[@-Z\\-_]`)
 )
 
 // PRText holds an explicit pull request title and/or body handed in by the agent.
@@ -241,13 +240,14 @@ func ParsePRTextIn(answer string, workDirs, runnerDirs []string) PRText {
 }
 
 // FormatCommitMessageIn extracts the last valid Commit: line using workDirs and
-// runnerDirs to rewrite runner paths, falling back to "<KEY> <title>".
+// runnerDirs to rewrite runner paths, falling back to the title of the issue. Its
+// key means nothing to the readers of a repository; Kura finds the work by its branch.
 // It never truncates a subject at 72 characters; only a 512-byte safety cap applies.
 func FormatCommitMessageIn(answer, issueKey, issueTitle string, workDirs, runnerDirs []string) string {
 	if subject, found, _ := ParseCommitSubjectIn(answer, workDirs, runnerDirs); found {
 		return subject
 	}
-	fallback := refs.StripRunnerPathsWith(strings.TrimSpace(issueKey+" "+issueTitle), workDirs, runnerDirs)
+	fallback := refs.StripRunnerPathsWith(cmp.Or(strings.TrimSpace(issueTitle), issueKey), workDirs, runnerDirs)
 	return clampLine(strings.TrimSpace(fallback), 256)
 }
 
@@ -322,48 +322,8 @@ func CleanPRBodyIn(msg string, workDirs, runnerDirs []string) string {
 	return strings.Join(kept, "\n")
 }
 
-// EnsureIssueKeyInPRBody appends "Refs <KEY>" when body does not already name
-// issueKey behind closes, fixes, resolves, or refs outside code or comments.
-func EnsureIssueKeyInPRBody(body, issueKey string) string {
-	key := strings.TrimSpace(issueKey)
-	if key == "" {
-		return body
-	}
-	upper := strings.ToUpper(key)
-	stripped := prNotSaidRe.ReplaceAllString(body, " ")
-	for _, m := range prTextKeyRe.FindAllStringSubmatch(stripped, -1) {
-		if strings.Contains(strings.ToUpper(m[2]), upper) {
-			// Verify whole-token match so KUR-1 does not match KUR-10.
-			rest := strings.ToUpper(m[2])
-			for at := 0; at < len(rest); {
-				idx := strings.Index(rest[at:], upper)
-				if idx < 0 {
-					break
-				}
-				from := at + idx
-				to := from + len(upper)
-				leftOK := from == 0 || !isKeyWordRune(rest[from-1])
-				rightOK := to == len(rest) || !isKeyWordRune(rest[to])
-				if leftOK && rightOK {
-					return body
-				}
-				at = from + 1
-			}
-		}
-	}
-	body = strings.TrimSpace(body)
-	if body == "" {
-		return "Refs " + key
-	}
-	return body + "\n\nRefs " + key
-}
-
-func isKeyWordRune(b byte) bool {
-	return (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
-}
-
 // FormatFallbackPRBody builds a short pull request body from the issue title and
-// description (never from the agent's last message) and ensures issueKey is referenced.
+// description (never from the agent's last message).
 func FormatFallbackPRBody(issueKey, issueTitle, issueDesc string, outside bool, workDirs, runnerDirs []string) string {
 	title := CleanPRTitleIn(issueTitle, issueKey, workDirs, runnerDirs)
 	desc := CleanFallbackDescription(issueDesc, outside, workDirs, runnerDirs)
@@ -374,7 +334,7 @@ func FormatFallbackPRBody(issueKey, issueTitle, issueDesc string, outside bool, 
 	if desc != "" && !strings.EqualFold(strings.TrimSpace(desc), strings.TrimSpace(title)) {
 		parts = append(parts, desc)
 	}
-	return EnsureIssueKeyInPRBody(strings.Join(parts, "\n\n"), issueKey)
+	return strings.Join(parts, "\n\n")
 }
 
 // CleanFallbackDescription sanitizes and shortens an issue description for use

@@ -1,4 +1,4 @@
--- Each person gets an own team tree per project (KUR-183).
+-- Each person gets an own team tree per project.
 -- Rebuild team_nodes so team_of is NOT NULL with ON DELETE CASCADE while preserving
 -- existing rows and agent_proposals.node_id references.
 

@@ -1804,7 +1804,7 @@ func hasConflictMarkers(wtRoot *os.Root, rel string) (bool, error) {
 
 // FormatCommitMessage extracts the last line beginning with "Commit: " from answer,
 // rewrites runner paths, strips authorship/tool trailers, and rejects email addresses
-// or agent-maker links, falling back to "<KEY> <title>".
+// or agent-maker links, falling back to the title of the issue.
 func FormatCommitMessage(answer, issueKey, issueTitle string) string {
 	return FormatCommitMessageIn(answer, issueKey, issueTitle, nil, nil)
 }

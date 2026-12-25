@@ -84,7 +84,7 @@ func TestOpenPRUsesExplicitBlockAndRewritesPaths(t *testing.T) {
 	if len(prs) != 1 {
 		t.Fatalf("expected 1 PR request, got %d", len(prs))
 	}
-	wantBody := "Fixed the run view in internal/a.go:10.\n\n## Details\n- Paired tool results\n\nRefs KUR-152"
+	wantBody := "Fixed the run view in internal/a.go:10.\n\n## Details\n- Paired tool results"
 	if prs[0].Body != wantBody {
 		t.Fatalf("PR body mismatch:\ngot:\n%q\nwant:\n%q", prs[0].Body, wantBody)
 	}
@@ -131,7 +131,7 @@ func TestOpenPRFallsBackToIssueNeverLastMessage(t *testing.T) {
 		fs.mu.Lock()
 		pr := fs.prs[0]
 		fs.mu.Unlock()
-		want := "Fix run view\n\nPairs tool calls with results in the run timeline.\n\nRefs KUR-152"
+		want := "Fix run view\n\nPairs tool calls with results in the run timeline."
 		if pr.Body != want {
 			t.Fatalf("got %q, want %q", pr.Body, want)
 		}
@@ -154,7 +154,7 @@ func TestOpenPRFallsBackToIssueNeverLastMessage(t *testing.T) {
 		fs.mu.Lock()
 		pr := fs.prs[0]
 		fs.mu.Unlock()
-		if pr.Body != "Summary written before comment tool.\n\nRefs KUR-152" {
+		if pr.Body != "Summary written before comment tool." {
 			t.Fatalf("got %q", pr.Body)
 		}
 		if pr.Title != "fix(run): keep PR body" {
@@ -175,8 +175,8 @@ func TestOpenPRFallsBackToIssueNeverLastMessage(t *testing.T) {
 		if strings.Contains(got, "Secret team question") {
 			t.Fatalf("LastAgentText leaked into PR body: %q", got)
 		}
-		if !strings.HasSuffix(got, "\n\nRefs KUR-152") {
-			t.Fatalf("expected Refs KUR-152, got %q", got)
+		if strings.Contains(got, "KUR-152") {
+			t.Fatalf("the key of the issue is in the text: %q", got)
 		}
 	})
 }
@@ -218,7 +218,7 @@ func TestOpenPRDefersWhenQuestionOpen(t *testing.T) {
 	n2 := len(fs.prs)
 	body := fs.prs[0].Body
 	fs.mu.Unlock()
-	if n2 != 1 || body != "Half-finished work.\n\nRefs KUR-152" {
+	if n2 != 1 || body != "Half-finished work." {
 		t.Fatalf("expected PR opened after answer, got count=%d body=%q", n2, body)
 	}
 }
@@ -344,7 +344,7 @@ func TestLongCommitSubjectAsksOnceWithoutCutting(t *testing.T) {
 		fs.mu.Lock()
 		prs := append([]PullRequestRequest(nil), fs.prs...)
 		fs.mu.Unlock()
-		if len(prs) != 1 || prs[0].Title != "fix(runner): keep runner alive" || prs[0].Body != "Retries on proxy 401/403.\n\nRefs KUR-192" {
+		if len(prs) != 1 || prs[0].Title != "fix(runner): keep runner alive" || prs[0].Body != "Retries on proxy 401/403." {
 			t.Fatalf("expected saved explicit PR preserved across retry, got %+v", prs)
 		}
 	}
@@ -376,7 +376,7 @@ func TestOpenPRUpdatesWhenExplicitTextChanges(t *testing.T) {
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	if len(fs.prs) != 2 || fs.prs[1].Title != "feat: second" || fs.prs[1].Body != "Second body.\n\nRefs KUR-152" {
+	if len(fs.prs) != 2 || fs.prs[1].Title != "feat: second" || fs.prs[1].Body != "Second body." {
 		t.Fatalf("unexpected PR requests: %+v", fs.prs)
 	}
 }

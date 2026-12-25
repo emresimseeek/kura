@@ -276,19 +276,19 @@ func TestFormatCommitMessage(t *testing.T) {
 	if got := FormatCommitMessage(ans, "KUR-1", "Login"); got != "KUR-1 fix login" {
 		t.Fatalf("got %q, want %q", got, "KUR-1 fix login")
 	}
-	if got := FormatCommitMessage("No commit line here.", "KUR-1", "Add login"); got != "KUR-1 Add login" {
+	if got := FormatCommitMessage("No commit line here.", "KUR-1", "Add login"); got != "Add login" {
 		t.Fatalf("got %q, want fallback", got)
 	}
-	if got := FormatCommitMessage("Commit: Co-authored-by: Bot <b@e>", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+	if got := FormatCommitMessage("Commit: Co-authored-by: Bot <b@e>", "KUR-1", "Fallback"); got != "Fallback" {
 		t.Fatalf("trailer-only Commit line should fall back, got %q", got)
 	}
 	if got := FormatCommitMessage("Commit: KUR-1 fix — Generated with [Tool](https://example.test)", "KUR-1", "Fallback"); got != "KUR-1 fix" {
 		t.Fatalf("inline trailer should be stripped, got %q", got)
 	}
-	if got := FormatCommitMessage("Commit: KUR-1 fix by alice@example.com", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+	if got := FormatCommitMessage("Commit: KUR-1 fix by alice@example.com", "KUR-1", "Fallback"); got != "Fallback" {
 		t.Fatalf("email in Commit line should fall back, got %q", got)
 	}
-	if got := FormatCommitMessage("Commit: KUR-1 see https://openai.com/doc", "KUR-1", "Fallback"); got != "KUR-1 Fallback" {
+	if got := FormatCommitMessage("Commit: KUR-1 see https://openai.com/doc", "KUR-1", "Fallback"); got != "Fallback" {
 		t.Fatalf("maker link in Commit line should fall back, got %q", got)
 	}
 	for _, line := range []string{
@@ -326,7 +326,7 @@ func TestCleanPRTitleAndBody(t *testing.T) {
 
 func TestParseCommitSubjectAndPRText(t *testing.T) {
 	t.Parallel()
-	workDir := "/tmp/runner-1/work/KUR-192-abcdef123456"
+	workDir := "/tmp/runner-1/work/NOVA-7-abcdef123456"
 	runnerDir := "/tmp/runner-1"
 
 	// Commit subject > 72 runes sets tooLong without cutting mid-sentence.
@@ -352,7 +352,7 @@ func TestParseCommitSubjectAndPRText(t *testing.T) {
 	if !found || !tooLong || subj != longSubj {
 		t.Fatalf("ParseCommitSubjectIn got (%q, %v, %v), want (%q, true, true)", subj, found, tooLong, longSubj)
 	}
-	if formatted := FormatCommitMessageIn(ans, "KUR-192", "Title", []string{workDir}, []string{runnerDir}); formatted != longSubj {
+	if formatted := FormatCommitMessageIn(ans, "NOVA-7", "Title", []string{workDir}, []string{runnerDir}); formatted != longSubj {
 		t.Fatalf("FormatCommitMessageIn must not cut at 72 chars: got %q", formatted)
 	}
 
@@ -391,19 +391,14 @@ func TestParseCommitSubjectAndPRText(t *testing.T) {
 	}
 }
 
-func TestEnsureIssueKeyAndFallbackPRBody(t *testing.T) {
+func TestFallbackTexts(t *testing.T) {
 	t.Parallel()
-	if got := EnsureIssueKeyInPRBody("Summary.", "KUR-192"); got != "Summary.\n\nRefs KUR-192" {
-		t.Fatalf("expected Refs appended, got %q", got)
+	// The key of an issue means nothing to the readers of the repository.
+	if got := FormatCommitMessage("No line for the commit.", "NOVA-7", "Fix crash"); got != "Fix crash" {
+		t.Fatalf("got the commit message %q", got)
 	}
-	if got := EnsureIssueKeyInPRBody("Summary.\n\nFixes KUR-192", "KUR-192"); got != "Summary.\n\nFixes KUR-192" {
-		t.Fatalf("expected existing Fixes preserved, got %q", got)
-	}
-	if got := EnsureIssueKeyInPRBody("Mentioned `Fixes KUR-192` in code.", "KUR-192"); !strings.HasSuffix(got, "\n\nRefs KUR-192") {
-		t.Fatalf("code-quoted key must not suppress Refs, got %q", got)
-	}
-	if got := EnsureIssueKeyInPRBody("Refs KUR-10", "KUR-1"); !strings.HasSuffix(got, "\n\nRefs KUR-1") {
-		t.Fatalf("prefix key KUR-10 must not match KUR-1, got %q", got)
+	if got := FormatFallbackPRBody("NOVA-7", "Fix crash", "It fell over.", false, nil, nil); got != "Fix crash\n\nIt fell over." {
+		t.Fatalf("got the text %q", got)
 	}
 
 	// Outside fallback strips HTML, images, links, bare URLs, @mentions, trailers, emails, and shortens cleanly.
@@ -414,8 +409,8 @@ func TestEnsureIssueKeyAndFallbackPRBody(t *testing.T) {
 			t.Fatalf("outside fallback leaked %q:\n%s", bad, got)
 		}
 	}
-	if !strings.HasSuffix(got, "\n\nRefs KUR-42") {
-		t.Fatalf("expected Refs KUR-42 in fallback body:\n%s", got)
+	if strings.Contains(got, "KUR-42") {
+		t.Fatalf("the key of the issue is in the text:\n%s", got)
 	}
 	if len([]rune(got)) > 360 {
 		t.Fatalf("expected shortened outside fallback, got %d runes:\n%s", len([]rune(got)), got)
@@ -1323,7 +1318,7 @@ func TestProgramCoauthorAndCommitTrailers(t *testing.T) {
 		IssueKey:      "KUR-10",
 		TargetOID:     defOID,
 		CommitMessage: "KUR-10 wip",
-		MergeMessage:  "KUR-10 merge main",
+		MergeMessage:  "Merge main",
 		AuthorName:    "Bot",
 		AuthorEmail:   "12345+kura-app[bot]@users.noreply.github.com",
 	})

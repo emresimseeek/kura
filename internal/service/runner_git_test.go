@@ -1042,7 +1042,7 @@ func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
 		if got := repo.PullTitle(pr.Number); got != "fix(ui): repair web/widget.tsx" {
 			t.Fatalf("unexpected PR title: %q", got)
 		}
-		wantBody := "Updated web/widget.tsx:12.\n\nRefs " + is.Key
+		wantBody := "Updated web/widget.tsx:12."
 		if got := repo.PullBody(pr.Number); got != wantBody {
 			t.Fatalf("unexpected PR body:\ngot:  %q\nwant: %q", got, wantBody)
 		}
@@ -1132,7 +1132,7 @@ func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
 		if !repo.IsPullDraft(prQ.Number) {
 			t.Fatal("expected PR created while waiting for answer to stay draft")
 		}
-		if got := repo.PullBody(prQ.Number); !strings.Contains(got, "Waiting for an answer on "+isQ.Key) || strings.Contains(got, "must not leak") {
+		if got := repo.PullBody(prQ.Number); got != "Waiting for an answer before this pull request is finished." {
 			t.Fatalf("unexpected waiting draft body: %q", got)
 		}
 		sQ := repo.AddCheckSuite(headQ, "completed", "success")
@@ -1164,7 +1164,7 @@ func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
 			Title:   "fix: wip",
 			Body:    "Short text from the issue.",
 		}))(t)
-		if got := repo.PullBody(prQ.Number); got != "Short text from the issue.\n\nRefs "+isQ.Key {
+		if got := repo.PullBody(prQ.Number); got != "Short text from the issue." {
 			t.Fatalf("waiting text stayed after the answer: %q", got)
 		}
 		must(e.RunnerPullRequest(ctx, f.ra, rjQ.ID, RunnerPullRequestInput{
@@ -1175,7 +1175,7 @@ func TestRunnerPullRequestTextUpdateWaitingAndPaths(t *testing.T) {
 			Body:     "Finished after answer.",
 			Explicit: &explicitTrue,
 		}))(t)
-		if got := repo.PullBody(prQ.Number); got != "Finished after answer.\n\nRefs "+isQ.Key {
+		if got := repo.PullBody(prQ.Number); got != "Finished after answer." {
 			t.Fatalf("expected waiting draft updated after answer, got %q", got)
 		}
 		e.sql(`UPDATE git_repos SET next_read_at = 0`)

@@ -535,7 +535,7 @@ func composeTeamPromptSection(ctx context.Context, q *store.Q, projectID, agentI
 	return truncateLines(b.String(), teamPromptMaxBytes, "[Team list truncated; call team_status for the full, fresh list.]"), me.EffectiveDuty == dutyDivides, nil
 }
 
-// Agent-to-agent messaging (KUR-159)
+// Agent-to-agent messaging
 
 const (
 	maxAgentMessage    = 4000

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1790,8 +1791,8 @@ func (j *runningJob) integrateTarget(targetOID, label string, isRemoteJobBranch 
 		WorktreeKey:       wtKey,
 		FormerKeys:        j.job.Issue.FormerKeys,
 		TargetOID:         targetOID,
-		CommitMessage:     j.job.Issue.Key + " " + j.job.Issue.Title,
-		MergeMessage:      j.job.Issue.Key + " merge " + label,
+		CommitMessage:     cmp.Or(j.job.Issue.Title, j.job.Issue.Key),
+		MergeMessage:      "Merge " + label,
 		AuthorName:        authorName,
 		AuthorEmail:       j.job.Agent.GitEmail,
 		MergeSecondParent: secondParent,
@@ -2144,7 +2145,7 @@ func (j *runningJob) hasUnsentExplicitPR() bool {
 	}
 	workDirs, runnerDirs := j.pathDirs()
 	title := j.resolvePRTitleLocked(workDirs, runnerDirs)
-	body := repo.EnsureIssueKeyInPRBody(repo.CleanPRBodyIn(j.state.PRBody, workDirs, runnerDirs), j.job.Issue.Key)
+	body := repo.CleanPRBodyIn(j.state.PRBody, workDirs, runnerDirs)
 	return title != j.state.LastSentPRTitle || body != j.state.LastSentPRBody
 }
 
@@ -2190,7 +2191,7 @@ func (j *runningJob) openPR(headOID string) error {
 
 	var body string
 	if explicit {
-		body = repo.EnsureIssueKeyInPRBody(repo.CleanPRBodyIn(rawBody, workDirs, runnerDirs), j.job.Issue.Key)
+		body = repo.CleanPRBodyIn(rawBody, workDirs, runnerDirs)
 	} else {
 		// Never fall back to the agent's last message; use only cleaned issue metadata.
 		body = repo.FormatFallbackPRBody(j.job.Issue.Key, j.job.Issue.Title, j.job.Issue.Description, j.job.Issue.Outside, workDirs, runnerDirs)
