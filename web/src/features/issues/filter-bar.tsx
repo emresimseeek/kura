@@ -1,6 +1,7 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { ListFilter, Search, UserRound, X } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
+import { accountQuery } from "@/api/account";
 import { isApiError } from "@/api/client";
 import { useIssue, useIssues } from "@/api/issues";
 import { useLabels } from "@/api/labels";
@@ -22,7 +23,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { formatDay, formatNumber } from "@/lib/format";
-import { personName } from "@/lib/person";
+import { groupUsers, personName } from "@/lib/person";
 import { cn } from "@/lib/utils";
 import {
   agentStates,
@@ -288,6 +289,7 @@ export function useEpics(workspaceId: string, project: ProjectDetail | undefined
  * it is only about naming what these filters hold, and nothing else is loaded.
  */
 function useDimensions(workspaceId: string, projectId: string | undefined, needed?: IssueFilters) {
+  const ownUserId = useQuery({ ...accountQuery, enabled: false }).data?.id;
   const needs = (name: FilterName) => !needed || needed[name] !== undefined;
   const detail = useProjectDetail(projectId);
   const project = detail.data;
@@ -315,6 +317,10 @@ function useDimensions(workspaceId: string, projectId: string | undefined, neede
   const releases = allReleases.flatMap((query) => query.data ?? []);
   const epics = allEpics.data?.items ?? [];
 
+  const groupedMembers = groupUsers(
+    members.map(({ user }) => user),
+    ownUserId,
+  );
   const people: Option[] = [
     { value: "me", label: t("issues.filter.me"), icon: <UserRound aria-hidden="true" /> },
     {
@@ -322,9 +328,22 @@ function useDimensions(workspaceId: string, projectId: string | undefined, neede
       label: t("common.userPicker.unassigned"),
       icon: <UserAvatar user={null} size="sm" decorative />,
     },
-    ...members.map(({ user }) => ({
+    ...groupedMembers.people.map((user) => ({
       value: user.id,
       label: personName(user),
+      group: t("common.group.people"),
+      icon: <UserAvatar user={user} size="sm" decorative />,
+    })),
+    ...groupedMembers.agents.map((user) => ({
+      value: user.id,
+      label: personName(user),
+      group: t("common.group.agents"),
+      icon: <UserAvatar user={user} size="sm" decorative />,
+    })),
+    ...groupedMembers.programs.map((user) => ({
+      value: user.id,
+      label: personName(user),
+      group: t("common.group.programs"),
       icon: <UserAvatar user={user} size="sm" decorative />,
     })),
   ];

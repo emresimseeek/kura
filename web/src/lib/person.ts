@@ -1,7 +1,51 @@
 export interface NamedPerson {
   kind?: string | null;
+  agent_type?: string | null;
+  owner_id?: string | null;
   name: string;
   owner_name?: string | null;
+}
+
+/** True for an agent that works on a runner. */
+export function isRunnerAgent(person: Pick<NamedPerson, "kind" | "agent_type">): boolean {
+  return person.kind === "agent" && person.agent_type === "runner";
+}
+
+/** True for a connected program (or an agent row without runner type). */
+export function isProgramAgent(person: Pick<NamedPerson, "kind" | "agent_type">): boolean {
+  return person.kind === "agent" && person.agent_type !== "runner";
+}
+
+export interface GroupedUsers<T> {
+  people: T[];
+  agents: T[];
+  programs: T[];
+}
+
+/** Splits users into People, Agents (runner), and Connected programs, with own agents first. */
+export function groupUsers<T extends NamedPerson>(
+  users: readonly T[],
+  ownUserId?: string,
+): GroupedUsers<T> {
+  const people: T[] = [];
+  const agents: T[] = [];
+  const programs: T[] = [];
+  for (const user of users) {
+    if (isRunnerAgent(user)) agents.push(user);
+    else if (isProgramAgent(user)) programs.push(user);
+    else people.push(user);
+  }
+  const ownFirst = (a: T, b: T) => {
+    if (ownUserId) {
+      const aOwn = a.owner_id === ownUserId;
+      const bOwn = b.owner_id === ownUserId;
+      if (aOwn !== bOwn) return aOwn ? -1 : 1;
+    }
+    return a.name.localeCompare(b.name);
+  };
+  agents.sort(ownFirst);
+  programs.sort(ownFirst);
+  return { people, agents, programs };
 }
 
 /** Returns the owner suffix for an agent, or undefined when none should be shown. */

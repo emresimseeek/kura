@@ -1,4 +1,4 @@
-import { Maximize2, Minus, Plus, RotateCcw } from "lucide-react";
+import { Maximize2, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
 import {
   type KeyboardEvent,
   type PointerEvent,
@@ -18,7 +18,9 @@ import {
 import type { AgentJob, AgentProposal, TeamNode } from "@/api/types";
 import { Markdown } from "@/components/editor";
 import { IconButton } from "@/components/icon-button";
+import { RowMenu } from "@/components/row-menu";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { AgentComposer } from "./composer";
@@ -41,6 +43,7 @@ interface TeamCanvasProps {
   canManage: boolean;
   canWrite: boolean;
   readOnly?: boolean;
+  onRemoveNode?: (node: TeamNode) => void;
   proposals: readonly AgentProposal[];
 }
 
@@ -62,6 +65,7 @@ export function TeamCanvas({
   canManage,
   canWrite,
   readOnly = false,
+  onRemoveNode,
   proposals,
 }: TeamCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -459,6 +463,17 @@ export function TeamCanvas({
             <Button variant="outline" size="sm" className="shrink-0" onClick={onExpandTalk}>
               {t("agents.team.openRuns")}
             </Button>
+            {onRemoveNode && (
+              <RowMenu
+                label={t("common.actionsFor", { name: selectedNode.role })}
+                className="shrink-0"
+              >
+                <DropdownMenuItem variant="destructive" onSelect={() => onRemoveNode(selectedNode)}>
+                  <Trash2 aria-hidden="true" />
+                  {t("agents.team.removeFromProject")}
+                </DropdownMenuItem>
+              </RowMenu>
+            )}
           </div>
         ) : (
           <FloatingTalkCard

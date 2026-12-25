@@ -103,6 +103,8 @@ export interface Person {
   avatar_file_id: string | null;
   /** The program of an agent, such as "claude code". null for people and unknown. */
   program: string | null;
+  /** "runner" works on a runner, "program" connects with a key. null for people. */
+  agent_type: AgentType | null;
 }
 
 export interface User {
@@ -1041,8 +1043,84 @@ export interface AgentRun {
   line_at: number | null;
   /** The session, when the program gave its address. */
   url: string;
+  /** True when this run belongs to a runner job. */
+  from_job?: boolean;
   /** What it used, when its program told that. Only in the list of runs. */
   usage: RunUsage | null;
+}
+
+export interface ConnectionKey {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: ApiKeyScope[];
+  limited: boolean;
+  project_ids: string[];
+  own_names: boolean;
+  last_used_at: number | null;
+  last_used_via: "api" | "mcp" | null;
+  last_used_client: string;
+  last_call: ApiKeyCall | null;
+  expires_at: number | null;
+  created_at: number;
+}
+
+export interface Connection {
+  agent_id: string;
+  agent_name: string;
+  program: string | null;
+  agent_type: AgentType;
+  owner_id: string;
+  owner_name: string;
+  own: boolean;
+  of_runner_agent: boolean;
+  last_used_at: number | null;
+  key: ConnectionKey | null;
+}
+
+export interface WorkspaceAgentProject {
+  id: string;
+  key: string;
+  name: string;
+}
+
+export type WorkspaceAgentNowKind =
+  | "working"
+  | "waiting"
+  | "ready"
+  | "away"
+  | "paused"
+  | "disabled"
+  | "no_runner";
+
+export interface WorkspaceAgentNow {
+  kind: WorkspaceAgentNowKind;
+  job_id?: string | null;
+  issue_id?: string | null;
+  issue_key?: string;
+  project_id?: string | null;
+  project_key?: string;
+}
+
+export interface WorkspaceAgent {
+  id: string;
+  name: string;
+  owner_id: string;
+  owner_name: string;
+  own: boolean;
+  avatar_file_id: string | null;
+  role: WorkspaceRole;
+  paused_at: number | null;
+  disabled_at: number | null;
+  program: string | null;
+  model: string;
+  fallback_program: string;
+  fallback_model: string;
+  runner_id: string | null;
+  runner_name: string;
+  runner_online: boolean;
+  projects: WorkspaceAgentProject[];
+  now: WorkspaceAgentNow;
 }
 
 /** What a program counted. New input is without what came from the cache or went into it. */

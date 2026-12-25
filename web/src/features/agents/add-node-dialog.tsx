@@ -34,6 +34,7 @@ export function AddTeamNodeDialog({
     .filter(
       (u) =>
         u.kind === "agent" &&
+        u.agent_type === "runner" &&
         !u.program_of &&
         u.owner_id === accountId &&
         !existingAgentIds.has(u.id),

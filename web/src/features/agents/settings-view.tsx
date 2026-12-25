@@ -591,38 +591,55 @@ export function AgentSettingsView({
                       u.id !== node.agent_id,
                   );
                 if (sameOwnerAgents.length === 0) return null;
+                const groups = [
+                  {
+                    key: "agents",
+                    heading: t("common.group.agents"),
+                    items: sameOwnerAgents.filter((u) => u.agent_type === "runner"),
+                  },
+                  {
+                    key: "programs",
+                    heading: t("common.group.programs"),
+                    items: sameOwnerAgents.filter((u) => u.agent_type !== "runner"),
+                  },
+                ].filter((group) => group.items.length > 0);
                 return (
                   <FormRow label={t("agents.settings.worksForAgents")}>
-                    <div className="grid gap-2 pt-1">
+                    <div className="grid gap-3 pt-1">
                       <p className="text-muted-foreground text-xs">
                         {t("agents.settings.worksForAgentsHint")}
                       </p>
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-2 max-sm:grid-cols-1">
-                        {sameOwnerAgents.map((other) => (
-                          <label
-                            key={other.id}
-                            htmlFor={`${idPrefix}-wfa-${other.id}`}
-                            className="flex min-h-[26px] cursor-pointer items-start gap-2.5 text-sm leading-5"
-                          >
-                            <Checkbox
-                              id={`${idPrefix}-wfa-${other.id}`}
-                              className="mt-0.5"
-                              checked={worksForAgents.includes(other.id)}
-                              disabled={!perms.canEditSetup}
-                              onCheckedChange={(checked) =>
-                                setWorksForAgents((prev) =>
-                                  checked === true
-                                    ? prev.includes(other.id)
-                                      ? prev
-                                      : [...prev, other.id]
-                                    : prev.filter((id) => id !== other.id),
-                                )
-                              }
-                            />
-                            <span className="truncate">{other.name}</span>
-                          </label>
-                        ))}
-                      </div>
+                      {groups.map((group) => (
+                        <div key={group.key} className="grid gap-1.5">
+                          <span className="text-muted-foreground text-xs">{group.heading}</span>
+                          <div className="grid grid-cols-2 gap-x-3 gap-y-2 max-sm:grid-cols-1">
+                            {group.items.map((other) => (
+                              <label
+                                key={other.id}
+                                htmlFor={`${idPrefix}-wfa-${other.id}`}
+                                className="flex min-h-[26px] cursor-pointer items-start gap-2.5 text-sm leading-5"
+                              >
+                                <Checkbox
+                                  id={`${idPrefix}-wfa-${other.id}`}
+                                  className="mt-0.5"
+                                  checked={worksForAgents.includes(other.id)}
+                                  disabled={!perms.canEditSetup}
+                                  onCheckedChange={(checked) =>
+                                    setWorksForAgents((prev) =>
+                                      checked === true
+                                        ? prev.includes(other.id)
+                                          ? prev
+                                          : [...prev, other.id]
+                                        : prev.filter((id) => id !== other.id),
+                                    )
+                                  }
+                                />
+                                <span className="truncate">{other.name}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </FormRow>
                 );

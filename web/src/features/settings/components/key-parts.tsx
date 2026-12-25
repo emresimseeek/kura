@@ -44,8 +44,15 @@ export function useKeyOwners(): KeyOwner[] {
   const agents = new Map<string, KeyOwner>();
   workspaces.forEach((workspace, index) => {
     for (const { user } of members[index]?.data ?? []) {
-      // A key belongs to an agent, never to the name of one of its programs.
-      if (user.kind !== "agent" || user.owner_id !== account.id || user.program_of) continue;
+      // A key belongs to a connected program, never to a runner agent or a program name.
+      if (
+        user.kind !== "agent" ||
+        user.agent_type === "runner" ||
+        user.owner_id !== account.id ||
+        user.program_of
+      ) {
+        continue;
+      }
       const known = agents.get(user.id);
       if (known) known.workspaces.push(workspace.id);
       else agents.set(user.id, { ...user, workspaces: [workspace.id] });

@@ -9,12 +9,13 @@ import {
   type SuggestionProps,
 } from "@tiptap/suggestion";
 import { FileText } from "lucide-react";
+import { accountQuery } from "@/api/account";
 import { membersQuery } from "@/api/members";
 import { searchQuery } from "@/api/planning";
 import { UserAvatar } from "@/components/user-avatar";
 import { t } from "@/i18n";
 import { errorMessage } from "@/lib/errors";
-import { personName } from "@/lib/person";
+import { groupUsers, isProgramAgent, isRunnerAgent, personName } from "@/lib/person";
 import { fold } from "@/lib/text";
 import { type Choice, ChoiceList, type ChoiceListProps, choiceId } from "./choice-list";
 import { type GetContext, isInCode, onEscape } from "./context";
@@ -192,25 +193,35 @@ export const Suggestions = Extension.create<{ getContext: GetContext | null }>({
       after: [" ", "("],
       enabled: () => Boolean(workspaceId()),
       find: async (query) => {
-        const members = await getContext().queryClient.ensureQueryData(
-          membersQuery(workspaceId() ?? ""),
-        );
+        const queryClient = getContext().queryClient;
+        const members = await queryClient.ensureQueryData(membersQuery(workspaceId() ?? ""));
+        const ownId = queryClient.getQueryData<{ id: string }>(accountQuery.queryKey)?.id;
         const words = fold(query).split(/\s+/);
-        return members
+        const matching = members
           .map(({ user }) => user)
           .filter((user) => {
             const text = fold(`${user.name} ${user.owner_name ?? ""} ${user.email ?? ""}`);
             return !user.disabled_at && words.every((word) => text.includes(word));
-          })
-          .slice(0, most)
-          .map((user) => ({
-            id: user.id,
-            label: personName(user),
-            detail: user.kind === "agent" ? t("common.agent") : (user.email ?? undefined),
-            icon: <UserAvatar user={user} size="sm" decorative />,
-            run: (editor, range) =>
-              insert(editor, range, { type: "mention", attrs: { id: user.id, label: user.name } }),
-          }));
+          });
+        const grouped = groupUsers(matching, ownId);
+        const ordered = [
+          ...grouped.people.map((user) => ({ user, group: t("common.group.people") })),
+          ...grouped.agents.map((user) => ({ user, group: t("common.group.agents") })),
+          ...grouped.programs.map((user) => ({ user, group: t("common.group.programs") })),
+        ].slice(0, most);
+        return ordered.map(({ user, group }) => ({
+          id: user.id,
+          label: personName(user),
+          group,
+          detail: isRunnerAgent(user)
+            ? t("common.agent")
+            : isProgramAgent(user)
+              ? t("common.program")
+              : (user.email ?? undefined),
+          icon: <UserAvatar user={user} size="sm" decorative />,
+          run: (editor, range) =>
+            insert(editor, range, { type: "mention", attrs: { id: user.id, label: user.name } }),
+        }));
       },
     };
 

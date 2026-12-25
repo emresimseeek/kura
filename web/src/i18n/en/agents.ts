@@ -98,6 +98,7 @@ export const agents = {
   "team.root": "Top of team",
   "team.add": "Add to team",
   "team.removeTitle": "Remove {role} from team?",
+  "team.removeFromProject": "Remove from project",
   "team.removeDescription": "Its child agents move up to the parent above it.",
   "team.remove": "Remove agent",
   "team.move": "Move",

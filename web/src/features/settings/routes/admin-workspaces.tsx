@@ -14,7 +14,7 @@ import { Actions, Section } from "@/components/layout";
 import { PersonName } from "@/components/person-name";
 import { DialogBody } from "@/components/ui/dialog";
 import { t } from "@/i18n";
-import { personName } from "@/lib/person";
+import { isProgramAgent, isRunnerAgent, personName } from "@/lib/person";
 import { AgentsHint } from "../components/agents-hint";
 import { Form, Modal, SelectField } from "../components/form";
 import { Loaded, Rows, RowText } from "../components/layout";
@@ -134,7 +134,16 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
       >
         {(member) => (
           <>
-            <RowText title={<PersonName user={member.user} />} meta={member.user.email} />
+            <RowText
+              title={<PersonName user={member.user} />}
+              meta={
+                member.user.kind === "agent"
+                  ? isRunnerAgent(member.user)
+                    ? t("common.agent")
+                    : t("common.program")
+                  : member.user.email
+              }
+            />
             <RoleChoice
               label={t("settings.members.roleFor", { name: personName(member.user) })}
               value={member.role}
@@ -178,9 +187,7 @@ function MemberList({ workspace }: { workspace: AdminWorkspaceDetail }) {
               value: user.id,
               label:
                 user.kind === "agent"
-                  ? user.owner_name
-                    ? personName(user)
-                    : `${user.name} · ${t("common.agent")}`
+                  ? `${personName(user)} · ${isProgramAgent(user) ? t("common.program") : t("common.agent")}`
                   : user.name,
             })),
           ]}

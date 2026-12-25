@@ -1,5 +1,5 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { Bot, ChevronLeft, GitFork, Plus } from "lucide-react";
+import { Bot, ChevronLeft, GitFork, Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useAccount } from "@/api/account";
 import { useIssues } from "@/api/issues";
@@ -18,7 +18,9 @@ import { Choice } from "@/components/choice";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { IconButton } from "@/components/icon-button";
+import { RowMenu } from "@/components/row-menu";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TopBar, useProject, useWorkspace } from "@/features/shell";
 import { t } from "@/i18n";
 import { formatCompact } from "@/lib/format";
@@ -184,7 +186,11 @@ export default function ProjectAgentsPageRoute() {
   }
 
   const ownWorkspaceAgents = members.filter(
-    (m) => m.user.kind === "agent" && !m.user.program_of && m.user.owner_id === account.id,
+    (m) =>
+      m.user.kind === "agent" &&
+      m.user.agent_type === "runner" &&
+      !m.user.program_of &&
+      m.user.owner_id === account.id,
   );
 
   // Empty states: other team shows quiet message; own team shows runner, then own agent, then team.
@@ -333,6 +339,11 @@ export default function ProjectAgentsPageRoute() {
               canManage={canEditOwnTeam}
               canWrite={canWrite && !isOtherTeam}
               readOnly={isOtherTeam}
+              onRemoveNode={
+                canManage && isOtherTeam && project.archived_at === null
+                  ? (node) => setRemovingNode(node)
+                  : undefined
+              }
               proposals={proposals}
             />
           </div>
@@ -341,8 +352,7 @@ export default function ProjectAgentsPageRoute() {
             statuses={statuses}
             selectedId={selectedNode?.id ?? null}
             onSelect={(node) => selectNode(node, isOtherTeam ? "runs" : "talk", "list")}
-            canManage={canEditOwnTeam}
-            onAdd={() => setAddOpen(true)}
+            canManage={false}
             className="min-h-0 flex-1 border-r-0 md:hidden"
           />
         </>
@@ -393,6 +403,20 @@ export default function ProjectAgentsPageRoute() {
                   >
                     <GitFork aria-hidden="true" />
                   </IconButton>
+                  {isOtherTeam && canManage && project.archived_at === null && (
+                    <RowMenu
+                      label={t("common.actionsFor", { name: selectedNode.role })}
+                      className="shrink-0"
+                    >
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onSelect={() => setRemovingNode(selectedNode)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                        {t("agents.team.removeFromProject")}
+                      </DropdownMenuItem>
+                    </RowMenu>
+                  )}
                   {!isOtherTeam && (
                     <nav aria-label={t("agents.title")} className="flex items-center gap-1">
                       {(["talk", "runs", "brain", "settings"] as const).map((item) => (

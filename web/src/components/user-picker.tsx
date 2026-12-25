@@ -1,4 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
 import type { ReactElement } from "react";
+import { accountQuery } from "@/api/account";
 import { useFindUser, useMembers } from "@/api/members";
 import type { MemberUser } from "@/api/types";
 import { ErrorState } from "@/components/error-state";
@@ -17,7 +19,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { UserAvatar } from "@/components/user-avatar";
 import { type PopupProps, usePopup } from "@/hooks/use-popup";
 import { t } from "@/i18n";
-import { personName } from "@/lib/person";
+import { groupUsers, isProgramAgent, isRunnerAgent, personName } from "@/lib/person";
 import { commandFilter } from "@/lib/text";
 import { cn } from "@/lib/utils";
 
@@ -55,6 +57,7 @@ export function UserPicker({
   ...popup
 }: UserPickerProps) {
   const { open, setOpen, instant } = usePopup(popup);
+  const ownUserId = useQuery({ ...accountQuery, enabled: false }).data?.id;
   const members = useMembers(workspaceId);
   const users = (members.data ?? []).map((member) => member.user);
   const findUser = useFindUser(workspaceId);
@@ -62,11 +65,42 @@ export function UserPicker({
   const selected = users.find((user) => user.id === value) ?? findUser(value ?? null);
   const missing = members.isPending ? t("common.loading") : t("common.unknownUser");
   const name = value ? (selected ? personName(selected) : missing) : noneLabel;
+  const visible = users.filter(
+    (user) => user.id === value || (user.disabled_at === null && filter(user)),
+  );
+  const grouped = groupUsers(visible, ownUserId);
+  const sections = [
+    { key: "people", heading: t("common.group.people"), items: grouped.people },
+    { key: "agents", heading: t("common.group.agents"), items: grouped.agents },
+    { key: "programs", heading: t("common.group.programs"), items: grouped.programs },
+  ].filter((section) => section.items.length > 0);
 
   const choose = (userId: string | null) => {
     onChange(userId);
     setOpen(false);
   };
+
+  const renderItem = (user: MemberUser) => (
+    <CommandItem
+      key={user.id}
+      value={user.id}
+      keywords={[user.name, user.owner_name ?? "", user.email ?? ""]}
+      data-checked={user.id === value}
+      onSelect={() => choose(user.id)}
+    >
+      <UserAvatar user={user} size="sm" decorative />
+      <PersonName user={user} />
+      {user.kind === "agent" && !user.owner_name && (
+        <span className="shrink-0 text-muted-foreground text-xs">
+          {isRunnerAgent(user)
+            ? t("common.agent")
+            : isProgramAgent(user)
+              ? t("common.program")
+              : ""}
+        </span>
+      )}
+    </CommandItem>
+  );
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -105,8 +139,8 @@ export function UserPicker({
               />
             )}
             {members.data && <CommandEmpty>{t("common.userPicker.empty")}</CommandEmpty>}
-            <CommandGroup>
-              {allowNone && (
+            {allowNone && (
+              <CommandGroup>
                 <CommandItem
                   value="none"
                   keywords={[noneLabel]}
@@ -116,27 +150,13 @@ export function UserPicker({
                   <UserAvatar user={null} size="sm" decorative />
                   {noneLabel}
                 </CommandItem>
-              )}
-              {users
-                .filter((user) => user.id === value || (user.disabled_at === null && filter(user)))
-                .map((user) => (
-                  <CommandItem
-                    key={user.id}
-                    value={user.id}
-                    keywords={[user.name, user.owner_name ?? "", user.email ?? ""]}
-                    data-checked={user.id === value}
-                    onSelect={() => choose(user.id)}
-                  >
-                    <UserAvatar user={user} size="sm" decorative />
-                    <PersonName user={user} />
-                    {user.kind === "agent" && !user.owner_name && (
-                      <span className="shrink-0 text-muted-foreground text-xs">
-                        {t("common.agent")}
-                      </span>
-                    )}
-                  </CommandItem>
-                ))}
-            </CommandGroup>
+              </CommandGroup>
+            )}
+            {sections.map((section) => (
+              <CommandGroup key={section.key} heading={section.heading}>
+                {section.items.map(renderItem)}
+              </CommandGroup>
+            ))}
           </CommandList>
         </Command>
       </PopoverContent>
