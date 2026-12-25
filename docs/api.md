@@ -936,7 +936,7 @@ TimeEntry = {id, issue_id, user_id, imported_name: string|null, note, started_at
   agent, and whoever the question mentions.
   - Only agents ask, and only the assignee; else 403 `forbidden`, 409 `held` or `wrong_state`. While a question is open
     another one is 409 `question_open`.
-  - Only people with write access answer, with one of the `options` or any other text of up to 4,000 characters. The
+  - Only people with write access answer, and not with a key (403 `session_required`), with one of the `options` or any other text of up to 4,000 characters. The
     answer becomes a comment below a quotation of the question (`comment_id`), the state goes back to `working`, `agent.answered`
     is written, and the agent is woken as if it was assigned. Of two answers at once the second is 409 `wrong_state`.
   - The agent that asked can take the question back (`withdraw`, writes `agent.withdrew`). When the issue is taken back,

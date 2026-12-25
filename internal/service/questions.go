@@ -79,9 +79,12 @@ func (s *Service) AskQuestion(ctx context.Context, a Actor, ref string, in Quest
 	return x, err
 }
 
-// AnswerQuestion answers for a person. The answer also becomes a comment, and
-// the agent works again.
+// AnswerQuestion answers for a signed-in person. The answer also becomes a
+// comment, and the agent works again.
 func (s *Service) AnswerQuestion(ctx context.Context, a Actor, id, answer string) (Question, error) {
+	if err := a.Person(); err != nil {
+		return Question{}, err
+	}
 	return s.endQuestion(ctx, a, id, func(q *store.Q, p Project, x *Question) error {
 		if a.Kind != "human" {
 			return fail(http.StatusForbidden, "forbidden", "Only people answer the questions of agents")

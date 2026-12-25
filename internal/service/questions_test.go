@@ -44,7 +44,8 @@ func TestQuestion(t *testing.T) {
 			t.Errorf("%d notices for the reporter, %d for the owner", notices(rep), notices(e.owner))
 		}
 
-		e.refused(skip(e.AnswerQuestion(ctx, bot, x.ID, "SQLite")), "forbidden")
+		e.refused(skip(e.AnswerQuestion(ctx, bot, x.ID, "SQLite")), "session_required")
+		e.refused(skip(e.AnswerQuestion(ctx, e.key(rep, "", nil), x.ID, "SQLite")), "session_required")
 		e.refused(skip(e.AnswerQuestion(ctx, viewer, x.ID, "SQLite")), "forbidden")
 		e.refused(skip(e.AnswerQuestion(ctx, rep, x.ID, " ")), "invalid")
 		e.refused(skip(e.WithdrawQuestion(ctx, other, x.ID)), "forbidden")
