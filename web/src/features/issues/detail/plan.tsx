@@ -100,7 +100,7 @@ export function PlanText({ text, workspaceId }: { text: string; workspaceId: str
   }, [all]);
 
   return (
-    <div className="grid max-w-[72ch] grid-cols-1 gap-1">
+    <div className="grid grid-cols-1 gap-1">
       <div
         ref={box}
         className={cn(!all && "line-clamp-12")}
@@ -235,7 +235,7 @@ export function DecidedPlan({ plan, lookup }: { plan: Question; lookup: Lookup }
         )}
       </div>
       {open && (
-        <div id={textId} className="grid max-w-[72ch] gap-2">
+        <div id={textId} className="grid gap-2">
           <Markdown value={plan.body} workspaceId={lookup.workspaceId} />
           {plan.answer && (
             <div className="border-t pt-2 text-muted-foreground text-sm">

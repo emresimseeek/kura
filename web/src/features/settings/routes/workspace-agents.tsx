@@ -56,7 +56,7 @@ export default function WorkspaceAgentsRoute() {
   );
 
   return (
-    <SettingsPage wide="very" title={t("settings.page.agents")} actions={create}>
+    <SettingsPage title={t("settings.page.agents")} actions={create}>
       <Loaded query={members} skeleton={<AgentsSkeleton />}>
         {(data) => {
           const agents = data.filter(({ user }) => user.kind === "agent" && !user.program_of);

@@ -15,8 +15,8 @@ import { t } from "@/i18n";
 /** From this many characters in a line on, a column may wrap and says how wide it wants to be. */
 const longFrom = 20;
 
-/** From here on a longer text no longer makes a column wider. See --chars in content.css. */
-const longest = 43;
+/** A longer text never makes a column wider, however large the window. See --chars in content.css. */
+const longest = 160;
 
 /** For the first cell of a column with so many characters in its longest line. */
 export const columnAttributes = (characters: number) =>

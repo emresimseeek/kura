@@ -74,7 +74,7 @@ export default function RunnersRoute() {
   );
 
   return (
-    <SettingsPage wide title={t("agents.runners.title")} actions={connectButton}>
+    <SettingsPage title={t("agents.runners.title")} actions={connectButton}>
       <Loaded query={runners} skeleton={<RunnersScreenSkeleton inline />}>
         {(list) =>
           list.length === 0 ? (
@@ -86,7 +86,7 @@ export default function RunnersRoute() {
               }
             />
           ) : (
-            <div className="mx-auto w-full max-w-[760px] divide-y">
+            <div className="w-full divide-y">
               {list.map((runner) => (
                 <RunnerSection
                   key={runner.id}

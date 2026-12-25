@@ -5,10 +5,6 @@ import { cn } from "@/lib/utils";
 
 /* The frame of the screens of releases. What of it is known also stands while they load. */
 
-/** The list and a planned version, so that nothing moves on the way from one to the other. */
-export const releaseColumn = "max-w-[calc(72ch+20rem+2*var(--gutter))]";
-/** A version that is out is a text to read. */
-export const readingColumn = "max-w-[calc(72ch+2*var(--gutter))]";
 /** The parts of one version. Other versions keep the larger distance of the column. */
 export const releaseBody = "grid grid-cols-1 gap-4";
 /** The one main button. Alone in its line it is as wide as there is room, and high enough to touch. */

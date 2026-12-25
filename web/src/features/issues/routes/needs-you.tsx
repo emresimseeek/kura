@@ -180,7 +180,7 @@ function NeedRow({ need, onSettle }: { need: Need; onSettle: (id: string) => voi
       </div>
       {question && (
         // Its text can be selected, so the link lies below it.
-        <div className="relative z-10 ml-6 grid max-w-[calc(72ch+2*var(--gutter))] grid-cols-1 gap-3 px-(--gutter) pt-1 pb-4">
+        <div className="relative z-10 ml-6 grid grid-cols-1 gap-3 px-(--gutter) pt-1 pb-4">
           {reason === "plan" ? (
             <Fragment key={question.id}>
               <PlanText text={question.body} workspaceId={workspace.id} />

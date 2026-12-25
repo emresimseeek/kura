@@ -58,7 +58,7 @@ export function ReleaseNotes({ release, writable }: { release: Release; writable
   );
 
   const content = (
-    <div className="grid min-w-0 max-w-[72ch] grid-cols-1 gap-3">
+    <div className="grid min-w-0 grid-cols-1 gap-3">
       {writable && !editing && <OtherNotes release={release} />}
       {editing ? (
         <form

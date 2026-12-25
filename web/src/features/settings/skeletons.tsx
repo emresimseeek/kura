@@ -565,7 +565,6 @@ export function KeysSkeleton() {
 export function ApiKeysScreenSkeleton() {
   return (
     <SettingsPage
-      wide="very"
       fill
       title={t("settings.page.apiKeys")}
       description={<AgentsHint />}
@@ -584,7 +583,7 @@ export function ApiKeysScreenSkeleton() {
 /** Runners list skeleton. Compare RunnersRoute. */
 export function RunnersScreenSkeleton({ inline = false }: { inline?: boolean } = {}) {
   const body = (
-    <Loading className="mx-auto w-full max-w-[760px] divide-y">
+    <Loading className="w-full divide-y">
       {range(2).map((row) => (
         <div key={row} className="grid gap-4 py-7 first:pt-2">
           <div className="flex items-center justify-between gap-3">
@@ -610,11 +609,7 @@ export function RunnersScreenSkeleton({ inline = false }: { inline?: boolean } =
     </Loading>
   );
   if (inline) return body;
-  return (
-    <SettingsPage wide title={t("agents.runners.title")}>
-      {body}
-    </SettingsPage>
-  );
+  return <SettingsPage title={t("agents.runners.title")}>{body}</SettingsPage>;
 }
 
 export function MCPServersScreenSkeleton() {
@@ -711,7 +706,6 @@ export function ApiKeySkeleton() {
 export function ApiKeyScreenSkeleton() {
   return (
     <SettingsPage
-      wide="very"
       fill="beside"
       title={t("settings.page.apiKeys")}
       unplaced
@@ -832,7 +826,6 @@ function useWritesShared(): boolean | undefined {
 export function WorkspaceAgentsScreenSkeleton() {
   return (
     <SettingsPage
-      wide="very"
       title={t("settings.page.agents")}
       actions={
         <Allowed when={useWritesShared()}>
@@ -1126,7 +1119,6 @@ export function ProjectTransitionsScreenSkeleton() {
   const manages = useManagesProject();
   return (
     <SettingsPage
-      wide
       fill
       title={t("settings.page.transitions")}
       description={readOnly(manages) ?? t("settings.transitions.hint")}

@@ -69,7 +69,7 @@ export function TalkView({
       <ScrollArea ref={scrollRef}>
         <div
           ref={contentRef}
-          className="mx-auto flex w-full max-w-[640px] flex-col gap-[22px] px-6 py-5 text-[15px] leading-6 max-md:px-4"
+          className="flex w-full flex-col gap-[22px] px-6 py-5 text-[15px] leading-6 max-md:px-4"
         >
           {messages.hasNextPage && (
             <div className="flex justify-center">
@@ -134,7 +134,7 @@ export function TalkView({
         </div>
       </ScrollArea>
 
-      <div className="mx-auto w-full max-w-[640px] shrink-0 bg-background px-6 pt-3 pb-6 max-md:px-4 max-md:pb-5">
+      <div className="w-full shrink-0 bg-background px-6 pt-3 pb-6 max-md:px-4 max-md:pb-5">
         <AgentComposer
           workspaceId={workspaceId}
           placeholder={t(

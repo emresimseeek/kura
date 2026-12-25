@@ -11,8 +11,6 @@ interface SettingsPageProps {
   description?: ReactNode;
   /** The main button of the page. It stands in the top bar, as on every screen. */
   actions?: ReactNode;
-  /** For tables with more columns than fit beside each other in the usual width, or with many. */
-  wide?: boolean | "very";
   /**
    * For a page that is mostly one long table, which scrolls by itself below its head. Give what holds
    * it min-h-0. Where the area is too low for that, the whole page scrolls instead. "beside" is for a
@@ -31,7 +29,6 @@ export function SettingsPage({
   title,
   description,
   actions,
-  wide,
   fill,
   crumbs = [],
   unplaced,
@@ -62,17 +59,13 @@ export function SettingsPage({
       <ScrollArea>
         <Column
           className={cn(
-            wide && "max-w-[calc(54rem+2*var(--gutter))]",
-            wide === "very" && "max-w-[calc(72rem+2*var(--gutter))]",
             fill === true && "flex flex-col [@container(min-height:24rem)]:h-[100cqh]",
             fill === "beside" &&
               "flex flex-col [@container(min-height:32rem)_and_(min-width:36rem)]:h-[100cqh]",
           )}
         >
           {description && (
-            <div className="max-w-prose shrink-0 text-muted-foreground empty:hidden">
-              {description}
-            </div>
+            <div className="shrink-0 text-muted-foreground empty:hidden">{description}</div>
           )}
           {children}
         </Column>

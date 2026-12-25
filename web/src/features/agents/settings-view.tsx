@@ -312,7 +312,7 @@ export function AgentSettingsView({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <ScrollArea>
-        <div className="mx-auto w-full max-w-[680px] px-6 py-4 max-md:px-4">
+        <div className="w-full px-6 py-4 max-md:px-4">
           {!perms.isOwner && (
             <p className="mb-3 text-muted-foreground text-[13px]">
               {t("agents.settings.ownerOnly", { owner: ownerName })}
@@ -766,7 +766,7 @@ export function AgentSettingsView({
 
       {/* Fixed bottom bar matching D-settings-dark.png / D-settings-light.png */}
       <footer className="flex h-16 shrink-0 items-center border-t">
-        <div className="mx-auto flex w-full max-w-[680px] items-center gap-2 px-6 max-md:px-4">
+        <div className="flex w-full items-center gap-2 px-6 max-md:px-4">
           {perms.canRemove && (
             <Button
               type="button"
