@@ -22,6 +22,14 @@ interface AgentComposerProps {
   className?: string;
 }
 
+function isCoarsePointer(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse)").matches
+  );
+}
+
 /** Message box matching the calm rounded composer across canvas, talk, run and phone views. */
 export function AgentComposer({
   workspaceId,
@@ -48,7 +56,8 @@ export function AgentComposer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || (!event.shiftKey && compact))) {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    if (event.metaKey || event.ctrlKey || (!event.shiftKey && !isCoarsePointer())) {
       event.preventDefault();
       submit();
     }
