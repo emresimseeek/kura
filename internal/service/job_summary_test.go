@@ -102,8 +102,8 @@ func TestJobSummaryFullEmptyStoppedHiddenAndParentMessage(t *testing.T) {
 			repoID, "kura/"+strings.ToLower(child.Key), rj.ID)
 
 		// Open question + unpushed worktree.
-		e.sql(`INSERT INTO questions (id, issue_id, kind, asked_by, body, options, state, created_at) VALUES (?, ?, 'question', ?, 'Split queues?', '[]', 'open', ?)`,
-			store.NewID(), child.ID, f.bot.UserID, nowMS)
+		e.sql(`INSERT INTO questions (id, issue_id, kind, asked_by, body, options, state, created_at) VALUES (?, ?, 'question', ?, ?, '[]', 'open', ?)`,
+			store.NewID(), child.ID, f.bot.UserID, "Split queues?", nowMS)
 		e.sql(`UPDATE runners SET unpushed_worktrees = ? WHERE id = ?`,
 			toJSON([]UnpushedWorktree{{IssueKey: child.Key, Branch: "kura/" + strings.ToLower(child.Key), Reason: "dirty", Commits: 2}}), f.runner.ID)
 
@@ -256,5 +256,91 @@ func TestJobSummaryFullEmptyStoppedHiddenAndParentMessage(t *testing.T) {
 			t.Fatalf("expected 23 total / 20 items / 3 more, got total=%d len=%d more=%d",
 				capSum.Issues.Total, len(capSum.Issues.Items), capSum.Issues.More)
 		}
+	})
+}
+
+func TestJobSummaryWorkTimeUnpushedOutsideAndStatusChange(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+
+		// 1. Two attempts: work_ms sums work only and excludes waiting in between;
+		// unpushed_commits clears when a later attempt ends without it.
+		is := e.issue("Multi attempt", IssueInput{AssigneeID: &f.bot.UserID})
+		p1 := f.poll("inst-1", nil, 1)
+		j1 := p1.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 0)
+		jobKey := must(e.KeyActor(ctx, j1.Key, "mcp", ""))(t)
+		inProg := e.p.status("In Progress")
+		must(e.UpdateIssue(ctx, jobKey, is.ID, IssueInput{StatusID: &inProg}))(t)
+
+		f.now = f.now.Add(2 * time.Minute)
+		unpushed := int64(3)
+		e.ok(e.RunnerEnd(ctx, f.ra, j1.ID, RunnerEndInput{Attempt: j1.Attempt, Outcome: "limit", UnpushedCommits: &unpushed}))
+		e.sql(`UPDATE runners SET unpushed_worktrees = '[]', last_seen_at = ? WHERE id = ?`, f.now.Add(-time.Hour).UnixMilli(), f.runner.ID)
+		midSum := must(e.JobSummary(ctx, e.owner, j1.ID))(t)
+		if len(midSum.OpenEnds) != 1 || midSum.OpenEnds[0].Kind != "unpushed" || midSum.OpenEnds[0].Count != 3 {
+			t.Fatalf("expected unpushed=3 after attempt 1, got %+v", midSum.OpenEnds)
+		}
+
+		// Wait 30 minutes between attempts; work 4 minutes on attempt 2 without unpushed_commits.
+		f.now = f.now.Add(30 * time.Minute)
+		p2 := f.poll("inst-1", nil, 1)
+		j2 := p2.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: j2.ID, Attempt: j2.Attempt}}, 0)
+		f.now = f.now.Add(4 * time.Minute)
+		e.ok(e.RunnerEnd(ctx, f.ra, j2.ID, RunnerEndInput{Attempt: j2.Attempt, Outcome: "done"}))
+		endSum := must(e.JobSummary(ctx, e.owner, j1.ID))(t)
+		wantMS := int64(6 * 60 * 1000)
+		if endSum.WorkMS != wantMS {
+			t.Fatalf("expected work_ms=%d (excluding 30m wait), got %d", wantMS, endSum.WorkMS)
+		}
+		for _, oe := range endSum.OpenEnds {
+			if oe.Kind == "unpushed" {
+				t.Fatalf("expected unpushed cleared when attempt 2 ended without it, got %+v", endSum.OpenEnds)
+			}
+		}
+		// Status change reports status_from and status_to.
+		if len(endSum.Issues.Items) != 1 || endSum.Issues.Items[0].StatusFrom != "Todo" || endSum.Issues.Items[0].StatusTo != "In Progress" {
+			t.Fatalf("expected status_from=Todo status_to=In Progress, got %+v", endSum.Issues.Items)
+		}
+
+		// 2. unpushed_commits clears after a finished worktree push or discard action.
+		for _, action := range []string{"push", "discard"} {
+			ai := e.issue("WT "+action, IssueInput{AssigneeID: &f.bot.UserID})
+			ap := f.poll("inst-1", nil, 1)
+			aj := ap.Jobs[0]
+			f.poll("inst-1", []RunnerRunningRef{{Job: aj.ID, Attempt: aj.Attempt}}, 0)
+			branch := "kura/" + strings.ToLower(ai.Key)
+			e.sql(`UPDATE agent_jobs SET branch = ? WHERE id = ?`, branch, aj.ID)
+			u := int64(2)
+			e.ok(e.RunnerEnd(ctx, f.ra, aj.ID, RunnerEndInput{Attempt: aj.Attempt, Outcome: "stopped", UnpushedCommits: &u}))
+			wtActID := store.NewID()
+			nowMS := f.now.UnixMilli()
+			e.sql(`UPDATE runners SET unpushed_worktrees = ? WHERE id = ?`,
+				toJSON([]UnpushedWorktree{{IssueKey: ai.Key, Branch: branch, Reason: "unpushed", Commits: 2}}), f.runner.ID)
+			e.sql(`INSERT INTO runner_worktree_actions (id, runner_id, issue_key, branch, commits, action, state, requested_by, created_at, updated_at)
+				VALUES (?, ?, ?, ?, 2, ?, 'sent', ?, ?, ?)`, wtActID, f.runner.ID, ai.Key, branch, action, e.owner.UserID, nowMS, nowMS)
+			e.ok(e.RunnerWorktreeActionResult(ctx, f.ra, wtActID, RunnerWorktreeActionResultInput{OK: true}))
+			// Mark runner offline so JobSummary falls back to agent_jobs.unpushed_commits.
+			e.sql(`UPDATE runners SET last_seen_at = ? WHERE id = ?`, f.now.Add(-time.Hour).UnixMilli(), f.runner.ID)
+			sum := must(e.JobSummary(ctx, e.owner, aj.ID))(t)
+			for _, oe := range sum.OpenEnds {
+				if oe.Kind == "unpushed" {
+					t.Fatalf("expected unpushed cleared after %s, got %+v", action, sum.OpenEnds)
+				}
+			}
+		}
+
+		// 3. Outside job asking JobSummary for a job of another issue is refused.
+		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		ev := must(e.ReceiveError(ctx, src.Token, "198.51.100.12", []byte(`{"title":"Out","body":"boom"}`)))(t)
+		must(e.AcceptOutsideIssue(ctx, e.owner, ev.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, ev.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		op := f.poll("inst-1", nil, 1)
+		oj := op.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: oj.ID, Attempt: oj.Attempt}}, 0)
+		outKey := must(e.KeyActor(ctx, oj.Key, "mcp", ""))(t)
+		e.refused(skip(e.JobSummary(ctx, outKey, j1.ID)), "outside_scope")
 	})
 }

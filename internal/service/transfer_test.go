@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/emresimseeek/kura/internal/github/githubtest"
+	"github.com/emresimseeek/kura/internal/store/storetest"
 )
 
 // TestImportCredits covers whose name the work in an imported file gets.
@@ -539,6 +540,42 @@ func TestExportPageStates(t *testing.T) {
 		e.ok(must(e.ExportProject(ctx, e.join("Vic Viewer", "viewer"), e.p.ID, "json"))(t).Write(&out))
 		if strings.Contains(out.String(), next) {
 			t.Error("a viewer gets the ID of a draft")
+		}
+	})
+}
+
+func TestImportQuestionPassedOnByAgent(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		bot := e.agent(e.owner, "PassBot")
+		is := e.issue("Passed question", IssueInput{})
+		e.ok(insertQuestion(ctx, e.DB.Q(), Question{
+			ID: "q-pass", IssueID: is.ID, Kind: kindQuestion, AskedBy: &e.owner.UserID,
+			Body: "Which path?", OptionsRaw: toJSON([]string{"A", "B"}), State: "open",
+			ForPerson: true, PassedOnBy: &bot.UserID, CreatedAt: 10,
+		}))
+		file := []byte(e.export(e.p.ID))
+
+		// Import into a separate database where PassBot does not exist.
+		db2 := storetest.Empty(t, e.DB.Dialect)
+		e.ok(db2.Migrate(ctx))
+		s2 := newService(t, db2)
+		e2 := &env{Service: s2, t: t}
+		e2.owner = e2.person("Other Owner")
+		e2.ws = must(s2.CreateWorkspace(ctx, e2.owner, WorkspaceInput{Name: ptr("Other WS")}))(t)
+		res := must(s2.Import(ctx, e2.owner, e2.ws.ID, ImportInput{Data: file, Key: "IMP"}))(t)
+		for _, fl := range res.Failed {
+			if strings.Contains(fl.Detail, "PassBot") {
+				t.Fatalf("unexpected failure for passed-on agent: %+v", res.Failed)
+			}
+		}
+		copied := must(s2.Issue(ctx, e2.owner, "IMP-1"))(t)
+		asked := must(selectQuestions(ctx, db2.Q(), `WHERE issue_id = ?`, copied.ID))(t)
+		if len(asked) != 1 {
+			t.Fatalf("expected 1 question, got %+v", asked)
+		}
+		if !asked[0].ForPerson || asked[0].PassedOnBy != nil {
+			t.Fatalf("expected for_person=true and passed_on_by=nil on import into another DB, got %+v", asked[0])
 		}
 	})
 }

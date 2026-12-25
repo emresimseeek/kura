@@ -361,21 +361,27 @@ func TestRunnerLifecycleAccessAndReassign(t *testing.T) {
 		p1 := f.poll("inst-A", nil, 1)
 		f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
 
-		// Reassign agent to runner B while job runs on runner A -> revokes A's key, moves to waiting, A gets stop.
+		// Reassign agent to runner B while job runs on online runner A -> A gets move order and
+		// keeps its job key and step reporting until it finishes handover.
 		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
 			RunnerID: &rB.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true, StopRunning: ptr(true),
 		}))(t)
-		e.refused(skip(e.KeyActor(ctx, p1.Jobs[0].Key, "mcp", "")), "bad_key")
-		e.refused(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 1, Steps: []RunnerStepInput{{Seq: 0, Kind: "text", Body: "x"}}}), "stopped")
-		if pStop := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0); len(pStop.Stop) != 1 || pStop.Stop[0].Job != jID {
-			t.Fatalf("expected stop order for old runner: %+v", pStop.Stop)
+		if _, err := e.KeyActor(ctx, p1.Jobs[0].Key, "mcp", ""); err != nil {
+			t.Fatalf("expected old key to stay valid while online runner hands over: %v", err)
 		}
-		if j := must(e.Job(ctx, e.owner, jID))(t); j.State != jobWaiting || deref(j.RunnerID) != rB.Runner.ID {
-			t.Fatalf("unexpected job after reassign: %+v", j)
+		e.ok(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 1, Steps: []RunnerStepInput{{Seq: 0, Kind: "text", Body: "handover"}}}))
+		if pStop := f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0); len(pStop.Stop) != 1 || pStop.Stop[0].Job != jID || pStop.Stop[0].Reason != "move" {
+			t.Fatalf("expected move stop order for old runner: %+v", pStop.Stop)
+		}
+		// Handover end revokes A's key and queues the resumed job on runner B.
+		e.ok(e.RunnerEnd(ctx, f.ra, jID, RunnerEndInput{Attempt: 1, Outcome: "stopped", Detail: "Handed over"}))
+		e.refused(skip(e.KeyActor(ctx, p1.Jobs[0].Key, "mcp", "")), "bad_key")
+		e.refused(e.RunnerSteps(ctx, f.ra, jID, RunnerStepsInput{Attempt: 1, Steps: []RunnerStepInput{{Seq: 1, Kind: "text", Body: "after handover"}}}), "stopped")
+		if j := must(e.Job(ctx, e.owner, jID))(t); j.State != jobQueued || deref(j.RunnerID) != rB.Runner.ID || j.Reason != "resume" {
+			t.Fatalf("unexpected job after handover move: %+v", j)
 		}
 
 		// Pause agent stops open jobs and revokes keys.
-		must(e.RetryJob(ctx, e.owner, jID))(t)
 		raB := must(e.RunnerActor(ctx, rB.Token, ""))(t)
 		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{Instance: "inst-B", Free: 1}))(t)
 		must(e.PauseAgent(ctx, e.owner, f.bot.UserID))(t)
@@ -409,6 +415,39 @@ func TestRunnerLifecycleAccessAndReassign(t *testing.T) {
 		must(e.Undo(ctx, e.owner, UndoInput{ActionIDs: []string{actID}}))(t)
 		if deref(e.load(is2.ID).AgentState) != agentStopped {
 			t.Fatalf("expected stopped after undo, got %q", deref(e.load(is2.ID).AgentState))
+		}
+	})
+}
+
+func TestDoneWhileMovingEndsDoneWithoutRequeue(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("BoxA", worksForOwner)
+		cB := must(e.CreateRunnerCode(ctx, e.owner))(t)
+		rB := must(e.PairRunner(ctx, PairRunnerInput{Code: cB.Code, Name: "BoxB", Version: "2.2.0"}, "192.0.2.2"))(t)
+		raB := must(e.RunnerActor(ctx, rB.Token, "192.0.2.2"))(t)
+
+		is := e.issue("Finish during move", IssueInput{AssigneeID: &f.bot.UserID})
+		jID := f.jobID(is.ID)
+		p1 := f.poll("inst-A", nil, 1)
+		f.poll("inst-A", []RunnerRunningRef{{Job: jID, Attempt: 1}}, 0)
+
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &rB.Runner.ID, Program: "codex", WorksFor: worksForOwner, MaxMinutes: 60, Enabled: true, StopRunning: ptr(true),
+		}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, jID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
+		e.refused(skip(e.KeyActor(ctx, p1.Jobs[0].Key, "mcp", "")), "bad_key")
+		got := must(e.Job(ctx, e.owner, jID))(t)
+		if got.State != jobDone || deref(got.RunnerID) != f.runner.ID {
+			t.Fatalf("expected done on original runner without move, got %+v", got)
+		}
+		pB := must(e.PollRunner(ctx, raB, RunnerPollInput{
+			Instance: "inst-B", Version: "2.2.0",
+			Programs: map[string]RunnerProgram{"codex": {Version: "1.0", SignedIn: true}},
+			Free:     1,
+		}))(t)
+		if len(pB.Jobs) != 0 {
+			t.Fatalf("expected no job queued on new runner after done, got %+v", pB.Jobs)
 		}
 	})
 }

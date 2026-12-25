@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -600,6 +601,23 @@ func (s *Service) OpenPaths(ctx context.Context, a Actor, in OpenPathsInput) (Op
 		return OpenPathsOutput{}, errOutsideScope
 	}
 	acc, err := s.project(ctx, q, a, ref, canWrite)
+	if errors.Is(err, errNotFound) {
+		var ids []string
+		f := filter{args: []any{a.UserID}}
+		f.add(levelSQL + " > 0")
+		f.add("LOWER(p.key) = LOWER(?)", ref)
+		if a.limited() {
+			f.in("p.id", a.Projects)
+		}
+		if err2 := q.Select(ctx, &ids, `SELECT p.id FROM projects p `+projectJoins+` WHERE `+f.String()+` ORDER BY p.id`, f.args...); err2 != nil {
+			return OpenPathsOutput{}, err2
+		}
+		if len(ids) == 1 {
+			acc, err = s.project(ctx, q, a, ids[0], canWrite)
+		} else if len(ids) > 1 {
+			return OpenPathsOutput{}, invalid("Several match the project " + QuoteName(ref) + ". Use an ID")
+		}
+	}
 	if err != nil {
 		return OpenPathsOutput{}, err
 	}

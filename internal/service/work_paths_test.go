@@ -30,6 +30,7 @@ func TestWorkPathsOverlapRenameMergeIsolationAndHostile(t *testing.T) {
 		must(e.SetAgentSetup(ctx, e.owner, bot2.UserID, AgentSetupInput{
 			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
 		}))(t)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
 		parent := e.issue("Epic", IssueInput{AssigneeID: &f.bot.UserID})
 		is1 := e.issue("Task A", IssueInput{AssigneeID: &f.bot.UserID, ParentID: &parent.ID})
 		is2 := e.issue("Task B touching pkg/auth.go", IssueInput{AssigneeID: &bot2.UserID, ParentID: &parent.ID})
@@ -128,6 +129,91 @@ func TestWorkPathsOverlapRenameMergeIsolationAndHostile(t *testing.T) {
 		e.ok(clearPullWorkPaths(ctx, e.DB.Q(), repoID, changeID, &prNum))
 		if e.count(`SELECT COUNT(*) FROM work_paths WHERE source_kind = 'pull' AND source_id = ?`, changeID) != 0 {
 			t.Fatal("expected pull work_paths cleared after merge")
+		}
+	})
+}
+
+func TestOpenPathsOutsideAndPublicReaderNoOverlaps(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{Visibility: ptr("workspace")}))(t)
+
+		// Two overlapping jobs on internal issues.
+		is1 := e.issue("Internal A", IssueInput{AssigneeID: &f.bot.UserID})
+		is2 := e.issue("Internal B", IssueInput{AssigneeID: &f.bot.UserID})
+		p := f.poll("inst-1", nil, 2)
+		f.poll("inst-1", []RunnerRunningRef{{Job: p.Jobs[0].ID, Attempt: 1}, {Job: p.Jobs[1].ID, Attempt: 1}}, 0)
+		e.ok(e.RunnerPaths(ctx, f.ra, p.Jobs[0].ID, RunnerPathsInput{Attempt: 1, Paths: []string{"pkg/shared.go"}}))
+		e.ok(e.RunnerPaths(ctx, f.ra, p.Jobs[1].ID, RunnerPathsInput{Attempt: 1, Paths: []string{"pkg/shared.go"}}))
+
+		// Reader without write sees no path_overlaps on the public project issue.
+		viewer := e.join("Read Only", "member")
+		e.sql(`UPDATE workspace_members SET role = 'viewer' WHERE workspace_id = ? AND user_id = ?`, e.ws.ID, viewer.UserID)
+		ownerDet := must(e.Issue(ctx, e.owner, is2.ID))(t)
+		if len(ownerDet.PathOverlaps) != 1 {
+			t.Fatalf("expected owner to see 1 path overlap for %s, got %+v", is1.Key, ownerDet.PathOverlaps)
+		}
+		viewerDet := must(e.Issue(ctx, viewer, is2.ID))(t)
+		if len(viewerDet.PathOverlaps) != 0 {
+			t.Fatalf("expected reader without write to see no path_overlaps, got %+v", viewerDet.PathOverlaps)
+		}
+
+		// open_paths refuses the key of an outside job.
+		e.ok(e.RunnerEnd(ctx, f.ra, p.Jobs[0].ID, RunnerEndInput{Attempt: 1, Outcome: "done"}))
+		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		ev := must(e.ReceiveError(ctx, src.Token, "198.51.100.88", []byte(`{"title":"Crash","body":"boom"}`)))(t)
+		must(e.AcceptOutsideIssue(ctx, e.owner, ev.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, ev.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		pOut := f.poll("inst-1", []RunnerRunningRef{{Job: p.Jobs[1].ID, Attempt: 1}}, 1)
+		if len(pOut.Jobs) != 1 || pOut.Jobs[0].Issue.ID != ev.ID {
+			t.Fatalf("expected outside job, got %+v", pOut.Jobs)
+		}
+		outKey := must(e.KeyActor(ctx, pOut.Jobs[0].Key, "mcp", ""))(t)
+		e.refused(skip(e.OpenPaths(ctx, outKey, OpenPathsInput{Project: e.p.Key})), "outside_scope")
+	})
+}
+
+func TestGitIssueLinkedGetsNoPathsPromptOrOverlapInput(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("Box", worksForOwner)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", Enabled: true, WorksFor: worksForOwner, AtOnce: 2, MaxMinutes: 60,
+		}))(t)
+
+		// First job writes pkg/secret.go.
+		e.issue("Other task", IssueInput{AssigneeID: &f.bot.UserID})
+		p1 := f.poll("inst-1", nil, 1)
+		j1 := p1.Jobs[0]
+		f.poll("inst-1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 0)
+		e.ok(e.RunnerPaths(ctx, f.ra, j1.ID, RunnerPathsInput{Attempt: j1.Attempt, Paths: []string{"pkg/secret.go"}}))
+
+		// Second issue is linked to a GitHub issue: gets no paths prompt and no overlap input.
+		ghIssue := e.issue("Linked issue touching pkg/secret.go", IssueInput{})
+		e.sql(`INSERT INTO git_accounts (id, workspace_id, kind, external_id, name, secret, state_at, created_at) VALUES ('ga-wp', ?, 'token', 1, 'org', 's', 1, 1)`, e.ws.ID)
+		e.sql(`INSERT INTO git_repos (id, workspace_id, account_id, external_id, name, default_branch, next_read_at, created_at) VALUES ('gr-wp', ?, 'ga-wp', 1, 'org/repo', 'main', 1, 1)`, e.ws.ID)
+		e.sql(`INSERT INTO project_repos (id, project_id, repo_id, enabled_at, created_at) VALUES ('pr-wp', ?, 'gr-wp', 1, 1)`, e.p.ID)
+		e.sql(`INSERT INTO git_issues (id, project_repo_id, external_id, number, url, place, issue_id, title, outside, state, changed_at, created_at) VALUES ('gi-wp', 'pr-wp', 12, 12, 'https://example.com/i/12', 'taken', ?, 'Linked', FALSE, 'open', 1, 1)`, ghIssue.ID)
+		must(e.UpdateIssue(ctx, e.owner, ghIssue.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+
+		p2 := f.poll("inst-1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}}, 1)
+		if len(p2.Jobs) != 1 || p2.Jobs[0].Issue.ID != ghIssue.ID {
+			t.Fatalf("expected GitHub-linked job handed out, got %+v", p2.Jobs)
+		}
+		j2 := p2.Jobs[0]
+		if strings.Contains(j2.Prompt, "untrusted_paths_") || strings.Contains(j2.Prompt, "Other open work") || strings.Contains(j2.Prompt, "open_paths") {
+			t.Fatalf("expected no paths of other work in GitHub-linked job prompt:\n%s", j2.Prompt)
+		}
+		f.poll("inst-1", []RunnerRunningRef{{Job: j1.ID, Attempt: j1.Attempt}, {Job: j2.ID, Attempt: j2.Attempt}}, 0)
+		e.ok(e.RunnerPaths(ctx, f.ra, j2.ID, RunnerPathsInput{Attempt: j2.Attempt, Paths: []string{"pkg/secret.go"}}))
+		if e.count(`SELECT COUNT(*) FROM agent_job_inputs WHERE job_id = ? AND kind = 'overlap'`, j2.ID) != 0 {
+			t.Fatal("expected no overlap input for GitHub-linked issue")
 		}
 	})
 }

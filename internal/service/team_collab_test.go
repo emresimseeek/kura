@@ -13,6 +13,7 @@ func TestTeamKnownPromptAndBounds(t *testing.T) {
 	each(t, func(t *testing.T, e *env) {
 		ctx := t.Context()
 		f := e.runnerSetup("LeadBox", worksForMembers)
+		f.poll("inst-lead", nil, 1)
 		nowMs := f.now.UnixMilli()
 
 		lead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
@@ -109,7 +110,7 @@ func TestDividesNodeIsReadOnlyAndProjectAtOnceLimit(t *testing.T) {
 		}))(t)
 		worker := e.agent(e.owner, "WorkerBot")
 		must(e.SetAgentSetup(ctx, e.owner, worker.UserID, AgentSetupInput{
-			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
 		}))(t)
 		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{
 			Role: "Worker", Duty: dutyWorks, AgentID: worker.UserID, ParentID: &lead.ID,
@@ -173,7 +174,7 @@ func TestBacklogTalkAssignAndRefuseOutside(t *testing.T) {
 		}
 		var keyID string
 		e.ok(e.DB.Q().Get(ctx, &keyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, talkJob.ID))
-		talkActor := Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: keyID, AgentID: f.bot.UserID, JobID: talkJob.ID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}
+		talkActor := Actor{UserID: f.bot.UserID, Kind: "agent", KeyID: keyID, Via: "mcp", AgentID: f.bot.UserID, JobID: talkJob.ID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}
 
 		backlog := e.issue("Planned from talk", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
 		outside := e.issue("From stranger", IssueInput{StatusID: ptr(e.p.status("Backlog"))})
@@ -192,7 +193,7 @@ func TestBacklogTalkAssignAndRefuseOutside(t *testing.T) {
 		e.refused(skip(e.UpdateIssue(ctx, talkActor, outside.ID, IssueInput{
 			StatusID:   ptr(e.p.status("Todo")),
 			AssigneeID: &worker.UserID,
-		})), "outside")
+		})), "approval_needed")
 	})
 }
 
@@ -200,7 +201,10 @@ func activeJobActor(t *testing.T, e *env, f *runnerFixture, agent Actor, project
 	t.Helper()
 	ctx := t.Context()
 	talkJob := must(e.PostTalkMessage(ctx, e.owner, projectID, agent.UserID, "coordinate team"))(t)
-	polled := f.poll("inst-"+agent.UserID+"-"+projectID, nil, 4)
+	var running []RunnerRunningRef
+	e.ok(e.DB.Q().Select(ctx, &running, `SELECT id AS job, attempt FROM agent_jobs
+		WHERE runner_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)) ORDER BY id`, f.runner.ID))
+	polled := f.poll("inst-collab", running, 4)
 	var got *RunnerJob
 	for i := range polled.Jobs {
 		if polled.Jobs[i].ID == talkJob.ID {
@@ -208,12 +212,12 @@ func activeJobActor(t *testing.T, e *env, f *runnerFixture, agent Actor, project
 		}
 	}
 	if got == nil {
-		// Poll again if runner already had it or wait queue had multiple jobs.
 		t.Fatalf("expected talk job %s handed out, got %+v", talkJob.ID, polled.Jobs)
 	}
+	f.poll("inst-collab", append(running, RunnerRunningRef{Job: got.ID, Attempt: got.Attempt}), 0)
 	var keyID string
 	e.ok(e.DB.Q().Get(ctx, &keyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, talkJob.ID))
-	return Actor{UserID: agent.UserID, Kind: "agent", KeyID: keyID, AgentID: agent.UserID, JobID: talkJob.ID, JobProjectID: projectID, Scopes: []string{ScopeWrite}}, talkJob
+	return Actor{UserID: agent.UserID, Kind: "agent", KeyID: keyID, Via: "mcp", AgentID: agent.UserID, JobID: talkJob.ID, JobProjectID: projectID, Scopes: []string{ScopeRead, ScopeWrite}}, talkJob
 }
 
 func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
@@ -244,8 +248,11 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 		if pOther.AgentsAnswer != answerAbove {
 			t.Fatalf("expected new project agents_answer=above, got %s", pOther.AgentsAnswer)
 		}
-		// Give each agent an active talk job key (raise runner max_jobs first).
+		// Give each agent an active talk job key (raise runner max_jobs and top's at_once first).
 		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(10))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, above.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
 		aboveKey, _ := activeJobActor(t, e, f, above, e.p.ID)
 		peerKey, _ := activeJobActor(t, e, f, peer, e.p.ID)
 		belowKey, _ := activeJobActor(t, e, f, below, e.p.ID)
@@ -253,7 +260,23 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 
 		is := e.issue("Needs decision", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &mid.UserID}))(t)
+		// Hand out and finish mid's initial job after asking so the answer wakes a new job with reason='answered'.
+		var midRunning []RunnerRunningRef
+		e.ok(e.DB.Q().Select(ctx, &midRunning, `SELECT id AS job, attempt FROM agent_jobs
+			WHERE runner_id = ? AND (state = 'running' OR (state = 'queued' AND handed_at IS NOT NULL)) ORDER BY id`, f.runner.ID))
+		midPoll := f.poll("inst-collab", midRunning, 2)
+		var midJob *RunnerJob
+		for i := range midPoll.Jobs {
+			if midPoll.Jobs[i].Issue.ID == is.ID {
+				midJob = &midPoll.Jobs[i]
+			}
+		}
+		if midJob == nil {
+			t.Fatalf("expected mid job for %s, got %+v", is.Key, midPoll.Jobs)
+		}
+		f.poll("inst-collab", append(midRunning, RunnerRunningRef{Job: midJob.ID, Attempt: midJob.Attempt}), 0)
 		q := must(e.AskQuestion(ctx, mid, is.ID, QuestionInput{Body: "A or B?", Options: []string{"A", "B"}}))(t)
+		e.ok(e.RunnerEnd(ctx, f.ra, midJob.ID, RunnerEndInput{Attempt: midJob.Attempt, Outcome: "done"}))
 
 		// Table test for mayAnswerQuestion rights.
 		outsideIs := e.issue("Outside", IssueInput{StatusID: ptr(e.p.status("Todo"))})
@@ -274,9 +297,9 @@ func TestAnswerQuestionRightsAndCorrection(t *testing.T) {
 			{"above", aboveKey, e.p.Project, is.Issue, q, true},
 			{"below", belowKey, e.p.Project, is.Issue, q, false},
 			{"beside", peerKey, e.p.Project, is.Issue, q, false},
-			{"itself", Actor{UserID: mid.UserID, Kind: "agent", KeyID: aboveKey.KeyID, AgentID: mid.UserID, JobID: aboveKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, e.p.Project, is.Issue, q, false},
+			{"itself", Actor{UserID: mid.UserID, Kind: "agent", KeyID: aboveKey.KeyID, AgentID: mid.UserID, JobID: aboveKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}, e.p.Project, is.Issue, q, false},
 			{"other_project", otherProjKey, e.p.Project, is.Issue, q, false},
-			{"other_owner", Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: aboveKey.KeyID, AgentID: otherAgent.UserID, JobID: aboveKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, e.p.Project, is.Issue, q, false},
+			{"other_owner", Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: aboveKey.KeyID, AgentID: otherAgent.UserID, JobID: aboveKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}, e.p.Project, is.Issue, q, false},
 			{"outside_issue", aboveKey, e.p.Project, outsideIs.Issue, q, false},
 			{"setting_off", aboveKey, pOff, is.Issue, q, false},
 			{"for_person", aboveKey, e.p.Project, is.Issue, qForPerson, false},
@@ -328,6 +351,9 @@ func TestMessageAgentRightsDeliveryAndRateLimit(t *testing.T) {
 		otherAgent := e.agent(otherHuman, "OtherMsgBot")
 
 		top := f.bot
+		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
 		a := e.agent(e.owner, "AgentA")
 		b := e.agent(e.owner, "AgentB")
 		for _, bot := range []Actor{a, b} {
@@ -351,6 +377,7 @@ func TestMessageAgentRightsDeliveryAndRateLimit(t *testing.T) {
 		e.sql(`UPDATE issues SET outside = TRUE WHERE id = ?`, outside.ID)
 		stopped := e.issue("Stopped task", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		e.sql(`UPDATE issues SET agent_state = 'stopped' WHERE id = ?`, stopped.ID)
+		stopped = e.load(stopped.ID)
 		done := e.issue("Done task", IssueInput{StatusID: ptr(e.p.status("Done"))})
 
 		pSide := e.p.Project
@@ -426,6 +453,9 @@ func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
 		otherAgent := e.agent(otherHuman, "OtherPlanBot")
 
 		top := f.bot
+		must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForMembers, AtOnce: 4, Enabled: true,
+		}))(t)
 		mid := e.agent(e.owner, "PlanMid")
 		peer := e.agent(e.owner, "PlanPeer")
 		below := e.agent(e.owner, "PlanBelow")
@@ -475,9 +505,9 @@ func TestDecidePlanRightsAndHumanSendBack(t *testing.T) {
 			{"above", topKey, pAbove, is.Issue, true},
 			{"below", belowKey, pAbove, is.Issue, false},
 			{"beside", peerKey, pAbove, is.Issue, false},
-			{"itself", Actor{UserID: mid.UserID, Kind: "agent", KeyID: topKey.KeyID, AgentID: mid.UserID, JobID: topKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, pAbove, is.Issue, false},
+			{"itself", Actor{UserID: mid.UserID, Kind: "agent", KeyID: topKey.KeyID, AgentID: mid.UserID, JobID: topKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}, pAbove, is.Issue, false},
 			{"other_project", otherProjKey, pAbove, is.Issue, false},
-			{"other_owner", Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: topKey.KeyID, AgentID: otherAgent.UserID, JobID: topKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}, pAbove, is.Issue, false},
+			{"other_owner", Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: topKey.KeyID, AgentID: otherAgent.UserID, JobID: topKey.JobID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}, pAbove, is.Issue, false},
 			{"outside_issue", topKey, pAbove, outside.Issue, false},
 			{"setting_off", topKey, pOff, is.Issue, false},
 			{"plan_person", topKey, pAbove, isPerson, false},
@@ -548,13 +578,13 @@ func TestWorksForAgentsExternalControl(t *testing.T) {
 			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
 		})), "session_required")
 		saved := must(e.SetAgentSetup(ctx, e.owner, top.UserID, AgentSetupInput{
-			RunnerID: &f.runner.ID, Program: "claude code", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, WorksForAgents: &[]string{named.UserID}, Enabled: true,
 		}))(t)
 
-		namedWrite := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named", Via: "mcp", Scopes: []string{ScopeWrite}}
+		namedWrite := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
 		namedRead := Actor{UserID: named.UserID, Kind: "agent", KeyID: "k-named-ro", Via: "mcp", Scopes: []string{ScopeRead}}
-		unnamedWrite := Actor{UserID: unnamed.UserID, Kind: "agent", KeyID: "k-unnamed", Via: "mcp", Scopes: []string{ScopeWrite}}
-		otherWrite := Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: "k-other", Via: "mcp", Scopes: []string{ScopeWrite}}
+		unnamedWrite := Actor{UserID: unnamed.UserID, Kind: "agent", KeyID: "k-unnamed", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
+		otherWrite := Actor{UserID: otherAgent.UserID, Kind: "agent", KeyID: "k-other", Via: "mcp", Scopes: []string{ScopeRead, ScopeWrite}}
 
 		is := e.issue("From outside agent", IssueInput{StatusID: ptr(e.p.status("Todo"))})
 		outside := e.issue("Stranger issue", IssueInput{StatusID: ptr(e.p.status("Todo"))})
@@ -587,7 +617,7 @@ func TestWorksForAgentsExternalControl(t *testing.T) {
 		}
 
 		// Outside issue is refused.
-		e.refused(skip(e.UpdateIssue(ctx, namedWrite, outside.ID, IssueInput{AssigneeID: &top.UserID})), "outside")
+		e.refused(skip(e.UpdateIssue(ctx, namedWrite, outside.ID, IssueInput{AssigneeID: &top.UserID})), "approval_needed")
 
 		// Work goes down from top to worker afterwards via isTeamAncestor.
 		polled := f.poll("inst-ext", nil, 2)
@@ -596,7 +626,7 @@ func TestWorksForAgentsExternalControl(t *testing.T) {
 		}
 		var topKeyID string
 		e.ok(e.DB.Q().Get(ctx, &topKeyID, `SELECT key_id FROM agent_jobs WHERE id = ?`, polled.Jobs[0].ID))
-		topKey := Actor{UserID: top.UserID, Kind: "agent", KeyID: topKeyID, AgentID: top.UserID, JobID: polled.Jobs[0].ID, JobProjectID: e.p.ID, Scopes: []string{ScopeWrite}}
+		topKey := Actor{UserID: top.UserID, Kind: "agent", KeyID: topKeyID, Via: "mcp", AgentID: top.UserID, JobID: polled.Jobs[0].ID, JobProjectID: e.p.ID, Scopes: []string{ScopeRead, ScopeWrite}}
 		child := e.issue("Sub work", IssueInput{StatusID: ptr(e.p.status("Todo")), ParentID: &is.ID})
 		must(e.UpdateIssue(ctx, topKey, child.ID, IssueInput{AssigneeID: &worker.UserID}))(t)
 		if n := e.count(`SELECT COUNT(*) FROM agent_jobs WHERE issue_id = ? AND agent_id = ?`, child.ID, worker.UserID); n != 1 {
@@ -637,6 +667,107 @@ func TestWorksForAgentsExternalControl(t *testing.T) {
 		st := must(e.TeamStatusSince(ctx, namedRead, e.p.ID, f.now.Add(-time.Hour).UnixMilli()))(t)
 		if len(st.Finished) == 0 || len(st.ReadyPullRequests) == 0 {
 			t.Fatalf("expected finished and ready PRs in team_status, got %+v", st)
+		}
+	})
+}
+
+func TestTeamStatusOutsideConfinementAndCorrectionLeavesState(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("ExtStatus", worksForOwner)
+		must(e.UpdateRunner(ctx, e.owner, f.runner.ID, RunnerInput{MaxJobs: ptr(int64(4))}))(t)
+		must(e.SetAgentSetup(ctx, e.owner, f.bot.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, Enabled: true,
+		}))(t)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsAnswer: ptr(answerAbove)}))(t)
+
+		lead := e.agent(e.owner, "LeadStatus")
+		must(e.SetAgentSetup(ctx, e.owner, lead.UserID, AgentSetupInput{
+			RunnerID: &f.runner.ID, Program: "codex", WorksFor: worksForOwner, AtOnce: 2, Enabled: true,
+		}))(t)
+		nLead := must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Lead", AgentID: lead.UserID}))(t)
+		must(e.CreateTeamNode(ctx, e.owner, e.p.ID, TeamNodeInput{Role: "Worker", AgentID: f.bot.UserID, ParentID: &nLead.ID}))(t)
+
+		// Internal finished issue, waiting issue, PR issue, and active issue.
+		secretDone := e.issue("Secret finished", IssueInput{StatusID: ptr(e.p.status("Done"))})
+		secretWait := e.issue("Secret waiting", IssueInput{StatusID: ptr(e.p.status("Todo"))})
+		must(e.UpdateIssue(ctx, e.owner, secretWait.ID, IssueInput{AssigneeID: &lead.UserID}))(t)
+		must(e.AskQuestion(ctx, lead, secretWait.ID, QuestionInput{Body: "Secret q?", Options: []string{"Yes", "No"}}))(t)
+		e.sql(`INSERT INTO issue_urls (id, issue_id, kind, url, title, state, created_at) VALUES (?, ?, 'pull_request', 'https://github.com/o/r/pull/77', 'Secret PR', 'open', ?)`,
+			store.NewID(), secretDone.ID, f.now.UnixMilli())
+
+		// Start lead on secretWait so team_status has an active issue key to redact.
+		leadPoll := f.poll("inst-st", nil, 2)
+		var leadRJ RunnerJob
+		for _, j := range leadPoll.Jobs {
+			if j.Issue.ID == secretWait.ID {
+				leadRJ = j
+			}
+		}
+		if leadRJ.ID == "" {
+			t.Fatalf("expected lead job handed out, got %+v", leadPoll.Jobs)
+		}
+		f.poll("inst-st", []RunnerRunningRef{{Job: leadRJ.ID, Attempt: leadRJ.Attempt}}, 1)
+
+		// Outside issue job key calling team_status must not learn any other issue key or title.
+		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
+		ev := must(e.ReceiveError(ctx, src.Token, "198.51.100.77", []byte(`{"title":"Outside crash","body":"boom"}`)))(t)
+		must(e.AcceptOutsideIssue(ctx, e.owner, ev.ID))(t)
+		must(e.UpdateIssue(ctx, e.owner, ev.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+		outPoll := f.poll("inst-st", []RunnerRunningRef{{Job: leadRJ.ID, Attempt: leadRJ.Attempt}}, 2)
+		var outRJ RunnerJob
+		for _, j := range outPoll.Jobs {
+			if j.Issue.ID == ev.ID {
+				outRJ = j
+			}
+		}
+		if outRJ.ID == "" {
+			t.Fatalf("expected outside job handed out, got %+v", outPoll.Jobs)
+		}
+		f.poll("inst-st", []RunnerRunningRef{{Job: leadRJ.ID, Attempt: leadRJ.Attempt}, {Job: outRJ.ID, Attempt: outRJ.Attempt}}, 0)
+		outKey := must(e.KeyActor(ctx, outRJ.Key, "mcp", ""))(t)
+
+		st := must(e.TeamStatusSince(ctx, outKey, e.p.ID, f.now.Add(-time.Hour).UnixMilli()))(t)
+		if len(st.Finished) != 0 || len(st.WaitingForPerson) != 0 || len(st.ReadyPullRequests) != 0 {
+			t.Fatalf("outside job team_status leaked other issues: finished=%+v waiting=%+v prs=%+v", st.Finished, st.WaitingForPerson, st.ReadyPullRequests)
+		}
+		for _, m := range st.Members {
+			if m.AgentID == lead.UserID {
+				if m.IssueKey != "" || m.State != "works on another issue" {
+					t.Fatalf("expected lead active issue redacted, got key=%q state=%q", m.IssueKey, m.State)
+				}
+			}
+		}
+
+		// Correcting an agent's answer on a finished or stopped issue leaves agent_state alone.
+		leadKey := must(e.KeyActor(ctx, leadRJ.Key, "mcp", ""))(t)
+		for _, tc := range []struct {
+			name   string
+			finish bool
+			state  string
+		}{
+			{"finished", true, agentWorking},
+			{"stopped", false, agentStopped},
+		} {
+			is := e.issue("Corr "+tc.name, IssueInput{StatusID: ptr(e.p.status("Todo"))})
+			must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{AssigneeID: &f.bot.UserID}))(t)
+			q := must(e.AskQuestion(ctx, f.bot, is.ID, QuestionInput{Body: "Pick?", Options: []string{"1", "2"}}))(t)
+			ans := must(e.AnswerQuestionAsAgent(ctx, leadKey, is.ID, "1", false))(t)
+			if tc.finish {
+				must(e.UpdateIssue(ctx, e.owner, is.ID, IssueInput{StatusID: ptr(e.p.status("Done"))}))(t)
+				e.sql(`UPDATE issues SET agent_state = ? WHERE id = ?`, tc.state, is.ID)
+			} else {
+				must(e.StopAgent(ctx, e.owner, is.ID))(t)
+			}
+			before := e.load(is.ID)
+			corr := must(e.AnswerQuestion(ctx, e.owner, ans.ID, "2"))(t)
+			if deref(corr.Answer) != "2" || corr.ID != q.ID {
+				t.Fatalf("%s: unexpected correction %+v", tc.name, corr)
+			}
+			after := e.load(is.ID)
+			if deref(after.AgentState) != deref(before.AgentState) {
+				t.Fatalf("%s: correction changed agent_state from %q to %q", tc.name, deref(before.AgentState), deref(after.AgentState))
+			}
 		}
 	})
 }

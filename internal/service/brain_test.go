@@ -591,3 +591,40 @@ func TestOutsideIssueTitleFencedInPrompt(t *testing.T) {
 		}
 	})
 }
+
+func TestJobHasOutsideAgentMessageInput(t *testing.T) {
+	each(t, func(t *testing.T, e *env) {
+		ctx := t.Context()
+		f := e.runnerSetup("box-msg-out", worksForOwner)
+		must(e.UpdateProject(ctx, e.owner, e.p.ID, ProjectInput{AgentsInternet: ptr(internetDocs)}))(t)
+
+		is, rj, jobKey := f.startJob("Internal task", IssueInput{})
+		// Non-outside agent_message input keeps the job clean.
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, outside, created_at) VALUES ('in-msg-clean', ?, 'agent_message', 'hi', FALSE, 1)`, rj.ID)
+		var j AgentJob
+		e.ok(e.DB.Q().Get(ctx, &j, jobSelect+`WHERE j.id = ?`, rj.ID))
+		if out, err := jobHasOutside(ctx, e.DB.Q(), j, e.ws.ID); err != nil || out {
+			t.Fatalf("clean agent_message should not mark job outside: out=%v err=%v", out, err)
+		}
+		applied := must(e.BrainChange(ctx, jobKey, BrainChangeInput{
+			Action: brainActionAdd, Scope: brainScopeProject, Issue: is.Key, Reason: "clean tip",
+			Title: ptr("CleanTip"), Body: ptr("CleanTipBody"),
+		}))(t)
+		if applied.Status != brainStatusApplied {
+			t.Fatalf("expected applied before outside input, got %+v", applied)
+		}
+
+		// Outside-marked agent_message input flips jobHasOutside and makes brain changes wait.
+		e.sql(`INSERT INTO agent_job_inputs (id, job_id, kind, body, outside, created_at) VALUES ('in-msg-out', ?, 'agent_message', 'from outside', TRUE, 2)`, rj.ID)
+		if out, err := jobHasOutside(ctx, e.DB.Q(), j, e.ws.ID); err != nil || !out {
+			t.Fatalf("outside agent_message must mark job outside: out=%v err=%v", out, err)
+		}
+		pending := must(e.BrainChange(ctx, jobKey, BrainChangeInput{
+			Action: brainActionAdd, Scope: brainScopeProject, Issue: is.Key, Reason: "after outside msg",
+			Title: ptr("PendingTip"), Body: ptr("PendingTipBody"),
+		}))(t)
+		if pending.Status != brainStatusPending {
+			t.Fatalf("expected pending after outside agent_message input, got %+v", pending)
+		}
+	})
+}

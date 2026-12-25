@@ -28,10 +28,10 @@ func TestOutsideJobKeyConfinementAndAuthorRoles(t *testing.T) {
 		parentIssue := e.issue("Parent epic", IssueInput{})
 		agentRelTarget := e.issue("Unlinked internal secret", IssueInput{Description: ptr("agent-link-canary")})
 
-		wsSpace := must(e.Spaces(ctx, e.owner, e.ws.ID))(t)[0]
-		allowedPage := must(e.CreatePage(ctx, e.owner, wsSpace.ID, NewPageInput{Title: "Linked by person", Body: ptr("safe page")}))(t)
-		secretPage := must(e.CreatePage(ctx, e.owner, wsSpace.ID, NewPageInput{Title: "Internal wiki secret", Body: ptr("wiki-canary-456")}))(t)
-		mentionPage := must(e.CreatePage(ctx, e.owner, wsSpace.ID, NewPageInput{Title: "Mentioned only", Body: ptr("mention-canary-789")}))(t)
+		projSpaceID := e.space(e.p.ID)
+		allowedPage := must(e.CreatePage(ctx, e.owner, projSpaceID, NewPageInput{Title: "Linked by person", Body: ptr("safe page")}))(t)
+		secretPage := must(e.CreatePage(ctx, e.owner, projSpaceID, NewPageInput{Title: "Internal wiki secret", Body: ptr("wiki-canary-456")}))(t)
+		mentionPage := must(e.CreatePage(ctx, e.owner, projSpaceID, NewPageInput{Title: "Mentioned only", Body: ptr("mention-canary-789")}))(t)
 
 		// Accept an error-source issue (clears issues.outside, keeps error_issues origin).
 		src := must(e.CreateErrorSource(ctx, e.owner, e.p.ID, ErrorSourceInput{Name: ptr("Prod")}))(t)
@@ -88,7 +88,7 @@ func TestOutsideJobKeyConfinementAndAuthorRoles(t *testing.T) {
 				t.Fatalf("expected 403 outside_scope for page %s, got status=%d code=%q err=%v", blockedPage, status, code, err)
 			}
 		}
-		if _, err := e.CreatePage(ctx, jobKey, wsSpace.ID, NewPageInput{Title: "Blocked new page"}); func() bool { st, _, _ := StatusOf(err); return st != http.StatusForbidden }() {
+		if _, err := e.CreatePage(ctx, jobKey, projSpaceID, NewPageInput{Title: "Blocked new page"}); func() bool { st, _, _ := StatusOf(err); return st != http.StatusForbidden }() {
 			t.Fatalf("expected 403 creating page from outside job, got %v", err)
 		}
 
@@ -103,7 +103,7 @@ func TestOutsideJobKeyConfinementAndAuthorRoles(t *testing.T) {
 		if len(hits) != 0 {
 			t.Fatalf("search leaked disallowed items: %+v", hits)
 		}
-		pages := must(e.Pages(ctx, jobKey, wsSpace.ID, false))(t)
+		pages := must(e.Pages(ctx, jobKey, projSpaceID, false))(t)
 		for _, pg := range pages {
 			if pg.ID == secretPage.ID || pg.ID == mentionPage.ID {
 				t.Fatalf("page list leaked disallowed page %s", pg.ID)

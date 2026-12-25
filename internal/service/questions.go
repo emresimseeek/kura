@@ -219,11 +219,11 @@ func (s *Service) AnswerQuestionAsAgent(ctx context.Context, a Actor, ref, answe
 		if err := s.recordAnswer(ctx, q, a, acc.Project, x, nil); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID); err != nil {
+		if err := s.insertComment(ctx, q, a, c, cm, words); err != nil {
 			return err
 		}
-		return s.insertComment(ctx, q, a, c, cm, words)
+		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.CommentID, x.ClosedAt, x.ID)
 	})
 	return x, err
 }
@@ -398,14 +398,13 @@ func (s *Service) DecidePlanAsAgent(ctx context.Context, a Actor, ref, decision,
 		if err := s.recordAnswer(ctx, q, a, acc.Project, x, &what); err != nil {
 			return err
 		}
-		if err := q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
-			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID); err != nil {
-			return err
+		if cleanWords != "" {
+			if err := s.insertComment(ctx, q, a, c, cm, cleanWords); err != nil {
+				return err
+			}
 		}
-		if cleanWords == "" {
-			return nil
-		}
-		return s.insertComment(ctx, q, a, c, cm, cleanWords)
+		return q.Exec(ctx, `UPDATE questions SET state = ?, answer = ?, approved = ?, answered_by = ?, answered_name = ?, comment_id = ?, closed_at = ? WHERE id = ?`,
+			x.State, x.Answer, x.Approved, x.AnsweredBy, x.AnsweredName, x.CommentID, x.ClosedAt, x.ID)
 	})
 	return x, err
 }
